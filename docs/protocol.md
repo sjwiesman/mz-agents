@@ -638,10 +638,10 @@ These go into `docs/sql-deltas.md`, together with the step changes from `PLAN.md
 
 ## Open questions
 
-- **Q1. Snapshot vs. long-held read transaction.** Holding one read transaction
-  across rounds needs a Phase 1 check: whether it blocks compaction and how it
-  interacts with `SUBSCRIBE` on the same cluster. The fallback is to read each
-  round's keys with `AS OF read_at`, which depends on the retained history.
+- **Q1. Snapshot vs. long-held read transaction.** Resolved in Phase 1
+  (`docs/sql-deltas.md` F3–F5). A held read transaction pins `read_at` and blocks
+  neither writes nor `SUBSCRIBE`. `AS OF` is not a fallback without
+  `RETAIN HISTORY`. All reads must stay in the engine schema's time domain.
 - **Q2. Typed reads.** Should the manifest carry column types (introspected at
   deploy) so the SDK can decode values without the user declaring pydantic row
   types?

@@ -16,6 +16,7 @@ Sources, in order of authority:
 | Topology | Split from day one: a **runtime** process that talks to Materialize, and a stateless **SDK endpoint** (user code) that it pushes to over HTTP. The endpoint never connects to Materialize. |
 | Testing | pytest against the Materialize emulator in Docker. Notion scenarios become tests. In-memory `Simulation` is deferred. |
 | Models | Pluggable backend interface on the runtime. Only a deterministic fake for now. |
+| Runtimes | One runtime at a time. No admitter contention or fencing. |
 
 ## Architecture
 
@@ -108,7 +109,8 @@ The spec covers:
 Exit: the spec is reviewed, the fixtures validate against the models, and nothing
 is left open that Phases 3 and 4 need.
 
-### Phase 1: engine checks
+### Phase 1: engine checks — done (2026-11-05)
+Findings and the resulting SQL changes: `docs/sql-deltas.md`. Tests: `tests/engine/`.
 - Docker emulator fixture. Load the Notion SQL unchanged and replay its scenarios
   by hand-writing runs and intents (as the logistics doc did).
 - **Admission atomicity.** Check whether `INSERT INTO outbox SELECT ... FROM eligible WHERE effect_id = $1`
@@ -188,5 +190,5 @@ is left open that Phases 3 and 4 need.
 - Meaning of `confirmed`: the outbox outcome (Notion) or a world check
   (walkthrough). Starting with the outbox outcome, adding `@confirmed` in Phase 6.
 - Branching DAGs vs chains: `after=` takes one parent in v1, so steps form a tree.
-- Multiple runtimes: admission serialization and fencing. A single runtime plus
-  leases in v1.
+- ~~Multiple runtimes~~: decided 2026-11-05, one runtime at a time. Leases only
+  cover hung invocations.

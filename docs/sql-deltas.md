@@ -1,0 +1,112 @@
+# Engine SQL: changes from the Notion reference
+
+Baseline: `sql/reference/durable-workflows.sql`, vendored verbatim from the Notion
+doc "Durable Workflows as SQL". It loads unchanged into Materialize v26.47.0, and
+all of the doc's scenarios pass against it (`tests/engine/test_reference_scenarios.py`).
+
+This file lists every change the engine SQL makes to that baseline, and why. Each
+change has a status: **planned** (implementation is Phase 2) or **done**.
+
+## Phase 1 findings
+
+Pinned by tests in `tests/engine/test_phase1_checks.py`, so a Materialize upgrade
+that changes any of these fails loudly.
+
+| # | Finding | Consequence |
+|---|---|---|
+| F1 | `INSERT … SELECT` rejects any `SELECT` that reaches `mz_now()`, even behind a materialized view: *"calls to mz_now in write statements are not supported"*. `eligible`, `candidates` and `versions` all reach temporal filters through `rollback` → `current`. | The doc's suggested fix for the admission gap (re-check eligibility inside the admitting write) is impossible. See D1. |
+| F2 | The `approvals` view does not exclude rolled-back runs. A request stays in the reviewers' queue from the moment a premise breaks until the re-run is recorded. | A reviewer can approve something that no longer holds. The answer is harmless (the re-run no longer asks), but the queue lies. See D2. |
+| F3 | A read transaction pins its timestamp. Every statement in it reads at the first statement's `mz_now()`. Holding one for seconds blocks neither table writes nor a `SUBSCRIBE` on another connection. | Protocol §5.3 works as specified: one held read transaction per invocation, across rounds. Open question Q1 is resolved. |
+| F4 | A transaction may only touch objects in the time domain of its first query (roughly: the schemas it referenced). | Every runtime read goes through the engine schema (`current`, `due`, …), never a user's source schema. The engine lives in one schema. |
+| F5 | `AS OF` only reaches back about a second without `RETAIN HISTORY`. | `AS OF` is not a fallback for the held transaction. Unused for now. |
+| F6 | Reads and writes cannot share a transaction. A multi-table write-only transaction (`runs` + `intents` + `calls`) is atomic. | Confirms the protocol's two-transaction model: read at `read_at`, then record. A run that lands already invalid is simply due again. |
+| F7 | A transaction whose first statement is a bare `SELECT mz_now()` runs on `mz_catalog_server` (noted in the reference SQL). | The runtime takes `read_at` with a `SELECT` that touches an engine table. |
+| F8 | Materialize does not infer array parameter types: `= ANY(%s)` fails. | The runtime casts explicitly: `= ANY(%s::text[])`. |
+
+## Changes
+
+### D1. Admission is reserve-then-recheck — planned
+
+**Problem.** The runtime admits what its `eligible` `SUBSCRIBE` shows, but that row
+can be stale: an input may have changed between the update being emitted and the
+outbox write. F1 rules out rechecking inside the write.
+
+**Change.** Admission becomes three steps, using strict serializability (each
+statement reads at a timestamp after every write that committed before it):
+
+1. **Reserve.** Insert the outbox `admitted` row. This claims (action, key), so
+   `eligible` stops offering it.
+2. **Recheck.** `SELECT 1 FROM admissible WHERE effect_id = $1`. This read is strictly
+   after the reservation, so it sees every invalidation that committed before it.
+3. **Commit or release.** If admissible, insert `admitted_writes` (separately, after
+   the recheck, so a released reservation never flickers its prediction into
+   `current`), then call `/act`. If not admissible, insert a `released` outbox row.
+   Nothing ran, and the effect may become eligible again.
+
+The remaining window runs from the recheck to the `/act` call. That is the point of
+no return, measured in milliseconds, not in `SUBSCRIBE` delivery latency.
+
+**SQL.**
+- New view `admissible`: `eligible` without its "key already in the outbox" clause.
+- New outbox state `released`, with `effect_state` keeping its latest-row-wins rule.
+- New view `claims`: (action, key) pairs held by an outbox row whose effect is not
+  `released`. Every `EXISTS (SELECT FROM outbox o WHERE o.action = … AND o.key = …)`
+  in `effect_status`, `eligible`, `conflicts`, `held` and `retired_runs` reads
+  `claims` instead, so a released reservation frees the key.
+- `effect_status` never reports `released`. A released effect has no final
+  `outcome:` and its emitter keeps waiting, which is correct: it was never run.
+
+Verified by `test_reserve_then_recheck_closes_the_admission_gap` and
+`test_reserve_then_recheck_admits_a_valid_effect`.
+
+**Scope.** One runtime at a time (decision 2026-11-05), so no admitter contention.
+For later reference: with several runtimes, the rule "a reservation wins only if it
+is the sole live reservation for its key at recheck" gives at most one winner.
+Ordering by `now()` does not, because `now()` is not commit order; a test showed two
+winners that way. The sole-reservation rule can livelock with zero winners, so it
+needs jitter.
+
+### D2. Rolled-back runs leave the approvals queue at once — planned
+
+`approvals` adds `AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)`.
+A request disappears the moment its premises break, not when the re-run lands.
+If the re-run asks again with the same material fields (same fingerprint, §7.2),
+the request reappears, and an answer already given still counts.
+
+### D3. Steps — planned
+
+From `PLAN.md` ("SQL changes for steps"):
+
+- `runs` gains `step`. "Latest" is per (workflow, case, step) in `latest`,
+  `live_intents`, `stale_runs`, `retired_runs` and `case_results`.
+- New table `steps (workflow, step, after)`, written by deploy from manifests.
+- `due` gets a per-step arm: a step is due when its upstream `output:` key is
+  present and it has no run. The rollback arm is per step.
+- Upstream re-decision holds downstream steps: a per-case analogue of
+  `waiting_on_ancestor` keeps downstream steps out of `due`, their effects out of
+  `eligible`, and their approvals out of `approvals`.
+- `finished` is per case. `ctx.finish()` in any step ends the reads of every step.
+- Children are emitted by step runs. The `cases` recursion joins through the
+  per-step latest run.
+
+### D4. Protocol keys — planned
+
+From `docs/protocol.md` (S1–S8):
+
+- S1: new `output:<wf>/<case>/<step>` arm, from the latest done run per step.
+- S2: `row:case/<wf>|<case>/input` becomes `input:<wf>/<case>`.
+- S3: `row:event_log/…/events` becomes `events:<wf>/<case>/<name>`.
+- S4: `valid_responses` loses the "later call with the same name" rule. Approval
+  identity carries the material fields instead.
+- S5: every generated ID component is escaped
+  (`replace(replace(replace(x,'%','%25'),'/','%2F'),'|','%7C')`), and single-row
+  views use the ID `_`.
+- S6: timer, deadline and race keys gain a `<step>` component.
+- S7: the runtime computes `intents.ready_at` with carry-forward. No SQL change.
+- S8: a child result comes from the run that finished the case.
+
+### D5. Generated arms — planned
+
+`world` and the first arm of `cases` are generated from manifests (Phase 2). The
+example tables (`tickets`, `orders`, `payment_state`, `refund_policy`) leave the
+engine file.
