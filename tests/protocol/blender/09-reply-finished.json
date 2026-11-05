@@ -1,0 +1,56 @@
+{
+  "kind": "invoke",
+  "description": "outcome:<email> = confirmed broke the read. ctx.confirmed is a hit; the step finishes the case.",
+  "request": {
+    "protocol": 0,
+    "invocation_id": "a2a38a10-7635-5716-b74c-8e1b04e11672",
+    "round": 1,
+    "code_version": "2026-11-05.1",
+    "workflow": "order_exception",
+    "case_id": "case-3",
+    "step": "reply",
+    "reason": "read outcome:a9b1ca05c823a32d00069c6bf1ca8c16",
+    "read_at": 1793905266000,
+    "snapshot": {
+      "values": {
+        "output:order_exception/case-3/resolve": {
+          "kind": "reply_only",
+          "amount_cents": 0,
+          "rationale": "a chargeback is in progress"
+        },
+        "row:support.open_tickets/case-3/channel": "email",
+        "row:support.open_tickets/case-3/customer_id": "cust-9",
+        "result:1f0005ee7aadb8e27e7b58f4774c808f": {
+          "result": "We can't issue a refund while a chargeback is open with your bank.",
+          "error": null
+        },
+        "outcome:a9b1ca05c823a32d00069c6bf1ca8c16": "confirmed"
+      }
+    },
+    "models": {
+      "default": "fake-1"
+    }
+  },
+  "response": {
+    "protocol": 0,
+    "status": "done",
+    "reads": [
+      {
+        "key": "output:order_exception/case-3/resolve"
+      },
+      {
+        "key": "row:support.open_tickets/case-3/channel"
+      },
+      {
+        "key": "row:support.open_tickets/case-3/customer_id"
+      },
+      {
+        "key": "result:1f0005ee7aadb8e27e7b58f4774c808f"
+      },
+      {
+        "key": "outcome:a9b1ca05c823a32d00069c6bf1ca8c16"
+      }
+    ],
+    "finished": true
+  }
+}

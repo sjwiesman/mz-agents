@@ -1,0 +1,192 @@
+# mz-agents implementation plan
+
+Sources, in order of authority:
+
+1. Notion: "Durable Workflows as SQL" (engine semantics and the full SQL appendix).
+   Same SQL as `~/materialize/tmp/durable-workflows.sql`.
+2. SDK walkthrough artifact (target API surface).
+3. `~/materialize/misc/agents-poc` (older Phase 0 prototype; reuse structure, not schema).
+4. `~/materialize/tmp/durable-workflows-logistics.{md,sql}` (second use case).
+
+## Decisions (2026-11-05)
+
+| Topic | Decision |
+|---|---|
+| Workflow shape | Steps (`@wf.step(after=...)`) from v1. SQL changes this needs are recorded below. |
+| Topology | Split from day one: a **runtime** process that talks to Materialize, and a stateless **SDK endpoint** (user code) that it pushes to over HTTP. The endpoint never connects to Materialize. |
+| Testing | pytest against the Materialize emulator in Docker. Notion scenarios become tests. In-memory `Simulation` is deferred. |
+| Models | Pluggable backend interface on the runtime. Only a deterministic fake for now. |
+
+## Architecture
+
+```
+            SUBSCRIBE claimable / open_calls / eligible / approvals
+ Materialize ─────────────────────────────────────────────▶ runtime (mz-agents run)
+     ▲                                                        │   │   │
+     │ INSERT runs, intents, calls, results, outbox, ...      │   │   └─ model backends (fake)
+     └────────────────────────────────────────────────────────┘   │
+                                         POST /invoke /tool /act  ▼
+                                                   SDK endpoint (user workflows, stateless)
+```
+
+- **Everything a step can know is a key in `current`.** World fields, results, timers,
+  outcomes and step outputs all use this one representation. An invocation ships a
+  **snapshot**: the values of the keys the step read last time, all read at one
+  timestamp (`read_at`).
+- **A read missing from the snapshot ends the round.** The endpoint returns the
+  missing keys, the runtime fetches them at the same `read_at`, and invokes again.
+  Every round of one invocation reads at one timestamp, inside one held read
+  transaction. When there are too many rounds, the invocation restarts at a fresh
+  timestamp.
+- **The endpoint is a pure function** from an invocation to an emission, as in
+  agents-poc `handle_invoke`. Tools and actions run in the endpoint. Model calls run
+  in the runtime's backends.
+
+### Wire protocol
+
+Specified in `docs/protocol.md` (Phase 0).
+
+## Repository layout
+
+```
+pyproject.toml              uv, Python 3.13, package mz_agents
+src/mz_agents/
+  sdk/        Workflow, view, cases, step, action, tool, Ctx, fingerprints, errors
+  endpoint/   ASGI app serving /manifest /invoke /tool /act; serve()
+  protocol.py the wire types shared by both sides
+  runtime/
+    sql/      engine SQL templates (shared views), versioned
+    schema.py generates world, cases and steps arms from manifests
+    loops/    invoker, caller (open_calls), admitter, executor, maintenance
+    models/   Backend interface and a fake backend
+    db.py     psycopg connections, SUBSCRIBE helpers
+  client.py   application-side: start, signal, cancel, respond to approvals
+  cli.py      mz-agents deploy | reset | sql | run | serve
+tests/        emulator fixture and scenario tests
+examples/     order_exception, container_rebooking, ...
+docs/sql-deltas.md   every change from the Notion SQL, with its reason
+```
+
+## Phases
+
+Each phase ends with passing tests against the emulator.
+
+### Phase 0: runtime ↔ SDK protocol spec — done (2026-11-05)
+Write the contract between the runtime and the SDK endpoint before building either
+side. Deliverables: `docs/protocol.md`, `src/mz_agents/protocol.py` (pydantic models,
+with a JSON Schema generated from them), and golden request/response fixtures in
+`tests/protocol/` that both sides test against.
+
+The spec covers:
+- **Transport.** HTTP and JSON; a protocol version header and negotiation; auth
+  (a shared secret now, mTLS later); timeouts, and which calls are safe for the
+  runtime to retry.
+- **`/manifest`.** Workflows, steps and their `after` edges, views (relation, key,
+  columns), case sources, actions (key, settle, writes, idempotency class), tools
+  (name, version, retry), code_version. How the runtime turns a manifest into DDL,
+  and what happens when a manifest changes.
+- **`/invoke` and the round loop.** `read_at`, the snapshot and missing keys, the
+  round limit and restart, the `reason` field, and the determinism rules the SDK
+  must follow (ctx.now, no I/O outside ctx).
+- **The key grammar.** `row:`, `result:`, `output:`, `after:`, `before:`, `race:`,
+  `outcome:`, `orphans:`, `version:`, with how each one is encoded and escaped.
+- **Emission types.** Field-by-field: reads (key, val, fire_at, ref), calls, effects
+  (effect_id, action, key, args, settle, predicted writes), approvals (identity,
+  material, show, queue, timeout), children, output, finished, logs.
+- **Identity derivations.** Canonical JSON, then call fingerprints, effect_ids and
+  idempotency keys (including `issue`). Which side computes each, and which side
+  checks it.
+- **Value encoding.** Datetimes, decimals, `mz_timestamp` as epoch milliseconds,
+  NULL vs absent vs JSON null.
+- **`/tool` and `/act`.** Request and result types; the error model (retryable,
+  permanent, unknown outcome) and how each maps to `results` and `outbox` states.
+- **Failures.** A user-code exception is a failed run. An unreachable or timed-out
+  endpoint records nothing and is retried. A malformed response is a protocol error.
+- **Worked trace.** The refund case end to end: every request and response from the
+  new ticket through the chargeback to the reply email.
+
+Exit: the spec is reviewed, the fixtures validate against the models, and nothing
+is left open that Phases 3 and 4 need.
+
+### Phase 1: engine checks
+- Docker emulator fixture. Load the Notion SQL unchanged and replay its scenarios
+  by hand-writing runs and intents (as the logistics doc did).
+- **Admission atomicity.** Check whether `INSERT INTO outbox SELECT ... FROM eligible WHERE effect_id = $1`
+  is accepted (it may reject `mz_now()` in the view) and serialized. If it is, admission
+  re-checks eligibility at the write timestamp, which closes the gap. If not, design
+  an alternative and record it.
+- A multi-table write transaction (`runs` + `intents` + `calls` in one transaction).
+- A read transaction held across rounds: how long it can be held, and its interaction
+  with `SUBSCRIBE` on the same cluster.
+
+### Phase 2: schema plus steps
+- Port the Notion SQL into templates. Generate the `world` arms, the first arm of
+  `cases`, and the `steps` table from manifests.
+- Make the step changes listed under "SQL changes for steps" below.
+- `mz-agents sql | deploy | reset`.
+
+### Phase 3: SDK and endpoint
+- Declarations: `Workflow`, `wf.view`, `wf.cases`, `wf.step(after=)`, `@action`
+  (`key`, `settle`, `writes`), `@tool` (`name`, `version`, `retry`).
+- `Ctx`: `read`, `case`, `model`, `tool`, `all`, `approval`, `act`, `confirmed`,
+  `sleep`, `child`, `finish`, `now`, `key`, `log`.
+- Suspension is a `BaseException`. Fingerprints come from content plus case. Typed
+  projections of reads. Pydantic models for outputs and arguments.
+- An ASGI endpoint, plus unit tests of `handle_invoke` with no database.
+
+### Phase 4: runtime
+- Invoker on `claimable` (leases), including the snapshot and missing-key loop.
+- Caller on `open_calls`: model backends, and `/tool` on the endpoint.
+- Admitter on `eligible`, then an executor that calls `/act` with idempotency keys
+  and handles the `unknown` state and the `admitted_writes` predictions.
+- Approvals queue and `client.respond(...)`. Maintenance deletes on a timer.
+- Kill-mid-run, mid-call and mid-effect recovery tests.
+
+### Phase 5: examples
+- `order_exception`: the refund agent, as a step chain.
+- `container_rebooking`: from the logistics doc.
+- A small tool-using agent loop.
+
+### Phase 6: the rest of the walkthrough
+- `@action.confirmed` and `hold_while` checks, budgets, `revisit`,
+  `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
+  canary, `Simulation`, and a real model backend.
+
+## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
+
+1. **Runs are per step.** `runs` gains `step`. `latest` becomes
+   `DISTINCT ON (workflow, case_id, step)`. `live_intents`, `stale_runs`,
+   `retired_runs` and `case_results` are keyed the same way.
+2. **A `steps` table** `(workflow, step, after)` written by deploy from the manifest.
+   The first step has `after IS NULL`.
+3. **Step input is a read.** A step with `after = x` reads
+   `output:<wf>/<case>/<x>`, defined in `current_base` as the output of the latest
+   *done* run of x. A re-run of x that suspends therefore does not make its
+   downstream flicker. This is the same rule the Notion SQL uses for child results.
+4. **Step existence in `due`.** A new arm: x's output exists and the step has no
+   run. Rollback arms are per step.
+5. **An upstream step being re-decided holds downstream effects and approvals.** A
+   per-case analogue of `waiting_on_ancestor`: while any upstream step's latest run
+   is in `rollback` or pending, downstream effects are not `eligible`, downstream
+   approvals leave the queue, and downstream steps are not due.
+6. **`finished` is per case.** `ctx.finish()` in any step finishes the case, so the
+   reads of all its steps stop counting.
+7. **Approval identity is `(workflow, case, step, name)`.** The fingerprint covers
+   the material fields only. `show` is stored apart, so a reworded rationale does
+   not void a decision. This replaces the "later call with the same name" rule in
+   `valid_responses`.
+8. **Named sleeps get a stable deadline.** The timer key becomes
+   `after:<wf>/<case>/<step>/<name>`. Its `fire_at` is fixed the first time the
+   step reaches it: the runtime carries it forward from the previous run's intent
+   (or a `timers` table), so re-runs don't push it back.
+9. **Children are emitted by step runs.** The `cases` recursion joins child intents
+   through the per-step `latest`. `ancestors` stays per case.
+
+## Open questions
+- `writes=` (Notion, predicts the value) vs `affects=` (walkthrough, reads as of
+  admission). Starting with `writes=`.
+- Meaning of `confirmed`: the outbox outcome (Notion) or a world check
+  (walkthrough). Starting with the outbox outcome, adding `@confirmed` in Phase 6.
+- Branching DAGs vs chains: `after=` takes one parent in v1, so steps form a tree.
+- Multiple runtimes: admission serialization and fencing. A single runtime plus
+  leases in v1.

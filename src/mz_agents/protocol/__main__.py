@@ -1,0 +1,29 @@
+"""`python -m mz_agents.protocol` prints the JSON Schema of every protocol message."""
+
+from __future__ import annotations
+
+import json
+
+from pydantic.json_schema import models_json_schema
+
+from mz_agents.protocol.models import (
+    ActFailure,
+    ActRequest,
+    HttpError,
+    InvokeRequest,
+    InvokeResponse,
+    Manifest,
+    Ok,
+    ToolFailure,
+    ToolRequest,
+)
+
+
+def schema() -> dict:
+    models = [Manifest, InvokeRequest, InvokeResponse, ToolRequest, ActRequest, Ok, ToolFailure, ActFailure, HttpError]
+    _, top = models_json_schema([(m, "validation") for m in models], title="mz-agents protocol v0", by_alias=True)
+    return top
+
+
+if __name__ == "__main__":
+    print(json.dumps(schema(), indent=2, sort_keys=True))

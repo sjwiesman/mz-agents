@@ -1,0 +1,1293 @@
+{
+  "$defs": {
+    "ActFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "retryable",
+            "permanent",
+            "unknown"
+          ],
+          "title": "Class",
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        "status": {
+          "const": "error",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "class",
+        "error"
+      ],
+      "title": "ActFailure",
+      "type": "object"
+    },
+    "ActRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "args": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "effect_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Effect Id",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "protocol": {
+          "const": 0,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "workflow": {
+          "minLength": 1,
+          "title": "Workflow",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "workflow",
+        "action",
+        "effect_id",
+        "idempotency_key",
+        "args",
+        "attempt"
+      ],
+      "title": "ActRequest",
+      "type": "object"
+    },
+    "ActionDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "args_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Args Schema",
+          "type": "object"
+        },
+        "idempotency": {
+          "discriminator": {
+            "mapping": {
+              "idempotent": "#/$defs/Idempotent",
+              "not_idempotent": "#/$defs/NotIdempotent"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Idempotent"
+            },
+            {
+              "$ref": "#/$defs/NotIdempotent"
+            }
+          ],
+          "title": "Idempotency"
+        },
+        "key": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Key",
+          "type": "array"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryPolicy",
+          "default": {
+            "backoff_ms": 0,
+            "max_attempts": 1
+          }
+        },
+        "settle_ms": {
+          "default": 0,
+          "description": "Milliseconds, or an mz_timestamp in epoch ms",
+          "minimum": 0,
+          "title": "Settle Ms",
+          "type": "integer"
+        },
+        "writes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WriteDecl"
+          },
+          "title": "Writes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "key",
+        "args_schema",
+        "idempotency"
+      ],
+      "title": "ActionDecl",
+      "type": "object"
+    },
+    "Approval": {
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "material": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "queue": {
+          "minLength": 1,
+          "title": "Queue",
+          "type": "string"
+        },
+        "show": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "name",
+        "queue",
+        "show",
+        "material"
+      ],
+      "title": "Approval",
+      "type": "object"
+    },
+    "Call": {
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "model",
+            "tool"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "request": {
+          "discriminator": {
+            "mapping": {
+              "model": "#/$defs/ModelCallRequest",
+              "tool": "#/$defs/ToolCallRequest"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ModelCallRequest"
+            },
+            {
+              "$ref": "#/$defs/ToolCallRequest"
+            }
+          ],
+          "title": "Request"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "kind",
+        "request"
+      ],
+      "title": "Call",
+      "type": "object"
+    },
+    "CasesDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "key": {
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "relation": {
+          "minLength": 1,
+          "title": "Relation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "relation",
+        "key"
+      ],
+      "title": "CasesDecl",
+      "type": "object"
+    },
+    "Child": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "minLength": 1,
+          "title": "Case Id",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "workflow": {
+          "minLength": 1,
+          "title": "Workflow",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow",
+        "case_id"
+      ],
+      "title": "Child",
+      "type": "object"
+    },
+    "Effect": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "args": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "effect_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Effect Id",
+          "type": "string"
+        },
+        "issue": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Issue",
+          "type": "integer"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "effect_id",
+        "action",
+        "key",
+        "args"
+      ],
+      "title": "Effect",
+      "type": "object"
+    },
+    "ErrorInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "default": "",
+          "title": "Message",
+          "type": "string"
+        },
+        "traceback": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Traceback"
+        },
+        "type": {
+          "minLength": 1,
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ErrorInfo",
+      "type": "object"
+    },
+    "HttpError": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/HttpErrorInfo"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "HttpError",
+      "type": "object"
+    },
+    "HttpErrorInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "default": "",
+          "title": "Message",
+          "type": "string"
+        },
+        "supported": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supported"
+        },
+        "type": {
+          "enum": [
+            "protocol_version",
+            "bad_request",
+            "not_found",
+            "code_version",
+            "unauthorized"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "HttpErrorInfo",
+      "type": "object"
+    },
+    "Idempotent": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "idempotent",
+          "title": "Kind",
+          "type": "string"
+        },
+        "ttl_ms": {
+          "description": "Milliseconds, or an mz_timestamp in epoch ms",
+          "minimum": 0,
+          "title": "Ttl Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "ttl_ms"
+      ],
+      "title": "Idempotent",
+      "type": "object"
+    },
+    "InvokeRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "minLength": 1,
+          "title": "Case Id",
+          "type": "string"
+        },
+        "code_version": {
+          "minLength": 1,
+          "title": "Code Version",
+          "type": "string"
+        },
+        "invocation_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "title": "Invocation Id",
+          "type": "string"
+        },
+        "models": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "default": {},
+          "title": "Models",
+          "type": "object"
+        },
+        "protocol": {
+          "const": 0,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "read_at": {
+          "description": "Milliseconds, or an mz_timestamp in epoch ms",
+          "minimum": 0,
+          "title": "Read At",
+          "type": "integer"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "round": {
+          "minimum": 1,
+          "title": "Round",
+          "type": "integer"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/Snapshot"
+        },
+        "step": {
+          "minLength": 1,
+          "title": "Step",
+          "type": "string"
+        },
+        "timers": {
+          "additionalProperties": {
+            "description": "Milliseconds, or an mz_timestamp in epoch ms",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "default": {},
+          "title": "Timers",
+          "type": "object"
+        },
+        "workflow": {
+          "minLength": 1,
+          "title": "Workflow",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "invocation_id",
+        "round",
+        "code_version",
+        "workflow",
+        "case_id",
+        "step",
+        "reason",
+        "read_at",
+        "snapshot"
+      ],
+      "title": "InvokeRequest",
+      "type": "object"
+    },
+    "InvokeResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "approvals": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Approval"
+          },
+          "title": "Approvals",
+          "type": "array"
+        },
+        "calls": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Call"
+          },
+          "title": "Calls",
+          "type": "array"
+        },
+        "children": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Child"
+          },
+          "title": "Children",
+          "type": "array"
+        },
+        "effects": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Effect"
+          },
+          "title": "Effects",
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "finished": {
+          "default": false,
+          "title": "Finished",
+          "type": "boolean"
+        },
+        "logs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LogEntry"
+          },
+          "title": "Logs",
+          "type": "array"
+        },
+        "missing": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing",
+          "type": "array"
+        },
+        "output": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "protocol": {
+          "const": 0,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "reads": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Read"
+          },
+          "title": "Reads",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "needs",
+            "pending",
+            "done",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "writes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Write"
+          },
+          "title": "Writes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "status"
+      ],
+      "title": "InvokeResponse",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "LogEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Fields",
+          "type": "object"
+        },
+        "level": {
+          "default": "info",
+          "enum": [
+            "debug",
+            "info",
+            "warning",
+            "error"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "msg": {
+          "title": "Msg",
+          "type": "string"
+        }
+      },
+      "required": [
+        "msg"
+      ],
+      "title": "LogEntry",
+      "type": "object"
+    },
+    "Manifest": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ActionDecl"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "code_version": {
+          "minLength": 1,
+          "title": "Code Version",
+          "type": "string"
+        },
+        "protocol": {
+          "const": 0,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "sdk": {
+          "$ref": "#/$defs/SdkInfo"
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolDecl"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "workflows": {
+          "items": {
+            "$ref": "#/$defs/WorkflowDecl"
+          },
+          "title": "Workflows",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "sdk",
+        "code_version",
+        "workflows"
+      ],
+      "title": "Manifest",
+      "type": "object"
+    },
+    "ModelCallRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "model",
+          "title": "Kind",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Messages",
+          "type": "array"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "model_version": {
+          "minLength": 1,
+          "title": "Model Version",
+          "type": "string"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Schema"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Params",
+          "type": "object"
+        },
+        "salt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Salt"
+        }
+      },
+      "required": [
+        "kind",
+        "model",
+        "model_version",
+        "messages"
+      ],
+      "title": "ModelCallRequest",
+      "type": "object"
+    },
+    "NotIdempotent": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "not_idempotent",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "NotIdempotent",
+      "type": "object"
+    },
+    "Ok": {
+      "additionalProperties": false,
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "status": {
+          "const": "ok",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "Ok",
+      "type": "object"
+    },
+    "Read": {
+      "additionalProperties": false,
+      "properties": {
+        "fire_at": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fire At"
+        },
+        "key": {
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ref"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "Read",
+      "type": "object"
+    },
+    "RetryPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "backoff_ms": {
+          "default": 0,
+          "description": "Milliseconds, or an mz_timestamp in epoch ms",
+          "minimum": 0,
+          "title": "Backoff Ms",
+          "type": "integer"
+        },
+        "max_attempts": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        }
+      },
+      "title": "RetryPolicy",
+      "type": "object"
+    },
+    "SdkInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "SdkInfo",
+      "type": "object"
+    },
+    "Snapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "absent": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Absent",
+          "type": "array"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "title": "Snapshot",
+      "type": "object"
+    },
+    "StepDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "StepDecl",
+      "type": "object"
+    },
+    "ToolCallRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "fresh_for_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fresh For Ms"
+        },
+        "kind": {
+          "const": "tool",
+          "title": "Kind",
+          "type": "string"
+        },
+        "tool": {
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "tool",
+        "version",
+        "args"
+      ],
+      "title": "ToolCallRequest",
+      "type": "object"
+    },
+    "ToolDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "args_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Args Schema",
+          "type": "object"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "result_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Result Schema",
+          "type": "object"
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryPolicy",
+          "default": {
+            "backoff_ms": 0,
+            "max_attempts": 1
+          }
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "ToolDecl",
+      "type": "object"
+    },
+    "ToolFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "retryable",
+            "permanent"
+          ],
+          "title": "Class",
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        "status": {
+          "const": "error",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "class",
+        "error"
+      ],
+      "title": "ToolFailure",
+      "type": "object"
+    },
+    "ToolRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "protocol": {
+          "const": 0,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "tool": {
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "workflow": {
+          "minLength": 1,
+          "title": "Workflow",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "workflow",
+        "tool",
+        "version",
+        "args",
+        "fingerprint",
+        "attempt"
+      ],
+      "title": "ToolRequest",
+      "type": "object"
+    },
+    "ViewDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Key column, or null for a single-row relation",
+          "title": "Key"
+        },
+        "relation": {
+          "minLength": 1,
+          "title": "Relation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "relation",
+        "key",
+        "columns"
+      ],
+      "title": "ViewDecl",
+      "type": "object"
+    },
+    "WorkflowDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "cases": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CasesDecl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/StepDecl"
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        },
+        "uses": {
+          "$ref": "#/$defs/WorkflowUses",
+          "default": {
+            "actions": [],
+            "children": [],
+            "tools": []
+          }
+        },
+        "views": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ViewDecl"
+          },
+          "title": "Views",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "steps"
+      ],
+      "title": "WorkflowDecl",
+      "type": "object"
+    },
+    "WorkflowUses": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "children": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Children",
+          "type": "array"
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "title": "WorkflowUses",
+      "type": "object"
+    },
+    "Write": {
+      "additionalProperties": false,
+      "properties": {
+        "effect_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Effect Id",
+          "type": "string"
+        },
+        "key": {
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "val": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "required": [
+        "effect_id",
+        "key",
+        "val"
+      ],
+      "title": "Write",
+      "type": "object"
+    },
+    "WriteDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "minLength": 1,
+          "title": "Field",
+          "type": "string"
+        },
+        "key_arg": {
+          "minLength": 1,
+          "title": "Key Arg",
+          "type": "string"
+        },
+        "relation": {
+          "minLength": 1,
+          "title": "Relation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "relation",
+        "key_arg",
+        "field"
+      ],
+      "title": "WriteDecl",
+      "type": "object"
+    }
+  },
+  "title": "mz-agents protocol v0"
+}

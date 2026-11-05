@@ -1,0 +1,173 @@
+{
+  "kind": "manifest",
+  "description": "GET /manifest",
+  "response": {
+    "protocol": 0,
+    "sdk": {
+      "name": "mz-agents-python",
+      "version": "0.0.1"
+    },
+    "code_version": "2026-11-05.1",
+    "workflows": [
+      {
+        "name": "order_exception",
+        "cases": {
+          "relation": "support.open_tickets",
+          "key": "case_id",
+          "columns": [
+            "order_id",
+            "customer_id",
+            "channel",
+            "body"
+          ]
+        },
+        "steps": [
+          {
+            "name": "triage"
+          },
+          {
+            "name": "resolve",
+            "after": "triage"
+          },
+          {
+            "name": "reply",
+            "after": "resolve"
+          }
+        ],
+        "views": [
+          {
+            "relation": "support.orders",
+            "key": "order_id",
+            "columns": [
+              "total_cents",
+              "tracking_no"
+            ]
+          },
+          {
+            "relation": "payments.payment_state",
+            "key": "order_id",
+            "columns": [
+              "refunded_cents",
+              "open_chargeback"
+            ]
+          },
+          {
+            "relation": "support.refund_policy",
+            "key": null,
+            "columns": [
+              "auto_limit_cents"
+            ]
+          }
+        ],
+        "uses": {
+          "actions": [
+            "payments.refund",
+            "email.send"
+          ],
+          "tools": [
+            "carrier.track"
+          ]
+        }
+      }
+    ],
+    "actions": [
+      {
+        "name": "payments.refund",
+        "key": [
+          "order_id"
+        ],
+        "args_schema": {
+          "type": "object",
+          "properties": {
+            "order_id": {
+              "type": "string"
+            },
+            "amount_cents": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "order_id",
+            "amount_cents"
+          ]
+        },
+        "settle_ms": 8000,
+        "writes": [
+          {
+            "relation": "payments.payment_state",
+            "key_arg": "order_id",
+            "field": "refunded_cents"
+          }
+        ],
+        "idempotency": {
+          "kind": "idempotent",
+          "ttl_ms": 86400000
+        },
+        "retry": {
+          "max_attempts": 5,
+          "backoff_ms": 2000
+        }
+      },
+      {
+        "name": "email.send",
+        "key": [
+          "case_id",
+          "purpose"
+        ],
+        "args_schema": {
+          "type": "object",
+          "properties": {
+            "case_id": {
+              "type": "string"
+            },
+            "purpose": {
+              "type": "string"
+            },
+            "customer_id": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "purpose",
+            "customer_id",
+            "body"
+          ]
+        },
+        "settle_ms": 2000,
+        "idempotency": {
+          "kind": "not_idempotent"
+        }
+      }
+    ],
+    "tools": [
+      {
+        "name": "carrier.track",
+        "version": "2",
+        "args_schema": {
+          "type": "array",
+          "items": [
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "result_schema": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string"
+            }
+          }
+        },
+        "retry": {
+          "max_attempts": 3,
+          "backoff_ms": 1000
+        }
+      }
+    ]
+  }
+}

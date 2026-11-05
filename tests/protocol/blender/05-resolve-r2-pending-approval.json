@@ -1,0 +1,100 @@
+{
+  "kind": "invoke",
+  "description": "Second invocation of resolve (the decide answer has landed); round 1 asked for the approval keys. $300 is over the $200 limit, so the step asks a person, with a 4h timeout.",
+  "request": {
+    "protocol": 0,
+    "invocation_id": "82575126-8134-546d-87f9-a150e6303e45",
+    "round": 2,
+    "code_version": "2026-11-05.1",
+    "workflow": "order_exception",
+    "case_id": "case-3",
+    "step": "resolve",
+    "reason": "read result:6bddee8c2486621f9114078cb69c159b",
+    "read_at": 1793905204000,
+    "snapshot": {
+      "values": {
+        "output:order_exception/case-3/triage": {
+          "order_id": "o-3",
+          "total_cents": 30000,
+          "intent": {
+            "kind": "damaged",
+            "claims": [
+              "arrived broken"
+            ]
+          }
+        },
+        "row:payments.payment_state/o-3/refunded_cents": 0,
+        "row:payments.payment_state/o-3/open_chargeback": false,
+        "row:support.refund_policy/_/auto_limit_cents": 20000,
+        "result:6bddee8c2486621f9114078cb69c159b": {
+          "result": {
+            "kind": "refund",
+            "amount_cents": 30000,
+            "rationale": "damaged on arrival"
+          },
+          "error": null
+        }
+      },
+      "absent": [
+        "result:b04b74c1812bbc64975cf3fdcf23f46a",
+        "race:order_exception/case-3/resolve/refund"
+      ]
+    },
+    "models": {
+      "default": "fake-1"
+    }
+  },
+  "response": {
+    "protocol": 0,
+    "status": "pending",
+    "reads": [
+      {
+        "key": "output:order_exception/case-3/triage"
+      },
+      {
+        "key": "row:payments.payment_state/o-3/refunded_cents"
+      },
+      {
+        "key": "row:payments.payment_state/o-3/open_chargeback"
+      },
+      {
+        "key": "row:support.refund_policy/_/auto_limit_cents"
+      },
+      {
+        "key": "result:6bddee8c2486621f9114078cb69c159b"
+      },
+      {
+        "key": "result:b04b74c1812bbc64975cf3fdcf23f46a"
+      },
+      {
+        "key": "race:order_exception/case-3/resolve/refund",
+        "fire_at": 1793919604000,
+        "ref": "result:b04b74c1812bbc64975cf3fdcf23f46a"
+      }
+    ],
+    "approvals": [
+      {
+        "fingerprint": "b04b74c1812bbc64975cf3fdcf23f46a",
+        "name": "refund",
+        "queue": "refunds",
+        "show": {
+          "kind": "refund",
+          "amount_cents": 30000,
+          "rationale": "damaged on arrival"
+        },
+        "material": {
+          "kind": "refund",
+          "amount_cents": 30000
+        }
+      }
+    ],
+    "logs": [
+      {
+        "msg": "awaiting approval",
+        "fields": {
+          "amount_cents": 30000
+        }
+      }
+    ]
+  }
+}

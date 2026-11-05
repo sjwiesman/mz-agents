@@ -1,0 +1,87 @@
+{
+  "kind": "invoke",
+  "description": "A $40 refund under the auto limit. The effect carries a predicted write of refunded_cents, whose current value is read first so that it is a premise (§7.4).",
+  "request": {
+    "protocol": 0,
+    "invocation_id": "ffde78af-43e1-5fb0-86b4-1a630fb1c95a",
+    "round": 1,
+    "code_version": "2026-11-05.1",
+    "workflow": "order_exception",
+    "case_id": "case-4",
+    "step": "resolve",
+    "reason": "read result:f85a93a77218b005a5100f96ec532d40",
+    "read_at": 1793905290000,
+    "snapshot": {
+      "values": {
+        "output:order_exception/case-4/triage": {
+          "order_id": "o-4",
+          "total_cents": 9000,
+          "intent": {
+            "kind": "damaged",
+            "claims": [
+              "arrived broken"
+            ]
+          }
+        },
+        "row:payments.payment_state/o-4/refunded_cents": 0,
+        "row:payments.payment_state/o-4/open_chargeback": false,
+        "row:support.refund_policy/_/auto_limit_cents": 20000,
+        "result:f85a93a77218b005a5100f96ec532d40": {
+          "result": {
+            "kind": "refund",
+            "amount_cents": 4000
+          },
+          "error": null
+        }
+      },
+      "absent": [
+        "outcome:bf66dae44bedee14758aa5c9d8e0f406"
+      ]
+    },
+    "models": {
+      "default": "fake-1"
+    }
+  },
+  "response": {
+    "protocol": 0,
+    "status": "pending",
+    "reads": [
+      {
+        "key": "output:order_exception/case-4/triage"
+      },
+      {
+        "key": "row:payments.payment_state/o-4/refunded_cents"
+      },
+      {
+        "key": "row:payments.payment_state/o-4/open_chargeback"
+      },
+      {
+        "key": "row:support.refund_policy/_/auto_limit_cents"
+      },
+      {
+        "key": "result:f85a93a77218b005a5100f96ec532d40"
+      },
+      {
+        "key": "outcome:bf66dae44bedee14758aa5c9d8e0f406"
+      }
+    ],
+    "effects": [
+      {
+        "effect_id": "bf66dae44bedee14758aa5c9d8e0f406",
+        "action": "payments.refund",
+        "key": "[\"o-4\"]",
+        "args": {
+          "order_id": "o-4",
+          "amount_cents": 4000
+        }
+      }
+    ],
+    "writes": [
+      {
+        "effect_id": "bf66dae44bedee14758aa5c9d8e0f406",
+        "key": "row:payments.payment_state/o-4/refunded_cents",
+        "val": 4000
+      }
+    ]
+  }
+}

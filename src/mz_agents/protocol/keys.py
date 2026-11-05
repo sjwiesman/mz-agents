@@ -1,0 +1,135 @@
+"""The key grammar (protocol §6): building, escaping and parsing keys."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+# Single-row views (key=None) use this row ID.
+SINGLE_ROW_ID = "_"
+
+# Ordered so that the longer `result:case:` prefix is tried before `result:`.
+PREFIXES = (
+    "result:case:",
+    "row:",
+    "input:",
+    "output:",
+    "result:",
+    "after:",
+    "before:",
+    "race:",
+    "outcome:",
+    "events:",
+    "orphans:",
+    "version:",
+)
+
+# The number of components each prefix takes.
+_ARITY = {
+    "result:case:": 2,
+    "row:": 3,
+    "input:": 2,
+    "output:": 3,
+    "result:": 1,
+    "after:": 4,
+    "before:": 4,
+    "race:": 4,
+    "outcome:": 1,
+    "events:": 3,
+    "orphans:": 2,
+    "version:": 2,
+}
+
+# Keys whose reads carry `fire_at`; `race:` reads also carry `ref`.
+TIMED_PREFIXES = ("after:", "before:", "race:")
+
+
+class InvalidKey(ValueError):
+    """A string is not a valid key."""
+
+
+def escape(component: str) -> str:
+    """Percent-encodes exactly `%`, `/` and `|`. Mirrors the SQL expression in §6.1."""
+    return component.replace("%", "%25").replace("/", "%2F").replace("|", "%7C")
+
+
+def unescape(component: str) -> str:
+    return component.replace("%2F", "/").replace("%7C", "|").replace("%25", "%")
+
+
+def _build(prefix: str, *components: str) -> str:
+    return prefix + "/".join(escape(str(c)) for c in components)
+
+
+def row_key(relation: str, row_id: str | None, field: str) -> str:
+    return _build("row:", relation, SINGLE_ROW_ID if row_id is None else row_id, field)
+
+
+def input_key(workflow: str, case_id: str) -> str:
+    return _build("input:", workflow, case_id)
+
+
+def output_key(workflow: str, case_id: str, step: str) -> str:
+    return _build("output:", workflow, case_id, step)
+
+
+def result_key(fingerprint: str) -> str:
+    return _build("result:", fingerprint)
+
+
+def child_result_key(workflow: str, case_id: str) -> str:
+    return _build("result:case:", workflow, case_id)
+
+
+def after_key(workflow: str, case_id: str, step: str, name: str) -> str:
+    return _build("after:", workflow, case_id, step, name)
+
+
+def before_key(workflow: str, case_id: str, step: str, name: str) -> str:
+    return _build("before:", workflow, case_id, step, name)
+
+
+def race_key(workflow: str, case_id: str, step: str, name: str) -> str:
+    return _build("race:", workflow, case_id, step, name)
+
+
+def confirm_race_name(effect_id: str) -> str:
+    """The race name `ctx.confirmed(..., timeout=)` uses (§6.3)."""
+    return f"confirm:{effect_id}"
+
+
+def outcome_key(effect_id: str) -> str:
+    return _build("outcome:", effect_id)
+
+
+def events_key(workflow: str, case_id: str, name: str) -> str:
+    return _build("events:", workflow, case_id, name)
+
+
+def orphans_key(workflow: str, case_id: str) -> str:
+    return _build("orphans:", workflow, case_id)
+
+
+def version_key(workflow: str, case_id: str) -> str:
+    return _build("version:", workflow, case_id)
+
+
+@dataclass(frozen=True)
+class ParsedKey:
+    prefix: str
+    components: tuple[str, ...]
+
+
+def parse_key(key: str) -> ParsedKey:
+    """Splits a key into its prefix and unescaped components."""
+    for prefix in PREFIXES:
+        if key.startswith(prefix):
+            rest = key[len(prefix):]
+            parts = rest.split("/")
+            if len(parts) != _ARITY[prefix] or any(p == "" for p in parts):
+                raise InvalidKey(f"{key!r}: {prefix} takes {_ARITY[prefix]} non-empty components")
+            return ParsedKey(prefix, tuple(unescape(p) for p in parts))
+    raise InvalidKey(f"{key!r} has no known prefix")
+
+
+def is_timed(key: str) -> bool:
+    return key.startswith(TIMED_PREFIXES)

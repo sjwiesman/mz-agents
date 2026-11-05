@@ -1,0 +1,34 @@
+{
+  "kind": "invoke",
+  "description": "New case. Warm snapshot is the case row. ctx.read(orders) misses: needs.",
+  "request": {
+    "protocol": 0,
+    "invocation_id": "58343050-1ea7-56c5-add8-3fc50b8d8a23",
+    "round": 1,
+    "code_version": "2026-11-05.1",
+    "workflow": "order_exception",
+    "case_id": "case-3",
+    "step": "triage",
+    "reason": "new case",
+    "read_at": 1793905200000,
+    "snapshot": {
+      "values": {
+        "row:support.open_tickets/case-3/order_id": "o-3",
+        "row:support.open_tickets/case-3/customer_id": "cust-9",
+        "row:support.open_tickets/case-3/channel": "email",
+        "row:support.open_tickets/case-3/body": "My blender arrived broken"
+      }
+    },
+    "models": {
+      "default": "fake-1"
+    }
+  },
+  "response": {
+    "protocol": 0,
+    "status": "needs",
+    "missing": [
+      "row:support.orders/o-3/total_cents",
+      "row:support.orders/o-3/tracking_no"
+    ]
+  }
+}
