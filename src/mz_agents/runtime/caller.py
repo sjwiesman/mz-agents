@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 import httpx
+import jsonschema
 import psycopg
 
 from mz_agents.protocol import ModelCallRequest, Ok, ToolCallRequest, ToolRequest
@@ -48,10 +49,18 @@ class Caller:
             # Answering would record a result for a version this runtime does not run.
             raise RuntimeError(f"call wants {req.model}@{req.model_version}, runtime has {model.version}")
         try:
-            return await model.backend.complete(req), None, None
+            answer = await model.backend.complete(req)
         except Exception as e:  # noqa: BLE001 - recorded as the call's error; the step sees ModelError
             log.warning("model %s failed: %s", req.model, e)
             return None, f"{type(e).__name__}: {e}", None
+        if req.output_schema is not None:
+            # Protocol §8.4: an answer that does not fit the schema is recorded as an error.
+            try:
+                jsonschema.validate(answer, req.output_schema)
+            except jsonschema.ValidationError as e:
+                log.warning("model %s answered outside its schema: %s", req.model, e.message)
+                return None, f"ModelOutputInvalid: {e.message}", None
+        return answer, None, None
 
     async def _tool(self, workflow: str, fingerprint: str, req: ToolCallRequest) -> tuple[Any, str | None, int | None]:
         decl, client = self.registry.tool(req.tool, req.version)

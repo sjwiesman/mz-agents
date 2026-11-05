@@ -5,7 +5,8 @@
     mz-agents maintain [--url URL] [--schema agents] MANIFEST...
     mz-agents reset    [--url URL] [--schema agents] --yes
     mz-agents serve    module:ENDPOINT [--host H] [--port P]
-    mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--model ALIAS@VERSION=module:attr]... [--deploy]
+    mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--model ALIAS@VERSION=module:attr]...
+                       [--claude ALIAS[=MODEL[@EFFORT]]]... [--deploy]
 
 A MANIFEST is a JSON file or an SDK endpoint URL (its /manifest is fetched).
 --url defaults to $MZ_URL.
@@ -125,6 +126,14 @@ def _model(spec: str):
     return Model(alias, version, backend)
 
 
+def _claude(spec: str):
+    from mz_agents.runtime.anthropic_backend import DEFAULT_MODEL, claude
+
+    alias, _, rest = spec.partition("=")
+    model, _, effort = (rest or DEFAULT_MODEL).partition("@")
+    return claude(alias, model or DEFAULT_MODEL, effort=effort or "medium")
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     import asyncio
     import logging
@@ -140,7 +149,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     config = RuntimeConfig(
         url=args.url, schema=args.schema, deploy=args.deploy, concurrency=args.concurrency,
         endpoints=[EndpointClient(u, secret=secret) for u in args.endpoint],
-        models=[_model(m) for m in args.model],
+        models=[_model(m) for m in args.model] + [_claude(c) for c in args.claude],
     )
     try:
         asyncio.run(Runtime(config).run())
@@ -188,6 +197,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--endpoint", action="append", required=True, help="SDK endpoint URL (repeatable)")
     p.add_argument("--model", action="append", default=[], metavar="ALIAS@VERSION=module:attr",
                    help="a model backend: an object with async complete(request), or a factory for one")
+    p.add_argument("--claude", action="append", default=[], metavar="ALIAS[=MODEL[@EFFORT]]",
+                   help="a Claude backend, e.g. default=claude-opus-5-5@medium (credentials from the environment)")
     p.add_argument("--deploy", action="store_true", help="deploy the engine from the endpoints' manifests first")
     p.add_argument("--concurrency", type=int, default=16)
     p.add_argument("--log-level", default="info")

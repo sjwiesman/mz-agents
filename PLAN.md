@@ -168,9 +168,7 @@ runtime restart and effect recovery. Decisions made in this phase:
   `admitted_writes`, then execute. Recovery on start rechecks `admitted`
   reservations, retries idempotent `attempting` effects with the same key, and
   marks other `attempting` effects `unknown`.
-- Not yet done: model answers are not validated against `output_schema` (protocol
-  §8.4; the step's own type validation catches bad answers, as a failed run), and
-  `ctx.log` entries only go to the runtime's log, not to a table.
+- Not yet done: `ctx.log` entries only go to the runtime's log, not to a table.
 - Invoker on `claimable` (leases), including the snapshot and missing-key loop.
 - Caller on `open_calls`: model backends, and `/tool` on the endpoint.
 - Admitter on `eligible`, then an executor that calls `/act` with idempotency keys
@@ -189,7 +187,14 @@ write-up needs no engine support: it is a user view declared like any other.
 - `container_rebooking`: from the logistics doc.
 - A small tool-using agent loop.
 
-### Phase 6: the rest of the walkthrough
+### Phase 6: the rest of the walkthrough — in progress
+Done so far, committed one feature at a time:
+- **Claude backend** (`runtime/anthropic_backend.py`, `mz-agents run --claude`):
+  `claude-opus-5-5` at an explicit effort, structured outputs for typed answers,
+  refusal fallbacks on by default. The model version (`claude-opus-5-5@medium`)
+  is in every fingerprint. Tested against a mocked Messages API; no live
+  credentials were available. The runtime now validates every model answer
+  against its `output_schema` (protocol §8.4).
 - `@action.confirmed` and `hold_while` checks, budgets, `revisit`,
   `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
   canary, `Simulation`, and a real model backend.
