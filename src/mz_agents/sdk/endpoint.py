@@ -1,0 +1,154 @@
+"""The SDK endpoint: an HTTP service hosting workflow code (protocol §2).
+
+    endpoint = Endpoint([wf], actions=[refund], tools=[track], code_version="v1")
+    serve(endpoint, port=8765)
+
+It never connects to Materialize. The runtime pushes to it.
+"""
+
+from __future__ import annotations
+
+import hmac
+from collections.abc import Sequence
+from importlib.metadata import PackageNotFoundError, version
+from typing import Any
+
+from pydantic import ValidationError
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from mz_agents.protocol.models import (
+    PROTOCOL_HEADER,
+    SUPPORTED_VERSIONS,
+    ActRequest,
+    InvokeRequest,
+    Manifest,
+    SdkInfo,
+    ToolRequest,
+)
+from mz_agents.sdk.declarations import Action, Tool, Workflow
+from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
+
+
+def _sdk_version() -> str:
+    try:
+        return version("mz-agents")
+    except PackageNotFoundError:  # pragma: no cover - running from a source tree
+        return "0.0.0"
+
+
+class Endpoint:
+    """The workflows, actions and tools one code version serves."""
+
+    def __init__(self, workflows: Sequence[Workflow], *, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
+                 code_version: str, secret: str | None = None) -> None:
+        self.workflows = list(workflows)
+        self.actions = list(actions)
+        self.tools = list(tools)
+        self.code_version = code_version
+        self.secret = secret
+        self._manifest: Manifest | None = None
+
+    def workflow(self, name: str) -> Workflow | None:
+        return next((w for w in self.workflows if w.name == name), None)
+
+    def action(self, name: str) -> Action | None:
+        return next((a for a in self.actions if a.name == name), None)
+
+    def tool(self, name: str) -> Tool | None:
+        return next((t for t in self.tools if t.name == name), None)
+
+    def manifest(self) -> Manifest:
+        if self._manifest is None:
+            self._manifest = Manifest(
+                protocol=0,
+                sdk=SdkInfo(name="mz-agents-python", version=_sdk_version()),
+                code_version=self.code_version,
+                workflows=[w.decl(actions=self.actions, tools=self.tools, served=self.workflows)
+                           for w in self.workflows],
+                actions=[a.decl() for a in self.actions],
+                tools=[t.decl() for t in self.tools],
+            )
+        return self._manifest
+
+    def app(self) -> Starlette:
+        return build_app(self)
+
+
+def _error(status: int, type_: str, message: str = "", **extra: Any) -> JSONResponse:
+    return JSONResponse({"error": {"type": type_, "message": message, **extra}}, status_code=status)
+
+
+def _dump(model: Any) -> dict:
+    return model.model_dump(mode="json", by_alias=True)
+
+
+def build_app(endpoint: Endpoint) -> Starlette:
+    def gate(request: Request) -> JSONResponse | None:
+        if request.headers.get(PROTOCOL_HEADER) not in {str(v) for v in SUPPORTED_VERSIONS}:
+            return _error(426, "protocol_version", f"send {PROTOCOL_HEADER}: 0", supported=list(SUPPORTED_VERSIONS))
+        if endpoint.secret is not None:
+            given = request.headers.get("authorization", "")
+            if not hmac.compare_digest(given, f"Bearer {endpoint.secret}"):
+                return _error(401, "unauthorized")
+        return None
+
+    async def parse(request: Request, model: Any) -> Any:
+        try:
+            return model.model_validate(await request.json())
+        except (ValidationError, ValueError) as e:
+            raise _BadRequest(str(e)) from e
+
+    def handler(fn: Any) -> Any:
+        async def wrapped(request: Request) -> JSONResponse:
+            if (refusal := gate(request)) is not None:
+                return refusal
+            try:
+                return JSONResponse(await fn(request))
+            except _BadRequest as e:
+                return _error(400, "bad_request", str(e))
+            except NotFound as e:
+                return _error(404, "not_found", str(e))
+            except VersionMismatch as e:
+                return _error(409, "code_version", str(e))
+
+        return wrapped
+
+    async def manifest(request: Request) -> dict:
+        return _dump(endpoint.manifest())
+
+    async def invoke(request: Request) -> dict:
+        req = await parse(request, InvokeRequest)
+        # Step code is synchronous (ctx never really awaits), so keep it off the event loop.
+        return _dump(await run_in_threadpool(handle_invoke, endpoint, req))
+
+    async def tool(request: Request) -> dict:
+        return _dump(await run_tool(endpoint, await parse(request, ToolRequest)))
+
+    async def act(request: Request) -> dict:
+        return _dump(await run_act(endpoint, await parse(request, ActRequest)))
+
+    async def healthz(request: Request) -> JSONResponse:
+        return JSONResponse({"ok": True})
+
+    return Starlette(routes=[
+        Route("/manifest", handler(manifest), methods=["GET"]),
+        Route("/invoke", handler(invoke), methods=["POST"]),
+        Route("/tool", handler(tool), methods=["POST"]),
+        Route("/act", handler(act), methods=["POST"]),
+        Route("/healthz", healthz, methods=["GET"]),
+    ])
+
+
+class _BadRequest(Exception):
+    pass
+
+
+def serve(endpoint: Endpoint, *, host: str = "127.0.0.1", port: int = 8765) -> None:
+    """Serves the endpoint until interrupted."""
+    import uvicorn
+
+    uvicorn.run(endpoint.app(), host=host, port=port, log_level="warning")

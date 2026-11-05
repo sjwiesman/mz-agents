@@ -1,6 +1,6 @@
 {
   "kind": "invoke",
-  "description": "Second invocation of resolve (the decide answer has landed); round 1 asked for the approval keys. $300 is over the $200 limit, so the step asks a person, with a 4h timeout.",
+  "description": "Second invocation of resolve (the decide answer has landed); round 1 asked for the race key. $300 is over the $200 limit, so the step asks a person, with a 4h timeout: it reads only the race key, whose ref is the answer.",
   "request": {
     "protocol": 0,
     "invocation_id": "82575126-8134-546d-87f9-a150e6303e45",
@@ -9,7 +9,7 @@
     "workflow": "order_exception",
     "case_id": "case-3",
     "step": "resolve",
-    "reason": "read result:6bddee8c2486621f9114078cb69c159b",
+    "reason": "read result:cb4eb841ba4de3636658a83e503d4458",
     "read_at": 1793905204000,
     "snapshot": {
       "values": {
@@ -26,7 +26,7 @@
         "row:payments.payment_state/o-3/refunded_cents": 0,
         "row:payments.payment_state/o-3/open_chargeback": false,
         "row:support.refund_policy/_/auto_limit_cents": 20000,
-        "result:6bddee8c2486621f9114078cb69c159b": {
+        "result:cb4eb841ba4de3636658a83e503d4458": {
           "result": {
             "kind": "refund",
             "amount_cents": 30000,
@@ -36,7 +36,6 @@
         }
       },
       "absent": [
-        "result:b04b74c1812bbc64975cf3fdcf23f46a",
         "race:order_exception/case-3/resolve/refund"
       ]
     },
@@ -61,10 +60,7 @@
         "key": "row:support.refund_policy/_/auto_limit_cents"
       },
       {
-        "key": "result:6bddee8c2486621f9114078cb69c159b"
-      },
-      {
-        "key": "result:b04b74c1812bbc64975cf3fdcf23f46a"
+        "key": "result:cb4eb841ba4de3636658a83e503d4458"
       },
       {
         "key": "race:order_exception/case-3/resolve/refund",

@@ -1,0 +1,304 @@
+"""Declaring workflows, views, steps, actions and tools."""
+
+from __future__ import annotations
+
+import inspect
+import typing
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from mz_agents.protocol.models import (
+    ActionDecl,
+    CasesDecl,
+    RetryPolicy,
+    StepDecl,
+    ToolDecl,
+    ViewDecl,
+    WorkflowDecl,
+    WorkflowUses,
+    WriteDecl,
+)
+from mz_agents.protocol.models import Idempotent as IdempotentDecl
+from mz_agents.protocol.models import NotIdempotent as NotIdempotentDecl
+from mz_agents.sdk.errors import SdkError
+from mz_agents.sdk.jsonable import json_schema
+
+
+def ms(d: timedelta) -> int:
+    return int(d.total_seconds() * 1000)
+
+
+def _hints(fn: Callable) -> dict[str, Any]:
+    try:
+        return typing.get_type_hints(fn)
+    except Exception:  # noqa: BLE001 - unresolvable annotations mean "untyped"
+        return {}
+
+
+def _param_types(fn: Callable) -> list[Any]:
+    hints = _hints(fn)
+    return [hints.get(p.name, inspect.Parameter.empty) for p in inspect.signature(fn).parameters.values()]
+
+
+# --- Policies -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Retry:
+    max_attempts: int = 1
+    backoff: timedelta = timedelta(0)
+
+    def decl(self) -> RetryPolicy:
+        return RetryPolicy(max_attempts=self.max_attempts, backoff_ms=ms(self.backoff))
+
+
+@dataclass(frozen=True)
+class Idempotent:
+    """The target deduplicates by idempotency key for `ttl`, so retries are safe."""
+
+    ttl: timedelta
+
+    def decl(self) -> IdempotentDecl:
+        return IdempotentDecl(kind="idempotent", ttl_ms=ms(self.ttl))
+
+
+@dataclass(frozen=True)
+class NotIdempotent:
+    """Never retried after an unknown outcome; it goes to an operator."""
+
+    def decl(self) -> NotIdempotentDecl:
+        return NotIdempotentDecl(kind="not_idempotent")
+
+
+# --- Views and cases ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class View:
+    """A relation bound for point reads by key. `key=None` binds a single-row relation."""
+
+    relation: str
+    key: str | None
+    columns: tuple[str, ...]
+
+    def decl(self) -> ViewDecl:
+        return ViewDecl(relation=self.relation, key=self.key, columns=list(self.columns))
+
+
+@dataclass(frozen=True)
+class CaseSource:
+    relation: str
+    key: str
+    columns: tuple[str, ...]
+
+    def as_view(self) -> View:
+        return View(self.relation, self.key, self.columns)
+
+
+# --- Actions and tools ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Writes:
+    """A predicted world write of an action (protocol §7.4).
+
+    `value(current, args)` returns the field's value once the action has
+    happened, given its current value (None if absent) and the action's args.
+    """
+
+    view: View
+    key_arg: str
+    field: str
+    value: Callable[[Any, Any], Any]
+
+    def decl(self) -> WriteDecl:
+        return WriteDecl(relation=self.view.relation, key_arg=self.key_arg, field=self.field)
+
+
+class Action:
+    """A side effect. Steps declare it with `ctx.act`; the body runs only after admission."""
+
+    def __init__(self, fn: Callable, name: str, *, key: Sequence[str], args: Any, settle: timedelta,
+                 writes: Sequence[Writes], idempotency: Idempotent | NotIdempotent, retry: Retry) -> None:
+        self.fn = fn
+        self.name = name
+        self.key = tuple(key)
+        types = _param_types(fn)
+        self.args_type = args if args is not None else (types[0] if types else inspect.Parameter.empty)
+        self.settle = settle
+        self.writes = tuple(writes)
+        self.idempotency = idempotency
+        self.retry = retry
+        self.__doc__ = fn.__doc__
+        self.__name__ = fn.__name__
+
+    def decl(self) -> ActionDecl:
+        return ActionDecl(
+            name=self.name,
+            key=list(self.key),
+            args_schema=json_schema(self.args_type) or {"type": "object"},
+            settle_ms=ms(self.settle),
+            writes=[w.decl() for w in self.writes],
+            idempotency=self.idempotency.decl(),
+            retry=self.retry.decl(),
+        )
+
+    def __repr__(self) -> str:
+        return f"<action {self.name}>"
+
+
+def action(
+    name: str,
+    *,
+    key: Sequence[str],
+    args: Any = None,
+    settle: timedelta = timedelta(0),
+    writes: Sequence[Writes] = (),
+    idempotency: Idempotent | NotIdempotent = NotIdempotent(),
+    retry: Retry = Retry(),
+) -> Callable[[Callable], Action]:
+    """Declares an action. The body is `fn(args, idempotency_key)`, sync or async."""
+
+    def wrap(fn: Callable) -> Action:
+        return Action(fn, name, key=key, args=args, settle=settle, writes=writes, idempotency=idempotency, retry=retry)
+
+    return wrap
+
+
+class Tool:
+    """An external read. The body runs in the endpoint on a ledger miss (POST /tool)."""
+
+    def __init__(self, fn: Callable, name: str, *, version: str, retry: Retry) -> None:
+        self.fn = fn
+        self.name = name
+        self.version = version
+        self.retry = retry
+        self.param_types = _param_types(fn)
+        self.result_type = _hints(fn).get("return", inspect.Parameter.empty)
+        self.__doc__ = fn.__doc__
+        self.__name__ = fn.__name__
+
+    def decl(self) -> ToolDecl:
+        return ToolDecl(
+            name=self.name,
+            version=self.version,
+            args_schema={"type": "array", "prefixItems": [json_schema(t) for t in self.param_types]},
+            result_schema=json_schema(self.result_type),
+            retry=self.retry.decl(),
+        )
+
+    def __repr__(self) -> str:
+        return f"<tool {self.name}@{self.version}>"
+
+
+def tool(name: str, *, version: str = "1", retry: Retry = Retry()) -> Callable[[Callable], Tool]:
+    """Declares a tool. Bump `version` when its behavior changes, so old answers stop being reused."""
+
+    def wrap(fn: Callable) -> Tool:
+        return Tool(fn, name, version=version, retry=retry)
+
+    return wrap
+
+
+# --- Workflows and steps ------------------------------------------------------------------
+
+
+class Step:
+    def __init__(self, workflow: Workflow, fn: Callable, after: Step | None) -> None:
+        self.workflow = workflow
+        self.fn = fn
+        self.name = fn.__name__
+        self.after = after
+        types = _param_types(fn)
+        self.input_type = types[1] if len(types) > 1 else inspect.Parameter.empty
+        self.__doc__ = fn.__doc__
+
+    def __repr__(self) -> str:
+        return f"<step {self.workflow.name}.{self.name}>"
+
+
+class Workflow:
+    """A named workflow: where its cases come from, what it reads, and its steps.
+
+    `children` names the workflows this one may start with `ctx.child`. By
+    default it is every other workflow served by the same endpoint.
+    """
+
+    def __init__(self, name: str, *, children: Sequence[str | Workflow] | None = None) -> None:
+        self.name = name
+        self.views: list[View] = []
+        self.case_source: CaseSource | None = None
+        self.steps: list[Step] = []
+        self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
+
+    def view(self, relation: str, *, key: str | None, columns: Sequence[str]) -> View:
+        """Binds a relation for `ctx.read`. Only `columns` can ever be read."""
+        if any(v.relation == relation for v in self.views):
+            raise SdkError(f"{self.name}: view {relation} declared twice")
+        v = View(relation, key, tuple(columns))
+        self.views.append(v)
+        return v
+
+    def cases(self, relation: str, *, key: str, columns: Sequence[str] | None = None) -> None:
+        """Names the relation cases come from: a row appearing starts a case, a row
+        retracting cancels it. `columns` default to the fields of the first step's
+        input type."""
+        self.case_source = CaseSource(relation, key, tuple(columns) if columns is not None else ())
+
+    def step(self, fn: Callable | None = None, *, after: Step | None = None) -> Any:
+        """`@wf.step` declares the first step; `@wf.step(after=x)` one that runs on x's output."""
+
+        def wrap(f: Callable) -> Step:
+            if after is None and any(s.after is None for s in self.steps):
+                raise SdkError(f"{self.name}: only one step may omit after=")
+            if after is not None and after.workflow is not self:
+                raise SdkError(f"{self.name}: after={after!r} belongs to another workflow")
+            if any(s.name == f.__name__ for s in self.steps):
+                raise SdkError(f"{self.name}: step {f.__name__} declared twice")
+            s = Step(self, f, after)
+            self.steps.append(s)
+            return s
+
+        return wrap(fn) if fn is not None else wrap
+
+    def step_named(self, name: str) -> Step | None:
+        return next((s for s in self.steps if s.name == name), None)
+
+    @property
+    def root(self) -> Step:
+        return next(s for s in self.steps if s.after is None)
+
+    def case_columns(self) -> tuple[str, ...]:
+        src = self.case_source
+        if src is None:
+            return ()
+        if src.columns:
+            return src.columns
+        fields = getattr(self.root.input_type, "model_fields", None) or getattr(
+            self.root.input_type, "__dataclass_fields__", None)
+        if not fields:
+            raise SdkError(f"{self.name}: pass columns= to wf.cases, or annotate the first step's input type")
+        return tuple(fields)
+
+    def children(self, served: Sequence[Workflow]) -> list[str]:
+        if self._children is not None:
+            return list(self._children)
+        return [w.name for w in served if w is not self]
+
+    def decl(self, *, actions: Sequence[Action], tools: Sequence[Tool], served: Sequence[Workflow]) -> WorkflowDecl:
+        if not self.steps:
+            raise SdkError(f"workflow {self.name} has no steps")
+        src = self.case_source
+        return WorkflowDecl(
+            name=self.name,
+            cases=None if src is None else CasesDecl(relation=src.relation, key=src.key, columns=list(self.case_columns())),
+            steps=[StepDecl(name=s.name, after=s.after.name if s.after else None) for s in self.steps],
+            views=[v.decl() for v in self.views],
+            uses=WorkflowUses(
+                actions=[a.name for a in actions],
+                tools=[t.name for t in tools],
+                children=self.children(served),
+            ),
+        )

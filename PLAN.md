@@ -129,7 +129,19 @@ Engine SQL in `src/mz_agents/runtime/sql/`, generator in `runtime/schema.py`,
 - Make the step changes listed under "SQL changes for steps" below.
 - `mz-agents sql | deploy | reset`.
 
-### Phase 3: SDK and endpoint
+### Phase 3: SDK and endpoint — done (2026-11-05)
+`src/mz_agents/sdk/`, `mz-agents serve module:ENDPOINT`. The blender workflow
+(`tests/sdk/blender_app.py`) reproduces every invoke fixture exactly
+(`tests/sdk/test_conformance.py`). Decisions made in this phase:
+- A step runs synchronously. Each `await ctx.*` resolves from the snapshot or raises
+  `NeedKeys` or `Suspend` (both `BaseException`). Awaiting anything else fails the run.
+- Only calls whose result is absent are emitted. Effects, approvals and children
+  are emitted on every run that reaches them (protocol §5.2).
+- A timed approval or confirmation reads only its race key.
+- Reads return a `Row` of raw JSON values (open question Q2 stays open). Step
+  inputs and model, tool and child outputs are validated into their annotated types.
+- A workflow's `uses` lists every action and tool of its endpoint. Its children
+  default to the endpoint's other workflows.
 - Declarations: `Workflow`, `wf.view`, `wf.cases`, `wf.step(after=)`, `@action`
   (`key`, `settle`, `writes`), `@tool` (`name`, `version`, `retry`).
 - `Ctx`: `read`, `case`, `model`, `tool`, `all`, `approval`, `act`, `confirmed`,

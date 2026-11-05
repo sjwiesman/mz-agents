@@ -9,7 +9,7 @@
     "workflow": "order_exception",
     "case_id": "case-4",
     "step": "resolve",
-    "reason": "read result:f85a93a77218b005a5100f96ec532d40",
+    "reason": "read result:a86f435c920fee4acc9af2ffa0cf9ee9",
     "read_at": 1793905290000,
     "snapshot": {
       "values": {
@@ -19,17 +19,18 @@
           "intent": {
             "kind": "damaged",
             "claims": [
-              "arrived broken"
+              "lid cracked"
             ]
           }
         },
         "row:payments.payment_state/o-4/refunded_cents": 0,
         "row:payments.payment_state/o-4/open_chargeback": false,
         "row:support.refund_policy/_/auto_limit_cents": 20000,
-        "result:f85a93a77218b005a5100f96ec532d40": {
+        "result:a86f435c920fee4acc9af2ffa0cf9ee9": {
           "result": {
             "kind": "refund",
-            "amount_cents": 4000
+            "amount_cents": 4000,
+            "rationale": "lid cracked"
           },
           "error": null
         }
@@ -59,7 +60,7 @@
         "key": "row:support.refund_policy/_/auto_limit_cents"
       },
       {
-        "key": "result:f85a93a77218b005a5100f96ec532d40"
+        "key": "result:a86f435c920fee4acc9af2ffa0cf9ee9"
       },
       {
         "key": "outcome:bf66dae44bedee14758aa5c9d8e0f406"

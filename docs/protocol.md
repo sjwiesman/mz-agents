@@ -225,7 +225,7 @@ until the step returns, raises, waits, or touches a key it was not given.
       "row:support.refund_policy/_/auto_limit_cents": 20000,
       "result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f": {"result": {"kind": "refund", "amount_cents": 30000}, "error": null}
     },
-    "absent": ["result:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"]
+    "absent": ["race:order_exception/case-3/resolve/refund"]
   },
   "timers": {
     "race:order_exception/case-3/resolve/refund": 1793919600000
@@ -260,7 +260,6 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
     {"key": "row:payments.payment_state/o-3/open_chargeback"},
     {"key": "row:support.refund_policy/_/auto_limit_cents"},
     {"key": "result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f"},
-    {"key": "result:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"},
     {"key": "race:order_exception/case-3/resolve/refund",
      "fire_at": 1793919600000, "ref": "result:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"}
   ],
@@ -295,9 +294,9 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 |---|---|
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
 | `reads` | Every key the step read, deduplicated, in first-read order. `fire_at` is set on `after:`, `before:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
-| `calls` | New or repeated model and tool calls: `{fingerprint, kind, request}` (§7.1). Every awaited call also appears in `reads` as `result:<fingerprint>`. |
+| `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}` (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2). They become `runs.approvals`. |
-| `effects` | Declared effects: `{effect_id, action, key, args, issue}` (§7.3). The runtime computes `ready_at` (§8.1). |
+| `effects` | Every effect the step declared this run, admitted or not: `{effect_id, action, key, args, issue}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
 | `writes` | Predicted world writes of declared effects: `{effect_id, key, val}` (§7.4). |
 | `children` | `{workflow, case_id, input}` (§7.5). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. |
@@ -407,8 +406,9 @@ with exactly those fields.
 - `ctx.sleep_until(t)` uses `t` and ignores `timers`.
 
 `ctx.approval(..., timeout=)` and `ctx.confirmed(..., timeout=)` work the same way.
-They read `race:<wf>/<case>/<step>/<name>` with `ref` set to the awaited key, and
-take `fire_at` from `timers` or from `read_at + timeout`. For `ctx.confirmed` the
+They read **only** `race:<wf>/<case>/<step>/<name>`, with `ref` set to the awaited
+key, and take `fire_at` from `timers` or from `read_at + timeout`. They do not read
+the awaited key itself, so a late answer cannot re-run a step that already timed out. For `ctx.confirmed` the
 name is `confirm:<effect_id>`.
 
 ## 7. Identities

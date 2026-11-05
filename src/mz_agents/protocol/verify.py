@@ -34,8 +34,6 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
     for r in response.reads:
         if not snap.knows(r.key):
             problems.append(f"read {r.key} is not in the snapshot")
-        if r.ref is not None and not snap.knows(r.ref):
-            problems.append(f"race {r.key} refers to {r.ref}, which is not in the snapshot")
 
     for c in response.calls:
         if isinstance(c.request, ModelCallRequest):

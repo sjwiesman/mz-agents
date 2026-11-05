@@ -21,7 +21,7 @@
         "row:support.orders/o-3/tracking_no": "TRK-3"
       },
       "absent": [
-        "result:62152e25092c23c5968c2a8f04586084"
+        "result:fa7708909a05d2fb3cfc1fe2f5481d14"
       ]
     },
     "models": {
@@ -51,12 +51,12 @@
         "key": "row:support.orders/o-3/tracking_no"
       },
       {
-        "key": "result:62152e25092c23c5968c2a8f04586084"
+        "key": "result:fa7708909a05d2fb3cfc1fe2f5481d14"
       }
     ],
     "calls": [
       {
-        "fingerprint": "62152e25092c23c5968c2a8f04586084",
+        "fingerprint": "fa7708909a05d2fb3cfc1fe2f5481d14",
         "kind": "model",
         "request": {
           "kind": "model",
@@ -69,15 +69,31 @@
             }
           ],
           "output_schema": {
-            "type": "object",
             "properties": {
               "kind": {
+                "enum": [
+                  "not_received",
+                  "damaged",
+                  "refund_request",
+                  "other"
+                ],
+                "title": "Kind",
                 "type": "string"
               },
               "claims": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Claims",
                 "type": "array"
               }
-            }
+            },
+            "required": [
+              "kind",
+              "claims"
+            ],
+            "title": "Intent",
+            "type": "object"
           }
         }
       }

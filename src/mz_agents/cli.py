@@ -4,6 +4,7 @@
     mz-agents deploy   [--url URL] [--schema agents] MANIFEST...
     mz-agents maintain [--url URL] [--schema agents] MANIFEST...
     mz-agents reset    [--url URL] [--schema agents] --yes
+    mz-agents serve    module:ENDPOINT [--host H] [--port P]
 
 A MANIFEST is a JSON file or an SDK endpoint URL (its /manifest is fetched).
 --url defaults to $MZ_URL.
@@ -86,6 +87,24 @@ def cmd_reset(args: argparse.Namespace) -> None:
     print(f"dropped schema {args.schema}")
 
 
+def cmd_serve(args: argparse.Namespace) -> None:
+    import importlib
+
+    from mz_agents.sdk import Endpoint, serve
+
+    module, _, attr = args.target.partition(":")
+    if not attr:
+        sys.exit("error: serve takes module:ENDPOINT, for example examples.refunds:ENDPOINT")
+    sys.path.insert(0, os.getcwd())
+    endpoint = getattr(importlib.import_module(module), attr)
+    if not isinstance(endpoint, Endpoint):
+        sys.exit(f"error: {args.target} is a {type(endpoint).__name__}, not an Endpoint")
+    if secret := os.environ.get("MZ_AGENTS_SECRET"):
+        endpoint.secret = secret
+    print(f"serving {[w.name for w in endpoint.workflows]} at {endpoint.code_version} on http://{args.host}:{args.port}")
+    serve(endpoint, host=args.host, port=args.port)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mz-agents", description="Durable workflows on Materialize")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -114,6 +133,12 @@ def main(argv: list[str] | None = None) -> None:
     common(p, manifests=False)
     p.add_argument("--yes", action="store_true", help="confirm dropping all state")
     p.set_defaults(fn=cmd_reset)
+
+    p = sub.add_parser("serve", help="serve an SDK endpoint (secret from $MZ_AGENTS_SECRET)")
+    p.add_argument("target", metavar="module:ENDPOINT")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8765)
+    p.set_defaults(fn=cmd_serve)
 
     args = parser.parse_args(argv)
     args.fn(args)

@@ -38,6 +38,8 @@ from mz_agents.protocol import (
     effect_id,
     effect_key,
 )
+from mz_agents.sdk import model_request
+from tests.sdk import blender_app as app
 from mz_agents.protocol.keys import (
     output_key,
     outcome_key,
@@ -49,7 +51,7 @@ from mz_agents.protocol.keys import (
 OUT = Path(__file__).parent / "blender"
 
 WF = "order_exception"
-CODE_VERSION = "2026-11-05.1"
+CODE_VERSION = app.CODE_VERSION
 MODELS = {"default": "fake-1"}
 T0 = 1793905200000
 HOUR = 3_600_000
@@ -64,74 +66,7 @@ def _iid(name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mz-agents/fixtures/{name}"))
 
 
-MANIFEST = Manifest.model_validate(
-    {
-        "protocol": 0,
-        "sdk": {"name": "mz-agents-python", "version": "0.0.1"},
-        "code_version": CODE_VERSION,
-        "workflows": [
-            {
-                "name": WF,
-                "cases": {
-                    "relation": TICKETS,
-                    "key": "case_id",
-                    "columns": ["order_id", "customer_id", "channel", "body"],
-                },
-                "steps": [
-                    {"name": "triage", "after": None},
-                    {"name": "resolve", "after": "triage"},
-                    {"name": "reply", "after": "resolve"},
-                ],
-                "views": [
-                    {"relation": ORDERS, "key": "order_id", "columns": ["total_cents", "tracking_no"]},
-                    {"relation": PAYMENTS, "key": "order_id", "columns": ["refunded_cents", "open_chargeback"]},
-                    {"relation": POLICY, "key": None, "columns": ["auto_limit_cents"]},
-                ],
-                "uses": {"actions": ["payments.refund", "email.send"], "tools": ["carrier.track"]},
-            }
-        ],
-        "actions": [
-            {
-                "name": "payments.refund",
-                "key": ["order_id"],
-                "args_schema": {
-                    "type": "object",
-                    "properties": {"order_id": {"type": "string"}, "amount_cents": {"type": "integer"}},
-                    "required": ["order_id", "amount_cents"],
-                },
-                "settle_ms": 8000,
-                "writes": [{"relation": PAYMENTS, "key_arg": "order_id", "field": "refunded_cents"}],
-                "idempotency": {"kind": "idempotent", "ttl_ms": 24 * HOUR},
-                "retry": {"max_attempts": 5, "backoff_ms": 2000},
-            },
-            {
-                "name": "email.send",
-                "key": ["case_id", "purpose"],
-                "args_schema": {
-                    "type": "object",
-                    "properties": {
-                        "case_id": {"type": "string"},
-                        "purpose": {"type": "string"},
-                        "customer_id": {"type": "string"},
-                        "body": {"type": "string"},
-                    },
-                    "required": ["case_id", "purpose", "customer_id", "body"],
-                },
-                "settle_ms": 2000,
-                "idempotency": {"kind": "not_idempotent"},
-            },
-        ],
-        "tools": [
-            {
-                "name": "carrier.track",
-                "version": "2",
-                "args_schema": {"type": "array", "items": [{"type": "string"}]},
-                "result_schema": {"type": "object", "properties": {"status": {"type": "string"}}},
-                "retry": {"max_attempts": 3, "backoff_ms": 1000},
-            }
-        ],
-    }
-)
+MANIFEST = app.ENDPOINT.manifest()
 
 
 # The world, as the snapshot shows it.
@@ -154,23 +89,12 @@ PAY_REFUNDED = row_key(PAYMENTS, "o-3", "refunded_cents")
 PAY_CHARGEBACK = row_key(PAYMENTS, "o-3", "open_chargeback")
 POLICY_LIMIT = row_key(POLICY, None, "auto_limit_cents")
 
-CLASSIFY = ModelCallRequest(
-    kind="model",
-    model="default",
-    model_version=MODELS["default"],
-    messages=[{"role": "user", "content": "Classify this support message:\n<<<My blender arrived broken>>>"}],
-    output_schema={"type": "object", "properties": {"kind": {"type": "string"}, "claims": {"type": "array"}}},
-)
-CLASSIFY_FP = call_fingerprint(WF, CASE, CLASSIFY)
 INTENT = {"kind": "damaged", "claims": ["arrived broken"]}
+TICKET = app.Ticket(order_id="o-3", customer_id="cust-9", channel="email", body="My blender arrived broken")
+CLASSIFY = model_request(app.classify_prompt(TICKET), output=app.Intent, model_version=MODELS["default"])
+CLASSIFY_FP = call_fingerprint(WF, CASE, CLASSIFY)
 
-DECIDE = ModelCallRequest(
-    kind="model",
-    model="default",
-    model_version=MODELS["default"],
-    messages=[{"role": "user", "content": "Pick a remedy. intent=damaged claims=['arrived broken']"}],
-    output_schema={"type": "object", "properties": {"kind": {"type": "string"}, "amount_cents": {"type": "integer"}}},
-)
+DECIDE = model_request(app.decide_prompt(app.Intent(**INTENT)), output=app.Remedy, model_version=MODELS["default"])
 DECIDE_FP = call_fingerprint(WF, CASE, DECIDE)
 REMEDY = {"kind": "refund", "amount_cents": 30000, "rationale": "damaged on arrival"}
 
@@ -182,12 +106,7 @@ APPROVAL_RACE = race_key(WF, CASE, "resolve", "refund")
 
 REPLY_REMEDY = {"kind": "reply_only", "amount_cents": 0, "rationale": "a chargeback is in progress"}
 
-BODY = ModelCallRequest(
-    kind="model",
-    model="default",
-    model_version=MODELS["default"],
-    messages=[{"role": "user", "content": "Write a short reply. channel=email outcome=a chargeback is in progress"}],
-)
+BODY = model_request(app.reply_prompt("email", "a chargeback is in progress"), model_version=MODELS["default"])
 BODY_FP = call_fingerprint(WF, CASE, BODY)
 EMAIL_TEXT = "We can't issue a refund while a chargeback is open with your bank."
 
@@ -291,16 +210,17 @@ def build() -> dict[str, dict]:
     approval_deadline = T0 + 4000 + 4 * HOUR
     add(_invoke(
         "05-resolve-r2-pending-approval.json",
-        "Second invocation of resolve (the decide answer has landed); round 1 asked for the approval keys. "
-        "$300 is over the $200 limit, so the step asks a person, with a 4h timeout.",
+        "Second invocation of resolve (the decide answer has landed); round 1 asked for the race key. "
+        "$300 is over the $200 limit, so the step asks a person, with a 4h timeout: it reads only the race key, "
+        "whose ref is the answer.",
         invocation="resolve-2", round=2, step="resolve", reason=f"read {result_key(DECIDE_FP)}", read_at=T0 + 4000,
-        values=resolve_values, absent=[result_key(APPROVAL_FP), APPROVAL_RACE],
+        values=resolve_values, absent=[APPROVAL_RACE],
         response=InvokeResponse(
             protocol=0,
             status="pending",
             reads=[
                 *_reads(output_key(WF, CASE, "triage"), PAY_REFUNDED, PAY_CHARGEBACK, POLICY_LIMIT,
-                        result_key(DECIDE_FP), result_key(APPROVAL_FP)),
+                        result_key(DECIDE_FP)),
                 Read(key=APPROVAL_RACE, fire_at=approval_deadline, ref=result_key(APPROVAL_FP)),
             ],
             approvals=[Approval(fingerprint=APPROVAL_FP, name="refund", queue="refunds", show=REMEDY, material=MATERIAL)],
@@ -313,7 +233,7 @@ def build() -> dict[str, dict]:
         "so the approval is no longer requested and leaves the queue. The deadline is carried in timers.",
         invocation="resolve-3", round=1, step="resolve", reason=f"read {PAY_CHARGEBACK}", read_at=T0 + 60000,
         values={**resolve_values, PAY_CHARGEBACK: True},
-        absent=[result_key(APPROVAL_FP), APPROVAL_RACE],
+        absent=[APPROVAL_RACE],
         timers={APPROVAL_RACE: approval_deadline},
         response=InvokeResponse(
             protocol=0,
@@ -359,10 +279,14 @@ def build() -> dict[str, dict]:
     }
     add(_invoke(
         "09-reply-finished.json",
-        "outcome:<email> = confirmed broke the read. ctx.confirmed is a hit; the step finishes the case.",
+        "outcome:<email> = confirmed broke the read. ctx.confirmed is a hit; the step finishes the case. "
+        "The email is still emitted: an admitted effect the latest run stops emitting would be an orphan.",
         invocation="reply-3", round=1, step="reply", reason=f"read {outcome_key(EMAIL_ID)}", read_at=T0 + 66000,
         values={**reply_values, outcome_key(EMAIL_ID): "confirmed"},
-        response=InvokeResponse(protocol=0, status="done", reads=reply_reads, finished=True),
+        response=InvokeResponse(
+            protocol=0, status="done", reads=reply_reads, finished=True,
+            effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],
+        ),
     ))
 
     # Beyond the trace: a tool call, an act failure, and an effect with a predicted write.
@@ -390,17 +314,17 @@ def build() -> dict[str, dict]:
     refund_args = {"order_id": "o-4", "amount_cents": 4000}
     refund_key = effect_key(["order_id"], refund_args)
     refund_id = effect_id("payments.refund", refund_key, refund_args)
-    small_decide = ModelCallRequest(
-        kind="model", model="default", model_version=MODELS["default"],
-        messages=[{"role": "user", "content": "Pick a remedy. intent=damaged claims=['lid cracked']"}],
-    )
+    small_intent = {"kind": "damaged", "claims": ["lid cracked"]}
+    small_decide = model_request(app.decide_prompt(app.Intent(**small_intent)), output=app.Remedy,
+                                 model_version=MODELS["default"])
     small_decide_fp = call_fingerprint(WF, small, small_decide)
     small_values = {
-        output_key(WF, small, "triage"): {"order_id": "o-4", "total_cents": 9000, "intent": INTENT},
+        output_key(WF, small, "triage"): {"order_id": "o-4", "total_cents": 9000, "intent": small_intent},
         row_key(PAYMENTS, "o-4", "refunded_cents"): 0,
         row_key(PAYMENTS, "o-4", "open_chargeback"): False,
         POLICY_LIMIT: 20000,
-        result_key(small_decide_fp): {"result": {"kind": "refund", "amount_cents": 4000}, "error": None},
+        result_key(small_decide_fp): {"result": {"kind": "refund", "amount_cents": 4000, "rationale": "lid cracked"},
+                                      "error": None},
     }
     add(_invoke(
         "12-resolve-refund-with-write.json",

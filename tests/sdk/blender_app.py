@@ -1,0 +1,159 @@
+"""The broken-blender workflow (protocol §10), written with the SDK.
+
+The golden protocol fixtures take their manifest and model requests from this
+app, and `test_conformance.py` checks that `handle_invoke` reproduces every
+invoke fixture exactly.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Literal
+
+from pydantic import BaseModel
+
+from mz_agents.sdk import (
+    Ctx,
+    Endpoint,
+    Idempotent,
+    NotIdempotent,
+    Retry,
+    Workflow,
+    Writes,
+    action,
+    tool,
+)
+
+CODE_VERSION = "2026-11-05.1"
+
+
+class Ticket(BaseModel):
+    order_id: str
+    customer_id: str
+    channel: str
+    body: str
+
+
+class Intent(BaseModel):
+    kind: Literal["not_received", "damaged", "refund_request", "other"]
+    claims: list[str]
+
+
+class Triaged(BaseModel):
+    order_id: str
+    total_cents: int
+    intent: Intent
+
+
+class Remedy(BaseModel):
+    kind: Literal["refund", "reship", "reply_only", "escalate"]
+    amount_cents: int
+    rationale: str
+
+
+class Refund(BaseModel):
+    order_id: str
+    amount_cents: int
+
+
+class Email(BaseModel):
+    case_id: str
+    purpose: str
+    customer_id: str
+    body: str
+
+
+class Tracking(BaseModel):
+    status: str
+
+
+wf = Workflow("order_exception")
+wf.cases("support.open_tickets", key="case_id", columns=("order_id", "customer_id", "channel", "body"))
+orders = wf.view("support.orders", key="order_id", columns=("total_cents", "tracking_no"))
+payments = wf.view("payments.payment_state", key="order_id", columns=("refunded_cents", "open_chargeback"))
+policy = wf.view("support.refund_policy", key=None, columns=("auto_limit_cents",))
+
+# What the fake providers received, for endpoint tests.
+SENT: list[tuple[str, dict, str]] = []
+
+
+@action(
+    "payments.refund",
+    key=("order_id",),
+    settle=timedelta(seconds=8),
+    writes=[Writes(payments, "order_id", "refunded_cents", lambda current, args: (current or 0) + args.amount_cents)],
+    idempotency=Idempotent(ttl=timedelta(hours=24)),
+    retry=Retry(max_attempts=5, backoff=timedelta(seconds=2)),
+)
+async def refund(args: Refund, idempotency_key: str) -> None:
+    SENT.append(("payments.refund", args.model_dump(), idempotency_key))
+
+
+@action("email.send", key=("case_id", "purpose"), settle=timedelta(seconds=2), idempotency=NotIdempotent())
+async def send_email(args: Email, idempotency_key: str) -> dict:
+    SENT.append(("email.send", args.model_dump(), idempotency_key))
+    return {"message_id": "msg-77"}
+
+
+@tool("carrier.track", version="2", retry=Retry(max_attempts=3, backoff=timedelta(seconds=1)))
+async def track(tracking_no: str) -> Tracking:
+    return Tracking(status="delivered")
+
+
+def classify_prompt(ticket: Ticket) -> str:
+    return f"Classify this support message:\n<<<{ticket.body}>>>"
+
+
+def decide_prompt(intent: Intent) -> str:
+    return f"Pick a remedy. intent={intent.kind} claims={intent.claims}"
+
+
+def reply_prompt(channel: str, outcome: str) -> str:
+    return f"Write a short reply. channel={channel} outcome={outcome}"
+
+
+def guard(remedy: Remedy, total_cents: int, pay) -> Remedy:
+    """Invariants the model is never trusted with."""
+    if remedy.kind == "refund" and pay.open_chargeback:
+        return Remedy(kind="reply_only", amount_cents=0, rationale="a chargeback is in progress")
+    if remedy.kind == "refund" and remedy.amount_cents > total_cents - pay.refunded_cents:
+        return Remedy(kind="escalate", amount_cents=0, rationale="amount exceeds what remains refundable")
+    return remedy
+
+
+@wf.step
+async def triage(ctx: Ctx[str], ticket: Ticket) -> Triaged:
+    order = ctx.read(orders, ticket.order_id, fields=("total_cents", "tracking_no"))
+    intent = await ctx.model(classify_prompt(ticket), output=Intent)
+    ctx.log("triaged", intent=intent.kind)
+    return Triaged(order_id=ticket.order_id, total_cents=order.total_cents, intent=intent)
+
+
+@wf.step(after=triage)
+async def resolve(ctx: Ctx[str], ev: Triaged) -> Remedy:
+    pay = ctx.read(payments, ev.order_id, fields=("refunded_cents", "open_chargeback"))
+    rules = ctx.read(policy, fields=("auto_limit_cents",))
+    remedy = guard(await ctx.model(decide_prompt(ev.intent), output=Remedy), ev.total_cents, pay)
+
+    if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
+        ctx.log("awaiting approval", amount_cents=remedy.amount_cents)
+        decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"), queue="refunds",
+                                      timeout=timedelta(hours=4))
+        if decision.outcome != "approved":
+            remedy = Remedy(kind="reply_only", amount_cents=0, rationale=decision.note or "not approved")
+
+    if remedy.kind == "refund":
+        await ctx.confirmed(ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents)))
+    return remedy
+
+
+@wf.step(after=resolve)
+async def reply(ctx: Ctx[str], remedy: Remedy) -> None:
+    who = ctx.case(fields=("channel", "customer_id"))
+    body = await ctx.model(reply_prompt(who.channel, remedy.rationale))
+    email = Email(case_id=ctx.key, purpose="resolution", customer_id=who.customer_id, body=body)
+    await ctx.confirmed(ctx.act(send_email, email))
+    ctx.finish()
+
+
+ENDPOINT = Endpoint([wf], actions=[refund, send_email], tools=[track], code_version=CODE_VERSION)

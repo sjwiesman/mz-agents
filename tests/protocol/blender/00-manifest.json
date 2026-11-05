@@ -77,19 +77,22 @@
           "order_id"
         ],
         "args_schema": {
-          "type": "object",
           "properties": {
             "order_id": {
+              "title": "Order Id",
               "type": "string"
             },
             "amount_cents": {
+              "title": "Amount Cents",
               "type": "integer"
             }
           },
           "required": [
             "order_id",
             "amount_cents"
-          ]
+          ],
+          "title": "Refund",
+          "type": "object"
         },
         "settle_ms": 8000,
         "writes": [
@@ -115,18 +118,21 @@
           "purpose"
         ],
         "args_schema": {
-          "type": "object",
           "properties": {
             "case_id": {
+              "title": "Case Id",
               "type": "string"
             },
             "purpose": {
+              "title": "Purpose",
               "type": "string"
             },
             "customer_id": {
+              "title": "Customer Id",
               "type": "string"
             },
             "body": {
+              "title": "Body",
               "type": "string"
             }
           },
@@ -135,7 +141,9 @@
             "purpose",
             "customer_id",
             "body"
-          ]
+          ],
+          "title": "Email",
+          "type": "object"
         },
         "settle_ms": 2000,
         "idempotency": {
@@ -149,19 +157,24 @@
         "version": "2",
         "args_schema": {
           "type": "array",
-          "items": [
+          "prefixItems": [
             {
               "type": "string"
             }
           ]
         },
         "result_schema": {
-          "type": "object",
           "properties": {
             "status": {
+              "title": "Status",
               "type": "string"
             }
-          }
+          },
+          "required": [
+            "status"
+          ],
+          "title": "Tracking",
+          "type": "object"
         },
         "retry": {
           "max_attempts": 3,

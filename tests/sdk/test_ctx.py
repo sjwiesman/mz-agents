@@ -1,0 +1,343 @@
+"""ctx semantics, one behavior per test, through handle_invoke."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
+from mz_agents.protocol.identity import approval_fingerprint, effect_id, effect_key
+from mz_agents.protocol.keys import (
+    after_key,
+    child_result_key,
+    events_key,
+    input_key,
+    outcome_key,
+    race_key,
+    result_key,
+    row_key,
+)
+from mz_agents.sdk import (
+    Ctx,
+    EffectFailed,
+    Endpoint,
+    Idempotent,
+    View,
+    Workflow,
+    Writes,
+    action,
+    handle_invoke,
+    tool,
+)
+
+T0 = 1_793_905_200_000
+CODE = "test"
+
+
+class Args(BaseModel):
+    id: str
+    n: int
+
+
+THINGS = View("s.things", "id", ("a", "b"))
+FLAGS = View("s.flags", "on", ("note",))
+
+
+@action("act.do", key=("id",), writes=[Writes(THINGS, "id", "a", lambda cur, args: (cur or 0) + args.n)],
+        idempotency=Idempotent(ttl=timedelta(hours=1)))
+async def do(args: Args, idempotency_key: str) -> None: ...
+
+
+@tool("t.look", version="3")
+async def look(q: str) -> int:
+    return len(q)
+
+
+def build(root: Any) -> Endpoint:
+    """An endpoint serving workflow `w` (started cases, two views, `root` as its
+    only step) and child-only workflow `kid`."""
+    wf = Workflow("w")
+    wf.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
+    wf.view(FLAGS.relation, key=FLAGS.key, columns=FLAGS.columns)
+    wf.step(root)
+
+    kid = Workflow("kid")
+
+    @kid.step
+    async def only(ctx: Ctx[str], inp: Any) -> Any:
+        return inp
+
+    return Endpoint([wf, kid], actions=[do], tools=[look], code_version=CODE)
+
+
+def invoke(endpoint: Endpoint, step: str = "root", *, values: dict | None = None, absent: list[str] = (),
+           timers: dict | None = None, models: dict | None = None, read_at: int = T0) -> InvokeResponse:
+    values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
+    req = InvokeRequest(
+        protocol=0, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
+        step=step, reason="test", read_at=read_at, snapshot=Snapshot(values=values, absent=list(absent)),
+        timers=timers or {}, models={"default": "m1"} if models is None else models)
+    res = handle_invoke(endpoint, req)
+    assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
+    return res
+
+
+def keys(res: InvokeResponse) -> list[str]:
+    return [r.key for r in res.reads]
+
+
+# --- needs, pending, failed ------------------------------------------------------
+
+
+def test_all_batches_unknown_keys_into_one_needs() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        return await ctx.all(ctx.model("a"), ctx.model("b"), None)
+
+    ep = build(root)
+    res = invoke(ep)
+    assert res.status == "needs" and len(res.missing) == 2
+
+    res = invoke(ep, absent=res.missing)
+    assert res.status == "pending" and len(res.calls) == 2
+    assert {result_key(c.fingerprint) for c in res.calls} <= set(keys(res))
+
+
+def test_answered_calls_return_and_are_not_reemitted() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        a, b = await ctx.all(ctx.model("a"), ctx.model("b"))
+        return [a, b]
+
+    ep = build(root)
+    missing = invoke(ep).missing
+    res = invoke(ep, values={k: {"result": k[-4:], "error": None} for k in missing})
+    assert res.status == "done" and res.output == [missing[0][-4:], missing[1][-4:]] and res.calls == []
+
+
+def test_except_exception_cannot_swallow_suspension() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        try:
+            return await ctx.model("a")
+        except Exception:  # noqa: BLE001 - the point of the test
+            return "swallowed"
+
+    ep = build(root)
+    missing = invoke(ep).missing
+    assert invoke(ep, absent=missing).status == "pending"
+
+
+def test_user_error_fails_with_reads_only() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        ctx.read(THINGS, "k1", fields=("a",))
+        raise ValueError("boom")
+
+    ep = build(root)
+    k = row_key("s.things", "k1", "a")
+    res = invoke(ep, values={k: 1})
+    assert res.status == "failed" and res.error.type == "ValueError" and "boom" in res.error.message
+    assert keys(res) == [input_key("w", "c1"), k]
+
+
+def test_awaiting_foreign_io_fails() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        await asyncio.sleep(0)
+
+    ep = build(root)
+    res = invoke(ep)
+    assert res.status == "failed" and res.error.type == "SdkError"
+
+
+def test_sync_steps_work() -> None:
+    def root(ctx: Ctx[str], inp: Any) -> Any:
+        return {"got": inp}
+
+    ep = build(root)
+    assert invoke(ep).output == {"got": {"x": 1}}
+
+
+# --- reads ---------------------------------------------------------------------------
+
+
+def test_read_projection_and_absence() -> None:
+    seen: dict = {}
+
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        row = ctx.read(THINGS, "k1", fields=("a",))
+        seen["a"] = row.a
+        with pytest.raises(AttributeError, match="was not read"):
+            row.b  # noqa: B018
+        seen["missing"] = ctx.read(THINGS, "k2", fields=("a",))
+        return None
+
+    ep = build(root)
+    res = invoke(ep, values={row_key("s.things", "k1", "a"): None}, absent=[row_key("s.things", "k2", "a")])
+    assert res.status == "done"
+    assert seen == {"a": None, "missing": None}  # Present JSON null vs absent row.
+
+
+def test_reading_an_undeclared_column_fails() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        ctx.read(THINGS, "k1", fields=("secret",))
+
+    ep = build(root)
+    res = invoke(ep)
+    assert res.status == "failed" and res.error.type == "SdkError"
+
+
+def test_bool_keys_render_like_sql_text() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        ctx.read(FLAGS, True, fields=("note",))
+
+    ep = build(root)
+    assert invoke(ep).missing == [row_key("s.flags", "true", "note")]
+
+
+def test_case_on_a_workflow_without_case_relation_fails() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        ctx.case()
+
+    ep = build(root)
+    assert invoke(ep).error.type == "SdkError"
+
+
+def test_events_default_to_empty() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        return ctx.events("ping")
+
+    ep = build(root)
+    k = events_key("w", "c1", "ping")
+    assert invoke(ep, absent=[k]).output == []
+    assert invoke(ep, values={k: [1, 2]}).output == [1, 2]
+
+
+# --- time ------------------------------------------------------------------------------
+
+
+def test_sleep_deadline_is_carried_forward() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        await ctx.sleep(timedelta(days=2), name="nudge")
+
+    ep = build(root)
+    k = after_key("w", "c1", "root", "nudge")
+    first = invoke(ep, absent=[k])
+    assert first.status == "pending" and first.reads[-1].fire_at == T0 + 2 * 86_400_000
+    later = invoke(ep, absent=[k], timers={k: T0 + 5}, read_at=T0 + 3_600_000)
+    assert later.reads[-1].fire_at == T0 + 5  # A re-run cannot push its own deadline back.
+    assert invoke(ep, values={k: {"fired_at": T0 + 5}}).status == "done"
+
+
+# --- approvals ----------------------------------------------------------------------------
+
+
+def test_approval_identity_is_material_only() -> None:
+    def root_for(rationale: str):
+        async def root(ctx: Ctx[str], inp: Any) -> Any:
+            return await ctx.approval("refund", show={"amount": 3, "why": rationale}, material=("amount",))
+        return root
+
+    fps = set()
+    for why in ("damaged", "arrived damaged"):
+        ep = build(root_for(why))
+        missing = invoke(ep).missing
+        res = invoke(ep, absent=missing)
+        assert res.approvals[0].show == {"amount": 3, "why": why}
+        fps.add(res.approvals[0].fingerprint)
+    assert fps == {approval_fingerprint("w", "c1", "root", "refund", {"amount": 3})}
+
+
+def test_approval_timeout_and_answer() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        d = await ctx.approval("ok", show={"n": 1}, timeout=timedelta(hours=4))
+        return d.outcome
+
+    ep = build(root)
+    race = race_key("w", "c1", "root", "ok")
+    assert invoke(ep).missing == [race]
+    pending = invoke(ep, absent=[race])
+    assert pending.reads[-1].fire_at == T0 + 4 * 3_600_000
+    assert invoke(ep, values={race: {"timed_out": True}}).output == "timed_out"
+    answer = {"result": {"outcome": "approved", "note": None, "approver": "ann", "edited": None}, "error": None}
+    assert invoke(ep, values={race: answer}).output == "approved"
+
+
+# --- effects --------------------------------------------------------------------------------
+
+
+def test_act_predicts_writes_from_a_read_base() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        h = ctx.act(do, {"id": "k1", "n": 5})
+        ctx.act(do, Args(id="k1", n=5))  # The same effect twice is one emission.
+        return h.effect_id
+
+    ep = build(root)
+    base = row_key("s.things", "k1", "a")
+    assert invoke(ep).missing == [base]
+    res = invoke(ep, values={base: 10})
+    assert len(res.effects) == 1 and res.writes[0].val == 15 and base in keys(res)
+
+
+def test_confirmed_outcomes() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        h = ctx.act(do, {"id": "k1", "n": 1})
+        try:
+            await ctx.confirmed(h)
+            return "confirmed"
+        except EffectFailed as e:
+            return e.state
+
+    ep = build(root)
+    base = row_key("s.things", "k1", "a")
+    args = {"id": "k1", "n": 1}
+    k = outcome_key(effect_id("act.do", effect_key(["id"], args), args))
+    assert invoke(ep, values={base: 0}).missing == [k]
+    assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
+    for state in ("confirmed", "failed", "unknown", "superseded"):
+        assert invoke(ep, values={base: 0, k: state}).output == state
+
+
+# --- children and models -----------------------------------------------------------------------
+
+
+def test_child_is_emitted_and_awaited() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        return await ctx.child("kid", "k9", {"q": 1})
+
+    ep = build(root)
+    k = child_result_key("kid", "k9")
+    res = invoke(ep, absent=[k])
+    assert res.status == "pending" and res.children[0].input == {"q": 1}
+    assert invoke(ep, values={k: {"verdict": "ok"}}).output == {"verdict": "ok"}
+
+
+def test_undeclared_child_fails() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        return await ctx.child("stranger", "k9")
+
+    ep = build(root)
+    assert invoke(ep).error.type == "SdkError"
+
+
+def test_unknown_model_alias_fails() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        return await ctx.model("hi", model="fancy")
+
+    ep = build(root)
+    assert invoke(ep).error.type == "SdkError"
+
+
+def test_tool_call_request() -> None:
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        return await ctx.tool(look, "abc", fresh_for=timedelta(minutes=10))
+
+    ep = build(root)
+    missing = invoke(ep).missing
+    res = invoke(ep, absent=missing)
+    call = res.calls[0].request
+    assert (call.tool, call.version, call.args, call.fresh_for_ms) == ("t.look", "3", ["abc"], 600_000)
+    assert invoke(ep, values={missing[0]: {"result": 3, "error": None}}).output == 3
+    assert invoke(ep, values={missing[0]: {"result": None, "error": "down"}}).error.type == "ToolError"
+

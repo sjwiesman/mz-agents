@@ -1,6 +1,6 @@
 {
   "kind": "invoke",
-  "description": "outcome:<email> = confirmed broke the read. ctx.confirmed is a hit; the step finishes the case.",
+  "description": "outcome:<email> = confirmed broke the read. ctx.confirmed is a hit; the step finishes the case. The email is still emitted: an admitted effect the latest run stops emitting would be an orphan.",
   "request": {
     "protocol": 0,
     "invocation_id": "a2a38a10-7635-5716-b74c-8e1b04e11672",
@@ -49,6 +49,19 @@
       },
       {
         "key": "outcome:a9b1ca05c823a32d00069c6bf1ca8c16"
+      }
+    ],
+    "effects": [
+      {
+        "effect_id": "a9b1ca05c823a32d00069c6bf1ca8c16",
+        "action": "email.send",
+        "key": "[\"case-3\",\"resolution\"]",
+        "args": {
+          "case_id": "case-3",
+          "purpose": "resolution",
+          "customer_id": "cust-9",
+          "body": "We can't issue a refund while a chargeback is open with your bank."
+        }
       }
     ],
     "finished": true
