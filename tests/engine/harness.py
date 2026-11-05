@@ -56,13 +56,19 @@ def _url_for(db: str) -> str:
 class Engine:
     """A connection to a fresh database holding the engine schema."""
 
-    def __init__(self, conn: psycopg.Connection, db: str) -> None:
+    def __init__(self, conn: psycopg.Connection, db: str, schema: str | None = None) -> None:
         self.conn = conn
         self.db = db
+        self.schema = schema
 
     def connect(self, **kw: Any) -> psycopg.Connection:
-        """Another connection to the same database."""
-        return psycopg.connect(_url_for(self.db), autocommit=kw.pop("autocommit", True), **kw)
+        """Another connection to the same database, with the engine schema on its search path."""
+        autocommit = kw.pop("autocommit", True)
+        conn = psycopg.connect(_url_for(self.db), autocommit=True, **kw)
+        if self.schema:
+            conn.execute(f"SET search_path = {self.schema}")
+        conn.autocommit = autocommit
+        return conn
 
     def execute(self, sql: str, params: Any = None) -> None:
         self.conn.execute(sql, params)
@@ -91,6 +97,7 @@ class Engine:
         case_id: str,
         *,
         workflow: str = "order_exception",
+        step: str | None = None,
         version: int = 1,
         status: str = "pending",
         finished: bool = False,
@@ -116,10 +123,14 @@ class Engine:
         read_at = self.now() if read_at is None else read_at
         with self.conn.transaction():
             cur = self.conn.cursor()
+            # The reference schema has no `step` column; the engine schema does.
+            step_col, step_val = (", step", [step]) if step is not None else ("", [])
             cur.execute(
-                "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, reason, approvals, read_at, at)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', %s, %s::text::mz_timestamp, now())",
-                [run_id, workflow, case_id, version, status, finished,
+                f"INSERT INTO runs (run_id, workflow, case_id{step_col}, version, status, finished, output, reason,"
+                " approvals, read_at, at)"
+                f" VALUES (%s, %s, %s{', %s' if step_col else ''}, %s, %s, %s, %s, 'test', %s,"
+                " %s::text::mz_timestamp, now())",
+                [run_id, workflow, case_id, *step_val, version, status, finished,
                  None if output is None else Jsonb(output),
                  None if approvals is None else Jsonb(approvals), str(read_at)],
             )
@@ -161,6 +172,10 @@ class Engine:
         rows = self.query("SELECT case_id, reason FROM due WHERE case_id = ANY(%s::text[])", [list(case_ids)])
         return {c: r for c, r in rows}
 
+    def due_steps(self, *case_ids: str) -> dict[tuple[str, str], str]:
+        rows = self.query("SELECT case_id, step, reason FROM due WHERE case_id = ANY(%s::text[])", [list(case_ids)])
+        return {(c, st): r for c, st, r in rows}
+
     def wait_for(self, check: Callable[[], Any], timeout: float = 20.0, interval: float = 0.1) -> Any:
         """Polls until check() is truthy. Views reflect writes after the write's
         timestamp closes, and temporal filters after mz_now() passes."""
@@ -187,6 +202,26 @@ def fresh_engine(sql: str | None = None) -> Iterator[Engine]:
                 except psycopg.Error as e:
                     raise RuntimeError(f"failed: {e}\n---\n{stmt[:400]}") from e
             yield Engine(conn, db)
+    finally:
+        with psycopg.connect(MZ_URL, autocommit=True) as admin:
+            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+
+
+@contextmanager
+def fresh_deployed(manifests: list, setup_sql: str = "", schema: str = "agents") -> Iterator[Engine]:
+    """A fresh database with user relations from `setup_sql` and the generated engine deployed."""
+    from mz_agents.runtime.deploy import deploy
+    from mz_agents.runtime.schema import EngineSchema
+
+    db = f"wf_{uuid.uuid4().hex[:10]}"
+    with psycopg.connect(MZ_URL, autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {db}")
+    try:
+        with psycopg.connect(_url_for(db), autocommit=True) as conn:
+            for stmt in statements(setup_sql):
+                conn.execute(stmt)
+            deploy(conn, EngineSchema.from_manifests(manifests), schema)
+            yield Engine(conn, db, schema)
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
             admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")

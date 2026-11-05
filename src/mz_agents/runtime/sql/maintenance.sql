@@ -1,0 +1,30 @@
+-- mz-agents engine: maintenance deletes. Run on a timer, at any moment. Each
+-- deletes rows no view can see (by the insert-only write discipline), or rows
+-- past their retention period.
+
+-- Superseded runs. Intents first: stale_runs is computed from runs.
+DELETE FROM intents WHERE run_id IN (SELECT run_id FROM stale_runs);
+DELETE FROM runs    WHERE run_id IN (SELECT run_id FROM stale_runs);
+
+DELETE FROM results WHERE (fingerprint, at) IN (SELECT fingerprint, at FROM stale_results);
+
+DELETE FROM intents WHERE run_id IN (SELECT run_id FROM retired_runs);
+
+-- Retention: the ledger and events of cases finished over 7 days ago.
+DELETE FROM calls WHERE fingerprint IN (
+    SELECT c.fingerprint
+    FROM calls c
+    JOIN latest l ON l.workflow = c.workflow AND l.case_id = c.request ->> 'case'
+    WHERE l.finished AND l.at < now() - INTERVAL '7 days');
+
+DELETE FROM results r
+WHERE NOT EXISTS (SELECT FROM calls c WHERE c.fingerprint = r.fingerprint);
+
+DELETE FROM events WHERE (workflow, case_id) IN (
+    SELECT workflow, case_id FROM latest WHERE finished AND at < now() - INTERVAL '7 days');
+
+-- Predicted writes whose overlay can never apply again.
+DELETE FROM admitted_writes WHERE observe_until < now() - INTERVAL '1 day';
+
+-- Leases long expired.
+DELETE FROM leases WHERE until < now() - INTERVAL '1 hour';

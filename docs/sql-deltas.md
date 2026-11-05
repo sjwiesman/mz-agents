@@ -5,7 +5,8 @@ doc "Durable Workflows as SQL". It loads unchanged into Materialize v26.47.0, an
 all of the doc's scenarios pass against it (`tests/engine/test_reference_scenarios.py`).
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status: **planned** (implementation is Phase 2) or **done**.
+change has a status. All of D1–D6 are **done** in `src/mz_agents/runtime/sql/`
+(tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
 
@@ -25,7 +26,7 @@ that changes any of these fails loudly.
 
 ## Changes
 
-### D1. Admission is reserve-then-recheck — planned
+### D1. Admission is reserve-then-recheck — done
 
 **Problem.** The runtime admits what its `eligible` `SUBSCRIBE` shows, but that row
 can be stale: an input may have changed between the update being emitted and the
@@ -57,7 +58,9 @@ no return, measured in milliseconds, not in `SUBSCRIBE` delivery latency.
   `outcome:` and its emitter keeps waiting, which is correct: it was never run.
 
 Verified by `test_reserve_then_recheck_closes_the_admission_gap` and
-`test_reserve_then_recheck_admits_a_valid_effect`.
+`test_reserve_then_recheck_admits_a_valid_effect` (spike), and by
+`test_released_reservation_frees_the_key` (engine). The runtime side (reserve,
+recheck, release) is Phase 4.
 
 **Scope.** One runtime at a time (decision 2026-11-05), so no admitter contention.
 For later reference: with several runtimes, the rule "a reservation wins only if it
@@ -66,14 +69,14 @@ Ordering by `now()` does not, because `now()` is not commit order; a test showed
 winners that way. The sole-reservation rule can livelock with zero winners, so it
 needs jitter.
 
-### D2. Rolled-back runs leave the approvals queue at once — planned
+### D2. Rolled-back runs leave the approvals queue at once — done
 
 `approvals` adds `AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)`.
 A request disappears the moment its premises break, not when the re-run lands.
 If the re-run asks again with the same material fields (same fingerprint, §7.2),
 the request reappears, and an answer already given still counts.
 
-### D3. Steps — planned
+### D3. Steps — done
 
 From `PLAN.md` ("SQL changes for steps"):
 
@@ -89,7 +92,7 @@ From `PLAN.md` ("SQL changes for steps"):
 - Children are emitted by step runs. The `cases` recursion joins through the
   per-step latest run.
 
-### D4. Protocol keys — planned
+### D4. Protocol keys — done
 
 From `docs/protocol.md` (S1–S8):
 
@@ -105,8 +108,35 @@ From `docs/protocol.md` (S1–S8):
 - S7: the runtime computes `intents.ready_at` with carry-forward. No SQL change.
 - S8: a child result comes from the run that finished the case.
 
-### D5. Generated arms — planned
+### D5. Generated arms — done
 
 `world` and the first arm of `cases` are generated from manifests (Phase 2). The
 example tables (`tickets`, `orders`, `payment_state`, `refund_policy`) leave the
 engine file.
+
+### D6. Smaller changes made while porting — done
+
+- **Engine schema.** The engine lives in one schema, `agents` by default
+  (Materialize reserves the `mz_` prefix). Deploy creates missing tables and drops
+  and recreates every view. That kills any `SUBSCRIBE` on an engine view, so the
+  runtime restarts its loops after a deploy.
+- **One `due` row per (case, step).** When several reads broke, `due` names the
+  first by key order. The reference emitted one row per broken read.
+- **`claimable` and `leases` are per step,** and part of the engine rather than a
+  proposal.
+- **`effect_state` tie-break.** Outbox rows for one effect written in the same
+  millisecond are ordered by lifecycle (admitted < released < attempting <
+  final). `mz_timestamp` has millisecond resolution, so the reference's
+  `ORDER BY at DESC` was ambiguous for fast transitions.
+- **`overlay` carries `admitted_at`,** so `current_base` no longer joins back to
+  `admitted_writes`. That join could duplicate a key when two effects predicted
+  the same value.
+- **Approval entries in `runs.approvals`** use the protocol's field names:
+  `{fingerprint, name, queue, show, material}`. Answers carry `edited`.
+- **`case_results`** reports a case as failed only while it is not finished, using
+  the newest failed step.
+- **Known limit: steps of one case do not see each other's tentative writes.**
+  Visibility of uncommitted writes (`prior`, `visible`, `depends`) follows case
+  ancestry, as in the reference. A downstream step reads committed state, which is
+  normally what it should see, because it runs after its upstream step's effects
+  are confirmed.

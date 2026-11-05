@@ -1,0 +1,168 @@
+"""Generates the engine SQL from manifests (D5 in docs/sql-deltas.md).
+
+The engine is three files in `runtime/sql/`: durable tables, a views template,
+and maintenance deletes. Only the views template has generated parts:
+
+    /*@STEPS@*/           (workflow, step, after) for every declared step
+    /*@STEP_ANCESTORS@*/  (workflow, step, anc_step, depth), computed here
+    /*@CASE_ARMS@*/       one arm per workflow whose cases come from a relation
+    /*@WORLD_ARMS@*/      one arm per (relation, column) any workflow may read
+    ESC(col)              the key-escaping expression of protocol §6.1
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from importlib import resources
+
+from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
+from mz_agents.protocol.models import Manifest, WorkflowDecl
+from mz_agents.runtime.sqltext import esc, ident, lit, relation
+
+_ESC_CALL = re.compile(r"ESC\(([^()]+)\)")
+
+
+class SchemaError(ValueError):
+    """Manifests that cannot be deployed together."""
+
+
+def _sql_file(name: str) -> str:
+    return resources.files("mz_agents.runtime").joinpath("sql", name).read_text()
+
+
+@dataclass
+class Relation:
+    """A user relation the engine reads, with every column any workflow imports."""
+
+    name: str
+    key: str | None
+    columns: list[str] = field(default_factory=list)
+    declared_by: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class EngineSchema:
+    workflows: dict[str, WorkflowDecl]
+    relations: dict[str, Relation]
+
+    @classmethod
+    def from_manifests(cls, manifests: list[Manifest]) -> EngineSchema:
+        """Merges the manifests of every live code version.
+
+        A workflow declared by several manifests must declare the same steps and
+        case source in each. Relations merge: their keys must agree, and their
+        columns are the union.
+        """
+        workflows: dict[str, WorkflowDecl] = {}
+        relations: dict[str, Relation] = {}
+
+        def add_relation(name: str, key: str | None, columns: list[str], by: str) -> None:
+            rel = relations.get(name)
+            if rel is None:
+                rel = relations[name] = Relation(name, key)
+            elif rel.key != key:
+                raise SchemaError(
+                    f"relation {name}: key {key!r} (from {by}) disagrees with {rel.key!r} (from {rel.declared_by})")
+            rel.declared_by.append(by)
+            rel.columns.extend(c for c in columns if c not in rel.columns)
+
+        for m in manifests:
+            for wf in m.workflows:
+                prior = workflows.get(wf.name)
+                if prior is None:
+                    workflows[wf.name] = wf
+                else:
+                    if {(s.name, s.after) for s in prior.steps} != {(s.name, s.after) for s in wf.steps}:
+                        raise SchemaError(f"workflow {wf.name}: code versions declare different steps")
+                    if prior.cases != wf.cases:
+                        raise SchemaError(f"workflow {wf.name}: code versions declare different case sources")
+                by = f"{wf.name}@{m.code_version}"
+                for v in wf.views:
+                    add_relation(v.relation, v.key, v.columns, by)
+                if wf.cases is not None:
+                    add_relation(wf.cases.relation, wf.cases.key, wf.cases.columns, by)
+        return cls(workflows, relations)
+
+    # -- generated parts ----------------------------------------------------
+
+    def _steps(self) -> str:
+        rows = [
+            f"({lit(wf.name)}::text, {lit(s.name)}::text, {lit(s.after) if s.after else 'NULL'}::text)"
+            for wf in self._sorted_workflows() for s in wf.steps
+        ]
+        if not rows:
+            return "SELECT NULL::text AS workflow, NULL::text AS step, NULL::text AS after WHERE false"
+        return "SELECT * FROM (VALUES\n    " + ",\n    ".join(rows) + "\n) AS t(workflow, step, after)"
+
+    def _step_ancestors(self) -> str:
+        rows = []
+        for wf in self._sorted_workflows():
+            after = {s.name: s.after for s in wf.steps}
+            for s in wf.steps:
+                anc, depth = after[s.name], 1
+                while anc is not None:
+                    rows.append(f"({lit(wf.name)}::text, {lit(s.name)}::text, {lit(anc)}::text, {depth})")
+                    anc, depth = after[anc], depth + 1
+        if not rows:
+            return ("SELECT NULL::text AS workflow, NULL::text AS step, NULL::text AS anc_step, "
+                    "NULL::int AS depth WHERE false")
+        return "SELECT * FROM (VALUES\n    " + ",\n    ".join(rows) + "\n) AS t(workflow, step, anc_step, depth)"
+
+    def _case_arms(self) -> str:
+        arms = []
+        for wf in self._sorted_workflows():
+            if wf.cases is None:
+                continue
+            key = ident(wf.cases.key)
+            arms.append(
+                f"        SELECT {lit(wf.name)}, ({key})::text, NULL::jsonb, NULL::text, NULL::text\n"
+                f"        FROM {relation(wf.cases.relation)}\n"
+                f"        WHERE {key} IS NOT NULL\n"
+                f"        UNION"
+            )
+        return "\n".join(arms)
+
+    def _world_arms(self) -> str:
+        arms = []
+        for name in sorted(self.relations):
+            rel = self.relations[name]
+            if rel.key is None:
+                row_id, where = lit(SINGLE_ROW_ID), ""
+            else:
+                row_id, where = esc(f"{ident(rel.key)}::text"), f"\n          WHERE {ident(rel.key)} IS NOT NULL"
+            for col in rel.columns:
+                prefix = lit(f"row:{escape(name)}/")
+                suffix = lit(f"/{escape(col)}")
+                arms.append(
+                    f"          SELECT {prefix} || {row_id} || {suffix} AS key,\n"
+                    f"                 coalesce(to_jsonb({ident(col)}), 'null'::jsonb) AS val\n"
+                    f"          FROM {relation(name)}{where}\n"
+                    f"UNION ALL"
+                )
+        return "\n".join(arms)
+
+    def _sorted_workflows(self) -> list[WorkflowDecl]:
+        return [self.workflows[n] for n in sorted(self.workflows)]
+
+    # -- SQL ----------------------------------------------------------------
+
+    def tables_sql(self) -> str:
+        return _sql_file("tables.sql")
+
+    def views_sql(self) -> str:
+        sql = _sql_file("views.sql")
+        for marker, text in (
+            ("STEPS", self._steps()),
+            ("STEP_ANCESTORS", self._step_ancestors()),
+            ("CASE_ARMS", self._case_arms()),
+            ("WORLD_ARMS", self._world_arms()),
+        ):
+            token = f"/*@{marker}@*/"
+            if token not in sql:
+                raise AssertionError(f"views.sql lost its {token} marker")
+            sql = sql.replace(token, text)
+        return _ESC_CALL.sub(lambda m: esc(m.group(1)), sql)
+
+    def maintenance_sql(self) -> str:
+        return _sql_file("maintenance.sql")

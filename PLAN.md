@@ -56,7 +56,7 @@ src/mz_agents/
   endpoint/   ASGI app serving /manifest /invoke /tool /act; serve()
   protocol.py the wire types shared by both sides
   runtime/
-    sql/      engine SQL templates (shared views), versioned
+    sql/      engine SQL: tables, views template, maintenance
     schema.py generates world, cases and steps arms from manifests
     loops/    invoker, caller (open_calls), admitter, executor, maintenance
     models/   Backend interface and a fake backend
@@ -121,7 +121,9 @@ Findings and the resulting SQL changes: `docs/sql-deltas.md`. Tests: `tests/engi
 - A read transaction held across rounds: how long it can be held, and its interaction
   with `SUBSCRIBE` on the same cluster.
 
-### Phase 2: schema plus steps
+### Phase 2: schema plus steps — done (2026-11-05)
+Engine SQL in `src/mz_agents/runtime/sql/`, generator in `runtime/schema.py`,
+`mz-agents sql | deploy | maintain | reset`. Changes: `docs/sql-deltas.md` D1–D6.
 - Port the Notion SQL into templates. Generate the `world` arms, the first arm of
   `cases`, and the `steps` table from manifests.
 - Make the step changes listed under "SQL changes for steps" below.
