@@ -5,6 +5,7 @@
     mz-agents maintain [--url URL] [--schema agents] MANIFEST...
     mz-agents reset    [--url URL] [--schema agents] --yes
     mz-agents serve    module:ENDPOINT [--host H] [--port P]
+    mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--model ALIAS@VERSION=module:attr]... [--deploy]
 
 A MANIFEST is a JSON file or an SDK endpoint URL (its /manifest is fetched).
 --url defaults to $MZ_URL.
@@ -105,6 +106,48 @@ def cmd_serve(args: argparse.Namespace) -> None:
     serve(endpoint, host=args.host, port=args.port)
 
 
+def _model(spec: str):
+    import importlib
+    import inspect
+
+    from mz_agents.runtime.models import Model
+
+    try:
+        alias_version, target = spec.split("=", 1)
+        alias, version = alias_version.split("@", 1)
+        module, attr = target.split(":", 1)
+    except ValueError:
+        sys.exit(f"error: --model takes ALIAS@VERSION=module:attr, not {spec!r}")
+    sys.path.insert(0, os.getcwd())
+    backend = getattr(importlib.import_module(module), attr)
+    if inspect.isclass(backend) or (callable(backend) and not hasattr(backend, "complete")):
+        backend = backend()
+    return Model(alias, version, backend)
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    import asyncio
+    import logging
+
+    from mz_agents.runtime.endpoints import EndpointClient
+    from mz_agents.runtime.runtime import Runtime, RuntimeConfig
+
+    if not args.url:
+        sys.exit("error: pass --url or set MZ_URL")
+    logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # One line per request is too much at INFO.
+    secret = os.environ.get("MZ_AGENTS_SECRET")
+    config = RuntimeConfig(
+        url=args.url, schema=args.schema, deploy=args.deploy, concurrency=args.concurrency,
+        endpoints=[EndpointClient(u, secret=secret) for u in args.endpoint],
+        models=[_model(m) for m in args.model],
+    )
+    try:
+        asyncio.run(Runtime(config).run())
+    except KeyboardInterrupt:
+        pass
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mz-agents", description="Durable workflows on Materialize")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -139,6 +182,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.set_defaults(fn=cmd_serve)
+
+    p = sub.add_parser("run", help="run the runtime against SDK endpoints")
+    common(p, manifests=False)
+    p.add_argument("--endpoint", action="append", required=True, help="SDK endpoint URL (repeatable)")
+    p.add_argument("--model", action="append", default=[], metavar="ALIAS@VERSION=module:attr",
+                   help="a model backend: an object with async complete(request), or a factory for one")
+    p.add_argument("--deploy", action="store_true", help="deploy the engine from the endpoints' manifests first")
+    p.add_argument("--concurrency", type=int, default=16)
+    p.add_argument("--log-level", default="info")
+    p.set_defaults(fn=cmd_run)
 
     args = parser.parse_args(argv)
     args.fn(args)

@@ -1,0 +1,213 @@
+"""Running a due (case, step): the round loop of protocol §5.3, then recording.
+
+One invocation holds one read transaction for all its rounds, so every value it
+sends was read at one `read_at`. The run is recorded afterwards in a separate
+write transaction (reads and writes cannot share one: docs/sql-deltas.md F6).
+If an input changed in between, the recorded run is already rolled back and the
+case is simply due again.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+import psycopg
+
+from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
+from mz_agents.protocol.keys import input_key, is_timed, output_key, row_key, version_key
+from mz_agents.protocol.models import WorkflowDecl
+from mz_agents.runtime.db import Database, Pool
+from mz_agents.runtime.endpoints import EndpointClient, Registry
+from mz_agents.runtime.models import Model
+
+log = logging.getLogger("mz_agents.runtime")
+
+
+class ProtocolViolation(Exception):
+    """The endpoint's response failed verification: nothing is recorded (§9)."""
+
+
+@dataclass
+class _Snapshot:
+    text: dict[str, str] = field(default_factory=dict)  # key -> val::text, exactly as `current` holds it
+    absent: set[str] = field(default_factory=set)
+
+    def knows(self, key: str) -> bool:
+        return key in self.text or key in self.absent
+
+    def wire(self) -> Snapshot:
+        return Snapshot(values={k: json.loads(v) for k, v in self.text.items()}, absent=sorted(self.absent))
+
+
+def input_keys(wf: WorkflowDecl, case_id: str, step: str) -> list[str]:
+    """The keys a step's input is read from (protocol §6.2)."""
+    decl = next(s for s in wf.steps if s.name == step)
+    if decl.after is not None:
+        return [output_key(wf.name, case_id, decl.after)]
+    if wf.cases is not None:
+        return [row_key(wf.cases.relation, case_id, c) for c in wf.cases.columns]
+    return [input_key(wf.name, case_id)]
+
+
+class Invoker:
+    def __init__(self, db: Database, pool: Pool, registry: Registry, models: dict[str, Model], *,
+                 max_rounds: int = 8, max_hold: float = 5.0) -> None:
+        self.db = db
+        self.pool = pool
+        self.registry = registry
+        self.models = models
+        self.max_rounds = max_rounds
+        self.max_hold = max_hold
+
+    async def handle(self, row: tuple) -> None:
+        workflow, case_id, step, reason = row
+        async with self.pool.connection() as conn:
+            await self.invoke(conn, workflow, case_id, step, reason)
+
+    async def _fetch(self, conn: psycopg.AsyncConnection, snap: _Snapshot, workflow: str, case_id: str,
+                     keys: list[str]) -> None:
+        keys = [k for k in dict.fromkeys(keys) if not snap.knows(k)]
+        if not keys:
+            return
+        found: dict[str, str] = {}
+        cur = await conn.execute("SELECT key, val::text FROM current WHERE key = ANY(%s::text[])", [keys])
+        for k, v in await cur.fetchall():
+            found[k] = v
+        # A child sees its nearest ancestor's tentative writes (the `visible` view).
+        cur = await conn.execute(
+            "SELECT key, val::text FROM visible WHERE workflow = %s AND case_id = %s AND key = ANY(%s::text[])",
+            [workflow, case_id, keys])
+        for k, v in await cur.fetchall():
+            found[k] = v
+        for k in keys:
+            if k in found and found[k] is not None:
+                snap.text[k] = found[k]
+            else:
+                snap.absent.add(k)
+
+    async def invoke(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, step: str, reason: str) -> None:
+        wf = self.registry.workflow(workflow)
+        learned: list[str] = []
+        for _restart in range(3):
+            async with conn.transaction():
+                read_at = await self.db.now(conn)
+                cur = await conn.execute(
+                    "SELECT run_id, version FROM runs WHERE workflow = %s AND case_id = %s AND step = %s "
+                    "ORDER BY version DESC LIMIT 1", [workflow, case_id, step])
+                prev = await cur.fetchone()
+                prev_reads: list[str] = []
+                timers: dict[str, int] = {}
+                prev_ready: dict[str, int] = {}
+                if prev is not None:
+                    cur = await conn.execute(
+                        "SELECT kind, key, ref, fire_at::text, ready_at::text FROM intents WHERE run_id = %s", [prev[0]])
+                    for kind, key, ref, fire_at, ready_at in await cur.fetchall():
+                        if kind == "read":
+                            prev_reads.append(key)
+                            if fire_at is not None and is_timed(key):
+                                timers[key] = int(fire_at)
+                        elif kind == "effect" and ready_at is not None:
+                            prev_ready[ref] = int(ready_at)
+                version = (prev[1] if prev else 0) + 1
+
+                snap = _Snapshot()
+                warm = [*input_keys(wf, case_id, step), *prev_reads, *learned]
+                multi = len(self.registry.serving(workflow)) > 1
+                if multi:
+                    warm.append(version_key(workflow, case_id))
+                await self._fetch(conn, snap, workflow, case_id, warm)
+                assigned = json.loads(snap.text[version_key(workflow, case_id)]) if multi and \
+                    version_key(workflow, case_id) in snap.text else None
+                endpoint = self.registry.endpoint_for(workflow, assigned)
+
+                invocation_id = str(uuid.uuid4())
+                started = time.monotonic()
+                res: InvokeResponse | None = None
+                for rnd in range(1, self.max_rounds + 1):
+                    req = InvokeRequest(
+                        protocol=0, invocation_id=invocation_id, round=rnd,
+                        code_version=endpoint.manifest.code_version, workflow=workflow, case_id=case_id, step=step,
+                        reason=reason, read_at=read_at, snapshot=snap.wire(), timers=timers,
+                        models={m.alias: m.version for m in self.models.values()},
+                    )
+                    res = await endpoint.invoke(req)
+                    if res.status != "needs":
+                        break
+                    learned += res.missing
+                    if time.monotonic() - started > self.max_hold:
+                        break
+                    await self._fetch(conn, snap, workflow, case_id, res.missing)
+                if res is None or res.status == "needs":
+                    log.info("%s/%s/%s: restarting at a fresh read_at after %d rounds", workflow, case_id, step, rnd)
+                    continue
+
+                existing: set[str] = set()
+                if res.calls:
+                    cur = await conn.execute("SELECT fingerprint FROM calls WHERE fingerprint = ANY(%s::text[])",
+                                             [[c.fingerprint for c in res.calls]])
+                    existing = {r[0] for r in await cur.fetchall()}
+
+            problems = verify_invoke(endpoint.manifest, req, res)
+            if problems:
+                raise ProtocolViolation(f"{workflow}/{case_id}/{step}: {problems}")
+            await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing)
+            for entry in res.logs:
+                log.log(logging.getLevelName(entry.level.upper()), "%s/%s/%s: %s %s", workflow, case_id, step,
+                        entry.msg, entry.fields)
+            return
+        raise RuntimeError(f"{workflow}/{case_id}/{step}: did not converge in {self.max_rounds} rounds, 3 times")
+
+    async def _record(self, conn: psycopg.AsyncConnection, endpoint: EndpointClient, req: InvokeRequest,
+                      res: InvokeResponse, snap: _Snapshot, version: int, prev_ready: dict[str, int],
+                      existing_calls: set[str]) -> None:
+        manifest = endpoint.manifest
+        run_id = uuid.uuid4().hex
+        rows: list[tuple] = []
+        for r in res.reads:
+            rows.append(("read", r.key, snap.text.get(r.key), r.ref, r.fire_at, None))
+        for e in res.effects:
+            settle = manifest.action(e.action).settle_ms
+            ready_at = prev_ready.get(e.effect_id, req.read_at + settle)  # Continuous emission (§8.1).
+            val = json.dumps({"action": e.action, "key": e.key, "args": e.args})
+            rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at))
+        for w in res.writes:
+            rows.append(("write", w.key, json.dumps(w.val), w.effect_id, None, None))
+        for c in res.children:
+            val = json.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})
+            rows.append(("child", f"child:{c.workflow}/{c.case_id}", val, None, None, None))
+
+        approvals = [a.model_dump(mode="json") for a in res.approvals]
+        async with conn.transaction():
+            await conn.execute(
+                "INSERT INTO runs (run_id, workflow, case_id, step, version, status, finished, output, error, reason,"
+                " approvals, read_at, at, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,"
+                " %s::jsonb, %s::text::mz_timestamp, now(), %s)",
+                [run_id, req.workflow, req.case_id, req.step, version, res.status, res.finished,
+                 None if res.status != "done" else json.dumps(res.output),
+                 None if res.error is None else f"{res.error.type}: {res.error.message}", req.reason,
+                 json.dumps(approvals) if approvals else None, str(req.read_at), req.code_version],
+            )
+            if rows:
+                values = ", ".join(["(%s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp)"]
+                                   * len(rows))
+                params: list[Any] = []
+                for kind, key, val, ref, fire_at, ready_at in rows:
+                    params += [run_id, kind, key, val, ref,
+                               None if fire_at is None else str(fire_at), None if ready_at is None else str(ready_at)]
+                await conn.execute(f"INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at) VALUES {values}",
+                                   params)
+            new_calls = [c for c in res.calls if c.fingerprint not in existing_calls]
+            if new_calls:
+                values = ", ".join(["(%s, %s, %s, %s::jsonb, now(), %s)"] * len(new_calls))
+                params = []
+                for c in new_calls:
+                    request = {"case": req.case_id, **c.request.model_dump(mode="json")}
+                    params += [req.workflow, c.fingerprint, c.kind, json.dumps(request), req.code_version]
+                await conn.execute(f"INSERT INTO calls (workflow, fingerprint, kind, request, at, code_version) "
+                                   f"VALUES {values}", params)
+        log.debug("%s/%s/%s v%d: %s", req.workflow, req.case_id, req.step, version, res.status)

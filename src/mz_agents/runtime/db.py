@@ -1,0 +1,72 @@
+"""Async Materialize connections for the runtime."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import psycopg
+
+from mz_agents.runtime.sqltext import ident
+
+# The run's logical time. A transaction's first statement must read an engine
+# relation, or it is routed to mz_catalog_server (docs/sql-deltas.md F7).
+READ_AT_SQL = "SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true"
+
+
+class Database:
+    def __init__(self, url: str, schema: str) -> None:
+        self.url = url
+        self.schema = schema
+
+    async def connect(self, *, autocommit: bool = True) -> psycopg.AsyncConnection:
+        conn = await psycopg.AsyncConnection.connect(self.url, autocommit=True)
+        await conn.execute(f"SET search_path = {ident(self.schema)}")
+        if not autocommit:
+            await conn.set_autocommit(False)
+        return conn
+
+    async def now(self, conn: psycopg.AsyncConnection) -> int:
+        """A logical time at or after every write this process has committed
+        (strict serializable reads)."""
+        cur = await conn.execute(READ_AT_SQL)
+        (ts,) = await cur.fetchone()
+        return int(ts)
+
+
+class Pool:
+    """A fixed set of autocommit connections handed out one at a time."""
+
+    def __init__(self, db: Database, size: int) -> None:
+        self.db = db
+        self.size = size
+        self._idle: asyncio.Queue[psycopg.AsyncConnection] = asyncio.Queue()
+        self._made = 0
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[psycopg.AsyncConnection]:
+        if self._idle.empty() and self._made < self.size:
+            self._made += 1
+            try:
+                conn = await self.db.connect()
+            except BaseException:
+                self._made -= 1
+                raise
+        else:
+            conn = await self._idle.get()
+        try:
+            yield conn
+        except BaseException:
+            # A connection that failed mid-statement may be unusable: replace it.
+            await conn.close()
+            self._made -= 1
+            raise
+        else:
+            if conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                await conn.rollback()
+            self._idle.put_nowait(conn)
+
+    async def close(self) -> None:
+        while not self._idle.empty():
+            await self._idle.get_nowait().close()

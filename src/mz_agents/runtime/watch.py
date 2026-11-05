@@ -1,0 +1,152 @@
+"""Following engine views with SUBSCRIBE, and dispatching their rows as work.
+
+A `Watcher` keeps a view's current contents in memory. Updates are applied
+only once their timestamp is closed (a progress message passes it), so the
+in-memory view is always a consistent snapshot at `frontier - 1`.
+
+A `WorkQueue` hands each row of a watched view to a handler, at most once at a
+time per row key. When the handler finishes, the queue records a logical time
+after its writes, and does not offer that row again until the watcher's
+frontier has passed it. Otherwise a row whose work just completed would be
+dispatched again before the subscription caught up with the work's writes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable, Hashable
+from typing import Any
+
+from mz_agents.runtime.db import Database
+
+log = logging.getLogger("mz_agents.runtime")
+
+
+class Watcher:
+    def __init__(self, db: Database, name: str, select: str) -> None:
+        self.db = db
+        self.name = name
+        self.select = select
+        self.rows: Counter[tuple] = Counter()
+        self.frontier = 0
+        self.changed = asyncio.Event()
+        self.ready = asyncio.Event()  # The initial snapshot has been applied.
+
+    async def run(self) -> None:
+        conn = await self.db.connect()
+        pending: list[tuple[int, int, tuple]] = []
+        try:
+            async with conn.cursor() as cur:
+                async for r in cur.stream(f"SUBSCRIBE ({self.select}) WITH (PROGRESS)"):
+                    ts, progressed, diff = int(str(r[0])), r[1], r[2]
+                    if not progressed:
+                        pending.append((ts, diff, tuple(r[3:])))
+                        continue
+                    if ts <= self.frontier:
+                        continue
+                    keep = []
+                    for t, d, row in pending:
+                        if t < ts:
+                            self.rows[row] += d
+                            if self.rows[row] <= 0:
+                                del self.rows[row]
+                        else:
+                            keep.append((t, d, row))
+                    pending = keep
+                    self.frontier = ts
+                    self.ready.set()
+                    self.changed.set()
+        finally:
+            await conn.close()
+
+    def snapshot(self) -> list[tuple]:
+        return list(self.rows)
+
+
+class WorkQueue:
+    def __init__(
+        self,
+        name: str,
+        watcher: Watcher,
+        key: Callable[[tuple], Hashable],
+        handler: Callable[[tuple], Awaitable[Any]],
+        *,
+        db: Database,
+        concurrency: int = 8,
+        backoff: float = 2.0,
+    ) -> None:
+        self.name = name
+        self.watcher = watcher
+        self.key = key
+        self.handler = handler
+        self.db = db
+        self.backoff = backoff
+        self._slots = asyncio.Semaphore(concurrency)
+        self._in_flight: set[Hashable] = set()
+        self._settled_until: dict[Hashable, int] = {}
+        self._retry_at: dict[Hashable, float] = {}
+        self._failures: dict[Hashable, int] = {}
+        self._tasks: set[asyncio.Task] = set()
+        self._conn = None
+
+    async def run(self) -> None:
+        self._conn = await self.db.connect()
+        try:
+            await self.watcher.ready.wait()
+            while True:
+                try:
+                    await asyncio.wait_for(self.watcher.changed.wait(), timeout=0.5)
+                except TimeoutError:
+                    pass
+                self.watcher.changed.clear()
+                self._dispatch()
+        finally:
+            for t in self._tasks:
+                t.cancel()
+            await self._conn.close()
+
+    def _dispatch(self) -> None:
+        now = time.monotonic()
+        live = set()
+        for row in self.watcher.snapshot():
+            k = self.key(row)
+            live.add(k)
+            if k in self._in_flight:
+                continue
+            if self._settled_until.get(k, -1) >= self.watcher.frontier:
+                continue
+            if self._retry_at.get(k, 0) > now:
+                continue
+            self._in_flight.add(k)
+            task = asyncio.create_task(self._handle(k, row), name=f"{self.name}:{k}")
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        # Forget bookkeeping for rows that left the view.
+        for d in (self._settled_until, self._retry_at, self._failures):
+            for k in [k for k in d if k not in live and k not in self._in_flight]:
+                del d[k]
+
+    async def _handle(self, k: Hashable, row: tuple) -> None:
+        try:
+            async with self._slots:
+                await self.handler(row)
+            self._failures.pop(k, None)
+            self._retry_at.pop(k, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one row's failure must not stop the loop
+            n = self._failures.get(k, 0) + 1
+            self._failures[k] = n
+            delay = min(self.backoff * 2 ** (n - 1), 60.0)
+            self._retry_at[k] = time.monotonic() + delay
+            log.exception("%s: %s failed (attempt %d); retrying in %.1fs", self.name, k, n, delay)
+        finally:
+            try:
+                self._settled_until[k] = await self.db.now(self._conn)
+            except Exception:  # noqa: BLE001
+                log.exception("%s: could not read the logical time after %s", self.name, k)
+            self._in_flight.discard(k)
+            self.watcher.changed.set()

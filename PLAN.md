@@ -150,7 +150,27 @@ Engine SQL in `src/mz_agents/runtime/sql/`, generator in `runtime/schema.py`,
   projections of reads. Pydantic models for outputs and arguments.
 - An ASGI endpoint, plus unit tests of `handle_invoke` with no database.
 
-### Phase 4: runtime
+### Phase 4: runtime — done (2026-11-05)
+`src/mz_agents/runtime/` (`mz-agents run`), `src/mz_agents/client.py`. End-to-end
+tests in `tests/e2e/` drive the blender workflow through a deployed engine,
+covering refunds, approvals, a chargeback withdrawing an approval, pauses, a
+runtime restart and effect recovery. Decisions made in this phase:
+- Watchers apply `SUBSCRIBE` updates only once their timestamp closes. A work
+  queue does not re-offer a row until the subscription has passed a logical time
+  taken after the row's work committed. The happy path makes exactly 2, 3 and 3
+  runs for triage, resolve and reply.
+- There are no leases: with one runtime, an in-memory in-flight set is enough, and
+  the runtime subscribes to `due`. `claimable` and `leases` stay in the schema,
+  unused.
+- Read values are recorded byte-exact: the runtime stores `current`'s `val::text`,
+  never a re-encoded value.
+- Admission is reserve, then recheck `admissible`, then release or record
+  `admitted_writes`, then execute. Recovery on start rechecks `admitted`
+  reservations, retries idempotent `attempting` effects with the same key, and
+  marks other `attempting` effects `unknown`.
+- Not yet done: model answers are not validated against `output_schema` (protocol
+  §8.4; the step's own type validation catches bad answers, as a failed run), and
+  `ctx.log` entries only go to the runtime's log, not to a table.
 - Invoker on `claimable` (leases), including the snapshot and missing-key loop.
 - Caller on `open_calls`: model backends, and `/tool` on the endpoint.
 - Admitter on `eligible`, then an executor that calls `/act` with idempotency keys
