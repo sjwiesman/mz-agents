@@ -88,6 +88,8 @@ fields reach `current` through `to_jsonb`, so:
 | SQL `NULL` in a present field | JSON `null` |
 
 The SDK converts values to the declared Python types (pydantic) for user code.
+Before that, it rewrites Materialize's timestamp text (`2026-11-17 00:00:00+00`,
+valid ISO 8601 but not RFC 3339) as RFC 3339 (`2026-11-17T00:00:00+00:00`).
 That conversion never flows back: the endpoint does not return read values (§1).
 
 ### 3.2 Present, absent and null

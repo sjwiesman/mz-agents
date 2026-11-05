@@ -25,7 +25,7 @@ from mz_agents.protocol.models import (
 from mz_agents.sdk.ctx import _ABSENT, Ctx
 from mz_agents.sdk.declarations import Idempotent, Step
 from mz_agents.sdk.errors import NeedKeys, PermanentError, RetryableError, SdkError, Suspend, UnknownOutcome
-from mz_agents.sdk.jsonable import from_json, to_json
+from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
 
 if TYPE_CHECKING:
     from mz_agents.sdk.endpoint import Endpoint
@@ -60,7 +60,7 @@ def _step_input(ctx: Ctx, step: Step) -> Any:
         cols = wf.case_columns()
         vals = ctx._probe([row_key(wf.case_source.relation, ctx.key, c) for c in cols])
         val = _ABSENT if all(v is _ABSENT for v in vals) else {
-            c: (None if v is _ABSENT else v) for c, v in zip(cols, vals)}
+            c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals)}
     else:
         (val,) = ctx._probe([input_key(wf.name, ctx.key)])
     return None if val is _ABSENT else from_json(step.input_type, val)

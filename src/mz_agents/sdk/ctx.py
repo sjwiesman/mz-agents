@@ -60,7 +60,7 @@ from mz_agents.sdk.errors import (
     Suspend,
     ToolError,
 )
-from mz_agents.sdk.jsonable import from_json, json_schema, row_id_text, to_json
+from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, row_id_text, to_json
 
 if TYPE_CHECKING:
     from mz_agents.sdk.declarations import Action, Step, Tool, View, Workflow
@@ -358,7 +358,7 @@ class Ctx(Generic[K]):
         vals = self._probe([row_key(relation, row_id, f) for f in fields])
         if all(v is _ABSENT for v in vals):
             return None
-        return Row({f: (None if v is _ABSENT else v) for f, v in zip(fields, vals)})
+        return Row({f: (None if v is _ABSENT else normalize_world(v)) for f, v in zip(fields, vals)})
 
     # -- reads ------------------------------------------------------------------
 

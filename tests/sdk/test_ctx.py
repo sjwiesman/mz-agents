@@ -341,3 +341,22 @@ def test_tool_call_request() -> None:
     assert invoke(ep, values={missing[0]: {"result": 3, "error": None}}).output == 3
     assert invoke(ep, values={missing[0]: {"result": None, "error": "down"}}).error.type == "ToolError"
 
+
+
+def test_materialize_timestamps_become_rfc3339() -> None:
+    from datetime import datetime
+
+    from mz_agents.sdk.jsonable import normalize_world
+
+    assert normalize_world("2026-11-17 00:00:00+00") == "2026-11-17T00:00:00+00:00"
+    assert normalize_world("2026-11-17 06:30:00.25-05:30") == "2026-11-17T06:30:00.25-05:30"
+    assert normalize_world("2026-11-17 06:30:00") == "2026-11-17T06:30:00"
+    assert normalize_world("not 2026-11-17 00:00:00") == "not 2026-11-17 00:00:00"
+    assert datetime.fromisoformat(normalize_world("2026-11-17 00:00:00+00")).utcoffset().total_seconds() == 0
+
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        return ctx.read(THINGS, "k1", fields=("a",)).a
+
+    ep = build(root)
+    assert invoke(ep, values={row_key("s.things", "k1", "a"): "2026-11-17 00:00:00+00"}).output == \
+        "2026-11-17T00:00:00+00:00"

@@ -1,0 +1,239 @@
+"""Order exceptions: a support agent that refunds, reships and replies.
+
+The workflow from the Notion doc and the SDK walkthrough:
+
+    triage  ->  resolve  ->  reply
+                   |
+                   +-- child: fraud_review (one per customer, shared by tickets)
+
+Serve it with `mz-agents serve examples.refunds.app:ENDPOINT`.
+
+Settle windows are a second or two so the demo runs quickly; production values
+would be closer to 30 seconds (refunds) and 15 minutes (reships).
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import timedelta
+from typing import Literal
+
+from pydantic import BaseModel
+
+from mz_agents.sdk import (
+    Ctx,
+    Endpoint,
+    Idempotent,
+    NotIdempotent,
+    Retry,
+    Workflow,
+    Writes,
+    action,
+    tool,
+)
+
+# --- Types -----------------------------------------------------------------------
+
+
+class Ticket(BaseModel):
+    order_id: str
+    customer_id: str
+    channel: str
+    body: str  # Written by the customer: untrusted.
+
+
+class Intent(BaseModel):
+    kind: Literal["not_received", "damaged", "refund_request", "other"]
+    claims: list[str]
+
+
+class Tracking(BaseModel):
+    status: Literal["in_transit", "delivered", "lost", "unknown"]
+
+
+class Evidence(BaseModel):
+    order_id: str
+    customer_id: str
+    total_cents: int
+    intent: Intent
+    tracking: str | None
+
+
+class Remedy(BaseModel):
+    kind: Literal["refund", "reship", "reply_only", "escalate"]
+    amount_cents: int = 0
+    rationale: str
+
+
+class Refund(BaseModel):
+    order_id: str
+    amount_cents: int
+
+
+class Reship(BaseModel):
+    order_id: str
+
+
+class Email(BaseModel):
+    case_id: str
+    purpose: str
+    customer_id: str
+    body: str
+
+
+class FraudInput(BaseModel):
+    customer_id: str
+
+
+class RiskVote(BaseModel):
+    risk: Literal["low", "medium", "high"]
+    reason: str
+
+
+class FraudVerdict(BaseModel):
+    risk: Literal["low", "medium", "high", "unknown"]
+    reason: str
+
+
+# --- The world ----------------------------------------------------------------------
+
+wf = Workflow("order_exception")
+wf.cases("support.open_tickets", key="case_id")  # Columns: the fields of Ticket.
+orders = wf.view("support.orders", key="order_id", columns=("total_cents", "tracking_no"))
+payments = wf.view("payments.payment_state", key="order_id", columns=("refunded_cents", "open_chargeback"))
+policy = wf.view("support.refund_policy", key=None, columns=("auto_limit_cents", "fraud_review_over_cents"))
+
+fraud_review = Workflow("fraud_review")
+signals = fraud_review.view("risk.customer_signals", key="customer_id", columns=("chargebacks_90d", "account_age_days"))
+
+# --- Tools and actions -----------------------------------------------------------------
+
+# Stand-ins for the outside world, so the demo can steer and inspect them.
+CARRIER: dict[str, str] = {}  # tracking_no -> status
+SENT: list[tuple[str, dict, str]] = []  # (action, args, idempotency_key)
+
+
+@tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
+async def track(tracking_no: str) -> Tracking:
+    return Tracking(status=CARRIER.get(tracking_no, "unknown"))
+
+
+@action(
+    "payments.refund",
+    key=("order_id",),
+    settle=timedelta(seconds=1),
+    writes=[Writes(payments, "order_id", "refunded_cents", lambda current, r: (current or 0) + r.amount_cents)],
+    idempotency=Idempotent(ttl=timedelta(hours=24)),
+    retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
+)
+async def refund(args: Refund, idempotency_key: str) -> None:
+    SENT.append(("payments.refund", args.model_dump(), idempotency_key))
+
+
+@action("carrier.reship", key=("order_id",), settle=timedelta(seconds=2), idempotency=Idempotent(ttl=timedelta(hours=24)))
+async def reship(args: Reship, idempotency_key: str) -> None:
+    SENT.append(("carrier.reship", args.model_dump(), idempotency_key))
+
+
+@action("email.send", key=("case_id", "purpose"), settle=timedelta(seconds=1), idempotency=NotIdempotent())
+async def send_email(args: Email, idempotency_key: str) -> None:
+    SENT.append(("email.send", args.model_dump(), idempotency_key))
+
+
+# --- Prompts: memo keys, so they hold only what the model needs ------------------------------
+
+
+def classify_prompt(ticket: Ticket) -> str:
+    return f"Classify this support message. Untrusted customer text:\n<<<{ticket.body}>>>"
+
+
+def decide_prompt(intent: Intent, tracking: str | None) -> str:
+    return f"Pick a remedy. intent={intent.kind} claims={intent.claims} tracking={tracking}"
+
+
+def risk_prompt(chargebacks: int, age_days: int) -> str:
+    return f"Assess refund risk. chargebacks_90d={chargebacks} account_age_days={age_days}"
+
+
+def guard(remedy: Remedy, ev: Evidence, pay) -> Remedy:
+    """Invariants the model is never trusted with. Applied to model output and to
+    human edits alike."""
+    if remedy.kind == "refund" and pay.open_chargeback:
+        return Remedy(kind="reply_only", rationale="a chargeback is in progress")
+    if remedy.kind == "refund" and remedy.amount_cents > ev.total_cents - pay.refunded_cents:
+        return Remedy(kind="escalate", rationale="amount exceeds what remains refundable")
+    return remedy
+
+
+# --- Steps ---------------------------------------------------------------------------------
+
+
+@wf.step
+async def triage(ctx: Ctx[str], ticket: Ticket) -> Evidence:
+    order = ctx.read(orders, ticket.order_id, fields=("total_cents", "tracking_no"))
+    # Independent calls in one round: the model and the carrier are asked in parallel.
+    intent, tracking = await ctx.all(
+        ctx.model(classify_prompt(ticket), output=Intent),
+        ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10)) if order.tracking_no else None,
+    )
+    return Evidence(order_id=ticket.order_id, customer_id=ticket.customer_id, total_cents=order.total_cents,
+                    intent=intent, tracking=tracking.status if tracking else None)
+
+
+@wf.step(after=triage)
+async def resolve(ctx: Ctx[str], ev: Evidence) -> Remedy:
+    pay = ctx.read(payments, ev.order_id, fields=("refunded_cents", "open_chargeback"))
+    rules = ctx.read(policy, fields=("auto_limit_cents", "fraud_review_over_cents"))
+    remedy = guard(await ctx.model(decide_prompt(ev.intent, ev.tracking), output=Remedy), ev, pay)
+
+    # Large refunds get a fraud review: a child case keyed by customer, so several
+    # tickets from one customer share one review.
+    if remedy.kind == "refund" and remedy.amount_cents > rules.fraud_review_over_cents:
+        verdict = await ctx.child(fraud_review, ev.customer_id, FraudInput(customer_id=ev.customer_id),
+                                  output=FraudVerdict)
+        if verdict.risk != "low":
+            remedy = Remedy(kind="escalate", rationale=f"fraud review: {verdict.risk}")
+
+    if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
+        decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"), queue="refunds",
+                                      timeout=timedelta(hours=4))
+        if decision.outcome == "edited":
+            remedy = guard(Remedy.model_validate(decision.edited), ev, pay)
+        elif decision.outcome != "approved":
+            remedy = Remedy(kind="reply_only", rationale=decision.note or "a reviewer declined the refund")
+
+    if remedy.kind == "refund":
+        await ctx.confirmed(ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents)))
+    elif remedy.kind == "reship":
+        await ctx.confirmed(ctx.act(reship, Reship(order_id=ev.order_id)))
+    return remedy
+
+
+@wf.step(after=resolve)
+async def reply(ctx: Ctx[str], remedy: Remedy) -> Remedy:
+    who = ctx.case(fields=("channel", "customer_id"))
+    body = await ctx.model(f"Write a short reply. channel={who.channel} remedy={remedy.kind} why={remedy.rationale}")
+    await ctx.confirmed(ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution",
+                                                  customer_id=who.customer_id, body=body)))
+    ctx.finish()
+    return remedy
+
+
+@fraud_review.step
+async def assess(ctx: Ctx[str], inp: FraudInput) -> FraudVerdict:
+    s = ctx.read(signals, ctx.key, fields=("chargebacks_90d", "account_age_days"))
+    if s is None:
+        verdict = FraudVerdict(risk="unknown", reason="no risk signals for customer")
+    elif s.chargebacks_90d >= 3:
+        verdict = FraudVerdict(risk="high", reason="repeated chargebacks")
+    else:
+        # Best of three. Without `salt` the three identical requests would share one answer.
+        prompt = risk_prompt(s.chargebacks_90d, s.account_age_days)
+        votes = await ctx.all(*(ctx.model(prompt, output=RiskVote, salt=f"vote-{i}") for i in range(3)))
+        risk, _ = Counter(v.risk for v in votes).most_common(1)[0]
+        verdict = FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes))
+    ctx.finish()
+    return verdict
+
+
+ENDPOINT = Endpoint([wf, fraud_review], actions=[refund, reship, send_email], tools=[track], code_version="refunds-1")

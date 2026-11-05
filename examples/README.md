@@ -1,0 +1,35 @@
+# Examples
+
+Each example is an SDK endpoint (`app.py`) and a demo (`demo.py`). A demo
+creates a scratch database with the example's tables, deploys the engine from the
+app's manifest, runs the runtime against the app in-process, and plays scenarios.
+It narrates what happens and asserts it as it goes. Models are deterministic fakes
+that read their prompts. The demos double as tests (`tests/examples`).
+
+Start Materialize, then run a demo from the repository root:
+
+```
+docker run -d --name mz-agents-dev -p 16875:6875 materialize/materialized:v26.47.0
+uv run python -m examples.refunds.demo
+uv run python -m examples.rebooking.demo
+uv run python -m examples.assistant.demo --keep   # keep the database to inspect it
+```
+
+Set `MZ_URL` to use another Materialize. The default is
+`postgresql://materialize@localhost:16875/materialize`.
+
+| Example | Shows |
+|---|---|
+| `refunds` | The support agent from the design: three steps (`triage`, `resolve`, `reply`), a tool called in parallel with a model, approvals withdrawn by a chargeback, a fraud-review child shared by one customer's tickets with salted best-of-three votes, predicted writes, reships. |
+| `rebooking` | A long-running decision under a moving world: a slipped sailing, space taken mid-approval, re-deciding with fewer options, rebooking with a predicted write that stands in until the carrier's CDC arrives, and a recovered ETA that withdraws everything. The run history matches the logistics write-up's r1 to r7. |
+| `assistant` | An agent loop: a chat assistant whose user messages are events. A new message re-derives the whole conversation, but earlier turns replay from the ledger, so each message costs only its own model calls, and each reply is sent once. |
+
+To run an example against real processes instead:
+
+```
+uv run mz-agents serve examples.refunds.app:ENDPOINT --port 8765
+uv run mz-agents run --url $MZ_URL --endpoint http://127.0.0.1:8765 \
+    --model 'default@v1=your_module:backend' --deploy
+```
+
+The demos' tables must exist first. They are the `SETUP` SQL in each `demo.py`.

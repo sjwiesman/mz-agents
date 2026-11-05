@@ -1,0 +1,99 @@
+"""A support chat assistant: an agent loop with a tool, one case per conversation.
+
+Each user message is an event on the case. A new message re-runs the step from
+the top, and the whole conversation is re-derived. Earlier turns are ledger hits,
+because their model and tool calls have the same content as before, so only the
+new turn costs anything. Replies are effects keyed by (conversation, turn):
+re-deriving an old turn re-declares a reply that was already sent, and the gate
+does not send it again.
+
+Cases are started from code: `client.start("assistant", conversation_id, {...})`,
+then `client.send("assistant", conversation_id, "message", {"text": ...})`.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Literal
+
+from pydantic import BaseModel
+
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool
+
+MAX_HOPS = 4  # Model decisions per user message, at most.
+
+
+class Conversation(BaseModel):
+    user: str
+
+
+class Decision(BaseModel):
+    kind: Literal["search", "reply"]
+    query: str | None = None
+    text: str | None = None
+
+
+class Hit(BaseModel):
+    title: str
+    text: str
+
+
+class Message(BaseModel):
+    conversation: str
+    turn: int
+    text: str
+
+
+KB = {
+    "returns": "Items can be returned within 30 days of delivery for a full refund.",
+    "shipping": "We ship to the US and Canada. Canadian orders take 5 to 8 business days.",
+    "warranty": "Appliances carry a two-year warranty against manufacturing defects.",
+}
+OUTBOX: list[dict] = []
+
+wf = Workflow("assistant")
+
+
+@tool("kb.search", version="1")
+async def search(query: str) -> list[Hit]:
+    """A toy search: an article matches when a query word of four or more letters
+    starts one of its words ("return" finds "returned")."""
+    words = [w for w in query.lower().strip("?").split() if len(w) >= 4]
+    hits = []
+    for title, text in KB.items():
+        vocabulary = text.lower().replace(".", "").replace(",", "").split()
+        if any(v.startswith(w) for w in words for v in vocabulary):
+            hits.append(Hit(title=title, text=text))
+    return hits[:2]
+
+
+@action("chat.send", key=("conversation", "turn"), settle=timedelta(milliseconds=500),
+        idempotency=Idempotent(ttl=timedelta(hours=1)))
+async def send(args: Message, idempotency_key: str) -> None:
+    OUTBOX.append(args.model_dump())
+
+
+@wf.step
+async def converse(ctx: Ctx[str], convo: Conversation) -> dict:
+    transcript: list[dict] = [{"role": "system", "content": f"You help {convo.user} with orders. "
+                                                           "Search the knowledge base before answering."}]
+    messages = ctx.events("message")
+    for turn, message in enumerate(messages):
+        transcript.append({"role": "user", "content": message["text"]})
+        for _ in range(MAX_HOPS):
+            # The transcript so far is the prompt: an old turn re-derives the same
+            # transcript, so its calls are ledger hits.
+            decision = await ctx.model(transcript, output=Decision)
+            if decision.kind == "search":
+                hits = await ctx.tool(search, decision.query)
+                transcript.append({"role": "tool", "content": "; ".join(h.text for h in hits) or "no results"})
+                continue
+            transcript.append({"role": "assistant", "content": decision.text})
+            ctx.act(send, Message(conversation=ctx.key, turn=turn, text=decision.text))
+            break
+        if message["text"].strip().lower() in ("bye", "thanks, bye"):
+            ctx.finish()
+    return {"turns": len(messages)}
+
+
+ENDPOINT = Endpoint([wf], actions=[send], tools=[search], code_version="assistant-1")

@@ -178,7 +178,13 @@ runtime restart and effect recovery. Decisions made in this phase:
 - Approvals queue and `client.respond(...)`. Maintenance deletes on a timer.
 - Kill-mid-run, mid-call and mid-effect recovery tests.
 
-### Phase 5: examples
+### Phase 5: examples — done (2026-11-05)
+`examples/{refunds,rebooking,assistant}`. Each has an app and a self-checking demo,
+and `tests/examples` runs every demo. Found while building them: Materialize
+renders `timestamptz` as `2026-11-17 00:00:00+00`, which RFC 3339 parsers reject,
+so the SDK now normalizes timestamp text in the world values it hands to user code
+(protocol §3.1). The aggregate "sailings on a route" read in the logistics
+write-up needs no engine support: it is a user view declared like any other.
 - `order_exception`: the refund agent, as a step chain.
 - `container_rebooking`: from the logistics doc.
 - A small tool-using agent loop.

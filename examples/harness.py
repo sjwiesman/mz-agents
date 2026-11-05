@@ -1,0 +1,114 @@
+"""Shared scaffolding for the runnable examples.
+
+Each example's demo gets a scratch database with its world tables, the engine
+deployed from the example's manifest, and the runtime driving the example's
+endpoint in-process. Demos narrate what happens and assert it as they go, so
+they double as tests (tests/examples).
+
+    MZ_URL=postgresql://materialize@localhost:6875/materialize python -m examples.refunds.demo
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+import psycopg
+
+from mz_agents.client import Client
+from mz_agents.runtime.deploy import deploy
+from mz_agents.runtime.endpoints import EndpointClient
+from mz_agents.runtime.models import Model
+from mz_agents.runtime.runtime import Runtime, RuntimeConfig
+from mz_agents.runtime.schema import EngineSchema
+from mz_agents.runtime.sqltext import statements
+from mz_agents.sdk import Endpoint
+
+MZ_URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materialize")
+
+
+def _url_for(db: str) -> str:
+    return re.sub(r"/[^/?]*(\?|$)", f"/{db}\\1", MZ_URL, count=1)
+
+
+@dataclass
+class Demo:
+    conn: psycopg.Connection  # Search path: the engine schema, then public.
+    client: Client
+    quiet: bool = False
+
+    def say(self, text: str) -> None:
+        if not self.quiet:
+            print(text, flush=True)
+
+    def sql(self, stmt: str, params: Sequence[Any] | None = None) -> None:
+        self.conn.execute(stmt, params)
+
+    def query(self, stmt: str, params: Sequence[Any] | None = None) -> list[tuple]:
+        return self.conn.execute(stmt, params).fetchall()
+
+    def current(self, key: str) -> Any:
+        rows = self.query("SELECT val FROM current WHERE key = %s", [key])
+        return rows[0][0] if rows else None
+
+    async def until(self, check: Callable[[], Any], what: str, timeout: float = 60.0) -> Any:
+        """Waits until check() is truthy, polling Materialize."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            value = await asyncio.to_thread(check)
+            if value:
+                return value
+            if loop.time() > deadline:
+                raise AssertionError(f"timed out after {timeout}s waiting for {what}")
+            await asyncio.sleep(0.2)
+
+
+@asynccontextmanager
+async def running_demo(name: str, endpoint: Endpoint, setup_sql: str, models: Sequence[Model], *,
+                       keep: bool = False, quiet: bool = False) -> AsyncIterator[Demo]:
+    db = f"demo_{name}"
+    with psycopg.connect(MZ_URL, autocommit=True) as admin:
+        admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+        admin.execute(f"CREATE DATABASE {db}")
+    url = _url_for(db)
+    conn = psycopg.connect(url, autocommit=True)
+    try:
+        for stmt in statements(setup_sql):
+            conn.execute(stmt)
+        deploy(conn, EngineSchema.from_manifests([endpoint.manifest()]))
+        conn.execute("SET search_path = agents, public")
+        runtime = Runtime(RuntimeConfig(
+            url=url,
+            endpoints=[EndpointClient(f"http://{name}", transport=httpx.ASGITransport(app=endpoint.app()))],
+            models=models, maintenance_every=None,
+        ))
+        task = asyncio.create_task(runtime.run())
+        try:
+            await asyncio.wait_for(asyncio.shield(runtime.started.wait()), 30)
+            with Client(url) as client:
+                yield Demo(conn, client, quiet)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    finally:
+        conn.close()
+        if not keep:
+            with psycopg.connect(MZ_URL, autocommit=True) as admin:
+                admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+        elif not quiet:
+            print(f"\nkept database {db}; inspect it with: psql {url}")
+
+
+def main(run: Callable[..., Awaitable[None]]) -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--keep", action="store_true", help="keep the scratch database afterwards")
+    args = parser.parse_args()
+    asyncio.run(run(keep=args.keep))

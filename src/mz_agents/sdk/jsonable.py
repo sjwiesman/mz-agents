@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 from functools import lru_cache
 from typing import Any
 
@@ -39,3 +40,26 @@ def row_id_text(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     return str(value)
+
+
+# Materialize renders timestamps as `2026-11-17 00:00:00+00`: valid ISO 8601, but
+# not RFC 3339, which pydantic and datetime.fromisoformat expect.
+_MZ_TIMESTAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:([+-]\d{2})(?::?(\d{2}))?)?$")
+
+
+def normalize_world(value: Any) -> Any:
+    """World values as user code should see them: Materialize timestamp text
+    becomes RFC 3339 (`2026-11-17T00:00:00+00:00`). Only applied to what the SDK
+    hands to user code; recorded reads keep Materialize's exact text."""
+    if isinstance(value, str):
+        m = _MZ_TIMESTAMP.match(value)
+        if m is None:
+            return value
+        date, time_, hours, minutes = m.groups()
+        offset = "" if hours is None else f"{hours}:{minutes or '00'}"
+        return f"{date}T{time_}{offset}"
+    if isinstance(value, list):
+        return [normalize_world(v) for v in value]
+    if isinstance(value, dict):
+        return {k: normalize_world(v) for k, v in value.items()}
+    return value
