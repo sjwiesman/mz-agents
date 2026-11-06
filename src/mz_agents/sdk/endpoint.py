@@ -35,7 +35,8 @@ from mz_agents.protocol.models import (
     SdkInfo,
     ToolRequest,
 )
-from mz_agents.sdk.declarations import Action, Tool, Workflow, check_workflows, handler_workflows, world_views
+from mz_agents.sdk.declarations import Action, Tool, Workflow
+from mz_agents.sdk.virtual import check_workflows, handler_workflows, world_views
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 
 

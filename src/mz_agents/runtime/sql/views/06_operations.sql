@@ -1,0 +1,98 @@
+-- Views for operators and maintenance: orphaned and stuck effects, open calls,
+-- the approval queue, superseded runs and results, and each case's result.
+
+-- Effects past the gate that no live run declares anymore.
+CREATE VIEW orphans AS
+SELECT s.*
+FROM effect_state s
+WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed')
+  AND NOT EXISTS (SELECT FROM live_intents i WHERE i.kind = 'effect' AND i.ref = s.effect_id);
+
+-- Effects whose latest outbox row has been admitted or attempting for five minutes.
+CREATE VIEW stuck_effects AS
+SELECT effect_id, workflow, action, key, state, at
+FROM effect_state
+WHERE state IN ('admitted', 'attempting')
+  AND mz_now() >= at::timestamptz + INTERVAL '5 minutes';
+
+-- Model and tool calls a live run awaits that have no result, or whose result
+-- has expired.
+CREATE VIEW open_calls AS
+SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text AS request, c.code_version
+FROM calls c
+WHERE c.kind IN ('model', 'tool')
+  AND NOT EXISTS (SELECT FROM results r WHERE r.fingerprint = c.fingerprint)
+  AND EXISTS (SELECT FROM live_intents i
+              WHERE i.kind = 'read' AND i.key = 'result:' || c.fingerprint)
+UNION
+SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text, c.code_version
+FROM calls c
+JOIN latest_results r USING (fingerprint)
+WHERE r.expires_at IS NOT NULL
+  AND mz_now() >= r.expires_at
+  AND EXISTS (SELECT FROM live_intents i
+              WHERE i.kind = 'read' AND i.key = 'result:' || c.fingerprint);
+
+-- The reviewers' queue. A request leaves it the moment its run is rolled back
+-- or an upstream step is being re-decided, not when the re-run lands.
+CREATE VIEW approvals AS
+SELECT l.workflow, l.case_id, l.step,
+       a.elem ->> 'name' AS name,
+       a.elem ->> 'queue' AS queue,
+       a.elem ->> 'fingerprint' AS fingerprint,
+       a.elem -> 'show' AS show,
+       a.elem -> 'material' AS material
+FROM latest l
+CROSS JOIN jsonb_array_elements(coalesce(l.approvals, '[]')) AS a(elem)
+WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
+  AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
+  AND NOT EXISTS (SELECT FROM step_blocked b
+                  WHERE b.workflow = l.workflow AND b.case_id = l.case_id AND b.step = l.step)
+  AND NOT EXISTS (SELECT FROM current c WHERE c.key = 'result:' || (a.elem ->> 'fingerprint'))
+  AND NOT EXISTS (SELECT FROM depends d WHERE d.run_id = l.run_id);
+
+-- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
+-- (case, step), and the latest done run, which supplies the step's output.
+CREATE VIEW stale_runs AS
+SELECT r.run_id
+FROM runs r
+WHERE EXISTS (SELECT FROM runs n
+              WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
+                AND n.version > r.version)
+  AND (r.status <> 'done' OR EXISTS (
+          SELECT FROM runs n
+          WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
+            AND n.version > r.version AND n.status = 'done'));
+
+CREATE DEFAULT INDEX ON stale_runs;
+
+-- Results with a newer result for the same fingerprint.
+CREATE VIEW stale_results AS
+SELECT r.fingerprint, r.at
+FROM results r
+WHERE EXISTS (SELECT FROM results n WHERE n.fingerprint = r.fingerprint AND n.at > r.at);
+
+CREATE DEFAULT INDEX ON stale_results;
+
+-- Latest runs of finished cases with nothing left to admit.
+CREATE VIEW retired_runs AS
+SELECT l.run_id
+FROM latest l
+JOIN finished f USING (workflow, case_id)
+WHERE NOT EXISTS (
+    SELECT FROM intents e
+    WHERE e.run_id = l.run_id AND e.kind = 'effect'
+      AND NOT EXISTS (SELECT FROM claims k WHERE k.action = e.val ->> 'action' AND k.key = e.val ->> 'key'));
+
+CREATE DEFAULT INDEX ON retired_runs;
+
+-- Each case's final outcome: the output of the run that finished it, or the
+-- error of its latest failed run while it is unfinished.
+CREATE VIEW case_results AS
+SELECT workflow, case_id, 'done' AS status, output, NULL::text AS error
+FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE finished ORDER BY workflow, case_id, at DESC) f
+UNION ALL
+SELECT workflow, case_id, 'failed', NULL::jsonb, error
+FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE status = 'failed'
+      ORDER BY workflow, case_id, at DESC) x
+WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = x.workflow AND f.case_id = x.case_id);

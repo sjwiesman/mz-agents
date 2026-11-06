@@ -1,7 +1,10 @@
 """Generates the engine SQL from manifests.
 
-The engine is three files in `runtime/sql/`: durable tables, a views template,
-and maintenance deletes. Only the views template has generated parts:
+The engine SQL lives in `runtime/sql/`: `tables.sql` (durable tables),
+`views/*.sql` (the decision logic, run in file-name order because later views
+read earlier ones) and `maintenance.sql` (deletes). Deploy drops and recreates
+every view, so the views hold no state. Only the views are a template, with
+these generated parts:
 
     /*@STEPS@*/             (workflow, step, after) for every declared step
     /*@STEP_ANCESTORS@*/    (workflow, step, anc_step, depth), computed here
@@ -37,6 +40,12 @@ class SchemaError(ValueError):
 
 def _sql_file(name: str) -> str:
     return resources.files("mz_agents.runtime").joinpath("sql", name).read_text()
+
+
+def _views_template() -> str:
+    """Every file of `sql/views/`, joined in file-name order."""
+    files = resources.files("mz_agents.runtime").joinpath("sql", "views").iterdir()
+    return "\n".join(f.read_text() for f in sorted(files, key=lambda f: f.name) if f.name.endswith(".sql"))
 
 
 @dataclass
@@ -227,7 +236,7 @@ class EngineSchema:
 
     def views_sql(self) -> str:
         """The views template with every marker filled and every ESC() expanded."""
-        sql = _sql_file("views.sql")
+        sql = _views_template()
         for marker, text in (
             ("STEPS", self._steps()),
             ("STEP_ANCESTORS", self._step_ancestors()),
@@ -241,7 +250,7 @@ class EngineSchema:
         ):
             token = f"/*@{marker}@*/"
             if token not in sql:
-                raise AssertionError(f"views.sql lost its {token} marker")
+                raise AssertionError(f"the views template lost its {token} marker")
             sql = sql.replace(token, text)
         return _ESC_CALL.sub(lambda m: esc(m.group(1)), sql)
 

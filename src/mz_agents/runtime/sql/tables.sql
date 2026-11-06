@@ -1,8 +1,8 @@
 -- mz-agents engine: durable state.
 --
 -- `mz-agents deploy` creates these tables if they are missing and never drops
--- them. All decision logic lives in views.sql, which deploy can drop and rebuild
--- at any time without losing state.
+-- them. All decision logic lives in the views (`views/`), which deploy can drop and
+-- rebuild at any time without losing state.
 --
 -- Write discipline: rows are only ever inserted, never updated. Views read the
 -- newest row per identity. The maintenance deletes in maintenance.sql rely on that.

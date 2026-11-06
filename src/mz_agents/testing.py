@@ -65,7 +65,7 @@ from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import Action, Endpoint, PermanentError, Tool, OutcomeUnknownError, View, Workflow
 from mz_agents.protocol.keys import row_id_text
-from mz_agents.sdk.declarations import world_views
+from mz_agents.sdk.virtual import world_views
 from mz_agents.sdk.jsonable import json_schema, to_json
 from mz_agents.sdk.timescale import scaled
 
