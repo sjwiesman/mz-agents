@@ -20,9 +20,23 @@ CREATE VIEW steps AS
 CREATE VIEW step_ancestors AS
 /*@STEP_ANCESTORS@*/;
 
+-- Actions with checks (generated): (action, kind), kind confirm or hold.
+CREATE VIEW checked_actions AS
+/*@CHECKED_ACTIONS@*/;
+
 -- ---------------------------------------------------------------------------
 -- Cases and their latest runs
 -- ---------------------------------------------------------------------------
+
+-- The newest outbox row per effect. Rows written in the same millisecond are
+-- ordered by how far along the lifecycle their state is.
+CREATE VIEW effect_state AS
+SELECT DISTINCT ON (effect_id) *
+FROM outbox
+ORDER BY effect_id, at DESC,
+         CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2 WHEN 'executed' THEN 3
+                    ELSE 4 END DESC;
+
 
 -- A case exists while some relation says it does: a row of a declared case
 -- relation (generated arms), a row of `started`, or a `child` intent of a
@@ -31,6 +45,7 @@ CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text) AS (
 /*@CASE_ARMS@*/
+/*@CHECK_ARMS@*/
         SELECT workflow, case_id, input, NULL, NULL
         FROM started
         UNION
@@ -113,14 +128,6 @@ UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC
 -- Effect status (D1)
 -- ---------------------------------------------------------------------------
 
--- The newest outbox row per effect. Rows written in the same millisecond are
--- ordered by how far along the lifecycle their state is.
-CREATE VIEW effect_state AS
-SELECT DISTINCT ON (effect_id) *
-FROM outbox
-ORDER BY effect_id, at DESC,
-         CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2 ELSE 3 END DESC;
-
 -- (action, key) pairs held by an effect whose reservation was not released.
 -- The first such effect claims its key permanently.
 CREATE VIEW claims AS
@@ -148,7 +155,7 @@ SELECT DISTINCT ON (aw.key) aw.key, aw.val, aw.admitted_at
 FROM admitted_writes aw
 JOIN effect_state s USING (effect_id)
 LEFT JOIN world w ON w.key = aw.key
-WHERE s.state IN ('admitted', 'attempting', 'confirmed', 'unknown')
+WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed', 'unknown')
   AND w.val IS NOT DISTINCT FROM aw.snapshot
   AND mz_now() < aw.observe_until
 ORDER BY aw.key, aw.admitted_at DESC;
@@ -237,7 +244,7 @@ UNION ALL SELECT 'orphans:' || ESC(o.workflow) || '/' || ESC(i.case_id),
                 JOIN runs USING (run_id)
                 WHERE kind = 'effect') i
             ON i.ref = o.effect_id AND i.workflow = o.workflow
-          WHERE o.state IN ('admitted', 'attempting', 'confirmed')
+          WHERE o.state IN ('admitted', 'attempting', 'executed', 'confirmed')
             AND NOT EXISTS (SELECT FROM live_intents l WHERE l.kind = 'effect' AND l.ref = o.effect_id)
           GROUP BY o.workflow, i.case_id
 UNION ALL SELECT 'version:' || ESC(workflow) || '/' || ESC(case_id), to_jsonb(version), NULL::mz_timestamp
@@ -267,7 +274,7 @@ CREATE VIEW own_admitted AS
 SELECT i.run_id, i.key, i.val
 FROM live_intents i
 JOIN effect_state s ON s.effect_id = i.ref
-WHERE i.kind = 'write' AND s.state IN ('admitted', 'attempting', 'confirmed', 'unknown');
+WHERE i.kind = 'write' AND s.state IN ('admitted', 'attempting', 'executed', 'confirmed', 'unknown');
 
 CREATE VIEW rollback AS
 WITH MUTUALLY RECURSIVE
@@ -341,6 +348,25 @@ SELECT DISTINCT l.workflow, l.case_id, sa.step
 FROM latest l
 JOIN step_ancestors sa ON sa.workflow = l.workflow AND sa.anc_step = l.step
 WHERE l.status <> 'done' OR EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
+
+-- Effects whose hold_while check returned false on current data. Fails closed:
+-- an effect whose check has not run, failed, or is being re-evaluated is held.
+CREATE VIEW hold_clear AS
+SELECT l.case_id AS effect_id
+FROM latest l
+WHERE l.workflow LIKE 'hold:%' AND l.status = 'done' AND l.output = 'false'::jsonb
+  AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
+
+-- Executed effects whose confirmed check returned true on current data. The
+-- runtime SUBSCRIBEs and records each as confirmed.
+CREATE VIEW proven AS
+SELECT s.effect_id, s.action, s.key, s.args::text AS args, s.workflow
+FROM effect_state s
+JOIN latest l ON l.workflow = 'confirm:' || s.action AND l.case_id = s.effect_id
+WHERE s.state = 'executed' AND l.status = 'done' AND l.output = 'true'::jsonb
+  AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
+
+CREATE DEFAULT INDEX ON proven;
 
 -- ---------------------------------------------------------------------------
 -- The agenda (D3)
@@ -445,7 +471,11 @@ WHERE mz_now() >= c.ready_at
   AND NOT EXISTS (
       SELECT FROM valid_intents i
       JOIN step_blocked b ON b.workflow = i.workflow AND b.case_id = i.case_id AND b.step = i.step
-      WHERE i.kind = 'effect' AND i.ref = c.effect_id);
+      WHERE i.kind = 'effect' AND i.ref = c.effect_id)
+  AND NOT EXISTS (
+      SELECT FROM checked_actions k
+      WHERE k.action = c.action AND k.kind = 'hold'
+        AND NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id));
 
 CREATE INDEX admissible_effect_id ON admissible (effect_id);
 
@@ -482,6 +512,11 @@ SELECT w.action, w.key, w.versions, w.emitters,
                          JOIN step_blocked b ON b.workflow = i.workflow AND b.case_id = i.case_id AND b.step = i.step
                          WHERE c.action = w.action AND c.key = w.key)
                 THEN 'waiting on an upstream step'
+            WHEN EXISTS (SELECT FROM candidates c
+                         JOIN checked_actions k ON k.action = c.action AND k.kind = 'hold'
+                         WHERE c.action = w.action AND c.key = w.key
+                           AND NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id))
+                THEN 'held by hold_while'
             ELSE 'settling or paused'
        END AS why
 FROM wanted w
@@ -490,7 +525,7 @@ WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = w.action AND k.key = w.k
 CREATE VIEW orphans AS
 SELECT s.*
 FROM effect_state s
-WHERE s.state IN ('admitted', 'attempting', 'confirmed')
+WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed')
   AND NOT EXISTS (SELECT FROM live_intents i WHERE i.kind = 'effect' AND i.ref = s.effect_id);
 
 -- Admitted effects with no outcome after five minutes.

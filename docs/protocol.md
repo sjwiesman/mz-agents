@@ -172,6 +172,13 @@ version.
 
 ### 4.1 Rules
 
+- **Check workflows.** For every action with a `confirmed` or `hold_while` check,
+  the manifest carries a virtual workflow named `confirm:<action>` or
+  `hold:<action>`, with `check: {kind, action}`, no case relation, and one step
+  named `check`. Its cases are effects (docs/sql-deltas.md D7), its input is
+  `{effect_id, args}`, and its output is a bool. It may only read; any other ctx
+  call fails the run.
+
 - `steps` form a tree. Exactly one step has `after: null`. Names are unique within
   a workflow.
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
@@ -534,7 +541,7 @@ action's idempotency: `retryable` for `idempotent`, `unknown` for
 
 | Outcome | Idempotent | Not idempotent |
 |---|---|---|
-| `ok` | `confirmed` | `confirmed` |
+| `ok` | `confirmed`, or `executed` if the action has a `confirmed` check | same |
 | `retryable` | retry with the same key until `max_attempts`, then `failed` | same |
 | `permanent` | `failed` | `failed` |
 | `unknown` | retry with the same key, within `ttl_ms` of the first attempt; after that, `unknown` | `unknown` (goes to an operator) |

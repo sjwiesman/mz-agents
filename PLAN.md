@@ -195,6 +195,9 @@ Done so far, committed one feature at a time:
   is in every fingerprint. Tested against a mocked Messages API; no live
   credentials were available. The runtime now validates every model answer
   against its `output_schema` (protocol §8.4).
+- **`@action.confirmed` and `@action.hold_while`** (docs/sql-deltas.md D7):
+  checks are virtual workflows, re-evaluated when their reads change. Tested end
+  to end (`tests/e2e/test_checks_e2e.py`).
 - `@action.confirmed` and `hold_while` checks, budgets, `revisit`,
   `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
   canary, `Simulation`, and a real model backend.

@@ -107,6 +107,10 @@ class Registry:
                 return a, c
         raise LookupError(f"no endpoint serves action {name}")
 
+    def has_check(self, action: str, kind: str) -> bool:
+        return any(w.check is not None and w.check.action == action and w.check.kind == kind
+                   for m in self.manifests for w in m.workflows)
+
     def tool(self, name: str, version: str) -> tuple[ToolDecl, EndpointClient]:
         for c in self.clients:
             if c.manifest and (t := c.manifest.tool(name)) is not None and t.version == version:

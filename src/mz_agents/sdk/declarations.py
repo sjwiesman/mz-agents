@@ -10,8 +10,10 @@ from datetime import timedelta
 from typing import Any
 
 from mz_agents.protocol.models import (
+    CHECK_STEP,
     ActionDecl,
     CasesDecl,
+    CheckDecl,
     RetryPolicy,
     StepDecl,
     ToolDecl,
@@ -131,8 +133,28 @@ class Action:
         self.writes = tuple(writes)
         self.idempotency = idempotency
         self.retry = retry
+        self.confirm_fn: Callable | None = None
+        self.hold_fn: Callable | None = None
         self.__doc__ = fn.__doc__
         self.__name__ = fn.__name__
+
+    def confirmed(self, fn: Callable) -> Callable:
+        """`@action.confirmed`: decides when an executed effect counts as done.
+
+        `fn(ctx, args, attempt) -> bool` reads views (ctx.read only) for proof of
+        this attempt, usually the target system's record of its idempotency key.
+        It is re-evaluated whenever what it read changes; nothing polls. Until it
+        returns True the effect is `executed`, not `confirmed`.
+        """
+        self.confirm_fn = fn
+        return fn
+
+    def hold_while(self, fn: Callable) -> Callable:
+        """`@action.hold_while`: a circuit breaker. While `fn(ctx, args) -> bool` is
+        True, matching effects wait at the gate without anyone re-deciding. It fails
+        closed: until it has returned False on current data, the effect is held."""
+        self.hold_fn = fn
+        return fn
 
     def decl(self) -> ActionDecl:
         return ActionDecl(
@@ -219,6 +241,14 @@ class Step:
         return f"<step {self.workflow.name}.{self.name}>"
 
 
+@dataclass(frozen=True)
+class Attempt:
+    """The admitted effect a `confirmed` check looks for proof of."""
+
+    effect_id: str
+    idempotency_key: str
+
+
 class Workflow:
     """A named workflow: where its cases come from, what it reads, and its steps.
 
@@ -232,6 +262,7 @@ class Workflow:
         self.case_source: CaseSource | None = None
         self.steps: list[Step] = []
         self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
+        self.check: CheckDecl | None = None
 
     def view(self, relation: str, *, key: str | None, columns: Sequence[str]) -> View:
         """Binds a relation for `ctx.read`. Only `columns` can ever be read."""
@@ -291,9 +322,12 @@ class Workflow:
         if not self.steps:
             raise SdkError(f"workflow {self.name} has no steps")
         src = self.case_source
+        if self.check is not None:
+            actions, tools, served = (), (), [self]
         return WorkflowDecl(
             name=self.name,
             cases=None if src is None else CasesDecl(relation=src.relation, key=src.key, columns=list(self.case_columns())),
+            check=self.check,
             steps=[StepDecl(name=s.name, after=s.after.name if s.after else None) for s in self.steps],
             views=[v.decl() for v in self.views],
             uses=WorkflowUses(
@@ -302,3 +336,34 @@ class Workflow:
                 children=self.children(served),
             ),
         )
+
+
+def check_workflow(action: Action, kind: str, views: Sequence[View]) -> Workflow:
+    """The virtual workflow that evaluates one of an action's checks. Its cases are
+    effects; its input is {effect_id, args}; its one step returns a bool. It may
+    read any view the endpoint's workflows declare."""
+    fn = action.confirm_fn if kind == "confirm" else action.hold_fn
+    wf = Workflow(f"{kind}:{action.name}", children=())
+    wf.check = CheckDecl(kind=kind, action=action.name)
+    merged: dict[str, View] = {}
+    for v in views:
+        prior = merged.get(v.relation)
+        cols = v.columns if prior is None else prior.columns + tuple(c for c in v.columns if c not in prior.columns)
+        merged[v.relation] = View(v.relation, v.key, cols)
+    wf.views = list(merged.values())
+
+    async def check(ctx: Any, inp: Any) -> bool:
+        from mz_agents.sdk.jsonable import from_json
+
+        args = from_json(action.args_type, inp["args"])
+        extra = (Attempt(inp["effect_id"], inp["effect_id"]),) if kind == "confirm" else ()
+        result = fn(ctx, args, *extra)
+        if inspect.isawaitable(result):
+            result = await result
+        if not isinstance(result, bool):
+            raise SdkError(f"{action.name}.{'confirmed' if kind == 'confirm' else 'hold_while'} must return a bool")
+        return result
+
+    check.__name__ = CHECK_STEP
+    wf.step(check)
+    return wf

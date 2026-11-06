@@ -91,8 +91,11 @@ class Effects:
                                                   effect_id=eff["effect_id"], idempotency_key=eff["effect_id"],
                                                   args=eff["args"], attempt=attempt))
                 if isinstance(res, Ok):
-                    await _outbox(conn, eff, "confirmed")
-                    log.info("effect %s %s confirmed", eff["action"], eff["key"])
+                    # With a confirmed check, success at the endpoint is not proof: the
+                    # effect is `executed` until the check sees evidence in the world.
+                    state = "executed" if self.registry.has_check(eff["action"], "confirm") else "confirmed"
+                    await _outbox(conn, eff, state)
+                    log.info("effect %s %s %s", eff["action"], eff["key"], state)
                     return
                 cls, error = res.error_class, f"{res.error.type}: {res.error.message}"
             except EndpointError as e:
@@ -151,3 +154,13 @@ class Effects:
         else:
             await _outbox(conn, eff, "unknown", "runtime restarted mid-attempt")
             log.warning("effect %s %s unknown: runtime restarted mid-attempt", action, key)
+
+
+    async def prove(self, row: tuple) -> None:
+        """An executed effect whose confirmed check now holds: record it confirmed."""
+        effect_id, action, key, args_text, workflow = row
+        eff = {"effect_id": effect_id, "action": action, "key": key, "args": json.loads(args_text),
+               "workflow": workflow}
+        async with self.pool.connection() as conn:
+            await _outbox(conn, eff, "confirmed")
+        log.info("effect %s %s confirmed by its check", action, key)

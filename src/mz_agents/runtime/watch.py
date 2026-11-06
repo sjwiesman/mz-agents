@@ -136,6 +136,7 @@ class WorkQueue:
             self._failures.pop(k, None)
             self._retry_at.pop(k, None)
         except asyncio.CancelledError:
+            self._in_flight.discard(k)  # Shutting down: no bookkeeping on a closing connection.
             raise
         except Exception:  # noqa: BLE001 - one row's failure must not stop the loop
             n = self._failures.get(k, 0) + 1
@@ -143,10 +144,12 @@ class WorkQueue:
             delay = min(self.backoff * 2 ** (n - 1), 60.0)
             self._retry_at[k] = time.monotonic() + delay
             log.exception("%s: %s failed (attempt %d); retrying in %.1fs", self.name, k, n, delay)
-        finally:
-            try:
-                self._settled_until[k] = await self.db.now(self._conn)
-            except Exception:  # noqa: BLE001
-                log.exception("%s: could not read the logical time after %s", self.name, k)
+        try:
+            self._settled_until[k] = await self.db.now(self._conn)
+        except asyncio.CancelledError:
             self._in_flight.discard(k)
-            self.watcher.changed.set()
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("%s: could not read the logical time after %s", self.name, k)
+        self._in_flight.discard(k)
+        self.watcher.changed.set()

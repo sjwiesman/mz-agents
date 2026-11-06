@@ -389,12 +389,17 @@ class Ctx(Generic[K]):
         val = self._get(events_key(self.workflow.name, self.key, name))
         return [] if val is _ABSENT else list(val)
 
+    def _no_check(self, what: str) -> None:
+        if self.workflow.check is not None:
+            raise SdkError(f"a check may only read; it cannot {what}")
+
     # -- calls --------------------------------------------------------------------
 
     def model(self, prompt: str | list[Any], *, output: Any = None, model: str = "default",
               params: dict[str, Any] | None = None, salt: str | None = None) -> Pending[Any]:
         """A model call, memoized by its full content. `output` is the type the answer
         is parsed into; `salt` marks deliberate repeats as distinct calls."""
+        self._no_check("call a model")
         version = self._models.get(model)
         if version is None:
             raise SdkError(f"model alias {model!r} is not configured on the runtime (have {sorted(self._models)})")
@@ -404,6 +409,7 @@ class Ctx(Generic[K]):
     def tool(self, tool: Tool, *args: Any, fresh_for: timedelta | None = None) -> Pending[Any]:
         """A tool call, memoized by (tool, version, args). With fresh_for, the answer
         is fetched again once it expires; a different answer re-runs the step."""
+        self._no_check("call a tool")
         req = ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=[to_json(a) for a in args],
                               fresh_for_ms=None if fresh_for is None else int(fresh_for.total_seconds() * 1000))
         return _Call(req, tool.result_type, ToolError)._bind(self)
@@ -412,10 +418,12 @@ class Ctx(Generic[K]):
                  timeout: timedelta | None = None) -> Pending[Decision]:
         """Asks a person. The answer binds to the `material` fields of `show` (default:
         all of it). With a timeout, the outcome is timed_out if the deadline wins."""
+        self._no_check("ask for approval")
         return _Approval(name, show, material, queue, timeout)._bind(self)
 
     def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: Any = None) -> Pending[Any]:
         """Starts (or joins) a case of another workflow and waits for its result."""
+        self._no_check("start a child")
         name = workflow if isinstance(workflow, str) else workflow.name
         return _Child(name, row_id_text(key), input, output)._bind(self)
 
@@ -427,16 +435,19 @@ class Ctx(Generic[K]):
 
     def sleep(self, duration: timedelta, *, name: str) -> Pending[None]:
         """Waits `duration` from the first time this step reached this sleep."""
+        self._no_check("sleep")
         return _Sleep(name, None, duration)._bind(self)
 
     def sleep_until(self, when: datetime, *, name: str) -> Pending[None]:
         """Waits until `when`, an absolute time (usually taken from data)."""
+        self._no_check("sleep")
         return _Sleep(name, when, None)._bind(self)
 
     # -- effects ---------------------------------------------------------------------
 
     def act(self, action: Action, args: Any) -> EffectHandle:
         """Declares an effect and returns at once. The gate admits it later."""
+        self._no_check("declare an effect")
         tp = action.args_type
         args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else from_json(tp, to_json(args))
         args_json = to_json(args_obj)
@@ -464,6 +475,7 @@ class Ctx(Generic[K]):
 
     def finish(self) -> None:
         """Ends the case once this step returns: no more re-runs, timers or refreshes."""
+        self._no_check("finish a case")
         self._finished = True
 
     def log(self, msg: str, *, level: str = "info", **fields: Any) -> None:

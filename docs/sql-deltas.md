@@ -5,7 +5,7 @@ doc "Durable Workflows as SQL". It loads unchanged into Materialize v26.47.0, an
 all of the doc's scenarios pass against it (`tests/engine/test_reference_scenarios.py`).
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status. All of D1–D6 are **done** in `src/mz_agents/runtime/sql/`
+change has a status. All of D1–D7 are **done** in `src/mz_agents/runtime/sql/`
 (tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
@@ -140,3 +140,32 @@ engine file.
   ancestry, as in the reference. A downstream step reads committed state, which is
   normally what it should see, because it runs after its upstream step's effects
   are confirmed.
+
+### D7. Action checks: `confirmed` and `hold_while` — done
+
+Checks reuse the engine instead of adding a mechanism. Each one is a virtual
+workflow with one step, `check`, which returns a bool and may only read. Its reads
+are premises, so `due` and `rollback` re-evaluate it exactly when what it read
+changes. Nothing polls.
+
+- **`confirm:<action>`** has one case per effect in the new `executed` state: the
+  endpoint returned OK, but there is no proof yet. The view `proven` lists executed
+  effects whose check's latest current run returned true. The runtime subscribes
+  to it and records `confirmed`. Until then `outcome:<effect>` stays absent, so
+  `ctx.confirmed` keeps waiting, and a timeout can win.
+- **`hold:<action>`** has one case per declared effect not yet past the gate. The
+  view `hold_clear` lists effects whose check's latest current run returned false.
+  `admissible` requires it for actions with a hold check, which fails closed: an
+  effect whose check has not run, failed, or is being re-evaluated is held.
+  `held` reports `held by hold_while`.
+- Both kinds of case come from generated arms of `cases` (a `CHECK_ARMS` marker),
+  with input `{effect_id, args}`. A generated `checked_actions` view lists which
+  actions have which checks.
+- `executed` counts wherever an admitted effect is live: `claims`, `overlay`,
+  `own_admitted`, `orphans`, and the lifecycle tie-break (after `attempting`,
+  before final states).
+- **Found by the end-to-end test:** a hold case must outlive the effect's
+  admission reservation. When it ended at reservation, its run left `latest`, the
+  recheck saw no `hold_clear`, and the runtime released the reservation, which
+  revived the case, without end. Hold cases now end only once the effect is
+  `attempting` or later.

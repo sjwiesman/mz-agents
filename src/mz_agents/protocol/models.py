@@ -76,9 +76,22 @@ class WorkflowUses(_Model):
     children: list[Name] = []
 
 
+class CheckDecl(_Model):
+    """Marks a virtual workflow that evaluates an action's check. Its cases are
+    effects, not rows: `confirm` cases are executed effects awaiting proof, `hold`
+    cases are declared effects not yet admitted. Its one step returns a bool."""
+
+    kind: Literal["confirm", "hold"]
+    action: Name
+
+
+CHECK_STEP = "check"
+
+
 class WorkflowDecl(_Model):
     name: Name
     cases: CasesDecl | None = None
+    check: CheckDecl | None = None
     steps: Annotated[list[StepDecl], Field(min_length=1)]
     views: list[ViewDecl] = []
     uses: WorkflowUses = WorkflowUses()
@@ -106,6 +119,11 @@ class WorkflowDecl(_Model):
         if reached != set(names):
             raise ValueError(f"workflow {self.name}: steps {sorted(set(names) - reached)} form a cycle")
         _unique([v.relation for v in self.views], "view relation")
+        if self.check is not None:
+            if self.cases is not None or [s.name for s in self.steps] != [CHECK_STEP]:
+                raise ValueError(f"check workflow {self.name}: no case relation, and exactly one step named {CHECK_STEP!r}")
+            if self.name != f"{self.check.kind}:{self.check.action}":
+                raise ValueError(f"check workflow must be named {self.check.kind}:{self.check.action}")
         return self
 
     def step(self, name: str) -> StepDecl | None:
@@ -192,6 +210,9 @@ class Manifest(_Model):
             for t in w.uses.tools:
                 if t not in tools:
                     raise ValueError(f"workflow {w.name} uses undeclared tool {t!r}")
+        for w in self.workflows:
+            if w.check is not None and w.check.action not in actions:
+                raise ValueError(f"check workflow {w.name} names undeclared action {w.check.action!r}")
         # A predicted write targets a view of some workflow that uses the action.
         for a in self.actions:
             users = [w for w in self.workflows if a.name in w.uses.actions]

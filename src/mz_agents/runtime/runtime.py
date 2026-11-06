@@ -3,6 +3,7 @@
     due          -> Invoker  (run a step for a case)
     open_calls   -> Caller   (answer a model or tool call)
     eligible     -> Effects  (admit and execute an effect)
+    proven       -> Effects  (confirm an executed effect its check has proven)
 
 It decides nothing. Materialize's views decide; the runtime moves rows between
 them and the endpoints. Only one runtime may run against an engine at a time.
@@ -68,16 +69,19 @@ class Runtime:
         calls = Watcher(self.db, "open_calls",
                         "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls")
         eligible = Watcher(self.db, "eligible", "SELECT effect_id, action, key, args::text, workflow FROM eligible")
+        proven = Watcher(self.db, "proven", "SELECT effect_id, action, key, args, workflow FROM proven")
         queues = [
             WorkQueue("invoke", due, lambda r: r[:3], invoker.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("call", calls, lambda r: r[1], caller.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("effect", eligible, lambda r: r[0], effects.handle, db=self.db, concurrency=cfg.concurrency),
+            WorkQueue("prove", proven, lambda r: r[0], effects.prove, db=self.db, concurrency=cfg.concurrency),
         ]
-        tasks = [asyncio.create_task(w.run(), name=f"watch:{w.name}") for w in (due, calls, eligible)]
+        watchers = (due, calls, eligible, proven)
+        tasks = [asyncio.create_task(w.run(), name=f"watch:{w.name}") for w in watchers]
         tasks += [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in queues]
         if cfg.maintenance_every is not None:
             tasks.append(asyncio.create_task(self._maintain(), name="maintenance"))
-        await asyncio.gather(due.ready.wait(), calls.ready.wait(), eligible.ready.wait())
+        await asyncio.gather(*(w.ready.wait() for w in watchers))
         self.started.set()
         log.info("runtime started: %d endpoints, %d models", len(self.registry.clients), len(self.models))
         try:

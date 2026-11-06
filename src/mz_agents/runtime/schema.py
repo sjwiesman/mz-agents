@@ -123,6 +123,41 @@ class EngineSchema:
             )
         return "\n".join(arms)
 
+    def _checks(self, kind: str) -> list[str]:
+        return sorted(w.check.action for w in self.workflows.values() if w.check and w.check.kind == kind)
+
+    def _checked_actions(self) -> str:
+        rows = [f"({lit(a)}::text, {lit(k)}::text)" for k in ("confirm", "hold") for a in self._checks(k)]
+        if not rows:
+            return "SELECT NULL::text AS action, NULL::text AS kind WHERE false"
+        return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(action, kind)"
+
+    def _check_arms(self) -> str:
+        """Cases of check workflows: confirm cases are executed effects awaiting
+        proof; hold cases are declared effects not yet past the gate (none, or only
+        a reservation). The input is {effect_id, args}."""
+        arms = []
+        if confirm := self._checks("confirm"):
+            arms.append(
+                "        SELECT 'confirm:' || s.action, s.effect_id,\n"
+                "               jsonb_build_object('effect_id', s.effect_id, 'args', s.args), NULL::text, NULL::text\n"
+                "        FROM effect_state s\n"
+                f"        WHERE s.state = 'executed' AND s.action IN ({', '.join(lit(a) for a in confirm)})\n"
+                "        UNION")
+        if hold := self._checks("hold"):
+            arms.append(
+                "        SELECT DISTINCT 'hold:' || (i.val ->> 'action'), i.ref,\n"
+                "               jsonb_build_object('effect_id', i.ref, 'args', i.val -> 'args'), NULL::text, NULL::text\n"
+                "        FROM intents i\n"
+                "        JOIN latest_run l USING (run_id)\n"
+                f"        WHERE i.kind = 'effect' AND i.val ->> 'action' IN ({', '.join(lit(a) for a in hold)})\n"
+                # The case outlives the reservation, so admission's recheck can see the
+                # check's verdict; it ends once the effect is past the gate.
+                "          AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref\n"
+                "                          AND s.state NOT IN ('admitted', 'released'))\n"
+                "        UNION")
+        return "\n".join(arms)
+
     def _world_arms(self) -> str:
         arms = []
         for name in sorted(self.relations):
@@ -156,6 +191,8 @@ class EngineSchema:
             ("STEPS", self._steps()),
             ("STEP_ANCESTORS", self._step_ancestors()),
             ("CASE_ARMS", self._case_arms()),
+            ("CHECK_ARMS", self._check_arms()),
+            ("CHECKED_ACTIONS", self._checked_actions()),
             ("WORLD_ARMS", self._world_arms()),
         ):
             token = f"/*@{marker}@*/"
