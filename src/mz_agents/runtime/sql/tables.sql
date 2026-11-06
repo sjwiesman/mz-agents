@@ -114,6 +114,18 @@ CREATE TABLE IF NOT EXISTS rollout (
     at             mz_timestamp
 );
 
+-- ctx.log entries, one row each, written with the run that logged them.
+CREATE TABLE IF NOT EXISTS logs (
+    run_id   text,
+    workflow text,
+    case_id  text,
+    step     text,
+    level    text,
+    msg      text,
+    fields   jsonb,
+    at       mz_timestamp
+);
+
 -- Claims on in-flight invocations (per step).
 CREATE TABLE IF NOT EXISTS leases (workflow text, case_id text, step text, holder text, until mz_timestamp);
 
@@ -121,6 +133,7 @@ CREATE INDEX IF NOT EXISTS runs_run_id ON runs (run_id);
 CREATE INDEX IF NOT EXISTS runs_case ON runs (workflow, case_id);
 CREATE INDEX IF NOT EXISTS intents_run_id ON intents (run_id);
 CREATE INDEX IF NOT EXISTS intents_key ON intents (key);
+CREATE INDEX IF NOT EXISTS logs_case ON logs (workflow, case_id);
 CREATE INDEX IF NOT EXISTS outbox_effect_id ON outbox (effect_id);
 CREATE INDEX IF NOT EXISTS outbox_action_key ON outbox (action, key);
 CREATE INDEX IF NOT EXISTS admitted_writes_effect_id ON admitted_writes (effect_id);

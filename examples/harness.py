@@ -72,8 +72,10 @@ class Demo:
 
 
 @asynccontextmanager
-async def running_demo(name: str, endpoint: Endpoint, setup_sql: str, models: Sequence[Model], *,
-                       keep: bool = False, quiet: bool = False) -> AsyncIterator[Demo]:
+async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup_sql: str, models: Sequence[Model],
+                       *, keep: bool = False, quiet: bool = False) -> AsyncIterator[Demo]:
+    """`endpoint` may be several endpoints, for example two code versions of a workflow."""
+    endpoints = [endpoint] if isinstance(endpoint, Endpoint) else list(endpoint)
     db = f"demo_{name}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
@@ -83,11 +85,12 @@ async def running_demo(name: str, endpoint: Endpoint, setup_sql: str, models: Se
     try:
         for stmt in statements(setup_sql):
             conn.execute(stmt)
-        deploy(conn, EngineSchema.from_manifests([endpoint.manifest()]))
+        deploy(conn, EngineSchema.from_manifests([e.manifest() for e in endpoints]))
         conn.execute("SET search_path = agents, public")
         runtime = Runtime(RuntimeConfig(
             url=url,
-            endpoints=[EndpointClient(f"http://{name}", transport=httpx.ASGITransport(app=endpoint.app()))],
+            endpoints=[EndpointClient(f"http://{name}-{i}", transport=httpx.ASGITransport(app=e.app()))
+                       for i, e in enumerate(endpoints)],
             models=models, maintenance_every=None,
         ))
         task = asyncio.create_task(runtime.run())

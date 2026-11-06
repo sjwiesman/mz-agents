@@ -155,7 +155,8 @@ class Invoker:
             problems = verify_invoke(endpoint.manifest, req, res)
             if problems:
                 raise ProtocolViolation(f"{workflow}/{case_id}/{step}: {problems}")
-            await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing)
+            extra_reads = [version_key(workflow, case_id)] if multi else []
+            await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, extra_reads)
             for entry in res.logs:
                 log.log(logging.getLevelName(entry.level.upper()), "%s/%s/%s: %s %s", workflow, case_id, step,
                         entry.msg, entry.fields)
@@ -164,12 +165,16 @@ class Invoker:
 
     async def _record(self, conn: psycopg.AsyncConnection, endpoint: EndpointClient, req: InvokeRequest,
                       res: InvokeResponse, snap: _Snapshot, version: int, prev_ready: dict[str, int],
-                      existing_calls: set[str]) -> None:
+                      existing_calls: set[str], extra_reads: list[str] = ()) -> None:
         manifest = endpoint.manifest
         run_id = uuid.uuid4().hex
         rows: list[tuple] = []
         for r in res.reads:
             rows.append(("read", r.key, snap.text.get(r.key), r.ref, r.fire_at, None))
+        # Reads the runtime made on the run's behalf, such as its code version assignment.
+        for key in extra_reads:
+            if all(r.key != key for r in res.reads):
+                rows.append(("read", key, snap.text.get(key), None, None, None))
         for e in res.effects:
             settle = manifest.action(e.action).settle_ms
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)  # Continuous emission (§8.1).
@@ -202,6 +207,14 @@ class Invoker:
                                None if fire_at is None else str(fire_at), None if ready_at is None else str(ready_at)]
                 await conn.execute(f"INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at) VALUES {values}",
                                    params)
+            if res.logs:
+                values = ", ".join(["(%s, %s, %s, %s, %s, %s, %s::jsonb, now())"] * len(res.logs))
+                params = []
+                for entry in res.logs:
+                    params += [run_id, req.workflow, req.case_id, req.step, entry.level, entry.msg,
+                               json.dumps(entry.fields)]
+                await conn.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, fields, at) "
+                                   f"VALUES {values}", params)
             new_calls = [c for c in res.calls if c.fingerprint not in existing_calls]
             if new_calls:
                 values = ", ".join(["(%s, %s, %s, %s::jsonb, now(), %s)"] * len(new_calls))

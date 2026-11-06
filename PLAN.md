@@ -168,7 +168,6 @@ runtime restart and effect recovery. Decisions made in this phase:
   `admitted_writes`, then execute. Recovery on start rechecks `admitted`
   reservations, retries idempotent `attempting` effects with the same key, and
   marks other `attempting` effects `unknown`.
-- Not yet done: `ctx.log` entries only go to the runtime's log, not to a table.
 - Invoker on `claimable` (leases), including the snapshot and missing-key loop.
 - Caller on `open_calls`: model backends, and `/tool` on the endpoint.
 - Admitter on `eligible`, then an executor that calls `/act` with idempotency keys
@@ -204,6 +203,11 @@ Done so far, committed one feature at a time:
 - **Budgets** (docs/sql-deltas.md D9): `Budget(rate=Rate(n, per=...), value=...,
   value_limit=..., window=...)`, enforced at the gate with sliding temporal windows.
   Tested end to end (`tests/e2e/test_budgets_e2e.py`).
+- **Operations** (`tests/e2e/test_operations_e2e.py`): `fresh_for` refreshes end to
+  end (the same answer re-runs nothing, a different one re-runs the step); rollout
+  and canary across two endpoints, with each run recording a read of its
+  `version:` key so a rollout change re-runs exactly the cases it moves; `ctx.log`
+  entries in a `logs` table, kept for superseded runs until retention.
 - `@action.confirmed` and `hold_while` checks, budgets, `revisit`,
   `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
   canary, `Simulation`, and a real model backend.
