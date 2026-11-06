@@ -186,8 +186,8 @@ write-up needs no engine support: it is a user view declared like any other.
 - `container_rebooking`: from the logistics doc.
 - A small tool-using agent loop.
 
-### Phase 6: the rest of the walkthrough — in progress
-Done so far, committed one feature at a time:
+### Phase 6: the rest of the walkthrough — done (2026-11-05)
+Committed one feature at a time:
 - **Claude backend** (`runtime/anthropic_backend.py`, `mz-agents run --claude`):
   `claude-opus-5-5` at an explicit effort, structured outputs for typed answers,
   refusal fallbacks on by default. The model version (`claude-opus-5-5@medium`)
@@ -214,6 +214,9 @@ Done so far, committed one feature at a time:
   duration the SDK uses is scaled (default 1/600). The walkthrough's tests are
   ported in `tests/sdk/test_simulation.py`. Fixed on the way: starting a case
   with no input stored JSON null, not SQL NULL.
+- **Examples as real processes:** each example has an importable fake model
+  (`examples/<name>/fake.py`) and `python -m examples.setup <name>` creates its
+  tables. The README's two-process path was run verbatim and resolved a ticket.
 - `@action.confirmed` and `hold_while` checks, budgets, `revisit`,
   `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
   canary, `Simulation`, and a real model backend.

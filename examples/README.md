@@ -24,12 +24,27 @@ Set `MZ_URL` to use another Materialize. The default is
 | `rebooking` | A long-running decision under a moving world: a slipped sailing, space taken mid-approval, re-deciding with fewer options, rebooking with a predicted write that stands in until the carrier's CDC arrives, and a recovered ETA that withdraws everything. The run history matches the logistics write-up's r1 to r7. |
 | `assistant` | An agent loop: a chat assistant whose user messages are events. A new message re-derives the whole conversation, but earlier turns replay from the ledger, so each message costs only its own model calls, and each reply is sent once. |
 
-To run an example against real processes instead:
+To run an example as real processes instead (the endpoint and the runtime as two
+processes talking HTTP), create its tables, serve it, and run the runtime with
+the demo's fake model:
 
 ```
-uv run mz-agents serve examples.refunds.app:ENDPOINT --port 8765
-uv run mz-agents run --url $MZ_URL --endpoint http://127.0.0.1:8765 \
-    --model 'default@v1=your_module:backend' --deploy
+export MZ_URL=postgresql://materialize@localhost:16875/materialize
+uv run python -m examples.setup refunds
+uv run mz-agents serve examples.refunds.app:ENDPOINT --port 8765 &
+uv run mz-agents run --endpoint http://127.0.0.1:8765 \
+    --model 'default@fake-1=examples.refunds.fake:backend' --deploy
 ```
 
-The demos' tables must exist first. They are the `SETUP` SQL in each `demo.py`.
+Then add a ticket from any SQL client and watch it resolve:
+
+```sql
+INSERT INTO support.orders VALUES ('o-9', 9000, NULL);
+INSERT INTO payments.payment_state VALUES ('o-9', 0, false);
+INSERT INTO support.open_tickets VALUES ('case-9', 'o-9', 'cust-1', 'email', 'Cracked lid, refund $40');
+SELECT * FROM agents.case_results;
+```
+
+To use Claude instead of the fake model, replace `--model ...` with
+`--claude default` and set `ANTHROPIC_API_KEY`. The examples' prompts were
+written for the fake models, so expect different decisions.
