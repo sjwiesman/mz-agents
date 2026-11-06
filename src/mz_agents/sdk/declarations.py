@@ -349,6 +349,9 @@ class Workflow:
         self.views.append(v)
         return v
 
+    def view_of(self, relation: str) -> View | None:
+        return next((v for v in self.views if v.relation == relation), None)
+
     def cases(self, relation: str, *, key: str, columns: Sequence[str] | None = None) -> None:
         """Names the relation cases come from: a row appearing starts a case, a row
         retracting cancels it. `columns` default to the fields of the first step's
@@ -441,6 +444,24 @@ class Workflow:
         )
 
 
+def merge_views(views: Sequence[View]) -> list[View]:
+    """One view per relation, with the union of every declaration's columns.
+    Workflows may declare different columns of a shared relation, but a relation
+    has one key: declaring it with two is an error."""
+    merged: dict[str, View] = {}
+    for v in views:
+        prior = merged.get(v.relation)
+        if prior is None:
+            merged[v.relation] = v
+            continue
+        if prior.key != v.key:
+            raise SdkError(f"{v.relation} is declared with key {prior.key!r} and with key {v.key!r}; "
+                           f"a relation has one key")
+        merged[v.relation] = View(v.relation, v.key,
+                                  prior.columns + tuple(c for c in v.columns if c not in prior.columns))
+    return list(merged.values())
+
+
 def check_workflow(action: Action, kind: str, views: Sequence[View]) -> Workflow:
     """The virtual workflow that evaluates one of an action's checks. Its cases are
     effects; its input is {effect_id, args}; its one step returns a bool. It may
@@ -448,12 +469,7 @@ def check_workflow(action: Action, kind: str, views: Sequence[View]) -> Workflow
     fn = action.confirm_fn if kind == "confirm" else action.hold_fn
     wf = Workflow(f"{kind}:{action.name}", children=())
     wf.check = CheckDecl(kind=kind, action=action.name)
-    merged: dict[str, View] = {}
-    for v in views:
-        prior = merged.get(v.relation)
-        cols = v.columns if prior is None else prior.columns + tuple(c for c in v.columns if c not in prior.columns)
-        merged[v.relation] = View(v.relation, v.key, cols)
-    wf.views = list(merged.values())
+    wf.views = merge_views(views)
 
     async def check(ctx: Any, inp: Any) -> bool:
         from mz_agents.sdk.jsonable import from_json

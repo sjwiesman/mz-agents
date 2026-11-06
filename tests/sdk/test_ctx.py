@@ -27,6 +27,7 @@ from mz_agents.sdk import (
     EffectFailed,
     Endpoint,
     Idempotent,
+    SdkError,
     View,
     Workflow,
     Writes,
@@ -406,3 +407,71 @@ def test_materialize_timestamps_become_rfc3339() -> None:
     ep = build(root)
     assert invoke(ep, values={row_key("s.things", "k1", "a"): "2026-11-17 00:00:00+00"}).output == \
         "2026-11-17T00:00:00+00:00"
+
+
+# --- review issue 2: checks read views merged from several workflows ---------------
+
+
+class Ship(BaseModel):
+    id: str
+
+
+SHIP_A = View("s.ship", "id", ("carrier_ref",))
+SHIP_B = View("s.ship", "id", ("eta",))
+
+
+def _shared_relation_endpoint() -> Endpoint:
+    @action("ship.send", key=("id",))
+    def send(args: Ship, idempotency_key: str) -> None: ...
+
+    @send.confirmed
+    def sent(ctx: Ctx[str], args: Ship, attempt: Any) -> bool:
+        row = ctx.read(SHIP_A, args.id)  # Only carrier_ref, though the merged view also has eta.
+        return row is not None and row.carrier_ref is not None
+
+    w1, w2 = Workflow("w1"), Workflow("w2")
+    w1.view(SHIP_A.relation, key=SHIP_A.key, columns=SHIP_A.columns)
+    w2.view(SHIP_B.relation, key=SHIP_B.key, columns=SHIP_B.columns)
+    for w in (w1, w2):
+        w.step(lambda ctx, inp: None)
+    return Endpoint([w1, w2], actions=[send], code_version=CODE)
+
+
+def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
+    ep = _shared_relation_endpoint()
+    eid = "a" * 32
+    ref = row_key("s.ship", "s-1", "carrier_ref")
+
+    def run(values: dict, absent: list[str] = ()) -> InvokeResponse:
+        req = InvokeRequest(
+            protocol=0, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="confirm:ship.send",
+            case_id=eid, step="check", reason="test", read_at=T0,
+            snapshot=Snapshot(values={input_key("confirm:ship.send", eid): {"effect_id": eid, "args": {"id": "s-1"}},
+                                      **values}, absent=list(absent)), models={})
+        res = handle_invoke(ep, req)
+        assert verify_invoke(ep.manifest(), req, res) == []
+        return res
+
+    assert run({}).missing == [ref]  # The read records only the field it asked for.
+    assert run({ref: "TRK-1"}).output is True
+    assert run({}, absent=[ref]).output is False
+
+
+def test_a_read_must_match_the_declared_key_and_columns() -> None:
+    wf = Workflow("w")
+    wf.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
+    for bad, message in ((View("s.things", "other", ("a",)), "keyed by"), (View("s.things", "id", ("zzz",)), "not declared")):
+        def make(bad: View = bad) -> Any:
+            async def root(ctx: Ctx[str], inp: Any) -> Any:
+                return ctx.read(bad, "k1")
+            return root
+        res = invoke(build(make()))
+        assert res.status == "failed" and message in res.error.message
+
+
+def test_a_relation_has_one_key_across_workflows() -> None:
+    w1, w2 = Workflow("w1"), Workflow("w2")
+    w1.view("s.t", key="a", columns=("x",))
+    w2.view("s.t", key="b", columns=("x",))
+    with pytest.raises(SdkError, match="a relation has one key"):
+        Endpoint([w1, w2], code_version=CODE)

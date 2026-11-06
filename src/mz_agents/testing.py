@@ -47,10 +47,17 @@ from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import Action, Endpoint, PermanentError, Tool, UnknownOutcome, View, Workflow
+from mz_agents.sdk.declarations import merge_views
 from mz_agents.sdk.jsonable import json_schema, row_id_text, to_json
 from mz_agents.sdk.timescale import scaled
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
+
+
+def _world_views(workflows: Sequence[Workflow]) -> list[View]:
+    return merge_views([v for w in workflows for v in w.views]
+                       + [View(w.case_source.relation, w.case_source.key, w.case_columns())
+                          for w in workflows if w.case_source is not None])
 
 
 def _url_for(url: str, db: str) -> str:
@@ -227,11 +234,8 @@ class Simulation:
         deploy(self.conn, EngineSchema.from_manifests([manifest]))
         self.conn.execute("SET search_path = agents, public")
 
-        self._views = {v.relation: v for w in workflows for v in w.views}
-        for w in workflows:
-            if w.case_source is not None:
-                self._views[w.case_source.relation] = View(w.case_source.relation, w.case_source.key,
-                                                           w.case_columns())
+        # One table per relation, with every column any workflow declares on it.
+        self._views = {v.relation: v for v in _world_views(workflows)}
         self._workflows = {w.name: w for w in workflows}
 
         self._loop = asyncio.new_event_loop()
@@ -268,19 +272,12 @@ class Simulation:
     # -- setup -------------------------------------------------------------------
 
     def _create_world(self, workflows: Sequence[Workflow]) -> None:
-        tables: dict[str, tuple[str | None, list[str]]] = {}
-        for w in workflows:
-            views = list(w.views)
-            if w.case_source is not None:
-                views.append(View(w.case_source.relation, w.case_source.key, w.case_columns()))
-            for v in views:
-                key, cols = tables.get(v.relation, (v.key, []))
-                tables[v.relation] = (key, cols + [c for c in v.columns if c not in cols and c != key])
-        for name, (key, cols) in tables.items():
-            if "." in name:
-                self.conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(name.split('.')[0])}")
-            defs = ([f"{ident(key)} text"] if key else []) + [f"{ident(c)} jsonb" for c in cols]
-            self.conn.execute(f"CREATE TABLE {relation(name)} ({', '.join(defs)})")
+        for v in _world_views(workflows):
+            if "." in v.relation:
+                self.conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(v.relation.split('.')[0])}")
+            cols = [c for c in v.columns if c != v.key]
+            defs = ([f"{ident(v.key)} text"] if v.key else []) + [f"{ident(c)} jsonb" for c in cols]
+            self.conn.execute(f"CREATE TABLE {relation(v.relation)} ({', '.join(defs)})")
 
     def _sql(self, stmt: str, params: Sequence[Any] | None = None) -> None:
         with self._lock:

@@ -30,7 +30,7 @@ from mz_agents.protocol.models import (
     SdkInfo,
     ToolRequest,
 )
-from mz_agents.sdk.declarations import Action, Tool, Workflow, check_workflow, handler_workflows
+from mz_agents.sdk.declarations import Action, Tool, View, Workflow, check_workflow, handler_workflows, merge_views
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 
 
@@ -49,6 +49,9 @@ class Endpoint:
         self.workflows = list(workflows)
         self.actions = list(actions)
         views = [v for w in self.workflows for v in w.views]
+        # Fail at startup, not in a check, if two workflows key a relation differently.
+        merge_views(views + [View(w.case_source.relation, w.case_source.key, w.case_columns())
+                             for w in self.workflows if w.case_source is not None])
         self.check_workflows = [check_workflow(a, kind, views) for a in self.actions
                                 for kind, fn in (("confirm", a.confirm_fn), ("hold", a.hold_fn)) if fn is not None]
         self.check_workflows += [h for w in self.workflows for h in handler_workflows(w)]

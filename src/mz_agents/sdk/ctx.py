@@ -372,9 +372,16 @@ class Ctx(Generic[K]):
 
     def read(self, view: View, key: Any = None, *, fields: Sequence[str] | None = None) -> Row | None:
         """Reads one row at ctx.now and records a premise over `fields` (default: all
-        declared columns). Returns None if there is no such row."""
-        if view not in self.workflow.views:
+        declared columns). Returns None if there is no such row.
+
+        A read is allowed by relation and column, not by View object: a check or
+        handler reads through views merged from several workflows (merge_views),
+        so the caller's View may name fewer columns than the declaration."""
+        declared = self.workflow.view_of(view.relation)
+        if declared is None:
             raise SdkError(f"{view.relation} is not a view of {self.workflow.name}")
+        if view.key != declared.key:
+            raise SdkError(f"{view.relation} is keyed by {declared.key!r} in {self.workflow.name}, not {view.key!r}")
         if view.key is None:
             if key is not None:
                 raise SdkError(f"{view.relation} is a single-row view; read it without a key")
@@ -383,7 +390,7 @@ class Ctx(Generic[K]):
             if key is None:
                 raise SdkError(f"{view.relation} is keyed by {view.key}; pass a key")
             row_id = row_id_text(key)
-        return self._row(view.relation, row_id, view.columns, fields)
+        return self._row(view.relation, row_id, declared.columns, view.columns if fields is None else fields)
 
     def case(self, *, fields: Sequence[str] | None = None) -> Row | None:
         """The case row, read like any view."""

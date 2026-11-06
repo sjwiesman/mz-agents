@@ -76,6 +76,15 @@ check reads `V1`. It fails with "s.t is not a view of confirm:a.x".
 **Fix:** validate reads by relation and column (`view.relation` in the merged set,
 fields within the merged columns), not by `View` object equality.
 
+**Resolved:** `ctx.read` allows a read by relation, key and columns. The fields
+read default to the caller's `View`'s columns, and must be among the declared
+(merged) ones. `merge_views` unions columns per relation and refuses a relation
+declared with two different keys; `Endpoint` runs it over every view and case
+relation, so that conflict fails at startup instead of inside a check.
+`Simulation` had the same bug (one view per relation, last declaration wins, so
+`sim.table(...).insert` dropped the other workflow's columns) and now uses the
+merged views. Tests: `test_ctx.py`, issue 2 section.
+
 ### 3. Some invalid responses become HTTP 500 instead of `failed`, and are retried forever — medium, confirmed
 
 - **The `needs` response is built outside the try block** (invoke.py:91-92). An
@@ -302,5 +311,5 @@ and round-loop convergence over 150 programs.
 2. Issues 2–5, plus millisecond rounding, each with a database-free regression
    test. Done for issue 3 and the two pinned parts of issue 5 (bool row IDs, naive
    datetimes), millisecond rounding, P1 and P2, issue 4, and issue 5's numerics.
-   Still open: issue 2 (check views).
+   Issue 2 is done too.
 3. The simplifications, then the missing tests and spec fixes.
