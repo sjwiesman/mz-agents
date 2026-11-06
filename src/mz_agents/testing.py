@@ -315,16 +315,34 @@ class Simulation:
 
     def settle(self, timeout: float = 30.0) -> None:
         """Runs until nothing is due, open, eligible or in flight. Effects still in
-        their settle window, and timers not yet due, wait for advance()."""
+        their settle window, and timers not yet due, wait for advance().
+
+        Each check first takes a logical time after every write committed so far
+        and waits until every subscription has passed it, so a check never misses
+        work the subscriptions have not yet seen. Two quiet checks in a row settle.
+        """
         deadline = time.monotonic() + timeout
         quiet = 0
-        while quiet < 3:
+        while quiet < 2:
             self._raise_if_dead()
-            busy = asyncio.run_coroutine_threadsafe(self._busy(), self._loop).result()
-            quiet = 0 if busy else quiet + 1
             if time.monotonic() > deadline:
                 raise TimeoutError("the simulation did not settle")
-            time.sleep(0.1)
+            t = self._now()
+            while not asyncio.run_coroutine_threadsafe(self._caught_up(t), self._loop).result():
+                self._raise_if_dead()
+                if time.monotonic() > deadline:
+                    raise TimeoutError("the runtime's subscriptions did not catch up")
+                time.sleep(0.02)
+            busy = asyncio.run_coroutine_threadsafe(self._busy(), self._loop).result()
+            quiet = 0 if busy else quiet + 1
+            time.sleep(0.05)
+
+    def _now(self) -> int:
+        return int(self._query(
+            "SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true")[0][0])
+
+    async def _caught_up(self, t: int) -> bool:
+        return all(w.frontier > t for w in self.runtime.watchers)
 
     async def _busy(self) -> bool:
         return self.runtime.busy()
@@ -332,8 +350,7 @@ class Simulation:
     def advance(self, by: timedelta) -> None:
         """Lets `by` of (scaled) time pass, then settles."""
         target = time.time() + by.total_seconds() * self.time_scale
-        while self._query("SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true"
-                          )[0][0] < target * 1000:
+        while self._now() < target * 1000:
             time.sleep(0.05)
         self.settle()
 
