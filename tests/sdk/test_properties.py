@@ -32,18 +32,17 @@ from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_i
 from mz_agents.protocol.keys import InvalidKey, after_key, input_key, parse_key, row_key
 from mz_agents.sdk import (
     Ctx,
-    EffectFailed,
-    EffectTimeout,
+    EffectError,
     Endpoint,
     Idempotent,
     View,
     Workflow,
     Writes,
     action,
-    handle_invoke,
     tool,
 )
-from mz_agents.sdk.errors import SdkError
+from mz_agents.sdk.invoke import handle_invoke
+from mz_agents.sdk.errors import UsageError
 from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.ctx import ms_of
 from mz_agents.sdk.timescale import ms
@@ -63,7 +62,7 @@ class Kind(BaseModel):
 
 
 @action("x.do", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)),
-        writes=[Writes(THINGS, "id", "a", lambda cur, a: (cur if isinstance(cur, int) else 0) + a.n)])
+        writes=[Writes(view=THINGS, key_arg="id", field="a", value=lambda cur, a: (cur if isinstance(cur, int) else 0) + a.n)])
 async def do(args: Args, idempotency_key: str) -> None: ...
 
 
@@ -78,19 +77,19 @@ kid = Workflow("kid")
 
 
 @kid.step
-async def only(ctx: Ctx[str], inp: Any) -> Any:
+async def only(ctx: Ctx, inp: Any) -> Any:
     return inp
 
 
 @wf.step
-async def run(ctx: Ctx[str], inp: dict) -> list:
+async def run(ctx: Ctx, inp: dict) -> list:
     """Interprets inp["ops"], one ctx operation each."""
     out: list = []
     for op in inp["ops"]:
         k = op["op"]
         if k == "read":
             row = ctx.read(THINGS, op["id"], fields=op["fields"])
-            out.append(None if row is None else row.as_dict())
+            out.append(None if row is None else dict(row))
         elif k == "model":
             out.append(to_json(await ctx.model(op["prompt"], output=Kind if op["typed"] else None)))
         elif k == "tool":
@@ -103,7 +102,7 @@ async def run(ctx: Ctx[str], inp: dict) -> list:
                 try:
                     await ctx.confirmed(handle, timeout=timedelta(minutes=5) if op["timeout"] else None)
                     out.append("confirmed")
-                except (EffectFailed, EffectTimeout) as e:
+                except EffectError as e:
                     out.append(type(e).__name__)
         elif k == "approve":
             d = await ctx.approval(op["name"], show={"amount": op["amount"], "note": "x"}, material=("amount",),
@@ -230,7 +229,7 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
     w.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
 
     @w.step
-    def read_empty(ctx: Ctx[str], inp: Any) -> Any:
+    def read_empty(ctx: Ctx, inp: Any) -> Any:
         return ctx.read(THINGS, "", fields=("a",))
 
     ep = Endpoint([w], code_version="v")
@@ -240,21 +239,22 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
     assert handle_invoke(ep, req).status == "failed"
 
 
+class FlagArgs(BaseModel):
+    k: bool | int | str
+
+
 @given(st.booleans() | st.integers(-3, 3) | names)
 def test_predicted_write_keys_agree_with_verify(key_value: Any) -> None:
     flags = View("s.f", "k", ("cnt",))
 
-    class FlagArgs(BaseModel):
-        k: bool | int | str
-
-    @action("f.bump", key=("k",), writes=[Writes(flags, "k", "cnt", lambda cur, a: 1)])
+    @action("f.bump", key=("k",), writes=[Writes(view=flags, key_arg="k", field="cnt", value=lambda cur, a: 1)])
     def bump(args: FlagArgs, key: str) -> None: ...
 
     w = Workflow("flags")
     w.view(flags.relation, key=flags.key, columns=flags.columns)
 
     @w.step
-    def go(ctx: Ctx[str], inp: Any) -> None:
+    def go(ctx: Ctx, inp: Any) -> None:
         ctx.act(bump, {"k": key_value})
 
     ep = Endpoint([w], actions=[bump], code_version="v")
@@ -282,7 +282,7 @@ def _in_subprocess(code: str, env: dict[str, str]) -> str:
 
 def test_sleep_until_rejects_naive_datetimes() -> None:
     """Review issue 5: a naive datetime would be read in the host's timezone."""
-    with pytest.raises(SdkError, match="timezone-aware"):
+    with pytest.raises(UsageError, match="timezone-aware"):
         ms_of(datetime(2026, 11, 17))
 
 
@@ -311,6 +311,6 @@ def test_to_json_rejects_sets_at_any_depth(s: Any, wrappers: list) -> None:
     value = s
     for wrap in wrappers:
         value = wrap(value)
-    with pytest.raises(SdkError, match="sets are not allowed"):
+    with pytest.raises(UsageError, match="sets are not allowed"):
         to_json(value)
     to_json(value, allow_sets=True)  # tool and action results may hold sets

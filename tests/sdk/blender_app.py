@@ -81,7 +81,7 @@ SENT: list[tuple[str, dict, str]] = []
     "payments.refund",
     key=("order_id",),
     settle=timedelta(seconds=8),
-    writes=[Writes(payments, "order_id", "refunded_cents", lambda current, args: (current or 0) + args.amount_cents)],
+    writes=[Writes(view=payments, key_arg="order_id", field="refunded_cents", value=lambda current, args: (current or 0) + args.amount_cents)],
     idempotency=Idempotent(ttl=timedelta(hours=24)),
     retry=Retry(max_attempts=5, backoff=timedelta(seconds=2)),
 )
@@ -122,7 +122,7 @@ def guard(remedy: Remedy, total_cents: int, pay) -> Remedy:
 
 
 @wf.step
-async def triage(ctx: Ctx[str], ticket: Ticket) -> Triaged:
+async def triage(ctx: Ctx, ticket: Ticket) -> Triaged:
     order = ctx.read(orders, ticket.order_id, fields=("total_cents", "tracking_no"))
     intent = await ctx.model(classify_prompt(ticket), output=Intent)
     ctx.log("triaged", intent=intent.kind)
@@ -130,7 +130,7 @@ async def triage(ctx: Ctx[str], ticket: Ticket) -> Triaged:
 
 
 @wf.step(after=triage)
-async def resolve(ctx: Ctx[str], ev: Triaged) -> Remedy:
+async def resolve(ctx: Ctx, ev: Triaged) -> Remedy:
     pay = ctx.read(payments, ev.order_id, fields=("refunded_cents", "open_chargeback"))
     rules = ctx.read(policy, fields=("auto_limit_cents",))
     remedy = guard(await ctx.model(decide_prompt(ev.intent), output=Remedy), ev.total_cents, pay)
@@ -148,7 +148,7 @@ async def resolve(ctx: Ctx[str], ev: Triaged) -> Remedy:
 
 
 @wf.step(after=resolve)
-async def reply(ctx: Ctx[str], remedy: Remedy) -> None:
+async def reply(ctx: Ctx, remedy: Remedy) -> None:
     who = ctx.case(fields=("channel", "customer_id"))
     body = await ctx.model(reply_prompt(who.channel, remedy.rationale))
     email = Email(case_id=ctx.key, purpose="resolution", customer_id=who.customer_id, body=body)

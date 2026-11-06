@@ -74,7 +74,7 @@ async def send(args: Message, idempotency_key: str) -> None:
 
 
 @wf.step
-async def converse(ctx: Ctx[str], convo: Conversation) -> dict:
+async def converse(ctx: Ctx, convo: Conversation) -> dict:
     transcript: list[dict] = [{"role": "system", "content": f"You help {convo.user} with orders. "
                                                            "Search the knowledge base before answering."}]
     messages = ctx.events("message")
@@ -88,6 +88,8 @@ async def converse(ctx: Ctx[str], convo: Conversation) -> dict:
                 hits = await ctx.tool(search, decision.query)
                 transcript.append({"role": "tool", "content": "; ".join(h.text for h in hits) or "no results"})
                 continue
+            if decision.text is None:
+                raise ValueError("the model chose to reply but wrote no text")
             transcript.append({"role": "assistant", "content": decision.text})
             ctx.act(send, Message(conversation=ctx.key, turn=turn, text=decision.text))
             break

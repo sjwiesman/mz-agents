@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
+import functools
 import inspect
 import typing
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, Protocol, TypeVar, overload
 
 from mz_agents.protocol.models import (
     CHECK_STEP,
@@ -28,27 +30,44 @@ from mz_agents.protocol.models import (
 )
 from mz_agents.protocol.models import Idempotent as IdempotentDecl
 from mz_agents.protocol.models import NotIdempotent as NotIdempotentDecl
-from mz_agents.sdk.errors import SdkError
-from mz_agents.sdk.jsonable import from_json, json_schema
+from mz_agents.sdk.errors import UsageError
+from mz_agents.sdk.jsonable import fields_of, from_json, json_schema
 from mz_agents.sdk.timescale import ms  # durations scale under Simulation
+
+if TYPE_CHECKING:
+    from mz_agents.sdk.ctx import Ctx
+
+A = TypeVar("A")
+P = ParamSpec("P")
+R = TypeVar("R")
+
+_UNTYPED: Any = inspect.Parameter.empty
 
 
 def _hints(fn: Callable) -> dict[str, Any]:
+    """The function's resolved annotations. Called when a type is first needed,
+    so annotations may name types defined later in the module; one that still
+    cannot be resolved is an error, not a silently untyped parameter."""
     try:
         return typing.get_type_hints(fn)
-    except Exception:  # noqa: BLE001 - unresolvable annotations mean "untyped"
-        return {}
+    except Exception as e:
+        raise UsageError(f"{fn.__qualname__}: cannot resolve its annotations ({e}); "
+                         f"define the types they name at module level") from e
 
 
 def _param_types(fn: Callable) -> list[Any]:
     hints = _hints(fn)
-    return [hints.get(p.name, inspect.Parameter.empty) for p in inspect.signature(fn).parameters.values()]
+    return [hints.get(p.name, _UNTYPED) for p in inspect.signature(fn).parameters.values()]
+
+
+async def _maybe_await(result: Any) -> Any:
+    return await result if inspect.isawaitable(result) else result
 
 
 # --- Policies -------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Retry:
     max_attempts: int = 1
     backoff: timedelta = timedelta(0)
@@ -57,7 +76,7 @@ class Retry:
         return RetryPolicy(max_attempts=self.max_attempts, backoff_ms=ms(self.backoff))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Idempotent:
     """The target deduplicates by idempotency key for `ttl`, so retries are safe."""
 
@@ -77,37 +96,35 @@ class NotIdempotent:
 
 @dataclass(frozen=True)
 class Rate:
-    """At most `count` admissions per `per`."""
+    """At most `count` admissions per `per`: `Rate(10, per=timedelta(seconds=1))`."""
 
     count: int
     per: timedelta
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Budget:
     """Limits shared by every effect of an action, across all cases and workflows.
 
-    rate         a Rate, e.g. Rate(10, per=timedelta(seconds=1))
+    rate         a Rate
     value        args -> the effect's value, e.g. lambda r: r.amount_cents
     value_limit  the most total value admitted per `window`
-    value_per_day shorthand for value_limit with a one-day window
     """
 
     rate: Rate | None = None
     value: Callable[[Any], float] | None = None
     value_limit: float | None = None
     window: timedelta = timedelta(days=1)
-    value_per_day: float | None = None
+
+    def __post_init__(self) -> None:
+        if (self.value_limit is None) != (self.value is None):
+            raise UsageError("a value budget needs both value= and value_limit=")
 
     def decl(self) -> BudgetDecl:
-        limit = self.value_limit if self.value_limit is not None else self.value_per_day
-        window = self.window if self.value_per_day is None else timedelta(days=1)
-        if (limit is None) != (self.value is None):
-            raise SdkError("a value budget needs both value= and a limit")
         return BudgetDecl(
             rate_count=None if self.rate is None else self.rate.count,
             rate_ms=None if self.rate is None else ms(self.rate.per),
-            value_limit=limit, value_ms=None if limit is None else ms(window))
+            value_limit=self.value_limit, value_ms=None if self.value_limit is None else ms(self.window))
 
 
 # --- Views and cases ----------------------------------------------------------------
@@ -135,12 +152,13 @@ class CaseSource:
 # --- Actions and tools ----------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Writes:
     """A predicted world write of an action (protocol §7.4).
 
-    `value(current, args)` returns the field's value once the action has
-    happened, given its current value (None if absent) and the action's args.
+    `value(current, args)` returns `field`'s value once the action has happened,
+    given its current value (None if absent) and the action's args. The row is
+    the one of `view` keyed by the args field `key_arg`.
     """
 
     view: View
@@ -152,47 +170,63 @@ class Writes:
         return WriteDecl(relation=self.view.relation, key_arg=self.key_arg, field=self.field)
 
 
-class Action:
-    """A side effect. Steps declare it with `ctx.act`; the body runs only after admission."""
+class Action(Generic[A]):
+    """A side effect. Steps declare it with `ctx.act`; the body runs only after
+    admission. Calling the action runs its body directly, for tests."""
 
-    def __init__(self, fn: Callable, name: str, *, key: Sequence[str], args: Any, settle: timedelta,
-                 writes: Sequence[Writes], idempotency: Idempotent | NotIdempotent, retry: Retry,
-                 budget: Budget | None = None) -> None:
-        self.fn = fn
+    def __init__(self, fn: Callable[[A, str], Any], name: str, *, key: Sequence[str], args: Any,
+                 settle: timedelta, writes: Sequence[Writes], idempotency: Idempotent | NotIdempotent,
+                 retry: Retry, budget: Budget | None = None) -> None:
+        functools.update_wrapper(self, fn)
+        self._fn = fn
+        self._args = args
         self.name = name
         self.key = tuple(key)
-        types = _param_types(fn)
-        self.args_type = args if args is not None else (types[0] if types else inspect.Parameter.empty)
         self.settle = settle
         self.writes = tuple(writes)
         self.idempotency = idempotency
         self.retry = retry
         self.budget = budget
-        self.confirm_fn: Callable | None = None
-        self.hold_fn: Callable | None = None
-        self.__doc__ = fn.__doc__
-        self.__name__ = fn.__name__
+        self._confirm_when: Callable[..., Any] | None = None
+        self._hold_while: Callable[..., Any] | None = None
 
-    def decode_args(self, args: Any) -> Any:
+    def __call__(self, args: A, idempotency_key: str) -> Any:
+        return self._fn(args, idempotency_key)
+
+    @functools.cached_property
+    def args_type(self) -> Any:
+        if self._args is not None:
+            return self._args
+        types = _param_types(self._fn)
+        return types[0] if types else _UNTYPED
+
+    def decode_args(self, args: Any) -> A:
         """JSON args -> the action's args type."""
         return from_json(self.args_type, args)
 
-    def confirmed(self, fn: Callable) -> Callable:
-        """`@action.confirmed`: decides when an executed effect counts as done.
+    def with_body(self, fn: Callable[[A, str], Any]) -> Action[A]:
+        """A copy of this action whose body is `fn`."""
+        c = copy.copy(self)
+        c._fn = fn
+        return c
+
+    def confirm_when(self, fn: Callable[[Ctx, A, Attempt], bool | Awaitable[bool]]) -> Callable[..., Any]:
+        """`@action.confirm_when`: decides when an executed effect counts as confirmed.
 
         `fn(ctx, args, attempt) -> bool` reads views (ctx.read only) for proof of
         this attempt, usually the target system's record of its idempotency key.
         It is re-evaluated whenever what it read changes; nothing polls. Until it
-        returns True the effect is `executed`, not `confirmed`.
+        returns True the effect is `executed`, not `confirmed`. Returns `fn`.
         """
-        self.confirm_fn = fn
+        self._confirm_when = fn
         return fn
 
-    def hold_while(self, fn: Callable) -> Callable:
+    def hold_while(self, fn: Callable[[Ctx, A], bool | Awaitable[bool]]) -> Callable[..., Any]:
         """`@action.hold_while`: a circuit breaker. While `fn(ctx, args) -> bool` is
         True, matching effects wait at the gate without anyone re-deciding. It fails
-        closed: until it has returned False on current data, the effect is held."""
-        self.hold_fn = fn
+        closed: until it has returned False on current data, the effect is held.
+        Returns `fn`."""
+        self._hold_while = fn
         return fn
 
     def decl(self) -> ActionDecl:
@@ -211,6 +245,10 @@ class Action:
         return f"<action {self.name}>"
 
 
+class _ActionDecorator(Protocol):
+    def __call__(self, fn: Callable[[A, str], Any], /) -> Action[A]: ...
+
+
 def action(
     name: str,
     *,
@@ -221,28 +259,44 @@ def action(
     idempotency: Idempotent | NotIdempotent = NotIdempotent(),
     retry: Retry = Retry(),
     budget: Budget | None = None,
-) -> Callable[[Callable], Action]:
-    """Declares an action. The body is `fn(args, idempotency_key)`, sync or async."""
+) -> _ActionDecorator:
+    """Declares an action. The body is `fn(args, idempotency_key)`, sync or async;
+    `args` defaults to the type of its first parameter."""
 
-    def wrap(fn: Callable) -> Action:
+    def wrap(fn: Callable[[Any, str], Any]) -> Action[Any]:
         return Action(fn, name, key=key, args=args, settle=settle, writes=writes, idempotency=idempotency, retry=retry,
                       budget=budget)
 
-    return wrap
+    return wrap  # type: ignore[return-value]
 
 
-class Tool:
-    """An external read. The body runs in the endpoint on a ledger miss (POST /tool)."""
+class Tool(Generic[P, R]):
+    """An external read. The body runs in the endpoint on a ledger miss (POST
+    /tool). Calling the tool runs its body directly, for tests."""
 
-    def __init__(self, fn: Callable, name: str, *, version: str, retry: Retry) -> None:
-        self.fn = fn
+    def __init__(self, fn: Callable[P, Any], name: str, *, version: str, retry: Retry) -> None:
+        functools.update_wrapper(self, fn)
+        self._fn = fn
         self.name = name
         self.version = version
         self.retry = retry
-        self.param_types = _param_types(fn)
-        self.result_type = _hints(fn).get("return", inspect.Parameter.empty)
-        self.__doc__ = fn.__doc__
-        self.__name__ = fn.__name__
+
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Any:
+        return self._fn(*args, **kwargs)
+
+    @functools.cached_property
+    def param_types(self) -> list[Any]:
+        return _param_types(self._fn)
+
+    @functools.cached_property
+    def result_type(self) -> Any:
+        return _hints(self._fn).get("return", _UNTYPED)
+
+    def with_body(self, fn: Callable[P, Any]) -> Tool[P, R]:
+        """A copy of this tool whose body is `fn`."""
+        c = copy.copy(self)
+        c._fn = fn
+        return c
 
     def decl(self) -> ToolDecl:
         return ToolDecl(
@@ -257,27 +311,42 @@ class Tool:
         return f"<tool {self.name}@{self.version}>"
 
 
-def tool(name: str, *, version: str = "1", retry: Retry = Retry()) -> Callable[[Callable], Tool]:
+class _ToolDecorator(Protocol):
+    @overload
+    def __call__(self, fn: Callable[P, Awaitable[R]], /) -> Tool[P, R]: ...
+    @overload
+    def __call__(self, fn: Callable[P, R], /) -> Tool[P, R]: ...
+
+
+def tool(name: str, *, version: str = "1", retry: Retry = Retry()) -> _ToolDecorator:
     """Declares a tool. Bump `version` when its behavior changes, so old answers stop being reused."""
 
-    def wrap(fn: Callable) -> Tool:
+    def wrap(fn: Callable[..., Any]) -> Tool[Any, Any]:
         return Tool(fn, name, version=version, retry=retry)
 
-    return wrap
+    return wrap  # type: ignore[return-value]
 
 
 # --- Workflows and steps ------------------------------------------------------------------
 
 
 class Step:
-    def __init__(self, workflow: Workflow, fn: Callable, after: Step | None) -> None:
+    """A step of a workflow. Calling it runs its body directly, for tests."""
+
+    def __init__(self, workflow: Workflow, fn: Callable[..., Any], after: Step | None) -> None:
+        functools.update_wrapper(self, fn)
+        self._fn = fn
         self.workflow = workflow
-        self.fn = fn
-        self.name = fn.__name__
+        self.name: str = fn.__name__
         self.after = after
-        types = _param_types(fn)
-        self.input_type = types[1] if len(types) > 1 else inspect.Parameter.empty
-        self.__doc__ = fn.__doc__
+
+    def __call__(self, ctx: Ctx, inp: Any) -> Any:
+        return self._fn(ctx, inp)
+
+    @functools.cached_property
+    def input_type(self) -> Any:
+        types = _param_types(self._fn)
+        return types[1] if len(types) > 1 else _UNTYPED
 
     def __repr__(self) -> str:
         return f"<step {self.workflow.name}.{self.name}>"
@@ -285,37 +354,41 @@ class Step:
 
 @dataclass(frozen=True)
 class Attempt:
-    """The admitted effect a `confirmed` check looks for proof of."""
+    """The admitted effect a `confirm_when` check looks for proof of."""
 
     effect_id: str
     idempotency_key: str
 
 
+EffectState = Literal["admitted", "attempting", "executed", "confirmed"]
+
+
 @dataclass(frozen=True)
-class CommittedEffect:
-    """An effect already admitted, as a revisit handler sees it."""
+class CommittedEffect(Generic[A]):
+    """An effect already admitted, as a revisit handler sees it. `args` are
+    decoded to the action's args type when the endpoint serves the action."""
 
     effect_id: str
     action: str
-    args: Any
-    state: str  # admitted, attempting, executed or confirmed
+    args: A
+    state: EffectState
 
 
 @dataclass(frozen=True)
 class Revisit:
     """What a revisit handler receives: the step's admitted effects it no longer declares."""
 
-    effects: list[CommittedEffect]
+    effects: list[CommittedEffect[Any]]
 
 
 @dataclass(frozen=True)
-class FailedEffect:
+class FailedEffect(Generic[A]):
     """What an on_effect_failed handler receives. Pass it as `supersedes=` to
     re-issue the effect under a fresh idempotency key."""
 
     effect_id: str
     action: str
-    args: Any
+    args: A
     error: str | None
     issue: int = 0
 
@@ -333,16 +406,24 @@ class Workflow:
         self.case_source: CaseSource | None = None
         self.steps: list[Step] = []
         self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
-        self.check: CheckDecl | None = None
-        self.revisit_of: RevisitDecl | None = None
-        self.failure_of: FailureDecl | None = None
-        self.revisit_handlers: dict[str, Callable] = {}
-        self.failure_handlers: dict[str, tuple[Action, Callable]] = {}
+        # Set only on the virtual workflows the SDK derives (checks and handlers).
+        self._check: CheckDecl | None = None
+        self._revisit_of: RevisitDecl | None = None
+        self._failure_of: FailureDecl | None = None
+        self._revisit_handlers: dict[str, Callable[..., Any]] = {}
+        self._failure_handlers: dict[str, tuple[Action[Any], Callable[..., Any]]] = {}
+
+    def __repr__(self) -> str:
+        return f"<workflow {self.name}>"
+
+    @property
+    def is_check(self) -> bool:
+        return self._check is not None
 
     def view(self, relation: str, *, key: str | None, columns: Sequence[str]) -> View:
         """Binds a relation for `ctx.read`. Only `columns` can ever be read."""
         if any(v.relation == relation for v in self.views):
-            raise SdkError(f"{self.name}: view {relation} declared twice")
+            raise UsageError(f"{self.name}: view {relation} declared twice")
         v = View(relation, key, tuple(columns))
         self.views.append(v)
         return v
@@ -356,42 +437,49 @@ class Workflow:
         input type."""
         self.case_source = CaseSource(relation, key, tuple(columns) if columns is not None else ())
 
-    def step(self, fn: Callable | None = None, *, after: Step | None = None) -> Any:
+    @overload
+    def step(self, fn: Callable[..., Any], /) -> Step: ...
+    @overload
+    def step(self, *, after: Step | None = None) -> Callable[[Callable[..., Any]], Step]: ...
+
+    def step(self, fn: Callable[..., Any] | None = None, *, after: Step | None = None) -> Any:
         """`@wf.step` declares the first step; `@wf.step(after=x)` one that runs on x's output."""
 
-        def wrap(f: Callable) -> Step:
+        def wrap(f: Callable[..., Any]) -> Step:
             if after is None and any(s.after is None for s in self.steps):
-                raise SdkError(f"{self.name}: only one step may omit after=")
+                raise UsageError(f"{self.name}: only one step may omit after=")
             if after is not None and after.workflow is not self:
-                raise SdkError(f"{self.name}: after={after!r} belongs to another workflow")
+                raise UsageError(f"{self.name}: after={after!r} belongs to another workflow")
             if any(s.name == f.__name__ for s in self.steps):
-                raise SdkError(f"{self.name}: step {f.__name__} declared twice")
+                raise UsageError(f"{self.name}: step {f.__name__} declared twice")
             s = Step(self, f, after)
             self.steps.append(s)
             return s
 
         return wrap(fn) if fn is not None else wrap
 
-    def revisit(self, step: Step) -> Callable[[Callable], Callable]:
+    def revisit(self, step: Step) -> Callable[[Callable[[Ctx, Revisit], Any]], Callable[[Ctx, Revisit], Any]]:
         """`@wf.revisit(step)`: runs when `step` stops declaring effects that were
         already admitted (after its latest run is done). Receives a Revisit. It is a
-        step: it can read, call models and declare effects, which pass the gate."""
+        step: it can read, call models and declare effects, which pass the gate.
+        Returns the handler."""
         if step.workflow is not self:
-            raise SdkError(f"{step!r} is not a step of {self.name}")
+            raise UsageError(f"{step!r} is not a step of {self.name}")
 
-        def wrap(fn: Callable) -> Callable:
-            self.revisit_handlers[step.name] = fn
+        def wrap(fn: Callable[[Ctx, Revisit], Any]) -> Callable[[Ctx, Revisit], Any]:
+            self._revisit_handlers[step.name] = fn
             return fn
 
         return wrap
 
-    def on_effect_failed(self, action: Action) -> Callable[[Callable], Callable]:
+    def on_effect_failed(self, action: Action[A]) -> Callable[[Callable[[Ctx, FailedEffect[A]], Any]],
+                                                              Callable[[Ctx, FailedEffect[A]], Any]]:
         """`@wf.on_effect_failed(action)`: runs once per effect of `action` from this
         workflow that reaches `failed`. Receives a FailedEffect. Not for `unknown`
-        outcomes, which go to an operator."""
+        outcomes, which go to an operator. Returns the handler."""
 
-        def wrap(fn: Callable) -> Callable:
-            self.failure_handlers[action.name] = (action, fn)
+        def wrap(fn: Callable[[Ctx, FailedEffect[A]], Any]) -> Callable[[Ctx, FailedEffect[A]], Any]:
+            self._failure_handlers[action.name] = (action, fn)
             return fn
 
         return wrap
@@ -409,11 +497,10 @@ class Workflow:
             return ()
         if src.columns:
             return src.columns
-        fields = getattr(self.root.input_type, "model_fields", None) or getattr(
-            self.root.input_type, "__dataclass_fields__", None)
-        if not fields:
-            raise SdkError(f"{self.name}: pass columns= to wf.cases, or annotate the first step's input type")
-        return tuple(fields)
+        fields = fields_of(self.root.input_type)
+        if fields is None:
+            raise UsageError(f"{self.name}: pass columns= to wf.cases, or annotate the first step's input type")
+        return fields
 
     def case_view(self) -> View | None:
         """The case relation as a view, with the columns cases carry."""
@@ -425,18 +512,19 @@ class Workflow:
             return list(self._children)
         return [w.name for w in served if w is not self]
 
-    def decl(self, *, actions: Sequence[Action], tools: Sequence[Tool], served: Sequence[Workflow]) -> WorkflowDecl:
+    def decl(self, *, actions: Sequence[Action[Any]], tools: Sequence[Tool[..., Any]],
+             served: Sequence[Workflow]) -> WorkflowDecl:
         if not self.steps:
-            raise SdkError(f"workflow {self.name} has no steps")
+            raise UsageError(f"workflow {self.name} has no steps")
         src = self.case_source
-        if self.check is not None:
+        if self.is_check:
             actions, tools, served = (), (), [self]
         return WorkflowDecl(
             name=self.name,
             cases=None if src is None else CasesDecl(relation=src.relation, key=src.key, columns=list(self.case_columns())),
-            check=self.check,
-            revisit=self.revisit_of,
-            on_failed=self.failure_of,
+            check=self._check,
+            revisit=self._revisit_of,
+            on_failed=self._failure_of,
             steps=[StepDecl(name=s.name, after=s.after.name if s.after else None) for s in self.steps],
             views=[v.decl() for v in self.views],
             uses=WorkflowUses(
@@ -458,8 +546,8 @@ def merge_views(views: Sequence[View]) -> list[View]:
             merged[v.relation] = v
             continue
         if prior.key != v.key:
-            raise SdkError(f"{v.relation} is declared with key {prior.key!r} and with key {v.key!r}; "
-                           f"a relation has one key")
+            raise UsageError(f"{v.relation} is declared with key {prior.key!r} and with key {v.key!r}; "
+                             f"a relation has one key")
         merged[v.relation] = View(v.relation, v.key,
                                   prior.columns + tuple(c for c in v.columns if c not in prior.columns))
     return list(merged.values())
@@ -472,32 +560,35 @@ def world_views(workflows: Sequence[Workflow]) -> list[View]:
                        + [cv for w in workflows if (cv := w.case_view()) is not None])
 
 
-async def _maybe_await(result: Any) -> Any:
-    return await result if inspect.isawaitable(result) else result
+def check_workflows(action: Action[Any], views: Sequence[View]) -> list[Workflow]:
+    """The virtual workflows that evaluate an action's checks. Their cases are
+    effects; their input is {effect_id, args}; their one step returns a bool.
+    They read `views`: the endpoint's world_views."""
+    out = []
+    checks: tuple[tuple[Literal["confirm", "hold"], Callable[..., Any] | None, str], ...] = (
+        ("confirm", action._confirm_when, "confirm_when"), ("hold", action._hold_while, "hold_while"))
+    for kind, fn, label in checks:
+        if fn is None:
+            continue
+        wf = Workflow(f"{kind}:{action.name}", children=())
+        wf._check = CheckDecl(kind=kind, action=action.name)
+        wf.views = list(views)
+
+        async def check(ctx: Any, inp: Any, kind: str = kind, fn: Callable[..., Any] = fn,
+                        label: str = label) -> bool:
+            extra = (Attempt(inp["effect_id"], inp["effect_id"]),) if kind == "confirm" else ()
+            result = await _maybe_await(fn(ctx, action.decode_args(inp["args"]), *extra))
+            if not isinstance(result, bool):
+                raise UsageError(f"{action.name}.{label} must return a bool")
+            return result
+
+        check.__name__ = CHECK_STEP
+        wf.step(check)
+        out.append(wf)
+    return out
 
 
-def check_workflow(action: Action, kind: str, views: Sequence[View]) -> Workflow:
-    """The virtual workflow that evaluates one of an action's checks. Its cases are
-    effects; its input is {effect_id, args}; its one step returns a bool. It reads
-    `views`: the endpoint's world_views."""
-    fn = action.confirm_fn if kind == "confirm" else action.hold_fn
-    wf = Workflow(f"{kind}:{action.name}", children=())
-    wf.check = CheckDecl(kind=kind, action=action.name)
-    wf.views = list(views)
-
-    async def check(ctx: Any, inp: Any) -> bool:
-        extra = (Attempt(inp["effect_id"], inp["effect_id"]),) if kind == "confirm" else ()
-        result = await _maybe_await(fn(ctx, action.decode_args(inp["args"]), *extra))
-        if not isinstance(result, bool):
-            raise SdkError(f"{action.name}.{'confirmed' if kind == 'confirm' else 'hold_while'} must return a bool")
-        return result
-
-    check.__name__ = CHECK_STEP
-    wf.step(check)
-    return wf
-
-
-def _handler(wf: Workflow, name: str, fn: Callable, make_input: Callable[[Any], Any]) -> Workflow:
+def _handler(wf: Workflow, name: str, fn: Callable[..., Any], make_input: Callable[[Any], Any]) -> Workflow:
     h = Workflow(name, children=wf._children)
     h.views = list(wf.views)
 
@@ -509,22 +600,29 @@ def _handler(wf: Workflow, name: str, fn: Callable, make_input: Callable[[Any], 
     return h
 
 
-def handler_workflows(wf: Workflow) -> list[Workflow]:
+def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any]]) -> list[Workflow]:
     """The virtual workflows for `wf`'s revisit and on_effect_failed handlers. They
-    read `wf`'s views and may start `wf`'s children."""
+    read `wf`'s views and may start `wf`'s children. `actions` are the served
+    actions, by name, for decoding effect args."""
+
+    def committed(e: Any) -> CommittedEffect[Any]:
+        a = actions.get(e["action"])
+        return CommittedEffect(effect_id=e["effect_id"], action=e["action"], state=e["state"],
+                               args=e["args"] if a is None else a.decode_args(e["args"]))
+
     out = []
-    for step, fn in wf.revisit_handlers.items():
+    for step, fn in wf._revisit_handlers.items():
         h = _handler(wf, f"revisit:{wf.name}:{step}", fn,
-                     lambda inp: Revisit(effects=[CommittedEffect(**e) for e in inp["effects"]]))
-        h.revisit_of = RevisitDecl(workflow=wf.name, step=step)
+                     lambda inp: Revisit(effects=[committed(e) for e in inp["effects"]]))
+        h._revisit_of = RevisitDecl(workflow=wf.name, step=step)
         out.append(h)
-    for action_name, (action, fn) in wf.failure_handlers.items():
-        def failed(inp: Any, action: Action = action) -> FailedEffect:
+    for action_name, (action, fn) in wf._failure_handlers.items():
+        def failed(inp: Any, action: Action[Any] = action) -> FailedEffect[Any]:
             return FailedEffect(effect_id=inp["effect_id"], action=inp["action"],
                                 args=action.decode_args(inp["args"]), error=inp.get("error"),
                                 issue=int(inp.get("issue") or 0))
 
         h = _handler(wf, f"failed:{wf.name}:{action_name}", fn, failed)
-        h.failure_of = FailureDecl(workflow=wf.name, action=action_name)
+        h._failure_of = FailureDecl(workflow=wf.name, action=action_name)
         out.append(h)
     return out

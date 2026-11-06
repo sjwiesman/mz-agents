@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import BaseModel, TypeAdapter
 from pydantic_core import to_jsonable_python
 
-from mz_agents.sdk.errors import SdkError
+from mz_agents.sdk.errors import UsageError
 
 
 def to_json(value: Any, *, allow_sets: bool = False) -> Any:
@@ -47,10 +47,10 @@ def to_identity_json(value: Any) -> Any:
 def _value(v: Any) -> Any:
     if isinstance(v, Decimal):
         if not v.is_finite():
-            raise SdkError(f"value has no JSON form (NaN or Infinity): {v}")
+            raise UsageError(f"value has no JSON form (NaN or Infinity): {v}")
         return v
     if isinstance(v, float) and not math.isfinite(v):
-        raise SdkError(f"value has no JSON form (NaN or Infinity): {v}")
+        raise UsageError(f"value has no JSON form (NaN or Infinity): {v}")
     if v is None or isinstance(v, (str, bool, int, float)):
         return v
     if isinstance(v, Mapping):
@@ -67,7 +67,7 @@ def _value(v: Any) -> Any:
 
 def _reject_sets(value: Any) -> None:
     if isinstance(value, (set, frozenset)):
-        raise SdkError(f"sets are not allowed in workflow values (their order is not deterministic); "
+        raise UsageError(f"sets are not allowed in workflow values (their order is not deterministic); "
                        f"use a list or sorted(...) instead: {value!r}")
     if isinstance(value, (str, bytes, int, float, bool)) or value is None:
         return
@@ -96,6 +96,12 @@ def from_json(tp: Any, value: Any) -> Any:
     if tp is None or tp is Any or tp is inspect.Parameter.empty:
         return value
     return _adapter(tp).validate_python(value)
+
+
+def fields_of(tp: Any) -> tuple[str, ...] | None:
+    """The field names of a pydantic model or dataclass type, else None."""
+    fields = getattr(tp, "model_fields", None) or getattr(tp, "__dataclass_fields__", None)
+    return tuple(fields) if fields else None
 
 
 @lru_cache(maxsize=None)

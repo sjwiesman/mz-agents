@@ -576,7 +576,7 @@ The response is one of:
 ```
 
 Action bodies classify their failures by raising `RetryableError`,
-`PermanentError` or `UnknownOutcome`. Any other exception is classified by the
+`PermanentError` or `OutcomeUnknownError`. Any other exception is classified by the
 action's idempotency: `retryable` for `idempotent`, `unknown` for
 `not_idempotent`.
 

@@ -1,62 +1,78 @@
 """Exceptions of the SDK.
 
-Two kinds live here. Ordinary exceptions are what workflow code sees and may
-catch. `Interrupt` and its subclasses are how a round ends early. They derive
-from BaseException, so `except Exception` in workflow code cannot swallow them
+Every exception workflow code can see derives from `MzAgentsError`:
+
+- `UsageError`: the SDK was used wrongly (an undeclared column, a set in a value).
+- `ModelError`, `ToolError`: a model or tool call's recorded answer is an error.
+- `EffectError` and its subclasses: `await ctx.confirmed(...)` did not end in
+  `confirmed`.
+- `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* tool
+  and action bodies to classify their own failures (protocol §8).
+
+`Interrupt` and its subclasses are how a round ends early. They derive from
+BaseException, so `except Exception` in workflow code cannot swallow them
 (protocol §5.4).
 """
 
 from __future__ import annotations
 
 
-# --- Seen by workflow code ------------------------------------------------------
+class MzAgentsError(Exception):
+    """Base of every exception the SDK raises to user code."""
 
 
-class SdkError(Exception):
+class UsageError(MzAgentsError):
     """Workflow code used the SDK wrongly, for example reading an undeclared column."""
 
 
-class ModelError(Exception):
+# --- Seen by workflow code ------------------------------------------------------
+
+
+class ModelError(MzAgentsError):
     """A model call's recorded answer is an error."""
 
 
-class ToolError(Exception):
+class ToolError(MzAgentsError):
     """A tool call's recorded answer is an error."""
 
 
-class EffectFailed(Exception):
-    """An effect reached a final state other than confirmed."""
+class EffectError(MzAgentsError):
+    """An awaited effect did not end confirmed. `state` is its final state."""
 
-    def __init__(self, effect_id: str, state: str) -> None:
-        super().__init__(f"effect {effect_id} is {state}")
+    def __init__(self, effect_id: str, state: str, message: str | None = None) -> None:
+        super().__init__(message or f"effect {effect_id} is {state}")
         self.effect_id = effect_id
         self.state = state
 
 
-class EffectUnknown(EffectFailed):
+class EffectFailedError(EffectError):
+    """The effect failed."""
+
+
+class EffectUnknownError(EffectError):
     """The effect's outcome cannot be known; an operator must reconcile it."""
 
 
-class EffectSuperseded(EffectFailed):
-    """Another version of the effect took its key."""
+class EffectSupersededError(EffectError):
+    """Another issue of the effect took its key."""
 
 
-class EffectTimeout(Exception):
-    """ctx.confirmed(..., timeout=) passed its deadline first."""
+class EffectTimeoutError(EffectError, TimeoutError):
+    """`ctx.confirmed(..., timeout=)` passed its deadline before the effect settled."""
 
 
 # --- Raised by tool and action bodies to classify failures (protocol §8) ------
 
 
-class RetryableError(Exception):
+class RetryableError(MzAgentsError):
     """A transient failure. The runtime retries with the same idempotency key."""
 
 
-class PermanentError(Exception):
+class PermanentError(MzAgentsError):
     """A failure retrying cannot fix."""
 
 
-class UnknownOutcome(Exception):
+class OutcomeUnknownError(MzAgentsError):
     """The request may or may not have taken effect."""
 
 

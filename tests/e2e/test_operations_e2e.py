@@ -25,7 +25,7 @@ watch = Workflow("watch")
 
 
 @watch.step
-async def poll(ctx: Ctx[str], inp: dict) -> str:
+async def poll(ctx: Ctx, inp: dict) -> str:
     status = await ctx.tool(track, inp["tracking_no"], fresh_for=timedelta(seconds=2))
     ctx.log("tracked", status=status)
     return status
@@ -38,7 +38,7 @@ def flip(version: str) -> Endpoint:
     wf = Workflow("flip")
 
     @wf.step
-    def run(ctx: Ctx[str], inp: dict) -> dict:
+    def run(ctx: Ctx, inp: dict) -> dict:
         return {"version": version}
 
     return Endpoint([wf], code_version=version)

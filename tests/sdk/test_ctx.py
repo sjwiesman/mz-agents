@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 from datetime import timedelta
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
-from mz_agents.protocol.identity import approval_fingerprint, effect_id, effect_key
+from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
 from mz_agents.protocol.keys import (
     after_key,
     child_result_key,
@@ -23,18 +24,23 @@ from mz_agents.protocol.keys import (
     row_key,
 )
 from mz_agents.sdk import (
+    Budget,
     Ctx,
-    EffectFailed,
+    EffectError,
+    EffectFailedError,
+    EffectTimeoutError,
+    MzAgentsError,
     Endpoint,
     Idempotent,
-    SdkError,
+    UsageError,
     View,
     Workflow,
     Writes,
     action,
-    handle_invoke,
     tool,
 )
+from mz_agents.sdk.ctx import model_request
+from mz_agents.sdk.invoke import handle_invoke
 
 T0 = 1_793_905_200_000
 CODE = "test"
@@ -49,7 +55,7 @@ THINGS = View("s.things", "id", ("a", "b"))
 FLAGS = View("s.flags", "on", ("note",))
 
 
-@action("act.do", key=("id",), writes=[Writes(THINGS, "id", "a", lambda cur, args: (cur or 0) + args.n)],
+@action("act.do", key=("id",), writes=[Writes(view=THINGS, key_arg="id", field="a", value=lambda cur, args: (cur or 0) + args.n)],
         idempotency=Idempotent(ttl=timedelta(hours=1)))
 async def do(args: Args, idempotency_key: str) -> None: ...
 
@@ -70,7 +76,7 @@ def build(root: Any) -> Endpoint:
     kid = Workflow("kid")
 
     @kid.step
-    async def only(ctx: Ctx[str], inp: Any) -> Any:
+    async def only(ctx: Ctx, inp: Any) -> Any:
         return inp
 
     return Endpoint([wf, kid], actions=[do], tools=[look], code_version=CODE)
@@ -96,7 +102,7 @@ def keys(res: InvokeResponse) -> list[str]:
 
 
 def test_all_batches_unknown_keys_into_one_needs() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.all(ctx.model("a"), ctx.model("b"), None)
 
     ep = build(root)
@@ -109,7 +115,7 @@ def test_all_batches_unknown_keys_into_one_needs() -> None:
 
 
 def test_answered_calls_return_and_are_not_reemitted() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         a, b = await ctx.all(ctx.model("a"), ctx.model("b"))
         return [a, b]
 
@@ -120,7 +126,7 @@ def test_answered_calls_return_and_are_not_reemitted() -> None:
 
 
 def test_except_exception_cannot_swallow_suspension() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         try:
             return await ctx.model("a")
         except Exception:  # noqa: BLE001 - the point of the test
@@ -132,7 +138,7 @@ def test_except_exception_cannot_swallow_suspension() -> None:
 
 
 def test_user_error_fails_with_reads_only() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.read(THINGS, "k1", fields=("a",))
         raise ValueError("boom")
 
@@ -144,16 +150,16 @@ def test_user_error_fails_with_reads_only() -> None:
 
 
 def test_awaiting_foreign_io_fails() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         await asyncio.sleep(0)
 
     ep = build(root)
     res = invoke(ep)
-    assert res.status == "failed" and res.error.type == "SdkError"
+    assert res.status == "failed" and res.error.type == "UsageError"
 
 
 def test_sync_steps_work() -> None:
-    def root(ctx: Ctx[str], inp: Any) -> Any:
+    def root(ctx: Ctx, inp: Any) -> Any:
         return {"got": inp}
 
     ep = build(root)
@@ -166,7 +172,7 @@ def test_sync_steps_work() -> None:
 def test_read_projection_and_absence() -> None:
     seen: dict = {}
 
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         row = ctx.read(THINGS, "k1", fields=("a",))
         seen["a"] = row.a
         with pytest.raises(AttributeError, match="was not read"):
@@ -181,16 +187,16 @@ def test_read_projection_and_absence() -> None:
 
 
 def test_reading_an_undeclared_column_fails() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.read(THINGS, "k1", fields=("secret",))
 
     ep = build(root)
     res = invoke(ep)
-    assert res.status == "failed" and res.error.type == "SdkError"
+    assert res.status == "failed" and res.error.type == "UsageError"
 
 
 def test_bool_keys_render_like_sql_text() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.read(FLAGS, True, fields=("note",))
 
     ep = build(root)
@@ -198,15 +204,15 @@ def test_bool_keys_render_like_sql_text() -> None:
 
 
 def test_case_on_a_workflow_without_case_relation_fails() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.case()
 
     ep = build(root)
-    assert invoke(ep).error.type == "SdkError"
+    assert invoke(ep).error.type == "UsageError"
 
 
 def test_events_default_to_empty() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         return ctx.events("ping")
 
     ep = build(root)
@@ -219,7 +225,7 @@ def test_events_default_to_empty() -> None:
 
 
 def test_sleep_deadline_is_carried_forward() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         await ctx.sleep(timedelta(days=2), name="nudge")
 
     ep = build(root)
@@ -236,7 +242,7 @@ def test_sleep_deadline_is_carried_forward() -> None:
 
 def test_approval_identity_is_material_only() -> None:
     def root_for(rationale: str):
-        async def root(ctx: Ctx[str], inp: Any) -> Any:
+        async def root(ctx: Ctx, inp: Any) -> Any:
             return await ctx.approval("refund", show={"amount": 3, "why": rationale}, material=("amount",))
         return root
 
@@ -251,7 +257,7 @@ def test_approval_identity_is_material_only() -> None:
 
 
 def test_approval_timeout_and_answer() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         d = await ctx.approval("ok", show={"n": 1}, timeout=timedelta(hours=4))
         return d.outcome
 
@@ -269,7 +275,7 @@ def test_approval_timeout_and_answer() -> None:
 
 
 def test_act_predicts_writes_from_a_read_base() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         h = ctx.act(do, {"id": "k1", "n": 5})
         ctx.act(do, Args(id="k1", n=5))  # The same effect twice is one emission.
         return h.effect_id
@@ -282,12 +288,12 @@ def test_act_predicts_writes_from_a_read_base() -> None:
 
 
 def test_confirmed_outcomes() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         h = ctx.act(do, {"id": "k1", "n": 1})
         try:
             await ctx.confirmed(h)
             return "confirmed"
-        except EffectFailed as e:
+        except EffectError as e:
             return e.state
 
     ep = build(root)
@@ -304,7 +310,7 @@ def test_confirmed_outcomes() -> None:
 
 
 def test_child_is_emitted_and_awaited() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.child("kid", "k9", {"q": 1})
 
     ep = build(root)
@@ -315,23 +321,23 @@ def test_child_is_emitted_and_awaited() -> None:
 
 
 def test_undeclared_child_fails() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.child("stranger", "k9")
 
     ep = build(root)
-    assert invoke(ep).error.type == "SdkError"
+    assert invoke(ep).error.type == "UsageError"
 
 
 def test_unknown_model_alias_fails() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.model("hi", model="fancy")
 
     ep = build(root)
-    assert invoke(ep).error.type == "SdkError"
+    assert invoke(ep).error.type == "UsageError"
 
 
 def test_tool_call_request() -> None:
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.tool(look, "abc", fresh_for=timedelta(minutes=10))
 
     ep = build(root)
@@ -348,30 +354,30 @@ def test_sets_fail_the_run() -> None:
     """Sets serialize in hash order, which differs between processes, so an
     identity built from one would change on restart (review issue 1)."""
     def tool_arg() -> Any:
-        async def root(ctx: Ctx[str], inp: Any) -> Any:
+        async def root(ctx: Ctx, inp: Any) -> Any:
             return await ctx.tool(look, {"a", "b"})
         return root
 
     def output() -> Any:
-        async def root(ctx: Ctx[str], inp: Any) -> Any:
+        async def root(ctx: Ctx, inp: Any) -> Any:
             return {"tags": frozenset({"a"})}
         return root
 
     for make in (tool_arg, output):
         res = invoke(build(make()))
-        assert res.status == "failed" and res.error.type == "SdkError" and "sets are not allowed" in res.error.message
+        assert res.status == "failed" and res.error.type == "UsageError" and "sets are not allowed" in res.error.message
 
 
 def test_values_without_a_json_form_fail_the_run() -> None:
     """NaN in a response would make the endpoint answer 500, which the runtime
     retries forever (review issue 3)."""
     def output() -> Any:
-        async def root(ctx: Ctx[str], inp: Any) -> Any:
+        async def root(ctx: Ctx, inp: Any) -> Any:
             return {"score": float("nan")}
         return root
 
     def log() -> Any:
-        async def root(ctx: Ctx[str], inp: Any) -> Any:
+        async def root(ctx: Ctx, inp: Any) -> Any:
             ctx.log("scored", score=float("inf"))
         return root
 
@@ -383,7 +389,7 @@ def test_values_without_a_json_form_fail_the_run() -> None:
 def test_naive_sleep_until_fails_the_run() -> None:
     from datetime import datetime
 
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         await ctx.sleep_until(datetime(2026, 11, 17), name="later")
 
     res = invoke(build(root))
@@ -401,7 +407,7 @@ def test_materialize_timestamps_become_rfc3339() -> None:
     assert normalize_world("not 2026-11-17 00:00:00") == "not 2026-11-17 00:00:00"
     assert datetime.fromisoformat(normalize_world("2026-11-17 00:00:00+00")).utcoffset().total_seconds() == 0
 
-    async def root(ctx: Ctx[str], inp: Any) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
         return ctx.read(THINGS, "k1", fields=("a",)).a
 
     ep = build(root)
@@ -424,8 +430,8 @@ def _shared_relation_endpoint() -> Endpoint:
     @action("ship.send", key=("id",))
     def send(args: Ship, idempotency_key: str) -> None: ...
 
-    @send.confirmed
-    def sent(ctx: Ctx[str], args: Ship, attempt: Any) -> bool:
+    @send.confirm_when
+    def sent(ctx: Ctx, args: Ship, attempt: Any) -> bool:
         row = ctx.read(SHIP_A, args.id)  # Only carrier_ref, though the merged view also has eta.
         return row is not None and row.carrier_ref is not None
 
@@ -462,7 +468,7 @@ def test_a_read_must_match_the_declared_key_and_columns() -> None:
     wf.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
     for bad, message in ((View("s.things", "other", ("a",)), "keyed by"), (View("s.things", "id", ("zzz",)), "not declared")):
         def make(bad: View = bad) -> Any:
-            async def root(ctx: Ctx[str], inp: Any) -> Any:
+            async def root(ctx: Ctx, inp: Any) -> Any:
                 return ctx.read(bad, "k1")
             return root
         res = invoke(build(make()))
@@ -473,5 +479,76 @@ def test_a_relation_has_one_key_across_workflows() -> None:
     w1, w2 = Workflow("w1"), Workflow("w2")
     w1.view("s.t", key="a", columns=("x",))
     w2.view("s.t", key="b", columns=("x",))
-    with pytest.raises(SdkError, match="a relation has one key"):
+    with pytest.raises(UsageError, match="a relation has one key"):
         Endpoint([w1, w2], code_version=CODE)
+
+
+# --- the Python API ------------------------------------------------------------------
+
+
+class Thing(BaseModel):
+    a: int
+    b: str | None = None
+
+
+def test_read_into_a_model_and_rows_are_mappings() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        thing = ctx.read(THINGS, "k1", into=Thing)
+        row = ctx.read(THINGS, "k1")
+        assert isinstance(thing, Thing) and dict(row) == {"a": 7, "b": None} and row["a"] == row.a == 7
+        return thing.a
+
+    a, b = row_key("s.things", "k1", "a"), row_key("s.things", "k1", "b")
+    res = invoke(build(root), values={a: 7}, absent=[b])
+    assert res.status == "done" and res.output == 7 and {a, b} <= set(keys(res))
+
+
+def test_a_pending_that_is_never_awaited_fails_the_run() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.sleep(timedelta(hours=1), name="nap")  # forgot await
+        return "done"
+
+    res = invoke(build(root))
+    assert res.status == "failed" and "never awaited" in res.error.message
+    assert "ctx.sleep(...) at test_ctx.py:" in res.error.message
+
+
+def test_items_awaited_through_all_count_as_awaited() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        a, b = ctx.model("a"), ctx.model("b")
+        return list(await ctx.all(a, b))
+
+    fa = call_fingerprint("w", "c1", model_request("a", model_version="m1"))
+    fb = call_fingerprint("w", "c1", model_request("b", model_version="m1"))
+    res = invoke(build(root), values={result_key(fa): {"result": "A"}, result_key(fb): {"result": "B"}})
+    assert res.status == "done" and res.output == ["A", "B"]
+
+
+def test_unresolvable_annotations_fail_at_startup() -> None:
+    def make() -> Any:
+        class Local(BaseModel):
+            x: int
+
+        async def root(ctx: Ctx, inp: Local) -> Any: ...
+        return root
+
+    with pytest.raises(UsageError, match="cannot resolve its annotations"):
+        build(make())
+
+
+def test_declarations_are_callable_and_keep_their_metadata() -> None:
+    assert asyncio.run(look("abcd")) == 4
+    assert look.__name__ == "look" and look.__qualname__ == "look" and look.__module__ == __name__
+    assert look.__wrapped__ is not None and inspect.signature(look).parameters.keys() == {"q"}
+    assert do.__name__ == "do" and do.name == "act.do"
+
+
+def test_effect_errors_share_a_base() -> None:
+    assert issubclass(EffectTimeoutError, EffectError) and issubclass(EffectTimeoutError, TimeoutError)
+    assert issubclass(EffectFailedError, EffectError) and issubclass(EffectError, MzAgentsError)
+    assert issubclass(UsageError, MzAgentsError)
+
+
+def test_a_value_budget_is_validated_when_declared() -> None:
+    with pytest.raises(UsageError, match="value= and value_limit="):
+        Budget(value=lambda a: 1)

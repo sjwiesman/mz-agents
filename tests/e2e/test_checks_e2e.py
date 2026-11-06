@@ -1,4 +1,4 @@
-"""@action.hold_while and @action.confirmed, end to end."""
+"""@action.hold_while and @action.confirm_when, end to end."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from pydantic import BaseModel
 from examples.harness import MZ_URL, running_demo
 from mz_agents.protocol import InvokeRequest, Snapshot
 from mz_agents.protocol.keys import input_key
-from mz_agents.sdk import Attempt, Ctx, Endpoint, Idempotent, Workflow, action, handle_invoke
+from mz_agents.sdk import Attempt, Ctx, Endpoint, Idempotent, Workflow, action
+from mz_agents.sdk.invoke import handle_invoke
 
 SETUP = """
 CREATE SCHEMA pay;
@@ -53,14 +54,14 @@ def bank_down(ctx: Ctx, args: Payout) -> bool:
     return row is None or not row.healthy  # Fails closed: no health row, no payouts.
 
 
-@pay.confirmed
+@pay.confirm_when
 def receipt_settled(ctx: Ctx, args: Payout, attempt: Attempt) -> bool:
     row = ctx.read(receipts, attempt.idempotency_key, fields=("status",))
     return row is not None and row.status == "settled"
 
 
 @wf.step
-async def run(ctx: Ctx[str], req: Request) -> dict:
+async def run(ctx: Ctx, req: Request) -> dict:
     await ctx.confirmed(ctx.act(pay, Payout(request_id=ctx.key, account=req.account, amount=req.amount)))
     ctx.finish()
     return {"paid": req.amount}
@@ -130,7 +131,7 @@ def test_hold_while_then_confirmed_by_evidence() -> None:
 
             demo.sql("UPDATE pay.receipts SET status = 'settled' WHERE idempotency_key = %s", [key])
             res = await demo.until(lambda: demo.client.result("payout", "r-1"), "the case to finish")
-            assert res["output"] == {"paid": 500} and state() == "confirmed"
+            assert res.output == {"paid": 500} and state() == "confirmed"
             assert len(SENT) == 1
 
     asyncio.run(scenario())

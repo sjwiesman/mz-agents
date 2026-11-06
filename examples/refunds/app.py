@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import timedelta
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel
 
@@ -31,6 +31,8 @@ from mz_agents.sdk import (
     action,
     tool,
 )
+
+T = TypeVar("T")
 
 # --- Types -----------------------------------------------------------------------
 
@@ -47,8 +49,11 @@ class Intent(BaseModel):
     claims: list[str]
 
 
+TrackingStatus = Literal["in_transit", "delivered", "lost", "unknown"]
+
+
 class Tracking(BaseModel):
-    status: Literal["in_transit", "delivered", "lost", "unknown"]
+    status: TrackingStatus
 
 
 class Evidence(BaseModel):
@@ -85,14 +90,50 @@ class FraudInput(BaseModel):
     customer_id: str
 
 
+Risk = Literal["low", "medium", "high"]
+
+
 class RiskVote(BaseModel):
-    risk: Literal["low", "medium", "high"]
+    risk: Risk
     reason: str
 
 
 class FraudVerdict(BaseModel):
-    risk: Literal["low", "medium", "high", "unknown"]
+    risk: Risk | Literal["unknown"]
     reason: str
+
+
+# Rows the steps read, typed: ctx.read(view, key, into=Order) reads exactly these fields.
+class Order(BaseModel):
+    total_cents: int
+    tracking_no: str | None
+
+
+class Payment(BaseModel):
+    refunded_cents: int
+    open_chargeback: bool
+
+
+class Policy(BaseModel):
+    auto_limit_cents: int
+    fraud_review_over_cents: int
+
+
+class Contact(BaseModel):
+    channel: str
+    customer_id: str
+
+
+class Signals(BaseModel):
+    chargebacks_90d: int
+    account_age_days: int
+
+
+def need(row: T | None, what: str) -> T:
+    """A row the step cannot do without. Missing, it fails the run."""
+    if row is None:
+        raise LookupError(f"no {what}")
+    return row
 
 
 # --- The world ----------------------------------------------------------------------
@@ -109,7 +150,7 @@ signals = fraud_review.view("risk.customer_signals", key="customer_id", columns=
 # --- Tools and actions -----------------------------------------------------------------
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
-CARRIER: dict[str, str] = {}  # tracking_no -> status
+CARRIER: dict[str, TrackingStatus] = {}  # tracking_no -> status
 SENT: list[tuple[str, dict, str]] = []  # (action, args, idempotency_key)
 
 
@@ -122,7 +163,7 @@ async def track(tracking_no: str) -> Tracking:
     "payments.refund",
     key=("order_id",),
     settle=timedelta(seconds=1),
-    writes=[Writes(payments, "order_id", "refunded_cents", lambda current, r: (current or 0) + r.amount_cents)],
+    writes=[Writes(view=payments, key_arg="order_id", field="refunded_cents", value=lambda current, r: (current or 0) + r.amount_cents)],
     idempotency=Idempotent(ttl=timedelta(hours=24)),
     retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
 )
@@ -155,7 +196,7 @@ def risk_prompt(chargebacks: int, age_days: int) -> str:
     return f"Assess refund risk. chargebacks_90d={chargebacks} account_age_days={age_days}"
 
 
-def guard(remedy: Remedy, ev: Evidence, pay) -> Remedy:
+def guard(remedy: Remedy, ev: Evidence, pay: Payment) -> Remedy:
     """Invariants the model is never trusted with. Applied to model output and to
     human edits alike."""
     if remedy.kind == "refund" and pay.open_chargeback:
@@ -169,8 +210,8 @@ def guard(remedy: Remedy, ev: Evidence, pay) -> Remedy:
 
 
 @wf.step
-async def triage(ctx: Ctx[str], ticket: Ticket) -> Evidence:
-    order = ctx.read(orders, ticket.order_id, fields=("total_cents", "tracking_no"))
+async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
+    order = need(ctx.read(orders, ticket.order_id, into=Order), f"order {ticket.order_id}")
     # Independent calls in one round: the model and the carrier are asked in parallel.
     intent, tracking = await ctx.all(
         ctx.model(classify_prompt(ticket), output=Intent),
@@ -181,9 +222,9 @@ async def triage(ctx: Ctx[str], ticket: Ticket) -> Evidence:
 
 
 @wf.step(after=triage)
-async def resolve(ctx: Ctx[str], ev: Evidence) -> Remedy:
-    pay = ctx.read(payments, ev.order_id, fields=("refunded_cents", "open_chargeback"))
-    rules = ctx.read(policy, fields=("auto_limit_cents", "fraud_review_over_cents"))
+async def resolve(ctx: Ctx, ev: Evidence) -> Remedy:
+    pay = need(ctx.read(payments, ev.order_id, into=Payment), f"payment state of {ev.order_id}")
+    rules = need(ctx.read(policy, into=Policy), "refund policy")
     remedy = guard(await ctx.model(decide_prompt(ev.intent, ev.tracking), output=Remedy), ev, pay)
 
     # Large refunds get a fraud review: a child case keyed by customer, so several
@@ -210,8 +251,8 @@ async def resolve(ctx: Ctx[str], ev: Evidence) -> Remedy:
 
 
 @wf.step(after=resolve)
-async def reply(ctx: Ctx[str], remedy: Remedy) -> Remedy:
-    who = ctx.case(fields=("channel", "customer_id"))
+async def reply(ctx: Ctx, remedy: Remedy) -> Remedy:
+    who = need(ctx.case(into=Contact), "ticket")
     body = await ctx.model(f"Write a short reply. channel={who.channel} remedy={remedy.kind} why={remedy.rationale}")
     await ctx.confirmed(ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution",
                                                   customer_id=who.customer_id, body=body)))
@@ -220,8 +261,8 @@ async def reply(ctx: Ctx[str], remedy: Remedy) -> Remedy:
 
 
 @fraud_review.step
-async def assess(ctx: Ctx[str], inp: FraudInput) -> FraudVerdict:
-    s = ctx.read(signals, ctx.key, fields=("chargebacks_90d", "account_age_days"))
+async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
+    s = ctx.read(signals, ctx.key, into=Signals)
     if s is None:
         verdict = FraudVerdict(risk="unknown", reason="no risk signals for customer")
     elif s.chargebacks_90d >= 3:
@@ -230,7 +271,8 @@ async def assess(ctx: Ctx[str], inp: FraudInput) -> FraudVerdict:
         # Best of three. Without `salt` the three identical requests would share one answer.
         prompt = risk_prompt(s.chargebacks_90d, s.account_age_days)
         votes = await ctx.all(*(ctx.model(prompt, output=RiskVote, salt=f"vote-{i}") for i in range(3)))
-        risk, _ = Counter(v.risk for v in votes).most_common(1)[0]
+        tally: Counter[Risk] = Counter(v.risk for v in votes)
+        risk, _ = tally.most_common(1)[0]
         verdict = FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes))
     ctx.finish()
     return verdict

@@ -45,7 +45,7 @@ async def pay(args: Grant, idempotency_key: str) -> None:
 
 
 @wf.step
-def go(ctx: Ctx[str], req: Req) -> None:
+def go(ctx: Ctx, req: Req) -> None:
     ctx.act(ping if req.kind == "ping" else pay, Grant(id=ctx.key, amount=req.amount))
 
 

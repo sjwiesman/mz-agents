@@ -38,7 +38,7 @@ from mz_agents.protocol import (
     effect_id,
     effect_key,
 )
-from mz_agents.sdk import model_request
+from mz_agents.sdk.ctx import model_request
 from tests.sdk import blender_app as app
 from mz_agents.protocol.keys import (
     output_key,

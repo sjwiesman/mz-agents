@@ -22,7 +22,7 @@ from mz_agents.sdk import (
     NotIdempotent,
     PermanentError,
     RetryableError,
-    UnknownOutcome,
+    OutcomeUnknownError,
     View,
     Workflow,
     Writes,
@@ -136,7 +136,7 @@ def _tool(c: TestClient) -> str:
     [
         (RetryableError("x"), "retryable", "retryable", "retryable"),
         (PermanentError("x"), "permanent", "permanent", "permanent"),
-        (UnknownOutcome("x"), "unknown", "unknown", "retryable"),
+        (OutcomeUnknownError("x"), "unknown", "unknown", "retryable"),
         (ConnectionResetError("x"), "retryable", "unknown", "retryable"),
     ],
 )
@@ -247,7 +247,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     ledger = View("s.ledger", "id", ("balance",))
 
     @action("ledger.debit", key=("id",),
-            writes=[Writes(ledger, "id", "balance", lambda cur, a: cur - a.amount)])
+            writes=[Writes(view=ledger, key_arg="id", field="balance", value=lambda cur, a: cur - a.amount)])
     def debit(args: Debit, idempotency_key: str) -> None: ...
 
     seen: list = []

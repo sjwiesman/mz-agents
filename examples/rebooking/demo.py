@@ -68,16 +68,16 @@ async def story_of_c7(demo: Demo, fake: FakeModel) -> None:
     demo.sql("INSERT INTO logistics.alerts VALUES ('case-7', 'C-7', 'S-1', now())")
     demo.say("   S-1 slips to Nov 21; an alert opens case-7")
 
-    req = await demo.until(lambda: next((a for a in demo.client.approvals("ops") if a["case_id"] == "case-7"), None),
+    req = await demo.until(lambda: next((a for a in demo.client.approvals("ops") if a.case_id == "case-7"), None),
                            "the ops approval")
-    assert req["show"] == {"to": "S-2", "cost_cents": 240000}, req["show"]
-    demo.say(f"   the agent picked S-2 (arrives Nov 15); the quote is ${req['show']['cost_cents'] // 100}, "
+    assert req.show == {"to": "S-2", "cost_cents": 240000}, req.show
+    demo.say(f"   the agent picked S-2 (arrives Nov 15); the quote is ${req.show['cost_cents'] // 100}, "
              f"over the $1500 limit, so it asks ops")
 
     demo.sql("UPDATE logistics.sailings SET free_teu = 0 WHERE sailing_id = 'S-2'")
     demo.say("   another shipper takes the last space on S-2 while the request waits...")
     await demo.until(lambda: app.BOOKINGS, "the rebooking")
-    assert [a for a in demo.client.approvals("ops") if a["case_id"] == "case-7"] == []
+    assert [a for a in demo.client.approvals("ops") if a.case_id == "case-7"] == []
     assert plans(fake) == ["[['S-2', '2026-11-15'], ['S-3', '2026-11-16']]", "[['S-3', '2026-11-16']]"]
     assert app.BOOKINGS == [{"container_id": "C-7", "to": "S-3"}]
     demo.say("   ...the stale request left the queue; re-decided with S-3 only ($1200, under the limit): rebooked")
@@ -88,7 +88,7 @@ async def story_of_c7(demo: Demo, fake: FakeModel) -> None:
     demo.sql("UPDATE logistics.containers SET sailing_id = 'S-3' WHERE container_id = 'C-7'")
     demo.sql("UPDATE logistics.sailings SET free_teu = 11 WHERE sailing_id = 'S-3'")
     res = await demo.until(lambda: demo.client.result("container_exception", "case-7"), "case-7 to finish")
-    assert res["output"] == {"rebooked_to": "S-3", "cost_cents": 120000}, res
+    assert res.output == {"rebooked_to": "S-3", "cost_cents": 120000}, res
     await demo.until(lambda: [n for n in app.NOTICES if n["case_id"] == "case-7"], "the customer notice")
     assert len(fake.calls) == 2  # S-3's free space changed after the rebooking, but not the prompt.
     runs = demo.query("SELECT version, status, reason FROM runs WHERE case_id = 'case-7' ORDER BY version")
@@ -102,13 +102,13 @@ async def story_of_c8(demo: Demo) -> None:
     demo.sql("UPDATE logistics.sailings SET eta = '2026-11-25 00:00+00' WHERE sailing_id = 'S-4'")
     app.QUOTES["S-5"] = 200000
     demo.sql("INSERT INTO logistics.alerts VALUES ('case-8', 'C-8', 'S-4', now())")
-    await demo.until(lambda: next((a for a in demo.client.approvals("ops") if a["case_id"] == "case-8"), None),
+    await demo.until(lambda: next((a for a in demo.client.approvals("ops") if a.case_id == "case-8"), None),
                      "the ops approval")
     demo.say("   S-4 slips to Nov 25; the agent wants S-5 for $2000 and asks ops")
     demo.sql("UPDATE logistics.sailings SET eta = '2026-11-21 00:00+00' WHERE sailing_id = 'S-4'")
     res = await demo.until(lambda: demo.client.result("container_exception", "case-8"), "case-8 to finish")
-    assert res["output"] == {"action": "none"}
-    assert [a for a in demo.client.approvals("ops") if a["case_id"] == "case-8"] == []
+    assert res.output == {"action": "none"}
+    assert [a for a in demo.client.approvals("ops") if a.case_id == "case-8"] == []
     assert not [b for b in app.BOOKINGS if b["container_id"] == "C-8"]
     demo.say("   S-4 recovers to Nov 21 before anyone answers: the request is withdrawn, nothing is rebooked")
 

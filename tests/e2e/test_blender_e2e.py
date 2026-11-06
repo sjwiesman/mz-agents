@@ -131,7 +131,7 @@ def test_small_refund_runs_to_completion(engine, client, fake) -> None:
         async with running(engine, fake):
             new_case(engine, "e2e-a", "oa", "lid cracked, refund 4000", 9000)
             res = await until(lambda: client.result("order_exception", "e2e-a"))
-        assert res["status"] == "done"
+        assert res.status == "done"
         assert sent("payments.refund", order_id="oa") == [{"order_id": "oa", "amount_cents": 4000}]
         assert len(sent("email.send", case_id="e2e-a")) == 1
         assert len(fake.calls) == 3  # classify, decide, reply: each paid for once
@@ -148,13 +148,13 @@ def test_chargeback_withdraws_a_pending_approval(engine, client, fake) -> None:
     async def scenario() -> None:
         async with running(engine, fake):
             new_case(engine, "e2e-b", "ob", "blender broken, refund 30000", 40000)
-            await until(lambda: [a for a in client.approvals("refunds") if a["case_id"] == "e2e-b"])
+            await until(lambda: [a for a in client.approvals("refunds") if a.case_id == "e2e-b"])
             engine.execute("UPDATE payments.payment_state SET open_chargeback = true WHERE order_id = 'ob'")
             res = await until(lambda: client.result("order_exception", "e2e-b"))
-        assert res["status"] == "done"
+        assert res.status == "done"
         assert sent("payments.refund", order_id="ob") == []
         assert [e["body"] for e in sent("email.send", case_id="e2e-b")] == ["Reply for: a chargeback is in progress"]
-        assert [a for a in client.approvals() if a["case_id"] == "e2e-b"] == []
+        assert [a for a in client.approvals() if a.case_id == "e2e-b"] == []
         assert decide_calls(fake, "refund 30000") == 1  # The re-decision was a ledger hit.
 
     asyncio.run(scenario())
@@ -164,11 +164,11 @@ def test_approved_refund(engine, client, fake) -> None:
     async def scenario() -> None:
         async with running(engine, fake):
             new_case(engine, "e2e-c", "oc", "toaster on fire, refund 25000", 40000)
-            (req,) = await until(lambda: [a for a in client.approvals("refunds") if a["case_id"] == "e2e-c"])
-            assert req["material"] == {"kind": "refund", "amount_cents": 25000}
-            client.respond(req["fingerprint"], "approved", approver="ann", shown=req["show"])
+            (req,) = await until(lambda: [a for a in client.approvals("refunds") if a.case_id == "e2e-c"])
+            assert req.material == {"kind": "refund", "amount_cents": 25000}
+            client.respond(req, "approved", approver="ann", shown=req.show)
             res = await until(lambda: client.result("order_exception", "e2e-c"))
-        assert res["status"] == "done"
+        assert res.status == "done"
         assert sent("payments.refund", order_id="oc") == [{"order_id": "oc", "amount_cents": 25000}]
 
     asyncio.run(scenario())
@@ -178,12 +178,12 @@ def test_state_survives_a_runtime_restart(engine, client, fake) -> None:
     async def scenario() -> None:
         async with running(engine, fake):
             new_case(engine, "e2e-d", "od", "kettle leaks, refund 26000", 40000)
-            (req,) = await until(lambda: [a for a in client.approvals("refunds") if a["case_id"] == "e2e-d"])
+            (req,) = await until(lambda: [a for a in client.approvals("refunds") if a.case_id == "e2e-d"])
         # No runtime is running. The approval is answered anyway: it is just a row.
-        client.respond(req["fingerprint"], "approved", approver="ann")
+        client.respond(req, "approved", approver="ann")
         async with running(engine, fake):
             res = await until(lambda: client.result("order_exception", "e2e-d"))
-        assert res["status"] == "done"
+        assert res.status == "done"
         assert sent("payments.refund", order_id="od") == [{"order_id": "od", "amount_cents": 26000}]
         assert decide_calls(fake, "refund 26000") == 1  # Nothing was asked twice across the restart.
 
@@ -204,7 +204,7 @@ def test_paused_action_waits_at_the_gate(engine, client, fake) -> None:
                 res = await until(lambda: client.result("order_exception", "e2e-e"))
         finally:
             client.resume(action="payments.refund")
-        assert res["status"] == "done"
+        assert res.status == "done"
         assert sent("payments.refund", order_id="oe") == [{"order_id": "oe", "amount_cents": 1500}]
 
     asyncio.run(scenario())

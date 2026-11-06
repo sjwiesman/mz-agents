@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from examples.refunds import app
 from mz_agents.sdk import Ctx, View, Workflow, Writes, action
+from mz_agents.client import CaseResult
 from mz_agents.testing import DEFAULT_URL, Simulation
 
 @pytest.fixture(autouse=True)
@@ -45,14 +46,14 @@ def test_chargeback_withdraws_a_pending_approval(sim: Simulation) -> None:
     sim.model.on(app.Remedy, app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
     sim.cases(app.wf).insert(ticket("case-1"))
     sim.settle()
-    assert len(sim.queue("refunds")) == 1
+    assert len(sim.approvals("refunds")) == 1
 
     sim.table(app.payments).update("o-1", open_chargeback=True)
     sim.settle()
-    assert sim.queue("refunds") == []
+    assert sim.approvals("refunds") == []
     assert sim.action(app.refund).applied() == []
     assert len(sim.model.calls(app.Remedy)) == 1  # the decision's prompt was unchanged: a ledger hit
-    assert sim.case(app.wf, "case-1")["status"] == "done"
+    assert sim.result(app.wf, "case-1").status == "done"
 
 
 def test_two_tickets_one_order_share_one_refund(sim: Simulation) -> None:
@@ -80,7 +81,7 @@ def test_fraud_review_is_shared_by_customer(sim: Simulation) -> None:
     sim.advance(timedelta(seconds=30))
 
     assert len(sim.model.calls(app.RiskVote)) == 3  # three salted votes, once, not six
-    assert sim.case(app.fraud_review, "cust-7")["status"] == "done"
+    assert sim.result(app.fraud_review, "cust-7").status == "done"
     assert len(sim.action(app.refund).applied()) == 2
 
 
@@ -88,7 +89,7 @@ def test_advance_compresses_time() -> None:
     wf = Workflow("napper")
 
     @wf.step
-    async def nap(ctx: Ctx[str], inp: dict) -> str:
+    async def nap(ctx: Ctx, inp: dict) -> str:
         await ctx.sleep(timedelta(hours=1), name="nap")
         ctx.finish()
         return "rested"
@@ -96,9 +97,9 @@ def test_advance_compresses_time() -> None:
     with Simulation(wf, time_scale=1 / 3600) as sim:  # one hour takes one second
         sim.start(wf, "n-1")
         sim.settle()
-        assert sim.case(wf, "n-1")["status"] == "pending"
+        assert sim.result(wf, "n-1") is None
         sim.advance(timedelta(hours=1))
-        assert sim.case(wf, "n-1") == {"status": "done", "output": "rested", "error": None}
+        assert sim.result(wf, "n-1") == CaseResult("done", "rested")
 
 
 class Debit(BaseModel):
@@ -109,7 +110,7 @@ class Debit(BaseModel):
 LEDGER = View("s.ledger", "id", ("balance",))
 
 
-@action("ledger.debit", key=("id",), writes=[Writes(LEDGER, "id", "balance", lambda cur, a: cur - a.amount)])
+@action("ledger.debit", key=("id",), writes=[Writes(view=LEDGER, key_arg="id", field="balance", value=lambda cur, a: cur - a.amount)])
 def debit(args: Debit, idempotency_key: str) -> None: ...
 
 
@@ -121,7 +122,7 @@ def test_numerics_keep_every_digit_through_materialize() -> None:
     seen: list = []
 
     @wf.step
-    def pay(ctx: Ctx[str], inp: dict) -> dict:
+    def pay(ctx: Ctx, inp: dict) -> dict:
         balance = ctx.read(LEDGER, "acct", fields=("balance",)).balance
         seen.append(balance)
         ctx.act(debit, {"id": "acct", "amount": Decimal("0.10")})
@@ -136,7 +137,7 @@ def test_numerics_keep_every_digit_through_materialize() -> None:
         # Read first from the world, then possibly from the prediction (overlay).
         exact = {Decimal("12345678901234567.01"), Decimal("12345678901234566.91")}
         assert seen and set(seen) <= exact and all(isinstance(b, Decimal) for b in seen)
-        case = sim.case(wf, "p-1")
-        assert case["status"] == "done" and case["output"]["balance"] in exact
+        case = sim.result(wf, "p-1")
+        assert case.status == "done" and case.output["balance"] in exact
         predicted = sim.conn.execute("SELECT val::text FROM intents WHERE kind = 'write'").fetchall()
         assert predicted and {Decimal(v) for (v,) in predicted} == {Decimal("12345678901234566.91")}

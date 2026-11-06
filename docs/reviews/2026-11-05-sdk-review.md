@@ -313,3 +313,24 @@ and round-loop convergence over 150 programs.
    datetimes), millisecond rounding, P1 and P2, issue 4, and issue 5's numerics.
    Issue 2 is done too.
 3. The simplifications, then the missing tests and spec fixes.
+
+---
+
+## Later: the API pass (2026-11-06)
+
+The simplifications landed, then a review of the SDK as idiomatic Python
+reshaped its public API. Names above are as they were at the time of this
+review. The main renames:
+
+- `SdkError` → `UsageError`; every user-facing exception now derives from
+  `MzAgentsError`. `EffectFailed`, `EffectUnknown`, `EffectSuperseded` and
+  `EffectTimeout` became `Effect*Error` subclasses of `EffectError` (the timeout
+  is also a `TimeoutError`). `UnknownOutcome` → `OutcomeUnknownError`.
+- `@action.confirmed` → `@action.confirm_when`; `ctx.confirmed(handle)` is unchanged.
+- `Ctx[K]` → `Ctx`. `Row` is a `Mapping` (`dict(row)` replaces `row.as_dict()`),
+  and `ctx.read(..., into=Model)` returns a validated model.
+- `Budget.value_per_day` is gone; budgets validate when declared. `Writes`,
+  `Retry`, `Idempotent` and `Budget` take keyword arguments only.
+- `Simulation` matches `Client`: `result()` returns a `CaseResult` or None,
+  `approvals()` returns `ApprovalRequest`s, `respond()` takes one, `settle()`
+  takes a timedelta.

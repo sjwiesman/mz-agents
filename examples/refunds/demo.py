@@ -63,8 +63,8 @@ def calls(fake: FakeModel, prefix: str, containing: str = "") -> int:
 
 async def done(demo: Demo, case: str) -> dict:
     res = await demo.until(lambda: demo.client.result("order_exception", case), f"{case} to finish")
-    assert res["status"] == "done", res
-    return res["output"]
+    assert res.status == "done", res
+    return res.output
 
 
 async def run(*, keep: bool = False, quiet: bool = False) -> None:
@@ -85,7 +85,7 @@ async def run(*, keep: bool = False, quiet: bool = False) -> None:
 
         demo.say("\n2. A $300 refund waits for a person; a chargeback withdraws it")
         ticket(demo, "case-2", "o-2", "My blender arrived broken, please refund $300", 30000)
-        await demo.until(lambda: [a for a in demo.client.approvals("refunds") if a["case_id"] == "case-2"],
+        await demo.until(lambda: [a for a in demo.client.approvals("refunds") if a.case_id == "case-2"],
                          "the approval request")
         demo.say("   the refund request is in the reviewers' queue")
         demo.sql("UPDATE payments.payment_state SET open_chargeback = true WHERE order_id = 'o-2'")
@@ -100,13 +100,13 @@ async def run(*, keep: bool = False, quiet: bool = False) -> None:
         ticket(demo, "case-3", "o-3", "Both speakers dead, refund $1500", 150000, customer="cust-7")
         ticket(demo, "case-4", "o-4", "TV screen cracked, refund $1200", 120000, customer="cust-7")
         reqs = await demo.until(lambda: sorted(
-            (a for a in demo.client.approvals("refunds") if a["case_id"] in ("case-3", "case-4")),
-            key=lambda a: a["case_id"]) if len(demo.client.approvals("refunds")) >= 2 else None,
+            (a for a in demo.client.approvals("refunds") if a.case_id in ("case-3", "case-4")),
+            key=lambda a: a.case_id) if len(demo.client.approvals("refunds")) >= 2 else None,
             "both approval requests")
         assert calls(fake, "Assess refund risk") == 3  # Three salted votes, once, not six.
         demo.say("   one review of cust-7 (three votes: low risk) cleared both tickets for a person")
         for r in reqs:
-            demo.client.respond(r["fingerprint"], "approved", approver="ann", shown=r["show"])
+            demo.client.respond(r, "approved", approver="ann", shown=r.show)
         await done(demo, "case-3")
         await done(demo, "case-4")
         assert len(sent("payments.refund", order_id="o-3")) == 1 and len(sent("payments.refund", order_id="o-4")) == 1

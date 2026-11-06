@@ -27,7 +27,7 @@ from mz_agents.protocol.models import (
 )
 from mz_agents.sdk.ctx import _ABSENT, Ctx
 from mz_agents.sdk.declarations import Idempotent, Step
-from mz_agents.sdk.errors import NeedKeys, PermanentError, RetryableError, SdkError, Suspend, UnknownOutcome
+from mz_agents.sdk.errors import NeedKeys, PermanentError, RetryableError, UsageError, Suspend, OutcomeUnknownError
 from mz_agents.sdk.jsonable import from_json, to_json
 
 if TYPE_CHECKING:
@@ -54,7 +54,7 @@ def _drive(coro: Coroutine) -> Any:
         return stop.value
     finally:
         coro.close()
-    raise SdkError("a step awaited something other than ctx (steps may not do their own I/O)")
+    raise UsageError("a step awaited something other than ctx (steps may not do their own I/O)")
 
 
 def _step_input(ctx: Ctx, step: Step) -> Any:
@@ -63,7 +63,7 @@ def _step_input(ctx: Ctx, step: Step) -> Any:
         (val,) = ctx._probe([output_key(wf.name, ctx.key, step.after.name)])
     elif wf.case_source is not None:
         row = ctx.case()
-        val = _ABSENT if row is None else row.as_dict()
+        val = _ABSENT if row is None else dict(row)
     else:
         (val,) = ctx._probe([input_key(wf.name, ctx.key)])
     return None if val is _ABSENT else from_json(step.input_type, val)
@@ -87,9 +87,12 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
     ctx = Ctx(wf, step, request, wf.children(endpoint.workflows))
     status, output, error = "done", None, None
     try:
-        result = step.fn(ctx, _step_input(ctx, step))
+        result = step(ctx, _step_input(ctx, step))
         if inspect.iscoroutine(result):
             result = _drive(result)
+        if unawaited := ctx._unawaited():
+            raise UsageError("never awaited, so it did nothing: "
+                             + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited))
         output = to_json(result)
     except NeedKeys as e:
         return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(e.keys)))
@@ -135,12 +138,12 @@ async def run_tool(endpoint: Endpoint, request: ToolRequest) -> Ok | ToolFailure
     # Bad arguments are permanent: the same request would fail the same way.
     try:
         if len(args) != len(tool.param_types):
-            raise SdkError(f"{tool.name} takes {len(tool.param_types)} arguments, not {len(args)}")
+            raise UsageError(f"{tool.name} takes {len(tool.param_types)} arguments, not {len(args)}")
         decoded = [from_json(t, a) for t, a in zip(tool.param_types, args)]
     except Exception as e:  # noqa: BLE001
         return ToolFailure(status="error", error_class="permanent", error=_error(e))
     try:
-        result = await _call(tool.fn, *decoded)
+        result = await _call(tool._fn, *decoded)
     except PermanentError as e:
         return ToolFailure(status="error", error_class="permanent", error=_error(e))
     except Exception as e:  # noqa: BLE001 - tools are repeatable, so anything else is retryable
@@ -161,12 +164,12 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
     except Exception as e:  # noqa: BLE001
         return ActFailure(status="error", error_class="permanent", error=_error(e))
     try:
-        result = await _call(action.fn, args, request.idempotency_key)
+        result = await _call(action._fn, args, request.idempotency_key)
     except RetryableError as e:
         cls, err = "retryable", e
     except PermanentError as e:
         cls, err = "permanent", e
-    except UnknownOutcome as e:
+    except OutcomeUnknownError as e:
         cls, err = "unknown", e
     except Exception as e:  # noqa: BLE001 - classified by the action's idempotency (§8.2)
         cls, err = ("retryable" if isinstance(action.idempotency, Idempotent) else "unknown"), e

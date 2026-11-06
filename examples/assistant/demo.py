@@ -48,7 +48,7 @@ async def run(*, keep: bool = False, quiet: bool = False) -> None:
         assert await say_and_wait(demo, fake, "Do you ship to Canada?", 1) == 2
         assert await say_and_wait(demo, fake, "Thanks, bye", 2) == 1
         res = await demo.until(lambda: demo.client.result("assistant", "conv-1"), "the conversation to finish")
-        assert res["output"] == {"turns": 3}
+        assert res.output == {"turns": 3}
         # Every reply was sent exactly once, though turn 0 was re-derived twice.
         assert [m["turn"] for m in app.OUTBOX] == [0, 1, 2]
         demo.say(f"\nfinished: 3 messages, {len(fake.calls)} model calls, {len(app.OUTBOX)} replies sent once each")

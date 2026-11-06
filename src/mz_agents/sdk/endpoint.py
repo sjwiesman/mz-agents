@@ -31,7 +31,7 @@ from mz_agents.protocol.models import (
     SdkInfo,
     ToolRequest,
 )
-from mz_agents.sdk.declarations import Action, Tool, Workflow, check_workflow, handler_workflows, world_views
+from mz_agents.sdk.declarations import Action, Tool, Workflow, check_workflows, handler_workflows, world_views
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 
 
@@ -51,17 +51,25 @@ class Endpoint:
         self.actions = list(actions)
         # Raises at startup, not in a check, if two workflows key a relation differently.
         views = world_views(self.workflows)
-        self.check_workflows = [check_workflow(a, kind, views) for a in self.actions
-                                for kind, fn in (("confirm", a.confirm_fn), ("hold", a.hold_fn)) if fn is not None]
-        self.check_workflows += [h for w in self.workflows for h in handler_workflows(w)]
         self.tools = list(tools)
+        # By name; the first declaration of a name wins.
+        self._actions = {a.name: a for a in reversed(self.actions)}
+        self._tools = {t.name: t for t in reversed(self.tools)}
+        self.check_workflows = [c for a in self.actions for c in check_workflows(a, views)]
+        self.check_workflows += [h for w in self.workflows for h in handler_workflows(w, self._actions)]
+        self._workflows = {w.name: w for w in reversed([*self.workflows, *self.check_workflows])}
         self.code_version = code_version
         self.secret = secret
         self._manifest: Manifest | None = None
-        # By name; the first declaration of a name wins.
-        self._workflows = {w.name: w for w in reversed([*self.workflows, *self.check_workflows])}
-        self._actions = {a.name: a for a in reversed(self.actions)}
-        self._tools = {t.name: t for t in reversed(self.tools)}
+        # Resolve every annotation now, so a type that cannot be resolved fails at
+        # startup rather than in the first request that needs it.
+        for w in self._workflows.values():
+            for s in w.steps:
+                _ = s.input_type
+        for a in self.actions:
+            _ = a.args_type
+        for t in self.tools:
+            _ = t.param_types, t.result_type
 
     def workflow(self, name: str) -> Workflow | None:
         return self._workflows.get(name)

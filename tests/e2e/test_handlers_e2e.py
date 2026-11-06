@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from examples.harness import MZ_URL, running_demo
 from mz_agents.sdk import (
     Ctx,
-    EffectFailed,
+    EffectError,
     Endpoint,
     FailedEffect,
     Idempotent,
@@ -63,27 +63,27 @@ async def recall(args: Recall, idempotency_key: str) -> None:
 
 
 @wf.step
-async def decide(ctx: Ctx[str], order: Order) -> dict:
+async def decide(ctx: Ctx, order: Order) -> dict:
     d = ctx.read(decisions, ctx.key, fields=("ship",))
     if d is None or not d.ship:
         return {"shipped": False}
     try:
         await ctx.confirmed(ctx.act(ship, Shipment(order_id=ctx.key, sku=order.sku)))
-    except EffectFailed:
+    except EffectError:
         return {"shipped": False, "failed": True}
     return {"shipped": True}
 
 
 @wf.revisit(decide)
-async def undo(ctx: Ctx[str], change: Revisit) -> None:
+async def undo(ctx: Ctx, change: Revisit) -> None:
     """The decision changed after the shipment went out: recall it."""
     for e in change.effects:
         if e.action == ship.name:
-            ctx.act(recall, Recall(order_id=e.args["order_id"]))
+            ctx.act(recall, Recall(order_id=e.args.order_id))
 
 
 @wf.on_effect_failed(ship)
-async def retry_once(ctx: Ctx[str], effect: FailedEffect) -> None:
+async def retry_once(ctx: Ctx, effect: FailedEffect) -> None:
     if effect.issue == 0:
         ctx.act(ship, effect.args, supersedes=effect)
 

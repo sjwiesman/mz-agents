@@ -18,11 +18,13 @@ Two design choices carry the example:
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectFailed, Endpoint, Idempotent, Workflow, Writes, action, tool
+from mz_agents.sdk import Ctx, EffectError, Endpoint, Idempotent, Workflow, Writes, action, tool
+
+T = TypeVar("T")
 
 
 class Alert(BaseModel):
@@ -42,6 +44,39 @@ class Quote(BaseModel):
 class Rebook(BaseModel):
     container_id: str
     to: str
+
+
+# Rows the steps read, typed: ctx.read(view, key, into=Container) reads exactly
+# these fields and parses them (Materialize timestamps become datetimes).
+class Container(BaseModel):
+    customer_id: str
+    reefer: bool
+    deliver_by: datetime
+
+
+class LateSailing(BaseModel):
+    route: str
+    eta: datetime
+
+
+class Sailing(BaseModel):
+    eta: datetime
+    free_teu: int
+
+
+class Route(BaseModel):
+    sailings: list[str]
+
+
+class Policy(BaseModel):
+    auto_limit_cents: int
+
+
+def need(row: T | None, what: str) -> T:
+    """A row the step cannot do without. Missing, it fails the run."""
+    if row is None:
+        raise LookupError(f"no {what}")
+    return row
 
 
 class Notice(BaseModel):
@@ -75,7 +110,7 @@ async def quote(container_id: str, to: str) -> Quote:
     "carrier.rebook",
     key=("container_id",),
     settle=timedelta(seconds=1),
-    writes=[Writes(containers, "container_id", "sailing_id", lambda current, r: r.to)],
+    writes=[Writes(view=containers, key_arg="container_id", field="sailing_id", value=lambda current, r: r.to)],
     idempotency=Idempotent(ttl=timedelta(hours=24)),
 )
 async def rebook(args: Rebook, idempotency_key: str) -> None:
@@ -95,34 +130,34 @@ def plan_prompt(reefer: bool, deliver_by: datetime, late_eta: datetime, options:
 
 
 @wf.step
-async def handle(ctx: Ctx[str], alert: Alert) -> dict:
-    box = ctx.read(containers, alert.container_id, fields=("customer_id", "reefer", "deliver_by"))
-    late = ctx.read(sailings, alert.sailing_id, fields=("route", "eta"))
-    deliver_by, late_eta = datetime.fromisoformat(box.deliver_by), datetime.fromisoformat(late.eta)
+async def handle(ctx: Ctx, alert: Alert) -> dict:
+    box = need(ctx.read(containers, alert.container_id, into=Container), f"container {alert.container_id}")
+    late = need(ctx.read(sailings, alert.sailing_id, into=LateSailing), f"sailing {alert.sailing_id}")
+    deliver_by, late_eta = box.deliver_by, late.eta
     if late_eta <= deliver_by:
         ctx.finish()  # The delay recovered.
         return {"action": "none"}
 
     options = []
-    for sid in ctx.read(routes, late.route, fields=("sailings",)).sailings:
+    for sid in need(ctx.read(routes, late.route, into=Route), f"route {late.route}").sailings:
         if sid == alert.sailing_id:
             continue
-        s = ctx.read(sailings, sid, fields=("eta", "free_teu"))
-        eta = datetime.fromisoformat(s.eta)
-        if s.free_teu > 0 and eta <= deliver_by:
-            options.append([sid, eta.date().isoformat()])
+        s = need(ctx.read(sailings, sid, into=Sailing), f"sailing {sid}")
+        if s.free_teu > 0 and s.eta <= deliver_by:
+            options.append([sid, s.eta.date().isoformat()])
 
     plan = await ctx.model(plan_prompt(box.reefer, deliver_by, late_eta, options), output=Plan)
-    if plan.kind == "hold" or plan.to not in [o[0] for o in options]:
+    to = plan.to
+    if plan.kind == "hold" or to is None or to not in [o[0] for o in options]:
         ctx.act(notify, Notice(customer_id=box.customer_id, case_id=ctx.key, kind="hold",
                                text=f"Your container is delayed to {late_eta.date()}."))
         ctx.finish()
         return {"action": "hold"}
 
-    q = await ctx.tool(quote, alert.container_id, plan.to, fresh_for=timedelta(minutes=15))
-    limit = ctx.read(policy, fields=("auto_limit_cents",)).auto_limit_cents
+    q = await ctx.tool(quote, alert.container_id, to, fresh_for=timedelta(minutes=15))
+    limit = need(ctx.read(policy, into=Policy), "rebook policy").auto_limit_cents
     if q.cost_cents > limit:
-        decision = await ctx.approval("rebook", show={"to": plan.to, "cost_cents": q.cost_cents}, queue="ops",
+        decision = await ctx.approval("rebook", show={"to": to, "cost_cents": q.cost_cents}, queue="ops",
                                       timeout=timedelta(hours=6))
         if decision.outcome != "approved":
             ctx.act(notify, Notice(customer_id=box.customer_id, case_id=ctx.key, kind="declined",
@@ -131,14 +166,14 @@ async def handle(ctx: Ctx[str], alert: Alert) -> dict:
             return {"action": "declined"}
 
     try:
-        await ctx.confirmed(ctx.act(rebook, Rebook(container_id=alert.container_id, to=plan.to)))
-    except EffectFailed as e:
+        await ctx.confirmed(ctx.act(rebook, Rebook(container_id=alert.container_id, to=to)))
+    except EffectError as e:
         ctx.finish()
         return {"action": "rebook_failed", "state": e.state}
     ctx.act(notify, Notice(customer_id=box.customer_id, case_id=ctx.key, kind="rebooked",
-                           text=f"Your container moved to sailing {plan.to}."))
+                           text=f"Your container moved to sailing {to}."))
     ctx.finish()
-    return {"rebooked_to": plan.to, "cost_cents": q.cost_cents}
+    return {"rebooked_to": to, "cost_cents": q.cost_cents}
 
 
 ENDPOINT = Endpoint([wf], actions=[rebook, notify], tools=[quote], code_version="rebooking-1")

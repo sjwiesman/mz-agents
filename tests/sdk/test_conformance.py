@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from mz_agents.protocol import InvokeRequest, InvokeResponse, verify_invoke
-from mz_agents.sdk import handle_invoke
+from mz_agents.sdk.invoke import handle_invoke
 from tests.protocol.fixtures import OUT
 from tests.sdk.blender_app import ENDPOINT
 

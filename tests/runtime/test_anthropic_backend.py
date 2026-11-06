@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from mz_agents.runtime.anthropic_backend import AnthropicModel, ModelRefused, claude, strict_schema, to_messages
 from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.models import FakeModel, Model
-from mz_agents.sdk import model_request
+from mz_agents.sdk.ctx import model_request
 
 
 class Intent(BaseModel):
