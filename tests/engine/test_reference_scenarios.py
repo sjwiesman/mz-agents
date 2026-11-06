@@ -8,6 +8,7 @@ so tests can share one database.
 from __future__ import annotations
 
 import pytest
+from tests.engine.conftest import hexid
 from psycopg.types.json import Jsonb
 
 from tests.engine.harness import ABSENT, Engine
@@ -58,7 +59,7 @@ def test_new_case_is_due(engine: Engine, ns: str) -> None:
 
 
 def test_waiting_on_a_model_and_waking(engine: Engine, ns: str) -> None:
-    case, fp = f"{ns}-c", f"{ns}fp"
+    case, fp = f"{ns}-c", hexid(ns, "fp")
     ticket(engine, case, f"{ns}-o")
     engine.record_run(
         f"{ns}-r1", case,
@@ -75,7 +76,7 @@ def test_waiting_on_a_model_and_waking(engine: Engine, ns: str) -> None:
 
 
 def test_chargeback_invalidates_and_withdraws_approval(engine: Engine, ns: str) -> None:
-    case, order, fp = f"{ns}-c", f"{ns}-o", f"{ns}ap"
+    case, order, fp = f"{ns}-c", f"{ns}-o", hexid(ns, "ap")
     ticket(engine, case, order)
     payment(engine, order)
     approval = [{"fp": fp, "name": "refund", "queue": "refunds", "show": {"amount_cents": 30000}}]
@@ -174,7 +175,7 @@ def _approval_waiting(e: Engine, ns: str, case: str, fp: str, deadline: int) -> 
 
 
 def test_race_answer_before_deadline_wins(engine: Engine, ns: str) -> None:
-    case, fp = f"{ns}-c", f"{ns}fp"
+    case, fp = f"{ns}-c", hexid(ns, "fp")
     race = _approval_waiting(engine, ns, case, fp, engine.now() + 30_000)
     engine.insert("approval_responses", fingerprint=fp, outcome="approved", approver="ann")
     engine.execute("UPDATE approval_responses SET at = now() WHERE fingerprint = %s", [fp])
@@ -183,7 +184,7 @@ def test_race_answer_before_deadline_wins(engine: Engine, ns: str) -> None:
 
 
 def test_race_late_answer_cannot_reverse_a_timeout(engine: Engine, ns: str) -> None:
-    case, fp = f"{ns}-c", f"{ns}fp"
+    case, fp = f"{ns}-c", hexid(ns, "fp")
     race = _approval_waiting(engine, ns, case, fp, engine.now() + 1500)
     engine.wait_for(lambda: engine.due(case))
     assert engine.current(race) == {"timed_out": True}
@@ -206,7 +207,7 @@ def test_overlay_covers_cdc_lag_and_own_write(engine: Engine, ns: str) -> None:
     ticket(engine, f"{ns}-a", order)
     ticket(engine, f"{ns}-b", order)
     now = engine.now()
-    eff = refund_effect(order, 4000, now - 1000, eid=f"{ns}-e")
+    eff = refund_effect(order, 4000, now - 1000, eid=hexid(ns, "e"))
     engine.record_run(f"{ns}-ra", f"{ns}-a", status="done", reads={k_refunded(order): 0}, effects=[eff],
                       writes=[{"effect_id": eff["effect_id"], "key": k_refunded(order), "val": 4000}])
     # Another case decided on the same balance.
@@ -235,7 +236,7 @@ def test_child_sees_parent_tentative_write(engine: Engine, ns: str) -> None:
     payment(engine, order, refunded=0)
     ticket(engine, parent, order)
     ticket(engine, stranger, order)
-    eff = refund_effect(order, 4000, engine.now() + 600_000, eid=f"{ns}-e")
+    eff = refund_effect(order, 4000, engine.now() + 600_000, eid=hexid(ns, "e"))
     engine.record_run(
         f"{ns}-rp", parent, status="pending",
         reads={k_chargeback(order): False, k_refunded(order): 0},

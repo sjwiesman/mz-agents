@@ -254,20 +254,23 @@ Added after the review, by the ABNF grammar (`docs/keys.abnf`), the test vectors
 (`docs/conformance/vectors.json`) and the Hypothesis properties
 (`tests/protocol/test_properties.py`, `tests/sdk/test_properties.py`).
 
-| ID | Severity | Finding | Pinned by |
+| ID | Severity | Finding | Regression test |
 |---|---|---|---|
-| P1 | low | `keys.parse_key` is laxer than the grammar: it accepts non-hex fingerprints (`result:XYZ`), malformed escapes (`%zz`, lowercase `%2f`) and other keys `docs/keys.abnf` rejects. The runtime could store or route a key the engine's SQL never produces. | `test_vectors.py::test_parse_key_rejects_every_invalid_key` |
-| P2 | low | `canonical()` rejects integers above 2^53 − 1, but renders the double 2^53 as `9007199254740992`, so it rejects its own output when that text is parsed back as an integer. JCS only requires an exact double. Rule to adopt: reject an integer unless it is exactly representable as a double, and render large ones the way JCS renders the double. | `test_properties.py::test_canonical_json_accepts_its_own_output_at_2_pow_53` |
+| P1 | low | `keys.parse_key` is laxer than the grammar: it accepts non-hex fingerprints (`result:XYZ`), malformed escapes (`%zz`, lowercase `%2f`) and other keys `docs/keys.abnf` rejects. The runtime could store or route a key the engine's SQL never produces. **Resolved:** `parse_key` checks components and fingerprints against the grammar. | `test_vectors.py::test_parse_key_rejects_every_invalid_key` |
+| P2 | low | `canonical()` rejects integers above 2^53 − 1, but renders the double 2^53 as `9007199254740992`, so it rejects its own output when that text is parsed back as an integer. JCS only requires an exact double. **Resolved:** an integer beyond 2^53 − 1 is accepted only when its text is exactly how JCS writes some double (the first idea, "any integer that is exactly a double", fails at 2^60, which JCS writes as `1152921504606847000`). Spec §3.4. | `test_properties.py::test_canonical_json_accepts_its_own_output_at_2_pow_53` |
 
-Every known bug that has a property is pinned by a strict `xfail`, so a fix turns
-its test red until the marker is removed:
+These bugs were pinned by strict `xfail`s and are now fixed; the tests remain as
+regressions:
 
-| Bug | Pinned by |
-|---|---|
-| Issue 3, empty key components | `test_key_builders_only_build_grammatical_keys`, `test_empty_read_key_fails_the_run_instead_of_raising` |
-| Issue 5, bool row ids in `verify` | `test_predicted_write_keys_agree_with_verify` |
-| Issue 5, naive `sleep_until` | `test_sleep_until_deadline_does_not_depend_on_the_host_timezone` |
-| Millisecond truncation | `test_ms_is_exact` |
+| Bug | Fix | Regression test |
+|---|---|---|
+| Issue 1, set ordering | `to_json` refuses sets | `test_to_json_rejects_sets_at_any_depth`, `test_ctx.py::test_sets_fail_the_run` |
+| Issue 3, empty key components | Key builders raise `InvalidKey`, so the run fails; `Client.start` and `Simulation.start` refuse an empty case ID | `test_key_builders_only_build_grammatical_keys`, `test_empty_read_key_fails_the_run_instead_of_raising` |
+| Issue 3, NaN in a response | `handle_invoke` checks the whole response and fails the run | `test_ctx.py::test_values_without_a_json_form_fail_the_run` |
+| Issue 5, bool row ids in `verify` | `row_id_text` moved to `protocol.keys`; `verify` uses it | `test_predicted_write_keys_agree_with_verify` |
+| Issue 5, naive `sleep_until` | Naive datetimes raise `SdkError` | `test_sleep_until_rejects_naive_datetimes`, `test_ctx.py::test_naive_sleep_until_fails_the_run` |
+| Millisecond truncation | `round(d / timedelta(milliseconds=1) * scale)` | `test_ms_is_exact` |
+| P1, P2 | See above | See above |
 
 The main property (random `ctx` programs through `handle_invoke`, with a
 simulated runtime) passes. It checks determinism, `verify_invoke`, the grammar,
@@ -279,5 +282,8 @@ and round-loop convergence over 150 programs.
 
 1. ~~Issue 1 (sets): the only finding that can cause a double execution.~~ Done: sets are disallowed.
 2. Issues 2–5, plus millisecond rounding, each with a database-free regression
-   test.
+   test. Done for issue 3 and the two pinned parts of issue 5 (bool row IDs, naive
+   datetimes), millisecond rounding, P1 and P2. Still open: issue 2 (check views),
+   issue 4 (`/act` and `/tool` failure classification), issue 5's numerics
+   decoded as floats.
 3. The simplifications, then the missing tests and spec fixes.

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from typing import Any
 
 # Single-row views (key=None) use this row ID.
 SINGLE_ROW_ID = "_"
@@ -56,8 +58,27 @@ def unescape(component: str) -> str:
     return component.replace("%2F", "/").replace("%7C", "|").replace("%25", "%")
 
 
+# docs/keys.abnf: an escaped component is one or more safe characters or escapes,
+# and a fingerprint is 32 lowercase hex digits.
+_COMPONENT = re.compile(r"(?:[^%/|]|%25|%2F|%7C)+", re.DOTALL)
+_FINGERPRINT = re.compile(r"[0-9a-f]{32}")
+_FINGERPRINT_PREFIXES = ("result:", "outcome:")
+
+
+def row_id_text(value: Any) -> str:
+    """A key column's value as SQL's `::text` renders it: the row ID of a row key."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
 def _build(prefix: str, *components: str) -> str:
-    return prefix + "/".join(escape(str(c)) for c in components)
+    parts = [str(c) for c in components]
+    if any(p == "" for p in parts):
+        raise InvalidKey(f"{prefix} key components must be non-empty: {parts!r}")
+    if prefix in _FINGERPRINT_PREFIXES and _FINGERPRINT.fullmatch(parts[0]) is None:
+        raise InvalidKey(f"{prefix} takes a fingerprint (32 lowercase hex digits), not {parts[0]!r}")
+    return prefix + "/".join(escape(p) for p in parts)
 
 
 def row_key(relation: str, row_id: str | None, field: str) -> str:
@@ -120,13 +141,18 @@ class ParsedKey:
 
 
 def parse_key(key: str) -> ParsedKey:
-    """Splits a key into its prefix and unescaped components."""
+    """Splits a key into its prefix and unescaped components. Accepts exactly
+    the keys docs/keys.abnf accepts."""
     for prefix in PREFIXES:
         if key.startswith(prefix):
-            rest = key[len(prefix):]
-            parts = rest.split("/")
-            if len(parts) != _ARITY[prefix] or any(p == "" for p in parts):
-                raise InvalidKey(f"{key!r}: {prefix} takes {_ARITY[prefix]} non-empty components")
+            parts = key[len(prefix):].split("/")
+            if len(parts) != _ARITY[prefix]:
+                raise InvalidKey(f"{key!r}: {prefix} takes {_ARITY[prefix]} components")
+            for p in parts:
+                if _COMPONENT.fullmatch(p) is None:
+                    raise InvalidKey(f"{key!r}: component {p!r} is empty, or has a raw '|' or a bad escape")
+            if prefix in _FINGERPRINT_PREFIXES and _FINGERPRINT.fullmatch(parts[0]) is None:
+                raise InvalidKey(f"{key!r}: {prefix} takes a fingerprint (32 lowercase hex digits)")
             return ParsedKey(prefix, tuple(unescape(p) for p in parts))
     raise InvalidKey(f"{key!r} has no known prefix")
 

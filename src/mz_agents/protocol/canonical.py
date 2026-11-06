@@ -53,8 +53,14 @@ def _key_order(key: str) -> bytes:
 def canonical(value: Any) -> str:
     """Returns the JCS serialization of a JSON-compatible Python value.
 
-    Accepts None, bool, int (|n| < 2**53), float, str, list, tuple and dict with
-    str keys. Decimal is rejected: the SDK encodes decimals as strings first.
+    Accepts None, bool, int, float, str, list, tuple and dict with str keys.
+    JCS numbers are doubles. An integer beyond 2**53 - 1 is accepted only when
+    its decimal text is exactly how JCS writes some double: 2**53
+    (`9007199254740992`) and 1152921504606847000 (the double 2**60) are; 2**60
+    written out exactly (`1152921504606846976`) and 10**21 (JCS: `1e+21`) are
+    not. So canonical() accepts its own output, and distinct integers never share
+    a canonical form. Decimal is rejected: the SDK encodes decimals as strings
+    first.
     """
     if value is None:
         return "null"
@@ -63,9 +69,16 @@ def canonical(value: Any) -> str:
     if value is False:
         return "false"
     if isinstance(value, int):
-        if abs(value) > _MAX_SAFE_INT:
-            raise CanonicalizationError(f"integer {value} exceeds 2**53")
-        return str(value)
+        if abs(value) <= _MAX_SAFE_INT:
+            return str(value)
+        text = str(value)
+        try:
+            as_double = _number(float(value))
+        except OverflowError:
+            as_double = None
+        if as_double != text:
+            raise CanonicalizationError(f"integer {value} is not written as JCS writes any double")
+        return text
     if isinstance(value, float):
         return _number(value)
     if isinstance(value, str):

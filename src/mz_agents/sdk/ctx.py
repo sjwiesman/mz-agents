@@ -70,10 +70,16 @@ K = TypeVar("K")
 T = TypeVar("T")
 
 _ABSENT = object()
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def ms_of(t: datetime) -> int:
-    return int(t.timestamp() * 1000)
+    """Unix milliseconds of an aware datetime. A naive one would be read in the
+    host's timezone, so the same request would get different deadlines on
+    different hosts."""
+    if t.tzinfo is None or t.utcoffset() is None:
+        raise SdkError(f"sleep_until needs a timezone-aware datetime, not {t!r} (for example, tzinfo=UTC)")
+    return (t - _EPOCH) // timedelta(milliseconds=1)
 
 
 def model_request(

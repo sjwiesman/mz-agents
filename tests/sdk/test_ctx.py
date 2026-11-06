@@ -361,6 +361,34 @@ def test_sets_fail_the_run() -> None:
         assert res.status == "failed" and res.error.type == "SdkError" and "sets are not allowed" in res.error.message
 
 
+def test_values_without_a_json_form_fail_the_run() -> None:
+    """NaN in a response would make the endpoint answer 500, which the runtime
+    retries forever (review issue 3)."""
+    def output() -> Any:
+        async def root(ctx: Ctx[str], inp: Any) -> Any:
+            return {"score": float("nan")}
+        return root
+
+    def log() -> Any:
+        async def root(ctx: Ctx[str], inp: Any) -> Any:
+            ctx.log("scored", score=float("inf"))
+        return root
+
+    for make in (output, log):
+        res = invoke(build(make()))
+        assert res.status == "failed" and "NaN or Infinity" in res.error.message and res.logs == []
+
+
+def test_naive_sleep_until_fails_the_run() -> None:
+    from datetime import datetime
+
+    async def root(ctx: Ctx[str], inp: Any) -> Any:
+        await ctx.sleep_until(datetime(2026, 11, 17), name="later")
+
+    res = invoke(build(root))
+    assert res.status == "failed" and "timezone-aware" in res.error.message
+
+
 def test_materialize_timestamps_become_rfc3339() -> None:
     from datetime import datetime
 

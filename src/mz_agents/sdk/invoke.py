@@ -7,6 +7,7 @@ request always produces the same response.
 from __future__ import annotations
 
 import inspect
+import json
 import traceback
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
@@ -66,6 +67,15 @@ def _step_input(ctx: Ctx, step: Step) -> Any:
     return None if val is _ABSENT else from_json(step.input_type, val)
 
 
+def _finite(value: Any) -> None:
+    """JSON has no NaN or Infinity. Found in a response, they would make the
+    endpoint answer 500, which the runtime retries forever (§9)."""
+    try:
+        json.dumps(value, allow_nan=False)
+    except ValueError as e:
+        raise SdkError(f"value has no JSON form (NaN or Infinity): {e}") from None
+
+
 def _error(e: BaseException) -> ErrorInfo:
     return ErrorInfo(type=type(e).__name__, message=str(e),
                      traceback="".join(traceback.format_exception(e)))
@@ -97,20 +107,26 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
 
     reads = list(ctx._reads.values())
     if status == "failed":
-        return InvokeResponse(protocol=0, status="failed", reads=reads, error=error, logs=ctx._logs)
-    return InvokeResponse(
-        protocol=0,
-        status=status,
-        reads=reads,
-        calls=list(ctx._calls.values()),
-        approvals=list(ctx._approvals.values()),
-        effects=list(ctx._effects.values()),
-        writes=list(ctx._writes.values()),
-        children=list(ctx._children.values()),
-        output=output if status == "done" else None,
-        finished=ctx._finished and status == "done",
-        logs=ctx._logs,
-    )
+        response = InvokeResponse(protocol=0, status="failed", reads=reads, error=error, logs=ctx._logs)
+    else:
+        response = InvokeResponse(
+            protocol=0,
+            status=status,
+            reads=reads,
+            calls=list(ctx._calls.values()),
+            approvals=list(ctx._approvals.values()),
+            effects=list(ctx._effects.values()),
+            writes=list(ctx._writes.values()),
+            children=list(ctx._children.values()),
+            output=output if status == "done" else None,
+            finished=ctx._finished and status == "done",
+            logs=ctx._logs,
+        )
+    try:
+        _finite(response.model_dump(mode="json"))
+    except SdkError as e:  # Logs and predicted writes are user values too; drop them all.
+        return InvokeResponse(protocol=0, status="failed", reads=reads, error=_error(e))
+    return response
 
 
 async def _call(fn: Any, *args: Any) -> Any:

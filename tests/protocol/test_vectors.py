@@ -11,7 +11,7 @@ from mz_agents.protocol.canonical import CanonicalizationError, canonical, ident
 from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
 from mz_agents.protocol.keys import InvalidKey, parse_key, unescape
 from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
-from mz_agents.sdk.jsonable import row_id_text
+from mz_agents.protocol.keys import row_id_text
 from tests.protocol import vectors as builder
 from tests.protocol.abnf import matches
 
@@ -83,9 +83,8 @@ def test_invalid_keys_fail_the_grammar(key: str) -> None:
     assert not matches("key", key)
 
 
-@pytest.mark.xfail(strict=True, reason="keys.parse_key is laxer than docs/keys.abnf: it accepts non-hex "
-                                      "fingerprints and malformed escapes (docs/reviews/2026-11-05-sdk-review.md, P1)")
 def test_parse_key_rejects_every_invalid_key() -> None:
+    """Review P1: parse_key accepts exactly what the grammar accepts."""
     accepted = []
     for key in V["invalid_keys"]:
         try:

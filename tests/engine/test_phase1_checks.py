@@ -11,6 +11,7 @@ import time
 
 import psycopg
 import pytest
+from tests.engine.conftest import hexid
 from psycopg.types.json import Jsonb
 
 from tests.engine.harness import Engine
@@ -85,7 +86,7 @@ def _settled_refund(e: Engine, ns: str) -> tuple[dict, str]:
     order = f"{ns}-o"
     e.insert("payment_state", order_id=order, refunded_cents=0, open_chargeback=False)
     e.insert("tickets", case_id=f"{ns}-c", order_id=order, channel="email", body="x")
-    eff = {"effect_id": f"{ns}-e", "action": "payments.refund", "key": f'["{order}"]',
+    eff = {"effect_id": hexid(ns, "e"), "action": "payments.refund", "key": f'["{order}"]',
            "args": {"order_id": order, "amount_cents": 4000}, "ready_at": e.now() - 1000}
     e.record_run(f"{ns}-r", f"{ns}-c", status="done",
                  reads={f"row:payment_state/{order}/open_chargeback": False}, effects=[eff])
@@ -116,7 +117,7 @@ def test_multi_table_write_transaction_is_atomic(engine: Engine, ns: str) -> Non
             engine.execute("INSERT INTO runs (run_id, workflow, case_id, version, status) VALUES (%s, 'w', 'c', 1, 'done')", [f"{ns}-r"])
             engine.execute("INSERT INTO intents (run_id, kind, key) VALUES (%s, 'read', 'row:t/1/f')", [f"{ns}-r"])
             engine.execute("INSERT INTO calls (workflow, fingerprint, kind, request) VALUES ('w', %s, 'model', %s)",
-                           [f"{ns}fp", Jsonb({})])
+                           [hexid(ns, "fp"), Jsonb({})])
             engine.execute("INSERT INTO no_such_table VALUES (1)")
     assert engine.query("SELECT 1 FROM runs WHERE run_id = %s", [f"{ns}-r"]) == []
     assert engine.query("SELECT 1 FROM intents WHERE run_id = %s", [f"{ns}-r"]) == []

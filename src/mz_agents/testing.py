@@ -298,6 +298,8 @@ class Simulation:
         return _Table(self, View(src.relation, src.key, workflow.case_columns()))
 
     def start(self, workflow: Workflow, case_id: str, input: Any = None) -> None:
+        if not case_id:
+            raise ValueError("case_id must be non-empty: it is a component of every key of the case")
         self._sql("INSERT INTO started VALUES (%s, %s, %s, now())",
                   [workflow.name, case_id, None if input is None else Jsonb(to_json(input))])
 

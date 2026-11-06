@@ -43,6 +43,7 @@ CANONICAL = [
     None, True, False, 0, -1, 9007199254740991, "", "a\"b\\c\n\u0001\u007f€", "\U0001f600",
     0.0, -0.0, 1.0, 4.5, 0.002, 0.000001, 1e-7, 1.5e-7, 333333333.3333333, 1e21, 1e23, 1e30,
     123456789012345680000.0, -5e-324, 1.7976931348623157e308,
+    2**53, -1152921504606847000,  # integers beyond 2**53 written as JCS writes a double
     [], {}, [1, [2, [3]]], {"b": 1, "a": 2, "aa": 3, "A": 4},
     {"דּ": 1, "\U0001f600": 2},  # UTF-16 code unit order
     {"nested": {"z": [True, None], "y": {"x": 1.5}}},
@@ -50,7 +51,10 @@ CANONICAL = [
 
 # Values with no canonical form: an implementation must refuse them.
 NOT_CANONICAL = [
-    {"description": "integer beyond 2**53", "json": "9007199254740993"},
+    {"description": "integer that is not a double", "json": "9007199254740993"},
+    {"description": "2**60 written out exactly (JCS writes that double as 1152921504606847000)",
+     "json": "1152921504606846976"},
+    {"description": "10**21 as an integer (JCS writes that double as 1e+21)", "json": "1000000000000000000000"},
     {"description": "NaN", "json": "NaN"},
     {"description": "Infinity", "json": "Infinity"},
 ]

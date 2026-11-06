@@ -34,6 +34,8 @@ class Client:
 
     def start(self, workflow: str, case_id: str, input: Any = None) -> None:
         """Starts a case of a workflow whose cases come from code."""
+        if not case_id:
+            raise ValueError("case_id must be non-empty: it is a component of every key of the case")
         # No input is SQL NULL, so the case has no input: key (not one holding JSON null).
         self.conn.execute("INSERT INTO started (workflow, case_id, input, at) VALUES (%s, %s, %s::jsonb, now())",
                           [workflow, case_id, None if input is None else json.dumps(to_json(input))])

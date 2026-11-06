@@ -1,3 +1,4 @@
+import hashlib
 import itertools
 
 import psycopg
@@ -23,6 +24,11 @@ def engine() -> Engine:
 
 
 _ids = itertools.count()
+
+
+def hexid(*parts: str) -> str:
+    """A fingerprint-shaped ID (32 lowercase hex, docs/keys.abnf) unique to `parts`."""
+    return hashlib.md5("/".join(parts).encode()).hexdigest()
 
 
 @pytest.fixture

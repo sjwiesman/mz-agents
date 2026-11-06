@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from tests.engine.conftest import hexid
 from psycopg.types.json import Jsonb
 
 from mz_agents.protocol import Manifest
@@ -154,7 +155,7 @@ def test_pending_upstream_keeps_last_output_and_blocks_downstream(engine: Engine
     ticket(engine, case, order)
     payment(engine, order)
     triage_done(engine, case, f"{ns}-t1", output={"intent": "damaged"})
-    eff = refund(order, engine.now() - 1000, f"{ns}-e")
+    eff = refund(order, engine.now() - 1000, hexid(ns, "e"))
     engine.record_run(f"{ns}-r1", case, step="resolve", status="done",
                       reads={output_key(WF, case, "triage"): {"intent": "damaged"}}, effects=[eff], output={"kind": "refund"})
     assert eligible(engine, eff["effect_id"])
@@ -230,7 +231,7 @@ def test_timer_key_includes_step(engine: Engine, ns: str) -> None:
 
 
 def test_rolled_back_approval_leaves_queue_at_once(engine: Engine, ns: str) -> None:
-    case, order, fp = f"{ns}-c", f"{ns}-o", f"{ns:0>32}"[-32:]
+    case, order, fp = f"{ns}-c", f"{ns}-o", hexid(ns)
     ticket(engine, case, order)
     payment(engine, order)
     triage_done(engine, case, f"{ns}-t1", output={})
@@ -247,7 +248,7 @@ def test_rolled_back_approval_leaves_queue_at_once(engine: Engine, ns: str) -> N
 
 
 def test_answer_binds_to_material_fingerprint(engine: Engine, ns: str) -> None:
-    fp = f"{ns:0>32}"[-32:]
+    fp = hexid(ns)
     engine.execute("INSERT INTO approval_responses (fingerprint, outcome, approver, at) VALUES (%s, 'approved', 'ann', now())", [fp])
     assert engine.current(result_key(fp))["result"]["outcome"] == "approved"
 
@@ -260,7 +261,7 @@ def test_released_reservation_frees_the_key(engine: Engine, ns: str) -> None:
     ticket(engine, case, order)
     payment(engine, order)
     triage_done(engine, case, f"{ns}-t1", output={})
-    eff = refund(order, engine.now() - 1000, f"{ns}-e")
+    eff = refund(order, engine.now() - 1000, hexid(ns, "e"))
     engine.record_run(f"{ns}-r1", case, step="resolve", status="pending",
                       reads={output_key(WF, case, "triage"): {}, outcome_key(eff["effect_id"]): ABSENT}, effects=[eff])
     assert eligible(engine, eff["effect_id"])
@@ -282,7 +283,7 @@ def test_released_reservation_frees_the_key(engine: Engine, ns: str) -> None:
 
 
 def test_same_millisecond_states_order_by_lifecycle(engine: Engine, ns: str) -> None:
-    eff = refund(f"{ns}-o", 0, f"{ns}-e")
+    eff = refund(f"{ns}-o", 0, hexid(ns, "e"))
     with engine.conn.transaction():
         for state in ("admitted", "attempting", "confirmed"):
             engine.execute("INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) "

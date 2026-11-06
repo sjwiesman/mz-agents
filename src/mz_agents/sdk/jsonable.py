@@ -12,6 +12,7 @@ from typing import Any
 from pydantic import BaseModel, TypeAdapter
 from pydantic_core import to_jsonable_python
 
+from mz_agents.protocol.keys import row_id_text  # noqa: F401 - re-exported for the SDK
 from mz_agents.sdk.errors import SdkError
 
 
@@ -66,13 +67,6 @@ def json_schema(tp: Any) -> dict:
     if tp is None or tp is Any or tp is inspect.Parameter.empty:
         return {}
     return _adapter(tp).json_schema()
-
-
-def row_id_text(value: Any) -> str:
-    """A key value as SQL's `::text` renders it."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
 
 
 # Materialize renders timestamps as `2026-11-17 00:00:00+00`: valid ISO 8601, but

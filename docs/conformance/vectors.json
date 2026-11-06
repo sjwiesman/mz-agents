@@ -99,6 +99,14 @@
       "canonical": "1.7976931348623157e+308"
     },
     {
+      "value": 9007199254740992,
+      "canonical": "9007199254740992"
+    },
+    {
+      "value": -1152921504606847000,
+      "canonical": "-1152921504606847000"
+    },
+    {
       "value": [],
       "canonical": "[]"
     },
@@ -151,8 +159,16 @@
   ],
   "not_canonical": [
     {
-      "description": "integer beyond 2**53",
+      "description": "integer that is not a double",
       "json": "9007199254740993"
+    },
+    {
+      "description": "2**60 written out exactly (JCS writes that double as 1152921504606847000)",
+      "json": "1152921504606846976"
+    },
+    {
+      "description": "10**21 as an integer (JCS writes that double as 1e+21)",
+      "json": "1000000000000000000000"
     },
     {
       "description": "NaN",

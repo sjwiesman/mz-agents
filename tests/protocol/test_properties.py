@@ -10,7 +10,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mz_agents.protocol.canonical import canonical, identity_hash
+from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
 from mz_agents.protocol.keys import after_key, escape, output_key, parse_key, row_key, unescape
 from tests.protocol.abnf import matches
 
@@ -35,11 +35,26 @@ def test_canonical_json_round_trips(value: object) -> None:
     assert canonical(json.loads(text)) == text
 
 
-@pytest.mark.xfail(strict=True, reason="canonical() rejects integers above 2**53 - 1, but renders the double 2**53 "
-                                      "as '9007199254740992', so it rejects its own output. JCS only requires that "
-                                      "a number be an exact double (review P2)")
 def test_canonical_json_accepts_its_own_output_at_2_pow_53() -> None:
+    """Review P2: an integer is accepted when it is exactly a double."""
     assert canonical(json.loads(canonical(2.0**53))) == "9007199254740992"
+
+
+@given(st.integers(-(2**80), 2**80) | st.floats(allow_nan=False, allow_infinity=False).map(int))
+def test_large_integers_are_canonical_only_as_jcs_writes_them(n: int) -> None:
+    try:
+        text = canonical(n)
+    except CanonicalizationError:
+        assert abs(n) > SAFE_INT and canonical(float(n)) != str(n)
+    else:
+        assert text == str(n) == canonical(float(n))
+
+
+@given(st.floats(allow_nan=False, allow_infinity=False))
+def test_canonical_json_accepts_its_own_output_for_every_double(x: float) -> None:
+    text = canonical(x)
+    assert canonical(json.loads(text)) == text
+    assert json.loads(text, parse_int=float) == x
 
 
 @given(st.dictionaries(st.text(max_size=6), scalars, min_size=2, max_size=6), st.randoms())

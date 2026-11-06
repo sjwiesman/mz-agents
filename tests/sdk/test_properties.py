@@ -9,9 +9,8 @@ present or absent values. Every round must be:
 - grammatical: every key read or asked for matches docs/keys.abnf;
 - convergent: the round loop ends.
 
-Properties that fail on known bugs are strict xfails pointing at
-docs/reviews/2026-11-05-sdk-review.md, so fixing a bug turns its test red until
-the marker is removed.
+The later properties are regression tests for the bugs in
+docs/reviews/2026-11-05-sdk-review.md.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ from hypothesis import strategies as st
 from pydantic import BaseModel
 
 from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
-from mz_agents.protocol.keys import after_key, input_key, parse_key, row_key
+from mz_agents.protocol.keys import InvalidKey, after_key, input_key, parse_key, row_key
 from mz_agents.sdk import (
     Ctx,
     EffectFailed,
@@ -46,6 +45,7 @@ from mz_agents.sdk import (
 )
 from mz_agents.sdk.errors import SdkError
 from mz_agents.sdk.jsonable import to_json
+from mz_agents.sdk.ctx import ms_of
 from mz_agents.sdk.timescale import ms
 from tests.protocol.abnf import matches
 
@@ -210,19 +210,21 @@ def test_random_programs_are_deterministic_verified_and_convergent(program: list
     pytest.fail("the round loop did not converge in 100 rounds")
 
 
-# --- properties of known bugs (strict xfails) ----------------------------------------
+# --- regressions for the review's bugs ---------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="key builders accept empty components, which docs/keys.abnf forbids "
-                                      "(review issue 3)")
 @given(st.text(max_size=3), st.text(max_size=3), st.text(max_size=3))
 def test_key_builders_only_build_grammatical_keys(a: str, b: str, c: str) -> None:
-    for key in (row_key(a, b, c), after_key(a, b, c, a)):
-        assert matches("key", key)
+    """Review issue 3: a builder refuses what docs/keys.abnf forbids."""
+    for build, args in ((row_key, (a, b, c)), (after_key, (a, b, c, a))):
+        try:
+            key = build(*args)
+        except InvalidKey:
+            assert "" in args
+        else:
+            assert matches("key", key)
 
 
-@pytest.mark.xfail(strict=True, reason="an empty key component raises out of handle_invoke instead of failing "
-                                      "the run (review issue 3)")
 def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
     w = Workflow("empty")
     w.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
@@ -238,8 +240,6 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
     assert handle_invoke(ep, req).status == "failed"
 
 
-@pytest.mark.xfail(strict=True, reason="verify.py renders a bool key_arg as 'True', the SDK and SQL as 'true', "
-                                      "so a valid response is rejected (review issue 5)")
 @given(st.booleans() | st.integers(-3, 3) | names)
 def test_predicted_write_keys_agree_with_verify(key_value: Any) -> None:
     flags = View("s.f", "k", ("cnt",))
@@ -269,8 +269,6 @@ def test_predicted_write_keys_agree_with_verify(key_value: Any) -> None:
     assert verify_invoke(ep.manifest(), req, res) == []
 
 
-@pytest.mark.xfail(strict=True, reason="timescale.ms truncates: ms(timedelta(milliseconds=1001)) == 1000 "
-                                      "(review, other findings)")
 @given(st.integers(0, 10**9))
 @example(1001)  # About 1% of values are off by one; pin a known one so the property cannot miss.
 def test_ms_is_exact(n: int) -> None:
@@ -282,17 +280,13 @@ def _in_subprocess(code: str, env: dict[str, str]) -> str:
                           env={**os.environ, **env}, cwd=os.getcwd()).stdout.strip()
 
 
-@pytest.mark.xfail(strict=True, reason="sleep_until with a naive datetime uses the host's timezone, so fire_at "
-                                      "differs between hosts (review issue 5)")
-def test_sleep_until_deadline_does_not_depend_on_the_host_timezone() -> None:
-    code = ("from datetime import datetime; from mz_agents.sdk.ctx import ms_of; "
-            "print(ms_of(datetime(2026, 11, 17)))")
-    deadlines = {_in_subprocess(code, {"TZ": tz}) for tz in ("UTC", "America/New_York", "Asia/Tokyo")}
-    assert len(deadlines) == 1, deadlines
+def test_sleep_until_rejects_naive_datetimes() -> None:
+    """Review issue 5: a naive datetime would be read in the host's timezone."""
+    with pytest.raises(SdkError, match="timezone-aware"):
+        ms_of(datetime(2026, 11, 17))
 
 
 def test_aware_sleep_until_is_host_independent() -> None:
-    """The control for the xfail above: an aware datetime is unambiguous."""
     code = ("from datetime import datetime, UTC; from mz_agents.sdk.ctx import ms_of; "
             "print(ms_of(datetime(2026, 11, 17, tzinfo=UTC)))")
     assert len({_in_subprocess(code, {"TZ": tz}) for tz in ("UTC", "America/New_York")}) == 1

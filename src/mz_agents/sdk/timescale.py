@@ -15,8 +15,13 @@ from collections.abc import Iterator
 _scale = 1.0
 
 
+_MS = timedelta(milliseconds=1)
+
+
 def ms(d: timedelta) -> int:
-    return int(d.total_seconds() * 1000 * _scale)
+    """Milliseconds, rounded to the nearest. timedelta / timedelta divides the
+    exact integer microseconds, so a whole number of milliseconds is exact."""
+    return round(d / _MS * _scale)
 
 
 def scale() -> float:

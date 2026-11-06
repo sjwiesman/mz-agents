@@ -116,6 +116,20 @@ are UTF-8. Because JCS normalizes numbers as IEEE doubles, the SDK encodes
 `Decimal` values **as strings** before hashing. Floats are allowed (for example
 model `temperature`).
 
+A value with no canonical form is refused, and the run fails (§9):
+
+- NaN and the infinities;
+- an integer beyond 2^53 − 1 whose decimal text is not exactly how JCS writes some
+  double. 2^53 (`9007199254740992`) and `1152921504606847000` (the double 2^60)
+  are canonical. `1152921504606846976` (2^60 written out exactly) and
+  `1000000000000000000000` (JCS writes that double as `1e+21`) are not. With this
+  rule an implementation accepts its own output, and distinct integers never
+  share a canonical form;
+- in the Python SDK, sets, whose iteration order differs between processes.
+
+Absolute times given to the SDK (`ctx.sleep_until`) must carry a timezone, so a
+deadline does not depend on the host.
+
 `H(tag, doc)` = the first 32 hex characters of
 `sha256(JCS([tag, 0, doc]))`. Here `tag` names the kind of identity, so two kinds
 of identity can never collide, and `0` is the protocol version.
