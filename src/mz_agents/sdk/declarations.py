@@ -31,8 +31,7 @@ from mz_agents.sdk.errors import SdkError
 from mz_agents.sdk.jsonable import json_schema
 
 
-def ms(d: timedelta) -> int:
-    return int(d.total_seconds() * 1000)
+from mz_agents.sdk.timescale import ms  # noqa: E402 - durations scale under Simulation
 
 
 def _hints(fn: Callable) -> dict[str, Any]:

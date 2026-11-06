@@ -34,8 +34,9 @@ class Client:
 
     def start(self, workflow: str, case_id: str, input: Any = None) -> None:
         """Starts a case of a workflow whose cases come from code."""
+        # No input is SQL NULL, so the case has no input: key (not one holding JSON null).
         self.conn.execute("INSERT INTO started (workflow, case_id, input, at) VALUES (%s, %s, %s::jsonb, now())",
-                          [workflow, case_id, json.dumps(to_json(input))])
+                          [workflow, case_id, None if input is None else json.dumps(to_json(input))])
 
     def cancel(self, workflow: str, case_id: str) -> None:
         """Cancels a started case. Cases from a relation are cancelled by deleting their row."""

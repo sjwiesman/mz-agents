@@ -208,6 +208,12 @@ Done so far, committed one feature at a time:
   and canary across two endpoints, with each run recording a read of its
   `version:` key so a rollout change re-runs exactly the cases it moves; `ctx.log`
   entries in a `logs` table, kept for superseded runs until retention.
+- **`Simulation`** (`mz_agents.testing`): the walkthrough's testing API on top of
+  the **real** engine and runtime, not an in-memory model of them, so it cannot
+  drift from production semantics. Time is compressed rather than faked: every
+  duration the SDK uses is scaled (default 1/600). The walkthrough's tests are
+  ported in `tests/sdk/test_simulation.py`. Fixed on the way: starting a case
+  with no input stored JSON null, not SQL NULL.
 - `@action.confirmed` and `hold_while` checks, budgets, `revisit`,
   `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
   canary, `Simulation`, and a real model backend.

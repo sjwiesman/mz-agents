@@ -53,6 +53,8 @@ class Runtime:
         self.models = {m.alias: m for m in config.models}
         self.pool = Pool(self.db, config.concurrency + 4)
         self.started = asyncio.Event()
+        self.queues: list[WorkQueue] = []
+        self.watchers: tuple[Watcher, ...] = ()
 
     async def run(self) -> None:
         cfg = self.config
@@ -77,6 +79,7 @@ class Runtime:
             WorkQueue("prove", proven, lambda r: r[0], effects.prove, db=self.db, concurrency=cfg.concurrency),
         ]
         watchers = (due, calls, eligible, proven)
+        self.queues, self.watchers = queues, watchers
         tasks = [asyncio.create_task(w.run(), name=f"watch:{w.name}") for w in watchers]
         tasks += [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in queues]
         if cfg.maintenance_every is not None:
@@ -94,6 +97,10 @@ class Runtime:
             await asyncio.gather(*tasks, return_exceptions=True)
             await self.pool.close()
             await self.registry.close()
+
+    def busy(self) -> bool:
+        """Whether any watched view has rows, or any work is in flight."""
+        return any(w.rows for w in self.watchers) or any(q._in_flight for q in self.queues)
 
     async def _deploy(self) -> None:
         import psycopg

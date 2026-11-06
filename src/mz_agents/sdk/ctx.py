@@ -60,6 +60,7 @@ from mz_agents.sdk.errors import (
     Suspend,
     ToolError,
 )
+from mz_agents.sdk.timescale import ms
 from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, row_id_text, to_json
 
 if TYPE_CHECKING:
@@ -245,7 +246,7 @@ class _Sleep(Pending[None]):
         if self.until is not None:
             fire_at = ms_of(self.until)
         else:
-            fire_at = ctx._timers.get(key, ctx._read_at + int(self.duration.total_seconds() * 1000))
+            fire_at = ctx._timers.get(key, ctx._read_at + ms(self.duration))
         if ctx._get(key, fire_at=fire_at) is _ABSENT:
             raise Suspend()
 
@@ -348,7 +349,7 @@ class Ctx(Generic[K]):
 
     def _get_race(self, name: str, ref: str, timeout: timedelta) -> Any:
         key = race_key(self.workflow.name, self.key, self.step.name, name)
-        fire_at = self._timers.get(key, self._read_at + int(timeout.total_seconds() * 1000))
+        fire_at = self._timers.get(key, self._read_at + ms(timeout))
         return self._get(key, fire_at=fire_at, ref=ref)
 
     def _row(self, relation: str, row_id: str | None, columns: Sequence[str], fields: Sequence[str] | None) -> Row | None:
@@ -412,7 +413,7 @@ class Ctx(Generic[K]):
         is fetched again once it expires; a different answer re-runs the step."""
         self._no_check("call a tool")
         req = ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=[to_json(a) for a in args],
-                              fresh_for_ms=None if fresh_for is None else int(fresh_for.total_seconds() * 1000))
+                              fresh_for_ms=None if fresh_for is None else ms(fresh_for))
         return _Call(req, tool.result_type, ToolError)._bind(self)
 
     def approval(self, name: str, *, show: Any, material: Sequence[str] | None = None, queue: str = "default",
