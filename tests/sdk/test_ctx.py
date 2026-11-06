@@ -343,6 +343,24 @@ def test_tool_call_request() -> None:
 
 
 
+def test_sets_fail_the_run() -> None:
+    """Sets serialize in hash order, which differs between processes, so an
+    identity built from one would change on restart (review issue 1)."""
+    def tool_arg() -> Any:
+        async def root(ctx: Ctx[str], inp: Any) -> Any:
+            return await ctx.tool(look, {"a", "b"})
+        return root
+
+    def output() -> Any:
+        async def root(ctx: Ctx[str], inp: Any) -> Any:
+            return {"tags": frozenset({"a"})}
+        return root
+
+    for make in (tool_arg, output):
+        res = invoke(build(make()))
+        assert res.status == "failed" and res.error.type == "SdkError" and "sets are not allowed" in res.error.message
+
+
 def test_materialize_timestamps_become_rfc3339() -> None:
     from datetime import datetime
 

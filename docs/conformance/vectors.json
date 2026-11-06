@@ -1,0 +1,646 @@
+{
+  "description": "Test vectors for the mz-agents runtime <-> SDK protocol, version 0. See docs/protocol.md (§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
+  "protocol": 0,
+  "canonical_json": [
+    {
+      "value": null,
+      "canonical": "null"
+    },
+    {
+      "value": true,
+      "canonical": "true"
+    },
+    {
+      "value": false,
+      "canonical": "false"
+    },
+    {
+      "value": 0,
+      "canonical": "0"
+    },
+    {
+      "value": -1,
+      "canonical": "-1"
+    },
+    {
+      "value": 9007199254740991,
+      "canonical": "9007199254740991"
+    },
+    {
+      "value": "",
+      "canonical": "\"\""
+    },
+    {
+      "value": "a\"b\\c\n\u0001€",
+      "canonical": "\"a\\\"b\\\\c\\n\\u0001€\""
+    },
+    {
+      "value": "😀",
+      "canonical": "\"😀\""
+    },
+    {
+      "value": 0.0,
+      "canonical": "0"
+    },
+    {
+      "value": -0.0,
+      "canonical": "0"
+    },
+    {
+      "value": 1.0,
+      "canonical": "1"
+    },
+    {
+      "value": 4.5,
+      "canonical": "4.5"
+    },
+    {
+      "value": 0.002,
+      "canonical": "0.002"
+    },
+    {
+      "value": 1e-06,
+      "canonical": "0.000001"
+    },
+    {
+      "value": 1e-07,
+      "canonical": "1e-7"
+    },
+    {
+      "value": 1.5e-07,
+      "canonical": "1.5e-7"
+    },
+    {
+      "value": 333333333.3333333,
+      "canonical": "333333333.3333333"
+    },
+    {
+      "value": 1e+21,
+      "canonical": "1e+21"
+    },
+    {
+      "value": 1e+23,
+      "canonical": "1e+23"
+    },
+    {
+      "value": 1e+30,
+      "canonical": "1e+30"
+    },
+    {
+      "value": 1.2345678901234568e+20,
+      "canonical": "123456789012345680000"
+    },
+    {
+      "value": -5e-324,
+      "canonical": "-5e-324"
+    },
+    {
+      "value": 1.7976931348623157e+308,
+      "canonical": "1.7976931348623157e+308"
+    },
+    {
+      "value": [],
+      "canonical": "[]"
+    },
+    {
+      "value": {},
+      "canonical": "{}"
+    },
+    {
+      "value": [
+        1,
+        [
+          2,
+          [
+            3
+          ]
+        ]
+      ],
+      "canonical": "[1,[2,[3]]]"
+    },
+    {
+      "value": {
+        "b": 1,
+        "a": 2,
+        "aa": 3,
+        "A": 4
+      },
+      "canonical": "{\"A\":4,\"a\":2,\"aa\":3,\"b\":1}"
+    },
+    {
+      "value": {
+        "דּ": 1,
+        "😀": 2
+      },
+      "canonical": "{\"😀\":2,\"דּ\":1}"
+    },
+    {
+      "value": {
+        "nested": {
+          "z": [
+            true,
+            null
+          ],
+          "y": {
+            "x": 1.5
+          }
+        }
+      },
+      "canonical": "{\"nested\":{\"y\":{\"x\":1.5},\"z\":[true,null]}}"
+    }
+  ],
+  "not_canonical": [
+    {
+      "description": "integer beyond 2**53",
+      "json": "9007199254740993"
+    },
+    {
+      "description": "NaN",
+      "json": "NaN"
+    },
+    {
+      "description": "Infinity",
+      "json": "Infinity"
+    }
+  ],
+  "identity_hash": [
+    {
+      "tag": "call",
+      "doc": {},
+      "hash": "6fb16cba7e6ddb9042ad797737ded493"
+    },
+    {
+      "tag": "effect",
+      "doc": {},
+      "hash": "4a0092fb9223ed19e469c86e3f3bab44"
+    },
+    {
+      "tag": "approval",
+      "doc": {
+        "material": null
+      },
+      "hash": "b43857cafd2c1dedd98a10363487ec70"
+    },
+    {
+      "tag": "call",
+      "doc": {
+        "workflow": "w",
+        "case": "c",
+        "request": {
+          "kind": "model"
+        }
+      },
+      "hash": "5f5a51e7b9252baf1fd43c147215869d"
+    }
+  ],
+  "model_call_fingerprint": [
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "request": {
+        "kind": "model",
+        "model": "default",
+        "model_version": "claude-opus-5-5@medium",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Classify: broken lid"
+          }
+        ],
+        "output_schema": null,
+        "params": {},
+        "salt": null
+      },
+      "fingerprint": "66ff7578ef7a72ba313dc636530c4eff"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "request": {
+        "kind": "model",
+        "model": "default",
+        "model_version": "claude-opus-5-5@medium",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Classify: broken lid"
+          }
+        ],
+        "output_schema": null,
+        "params": {},
+        "salt": "vote-1"
+      },
+      "fingerprint": "2d6436883e559a40f6cb2c54e450beb8"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-4",
+      "request": {
+        "kind": "model",
+        "model": "default",
+        "model_version": "claude-opus-5-5@medium",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Classify: broken lid"
+          }
+        ],
+        "output_schema": null,
+        "params": {},
+        "salt": null
+      },
+      "fingerprint": "65a6b04e12f3ce708c7311115ba6e593"
+    },
+    {
+      "workflow": "assistant",
+      "case": "conv/1",
+      "request": {
+        "kind": "model",
+        "model": "default",
+        "model_version": "claude-opus-5-5@medium",
+        "messages": [
+          {
+            "role": "system",
+            "content": "Be brief."
+          },
+          {
+            "role": "user",
+            "content": "Hi"
+          }
+        ],
+        "output_schema": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          }
+        },
+        "params": {
+          "effort": "high",
+          "max_tokens": 1024
+        },
+        "salt": null
+      },
+      "fingerprint": "a2cf0379f68adbf5b946a44578236205"
+    }
+  ],
+  "tool_call_fingerprint": [
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "request": {
+        "kind": "tool",
+        "tool": "carrier.track",
+        "version": "2",
+        "args": [
+          "TRK-3"
+        ],
+        "fresh_for_ms": null
+      },
+      "fingerprint": "0909f9860273fc2cb76da8eec61cf05d"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "request": {
+        "kind": "tool",
+        "tool": "carrier.track",
+        "version": "2",
+        "args": [
+          "TRK-3"
+        ],
+        "fresh_for_ms": 600000
+      },
+      "fingerprint": "0909f9860273fc2cb76da8eec61cf05d"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "request": {
+        "kind": "tool",
+        "tool": "carrier.track",
+        "version": "3",
+        "args": [
+          "TRK-3"
+        ],
+        "fresh_for_ms": null
+      },
+      "fingerprint": "5982db99ad3368efb8359b97e857b78d"
+    },
+    {
+      "workflow": "rebooking",
+      "case": "case-7",
+      "request": {
+        "kind": "tool",
+        "tool": "carrier.quote",
+        "version": "1",
+        "args": [
+          "C-7",
+          "S-3"
+        ],
+        "fresh_for_ms": null
+      },
+      "fingerprint": "1758e3a53d117cf7690377ac52dca4ce"
+    }
+  ],
+  "approval_fingerprint": [
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "step": "resolve",
+      "name": "refund",
+      "material": {
+        "kind": "refund",
+        "amount_cents": 30000
+      },
+      "fingerprint": "b04b74c1812bbc64975cf3fdcf23f46a"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "step": "resolve",
+      "name": "refund",
+      "material": {
+        "amount_cents": 30000,
+        "kind": "refund"
+      },
+      "fingerprint": "b04b74c1812bbc64975cf3fdcf23f46a"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "step": "resolve",
+      "name": "refund",
+      "material": {
+        "kind": "refund",
+        "amount_cents": 30001
+      },
+      "fingerprint": "0816de8c1d5f6146710e0f12f81ff6a1"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "step": "reply",
+      "name": "refund",
+      "material": {
+        "kind": "refund",
+        "amount_cents": 30000
+      },
+      "fingerprint": "8184b315a2002fa0c86dc41f9cdc93eb"
+    },
+    {
+      "workflow": "w",
+      "case": "c",
+      "step": "s",
+      "name": "n",
+      "material": null,
+      "fingerprint": "8430f836f989a300f5e65e7e877ebe39"
+    }
+  ],
+  "effect": [
+    {
+      "action": "payments.refund",
+      "key_fields": [
+        "order_id"
+      ],
+      "args": {
+        "order_id": "o-3",
+        "amount_cents": 30000
+      },
+      "issue": 0,
+      "key": "[\"o-3\"]",
+      "effect_id": "51d441f50c9c6b5fa9eafbdcf68876c2"
+    },
+    {
+      "action": "payments.refund",
+      "key_fields": [
+        "order_id"
+      ],
+      "args": {
+        "amount_cents": 30000,
+        "order_id": "o-3"
+      },
+      "issue": 0,
+      "key": "[\"o-3\"]",
+      "effect_id": "51d441f50c9c6b5fa9eafbdcf68876c2"
+    },
+    {
+      "action": "payments.refund",
+      "key_fields": [
+        "order_id"
+      ],
+      "args": {
+        "order_id": "o-3",
+        "amount_cents": 30000
+      },
+      "issue": 1,
+      "key": "[\"o-3\"]",
+      "effect_id": "1ab3ed61a4067839ba75161881304cb2"
+    },
+    {
+      "action": "email.send",
+      "key_fields": [
+        "case_id",
+        "purpose"
+      ],
+      "args": {
+        "case_id": "case-3",
+        "purpose": "resolution",
+        "customer_id": "k",
+        "body": "Hello"
+      },
+      "issue": 0,
+      "key": "[\"case-3\",\"resolution\"]",
+      "effect_id": "ef34b79432ba7dc5b53c6e065762bc72"
+    },
+    {
+      "action": "ledger.post",
+      "key_fields": [
+        "account",
+        "day"
+      ],
+      "args": {
+        "account": 42,
+        "day": "2026-11-05",
+        "amount": 1.25,
+        "memo": null
+      },
+      "issue": 0,
+      "key": "[42,\"2026-11-05\"]",
+      "effect_id": "84c34a6584d46595fca76a5a56e4eabf"
+    }
+  ],
+  "keys": [
+    {
+      "kind": "row",
+      "components": [
+        "support.orders",
+        "o-3",
+        "total_cents"
+      ],
+      "key": "row:support.orders/o-3/total_cents"
+    },
+    {
+      "kind": "row",
+      "components": [
+        "support.refund_policy",
+        null,
+        "auto_limit_cents"
+      ],
+      "key": "row:support.refund_policy/_/auto_limit_cents"
+    },
+    {
+      "kind": "row",
+      "components": [
+        "support.orders",
+        "o/3|x%y",
+        "total_cents"
+      ],
+      "key": "row:support.orders/o%2F3%7Cx%25y/total_cents"
+    },
+    {
+      "kind": "input",
+      "components": [
+        "fraud_review",
+        "cust-7"
+      ],
+      "key": "input:fraud_review/cust-7"
+    },
+    {
+      "kind": "input",
+      "components": [
+        "confirm:bank.pay",
+        "0123456789abcdef0123456789abcdef"
+      ],
+      "key": "input:confirm:bank.pay/0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "output",
+      "components": [
+        "order_exception",
+        "case-3",
+        "triage"
+      ],
+      "key": "output:order_exception/case-3/triage"
+    },
+    {
+      "kind": "result",
+      "components": [
+        "0123456789abcdef0123456789abcdef"
+      ],
+      "key": "result:0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "child_result",
+      "components": [
+        "fraud_review",
+        "cust-7"
+      ],
+      "key": "result:case:fraud_review/cust-7"
+    },
+    {
+      "kind": "after",
+      "components": [
+        "order_exception",
+        "case-3",
+        "reply",
+        "follow_up"
+      ],
+      "key": "after:order_exception/case-3/reply/follow_up"
+    },
+    {
+      "kind": "before",
+      "components": [
+        "order_exception",
+        "case-3",
+        "resolve",
+        "refund"
+      ],
+      "key": "before:order_exception/case-3/resolve/refund"
+    },
+    {
+      "kind": "race",
+      "components": [
+        "order_exception",
+        "case-3",
+        "resolve",
+        "confirm:0123456789abcdef0123456789abcdef"
+      ],
+      "key": "race:order_exception/case-3/resolve/confirm:0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "outcome",
+      "components": [
+        "0123456789abcdef0123456789abcdef"
+      ],
+      "key": "outcome:0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "events",
+      "components": [
+        "assistant",
+        "conv-1",
+        "message"
+      ],
+      "key": "events:assistant/conv-1/message"
+    },
+    {
+      "kind": "orphans",
+      "components": [
+        "order_exception",
+        "case-3"
+      ],
+      "key": "orphans:order_exception/case-3"
+    },
+    {
+      "kind": "version",
+      "components": [
+        "order_exception",
+        "case-3"
+      ],
+      "key": "version:order_exception/case-3"
+    }
+  ],
+  "invalid_keys": [
+    "",
+    "row:",
+    "row:a/b",
+    "row:a//c",
+    "row:a/b/c/d",
+    "row:a/b|c/d",
+    "row:a/%zz/c",
+    "row:a/%2f/c",
+    "ROW:a/b/c",
+    "nope:a",
+    "result:",
+    "result:XYZ",
+    "result:0123456789ABCDEF0123456789ABCDEF",
+    "result:0123456789abcdef0123456789abcdef0",
+    "output:w/c",
+    "after:w/c/s/",
+    "result:case:w"
+  ],
+  "row_id_text": [
+    {
+      "json": true,
+      "text": "true"
+    },
+    {
+      "json": false,
+      "text": "false"
+    },
+    {
+      "json": 42,
+      "text": "42"
+    },
+    {
+      "json": -7,
+      "text": "-7"
+    },
+    {
+      "json": "o-3",
+      "text": "o-3"
+    }
+  ]
+}

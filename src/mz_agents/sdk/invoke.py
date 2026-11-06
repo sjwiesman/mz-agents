@@ -127,7 +127,7 @@ async def run_tool(endpoint: Endpoint, request: ToolRequest) -> Ok | ToolFailure
     args = request.args if isinstance(request.args, list) else [request.args]
     try:
         decoded = [from_json(t, a) for t, a in zip(tool.param_types, args)]
-        return Ok(status="ok", result=to_json(await _call(tool.fn, *decoded)))
+        return Ok(status="ok", result=to_json(await _call(tool.fn, *decoded), allow_sets=True))
     except PermanentError as e:
         return ToolFailure(status="error", error_class="permanent", error=_error(e))
     except Exception as e:  # noqa: BLE001 - tools are repeatable, so anything else is retryable
@@ -140,7 +140,7 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         raise NotFound(f"unknown action {request.action}")
     try:
         args = from_json(action.args_type, request.args)
-        return Ok(status="ok", result=to_json(await _call(action.fn, args, request.idempotency_key)))
+        return Ok(status="ok", result=to_json(await _call(action.fn, args, request.idempotency_key), allow_sets=True))
     except RetryableError as e:
         cls = "retryable"
         err = e

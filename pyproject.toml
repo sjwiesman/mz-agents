@@ -17,7 +17,10 @@ dependencies = [
 mz-agents = "mz_agents.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "hypothesis>=6.100",
+    "pytest>=8",
+]
 
 [build-system]
 requires = ["hatchling"]

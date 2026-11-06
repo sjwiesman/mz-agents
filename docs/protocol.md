@@ -367,6 +367,11 @@ The SDK:
 Everything a step can read is a key in `current`. Keys are text: `prefix:` followed
 by `/`-separated components.
 
+**The grammar is normative and lives in [`docs/keys.abnf`](keys.abnf)** (ABNF,
+RFC 5234 and 7405). The test suite translates it to a matcher, and checks every
+vector key and every key the SDK emits against it. Components are never empty;
+fingerprints are 32 lowercase hex characters.
+
 ### 6.1 Escaping
 
 Each component is percent-encoded for exactly `%` → `%25`, `/` → `%2F` and
@@ -427,6 +432,11 @@ the awaited key itself, so a late answer cannot re-run a step that already timed
 name is `confirm:<effect_id>`.
 
 ## 7. Identities
+
+**Test vectors:** [`docs/conformance/vectors.json`](conformance/vectors.json) gives
+inputs and expected outputs for canonical JSON (§3.4), `H`, call and approval
+fingerprints, effect keys and IDs, key building, invalid keys, and row-ID text.
+An implementation in any language conforms when it reproduces every vector.
 
 The SDK computes every identity below, and the runtime recomputes each from the
 request in the response. A mismatch is a protocol error: the invocation is
