@@ -692,6 +692,14 @@ class Ctx:
         failed effect: the new one gets the next issue, so a fresh idempotency
         key the target will not dedupe away, and the failed one gives up its key.
 
+        The step sees its own effects. Once an effect has happened the step runs
+        again, and its reads show the world as the effect left it (its `writes=`
+        predictions, then the source's rows). So base the decision to act only
+        on facts the effect leaves unchanged, or that still justify it afterwards.
+        Checking a balance the effect itself reduces would reverse the decision
+        after the effect is done. Leave such checks to the target, which sees
+        each idempotency key once.
+
         Raises UsageError if the args lack a `key=` field or do not serialize to
         an object."""
         self._no_check("declare an effect")

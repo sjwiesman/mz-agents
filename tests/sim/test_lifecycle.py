@@ -188,7 +188,8 @@ def test_a_restart_loses_nothing_and_repeats_nothing(sim: Simulation) -> None:
     sim.restart()
     sim.respond(request, "approved")
     sim.advance(timedelta(seconds=30))
-    assert sim.result(app.wf, "restart").status == "done"
+    res = sim.result(app.wf, "restart")
+    assert res.status == "done" and res.output["kind"] == "refund"
     assert len(sim.model.calls(app.Remedy)) == decided  # Answered calls stay answered.
     assert [r.amount_cents for r in sim.action(app.refund).applied() if r.order_id == "o-restart"] == [30000]
 

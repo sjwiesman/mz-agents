@@ -389,6 +389,16 @@ The SDK:
   guard against bugs in either side). *Not implemented.*
 - records `ctx.log` once per emission (§5.2).
 
+A step also sees its own effects. It runs again after an effect it declared
+settles (for example when it awaits the outcome), and from then on its
+snapshot shows the world as the effect left it: the predicted writes until the
+source catches up, then the source's own rows. A decision must therefore rest
+on facts its own effects leave unchanged, or still hold once they have
+happened. A refund decided by "at most what remains refundable" fails this:
+after the refund lands, less remains, and the re-run reverses a refund that
+already went out. A check like that belongs to the target system, which sees
+each idempotency key once.
+
 ## 6. Keys
 
 Everything a step can read is a key in `current`. Keys are text: `prefix:` followed

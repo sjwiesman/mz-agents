@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 from mz_agents.sdk import (
     Ctx,
+    EffectFailedError,
     Endpoint,
     Idempotent,
     NotIdempotent,
@@ -109,8 +110,9 @@ class Order(BaseModel):
     tracking_no: str | None
 
 
+# Not refunded_cents: the refund itself changes it, so a decision based on it
+# would reverse itself once the refund lands (see guard).
 class Payment(BaseModel):
-    refunded_cents: int
     open_chargeback: bool
 
 
@@ -164,6 +166,9 @@ async def track(tracking_no: str) -> Tracking:
     retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
 )
 async def refund(args: Refund, idempotency_key: str) -> None:
+    """The payment provider refuses a refund beyond what remains of the charge, and
+    sees each idempotency key once. A refusal raises PermanentError, which the
+    step sees as EffectFailedError."""
     SENT.append(("payments.refund", args.model_dump(), idempotency_key))
 
 
@@ -193,11 +198,16 @@ def risk_prompt(chargebacks: int, age_days: int) -> str:
 
 def guard(remedy: Remedy, ev: Evidence, pay: Payment) -> Remedy:
     """Invariants the model is never trusted with. Applied to model output and to
-    human edits alike."""
+    human edits alike.
+
+    Each check rests on a fact the refund leaves unchanged. The step runs again
+    after its refund is confirmed and then sees the refund in `refunded_cents`,
+    so a check like "at most what remains refundable" would escalate a refund
+    that already went out. That check belongs to the payment provider."""
     if remedy.kind == "refund" and pay.open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
-    if remedy.kind == "refund" and remedy.amount_cents > ev.total_cents - pay.refunded_cents:
-        return Remedy(kind="escalate", rationale="amount exceeds what remains refundable")
+    if remedy.kind == "refund" and remedy.amount_cents > ev.total_cents:
+        return Remedy(kind="escalate", rationale="amount exceeds the order total")
     return remedy
 
 
@@ -236,7 +246,10 @@ async def resolve(ctx: Ctx, ev: Evidence) -> Remedy:
             remedy = Remedy(kind="reply_only", rationale=decision.note or "a reviewer declined the refund")
 
     if remedy.kind == "refund":
-        await ctx.confirmed(ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents)))
+        try:
+            await ctx.confirmed(ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents)))
+        except EffectFailedError as e:
+            remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
     elif remedy.kind == "reship":
         await ctx.confirmed(ctx.act(reship, Reship(order_id=ev.order_id)))
     return remedy

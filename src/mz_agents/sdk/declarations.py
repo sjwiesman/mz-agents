@@ -185,6 +185,10 @@ class Writes:
     prediction until the source itself changes it, so a step that re-runs
     before the source catches up sees the world as the action leaves it rather
     than acting again. The prediction is dropped if the effect fails.
+
+    That includes the step that declared the effect: when it runs again it reads
+    the predicted value, so its decision must not depend on `field` (see
+    `Ctx.act`).
     """
 
     view: View

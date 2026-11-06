@@ -124,15 +124,10 @@ def test_a_rerun_keeps_the_approval_deadline(sim: Simulation) -> None:
     assert remedy(sim, "rerun") == "reply_only"
 
 
-GUARD_SEES_OWN_REFUND = (
-    "examples/refunds: after the refund is confirmed, resolve re-runs and reads refunded_cents with its own "
-    "refund included, so guard() escalates a refund that already went out")
-
-
 @pytest.mark.parametrize("answer, kind, refunds", [
     pytest.param({"outcome": "rejected", "note": "not eligible"}, "reply_only", [], id="rejected"),
     pytest.param({"outcome": "edited", "edited": app.Remedy(kind="refund", amount_cents=25000, rationale="partial")},
-                 "refund", [25000], id="edited", marks=pytest.mark.xfail(strict=True, reason=GUARD_SEES_OWN_REFUND)),
+                 "refund", [25000], id="edited"),
 ])
 def test_a_reviewer_can_reject_or_edit(sim: Simulation, answer: dict, kind: str, refunds: list[int]) -> None:
     case = answer["outcome"]

@@ -193,7 +193,7 @@ itself is covered by `sdk/test_endpoint.py`.
 
 | | Before | After |
 |---|---|---|
-| Collected tests | 323 | 344 (one strict xfail) |
+| Collected tests | 323 | 344 |
 | Lines under `tests/` | 4,661 | 4,667 |
 | Reference SQL | 878 lines | deleted |
 | Full suite | 259 s | 297 s |
@@ -215,11 +215,11 @@ Bugs found and fixed:
   body, so Simulation scripts received raw dicts.
 - A 4xx from an endpoint now follows the spec (D1).
 
-Found, not fixed: in `examples/refunds`, `resolve` re-runs after its refund is
-confirmed and reads `refunded_cents` with that refund included, so `guard()`
-escalates a refund that already went out. Pinned by the strict xfail in
-`tests/sim/test_waits.py`. The step must be written so its decision still holds
-after its own effect.
+Found and fixed in the example: `examples/refunds` (and the conformance app)
+guarded a refund by "at most what remains refundable", which the refund itself
+reduces, so the step reversed its refund after it went out. The guard now rests
+only on facts the refund leaves unchanged, and the rule is documented in
+docs/protocol.md §5.4, `Ctx.act` and `Writes`.
 
 Not done: the round-limit and `max_hold` restart (4.2) has no test. With
 `max_rounds` exhausted the work queue retries forever, so a Simulation cannot
