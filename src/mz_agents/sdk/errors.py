@@ -7,11 +7,10 @@ Every exception workflow code can see derives from `MzAgentsError`:
 - `EffectError` and its subclasses: `await ctx.confirmed(...)` did not end in
   `confirmed`.
 - `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* tool
-  and action bodies to classify their own failures (protocol §8).
+  and action bodies to classify their own failures.
 
 `Interrupt` and its subclasses are how a round ends early. They derive from
-BaseException, so `except Exception` in workflow code cannot swallow them
-(protocol §5.4).
+BaseException, so `except Exception` in workflow code cannot swallow them.
 """
 
 from __future__ import annotations
@@ -22,22 +21,24 @@ class MzAgentsError(Exception):
 
 
 class UsageError(MzAgentsError):
-    """Workflow code used the SDK wrongly, for example reading an undeclared column."""
-
-
-# --- Seen by workflow code ------------------------------------------------------
+    """Workflow code used the SDK wrongly, for example reading an undeclared column.
+    Raised in a step, it fails the run like any other uncaught exception."""
 
 
 class ModelError(MzAgentsError):
-    """A model call's recorded answer is an error."""
+    """Raised by `await ctx.model(...)` when the recorded answer is an error, for
+    example one that did not match the output schema."""
 
 
 class ToolError(MzAgentsError):
-    """A tool call's recorded answer is an error."""
+    """Raised by `await ctx.tool(...)` when the recorded answer is an error: the
+    body raised PermanentError, or failed on every retry."""
 
 
 class EffectError(MzAgentsError):
-    """An awaited effect did not end confirmed. `state` is its final state."""
+    """Raised by `await ctx.confirmed(...)` when the effect did not end confirmed.
+    `state` is the state it ended in, and `effect_id` names it. Catch this to
+    handle every subclass."""
 
     def __init__(self, effect_id: str, state: str, message: str | None = None) -> None:
         super().__init__(message or f"effect {effect_id} is {state}")
@@ -46,37 +47,39 @@ class EffectError(MzAgentsError):
 
 
 class EffectFailedError(EffectError):
-    """The effect failed."""
+    """The effect failed: its body raised PermanentError, or ran out of retries.
+    `@wf.on_effect_failed` can re-issue it."""
 
 
 class EffectUnknownError(EffectError):
-    """The effect's outcome cannot be known; an operator must reconcile it."""
+    """The effect's outcome cannot be known, so an operator must reconcile it."""
 
 
 class EffectSupersededError(EffectError):
-    """Another issue of the effect took its key."""
+    """A re-issue of the effect (`ctx.act(..., supersedes=)`) replaced it."""
 
 
 class EffectTimeoutError(EffectError, TimeoutError):
     """`ctx.confirmed(..., timeout=)` passed its deadline before the effect settled."""
 
 
-# --- Raised by tool and action bodies to classify failures (protocol §8) ------
-
-
 class RetryableError(MzAgentsError):
-    """A transient failure. The runtime retries with the same idempotency key."""
+    """Raised by a tool or action body for a transient failure. The runtime retries
+    up to the Retry policy's `max_attempts`, an action with the same idempotency
+    key."""
 
 
 class PermanentError(MzAgentsError):
-    """A failure retrying cannot fix."""
+    """Raised by a tool or action body for a failure retrying cannot fix. The
+    runtime records it at once: a tool call's answer becomes a ToolError, and an
+    effect becomes `failed`."""
 
 
 class OutcomeUnknownError(MzAgentsError):
-    """The request may or may not have taken effect."""
-
-
-# --- Round control (internal) ---------------------------------------------------
+    """Raised by an action body when the request may or may not have taken effect,
+    for example on a timeout. An Idempotent action is retried with the same key
+    within its `ttl`. Otherwise the effect becomes `unknown` and goes to an
+    operator. A tool body raising it is retried like RetryableError."""
 
 
 class Interrupt(BaseException):

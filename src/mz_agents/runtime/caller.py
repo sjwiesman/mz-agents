@@ -25,12 +25,19 @@ log = logging.getLogger("mz_agents.runtime")
 
 
 class Caller:
+    """Answers one open call per `handle` and records the result in `results`."""
+
     def __init__(self, pool: Pool, registry: Registry, models: dict[str, Model]) -> None:
         self.pool = pool
         self.registry = registry
         self.models = models
 
     async def handle(self, row: tuple) -> None:
+        """Answers an `open_calls` row `(workflow, fingerprint, kind, request, code_version)`.
+
+        A failed model or tool call is recorded as the call's error. Raises RuntimeError when the call names
+        a model version this runtime does not run, and lets registry lookup and database errors propagate.
+        In both cases nothing is recorded and the call stays open."""
         workflow, fingerprint, kind, request_text, _code_version = row
         request = wire.loads(request_text)
         request.pop("case", None)
@@ -50,11 +57,11 @@ class Caller:
             raise RuntimeError(f"call wants {req.model}@{req.model_version}, runtime has {model.version}")
         try:
             answer = await model.backend.complete(req)
-        except Exception as e:  # noqa: BLE001 - recorded as the call's error; the step sees ModelError
+        except Exception as e:  # noqa: BLE001 - recorded as the call's error, which the step sees as ModelError
             log.warning("model %s failed: %s", req.model, e)
             return None, f"{type(e).__name__}: {e}", None
         if req.output_schema is not None:
-            # Protocol §8.4: an answer that does not fit the schema is recorded as an error.
+            # An answer that does not fit the schema is recorded as the call's error, never as its result.
             try:
                 jsonschema.validate(answer, req.output_schema)
             except jsonschema.ValidationError as e:
@@ -87,6 +94,8 @@ class Caller:
 
 async def record_result(conn: psycopg.AsyncConnection, fingerprint: str, result: Any, error: str | None,
                         expires_at: int | None) -> None:
+    """Inserts the answer for call `fingerprint`. With an `error`, `result` is ignored and stored as NULL.
+    `expires_at` is epoch ms, or None for an answer that never expires."""
     await conn.execute(
         "INSERT INTO results (fingerprint, result, error, at, expires_at) "
         "VALUES (%s, %s::jsonb, %s, now(), %s::text::mz_timestamp)",

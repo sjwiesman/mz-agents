@@ -14,13 +14,13 @@ from mz_agents.runtime.sqltext import ident
 
 
 def exact_json(conn: psycopg.Connection | psycopg.AsyncConnection) -> None:
-    """jsonb in and out of this connection keeps numbers exact (protocol §3.1)."""
+    """Makes jsonb in and out of `conn` go through wire.loads/dumps, so numbers stay exact."""
     set_json_loads(wire.loads, conn)
     set_json_dumps(wire.dumps, conn)
 
 
-# The run's logical time. A transaction's first statement must read an engine
-# relation, or it is routed to mz_catalog_server (docs/sql-deltas.md F7).
+# The run's logical time. A transaction whose first statement reads no engine relation (a bare
+# `SELECT mz_now()`) runs on mz_catalog_server, so this joins against an empty read of `runs`.
 READ_AT_SQL = "SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true"
 
 
@@ -30,6 +30,7 @@ class Database:
         self.schema = schema
 
     async def connect(self, *, autocommit: bool = True) -> psycopg.AsyncConnection:
+        """Opens a connection with exact jsonb and `search_path` set to the engine schema. The caller closes it."""
         conn = await psycopg.AsyncConnection.connect(self.url, autocommit=True)
         exact_json(conn)
         await conn.execute(f"SET search_path = {ident(self.schema)}")
@@ -46,7 +47,10 @@ class Database:
 
 
 class Pool:
-    """A fixed set of autocommit connections handed out one at a time."""
+    """At most `size` autocommit connections, opened lazily and handed out one at a time.
+
+    `connection()` waits while all are in use. A connection whose block raises is closed and replaced, and
+    one returned inside a transaction is rolled back first."""
 
     def __init__(self, db: Database, size: int) -> None:
         self.db = db

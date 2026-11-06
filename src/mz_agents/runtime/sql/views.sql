@@ -1,16 +1,10 @@
 -- mz-agents engine: decision logic.
 --
--- A template. `mz_agents.runtime.schema` fills the generated-section markers
--- from the manifests and expands the ESC macro into the key-escaping expression
--- of protocol §6.1. Deploy drops and recreates every view here, so this file
--- holds no state.
---
--- Derived from sql/reference/durable-workflows.sql. Every change is listed in
--- docs/sql-deltas.md (D1 admission, D2 approvals, D3 steps, D4 keys, D5 generation).
-
--- ---------------------------------------------------------------------------
--- The step graph (generated, D3)
--- ---------------------------------------------------------------------------
+-- A template. `mz_agents.runtime.schema` fills the generated-section markers from the
+-- manifests and expands the ESC macro into the key-component escaping expression,
+-- which percent-encodes `%`, `/` and `|`. The macro's argument must not contain
+-- parentheses.
+-- Deploy drops and recreates every view here, so this file holds no state.
 
 -- (workflow, step, after): one row per declared step; after is NULL for the root.
 CREATE VIEW steps AS
@@ -36,10 +30,6 @@ CREATE VIEW failure_handlers AS
 CREATE VIEW budgets AS
 /*@BUDGETS@*/;
 
--- ---------------------------------------------------------------------------
--- Cases and their latest runs
--- ---------------------------------------------------------------------------
-
 -- The newest outbox row per effect. Rows written in the same millisecond are
 -- ordered by how far along the lifecycle their state is.
 CREATE VIEW effect_state AS
@@ -49,10 +39,12 @@ ORDER BY effect_id, at DESC,
          CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2 WHEN 'executed' THEN 3
                     ELSE 4 END DESC;
 
-
 -- A case exists while some relation says it does: a row of a declared case
 -- relation (generated arms), a row of `started`, or a `child` intent of a
--- latest done-or-pending run of some step of a live case.
+-- latest done-or-pending run of some step of a live case. Check and handler
+-- workflows get their cases from effects. `latest_run` is recursive with `found`
+-- because a child exists only while its parent does. When several sources name one
+-- case, the root (no parent) wins, then the smallest parent and input.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text) AS (
@@ -125,7 +117,7 @@ WITH MUTUALLY RECURSIVE
     )
 SELECT * FROM anc;
 
--- The newest run of each (case, step) of a live case (D3).
+-- The newest run of each (case, step) of a live case, whatever its status.
 CREATE VIEW latest AS
 SELECT r.*
 FROM (
@@ -135,7 +127,7 @@ FROM (
 ) r
 JOIN cases c USING (workflow, case_id);
 
--- A case is finished when any step's latest run called ctx.finish() (D3).
+-- A case is finished when any step's latest run called ctx.finish().
 CREATE VIEW finished AS
 SELECT DISTINCT workflow, case_id FROM latest WHERE finished;
 
@@ -154,10 +146,9 @@ SELECT DISTINCT ON (fingerprint) *
 FROM results
 ORDER BY fingerprint, at DESC;
 
--- ---------------------------------------------------------------------------
--- The world as keys (generated arms, D4/D5)
--- ---------------------------------------------------------------------------
-
+-- User relations and engine inputs as `row:`, `input:` and `events:` keys. The
+-- generated arms read one column of one relation each, and a SQL NULL column is
+-- present as JSON null.
 CREATE VIEW world AS
 /*@WORLD_ARMS@*/
           SELECT 'input:' || ESC(workflow) || '/' || ESC(case_id) AS key, input AS val
@@ -168,12 +159,8 @@ UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC
           FROM events
           GROUP BY workflow, case_id, name;
 
--- ---------------------------------------------------------------------------
--- Effect status (D1)
--- ---------------------------------------------------------------------------
-
 -- (action, key) pairs held by an effect whose reservation was not released.
--- The first such effect claims its key permanently.
+-- Only one effect can hold a key, and it keeps it, except as below.
 CREATE VIEW claims AS
 SELECT DISTINCT action, key
 FROM effect_state s
@@ -196,7 +183,8 @@ WHERE i.kind = 'effect'
   AND EXISTS (SELECT FROM claims c WHERE c.action = i.val ->> 'action' AND c.key = i.val ->> 'key');
 
 -- Predictions standing in for the world while the effect has not failed, the
--- world still shows the snapshot, and the observe window is open.
+-- world still shows the snapshot, and the observe window is open. The window is a
+-- temporal filter, so a prediction retracts on its own when it closes.
 CREATE VIEW overlay AS
 SELECT DISTINCT ON (aw.key) aw.key, aw.val, aw.admitted_at
 FROM admitted_writes aw
@@ -207,6 +195,8 @@ WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed', 'unknown')
   AND mz_now() < aw.observe_until
 ORDER BY aw.key, aw.admitted_at DESC;
 
+-- Confirmed effects whose prediction the world still does not show once the
+-- observe window has closed.
 CREATE VIEW unobserved AS
 SELECT aw.effect_id, aw.key, aw.val AS predicted, w.val AS actual
 FROM admitted_writes aw
@@ -216,18 +206,17 @@ WHERE s.state = 'confirmed'
   AND mz_now() >= aw.observe_until
   AND w.val IS DISTINCT FROM aw.val;
 
--- ---------------------------------------------------------------------------
--- Answers from people, and code versions
--- ---------------------------------------------------------------------------
-
--- Each approver's latest answer per request. The fingerprint carries the
--- material fields (protocol §7.2), so an answer binds to exactly what the
--- reviewer approved; the reference's "later request voids it" rule is gone (S4).
+-- Each approver's latest answer per request. The fingerprint covers the material
+-- fields, so an answer binds to exactly what the reviewer approved, and a request
+-- whose material changes is a new request with no answer.
 CREATE VIEW valid_responses AS
 SELECT DISTINCT ON (fingerprint, approver) *
 FROM approval_responses
 ORDER BY fingerprint, approver, at DESC;
 
+-- The code version each case of a workflow with a rollout row runs. A draining
+-- rollout keeps a case on the version of its newest run. Otherwise canary_percent
+-- of cases, chosen by a hash of the case ID, run the canary.
 CREATE VIEW assigned_version AS
 SELECT c.workflow, c.case_id,
        CASE WHEN r.drain AND l.code_version IS NOT NULL THEN l.code_version
@@ -240,10 +229,10 @@ LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_versio
            FROM latest
            ORDER BY workflow, case_id, at DESC) l USING (workflow, case_id);
 
--- ---------------------------------------------------------------------------
--- Committed state
--- ---------------------------------------------------------------------------
-
+-- Every key's committed value, except race: keys. `since` is when the value
+-- appeared, and is NULL for values with no such time. Only a value with a `since`
+-- before the deadline can win a race in `current`. The after: and before: arms are
+-- temporal filters on the read's fire_at.
 CREATE VIEW current_base AS
           SELECT w.key, w.val, NULL::mz_timestamp AS since
           FROM world w
@@ -269,7 +258,7 @@ UNION ALL SELECT 'outcome:' || s.effect_id, to_jsonb(s.state), es.at
           LEFT JOIN effect_state es USING (effect_id)
           WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded')
 -- A step's output: its latest done run, so a re-run that suspends does not make
--- downstream steps flicker. A step that returned None is present as JSON null (S1).
+-- downstream steps flicker. A step that returned None is present as JSON null.
 UNION ALL SELECT 'output:' || ESC(d.workflow) || '/' || ESC(d.case_id) || '/' || ESC(d.step),
                  coalesce(d.output, 'null'::jsonb), d.at
           FROM (SELECT DISTINCT ON (workflow, case_id, step) *
@@ -277,7 +266,7 @@ UNION ALL SELECT 'output:' || ESC(d.workflow) || '/' || ESC(d.case_id) || '/' ||
                 WHERE status = 'done'
                 ORDER BY workflow, case_id, step, version DESC) d
           JOIN cases USING (workflow, case_id)
--- A child's result: the output of the run that finished it (S8).
+-- A child's result: the output of the run that finished it.
 UNION ALL SELECT 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id), coalesce(f.output, 'null'::jsonb), f.at
           FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE finished
                 ORDER BY workflow, case_id, at DESC) f
@@ -297,6 +286,9 @@ UNION ALL SELECT 'orphans:' || ESC(o.workflow) || '/' || ESC(i.case_id),
 UNION ALL SELECT 'version:' || ESC(workflow) || '/' || ESC(case_id), to_jsonb(version), NULL::mz_timestamp
           FROM assigned_version;
 
+-- current_base plus race: keys. A race takes the raced key's value if it appeared
+-- before fire_at, else {"timed_out": true} once mz_now() reaches fire_at. A late
+-- answer therefore never replaces a timeout.
 CREATE VIEW current AS
 SELECT key, val
 FROM current_base
@@ -313,16 +305,17 @@ WHERE i.kind = 'read' AND i.key LIKE 'race:%' AND mz_now() >= i.fire_at
 
 CREATE INDEX current_key ON current (key);
 
--- ---------------------------------------------------------------------------
--- Resolving runs (unchanged apart from per-step latest)
--- ---------------------------------------------------------------------------
-
+-- Predicted writes of a run's own admitted effects. A read of such a key does not
+-- roll the run back while `current` shows the prediction.
 CREATE VIEW own_admitted AS
 SELECT i.run_id, i.key, i.val
 FROM live_intents i
 JOIN effect_state s ON s.effect_id = i.ref
 WHERE i.kind = 'write' AND s.state IN ('admitted', 'attempting', 'executed', 'confirmed', 'unknown');
 
+-- Runs whose reads no longer hold. A read compares against the nearest ancestor's
+-- uncommitted write of the key if there is one, else `current`. Rolling back a run
+-- withdraws its writes, which can roll back its descendants, hence the recursion.
 CREATE VIEW rollback AS
 WITH MUTUALLY RECURSIVE
     uncommitted (run_id text, workflow text, case_id text, key text, val jsonb) AS (
@@ -360,12 +353,14 @@ SELECT i.*
 FROM live_intents i
 WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id);
 
+-- Predicted writes of valid runs whose effects are not yet admitted.
 CREATE VIEW tentative AS
 SELECT i.run_id, i.workflow, i.case_id, i.key, i.val, i.ref AS effect
 FROM valid_intents i
 WHERE i.kind = 'write'
   AND NOT EXISTS (SELECT FROM admitted_writes a WHERE a.effect_id = i.ref);
 
+-- What a case sees of its ancestors' tentative writes: the nearest ancestor wins.
 CREATE VIEW visible AS
 SELECT DISTINCT ON (a.workflow, a.case_id, t.key) a.workflow, a.case_id, t.key, t.val
 FROM ancestors a
@@ -374,6 +369,8 @@ ORDER BY a.workflow, a.case_id, t.key, a.depth;
 
 CREATE INDEX visible_key ON visible (key);
 
+-- Runs that read an ancestor's tentative write, with the effect behind it. Their
+-- effects and approvals wait until that effect is admitted.
 CREATE VIEW depends AS
 SELECT DISTINCT rd.run_id, t.effect AS on_effect
 FROM valid_intents rd
@@ -389,7 +386,7 @@ JOIN rollback r ON r.run_id = l.run_id;
 
 -- Steps whose upstream step is being re-decided: its latest run is pending,
 -- failed or rolled back. They are not due, their effects are held at the gate
--- and their approvals leave the queue, until the upstream step is done again (D3).
+-- and their approvals leave the queue, until the upstream step is done again.
 CREATE VIEW step_blocked AS
 SELECT DISTINCT l.workflow, l.case_id, sa.step
 FROM latest l
@@ -414,10 +411,6 @@ WHERE s.state = 'executed' AND l.status = 'done' AND l.output = 'true'::jsonb
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
 
 CREATE DEFAULT INDEX ON proven;
-
--- ---------------------------------------------------------------------------
--- The agenda (D3)
--- ---------------------------------------------------------------------------
 
 -- One row per (case, step) that needs a run, with one reason.
 CREATE VIEW due AS
@@ -460,7 +453,8 @@ WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = d.workflow AND f.cas
 
 CREATE DEFAULT INDEX ON due;
 
--- What the runtime SUBSCRIBEs to: due, minus (case, step)s held by a live lease.
+-- due, minus (case, step)s held by a live lease. The runtime subscribes to `due`
+-- directly and writes no leases.
 CREATE VIEW claimable AS
 SELECT d.*
 FROM due d
@@ -470,10 +464,8 @@ WHERE NOT EXISTS (SELECT FROM leases l
 
 CREATE DEFAULT INDEX ON claimable;
 
--- ---------------------------------------------------------------------------
--- The effect gate (D1)
--- ---------------------------------------------------------------------------
-
+-- The effect gate. Each distinct (effect_id, action, key, args) wanted by a valid
+-- run is a version of its (action, key). Several emitters of one version share it.
 CREATE VIEW versions AS
 SELECT i.ref AS effect_id,
        i.val ->> 'action' AS action,
@@ -494,6 +486,7 @@ SELECT action, key, count(*) AS versions, sum(emitters) AS emitters
 FROM versions
 GROUP BY action, key;
 
+-- The version that may take its key: the only one, or the one an operator chose.
 CREATE VIEW candidates AS
 SELECT v.*
 FROM versions v
@@ -543,7 +536,8 @@ WHERE (b.rate_count IS NOT NULL
            + coalesce(c.value, 0) > b.value_limit);
 
 -- May this effect run now, ignoring whether its key is already claimed? The
--- runtime's admission recheck reads this after writing its reservation (D1).
+-- runtime's admission recheck reads this after writing its reservation, so it must
+-- not exclude an effect for its own reservation.
 CREATE VIEW admissible AS
 SELECT c.effect_id, c.action, c.key, c.args, c.workflow
 FROM candidates c
@@ -578,6 +572,7 @@ WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = a.action AND k.key = a.k
 
 CREATE DEFAULT INDEX ON eligible;
 
+-- Unclaimed keys wanted by more than one version, awaiting an operator's choice.
 CREATE VIEW conflicts AS
 SELECT v.workflow, v.action, v.key, v.effect_id, v.args
 FROM versions v
@@ -586,6 +581,7 @@ WHERE w.versions > 1
   AND NOT EXISTS (SELECT FROM conflict_resolutions r WHERE r.action = v.action AND r.key = v.key)
   AND NOT EXISTS (SELECT FROM claims k WHERE k.action = v.action AND k.key = v.key);
 
+-- Every unclaimed wanted key with the first reason it is not admitted.
 CREATE VIEW held AS
 SELECT w.action, w.key, w.versions, w.emitters,
        CASE WHEN w.versions > 1 AND NOT EXISTS (
@@ -616,23 +612,22 @@ SELECT w.action, w.key, w.versions, w.emitters,
 FROM wanted w
 WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = w.action AND k.key = w.key);
 
+-- Effects past the gate that no live run declares anymore.
 CREATE VIEW orphans AS
 SELECT s.*
 FROM effect_state s
 WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed')
   AND NOT EXISTS (SELECT FROM live_intents i WHERE i.kind = 'effect' AND i.ref = s.effect_id);
 
--- Admitted effects with no outcome after five minutes.
+-- Effects whose latest outbox row has been admitted or attempting for five minutes.
 CREATE VIEW stuck_effects AS
 SELECT effect_id, workflow, action, key, state, at
 FROM effect_state
 WHERE state IN ('admitted', 'attempting')
   AND mz_now() >= at::timestamptz + INTERVAL '5 minutes';
 
--- ---------------------------------------------------------------------------
--- Work lists for the runtime
--- ---------------------------------------------------------------------------
-
+-- Model and tool calls a live run awaits that have no result, or whose result
+-- has expired.
 CREATE VIEW open_calls AS
 SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text AS request, c.code_version
 FROM calls c
@@ -650,7 +645,7 @@ WHERE r.expires_at IS NOT NULL
               WHERE i.kind = 'read' AND i.key = 'result:' || c.fingerprint);
 
 -- The reviewers' queue. A request leaves it the moment its run is rolled back
--- (D2) or an upstream step is being re-decided (D3), not when the re-run lands.
+-- or an upstream step is being re-decided, not when the re-run lands.
 CREATE VIEW approvals AS
 SELECT l.workflow, l.case_id, l.step,
        a.elem ->> 'name' AS name,
@@ -667,12 +662,8 @@ WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.cas
   AND NOT EXISTS (SELECT FROM current c WHERE c.key = 'result:' || (a.elem ->> 'fingerprint'))
   AND NOT EXISTS (SELECT FROM depends d WHERE d.run_id = l.run_id);
 
--- ---------------------------------------------------------------------------
--- Maintenance views (see maintenance.sql)
--- ---------------------------------------------------------------------------
-
--- Superseded runs: keep the latest run per (case, step), and the latest done
--- run per (case, step), which supplies the step's output.
+-- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
+-- (case, step), and the latest done run, which supplies the step's output.
 CREATE VIEW stale_runs AS
 SELECT r.run_id
 FROM runs r
@@ -686,6 +677,7 @@ WHERE EXISTS (SELECT FROM runs n
 
 CREATE DEFAULT INDEX ON stale_runs;
 
+-- Results with a newer result for the same fingerprint.
 CREATE VIEW stale_results AS
 SELECT r.fingerprint, r.at
 FROM results r
@@ -705,10 +697,8 @@ WHERE NOT EXISTS (
 
 CREATE DEFAULT INDEX ON retired_runs;
 
--- ---------------------------------------------------------------------------
--- Outputs
--- ---------------------------------------------------------------------------
-
+-- Each case's final outcome: the output of the run that finished it, or the
+-- error of its latest failed run while it is unfinished.
 CREATE VIEW case_results AS
 SELECT workflow, case_id, 'done' AS status, output, NULL::text AS error
 FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE finished ORDER BY workflow, case_id, at DESC) f

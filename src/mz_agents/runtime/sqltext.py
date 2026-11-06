@@ -27,15 +27,17 @@ def relation(name: str) -> str:
 
 
 def esc(expr: str) -> str:
-    """The key-component escaping of protocol §6.1, applied to a SQL text expression."""
+    """Wraps a SQL text expression in the key-component escaping, which percent-encodes `%`, `/` and `|`.
+    Must match mz_agents.protocol.keys.escape."""
     return f"replace(replace(replace(({expr}), '%', '%25'), '/', '%2F'), '|', '%7C')"
 
 
 def statements(sql: str) -> list[str]:
     """Splits SQL text into statements.
 
-    Strips `--` comments and splits on `;`. Engine SQL never puts `--` or `;`
-    inside a string literal; generated literals are checked by `lit` callers.
+    Strips `--` comments and splits on `;`, without parsing string literals. The engine SQL files contain
+    neither inside a literal. Nothing checks generated literals, so a manifest name containing `--` or `;`
+    would be split wrongly.
     """
     sql = re.sub(r"--[^\n]*", "", sql)
     return [s.strip() for s in sql.split(";") if s.strip()]

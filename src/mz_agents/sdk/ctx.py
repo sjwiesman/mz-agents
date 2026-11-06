@@ -1,13 +1,18 @@
-"""The `ctx` API: everything a step can do, each a lookup in its snapshot.
+"""The `ctx` API: everything a step can do.
 
-A step runs from the top every round. Each read and each await looks its key up
-in the snapshot the runtime shipped (protocol §5):
+A step runs from the top every round, and every ctx read or await looks one key
+up in the snapshot the runtime sent with the invocation:
 
-- present: the value is returned at once;
-- absent:  the step waits (`Suspend`, status pending);
-- unknown: the round ends so the runtime can fetch the key (`NeedKeys`, status needs).
+- present: the value is returned at once.
+- absent: the step waits. The run is recorded as `pending`, and the step re-runs
+  when the key appears.
+- unknown: the round ends with status `needs`, the runtime fetches the key, and
+  the step runs again from the top.
 
-Everything the step reads or declares is recorded as its emission.
+So a step must be a function of what it reads through ctx: no I/O, wall clock or
+randomness of its own (use `ctx.now`). Everything it reads or declares (calls,
+approvals, effects, children, logs) is recorded as the run's emission, and a
+change to anything it read re-runs it.
 """
 
 from __future__ import annotations
@@ -83,9 +88,9 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def ms_of(t: datetime) -> int:
-    """Unix milliseconds of an aware datetime. A naive one would be read in the
-    host's timezone, so the same request would get different deadlines on
-    different hosts."""
+    """Unix milliseconds of an aware datetime. A naive one is refused: it would be
+    read in the host's timezone, so the same request would get different
+    deadlines on different hosts."""
     if t.tzinfo is None or t.utcoffset() is None:
         raise UsageError(f"sleep_until needs a timezone-aware datetime, not {t!r} (for example, tzinfo=UTC)")
     return (t - _EPOCH) // timedelta(milliseconds=1)
@@ -114,8 +119,12 @@ def model_request(
 
 
 class Row(Mapping[str, Any]):
-    """A read-only projection of one row: exactly the fields that were read, by
-    attribute (`row.total_cents`) or by key (`row["total_cents"]`)."""
+    """A read-only projection of one row, as `ctx.read` and `ctx.case` return it.
+
+    It holds exactly the fields that were read, by attribute (`row.total_cents`)
+    or by key (`row["total_cents"]`). A field that was not read raises
+    KeyError or AttributeError. A field absent from a present row reads as None.
+    """
 
     __slots__ = ("_fields",)
 
@@ -149,7 +158,15 @@ class Row(Mapping[str, Any]):
 
 @dataclass(frozen=True)
 class Decision:
-    """A person's answer to `ctx.approval`."""
+    """A person's answer to `ctx.approval`.
+
+    outcome   "approved", "rejected", "edited", or "timed_out" when the approval's
+              timeout won. A timed-out Decision carries no other field.
+    note      the reviewer's free-text note, if any.
+    approver  who answered.
+    edited    the reviewer's replacement for `show` when outcome is "edited",
+              as raw JSON. Validate it before acting on it.
+    """
 
     outcome: ApprovalOutcome
     note: str | None = None
@@ -159,20 +176,23 @@ class Decision:
 
 @dataclass(frozen=True)
 class EffectHandle:
+    """One declared effect, as `ctx.act` returns it. Pass it to `ctx.confirmed` to
+    wait for the effect, or as `supersedes=` to re-issue it."""
+
     effect_id: str
     action: str
     issue: int = 0
 
 
-# --- Awaitables ----------------------------------------------------------------
-
-
 class Pending(Generic[T]):
-    """Something a step awaits. Awaiting it registers its emission and looks its
-    key up: it returns the value, or ends the round.
+    """Something a step awaits, as `ctx.model`, `ctx.tool`, `ctx.approval`,
+    `ctx.child`, `ctx.sleep` and `ctx.confirmed` return it. Creating one does
+    nothing. Awaiting it records its emission and looks its key up: it returns
+    the value, or ends the round.
 
-    A step must await every Pending it creates (directly or through ctx.all):
-    one that is never awaited would silently do nothing, so the run fails."""
+    A step must await every Pending it creates, directly or through `ctx.all`.
+    One that is never awaited would silently do nothing, so the run fails with
+    UsageError naming where it was created."""
 
     def __init__(self, ctx: Ctx, what: str) -> None:
         self._ctx = ctx
@@ -189,11 +209,11 @@ class Pending(Generic[T]):
     def __await__(self) -> Generator[Any, None, T]:
         self._awaited = True
         return self._resolve(self._ctx)
-        yield  # pragma: no cover - makes this a generator; nothing ever yields
+        yield  # pragma: no cover - makes this a generator, though nothing ever yields
 
 
 def _timed_out(val: Any) -> bool:
-    """Whether a race resolved by its deadline (§6.3)."""
+    """Whether a race key resolved by its deadline rather than by the awaited key."""
     return isinstance(val, dict) and bool(val.get("timed_out"))
 
 
@@ -312,6 +332,9 @@ class _All(Pending[tuple[Any, ...]]):
                 item._awaited = True  # Awaited through this.
 
     def _resolve(self, ctx: Ctx) -> tuple[Any, ...]:
+        # Every item is looked up even after one waits or fails, so a single round
+        # collects every unknown key. Precedence: needs, then waiting, then the
+        # first error.
         values: list[Any] = []
         missing: list[str] = []
         waiting = False
@@ -340,11 +363,21 @@ class _All(Pending[tuple[Any, ...]]):
         return tuple(values)
 
 
-# --- The context ---------------------------------------------------------------------
-
-
 class Ctx:
-    """What a step can do. Every method is a lookup in the invocation's snapshot."""
+    """What a step can do. The runtime passes one to every step: `async def step(ctx, inp)`.
+
+    key       the case ID.
+    now       the snapshot's time, an aware UTC datetime. Use it instead of the
+              wall clock: it is the same on every replay of one round.
+    reason    why the step is running (for example "new case" or "read row:...").
+              For logs only. A step must not branch on it.
+    workflow  the Workflow, and `step` the Step, being run.
+
+    Reads (`read`, `case`, `events`) return at once. Calls, approvals, children,
+    sleeps and confirmations return a Pending to await. `act` declares an effect
+    without waiting. A check (`@action.confirm_when`, `@action.hold_while`) may
+    only read: anything else raises UsageError.
+    """
 
     def __init__(self, workflow: Workflow, step: Step, request: InvokeRequest, allowed_children: Sequence[str]) -> None:
         self.workflow = workflow
@@ -367,8 +400,6 @@ class Ctx:
         self._logs: list[LogEntry] = []
         self._pending: list[Pending[Any]] = []
         self._finished = False
-
-    # -- snapshot -------------------------------------------------------------
 
     def _probe(self, keys: Sequence[str]) -> list[Any]:
         """Values of `keys` (or _ABSENT), recording each read. Raises NeedKeys
@@ -412,21 +443,28 @@ class Ctx:
     def _unawaited(self) -> list[Pending[Any]]:
         return [p for p in self._pending if not p._awaited]
 
-    # -- reads ------------------------------------------------------------------
-
     @overload
     def read(self, view: View, key: Any = None, *, fields: Sequence[str] | None = None) -> Row | None: ...
     @overload
     def read(self, view: View, key: Any = None, *, into: type[T]) -> T | None: ...
 
     def read(self, view: View, key: Any = None, *, fields: Sequence[str] | None = None, into: Any = None) -> Any:
-        """Reads one row at ctx.now and records a premise over the fields read.
-        Returns None if there is no such row.
+        """Reads one row of `view` as of `ctx.now`. Returns None if there is no such row.
 
-        By default the row is a Row of `fields` (default: the view's columns).
-        With `into=Model` it is validated into `Model`, reading Model's fields.
+        Pass the row's key, or no key for a single-row view (`key=None`). The
+        result is a Row of `fields` (default: the view's columns), or, with
+        `into=Model` (a pydantic model or dataclass), a Model holding exactly
+        Model's fields. Only the fields read are premises: a change to another
+        column of the row does not re-run the step.
 
-        A read is allowed by relation and column, not by View object: a check or
+            order = ctx.read(orders, ticket.order_id, into=Order)
+            policy = ctx.read(refund_policy, fields=("auto_limit_cents",))
+
+        Raises UsageError if the view is not declared by this workflow, a field is
+        not a declared column, the key is missing or superfluous, or both
+        `fields` and `into` are given.
+
+        Access is checked by relation and column, not by View object: a check or
         handler reads through views merged from several workflows (merge_views),
         so the caller's View may name fewer columns than the declaration."""
         declared = self.workflow.view_of(view.relation)
@@ -452,22 +490,31 @@ class Ctx:
     def case(self, *, into: type[T]) -> T | None: ...
 
     def case(self, *, fields: Sequence[str] | None = None, into: Any = None) -> Any:
-        """The case row, read like any view."""
+        """The case row, read like `ctx.read` (`fields=` or `into=`), or None if
+        there is no such row.
+
+        The first step receives the case row as its input. Later steps receive the
+        previous step's output, so they read the case with this:
+
+            who = ctx.case(into=Contact)
+
+        Raises UsageError if the workflow has no case relation (`wf.cases`)."""
         src = self.workflow.case_source
         if src is None:
             raise UsageError(f"{self.workflow.name} has no case relation; its input is ctx's step input")
         return self._row(src.relation, self.key, self.workflow.case_columns(), fields, into)
 
     def events(self, name: str) -> list[Any]:
-        """Every event of this name sent to the case, oldest first."""
+        """The payloads of every event of this name sent to the case, oldest first,
+        or [] if there are none. A new event re-runs the step, which sees the whole
+        list again: derive state from the full list rather than "the latest" one.
+        Events are sent with `Client.send`."""
         val = self._get(events_key(self.workflow.name, self.key, name))
         return [] if val is _ABSENT else list(val)
 
     def _no_check(self, what: str) -> None:
         if self.workflow.is_check:
             raise UsageError(f"a check may only read; it cannot {what}")
-
-    # -- calls --------------------------------------------------------------------
 
     @overload
     def model(self, prompt: str | list[Any], *, output: None = None, model: str = "default",
@@ -481,8 +528,23 @@ class Ctx:
 
     def model(self, prompt: str | list[Any], *, output: Any = None, model: str = "default",
               params: dict[str, Any] | None = None, salt: str | None = None) -> Pending[Any]:
-        """A model call, memoized by its full content. The answer is text, or
-        parsed into `output`; `salt` marks deliberate repeats as distinct calls."""
+        """Asks a model. Await it for the answer: text, or with `output=Type` the
+        answer validated into Type (the runtime checks it against Type's JSON
+        schema).
+
+        `prompt` is a string (one user message) or a list of chat messages.
+        `model` is an alias the runtime configures. The call is memoized by its
+        full content (alias and its version, messages, output schema, params,
+        salt) within the case: a replay, or another step of the case asking the
+        same thing, gets the recorded answer without calling the model. So put in
+        the prompt only what the answer should depend on. Identical requests
+        share one answer, so pass a distinct `salt` for deliberate repeats:
+
+            votes = await ctx.all(*(ctx.model(p, output=Vote, salt=f"vote-{i}") for i in range(3)))
+
+        Awaiting raises ModelError if the recorded answer is an error (for
+        example, it did not match the schema). Raises UsageError if the alias is
+        not configured on the runtime."""
         self._no_check("call a model")
         version = self._models.get(model)
         if version is None:
@@ -491,8 +553,19 @@ class Ctx:
         return _Call(self, "ctx.model", req, output, ModelError)
 
     def tool(self, tool: Tool[..., T], *args: Any, fresh_for: timedelta | None = None) -> Pending[T]:
-        """A tool call, memoized by (tool, version, args). With fresh_for, the answer
-        is fetched again once it expires; a different answer re-runs the step."""
+        """Calls a declared tool with positional `args`. Await it for the result,
+        validated into the tool's return annotation.
+
+        The call is memoized within the case by (tool, version, args): the body
+        runs in the endpoint only when no answer is recorded, and replays get the
+        recorded one. Without `fresh_for` the answer is kept for the life of the
+        case. With it, the answer expires after `fresh_for` and is fetched again,
+        and a different answer re-runs the step:
+
+            tracking = await ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10))
+
+        Awaiting raises ToolError if the recorded answer is an error (the body
+        raised PermanentError, or failed on every retry)."""
         self._no_check("call a tool")
         req = ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=[to_identity_json(a) for a in args],
                               fresh_for_ms=None if fresh_for is None else ms(fresh_for))
@@ -500,8 +573,27 @@ class Ctx:
 
     def approval(self, name: str, *, show: Any, material: Sequence[str] | None = None, queue: str = "default",
                  timeout: timedelta | None = None) -> Pending[Decision]:
-        """Asks a person. The answer binds to the `material` fields of `show` (default:
-        all of it). With a timeout, the outcome is timed_out if the deadline wins."""
+        """Asks a person for a decision. Await it for a Decision.
+
+        `name` identifies the request within the step. `show` is what the
+        reviewer sees (any JSON-able value), listed in `queue` (`Client.approvals`).
+        The answer binds to the `material` fields of `show` (default: all of it):
+        a re-run that only changes other fields keeps any answer already given,
+        while a re-run that changes a material field opens a new request, and the
+        old one leaves the queue unanswered. Likewise a request leaves the queue
+        when the step stops asking for it.
+
+        With `timeout`, the outcome is "timed_out" if the deadline passes first.
+        The deadline is fixed when the step first asks, and an answer arriving
+        after it is ignored.
+
+            decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"),
+                                          queue="refunds", timeout=timedelta(hours=4))
+            if decision.outcome == "edited":
+                remedy = Remedy.model_validate(decision.edited)
+
+        Raises UsageError if one step asks the same `name` twice with different
+        material."""
         self._no_check("ask for approval")
         return _Approval(self, name, show, material, queue, timeout)
 
@@ -511,8 +603,22 @@ class Ctx:
     def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: type[T]) -> Pending[T]: ...
 
     def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: Any = None) -> Pending[Any]:
-        """Starts (or joins) a case of another workflow and waits for its result,
-        parsed into `output`."""
+        """Starts, or joins, the case `key` of another workflow. Await it for the
+        child's result: the output of the step that called `ctx.finish()`,
+        validated into `output`.
+
+        The child case is shared: every parent that starts the same (workflow,
+        key) waits on one case, so key children by what makes them the same work.
+        Parents must pass equal `input`. A child that fails or never finishes
+        keeps the parent waiting.
+
+            verdict = await ctx.child(fraud_review, ev.customer_id, FraudInput(customer_id=ev.customer_id),
+                                      output=FraudVerdict)
+
+        The child must be allowed by `Workflow(children=...)` (default: every
+        other workflow of the endpoint), or awaiting raises UsageError. It also
+        raises UsageError if one step starts the same child twice with different
+        input."""
         self._no_check("start a child")
         name = workflow if isinstance(workflow, str) else workflow.name
         return _Child(self, name, row_id_text(key), input, output)
@@ -532,31 +638,62 @@ class Ctx:
     def all(self, *items: Pending[Any] | None) -> Pending[tuple[Any, ...]]: ...
 
     def all(self, *items: Pending[Any] | None) -> Pending[tuple[Any, ...]]:
-        """Awaits several things in one round. None entries pass through as None."""
+        """Awaits several Pendings at once and returns their results as a tuple, in
+        order. None entries pass through as None, which suits optional calls.
+
+        Awaiting them one by one would issue them one round at a time. Through
+        `ctx.all`, every unanswered call is issued in the same round, so they run
+        in parallel:
+
+            intent, tracking = await ctx.all(
+                ctx.model(prompt, output=Intent),
+                ctx.tool(track, order.tracking_no) if order.tracking_no else None,
+            )
+
+        Every item is looked up before anything is raised. If any item waits, the
+        whole waits. Otherwise the first error, in item order, is raised."""
         return _All(self, items)
 
-    # -- time ----------------------------------------------------------------------
-
     def sleep(self, duration: timedelta, *, name: str) -> Pending[None]:
-        """Waits `duration` from the first time this step reached this sleep."""
+        """Waits `duration`, counted from the first time this step reached the sleep
+        named `name`. Re-runs do not push the deadline back. `name` must be unique
+        within the step.
+
+            await ctx.sleep(timedelta(days=3), name="follow-up")
+        """
         self._no_check("sleep")
         return _Sleep(self, name, None, duration)
 
     def sleep_until(self, when: datetime, *, name: str) -> Pending[None]:
-        """Waits until `when`, an absolute, timezone-aware time (usually taken from data)."""
+        """Waits until `when`, an absolute, timezone-aware time, usually taken from
+        data. Unlike `sleep`, a re-run that computes a different `when` moves the
+        deadline. Raises UsageError for a naive datetime."""
         self._no_check("sleep")
         return _Sleep(self, name, when, None)
 
-    # -- effects ---------------------------------------------------------------------
-
     def act(self, action: Action[A], args: A | Mapping[str, Any], *,
             supersedes: FailedEffect[Any] | EffectHandle | None = None) -> EffectHandle:
-        """Declares an effect and returns at once. The gate admits it later.
-        `args` is the action's args type, or a mapping validated into it.
+        """Declares an effect of `action` and returns its handle at once. Nothing
+        runs here: the effect waits for the gate, which admits it once it has been
+        declared continuously for the action's settle window and no pause, check,
+        budget or conflict holds it. Only then does the action body run.
+
+        `args` is the action's args type, or a mapping validated into it. Its
+        identity is (action, args): re-declaring the same effect on a replay is a
+        no-op, and an effect is not scoped to a case, so two cases declaring equal
+        args under one key share one effect. A step that stops declaring an
+        effect before admission withdraws it. Different args under the same
+        `key=` fields are a conflict, held for an operator.
+
+            ctx.act(notify, notice)  # fire and forget
+            await ctx.confirmed(ctx.act(refund, Refund(order_id=o, amount_cents=4000)))  # wait for it
 
         `supersedes=` (a FailedEffect or EffectHandle) deliberately re-issues a
-        failed effect: the new one gets the next issue, so a fresh idempotency key
-        the target will not dedupe away, and the failed one gives up its key."""
+        failed effect: the new one gets the next issue, so a fresh idempotency
+        key the target will not dedupe away, and the failed one gives up its key.
+
+        Raises UsageError if the args lack a `key=` field or do not serialize to
+        an object."""
         self._no_check("declare an effect")
         tp = action.args_type
         args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else action.decode_args(to_identity_json(args))
@@ -585,17 +722,31 @@ class Ctx:
         return EffectHandle(effect_id=eid, action=action.name, issue=issue)
 
     def confirmed(self, effect: EffectHandle, *, timeout: timedelta | None = None) -> Pending[EffectHandle]:
-        """Waits until the effect is confirmed. Raises an EffectError subclass if it
-        ends in another state, and EffectTimeoutError if the timeout wins."""
+        """Waits until the effect is confirmed and returns its handle. An action with
+        `@action.confirm_when` is confirmed when that check passes, any other once
+        its body succeeds.
+
+        Awaiting raises EffectFailedError, EffectUnknownError or
+        EffectSupersededError if the effect ends in that state instead, and, with
+        `timeout`, EffectTimeoutError if the deadline passes first. All are
+        EffectErrors:
+
+            try:
+                await ctx.confirmed(ctx.act(rebook, args))
+            except EffectError as e:
+                return {"action": "rebook_failed", "state": e.state}
+        """
         return _Confirm(self, effect, timeout)
 
-    # -- the case ----------------------------------------------------------------------
-
     def finish(self) -> None:
-        """Ends the case once this step returns: no more re-runs, timers or refreshes."""
+        """Ends the case once this step returns: no more re-runs, timers or
+        refreshes. The step's return value becomes the case's result
+        (`Client.result`, and what `ctx.child` returns to a parent). A step that
+        suspends or fails after calling it does not end the case."""
         self._no_check("finish a case")
         self._finished = True
 
     def log(self, msg: str, *, level: LogLevel = "info", **fields: Any) -> None:
-        """Logged once per recorded emission, not once per round."""
+        """Records a log line with structured `fields`. It is kept once per recorded
+        run, not once per round or replay, so it is safe to log from replayed code."""
         self._logs.append(LogEntry(level=level, msg=msg, fields=to_json(fields)))

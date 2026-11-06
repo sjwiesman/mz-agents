@@ -26,6 +26,8 @@ from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 
 
 def load_manifest(source: str) -> Manifest:
+    """Reads a manifest from an endpoint URL (sending $MZ_AGENTS_SECRET as a bearer token if set), a manifest
+    JSON file, or a protocol fixture file of kind "manifest"."""
     if source.startswith(("http://", "https://")):
         req = urllib.request.Request(source.rstrip("/") + "/manifest", headers={PROTOCOL_HEADER: "0"})
         if token := os.environ.get("MZ_AGENTS_SECRET"):
@@ -108,6 +110,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
 
 def _model(spec: str):
+    """Parses `ALIAS@VERSION=module:attr`. A class, or a callable without `complete`, is called with no
+    arguments to make the backend. The working directory is put on sys.path for the import."""
     import importlib
     import inspect
 
@@ -127,6 +131,7 @@ def _model(spec: str):
 
 
 def _claude(spec: str):
+    """Parses `ALIAS[=MODEL[@EFFORT]]`, defaulting to DEFAULT_MODEL at medium effort."""
     from mz_agents.runtime.anthropic_backend import DEFAULT_MODEL, claude
 
     alias, _, rest = spec.partition("=")

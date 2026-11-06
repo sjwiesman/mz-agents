@@ -21,7 +21,8 @@ cannot drift from production semantics.
 Time is compressed instead of faked: Materialize's clock cannot be stopped, so
 every duration the SDK uses (settle windows, sleeps, timeouts, fresh_for, budget
 windows) is multiplied by `time_scale` (default 1/600: ten minutes take one
-second). `advance(by)` waits for the scaled duration, then settles.
+second). `advance(by)` waits for the scaled duration, then settles. Absolute
+times are not scaled: `ctx.sleep_until` waits for the real wall-clock time.
 
 World relations are created from the workflows' declarations: the key column as
 text, every other column as jsonb.
@@ -76,12 +77,16 @@ def _url_for(url: str, db: str) -> str:
 
 
 class Table:
-    """A world relation of a Simulation: insert, update and delete its rows."""
+    """A world relation of a Simulation, from `sim.table(view)` or `sim.cases(wf)`:
+    insert, update and delete its rows. Keys are given as Python values and
+    stored as their row-ID text. Every other value is stored as jsonb."""
 
     def __init__(self, sim: Simulation, view: View) -> None:
         self.sim, self.view = sim, view
 
     def insert(self, row: Any) -> None:
+        """Inserts a row, given as a mapping, pydantic model or dataclass. Only the
+        key and declared columns are written: other fields are ignored."""
         data = to_json(row)
         cols = [c for c in data if c == self.view.key or c in self.view.columns]
         vals = [row_id_text(data[c]) if c == self.view.key else Jsonb(data[c]) for c in cols]
@@ -89,6 +94,7 @@ class Table:
                       f"VALUES ({', '.join(['%s'] * len(cols))})", vals)
 
     def update(self, key: Any, **fields: Any) -> None:
+        """Sets `fields` on the row with this key (any key, for a single-row view)."""
         sets = ", ".join(f"{ident(c)} = %s" for c in fields)
         params: list[Any] = [Jsonb(to_json(v)) for v in fields.values()]
         where = "" if self.view.key is None else f" WHERE {ident(self.view.key)} = %s"
@@ -97,6 +103,8 @@ class Table:
         self.sim._sql(f"UPDATE {relation(self.view.relation)} SET {sets}{where}", params)
 
     def delete(self, key: Any) -> None:
+        """Deletes the row with this key (the row, for a single-row view). Deleting
+        a case row cancels the case."""
         if self.view.key is None:
             self.sim._sql(f"DELETE FROM {relation(self.view.relation)}")
         else:
@@ -105,19 +113,26 @@ class Table:
 
 
 class ModelScript:
-    """Scripted model answers, matched by the call's output type."""
+    """Scripted model answers, as `sim.model`, matched by the call's output type.
+    A call no rule matches fails, so the step sees ModelError."""
 
     def __init__(self) -> None:
         self._rules: list[tuple[Any, Any]] = []
         self.requests: list[ModelCallRequest] = []
 
     def on(self, output: Any, reply: Any) -> None:
-        """Answer calls whose `output=` is `output` (use `str` for text calls) with
-        `reply`, or with `reply(request)` if it is callable. Later rules win."""
+        """Answers calls whose `output=` is `output` (use `str` for text calls) with
+        `reply`, or with `reply(request)` if it is callable. Later rules win.
+
+            sim.model.on(Intent, Intent(kind="damaged", claims=[]))
+            sim.model.on(str, lambda req: "Dear customer, ...")
+        """
         self._rules.insert(0, (output, reply))
 
     def calls(self, output: Any = None) -> list[ModelCallRequest]:
-        """The requests actually sent (after memoization), optionally for one output type."""
+        """The requests that reached the model, optionally for one output type.
+        Replays answered from the ledger are not included, so this counts what a
+        workflow actually paid for."""
         if output is None:
             return list(self.requests)
         return [r for r in self.requests if self._matches(output, r)]
@@ -138,7 +153,8 @@ class ModelScript:
 
 
 class ToolScript:
-    """A tool's scripted body: what it returns or raises, and what it was called with."""
+    """A tool's scripted body, from `sim.tool(tool)`: what it returns or raises,
+    and what it was called with. Unscripted, it returns None."""
 
     def __init__(self, tool: Tool) -> None:
         self.tool = tool
@@ -147,14 +163,18 @@ class ToolScript:
         self.log: list[tuple] = []
 
     def returns(self, value: Any) -> ToolScript:
+        """Each call returns `value`, or `value(*args)` if it is callable."""
         self._result, self._error = value, None
         return self
 
     def raises(self, error: Exception) -> ToolScript:
+        """Each call raises `error`. PermanentError is recorded at once, and anything
+        else is retried per the tool's Retry policy first."""
         self._error = error
         return self
 
     def calls(self) -> list[tuple]:
+        """The positional args of every call that reached the body, retries included."""
         return list(self.log)
 
     async def _run(self, *args: Any) -> Any:
@@ -165,8 +185,13 @@ class ToolScript:
 
 
 class ActionScript:
-    """An action's scripted body: whether it succeeds, fails or has an unknown
-    outcome, and what the target received."""
+    """An action's scripted body, from `sim.action(action)`: whether it succeeds,
+    fails or has an unknown outcome, and what the target received. Unscripted,
+    every call succeeds.
+
+        sim.action(refund).succeeds(lambda r: sim.table(payments).update(r.order_id, refunded_cents=r.amount_cents))
+        sim.action(send_email).fails()
+    """
 
     def __init__(self, sim: Simulation, action: Action) -> None:
         self.sim, self.action = sim, action
@@ -175,17 +200,20 @@ class ActionScript:
         self.log: list[tuple[Any, str]] = []
 
     def succeeds(self, apply: Callable[[Any], Any] | None = None) -> ActionScript:
-        """Each call succeeds. `apply(args)` writes the effect's consequence into the
-        world (for example with sim.table(...)), which is how a confirmed check
-        or a CDC-driven read sees it."""
+        """Each call succeeds. `apply(args)`, sync or async, writes the effect's
+        consequence into the world (for example with sim.table(...)), which is
+        how a `confirm_when` check or a later read sees it."""
         self._outcome, self._apply = "ok", apply
         return self
 
     def fails(self, *, permanent: bool = True) -> ActionScript:
+        """Each call fails: with PermanentError, so the effect fails at once, or with
+        `permanent=False` transiently, so it is retried per its Retry policy."""
         self._outcome = "permanent" if permanent else "retryable"
         return self
 
     def unknown(self) -> ActionScript:
+        """Each call raises OutcomeUnknownError."""
         self._outcome = "unknown"
         return self
 
@@ -194,7 +222,9 @@ class ActionScript:
         return [a for a, _ in self.log]
 
     def applied(self) -> list[Any]:
-        """What the target actually did: successful calls, one per idempotency key."""
+        """What the target did, as a deduplicating target would: the args of each
+        distinct idempotency key called. Judged by the current script, so it is
+        [] unless the action is scripted to succeed."""
         seen: dict[str, Any] = {}
         for args, key in self.log:
             seen.setdefault(key, args)
@@ -215,6 +245,20 @@ class ActionScript:
 
 
 class Simulation:
+    """Runs workflows on the real engine and runtime, for tests. See the module
+    docstring for an example.
+
+    Serves `workflows` with `actions` and `tools`, whose bodies are replaced by
+    scripts (`sim.action`, `sim.tool`). Every model alias in `model_aliases` is
+    answered by `sim.model`. `url` is the Materialize to use (default: $MZ_URL,
+    else a local one). The Simulation creates a scratch database there with
+    the world relations and the engine, and drops it on `close`. Use it as a
+    context manager.
+
+    Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call
+    `settle` or `advance` before asserting on what the workflows did.
+    """
+
     def __init__(self, *workflows: Workflow, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
                  url: str | None = None, time_scale: float = 1 / 600, model_aliases: Sequence[str] = ("default",)
                  ) -> None:
@@ -278,8 +322,6 @@ class Simulation:
         with scaled(self.time_scale):
             await self.runtime.run()
 
-    # -- setup -------------------------------------------------------------------
-
     def _create_world(self, workflows: Sequence[Workflow]) -> None:
         for v in world_views(workflows):
             if "." in v.relation:
@@ -296,37 +338,43 @@ class Simulation:
         with self._lock:
             return self.conn.execute(stmt, params).fetchall()
 
-    # -- the world ------------------------------------------------------------------
-
     def table(self, view: View) -> Table:
+        """The world relation of `view`, to insert, update and delete rows."""
         return Table(self, self._views[view.relation])
 
     def cases(self, workflow: Workflow) -> Table:
+        """The case relation of `workflow`: inserting a row starts a case, deleting
+        it cancels the case. Raises ValueError if the workflow has none."""
         view = workflow.case_view()
         if view is None:
             raise ValueError(f"{workflow.name} has no case relation")
         return Table(self, view)
 
     def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> None:
+        """Starts a case of a workflow whose cases come from code (as Client.start)."""
         check_case_id(case_id)
         self._sql("INSERT INTO started VALUES (%s, %s, %s, now())",
                   [name_of(workflow), case_id, None if input is None else Jsonb(to_json(input))])
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
+        """Sends an event to a case (as Client.send)."""
         self._sql("INSERT INTO events VALUES (%s, %s, %s, %s, now())",
                   [name_of(workflow), case_id, name, Jsonb(to_json(payload))])
 
     def tool(self, tool: Tool) -> ToolScript:
+        """The script of a served tool."""
         return self._tools[tool.name]
 
     def action(self, action: Action) -> ActionScript:
+        """The script of a served action."""
         return self._actions[action.name]
 
-    # -- time -------------------------------------------------------------------------
-
     def settle(self, timeout: timedelta = timedelta(seconds=30)) -> None:
-        """Runs until nothing is due, open, eligible or in flight. Effects still in
-        their settle window, and timers not yet due, wait for advance().
+        """Waits until the runtime has nothing left to do: no step due, no call
+        open, no effect eligible or in flight. Effects still in their settle
+        window, and timers not yet due, wait for `advance`. Raises TimeoutError
+        after `timeout` (real time), and re-raises the runtime's error if it
+        crashed.
 
         Each check first takes a logical time after every write committed so far
         and waits until every subscription has passed it, so a check never misses
@@ -359,13 +407,15 @@ class Simulation:
         return self.runtime.busy()
 
     def advance(self, by: timedelta) -> None:
-        """Lets `by` of (scaled) time pass, then settles."""
+        """Lets `by` pass, scaled by `time_scale`, then settles. Use it to get past
+        settle windows, sleeps and timeouts:
+
+            sim.advance(timedelta(minutes=10))  # one second at the default scale
+        """
         target = time.time() + by.total_seconds() * self.time_scale
         while self._now() < target * 1000:
             time.sleep(0.05)
         self.settle()
-
-    # -- inspection ----------------------------------------------------------------------
 
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
         """How the case ended, or None while it is still running (as Client.result)."""
@@ -374,20 +424,22 @@ class Simulation:
         return CaseResult(*rows[0]) if rows else None
 
     def output(self, workflow: Workflow | str, case_id: str, step: str) -> Any:
-        """The latest done output of one step of a case, or None."""
+        """The output of the latest done run of one step of a case, as JSON, or None
+        if the step has not completed."""
         rows = self._query("SELECT output FROM latest WHERE workflow = %s AND case_id = %s AND step = %s "
                            "AND status = 'done'", [name_of(workflow), case_id, step])
         return rows[0][0] if rows else None
 
     def approvals(self, queue: str | None = None) -> list[ApprovalRequest]:
-        """The live review queue, optionally of one queue, by case (as Client.approvals)."""
+        """The open approval requests, of every queue or of `queue`, ordered by case
+        and name (as Client.approvals)."""
         where, params = ("", []) if queue is None else (" WHERE queue = %s", [queue])
         rows = self._query(f"SELECT {APPROVAL_COLUMNS} FROM approvals{where} ORDER BY case_id, name", params)
         return [ApprovalRequest(*r) for r in rows]
 
     def respond(self, approval: ApprovalRequest | str, outcome: Response, *, approver: str = "sim",
                 note: str | None = None, edited: Any = None, shown: Any = None) -> None:
-        """Answers an approval (as Client.respond)."""
+        """Answers an approval request (as Client.respond, with approver "sim")."""
         check_response(outcome)
         self._sql("INSERT INTO approval_responses (fingerprint, outcome, note, approver, shown, edited, at) "
                   "VALUES (%s, %s, %s, %s, %s, %s, now())",
@@ -408,6 +460,7 @@ class Simulation:
         return [{"effect_id": r[0], "args": r[1], "status": r[2]} for r in rows]
 
     def close(self) -> None:
+        """Stops the runtime and drops the scratch database."""
         # Let the runtime shut down (and close its connections) before stopping the loop.
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
         self._loop.call_soon_threadsafe(self._loop.stop)

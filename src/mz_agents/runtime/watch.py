@@ -26,6 +26,10 @@ log = logging.getLogger("mz_agents.runtime")
 
 
 class Watcher:
+    """Follows `SUBSCRIBE (select)` on its own connection. `rows` counts each row's multiplicity at
+    `frontier - 1`. `run` returns or raises when the subscription ends, for example when a deploy drops the
+    view."""
+
     def __init__(self, db: Database, name: str, select: str) -> None:
         self.db = db
         self.name = name
@@ -67,6 +71,13 @@ class Watcher:
 
 
 class WorkQueue:
+    """Dispatches the watcher's rows to `handler`, keyed by `key(row)`, at most `concurrency` at a time.
+
+    A handler that raises is retried after an exponential backoff starting at `backoff` seconds, capped at a
+    minute. A row is dispatched again only while it is still in the view once the watcher has passed the
+    logical time read after its handler finished, so a handler must leave its row's view or be safe to
+    repeat."""
+
     def __init__(
         self,
         name: str,

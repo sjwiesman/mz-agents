@@ -1,8 +1,7 @@
-"""Cross-message checks the runtime applies to every /invoke response (§5, §7).
+"""Cross-message checks the runtime applies to every /invoke response.
 
-Model validators cover one message at a time. These checks need the request and
-the manifest too. Any problem is a protocol error: the runtime records nothing
-and alerts (§9).
+Model validators cover one message at a time. These checks need the request and the manifest too. Any problem
+is a protocol error: the runtime records nothing for the invocation and alerts.
 """
 
 from __future__ import annotations
@@ -13,7 +12,12 @@ from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Manifest, M
 
 
 def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeResponse) -> list[str]:
-    """Returns every problem found. An empty list means the response may be recorded."""
+    """Checks `response` against the `request` it answers and the endpoint's `manifest`.
+
+    Recomputes every call fingerprint, approval fingerprint, effect key and effect ID, and checks that the
+    workflow declares each tool, action and child it uses, that model versions match the request and that
+    each effect's predicted writes match its action's declared writes and were read first. Returns every
+    problem found as a message. An empty list means the response may be recorded."""
     problems: list[str] = []
     wf = manifest.workflow(request.workflow)
     if wf is None:
@@ -30,7 +34,7 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
             problems.append(f"needs names keys already in the snapshot: {known}")
         return problems
 
-    # Every read must have been answered by the snapshot; otherwise it was a needs.
+    # Every read must have been answered by the snapshot. Otherwise the answer should have been `needs`.
     for r in response.reads:
         if not snap.knows(r.key):
             problems.append(f"read {r.key} is not in the snapshot")
@@ -78,7 +82,8 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
             problems.append(f"effect id {e.effect_id} != recomputed {eid}")
         if action.budget is not None and action.budget.value_limit is not None and e.value is None:
             problems.append(f"effect {e.effect_id}: {e.action} has a value budget but the effect carries no value")
-        # §7.4: one predicted write per declared write, and its base is a premise.
+        # One predicted write per declared write, and its base value must be a read (a premise), so a change to
+        # it before admission rolls the run back.
         expected = {row_key(w.relation, row_id_text(e.args.get(w.key_arg)), w.field) for w in action.writes}
         got = {w.key for w in response.writes if w.effect_id == e.effect_id}
         if got != expected:

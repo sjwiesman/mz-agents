@@ -27,7 +27,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
 class ModelRefused(Exception):
-    """The model (and any fallback) declined the request."""
+    """The model, and any fallback, declined the request."""
 
 
 class ModelTruncated(Exception):
@@ -35,8 +35,8 @@ class ModelTruncated(Exception):
 
 
 def strict_schema(schema: Any) -> Any:
-    """A JSON schema as structured outputs expects it: every object closed to
-    properties it does not name (`additionalProperties: false`)."""
+    """A JSON schema as structured outputs expects it: every object schema that does not set
+    `additionalProperties` is closed with `additionalProperties: false`. Returns a copy."""
     if isinstance(schema, dict):
         out = {k: strict_schema(v) for k, v in schema.items()}
         if out.get("type") == "object" or "properties" in out:
@@ -48,11 +48,13 @@ def strict_schema(schema: Any) -> Any:
 
 
 def to_messages(messages: list[Any]) -> tuple[str | None, list[dict]]:
-    """SDK messages -> (system, Messages API messages).
+    """Converts SDK messages to `(system, messages)` for the Messages API.
 
-    Leading `system` messages become the system prompt. `user` and `assistant`
-    pass through. Any other role (an agent loop's `tool` results, say) becomes a
-    user turn labelled with its role, so the model sees it as context.
+    A bare string is a user message. Leading `system` messages become the system prompt (None when there are
+    none). `user` and `assistant` pass through. Any other role, including a `system` message after the first
+    turn or an agent loop's `tool` results, becomes a user turn labelled with its role, so the model sees it
+    as context. The API requires the first turn to be the user's, so a placeholder user turn is prepended
+    when needed.
     """
     system: list[str] = []
     out: list[dict] = []
@@ -75,7 +77,10 @@ def to_messages(messages: list[Any]) -> tuple[str | None, list[dict]]:
 class AnthropicModel:
     """Answers model calls with Claude.
 
-    Per-call `params` may set `effort` and `max_tokens`. Other params are ignored.
+    Per-call `params` may set `effort` and `max_tokens`. Other params are ignored. `complete` returns the
+    parsed JSON answer when the request has an `output_schema`, else the text. It raises ModelRefused or
+    ModelTruncated for those stop reasons and lets API errors propagate. The caller records any of them as
+    the call's error.
     """
 
     def __init__(self, model: str = DEFAULT_MODEL, *, effort: str = "medium", max_tokens: int = 16000,
@@ -114,6 +119,6 @@ class AnthropicModel:
 
 
 def claude(alias: str = "default", model: str = DEFAULT_MODEL, *, effort: str = "medium", **kwargs: Any) -> Model:
-    """A runtime Model for Claude. The version names the model and effort, so
-    changing either makes recorded answers miss the ledger."""
+    """A runtime Model for Claude under `alias`. Its version is `<model>@<effort>`, so changing either makes
+    recorded answers miss the ledger. Other keyword arguments go to AnthropicModel."""
     return Model(alias, f"{model}@{effort}", AnthropicModel(model, effort=effort, **kwargs))

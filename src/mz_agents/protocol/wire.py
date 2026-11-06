@@ -1,4 +1,4 @@
-"""JSON on the wire and in Materialize (protocol §3.1).
+"""JSON on the wire and in Materialize.
 
 Materialize's `numeric` is arbitrary precision, so a JSON number with a fraction
 or an exponent is parsed as a `Decimal`, never as a float, and written back with
@@ -14,12 +14,13 @@ from typing import Any
 
 
 def loads(text: str | bytes) -> Any:
+    """Parses JSON, reading every number with a fraction or exponent as a Decimal."""
     return json.loads(text, parse_float=Decimal)
 
 
 def dumps(value: Any) -> str:
-    """Compact JSON. A Decimal is written as its exact number text; NaN and the
-    infinities have no JSON form and raise ValueError."""
+    """Compact JSON, with keys in their given order. A Decimal is written as its exact number text. NaN and
+    the infinities have no JSON form and raise ValueError."""
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError(f"{value} has no JSON form")

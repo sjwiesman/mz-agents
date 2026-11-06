@@ -1,8 +1,8 @@
-"""Wire types for the runtime ↔ SDK protocol, version 0 (docs/protocol.md).
+"""Wire types for the runtime/SDK protocol, version 0.
 
-Every model forbids unknown fields and is immutable. Validators enforce the
-structural rules of the spec. Rules that need more than one message (identity
-recomputation, snapshot coverage) live in `verify.py`.
+Every model forbids unknown fields and is immutable. Validators enforce the structural rules a single message
+must satisfy. Rules that need more than one message (identity recomputation, snapshot coverage) live in
+`verify.py`.
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ Ms = Annotated[int, Field(ge=0, description="Milliseconds, or an mz_timestamp in
 Name = Annotated[str, Field(min_length=1)]
 Fingerprint = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 # A JSON value as wire.loads parses it: a number with a fraction or exponent is a
-# Decimal, so Materialize's numeric survives exactly (§3.1). pydantic's smart
-# unions keep each member's exact type (bool stays bool, Decimal stays Decimal).
+# Decimal, so Materialize's numeric survives exactly. pydantic's smart unions keep
+# each member's exact type (bool stays bool, Decimal stays Decimal).
 JsonValue = TypeAliasType(
     "JsonValue", "Union[None, bool, int, float, Decimal, str, list[JsonValue], dict[str, JsonValue]]")
 JsonObject = dict[str, JsonValue]
@@ -49,11 +49,6 @@ def _unique(items: list, what: str) -> None:
         if item in seen:
             raise ValueError(f"duplicate {what} {item!r}")
         seen.add(item)
-
-
-# --------------------------------------------------------------------------
-# Manifest (§4)
-# --------------------------------------------------------------------------
 
 
 class SdkInfo(_Model):
@@ -286,12 +281,10 @@ class Manifest(_Model):
         return next((t for t in self.tools if t.name == name), None)
 
 
-# --------------------------------------------------------------------------
-# /invoke (§5)
-# --------------------------------------------------------------------------
-
-
 class Snapshot(_Model):
+    """What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.
+    A key in neither is unknown, and a step that touches it answers `needs`."""
+
     values: dict[str, JsonValue] = {}
     absent: list[str] = []
 
@@ -332,6 +325,9 @@ class InvokeRequest(_Model):
 
 
 class Read(_Model):
+    """A key the step read. `fire_at` is set exactly on after:/before:/race: keys, `ref` (the raced key)
+    exactly on race: keys."""
+
     key: Name
     fire_at: Ms | None = None
     ref: Name | None = None
@@ -435,6 +431,13 @@ Status = Literal["needs", "pending", "done", "failed"]
 
 
 class InvokeResponse(_Model):
+    """The result of one round of one step.
+
+    `needs` carries only `missing`, the keys to fetch at the same `read_at` before the next round. `pending`,
+    `done` and `failed` are recorded as a run. `output` and `finished` go with `done` only, `error` with
+    `failed` only, and a failed run records only its reads and logs. Every emitted call or approval must
+    be awaited through a `result:<fingerprint>` read or race ref."""
+
     protocol: Version
     status: Status
     missing: list[str] = []
@@ -497,11 +500,6 @@ class InvokeResponse(_Model):
         return self
 
 
-# --------------------------------------------------------------------------
-# /tool and /act (§8)
-# --------------------------------------------------------------------------
-
-
 class ToolRequest(_Model):
     protocol: Version
     workflow: Name
@@ -513,6 +511,8 @@ class ToolRequest(_Model):
 
 
 class ActRequest(_Model):
+    """One attempt of an admitted effect. In protocol 0 the idempotency key is the effect ID."""
+
     protocol: Version
     workflow: Name
     action: Name
@@ -551,12 +551,10 @@ TOOL_RESPONSE = TypeAdapter(ToolResponse)
 ACT_RESPONSE = TypeAdapter(ActResponse)
 
 
-# --------------------------------------------------------------------------
-# HTTP errors (§2)
-# --------------------------------------------------------------------------
-
-
 class HttpErrorInfo(_Model):
+    """The body of a non-2xx endpoint response. `supported` lists the accepted protocol versions on a
+    `protocol_version` error."""
+
     type: Literal[
         "protocol_version", "bad_request", "not_found", "code_version", "unauthorized"
     ]

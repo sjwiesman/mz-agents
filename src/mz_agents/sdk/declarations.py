@@ -1,4 +1,10 @@
-"""Declaring workflows, views, steps, actions and tools."""
+"""Declaring workflows, views, steps, actions and tools.
+
+Everything here is declarative: building a Workflow, decorating an action or a
+tool, and binding views runs no workflow code. An `Endpoint` collects the
+declarations into the manifest the runtime deploys from. Calling a Step, Action
+or Tool object runs its body directly, which is how unit tests exercise them.
+"""
 
 from __future__ import annotations
 
@@ -32,7 +38,7 @@ from mz_agents.protocol.models import Idempotent as IdempotentDecl
 from mz_agents.protocol.models import NotIdempotent as NotIdempotentDecl
 from mz_agents.sdk.errors import UsageError
 from mz_agents.sdk.jsonable import fields_of, from_json, json_schema
-from mz_agents.sdk.timescale import ms  # durations scale under Simulation
+from mz_agents.sdk.timescale import ms  # Durations scale under Simulation.
 
 if TYPE_CHECKING:
     from mz_agents.sdk.ctx import Ctx
@@ -46,7 +52,7 @@ _UNTYPED: Any = inspect.Parameter.empty
 
 def _hints(fn: Callable) -> dict[str, Any]:
     """The function's resolved annotations. Called when a type is first needed,
-    so annotations may name types defined later in the module; one that still
+    so annotations may name types defined later in the module. One that still
     cannot be resolved is an error, not a silently untyped parameter."""
     try:
         return typing.get_type_hints(fn)
@@ -64,11 +70,13 @@ async def _maybe_await(result: Any) -> Any:
     return await result if inspect.isawaitable(result) else result
 
 
-# --- Policies -------------------------------------------------------------------
-
-
 @dataclass(frozen=True, kw_only=True)
 class Retry:
+    """How a tool call or an action attempt is retried: at most `max_attempts`
+    attempts in all (1 means no retry), waiting `backoff` before the second and
+    twice as long before each later one. An action reuses its idempotency key on
+    every retry."""
+
     max_attempts: int = 1
     backoff: timedelta = timedelta(0)
 
@@ -78,7 +86,13 @@ class Retry:
 
 @dataclass(frozen=True, kw_only=True)
 class Idempotent:
-    """The target deduplicates by idempotency key for `ttl`, so retries are safe."""
+    """The action's target deduplicates requests by idempotency key for at least
+    `ttl`, so retrying is safe.
+
+    An attempt whose outcome is unknown is retried with the same key while
+    within `ttl` of the first attempt, and only then becomes `unknown`. A body
+    exception that is not one of RetryableError, PermanentError or
+    OutcomeUnknownError counts as retryable."""
 
     ttl: timedelta
 
@@ -88,7 +102,12 @@ class Idempotent:
 
 @dataclass(frozen=True)
 class NotIdempotent:
-    """Never retried after an unknown outcome; it goes to an operator."""
+    """The action's target cannot deduplicate requests. The default.
+
+    An attempt whose outcome is unknown is never retried: the effect becomes
+    `unknown` and goes to an operator. A body exception that is not one of
+    RetryableError, PermanentError or OutcomeUnknownError counts as unknown.
+    RetryableError is still retried."""
 
     def decl(self) -> NotIdempotentDecl:
         return NotIdempotentDecl(kind="not_idempotent")
@@ -96,7 +115,8 @@ class NotIdempotent:
 
 @dataclass(frozen=True)
 class Rate:
-    """At most `count` admissions per `per`: `Rate(10, per=timedelta(seconds=1))`."""
+    """At most `count` admissions per sliding window `per`, for `Budget(rate=...)`:
+    `Rate(10, per=timedelta(seconds=1))`."""
 
     count: int
     per: timedelta
@@ -104,11 +124,18 @@ class Rate:
 
 @dataclass(frozen=True, kw_only=True)
 class Budget:
-    """Limits shared by every effect of an action, across all cases and workflows.
+    """Limits on how fast an action's effects are admitted, shared by every effect
+    of the action across all cases and workflows. An effect over budget waits at
+    the gate until older spend leaves the window. Nothing fails.
 
-    rate         a Rate
-    value        args -> the effect's value, e.g. lambda r: r.amount_cents
-    value_limit  the most total value admitted per `window`
+    rate         a Rate: at most that many admissions per window.
+    value        args -> the effect's value, for example `lambda r: r.amount_cents`.
+                 It must be finite.
+    value_limit  the most total value admitted per `window`. Needs `value`.
+
+        @action("payments.refund", key=("order_id",),
+                budget=Budget(rate=Rate(100, per=timedelta(minutes=1)),
+                              value=lambda r: r.amount_cents, value_limit=5_000_000))
     """
 
     rate: Rate | None = None
@@ -127,12 +154,10 @@ class Budget:
             value_limit=self.value_limit, value_ms=None if self.value_limit is None else ms(self.window))
 
 
-# --- Views and cases ----------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class View:
-    """A relation bound for point reads by key. `key=None` binds a single-row relation."""
+    """A relation bound for point reads by key, as `Workflow.view` returns it.
+    `key=None` binds a single-row relation."""
 
     relation: str
     key: str | None
@@ -149,16 +174,23 @@ class CaseSource:
     columns: tuple[str, ...]
 
 
-# --- Actions and tools ----------------------------------------------------------------
-
-
 @dataclass(frozen=True, kw_only=True)
 class Writes:
-    """A predicted world write of an action (protocol §7.4).
+    """A predicted world write of an action: the value one field will hold once
+    the action has happened, for `@action(writes=[...])`.
 
-    `value(current, args)` returns `field`'s value once the action has happened,
-    given its current value (None if absent) and the action's args. The row is
-    the one of `view` keyed by the args field `key_arg`.
+    The row is the one of `view` keyed by the args field `key_arg`.
+    `value(current, args)` returns `field`'s new value, given its current value
+    (None if absent) and the action's args.
+
+        Writes(view=payments, key_arg="order_id", field="refunded_cents",
+               value=lambda current, r: (current or 0) + r.amount_cents)
+
+    Declaring the effect reads `field`, so a change to it before admission
+    re-runs the step. Once the effect is admitted, reads of the field see the
+    prediction until the source itself changes it, so a step that re-runs
+    before the source catches up sees the world as the action leaves it rather
+    than acting again. The prediction is dropped if the effect fails.
     """
 
     view: View
@@ -171,8 +203,9 @@ class Writes:
 
 
 class Action(Generic[A]):
-    """A side effect. Steps declare it with `ctx.act`; the body runs only after
-    admission. Calling the action runs its body directly, for tests."""
+    """A side effect, declared with `@action(...)`. Steps declare effects of it with
+    `ctx.act`, and the body runs only after the gate admits one. Calling the
+    action runs its body directly, for tests."""
 
     def __init__(self, fn: Callable[[A, str], Any], name: str, *, key: Sequence[str], args: Any,
                  settle: timedelta, writes: Sequence[Writes], idempotency: Idempotent | NotIdempotent,
@@ -205,7 +238,7 @@ class Action(Generic[A]):
         return from_json(self.args_type, args)
 
     def with_body(self, fn: Callable[[A, str], Any]) -> Action[A]:
-        """A copy of this action whose body is `fn`."""
+        """A copy of this action whose body is `fn`, for scripting it in tests."""
         c = copy.copy(self)
         c._fn = fn
         return c
@@ -213,19 +246,35 @@ class Action(Generic[A]):
     def confirm_when(self, fn: Callable[[Ctx, A, Attempt], bool | Awaitable[bool]]) -> Callable[..., Any]:
         """`@action.confirm_when`: decides when an executed effect counts as confirmed.
 
-        `fn(ctx, args, attempt) -> bool` reads views (ctx.read only) for proof of
-        this attempt, usually the target system's record of its idempotency key.
-        It is re-evaluated whenever what it read changes; nothing polls. Until it
-        returns True the effect is `executed`, not `confirmed`. Returns `fn`.
+        Without it, an effect is confirmed as soon as its body succeeds. With it,
+        the effect stays `executed` until `fn(ctx, args, attempt)` returns True,
+        and `ctx.confirmed` waits until then. `fn` may only read (`ctx.read`), and
+        looks for proof of this attempt, usually the target system's record of
+        its idempotency key. It is re-evaluated whenever what it read changes.
+        Nothing polls. It must return a bool. Returns `fn`.
+
+            @pay.confirm_when
+            def receipt_settled(ctx: Ctx, args: Payout, attempt: Attempt) -> bool:
+                row = ctx.read(receipts, attempt.idempotency_key, fields=("status",))
+                return row is not None and row.status == "settled"
+
+        The views it reads must be declared by some workflow of the endpoint.
         """
         self._confirm_when = fn
         return fn
 
     def hold_while(self, fn: Callable[[Ctx, A], bool | Awaitable[bool]]) -> Callable[..., Any]:
-        """`@action.hold_while`: a circuit breaker. While `fn(ctx, args) -> bool` is
-        True, matching effects wait at the gate without anyone re-deciding. It fails
-        closed: until it has returned False on current data, the effect is held.
-        Returns `fn`."""
+        """`@action.hold_while`: a circuit breaker. While `fn(ctx, args)` returns True
+        for an effect, the effect waits at the gate, and the step that declared it
+        does not re-run. `fn` may only read (`ctx.read`) and must return a bool.
+        It fails closed: until it has returned False on current data, the effect
+        is held. Returns `fn`.
+
+            @pay.hold_while
+            def bank_down(ctx: Ctx, args: Payout) -> bool:
+                row = ctx.read(health, "bank", fields=("healthy",))
+                return row is None or not row.healthy
+        """
         self._hold_while = fn
         return fn
 
@@ -260,8 +309,32 @@ def action(
     retry: Retry = Retry(),
     budget: Budget | None = None,
 ) -> _ActionDecorator:
-    """Declares an action. The body is `fn(args, idempotency_key)`, sync or async;
-    `args` defaults to the type of its first parameter."""
+    """Declares an action: a side effect steps request with `ctx.act`.
+
+    The decorated body is `fn(args, idempotency_key)`, sync or async, and runs in
+    the endpoint once the gate admits an effect. Pass `idempotency_key` to the
+    target so it can deduplicate retries. The body classifies its own failures
+    by raising RetryableError, PermanentError or OutcomeUnknownError. Any other
+    exception is classified by `idempotency`. Its return value is recorded.
+
+    name         a stable name, unique within the endpoint.
+    key          the args fields that name the business object the effect acts
+                 on. Two effects with equal key fields but different args are a
+                 conflict, held for an operator.
+    args         the args type. Default: the annotation of the body's first
+                 parameter (a pydantic model or dataclass).
+    settle       how long an effect must stay declared before it is admitted, so
+                 a decision that flips back and forth never reaches the target.
+    writes       predicted world writes (see Writes).
+    idempotency  Idempotent(ttl=...) or NotIdempotent() (the default).
+    retry        Retry policy for attempts.
+    budget       a Budget shared by every effect of the action.
+
+        @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
+                idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5))
+        async def refund(args: Refund, idempotency_key: str) -> None:
+            await payments.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
+    """
 
     def wrap(fn: Callable[[Any, str], Any]) -> Action[Any]:
         return Action(fn, name, key=key, args=args, settle=settle, writes=writes, idempotency=idempotency, retry=retry,
@@ -271,8 +344,9 @@ def action(
 
 
 class Tool(Generic[P, R]):
-    """An external read. The body runs in the endpoint on a ledger miss (POST
-    /tool). Calling the tool runs its body directly, for tests."""
+    """An external read, declared with `@tool(...)` and called with `ctx.tool`. The
+    body runs in the endpoint only when the case has no recorded answer for the
+    call. Calling the tool runs its body directly, for tests."""
 
     def __init__(self, fn: Callable[P, Any], name: str, *, version: str, retry: Retry) -> None:
         functools.update_wrapper(self, fn)
@@ -293,7 +367,7 @@ class Tool(Generic[P, R]):
         return _hints(self._fn).get("return", _UNTYPED)
 
     def with_body(self, fn: Callable[P, Any]) -> Tool[P, R]:
-        """A copy of this tool whose body is `fn`."""
+        """A copy of this tool whose body is `fn`, for scripting it in tests."""
         c = copy.copy(self)
         c._fn = fn
         return c
@@ -319,7 +393,18 @@ class _ToolDecorator(Protocol):
 
 
 def tool(name: str, *, version: str = "1", retry: Retry = Retry()) -> _ToolDecorator:
-    """Declares a tool. Bump `version` when its behavior changes, so old answers stop being reused."""
+    """Declares a tool: an external read a step makes with `ctx.tool`.
+
+    The body is sync or async. Its parameters and return annotation define the
+    arguments and result, which must be JSON-able. Tools must be safe to repeat:
+    the body is retried on any exception except PermanentError, which records
+    the error at once. Bump `version` when the body's behavior changes, so
+    answers recorded by the old version stop being reused.
+
+        @tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
+        async def track(tracking_no: str) -> Tracking:
+            return Tracking(status=await carrier.status(tracking_no))
+    """
 
     def wrap(fn: Callable[..., Any]) -> Tool[Any, Any]:
         return Tool(fn, name, version=version, retry=retry)
@@ -327,11 +412,9 @@ def tool(name: str, *, version: str = "1", retry: Retry = Retry()) -> _ToolDecor
     return wrap  # type: ignore[return-value]
 
 
-# --- Workflows and steps ------------------------------------------------------------------
-
-
 class Step:
-    """A step of a workflow. Calling it runs its body directly, for tests."""
+    """A step of a workflow, as `@wf.step` returns it. Calling it runs its body
+    directly, for tests: `await triage(ctx, ticket)`."""
 
     def __init__(self, workflow: Workflow, fn: Callable[..., Any], after: Step | None) -> None:
         functools.update_wrapper(self, fn)
@@ -354,7 +437,8 @@ class Step:
 
 @dataclass(frozen=True)
 class Attempt:
-    """The admitted effect a `confirm_when` check looks for proof of."""
+    """The admitted effect a `confirm_when` check looks for proof of.
+    `idempotency_key` is the key the action body was given."""
 
     effect_id: str
     idempotency_key: str
@@ -366,7 +450,8 @@ EffectState = Literal["admitted", "attempting", "executed", "confirmed"]
 @dataclass(frozen=True)
 class CommittedEffect(Generic[A]):
     """An effect already admitted, as a revisit handler sees it. `args` are
-    decoded to the action's args type when the endpoint serves the action."""
+    decoded to the action's args type when the endpoint serves the action, and
+    left as JSON otherwise."""
 
     effect_id: str
     action: str
@@ -376,15 +461,17 @@ class CommittedEffect(Generic[A]):
 
 @dataclass(frozen=True)
 class Revisit:
-    """What a revisit handler receives: the step's admitted effects it no longer declares."""
+    """What a `@wf.revisit` handler receives: the step's admitted effects that its
+    latest run no longer declares."""
 
     effects: list[CommittedEffect[Any]]
 
 
 @dataclass(frozen=True)
 class FailedEffect(Generic[A]):
-    """What an on_effect_failed handler receives. Pass it as `supersedes=` to
-    re-issue the effect under a fresh idempotency key."""
+    """What an `@wf.on_effect_failed` handler receives. `error` is the failure's
+    message, and `issue` counts earlier re-issues (0 for the original). Pass it
+    as `supersedes=` to re-issue the effect under a fresh idempotency key."""
 
     effect_id: str
     action: str
@@ -396,8 +483,21 @@ class FailedEffect(Generic[A]):
 class Workflow:
     """A named workflow: where its cases come from, what it reads, and its steps.
 
-    `children` names the workflows this one may start with `ctx.child`. By
-    default it is every other workflow served by the same endpoint.
+        wf = Workflow("order_exception")
+        wf.cases("support.open_tickets", key="case_id")
+        orders = wf.view("support.orders", key="order_id", columns=("total_cents", "tracking_no"))
+
+        @wf.step
+        async def triage(ctx: Ctx, ticket: Ticket) -> Evidence: ...
+
+        @wf.step(after=triage)
+        async def resolve(ctx: Ctx, ev: Evidence) -> Remedy: ...
+
+    A case is one run of the workflow, identified by a case ID. Cases come from
+    a relation (`cases`), from code (`Client.start`), or from a parent
+    (`ctx.child`). `children` names the workflows this one may start with
+    `ctx.child`. By default it is every other workflow served by the same
+    endpoint.
     """
 
     def __init__(self, name: str, *, children: Sequence[str | Workflow] | None = None) -> None:
@@ -421,7 +521,10 @@ class Workflow:
         return self._check is not None
 
     def view(self, relation: str, *, key: str | None, columns: Sequence[str]) -> View:
-        """Binds a relation for `ctx.read`. Only `columns` can ever be read."""
+        """Binds a relation for `ctx.read`, keyed by the column `key`, or with
+        `key=None` a relation of one row. Only `columns` can ever be read, and a
+        relation may be bound once per workflow. Returns the View to pass to
+        `ctx.read`. Every workflow of an endpoint must give a relation the same key."""
         if any(v.relation == relation for v in self.views):
             raise UsageError(f"{self.name}: view {relation} declared twice")
         v = View(relation, key, tuple(columns))
@@ -432,9 +535,13 @@ class Workflow:
         return next((v for v in self.views if v.relation == relation), None)
 
     def cases(self, relation: str, *, key: str, columns: Sequence[str] | None = None) -> None:
-        """Names the relation cases come from: a row appearing starts a case, a row
-        retracting cancels it. `columns` default to the fields of the first step's
-        input type."""
+        """Names the relation cases come from: a row appearing starts a case keyed by
+        its `key` column, and the row retracting cancels the case. The row's
+        `columns` are the first step's input. They default to the fields of that
+        step's input type.
+
+        A workflow without a case relation starts its cases from code
+        (`Client.start`) or as children (`ctx.child`)."""
         self.case_source = CaseSource(relation, key, tuple(columns) if columns is not None else ())
 
     @overload
@@ -443,7 +550,14 @@ class Workflow:
     def step(self, *, after: Step | None = None) -> Callable[[Callable[..., Any]], Step]: ...
 
     def step(self, fn: Callable[..., Any] | None = None, *, after: Step | None = None) -> Any:
-        """`@wf.step` declares the first step; `@wf.step(after=x)` one that runs on x's output."""
+        """Declares a step. `@wf.step` declares the first step, whose input is the
+        case input. `@wf.step(after=x)` declares one whose input is x's latest
+        output, and which re-runs when that output changes. A step is
+        `async def name(ctx, inp) -> output`, and its annotation of `inp` is the
+        type the input is validated into. Its return value must be JSON-able.
+
+        Raises UsageError if two steps omit `after=`, a name repeats, or `after`
+        is a step of another workflow."""
 
         def wrap(f: Callable[..., Any]) -> Step:
             if after is None and any(s.after is None for s in self.steps):
@@ -459,10 +573,22 @@ class Workflow:
         return wrap(fn) if fn is not None else wrap
 
     def revisit(self, step: Step) -> Callable[[Callable[[Ctx, Revisit], Any]], Callable[[Ctx, Revisit], Any]]:
-        """`@wf.revisit(step)`: runs when `step` stops declaring effects that were
-        already admitted (after its latest run is done). Receives a Revisit. It is a
-        step: it can read, call models and declare effects, which pass the gate.
-        Returns the handler."""
+        """`@wf.revisit(step)`: handles effects that `step` stopped declaring after
+        they were already admitted, too late to withdraw. This happens when a
+        re-run decides differently, or the case is cancelled.
+
+        The handler runs once the step's latest run is done (a pending run is
+        still deciding) and receives a Revisit listing those effects. It is a
+        full step: it can read, call models and declare effects, typically
+        compensating ones, which pass the gate like any other. Returns the
+        handler.
+
+            @wf.revisit(decide)
+            async def undo(ctx: Ctx, change: Revisit) -> None:
+                for e in change.effects:
+                    if e.action == ship.name:
+                        ctx.act(recall, Recall(order_id=e.args.order_id))
+        """
         if step.workflow is not self:
             raise UsageError(f"{step!r} is not a step of {self.name}")
 
@@ -475,8 +601,15 @@ class Workflow:
     def on_effect_failed(self, action: Action[A]) -> Callable[[Callable[[Ctx, FailedEffect[A]], Any]],
                                                               Callable[[Ctx, FailedEffect[A]], Any]]:
         """`@wf.on_effect_failed(action)`: runs once per effect of `action` from this
-        workflow that reaches `failed`. Receives a FailedEffect. Not for `unknown`
-        outcomes, which go to an operator. Returns the handler."""
+        workflow that reaches `failed`, and receives a FailedEffect. It is a full
+        step, like a revisit handler. Not for `unknown` outcomes, which go to an
+        operator. Returns the handler.
+
+            @wf.on_effect_failed(ship)
+            async def retry_once(ctx: Ctx, effect: FailedEffect) -> None:
+                if effect.issue == 0:
+                    ctx.act(ship, effect.args, supersedes=effect)
+        """
 
         def wrap(fn: Callable[[Ctx, FailedEffect[A]], Any]) -> Callable[[Ctx, FailedEffect[A]], Any]:
             self._failure_handlers[action.name] = (action, fn)
@@ -562,8 +695,9 @@ def world_views(workflows: Sequence[Workflow]) -> list[View]:
 
 def check_workflows(action: Action[Any], views: Sequence[View]) -> list[Workflow]:
     """The virtual workflows that evaluate an action's checks. Their cases are
-    effects; their input is {effect_id, args}; their one step returns a bool.
-    They read `views`: the endpoint's world_views."""
+    effects, their input is {effect_id, args}, and their one step returns a
+    bool. They read `views`, the endpoint's world_views, since a check may read
+    any relation the endpoint declares."""
     out = []
     checks: tuple[tuple[Literal["confirm", "hold"], Callable[..., Any] | None, str], ...] = (
         ("confirm", action._confirm_when, "confirm_when"), ("hold", action._hold_while, "hold_while"))

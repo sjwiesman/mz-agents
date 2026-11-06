@@ -6,8 +6,10 @@
 DELETE FROM intents WHERE run_id IN (SELECT run_id FROM stale_runs);
 DELETE FROM runs    WHERE run_id IN (SELECT run_id FROM stale_runs);
 
+-- Results replaced by a newer result for the same call.
 DELETE FROM results WHERE (fingerprint, at) IN (SELECT fingerprint, at FROM stale_results);
 
+-- Intents of finished cases' latest runs, once every effect they declare has its key claimed.
 DELETE FROM intents WHERE run_id IN (SELECT run_id FROM retired_runs);
 
 -- Retention: the ledger, logs and events of cases finished over 7 days ago. Logs
@@ -18,6 +20,7 @@ DELETE FROM calls WHERE fingerprint IN (
     JOIN latest l ON l.workflow = c.workflow AND l.case_id = c.request ->> 'case'
     WHERE l.finished AND l.at < now() - INTERVAL '7 days');
 
+-- Results of calls deleted above.
 DELETE FROM results r
 WHERE NOT EXISTS (SELECT FROM calls c WHERE c.fingerprint = r.fingerprint);
 

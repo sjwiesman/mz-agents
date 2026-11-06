@@ -1,9 +1,13 @@
-"""Admitting and executing effects (docs/sql-deltas.md D1, protocol §8.2).
+"""Admitting and executing effects.
 
-Admission is reserve-then-recheck: write the outbox `admitted` row, then read
-`admissible` at a strictly later timestamp. If the effect no longer holds, write
-`released` and run nothing. Otherwise record its predicted writes and call the
-action, writing `attempting` before every attempt and a final state after.
+The `eligible` subscription can be stale, so admission is reserve-then-recheck. Write the outbox `admitted`
+row, which claims (action, key) so `eligible` stops offering it. Then read `admissible`, which under strict
+serializability sees every invalidation committed before the reservation. If the effect no longer holds,
+write `released` and run nothing, which frees the key. Otherwise record its predicted writes and call the
+action, writing `attempting` before every attempt and a final state after. The window between the recheck and
+the `/act` call is the point of no return.
+
+This assumes one runtime per engine schema. Concurrent admitters could both win a recheck.
 """
 
 from __future__ import annotations
@@ -44,15 +48,21 @@ async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, error: s
 
 
 class Effects:
+    """Admits, executes, recovers and proves effects. `observe_window` is how long an admitted write keeps
+    being compared with the world after admission."""
+
     def __init__(self, pool: Pool, registry: Registry, *, observe_window: timedelta = timedelta(minutes=10)) -> None:
         self.pool = pool
         self.registry = registry
         self.observe_window = observe_window
         self._budget_locks: dict[str, asyncio.Lock] = {}
 
-    # -- admission ----------------------------------------------------------------
-
     async def handle(self, row: tuple) -> None:
+        """Admits and executes one `eligible` row `(effect_id, action, key, args, workflow)`.
+
+        Returns once the effect is released or has reached a final outbox state. Raises when the action is
+        not in the registry or the database fails. The outbox then shows how far it got, and recover picks
+        up an `admitted` or `attempting` effect on the next start."""
         effect_id, action, key, args_text, workflow = row
         eff = {"effect_id": effect_id, "action": action, "key": key, "args": wire.loads(args_text),
                "workflow": workflow}
@@ -91,9 +101,13 @@ class Effects:
                     "VALUES (%s, %s, %s::jsonb, %s::jsonb, now(), %s::text::mz_timestamp)",
                     [effect_id, key, snapshot, val, str(observe_until)])
 
-    # -- execution ---------------------------------------------------------------------
-
     async def execute(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
+        """Calls the action for an admitted effect until it reaches a final outbox state.
+
+        `ok` becomes `confirmed`, or `executed` when the action has a confirmed check. `retryable` is retried
+        up to `retry.max_attempts`, then `failed`. `permanent` and an endpoint refusal are `failed` at once.
+        `unknown` and transport errors are retried only for an idempotent action, within `ttl_ms` of this
+        call's first attempt and `max_attempts`, and are otherwise final `unknown`."""
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
         first = time.monotonic()
@@ -132,12 +146,12 @@ class Effects:
                 return
             await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
 
-    # -- recovery ------------------------------------------------------------------------
-
     async def recover(self) -> None:
-        """Effects a previous runtime left mid-flight. An `admitted` reservation is
-        rechecked. An `attempting` effect may have run: an idempotent one is retried
-        with the same key, any other goes to `unknown` for an operator (§8.2)."""
+        """Finishes effects a previous runtime left mid-flight. Call once at start, before admitting.
+
+        An `admitted` reservation is rechecked and then executed or released. An `attempting` effect may have
+        run: an idempotent one is retried with the same idempotency key, any other goes to `unknown` for an
+        operator. A failure on one effect is logged and does not stop the others."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 "SELECT effect_id, action, key, args::text, workflow, state FROM effect_state "
@@ -170,9 +184,9 @@ class Effects:
             await _outbox(conn, eff, "unknown", "runtime restarted mid-attempt")
             log.warning("effect %s %s unknown: runtime restarted mid-attempt", action, key)
 
-
     async def prove(self, row: tuple) -> None:
-        """An executed effect whose confirmed check now holds: record it confirmed."""
+        """Records `confirmed` for an `executed` effect whose confirmed check holds, given as
+        `(effect_id, action, key, args, workflow)`."""
         effect_id, action, key, args_text, workflow = row
         eff = {"effect_id": effect_id, "action": action, "key": key, "args": wire.loads(args_text),
                "workflow": workflow}

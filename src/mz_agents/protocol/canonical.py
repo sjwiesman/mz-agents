@@ -1,4 +1,4 @@
-"""Canonical JSON (RFC 8785, JCS) and the identity hash `H` (protocol §3.4)."""
+"""Canonical JSON (RFC 8785, JCS) and the identity hash `H` that every fingerprint and effect ID is built on."""
 
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ class CanonicalizationError(TypeError):
 
 
 def _number(x: float) -> str:
-    """Serializes a float as ECMAScript Number.prototype.toString does."""
+    """Serializes a finite float as ECMAScript Number.prototype.toString does. Raises CanonicalizationError
+    for NaN and the infinities."""
     if math.isnan(x) or math.isinf(x):
         raise CanonicalizationError(f"{x!r} has no JSON form")
     if x == 0:
@@ -54,20 +55,19 @@ def _key_order(key: str) -> bytes:
 def canonical(value: Any) -> str:
     """Returns the JCS serialization of a JSON-compatible Python value.
 
-    Accepts None, bool, int, float, str, list, tuple and dict with str keys.
-    JCS numbers are doubles. An integer beyond 2**53 - 1 is accepted only when
-    its decimal text is exactly how JCS writes some double: 2**53
-    (`9007199254740992`) and 1152921504606847000 (the double 2**60) are; 2**60
-    written out exactly (`1152921504606846976`) and 10**21 (JCS: `1e+21`) are
-    not. So canonical() accepts its own output, and distinct integers never share
-    a canonical form.
+    Accepts None, bool, int, float, Decimal, str, list, tuple and dict with str keys. Raises
+    CanonicalizationError for anything else, including NaN, the infinities and numbers JCS cannot carry.
 
-    A Decimal is a JSON number as wire.loads parsed it. JCS reads every number as
-    a double, so a Decimal is accepted exactly when it equals the shortest text
-    of its nearest double (`0.7`, `12.50`), and is hashed as that double; one
-    that a double cannot carry (`0.10000000000000000001`) is refused. The SDK
-    turns user Decimals into strings before hashing (to_identity_json), so this
-    only ever sees numbers parsed off the wire.
+    JCS numbers are doubles. An integer beyond 2**53 - 1 is accepted only when its decimal text is exactly
+    how JCS writes some double: 2**53 (`9007199254740992`) and 1152921504606847000 (the double 2**60) are.
+    2**60 written out exactly (`1152921504606846976`) and 10**21 (JCS: `1e+21`) are not. So canonical()
+    accepts its own output, and distinct integers never share a canonical form.
+
+    A Decimal is a JSON number as wire.loads parsed it. JCS reads every number as a double, so a Decimal is
+    accepted exactly when it equals the shortest text of its nearest double (`0.7`, `12.50`), and is hashed
+    as that double. One that a double cannot carry (`0.10000000000000000001`) is refused. The SDK turns user
+    Decimals into strings before hashing (to_identity_json), so this only ever sees numbers parsed off the
+    wire.
     """
     if value is None:
         return "null"
@@ -109,6 +109,9 @@ def canonical(value: Any) -> str:
 
 
 def identity_hash(tag: str, doc: Any) -> str:
-    """`H(tag, doc)`: the first 32 hex characters of sha256(JCS([tag, 0, doc]))."""
+    """`H(tag, doc)`: the first 32 lowercase hex characters of sha256(JCS([tag, PROTOCOL_VERSION, doc])).
+
+    `tag` separates the identity families ("call", "approval", "effect"), so equal documents under different
+    tags never collide. Raises CanonicalizationError when `doc` has no canonical form."""
     data = canonical([tag, PROTOCOL_VERSION, doc]).encode("utf-8")
     return hashlib.sha256(data).hexdigest()[:32]

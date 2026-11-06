@@ -1,4 +1,4 @@
-"""Rebooking late containers (from the logistics write-up).
+"""Rebooking late containers.
 
 A vessel's ETA slips and a refrigerated container will now miss its delivery
 date. The agent picks another sailing on the route, gets a quote, asks the

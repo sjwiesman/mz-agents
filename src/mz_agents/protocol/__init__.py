@@ -1,4 +1,4 @@
-"""The runtime ↔ SDK protocol, version 0. See docs/protocol.md."""
+"""The runtime/SDK wire protocol, version 0: message models, identity hashing, keys and response verification."""
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION, CanonicalizationError, canonical, identity_hash
 from mz_agents.protocol.identity import (

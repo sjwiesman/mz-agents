@@ -1,13 +1,20 @@
-"""Generates the engine SQL from manifests (D5 in docs/sql-deltas.md).
+"""Generates the engine SQL from manifests.
 
 The engine is three files in `runtime/sql/`: durable tables, a views template,
 and maintenance deletes. Only the views template has generated parts:
 
-    /*@STEPS@*/           (workflow, step, after) for every declared step
-    /*@STEP_ANCESTORS@*/  (workflow, step, anc_step, depth), computed here
-    /*@CASE_ARMS@*/       one arm per workflow whose cases come from a relation
-    /*@WORLD_ARMS@*/      one arm per (relation, column) any workflow may read
-    ESC(col)              the key-escaping expression of protocol §6.1
+    /*@STEPS@*/             (workflow, step, after) for every declared step
+    /*@STEP_ANCESTORS@*/    (workflow, step, anc_step, depth), computed here
+    /*@CASE_ARMS@*/         one `cases` arm per workflow whose cases come from a relation
+    /*@CHECK_ARMS@*/        `cases` arms for confirm and hold check workflows
+    /*@CHECKED_ACTIONS@*/   (action, kind) for every action with a check
+    /*@REVISIT_HANDLERS@*/  (workflow, step) for every revisit handler
+    /*@FAILURE_HANDLERS@*/  (workflow, action) for every on-failed handler
+    /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
+    /*@WORLD_ARMS@*/        one `world` arm per (relation, column) any workflow may read
+    ESC(x)                  the key-component escaping expression. x must not contain parentheses
+
+A generated relation with no rows is an empty typed SELECT, so the template's views still type-check.
 """
 
 from __future__ import annotations
@@ -44,6 +51,8 @@ class Relation:
 
 @dataclass(frozen=True)
 class EngineSchema:
+    """The merged declarations of every live code version, and the engine SQL they produce."""
+
     workflows: dict[str, WorkflowDecl]
     relations: dict[str, Relation]
     manifests: tuple[Manifest, ...] = ()
@@ -52,9 +61,10 @@ class EngineSchema:
     def from_manifests(cls, manifests: list[Manifest]) -> EngineSchema:
         """Merges the manifests of every live code version.
 
-        A workflow declared by several manifests must declare the same steps and
-        case source in each. Relations merge: their keys must agree, and their
-        columns are the union.
+        A workflow declared by several manifests must declare the same steps and case source in each.
+        Relations merge: their keys must agree, and their columns are the union. Raises SchemaError
+        otherwise. Beyond that, the first manifest's declaration of a workflow is kept, and the last
+        manifest's budget for an action wins.
         """
         workflows: dict[str, WorkflowDecl] = {}
         relations: dict[str, Relation] = {}
@@ -85,8 +95,6 @@ class EngineSchema:
                 if wf.cases is not None:
                     add_relation(wf.cases.relation, wf.cases.key, wf.cases.columns, by)
         return cls(workflows, relations, tuple(manifests))
-
-    # -- generated parts ----------------------------------------------------
 
     def _steps(self) -> str:
         rows = [
@@ -167,9 +175,9 @@ class EngineSchema:
                 ") AS t(action, rate_count, rate_ms, value_limit, value_ms)")
 
     def _check_arms(self) -> str:
-        """Cases of check workflows: confirm cases are executed effects awaiting
-        proof; hold cases are declared effects not yet past the gate (none, or only
-        a reservation). The input is {effect_id, args}."""
+        """Cases of check workflows, keyed by effect ID with input {effect_id, args}. A confirm case is an
+        executed effect awaiting proof. A hold case is an effect a latest run declares that has no outbox
+        row past a reservation."""
         arms = []
         if confirm := self._checks("confirm"):
             arms.append(
@@ -186,7 +194,7 @@ class EngineSchema:
                 "        JOIN latest_run l USING (run_id)\n"
                 f"        WHERE i.kind = 'effect' AND i.val ->> 'action' IN ({', '.join(lit(a) for a in hold)})\n"
                 # The case outlives the reservation, so admission's recheck can see the
-                # check's verdict; it ends once the effect is past the gate.
+                # check's verdict. It ends once the effect is past the gate.
                 "          AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref\n"
                 "                          AND s.state NOT IN ('admitted', 'released'))\n"
                 "        UNION")
@@ -214,12 +222,11 @@ class EngineSchema:
     def _sorted_workflows(self) -> list[WorkflowDecl]:
         return [self.workflows[n] for n in sorted(self.workflows)]
 
-    # -- SQL ----------------------------------------------------------------
-
     def tables_sql(self) -> str:
         return _sql_file("tables.sql")
 
     def views_sql(self) -> str:
+        """The views template with every marker filled and every ESC() expanded."""
         sql = _sql_file("views.sql")
         for marker, text in (
             ("STEPS", self._steps()),

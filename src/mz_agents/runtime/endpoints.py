@@ -1,4 +1,4 @@
-"""Talking to SDK endpoints (protocol §2), and routing work to them."""
+"""HTTP clients for SDK endpoints, and routing work to the endpoint that serves it."""
 
 from __future__ import annotations
 
@@ -24,7 +24,9 @@ from mz_agents.protocol.models import ActionDecl, ToolDecl, WorkflowDecl
 
 
 class EndpointError(Exception):
-    """A 4xx answer: a configuration problem, not retried until the manifest is reloaded."""
+    """A 4xx answer: the endpoint refused the request without running anything (bad version, unknown name,
+    authentication). Tool calls record it as the call's error and effects as `failed`. An invocation lets it
+    propagate, so its work queue retries with backoff."""
 
     def __init__(self, status: int, body: Any) -> None:
         super().__init__(f"endpoint answered {status}: {body}")
@@ -33,6 +35,12 @@ class EndpointError(Exception):
 
 
 class EndpointClient:
+    """One SDK endpoint. Sends the protocol header, and a bearer token when `secret` is set.
+
+    Each request method raises EndpointError on a 4xx, httpx.HTTPStatusError on a 5xx, httpx transport errors
+    as they come, and ValueError (bad JSON or a pydantic ValidationError) for a malformed body. `manifest` is None until
+    load_manifest."""
+
     def __init__(self, url: str, *, secret: str | None = None, transport: httpx.AsyncBaseTransport | None = None,
                  timeout: float = 60.0) -> None:
         headers = {PROTOCOL_HEADER: "0"}
@@ -48,7 +56,7 @@ class EndpointClient:
                                      headers=None if body is None else {"content-type": "application/json"})
         if 400 <= r.status_code < 500:
             raise EndpointError(r.status_code, r.text)
-        r.raise_for_status()  # 5xx: retried by the caller
+        r.raise_for_status()  # 5xx: the caller decides whether to retry.
         return wire.loads(r.content)
 
     async def load_manifest(self) -> Manifest:
@@ -69,7 +77,10 @@ class EndpointClient:
 
 
 class Registry:
-    """Every endpoint's manifest, and which endpoint serves what."""
+    """Every endpoint's manifest, and which endpoint serves what. Call `load` before any lookup.
+
+    Lookups raise LookupError when no loaded endpoint serves the name. When several endpoints serve the same
+    action or tool, the first listed wins."""
 
     def __init__(self, clients: list[EndpointClient]) -> None:
         self.clients = clients
@@ -86,8 +97,8 @@ class Registry:
         return [c for c in self.clients if c.manifest and c.manifest.workflow(workflow)]
 
     def endpoint_for(self, workflow: str, assigned_version: str | None) -> EndpointClient:
-        """The endpoint for a case: the one serving its assigned code version, or the
-        only endpoint serving the workflow when no rollout assigns one."""
+        """The endpoint for a case: the one serving its assigned code version, or the only endpoint serving
+        the workflow when no rollout assigns one. Raises LookupError otherwise."""
         candidates = self.serving(workflow)
         if assigned_version is not None:
             for c in candidates:
@@ -99,6 +110,8 @@ class Registry:
         return candidates[0]
 
     def workflow(self, name: str) -> WorkflowDecl:
+        """The declaration from the first manifest that has the workflow. Assumes every code version declares
+        the same steps, as EngineSchema.from_manifests requires."""
         for m in self.manifests:
             if (w := m.workflow(name)) is not None:
                 return w
@@ -111,10 +124,12 @@ class Registry:
         raise LookupError(f"no endpoint serves action {name}")
 
     def has_check(self, action: str, kind: str) -> bool:
+        """Whether any manifest declares a `kind` ("confirm" or "hold") check workflow for `action`."""
         return any(w.check is not None and w.check.action == action and w.check.kind == kind
                    for m in self.manifests for w in m.workflows)
 
     def tool(self, name: str, version: str) -> tuple[ToolDecl, EndpointClient]:
+        """The declaration and endpoint of `name` at exactly `version`."""
         for c in self.clients:
             if c.manifest and (t := c.manifest.tool(name)) is not None and t.version == version:
                 return t, c

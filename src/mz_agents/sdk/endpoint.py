@@ -1,9 +1,13 @@
-"""The SDK endpoint: an HTTP service hosting workflow code (protocol §2).
+"""The SDK endpoint: an HTTP service hosting workflow code.
 
     endpoint = Endpoint([wf], actions=[refund], tools=[track], code_version="v1")
     serve(endpoint, port=8765)
 
-It never connects to Materialize. The runtime pushes to it.
+It never connects to Materialize: the runtime calls it. `GET /manifest` returns
+the declarations, `POST /invoke` runs one round of a step, `POST /tool` and
+`POST /act` run tool and action bodies, and `GET /healthz` answers liveness.
+Every route but /healthz requires the protocol version header, and the bearer
+secret when one is set.
 """
 
 from __future__ import annotations
@@ -43,7 +47,18 @@ def _sdk_version() -> str:
 
 
 class Endpoint:
-    """The workflows, actions and tools one code version serves."""
+    """The workflows, actions and tools one code version serves.
+
+    Every action and tool a workflow uses must be listed here. `code_version`
+    names this build of the code: the runtime records it on every run, and the
+    endpoint refuses invocations for any other version. Change it whenever
+    workflow behavior changes. With `secret`, requests must carry `Authorization: Bearer
+    <secret>`.
+
+    Raises UsageError at construction if two workflows key a relation
+    differently or an annotation cannot be resolved, rather than on the first
+    request that needs it.
+    """
 
     def __init__(self, workflows: Sequence[Workflow], *, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
                  code_version: str, secret: str | None = None) -> None:
@@ -52,7 +67,7 @@ class Endpoint:
         # Raises at startup, not in a check, if two workflows key a relation differently.
         views = world_views(self.workflows)
         self.tools = list(tools)
-        # By name; the first declaration of a name wins.
+        # By name. The first declaration of a name wins.
         self._actions = {a.name: a for a in reversed(self.actions)}
         self._tools = {t.name: t for t in reversed(self.tools)}
         self.check_workflows = [c for a in self.actions for c in check_workflows(a, views)]
@@ -81,6 +96,7 @@ class Endpoint:
         return self._tools.get(name)
 
     def manifest(self) -> Manifest:
+        """The declarations the runtime deploys from, built once."""
         if self._manifest is None:
             self._manifest = Manifest(
                 protocol=PROTOCOL_VERSION,
@@ -94,6 +110,7 @@ class Endpoint:
         return self._manifest
 
     def app(self) -> Starlette:
+        """The endpoint as an ASGI app, to host under a server of your choice."""
         return build_app(self)
 
 
@@ -169,7 +186,9 @@ class _BadRequest(Exception):
 
 
 def serve(endpoint: Endpoint, *, host: str = "127.0.0.1", port: int = 8765) -> None:
-    """Serves the endpoint until interrupted."""
+    """Serves the endpoint over HTTP with uvicorn until interrupted. Binds to
+    localhost by default. Pass `host="0.0.0.0"` (and set a `secret`) to accept
+    connections from a runtime on another machine."""
     import uvicorn
 
     uvicorn.run(endpoint.app(), host=host, port=port, log_level="warning")

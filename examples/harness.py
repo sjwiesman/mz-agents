@@ -40,6 +40,8 @@ def _url_for(db: str) -> str:
 
 @dataclass
 class Demo:
+    """A running demo: a connection to its scratch database and a Client of its engine."""
+
     conn: psycopg.Connection  # Search path: the engine schema, then public.
     client: Client
     quiet: bool = False
@@ -74,7 +76,13 @@ class Demo:
 @asynccontextmanager
 async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup_sql: str, models: Sequence[Model],
                        *, keep: bool = False, quiet: bool = False) -> AsyncIterator[Demo]:
-    """`endpoint` may be several endpoints, for example two code versions of a workflow."""
+    """Runs a demo in the database `demo_<name>`, dropped and recreated first:
+    runs `setup_sql`, deploys the engine from the endpoints' manifests, and
+    drives them with an in-process runtime answering models with `models`.
+    Yields a Demo once the runtime has started. The database is dropped
+    afterwards unless `keep`.
+
+    `endpoint` may be several endpoints, for example two code versions of a workflow."""
     endpoints = [endpoint] if isinstance(endpoint, Endpoint) else list(endpoint)
     db = f"demo_{name}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:

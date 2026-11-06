@@ -29,6 +29,7 @@ def ms(d: timedelta) -> int:
 
 @contextmanager
 def scaled(factor: float) -> Iterator[None]:
+    """Multiplies every duration converted by `ms` by `factor` within the block."""
     token = _scale.set(factor)
     try:
         yield

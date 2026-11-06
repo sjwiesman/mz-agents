@@ -1,4 +1,4 @@
-"""Model backends. Model calls never reach the SDK endpoint (protocol §8.4).
+"""Model backends. The runtime answers model calls itself, and they never reach the SDK endpoint.
 
 A backend is registered under an alias with a version. The version goes into
 every invocation's `models` map, and so into every model call's fingerprint:
@@ -17,7 +17,8 @@ from mz_agents.protocol import ModelCallRequest
 
 class ModelBackend(Protocol):
     async def complete(self, request: ModelCallRequest) -> Any:
-        """Returns the answer as JSON, or raises to record an error."""
+        """Returns the answer as a JSON-compatible value, which must fit `request.output_schema` when one is
+        set. Raising records the exception as the call's error."""
 
 
 @dataclass
@@ -41,7 +42,8 @@ class FakeModel:
 
 @dataclass(frozen=True)
 class Model:
-    """A backend registered on the runtime."""
+    """A backend registered on the runtime under `alias`. `version` must change whenever the backend's
+    answers would, since it is part of every model call's fingerprint."""
 
     alias: str
     version: str

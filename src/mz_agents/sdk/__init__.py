@@ -1,4 +1,9 @@
-"""The mz-agents Python SDK: declare workflows, serve them to the runtime."""
+"""The mz-agents Python SDK: declare workflows, actions and tools, and serve them
+to the runtime from an `Endpoint`.
+
+Workflow code imports from here (or from `mz_agents`). `Client` (application
+side) and `Simulation` (tests) live in `mz_agents.client` and `mz_agents.testing`.
+"""
 
 from mz_agents.sdk.ctx import ApprovalOutcome, Ctx, Decision, EffectHandle, LogLevel, Pending, Row
 from mz_agents.sdk.declarations import (

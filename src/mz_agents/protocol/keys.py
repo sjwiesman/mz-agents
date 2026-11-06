@@ -1,4 +1,8 @@
-"""The key grammar (protocol §6): building, escaping and parsing keys."""
+"""The key grammar: building, escaping and parsing the keys a step can read.
+
+A key is `prefix:` followed by `/`-separated, escaped components. docs/keys.abnf is the normative grammar.
+Components are never empty, and the `result:` and `outcome:` components are 32 lowercase hex digits.
+"""
 
 from __future__ import annotations
 
@@ -41,7 +45,7 @@ _ARITY = {
     "version:": 2,
 }
 
-# Keys whose reads carry `fire_at`; `race:` reads also carry `ref`.
+# Keys whose reads carry `fire_at`. `race:` reads also carry `ref`.
 TIMED_PREFIXES = ("after:", "before:", "race:")
 
 
@@ -50,15 +54,19 @@ class InvalidKey(ValueError):
 
 
 def escape(component: str) -> str:
-    """Percent-encodes exactly `%`, `/` and `|`. Mirrors the SQL expression in §6.1."""
+    """Percent-encodes exactly `%`, `/` and `|`, and nothing else.
+
+    The SQL that builds keys must apply the same rule:
+    `replace(replace(replace(x, '%', '%25'), '/', '%2F'), '|', '%7C')`."""
     return component.replace("%", "%25").replace("/", "%2F").replace("|", "%7C")
 
 
 def unescape(component: str) -> str:
+    """Inverse of escape for a component that matches the grammar."""
     return component.replace("%2F", "/").replace("%7C", "|").replace("%25", "%")
 
 
-# docs/keys.abnf: an escaped component is one or more safe characters or escapes,
+# From docs/keys.abnf: an escaped component is one or more safe characters or escapes,
 # and a fingerprint is 32 lowercase hex digits.
 _COMPONENT = re.compile(r"(?:[^%/|]|%25|%2F|%7C)+", re.DOTALL)
 _FINGERPRINT = re.compile(r"[0-9a-f]{32}")
@@ -73,6 +81,7 @@ def row_id_text(value: Any) -> str:
 
 
 def _build(prefix: str, *components: str) -> str:
+    """Escapes and joins raw components. Raises InvalidKey for an empty component or a bad fingerprint."""
     parts = [str(c) for c in components]
     if any(p == "" for p in parts):
         raise InvalidKey(f"{prefix} key components must be non-empty: {parts!r}")
@@ -114,7 +123,7 @@ def race_key(workflow: str, case_id: str, step: str, name: str) -> str:
 
 
 def confirm_race_name(effect_id: str) -> str:
-    """The race name `ctx.confirmed(..., timeout=)` uses (§6.3)."""
+    """The race name `ctx.confirmed(..., timeout=)` uses for its `race:` key."""
     return f"confirm:{effect_id}"
 
 
@@ -141,8 +150,9 @@ class ParsedKey:
 
 
 def parse_key(key: str) -> ParsedKey:
-    """Splits a key into its prefix and unescaped components. Accepts exactly
-    the keys docs/keys.abnf accepts."""
+    """Splits a key into its prefix and unescaped components.
+
+    Accepts exactly the keys docs/keys.abnf accepts and raises InvalidKey for anything else."""
     for prefix in PREFIXES:
         if key.startswith(prefix):
             parts = key[len(prefix):].split("/")

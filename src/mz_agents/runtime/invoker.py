@@ -1,10 +1,9 @@
-"""Running a due (case, step): the round loop of protocol §5.3, then recording.
+"""Running a due (case, step): the round loop against the endpoint, then recording the run.
 
-One invocation holds one read transaction for all its rounds, so every value it
-sends was read at one `read_at`. The run is recorded afterwards in a separate
-write transaction (reads and writes cannot share one: docs/sql-deltas.md F6).
-If an input changed in between, the recorded run is already rolled back and the
-case is simply due again.
+One invocation holds one read transaction for all its rounds, so every value it sends was read at one
+`read_at`. Materialize does not let reads and writes share a transaction, so the run is recorded afterwards
+in a separate write transaction. If an input changed in between, the recorded run is already rolled back and
+the case is simply due again.
 """
 
 from __future__ import annotations
@@ -29,11 +28,13 @@ log = logging.getLogger("mz_agents.runtime")
 
 
 class ProtocolViolation(Exception):
-    """The endpoint's response failed verification: nothing is recorded (§9)."""
+    """The endpoint's response failed verification. Nothing is recorded."""
 
 
 @dataclass
 class _Snapshot:
+    """The keys fetched so far at one `read_at`. Values are kept as text so recorded reads compare exactly."""
+
     text: dict[str, str] = field(default_factory=dict)  # key -> val::text, exactly as `current` holds it
     absent: set[str] = field(default_factory=set)
 
@@ -45,7 +46,8 @@ class _Snapshot:
 
 
 def input_keys(wf: WorkflowDecl, case_id: str, step: str) -> list[str]:
-    """The keys a step's input is read from (protocol §6.2)."""
+    """The keys a step's input is read from: the upstream step's output for a step with `after`, the case
+    relation's columns for a root step of a workflow with `cases`, else the case's `input:` key."""
     decl = next(s for s in wf.steps if s.name == step)
     if decl.after is not None:
         return [output_key(wf.name, case_id, decl.after)]
@@ -55,6 +57,11 @@ def input_keys(wf: WorkflowDecl, case_id: str, step: str) -> list[str]:
 
 
 class Invoker:
+    """Runs due steps against their endpoints and records the runs.
+
+    `max_rounds` bounds the `needs` rounds of one read transaction, and `max_hold` (seconds) bounds how long
+    one is held open. Hitting either restarts at a fresh `read_at`, keeping every key learned so far."""
+
     def __init__(self, db: Database, pool: Pool, registry: Registry, models: dict[str, Model], *,
                  max_rounds: int = 8, max_hold: float = 5.0) -> None:
         self.db = db
@@ -71,6 +78,7 @@ class Invoker:
 
     async def _fetch(self, conn: psycopg.AsyncConnection, snap: _Snapshot, workflow: str, case_id: str,
                      keys: list[str]) -> None:
+        """Adds the keys `snap` does not know yet, as present or absent."""
         keys = [k for k in dict.fromkeys(keys) if not snap.knows(k)]
         if not keys:
             return
@@ -91,6 +99,14 @@ class Invoker:
                 snap.absent.add(k)
 
     async def invoke(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, step: str, reason: str) -> None:
+        """Runs one step of one case to a recorded run.
+
+        The warm snapshot holds the step's input keys, every key the previous run of this (case, step) read
+        and, when several endpoints serve the workflow, the case's `version:` key. Deadlines of the previous
+        run's timed reads are passed back as `timers`, so a re-run cannot move them. Raises
+        ProtocolViolation when the response fails verification, RuntimeError when the round loop does not
+        settle in three attempts, and lets endpoint and database errors propagate. Nothing is recorded
+        in any of those cases."""
         wf = self.registry.workflow(workflow)
         learned: list[str] = []
         for _restart in range(3):
@@ -171,13 +187,15 @@ class Invoker:
         rows: list[tuple] = []
         for r in res.reads:
             rows.append(("read", r.key, snap.text.get(r.key), r.ref, r.fire_at, None))
-        # Reads the runtime made on the run's behalf, such as its code version assignment.
+        # Reads the runtime made on the run's behalf, such as its code version assignment, so a change to them
+        # rolls the run back too.
         for key in extra_reads:
             if all(r.key != key for r in res.reads):
                 rows.append(("read", key, snap.text.get(key), None, None, None))
         for e in res.effects:
             settle = manifest.action(e.action).settle_ms
-            ready_at = prev_ready.get(e.effect_id, req.read_at + settle)  # Continuous emission (§8.1).
+            # The settle window runs from the first of an unbroken series of runs emitting this effect.
+            ready_at = prev_ready.get(e.effect_id, req.read_at + settle)
             val = wire.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
                               "supersedes": e.supersedes, "value": e.value})
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at))

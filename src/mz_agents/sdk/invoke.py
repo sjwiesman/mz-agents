@@ -1,7 +1,9 @@
-"""Running a step, a tool or an action for one request (protocol §5, §8).
+"""Running a step, a tool or an action for one endpoint request.
 
 `handle_invoke` is a pure function of (workflow code, invocation): the same
-request always produces the same response.
+request always produces the same response. `run_tool` and `run_act` run user
+bodies and classify their failures as retryable, permanent or unknown, which
+decides whether the runtime retries.
 """
 
 from __future__ import annotations
@@ -46,8 +48,8 @@ class VersionMismatch(Exception):
 
 def _drive(coro: Coroutine) -> Any:
     """Runs a step coroutine to completion without an event loop. Every ctx await
-    resolves synchronously, so the coroutine never yields; one that does awaited
-    something other than ctx."""
+    resolves synchronously, so the coroutine never yields. One that does awaited
+    something other than ctx, which is a UsageError."""
     try:
         coro.send(None)
     except StopIteration as stop:
@@ -75,6 +77,9 @@ def _error(e: BaseException) -> ErrorInfo:
 
 
 def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
+    """Runs one round of a step. Raises NotFound or VersionMismatch for a request
+    this endpoint cannot serve. A failed run reports only its reads, and a
+    `needs` response reports only the missing keys."""
     wf = endpoint.workflow(request.workflow)
     if wf is None:
         raise NotFound(f"unknown workflow {request.workflow!r}")
@@ -98,7 +103,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(e.keys)))
     except Suspend:
         status = "pending"
-    except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run (§9)
+    except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run, re-run when a read changes
         status, error = "failed", _error(e)
 
     reads = list(ctx._reads.values())
@@ -171,7 +176,7 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         cls, err = "permanent", e
     except OutcomeUnknownError as e:
         cls, err = "unknown", e
-    except Exception as e:  # noqa: BLE001 - classified by the action's idempotency (§8.2)
+    except Exception as e:  # noqa: BLE001 - unclassified: retryable if the target dedupes, else unknown
         cls, err = ("retryable" if isinstance(action.idempotency, Idempotent) else "unknown"), e
     else:
         # The body succeeded: report ok whatever the result. Failing now would make

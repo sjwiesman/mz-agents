@@ -16,6 +16,7 @@ DEFAULT_SCHEMA = "agents"  # "mz_" schema prefixes are reserved
 
 
 def _execute_all(conn: psycopg.Connection, sql: str) -> None:
+    """Runs each statement of `sql`. Raises RuntimeError naming the failing statement."""
     for stmt in statements(sql):
         try:
             conn.execute(stmt)
@@ -29,6 +30,7 @@ def use_schema(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> None:
 
 
 def engine_views(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> list[str]:
+    """Names of the views and materialized views in `schema` of the current database, sorted."""
     rows = conn.execute(
         """
         SELECT o.name
@@ -44,7 +46,8 @@ def engine_views(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> list
 
 
 def deploy(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT_SCHEMA) -> None:
-    """Creates or updates the engine in `schema`. `conn` must be in autocommit mode."""
+    """Creates or updates the engine in `schema`, keeping table contents. `conn` must be in autocommit mode,
+    and is left with `search_path` set to `schema`."""
     conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(schema)}")
     use_schema(conn, schema)
     _execute_all(conn, engine.tables_sql())
@@ -54,7 +57,7 @@ def deploy(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT
 
 
 def maintain(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT_SCHEMA) -> None:
-    """Runs the maintenance deletes once."""
+    """Runs the maintenance deletes once. Leaves `search_path` set to `schema`."""
     use_schema(conn, schema)
     _execute_all(conn, engine.maintenance_sql())
 

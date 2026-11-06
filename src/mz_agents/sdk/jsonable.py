@@ -1,4 +1,9 @@
-"""Converting between Python values and protocol JSON."""
+"""Converting between Python values and protocol JSON.
+
+Two encodings: `to_json` for values that are stored (exact Decimals kept), and
+`to_identity_json` for documents that are hashed into an identity (Decimals as
+strings). Both refuse sets, whose order differs between processes.
+"""
 
 from __future__ import annotations
 
@@ -22,7 +27,8 @@ def to_json(value: Any, *, allow_sets: bool = False) -> Any:
     outputs, predicted writes, logs, child inputs, tool and action results.
     Pydantic models, dataclasses and datetimes are supported. A Decimal stays a
     Decimal, which wire.dumps writes as an exact JSON number, so it lands in
-    Materialize exactly as `numeric` renders it (protocol §3.1).
+    Materialize exactly as `numeric` renders it, and a predicted write built
+    from a `numeric` equals what Materialize will hold.
 
     Sets are refused: they serialize in hash order, which differs between
     processes. Use a list or sorted(...). `allow_sets` is for tool and action
@@ -30,16 +36,18 @@ def to_json(value: Any, *, allow_sets: bool = False) -> Any:
     the action ran would make the runtime retry it.
 
     NaN and the infinities are refused too: JSON has no form for them, and a
-    response holding one would make the endpoint answer 500 (§9)."""
+    response holding one would make the endpoint answer 500 instead of recording
+    a failed run."""
     if not allow_sets:
         _reject_sets(value)
     return _value(value)
 
 
 def to_identity_json(value: Any) -> Any:
-    """Python value -> JSON, for identity-bearing documents (protocol §3.4, §7):
-    tool args, model messages and params, approval material, action args. A
-    Decimal becomes a string, since JCS can only hash numbers as doubles."""
+    """Python value -> JSON, for documents hashed into an identity: tool args,
+    model messages and params, approval material, action args. A Decimal
+    becomes a string, since canonical JSON (JCS) can only hash numbers as
+    doubles, which would lose digits."""
     _reject_sets(value)
     return to_jsonable_python(value)
 
@@ -120,7 +128,7 @@ _MZ_TIMESTAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)(
 def normalize_world(value: Any) -> Any:
     """World values as user code should see them: Materialize timestamp text
     becomes RFC 3339 (`2026-11-17T00:00:00+00:00`). Only applied to what the SDK
-    hands to user code; recorded reads keep Materialize's exact text."""
+    hands to user code. Recorded reads keep Materialize's exact text."""
     if isinstance(value, str):
         m = _MZ_TIMESTAMP.match(value)
         if m is None:

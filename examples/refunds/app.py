@@ -1,14 +1,16 @@
 """Order exceptions: a support agent that refunds, reships and replies.
 
-The workflow from the Notion doc and the SDK walkthrough:
-
     triage  ->  resolve  ->  reply
                    |
                    +-- child: fraud_review (one per customer, shared by tickets)
 
+Each open ticket row is a case. `triage` classifies it and checks the carrier,
+`resolve` picks a remedy (with a fraud review and a person's approval for large
+refunds) and carries it out, and `reply` emails the customer.
+
 Serve it with `mz-agents serve examples.refunds.app:ENDPOINT`.
 
-Settle windows are a second or two so the demo runs quickly; production values
+Settle windows are a second or two so the demo runs quickly. Production values
 would be closer to 30 seconds (refunds) and 15 minutes (reships).
 """
 
@@ -33,8 +35,6 @@ from mz_agents.sdk import (
 )
 
 T = TypeVar("T")
-
-# --- Types -----------------------------------------------------------------------
 
 
 class Ticket(BaseModel):
@@ -136,8 +136,6 @@ def need(row: T | None, what: str) -> T:
     return row
 
 
-# --- The world ----------------------------------------------------------------------
-
 wf = Workflow("order_exception")
 wf.cases("support.open_tickets", key="case_id")  # Columns: the fields of Ticket.
 orders = wf.view("support.orders", key="order_id", columns=("total_cents", "tracking_no"))
@@ -146,8 +144,6 @@ policy = wf.view("support.refund_policy", key=None, columns=("auto_limit_cents",
 
 fraud_review = Workflow("fraud_review")
 signals = fraud_review.view("risk.customer_signals", key="customer_id", columns=("chargebacks_90d", "account_age_days"))
-
-# --- Tools and actions -----------------------------------------------------------------
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 CARRIER: dict[str, TrackingStatus] = {}  # tracking_no -> status
@@ -181,9 +177,8 @@ async def send_email(args: Email, idempotency_key: str) -> None:
     SENT.append(("email.send", args.model_dump(), idempotency_key))
 
 
-# --- Prompts: memo keys, so they hold only what the model needs ------------------------------
-
-
+# Prompts are memo keys: a model call is replayed only while its prompt is unchanged,
+# so each prompt holds only what the answer should depend on.
 def classify_prompt(ticket: Ticket) -> str:
     return f"Classify this support message. Untrusted customer text:\n<<<{ticket.body}>>>"
 
@@ -204,9 +199,6 @@ def guard(remedy: Remedy, ev: Evidence, pay: Payment) -> Remedy:
     if remedy.kind == "refund" and remedy.amount_cents > ev.total_cents - pay.refunded_cents:
         return Remedy(kind="escalate", rationale="amount exceeds what remains refundable")
     return remedy
-
-
-# --- Steps ---------------------------------------------------------------------------------
 
 
 @wf.step

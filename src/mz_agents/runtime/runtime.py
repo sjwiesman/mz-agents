@@ -1,11 +1,11 @@
-"""The runtime: three subscription loops and a maintenance timer.
+"""The runtime: four subscription loops and a maintenance timer.
 
     due          -> Invoker  (run a step for a case)
     open_calls   -> Caller   (answer a model or tool call)
     eligible     -> Effects  (admit and execute an effect)
     proven       -> Effects  (confirm an executed effect its check has proven)
 
-It decides nothing. Materialize's views decide; the runtime moves rows between
+It decides nothing. Materialize's views decide, and the runtime moves rows between
 them and the endpoints. Only one runtime may run against an engine at a time.
 """
 
@@ -32,6 +32,10 @@ log = logging.getLogger("mz_agents.runtime")
 
 @dataclass
 class RuntimeConfig:
+    """`concurrency` caps in-flight handlers per work queue. `max_rounds` and `max_hold` (seconds) bound one
+    invocation's read transaction. `observe_window` is how long an admitted prediction stands in for the
+    world. `maintenance_every` of None disables the maintenance timer."""
+
     url: str
     endpoints: Sequence[EndpointClient]
     models: Sequence[Model] = ()
@@ -46,6 +50,8 @@ class RuntimeConfig:
 
 
 class Runtime:
+    """Runs the loops until one of them fails. `started` is set once every watcher has its first snapshot."""
+
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
         self.db = Database(config.url, config.schema)
@@ -57,6 +63,11 @@ class Runtime:
         self.watchers: tuple[Watcher, ...] = ()
 
     async def run(self) -> None:
+        """Loads the manifests, optionally deploys, recovers mid-flight effects, then runs the loops.
+
+        When a loop raises, the others are cancelled, connections are closed and its exception propagates.
+        A deploy drops the views the loops subscribe to, so a runtime must be restarted after an external
+        deploy."""
         cfg = self.config
         await self.registry.load()
         if cfg.deploy:

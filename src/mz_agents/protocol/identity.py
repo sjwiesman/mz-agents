@@ -1,4 +1,8 @@
-"""Identity derivations (protocol §7). Both sides use these exact functions."""
+"""Identity derivations for calls, approvals and effects.
+
+The SDK computes each identity and the runtime recomputes it from the request in the response, so both sides
+must use these exact functions. A mismatch is a protocol error.
+"""
 
 from __future__ import annotations
 
@@ -10,14 +14,21 @@ from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
 
 
 def call_fingerprint(workflow: str, case_id: str, request: ModelCallRequest | ToolCallRequest) -> str:
-    """§7.1. The request with every field present, minus `fresh_for_ms`."""
+    """Fingerprint of a model or tool call, which is also its `result:` key component.
+
+    Hashes the request with every field present (defaults included), minus `fresh_for_ms`, which only sets
+    the answer's expiry. Calls are scoped to a case but not to a step: two steps of one case making the same
+    request share one answer."""
     doc = request.model_dump(mode="json")
     doc.pop("fresh_for_ms", None)
     return identity_hash("call", {"workflow": workflow, "case": case_id, "request": doc})
 
 
 def approval_fingerprint(workflow: str, case_id: str, step: str, name: str, material: Any) -> str:
-    """§7.2. Identity is (workflow, case, step, name) plus the material fields only."""
+    """Fingerprint of an approval request: (workflow, case, step, name) plus `material` only.
+
+    `material` comes from material_of. The rest of `show` is not part of the identity, so a re-run that only
+    rewords it keeps the fingerprint and any answer already given still counts."""
     return identity_hash(
         "approval",
         {"workflow": workflow, "case": case_id, "step": step, "name": name, "material": material},
@@ -25,7 +36,8 @@ def approval_fingerprint(workflow: str, case_id: str, step: str, name: str, mate
 
 
 def material_of(show: Any, fields: Sequence[str] | None) -> Any:
-    """The material part of `show`: the named fields, or all of `show`."""
+    """The material part of `show`: the named fields (missing ones as None), or all of `show` when `fields`
+    is None. Raises TypeError when `fields` is given and `show` is not a dict."""
     if fields is None:
         return show
     if not isinstance(show, dict):
@@ -34,10 +46,17 @@ def material_of(show: Any, fields: Sequence[str] | None) -> Any:
 
 
 def effect_key(key_fields: Sequence[str], args: dict[str, Any]) -> str:
-    """§7.3. The business key as text: JCS of the key fields' values, in order."""
+    """The effect's business key as text: JCS of the key fields' values, in `key_fields` order.
+
+    Raises KeyError when `args` lacks a key field, and CanonicalizationError when a value has no
+    canonical form."""
     return canonical([args[f] for f in key_fields])
 
 
 def effect_id(action: str, key: str, args: Any, issue: int = 0) -> str:
-    """§7.3. Also the idempotency key passed to the action body."""
+    """The effect ID, which is also the idempotency key passed to the action body.
+
+    `key` is effect_key's output and `args` the JSON-mode arguments. The ID is not scoped to a case: equal
+    arguments under one key are one effect, whoever emits them. `issue` is bumped to give a deliberate
+    re-issue a fresh ID."""
     return identity_hash("effect", {"action": action, "key": key, "args": args, "issue": issue})
