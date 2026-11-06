@@ -21,6 +21,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from mz_agents.protocol import wire
+from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.models import (
     PROTOCOL_HEADER,
     SUPPORTED_VERSIONS,
@@ -30,7 +31,7 @@ from mz_agents.protocol.models import (
     SdkInfo,
     ToolRequest,
 )
-from mz_agents.sdk.declarations import Action, Tool, View, Workflow, check_workflow, handler_workflows, merge_views
+from mz_agents.sdk.declarations import Action, Tool, Workflow, check_workflow, handler_workflows, world_views
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 
 
@@ -48,10 +49,8 @@ class Endpoint:
                  code_version: str, secret: str | None = None) -> None:
         self.workflows = list(workflows)
         self.actions = list(actions)
-        views = [v for w in self.workflows for v in w.views]
-        # Fail at startup, not in a check, if two workflows key a relation differently.
-        merge_views(views + [View(w.case_source.relation, w.case_source.key, w.case_columns())
-                             for w in self.workflows if w.case_source is not None])
+        # Raises at startup, not in a check, if two workflows key a relation differently.
+        views = world_views(self.workflows)
         self.check_workflows = [check_workflow(a, kind, views) for a in self.actions
                                 for kind, fn in (("confirm", a.confirm_fn), ("hold", a.hold_fn)) if fn is not None]
         self.check_workflows += [h for w in self.workflows for h in handler_workflows(w)]
@@ -59,20 +58,24 @@ class Endpoint:
         self.code_version = code_version
         self.secret = secret
         self._manifest: Manifest | None = None
+        # By name; the first declaration of a name wins.
+        self._workflows = {w.name: w for w in reversed([*self.workflows, *self.check_workflows])}
+        self._actions = {a.name: a for a in reversed(self.actions)}
+        self._tools = {t.name: t for t in reversed(self.tools)}
 
     def workflow(self, name: str) -> Workflow | None:
-        return next((w for w in [*self.workflows, *self.check_workflows] if w.name == name), None)
+        return self._workflows.get(name)
 
     def action(self, name: str) -> Action | None:
-        return next((a for a in self.actions if a.name == name), None)
+        return self._actions.get(name)
 
     def tool(self, name: str) -> Tool | None:
-        return next((t for t in self.tools if t.name == name), None)
+        return self._tools.get(name)
 
     def manifest(self) -> Manifest:
         if self._manifest is None:
             self._manifest = Manifest(
-                protocol=0,
+                protocol=PROTOCOL_VERSION,
                 sdk=SdkInfo(name="mz-agents-python", version=_sdk_version()),
                 code_version=self.code_version,
                 workflows=[w.decl(actions=self.actions, tools=self.tools, served=self.workflows)
@@ -90,15 +93,15 @@ def _error(status: int, type_: str, message: str = "", **extra: Any) -> JSONResp
     return JSONResponse({"error": {"type": type_, "message": message, **extra}}, status_code=status)
 
 
-def _dump(model: Any) -> dict:
+def _text(model: Any) -> str:
     # Python mode keeps Decimals, which wire.dumps writes as exact numbers.
-    return model.model_dump(by_alias=True)
+    return wire.dumps(model.model_dump(by_alias=True))
 
 
 def build_app(endpoint: Endpoint) -> Starlette:
     def gate(request: Request) -> JSONResponse | None:
         if request.headers.get(PROTOCOL_HEADER) not in {str(v) for v in SUPPORTED_VERSIONS}:
-            return _error(426, "protocol_version", f"send {PROTOCOL_HEADER}: 0", supported=list(SUPPORTED_VERSIONS))
+            return _error(426, "protocol_version", f"send {PROTOCOL_HEADER}: {PROTOCOL_VERSION}", supported=list(SUPPORTED_VERSIONS))
         if endpoint.secret is not None:
             given = request.headers.get("authorization", "")
             if not hmac.compare_digest(given, f"Bearer {endpoint.secret}"):
@@ -112,11 +115,11 @@ def build_app(endpoint: Endpoint) -> Starlette:
             raise _BadRequest(str(e)) from e
 
     def handler(fn: Any) -> Any:
-        async def wrapped(request: Request) -> JSONResponse:
+        async def wrapped(request: Request) -> Response:
             if (refusal := gate(request)) is not None:
                 return refusal
             try:
-                return Response(wire.dumps(await fn(request)), media_type="application/json")
+                return Response(await fn(request), media_type="application/json")
             except _BadRequest as e:
                 return _error(400, "bad_request", str(e))
             except NotFound as e:
@@ -126,19 +129,20 @@ def build_app(endpoint: Endpoint) -> Starlette:
 
         return wrapped
 
-    async def manifest(request: Request) -> dict:
-        return _dump(endpoint.manifest())
+    async def manifest(request: Request) -> str:
+        return _text(endpoint.manifest())
 
-    async def invoke(request: Request) -> dict:
+    async def invoke(request: Request) -> str:
         req = await parse(request, InvokeRequest)
-        # Step code is synchronous (ctx never really awaits), so keep it off the event loop.
-        return _dump(await run_in_threadpool(handle_invoke, endpoint, req))
+        # Step code is synchronous (ctx never really awaits), and a response can be
+        # large, so run and serialize it off the event loop.
+        return await run_in_threadpool(lambda: _text(handle_invoke(endpoint, req)))
 
-    async def tool(request: Request) -> dict:
-        return _dump(await run_tool(endpoint, await parse(request, ToolRequest)))
+    async def tool(request: Request) -> str:
+        return _text(await run_tool(endpoint, await parse(request, ToolRequest)))
 
-    async def act(request: Request) -> dict:
-        return _dump(await run_act(endpoint, await parse(request, ActRequest)))
+    async def act(request: Request) -> str:
+        return _text(await run_act(endpoint, await parse(request, ActRequest)))
 
     async def healthz(request: Request) -> JSONResponse:
         return JSONResponse({"ok": True})

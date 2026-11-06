@@ -13,6 +13,7 @@ from mz_agents.protocol.models import (
     CHECK_STEP,
     HANDLER_STEP,
     ActionDecl,
+    BudgetDecl,
     CasesDecl,
     CheckDecl,
     FailureDecl,
@@ -28,10 +29,8 @@ from mz_agents.protocol.models import (
 from mz_agents.protocol.models import Idempotent as IdempotentDecl
 from mz_agents.protocol.models import NotIdempotent as NotIdempotentDecl
 from mz_agents.sdk.errors import SdkError
-from mz_agents.sdk.jsonable import json_schema
-
-
-from mz_agents.sdk.timescale import ms  # noqa: E402 - durations scale under Simulation
+from mz_agents.sdk.jsonable import from_json, json_schema
+from mz_agents.sdk.timescale import ms  # durations scale under Simulation
 
 
 def _hints(fn: Callable) -> dict[str, Any]:
@@ -100,9 +99,7 @@ class Budget:
     window: timedelta = timedelta(days=1)
     value_per_day: float | None = None
 
-    def decl(self) -> Any:
-        from mz_agents.protocol.models import BudgetDecl
-
+    def decl(self) -> BudgetDecl:
         limit = self.value_limit if self.value_limit is not None else self.value_per_day
         window = self.window if self.value_per_day is None else timedelta(days=1)
         if (limit is None) != (self.value is None):
@@ -133,9 +130,6 @@ class CaseSource:
     relation: str
     key: str
     columns: tuple[str, ...]
-
-    def as_view(self) -> View:
-        return View(self.relation, self.key, self.columns)
 
 
 # --- Actions and tools ----------------------------------------------------------------
@@ -178,6 +172,10 @@ class Action:
         self.hold_fn: Callable | None = None
         self.__doc__ = fn.__doc__
         self.__name__ = fn.__name__
+
+    def decode_args(self, args: Any) -> Any:
+        """JSON args -> the action's args type."""
+        return from_json(self.args_type, args)
 
     def confirmed(self, fn: Callable) -> Callable:
         """`@action.confirmed`: decides when an executed effect counts as done.
@@ -417,6 +415,11 @@ class Workflow:
             raise SdkError(f"{self.name}: pass columns= to wf.cases, or annotate the first step's input type")
         return tuple(fields)
 
+    def case_view(self) -> View | None:
+        """The case relation as a view, with the columns cases carry."""
+        src = self.case_source
+        return None if src is None else View(src.relation, src.key, self.case_columns())
+
     def children(self, served: Sequence[Workflow]) -> list[str]:
         if self._children is not None:
             return list(self._children)
@@ -462,23 +465,29 @@ def merge_views(views: Sequence[View]) -> list[View]:
     return list(merged.values())
 
 
+def world_views(workflows: Sequence[Workflow]) -> list[View]:
+    """Every relation `workflows` read, views and case relations, merged
+    (merge_views). Raises if two of them key a relation differently."""
+    return merge_views([v for w in workflows for v in w.views]
+                       + [cv for w in workflows if (cv := w.case_view()) is not None])
+
+
+async def _maybe_await(result: Any) -> Any:
+    return await result if inspect.isawaitable(result) else result
+
+
 def check_workflow(action: Action, kind: str, views: Sequence[View]) -> Workflow:
     """The virtual workflow that evaluates one of an action's checks. Its cases are
-    effects; its input is {effect_id, args}; its one step returns a bool. It may
-    read any view the endpoint's workflows declare."""
+    effects; its input is {effect_id, args}; its one step returns a bool. It reads
+    `views`: the endpoint's world_views."""
     fn = action.confirm_fn if kind == "confirm" else action.hold_fn
     wf = Workflow(f"{kind}:{action.name}", children=())
     wf.check = CheckDecl(kind=kind, action=action.name)
-    wf.views = merge_views(views)
+    wf.views = list(views)
 
     async def check(ctx: Any, inp: Any) -> bool:
-        from mz_agents.sdk.jsonable import from_json
-
-        args = from_json(action.args_type, inp["args"])
         extra = (Attempt(inp["effect_id"], inp["effect_id"]),) if kind == "confirm" else ()
-        result = fn(ctx, args, *extra)
-        if inspect.isawaitable(result):
-            result = await result
+        result = await _maybe_await(fn(ctx, action.decode_args(inp["args"]), *extra))
         if not isinstance(result, bool):
             raise SdkError(f"{action.name}.{'confirmed' if kind == 'confirm' else 'hold_while'} must return a bool")
         return result
@@ -488,38 +497,34 @@ def check_workflow(action: Action, kind: str, views: Sequence[View]) -> Workflow
     return wf
 
 
+def _handler(wf: Workflow, name: str, fn: Callable, make_input: Callable[[Any], Any]) -> Workflow:
+    h = Workflow(name, children=wf._children)
+    h.views = list(wf.views)
+
+    async def handle(ctx: Any, inp: Any) -> Any:
+        return await _maybe_await(fn(ctx, make_input(inp)))
+
+    handle.__name__ = HANDLER_STEP
+    h.step(handle)
+    return h
+
+
 def handler_workflows(wf: Workflow) -> list[Workflow]:
     """The virtual workflows for `wf`'s revisit and on_effect_failed handlers. They
     read `wf`'s views and may start `wf`'s children."""
     out = []
     for step, fn in wf.revisit_handlers.items():
-        h = Workflow(f"revisit:{wf.name}:{step}", children=wf._children)
+        h = _handler(wf, f"revisit:{wf.name}:{step}", fn,
+                     lambda inp: Revisit(effects=[CommittedEffect(**e) for e in inp["effects"]]))
         h.revisit_of = RevisitDecl(workflow=wf.name, step=step)
-        h.views = list(wf.views)
-
-        async def handle(ctx: Any, inp: Any, fn: Callable = fn) -> Any:
-            change = Revisit(effects=[CommittedEffect(**e) for e in inp["effects"]])
-            result = fn(ctx, change)
-            return await result if inspect.isawaitable(result) else result
-
-        handle.__name__ = HANDLER_STEP
-        h.step(handle)
         out.append(h)
     for action_name, (action, fn) in wf.failure_handlers.items():
-        h = Workflow(f"failed:{wf.name}:{action_name}", children=wf._children)
+        def failed(inp: Any, action: Action = action) -> FailedEffect:
+            return FailedEffect(effect_id=inp["effect_id"], action=inp["action"],
+                                args=action.decode_args(inp["args"]), error=inp.get("error"),
+                                issue=int(inp.get("issue") or 0))
+
+        h = _handler(wf, f"failed:{wf.name}:{action_name}", fn, failed)
         h.failure_of = FailureDecl(workflow=wf.name, action=action_name)
-        h.views = list(wf.views)
-
-        async def handle(ctx: Any, inp: Any, fn: Callable = fn, action: Action = action) -> Any:
-            from mz_agents.sdk.jsonable import from_json
-
-            effect = FailedEffect(effect_id=inp["effect_id"], action=inp["action"],
-                                  args=from_json(action.args_type, inp["args"]), error=inp.get("error"),
-                                  issue=int(inp.get("issue") or 0))
-            result = fn(ctx, effect)
-            return await result if inspect.isawaitable(result) else result
-
-        handle.__name__ = HANDLER_STEP
-        h.step(handle)
         out.append(h)
     return out

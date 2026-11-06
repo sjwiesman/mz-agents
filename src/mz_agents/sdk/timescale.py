@@ -24,10 +24,6 @@ def ms(d: timedelta) -> int:
     return round(d / _MS * _scale)
 
 
-def scale() -> float:
-    return _scale
-
-
 @contextmanager
 def scaled(factor: float) -> Iterator[None]:
     global _scale

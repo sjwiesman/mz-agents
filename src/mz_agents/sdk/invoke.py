@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import json
 import logging
 import traceback
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from mz_agents.protocol.keys import input_key, output_key, row_key
+from mz_agents.protocol.canonical import PROTOCOL_VERSION
+from mz_agents.protocol.keys import input_key, output_key
 from mz_agents.protocol.models import (
     ActFailure,
     ActRequest,
@@ -28,7 +28,7 @@ from mz_agents.protocol.models import (
 from mz_agents.sdk.ctx import _ABSENT, Ctx
 from mz_agents.sdk.declarations import Idempotent, Step
 from mz_agents.sdk.errors import NeedKeys, PermanentError, RetryableError, SdkError, Suspend, UnknownOutcome
-from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
+from mz_agents.sdk.jsonable import from_json, to_json
 
 if TYPE_CHECKING:
     from mz_agents.sdk.endpoint import Endpoint
@@ -62,22 +62,11 @@ def _step_input(ctx: Ctx, step: Step) -> Any:
     if step.after is not None:
         (val,) = ctx._probe([output_key(wf.name, ctx.key, step.after.name)])
     elif wf.case_source is not None:
-        cols = wf.case_columns()
-        vals = ctx._probe([row_key(wf.case_source.relation, ctx.key, c) for c in cols])
-        val = _ABSENT if all(v is _ABSENT for v in vals) else {
-            c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals)}
+        row = ctx.case()
+        val = _ABSENT if row is None else row.as_dict()
     else:
         (val,) = ctx._probe([input_key(wf.name, ctx.key)])
     return None if val is _ABSENT else from_json(step.input_type, val)
-
-
-def _finite(value: Any) -> None:
-    """JSON has no NaN or Infinity. Found in a response, they would make the
-    endpoint answer 500, which the runtime retries forever (§9)."""
-    try:
-        json.dumps(value, allow_nan=False)
-    except ValueError as e:
-        raise SdkError(f"value has no JSON form (NaN or Infinity): {e}") from None
 
 
 def _error(e: BaseException) -> ErrorInfo:
@@ -103,7 +92,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
             result = _drive(result)
         output = to_json(result)
     except NeedKeys as e:
-        return InvokeResponse(protocol=0, status="needs", missing=list(dict.fromkeys(e.keys)))
+        return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(e.keys)))
     except Suspend:
         status = "pending"
     except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run (§9)
@@ -111,26 +100,20 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
 
     reads = list(ctx._reads.values())
     if status == "failed":
-        response = InvokeResponse(protocol=0, status="failed", reads=reads, error=error, logs=ctx._logs)
-    else:
-        response = InvokeResponse(
-            protocol=0,
-            status=status,
-            reads=reads,
-            calls=list(ctx._calls.values()),
-            approvals=list(ctx._approvals.values()),
-            effects=list(ctx._effects.values()),
-            writes=list(ctx._writes.values()),
-            children=list(ctx._children.values()),
-            output=output if status == "done" else None,
-            finished=ctx._finished and status == "done",
-            logs=ctx._logs,
-        )
-    try:
-        _finite(response.model_dump(mode="json"))
-    except SdkError as e:  # Logs and predicted writes are user values too; drop them all.
-        return InvokeResponse(protocol=0, status="failed", reads=reads, error=_error(e))
-    return response
+        return InvokeResponse(protocol=PROTOCOL_VERSION, status="failed", reads=reads, error=error, logs=ctx._logs)
+    return InvokeResponse(
+        protocol=PROTOCOL_VERSION,
+        status=status,
+        reads=reads,
+        calls=list(ctx._calls.values()),
+        approvals=list(ctx._approvals.values()),
+        effects=list(ctx._effects.values()),
+        writes=list(ctx._writes.values()),
+        children=list(ctx._children.values()),
+        output=output,
+        finished=ctx._finished and status == "done",
+        logs=ctx._logs,
+    )
 
 
 async def _call(fn: Any, *args: Any) -> Any:
@@ -174,7 +157,7 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         raise NotFound(f"unknown action {request.action}")
     # The body has not run, so a decoding failure is permanent, never unknown.
     try:
-        args = from_json(action.args_type, request.args)
+        args = action.decode_args(request.args)
     except Exception as e:  # noqa: BLE001
         return ActFailure(status="error", error_class="permanent", error=_error(e))
     try:

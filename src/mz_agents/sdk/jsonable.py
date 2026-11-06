@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import math
 import re
 from collections.abc import Mapping
 from decimal import Decimal
@@ -13,7 +14,6 @@ from typing import Any
 from pydantic import BaseModel, TypeAdapter
 from pydantic_core import to_jsonable_python
 
-from mz_agents.protocol.keys import row_id_text  # noqa: F401 - re-exported for the SDK
 from mz_agents.sdk.errors import SdkError
 
 
@@ -27,7 +27,10 @@ def to_json(value: Any, *, allow_sets: bool = False) -> Any:
     Sets are refused: they serialize in hash order, which differs between
     processes. Use a list or sorted(...). `allow_sets` is for tool and action
     results only: they are never hashed, and refusing an action's result after
-    the action ran would make the runtime retry it."""
+    the action ran would make the runtime retry it.
+
+    NaN and the infinities are refused too: JSON has no form for them, and a
+    response holding one would make the endpoint answer 500 (§9)."""
     if not allow_sets:
         _reject_sets(value)
     return _value(value)
@@ -46,6 +49,8 @@ def _value(v: Any) -> Any:
         if not v.is_finite():
             raise SdkError(f"value has no JSON form (NaN or Infinity): {v}")
         return v
+    if isinstance(v, float) and not math.isfinite(v):
+        raise SdkError(f"value has no JSON form (NaN or Infinity): {v}")
     if v is None or isinstance(v, (str, bool, int, float)):
         return v
     if isinstance(v, Mapping):
@@ -93,7 +98,9 @@ def from_json(tp: Any, value: Any) -> Any:
     return _adapter(tp).validate_python(value)
 
 
+@lru_cache(maxsize=None)
 def json_schema(tp: Any) -> dict:
+    """The JSON schema of a type, built once per type. Callers must not mutate it."""
     if tp is None or tp is Any or tp is inspect.Parameter.empty:
         return {}
     return _adapter(tp).json_schema()

@@ -47,17 +47,12 @@ from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import Action, Endpoint, PermanentError, Tool, UnknownOutcome, View, Workflow
-from mz_agents.sdk.declarations import merge_views
-from mz_agents.sdk.jsonable import json_schema, row_id_text, to_json
+from mz_agents.protocol.keys import row_id_text
+from mz_agents.sdk.declarations import world_views
+from mz_agents.sdk.jsonable import json_schema, to_json
 from mz_agents.sdk.timescale import scaled
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
-
-
-def _world_views(workflows: Sequence[Workflow]) -> list[View]:
-    return merge_views([v for w in workflows for v in w.views]
-                       + [View(w.case_source.relation, w.case_source.key, w.case_columns())
-                          for w in workflows if w.case_source is not None])
 
 
 def _url_for(url: str, db: str) -> str:
@@ -235,7 +230,7 @@ class Simulation:
         self.conn.execute("SET search_path = agents, public")
 
         # One table per relation, with every column any workflow declares on it.
-        self._views = {v.relation: v for v in _world_views(workflows)}
+        self._views = {v.relation: v for v in world_views(workflows)}
         self._workflows = {w.name: w for w in workflows}
 
         self._loop = asyncio.new_event_loop()
@@ -272,7 +267,7 @@ class Simulation:
     # -- setup -------------------------------------------------------------------
 
     def _create_world(self, workflows: Sequence[Workflow]) -> None:
-        for v in _world_views(workflows):
+        for v in world_views(workflows):
             if "." in v.relation:
                 self.conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(v.relation.split('.')[0])}")
             cols = [c for c in v.columns if c != v.key]
@@ -293,8 +288,10 @@ class Simulation:
         return _Table(self, self._views[view.relation])
 
     def cases(self, workflow: Workflow) -> _Table:
-        src = workflow.case_source
-        return _Table(self, View(src.relation, src.key, workflow.case_columns()))
+        view = workflow.case_view()
+        if view is None:
+            raise ValueError(f"{workflow.name} has no case relation")
+        return _Table(self, view)
 
     def start(self, workflow: Workflow, case_id: str, input: Any = None) -> None:
         if not case_id:

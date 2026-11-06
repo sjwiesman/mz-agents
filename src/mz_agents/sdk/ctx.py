@@ -13,6 +13,7 @@ Everything the step reads or declares is recorded as its emission.
 from __future__ import annotations
 
 import inspect
+import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -30,11 +31,10 @@ from mz_agents.protocol.keys import (
     child_result_key,
     confirm_race_name,
     events_key,
-    input_key,
     outcome_key,
-    output_key,
     race_key,
     result_key,
+    row_id_text,
     row_key,
 )
 from mz_agents.protocol.models import (
@@ -61,7 +61,7 @@ from mz_agents.sdk.errors import (
     ToolError,
 )
 from mz_agents.sdk.timescale import ms
-from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, row_id_text, to_identity_json, to_json
+from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, to_identity_json, to_json
 
 if TYPE_CHECKING:
     from mz_agents.sdk.declarations import Action, Step, Tool, View, Workflow
@@ -167,15 +167,16 @@ class Pending(Generic[T]):
     def __await__(self) -> Any:
         if False:  # pragma: no cover - makes this a generator; nothing ever yields
             yield
-        return self._resolve(_current_ctx(self))
+        return self._resolve(self._ctx)  # type: ignore[attr-defined]
 
     def _bind(self, ctx: Ctx) -> Pending[T]:
         self._ctx = ctx
         return self
 
 
-def _current_ctx(p: Pending) -> Ctx:
-    return p._ctx  # type: ignore[attr-defined]
+def _timed_out(val: Any) -> bool:
+    """Whether a race resolved by its deadline (§6.3)."""
+    return isinstance(val, dict) and bool(val.get("timed_out"))
 
 
 class _Call(Pending[Any]):
@@ -214,7 +215,7 @@ class _Approval(Pending[Decision]):
             val = ctx._get(result_key(fp))
         else:
             val = ctx._get_race(self.name, result_key(fp), self.timeout)
-            if val is not _ABSENT and val.get("timed_out"):
+            if _timed_out(val):
                 return Decision(outcome="timed_out")
         if val is _ABSENT:
             raise Suspend()
@@ -233,7 +234,7 @@ class _Confirm(Pending[EffectHandle]):
             val = ctx._get(key)
         else:
             val = ctx._get_race(confirm_race_name(self.handle.effect_id), key, self.timeout)
-            if isinstance(val, dict) and val.get("timed_out"):
+            if _timed_out(val):
                 raise EffectTimeout(f"effect {self.handle.effect_id} not confirmed in {self.timeout}")
         if val is _ABSENT:
             raise Suspend()
@@ -468,7 +469,7 @@ class Ctx(Generic[K]):
         the target will not dedupe away, and the failed one gives up its key."""
         self._no_check("declare an effect")
         tp = action.args_type
-        args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else from_json(tp, to_identity_json(args))
+        args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else action.decode_args(to_identity_json(args))
         args_json = to_identity_json(args_obj)
         if not isinstance(args_json, dict):
             raise SdkError(f"{action.name}: args must serialize to an object")
@@ -486,6 +487,8 @@ class Ctx(Generic[K]):
         value = None
         if action.budget is not None and action.budget.value is not None:
             value = float(action.budget.value(args_obj))
+            if not math.isfinite(value):
+                raise SdkError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
         self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json, issue=issue,
                                              supersedes=None if supersedes is None else supersedes.effect_id,
                                              value=value))
