@@ -178,6 +178,12 @@ version.
   named `check`. Its cases are effects (docs/sql-deltas.md D7), its input is
   `{effect_id, args}`, and its output is a bool. It may only read; any other ctx
   call fails the run.
+- **Handler workflows.** `revisit:<wf>:<step>` (with `revisit: {workflow, step}`)
+  and `failed:<wf>:<action>` (with `on_failed: {workflow, action}`) are virtual
+  workflows with one step named `handle`. They are full steps (docs/sql-deltas.md
+  D8).
+- **Superseding.** An effect may carry `supersedes: <effect_id>` with `issue`
+  one higher than the effect it replaces (§7.3).
 
 - `steps` form a tree. Exactly one step has `after: null`. Names are unique within
   a workflow.

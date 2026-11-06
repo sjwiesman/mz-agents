@@ -144,6 +144,7 @@ class Decision:
 class EffectHandle:
     effect_id: str
     action: str
+    issue: int = 0
 
 
 # --- Awaitables ----------------------------------------------------------------
@@ -445,8 +446,12 @@ class Ctx(Generic[K]):
 
     # -- effects ---------------------------------------------------------------------
 
-    def act(self, action: Action, args: Any) -> EffectHandle:
-        """Declares an effect and returns at once. The gate admits it later."""
+    def act(self, action: Action, args: Any, *, supersedes: Any = None) -> EffectHandle:
+        """Declares an effect and returns at once. The gate admits it later.
+
+        `supersedes=` (a FailedEffect or EffectHandle) deliberately re-issues a
+        failed effect: the new one gets the next issue, so a fresh idempotency key
+        the target will not dedupe away, and the failed one gives up its key."""
         self._no_check("declare an effect")
         tp = action.args_type
         args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else from_json(tp, to_json(args))
@@ -457,14 +462,16 @@ class Ctx(Generic[K]):
         if missing:
             raise SdkError(f"{action.name}: args lack key fields {missing}")
         key = effect_key(action.key, args_json)
-        eid = effect_id(action.name, key, args_json)
+        issue = 0 if supersedes is None else supersedes.issue + 1
+        eid = effect_id(action.name, key, args_json, issue)
         for w in action.writes:
             wkey = row_key(w.view.relation, row_id_text(args_json[w.key_arg]), w.field)
             current = self._get(wkey)
             predicted = to_json(w.value(None if current is _ABSENT else current, args_obj))
             self._writes[(eid, wkey)] = Write(effect_id=eid, key=wkey, val=predicted)
-        self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json))
-        return EffectHandle(effect_id=eid, action=action.name)
+        self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json, issue=issue,
+                                             supersedes=None if supersedes is None else supersedes.effect_id))
+        return EffectHandle(effect_id=eid, action=action.name, issue=issue)
 
     def confirmed(self, effect: EffectHandle, *, timeout: timedelta | None = None) -> Pending[EffectHandle]:
         """Waits until the effect is confirmed. Raises EffectFailed (or a subclass) on

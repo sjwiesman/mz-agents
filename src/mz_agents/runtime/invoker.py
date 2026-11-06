@@ -173,7 +173,8 @@ class Invoker:
         for e in res.effects:
             settle = manifest.action(e.action).settle_ms
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)  # Continuous emission (§8.1).
-            val = json.dumps({"action": e.action, "key": e.key, "args": e.args})
+            val = json.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
+                              "supersedes": e.supersedes})
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at))
         for w in res.writes:
             rows.append(("write", w.key, json.dumps(w.val), w.effect_id, None, None))

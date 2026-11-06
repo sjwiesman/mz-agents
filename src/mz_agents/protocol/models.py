@@ -86,12 +86,31 @@ class CheckDecl(_Model):
 
 
 CHECK_STEP = "check"
+HANDLER_STEP = "handle"
+
+
+class RevisitDecl(_Model):
+    """Marks `revisit:<workflow>:<step>`: one case per case of `workflow` whose
+    `step` stopped declaring effects that were already admitted."""
+
+    workflow: Name
+    step: Name
+
+
+class FailureDecl(_Model):
+    """Marks `failed:<workflow>:<action>`: one case per failed effect of `action`
+    emitted by `workflow`."""
+
+    workflow: Name
+    action: Name
 
 
 class WorkflowDecl(_Model):
     name: Name
     cases: CasesDecl | None = None
     check: CheckDecl | None = None
+    revisit: RevisitDecl | None = None
+    on_failed: FailureDecl | None = None
     steps: Annotated[list[StepDecl], Field(min_length=1)]
     views: list[ViewDecl] = []
     uses: WorkflowUses = WorkflowUses()
@@ -119,6 +138,11 @@ class WorkflowDecl(_Model):
         if reached != set(names):
             raise ValueError(f"workflow {self.name}: steps {sorted(set(names) - reached)} form a cycle")
         _unique([v.relation for v in self.views], "view relation")
+        if self.revisit is not None or self.on_failed is not None:
+            want = (f"revisit:{self.revisit.workflow}:{self.revisit.step}" if self.revisit
+                    else f"failed:{self.on_failed.workflow}:{self.on_failed.action}")
+            if self.name != want or self.cases is not None or [s.name for s in self.steps] != [HANDLER_STEP]:
+                raise ValueError(f"handler workflow must be named {want}, with one step {HANDLER_STEP!r}")
         if self.check is not None:
             if self.cases is not None or [s.name for s in self.steps] != [CHECK_STEP]:
                 raise ValueError(f"check workflow {self.name}: no case relation, and exactly one step named {CHECK_STEP!r}")
@@ -344,6 +368,7 @@ class Effect(_Model):
     key: str
     args: JsonValue
     issue: Annotated[int, Field(ge=0)] = 0
+    supersedes: Fingerprint | None = None  # A failed effect this one deliberately replaces.
 
 
 class Write(_Model):

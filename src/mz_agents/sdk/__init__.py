@@ -4,6 +4,9 @@ from mz_agents.sdk.ctx import Ctx, Decision, EffectHandle, Row, model_request
 from mz_agents.sdk.declarations import (
     Action,
     Attempt,
+    CommittedEffect,
+    FailedEffect,
+    Revisit,
     Idempotent,
     NotIdempotent,
     Retry,

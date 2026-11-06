@@ -29,7 +29,7 @@ from mz_agents.protocol.models import (
     SdkInfo,
     ToolRequest,
 )
-from mz_agents.sdk.declarations import Action, Tool, Workflow, check_workflow
+from mz_agents.sdk.declarations import Action, Tool, Workflow, check_workflow, handler_workflows
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 
 
@@ -50,6 +50,7 @@ class Endpoint:
         views = [v for w in self.workflows for v in w.views]
         self.check_workflows = [check_workflow(a, kind, views) for a in self.actions
                                 for kind, fn in (("confirm", a.confirm_fn), ("hold", a.hold_fn)) if fn is not None]
+        self.check_workflows += [h for w in self.workflows for h in handler_workflows(w)]
         self.tools = list(tools)
         self.code_version = code_version
         self.secret = secret

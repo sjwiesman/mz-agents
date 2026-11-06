@@ -24,6 +24,14 @@ CREATE VIEW step_ancestors AS
 CREATE VIEW checked_actions AS
 /*@CHECKED_ACTIONS@*/;
 
+-- Steps with a revisit handler, and actions with an on_effect_failed handler, per
+-- workflow (generated).
+CREATE VIEW revisit_handlers AS
+/*@REVISIT_HANDLERS@*/;
+
+CREATE VIEW failure_handlers AS
+/*@FAILURE_HANDLERS@*/;
+
 -- ---------------------------------------------------------------------------
 -- Cases and their latest runs
 -- ---------------------------------------------------------------------------
@@ -46,6 +54,38 @@ WITH MUTUALLY RECURSIVE
     found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text) AS (
 /*@CASE_ARMS@*/
 /*@CHECK_ARMS@*/
+        -- revisit:<wf>:<step>: a case whose step's latest done run stopped declaring
+        -- effects that were already admitted (or whose case is gone). A pending run
+        -- is still deciding, so it does not count as having stopped.
+        SELECT 'revisit:' || o.workflow || ':' || o.step, o.case_id,
+               jsonb_build_object('effects', jsonb_agg(
+                   jsonb_build_object('effect_id', o.effect_id, 'action', o.action, 'args', o.args,
+                                      'state', o.state) ORDER BY o.effect_id)),
+               NULL::text, NULL::text
+        FROM (SELECT DISTINCT r.workflow, r.case_id, r.step, s.effect_id, s.action, s.args, s.state
+              FROM effect_state s
+              JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
+              JOIN runs r ON r.run_id = i.run_id
+              JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step
+              WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed')
+                AND NOT EXISTS (SELECT FROM latest_run l
+                                WHERE l.workflow = r.workflow AND l.case_id = r.case_id AND l.step = r.step
+                                  AND (l.status <> 'done' OR EXISTS (
+                                      SELECT FROM intents j
+                                      WHERE j.run_id = l.run_id AND j.kind = 'effect' AND j.ref = s.effect_id)))) o
+        GROUP BY o.workflow, o.case_id, o.step
+        UNION
+        -- failed:<wf>:<action>: one case per failed effect of an action with a handler.
+        SELECT 'failed:' || s.workflow || ':' || s.action, s.effect_id,
+               jsonb_build_object('effect_id', s.effect_id, 'action', s.action, 'args', s.args, 'error', s.error,
+                                  'issue', coalesce(iss.issue, 0)),
+               NULL::text, NULL::text
+        FROM effect_state s
+        JOIN failure_handlers h ON h.workflow = s.workflow AND h.action = s.action
+        LEFT JOIN (SELECT ref, max((val ->> 'issue')::int) AS issue
+                   FROM intents WHERE kind = 'effect' GROUP BY ref) iss ON iss.ref = s.effect_id
+        WHERE s.state = 'failed'
+        UNION
         SELECT workflow, case_id, input, NULL, NULL
         FROM started
         UNION
@@ -54,8 +94,8 @@ WITH MUTUALLY RECURSIVE
         JOIN latest_run l USING (run_id)
         WHERE i.kind = 'child'
     ),
-    latest_run (run_id text, workflow text, case_id text) AS (
-        SELECT DISTINCT ON (r.workflow, r.case_id, r.step) r.run_id, r.workflow, r.case_id
+    latest_run (run_id text, workflow text, case_id text, step text, status text) AS (
+        SELECT DISTINCT ON (r.workflow, r.case_id, r.step) r.run_id, r.workflow, r.case_id, r.step, r.status
         FROM runs r
         JOIN found c USING (workflow, case_id)
         WHERE r.status IN ('done', 'pending')
@@ -132,8 +172,11 @@ UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC
 -- The first such effect claims its key permanently.
 CREATE VIEW claims AS
 SELECT DISTINCT action, key
-FROM effect_state
-WHERE state <> 'released';
+FROM effect_state s
+WHERE state <> 'released'
+  -- A failed effect gives up its key once a live effect deliberately supersedes it.
+  AND NOT (state = 'failed' AND EXISTS (
+      SELECT FROM live_intents i WHERE i.kind = 'effect' AND i.val ->> 'supersedes' = s.effect_id));
 
 -- An emitted version that never got its key, because another version holds
 -- it, is superseded. A released effect has no status: it never ran.
@@ -437,6 +480,8 @@ SELECT i.ref AS effect_id,
        count(*) AS emitters
 FROM valid_intents i
 WHERE i.kind = 'effect'
+  -- A superseded version is no longer wanted, so it does not conflict with its replacement.
+  AND NOT EXISTS (SELECT FROM valid_intents j WHERE j.kind = 'effect' AND j.val ->> 'supersedes' = i.ref)
 GROUP BY i.ref, i.val ->> 'action', i.val ->> 'key', i.val -> 'args';
 
 CREATE VIEW wanted AS

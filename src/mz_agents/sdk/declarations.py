@@ -11,9 +11,12 @@ from typing import Any
 
 from mz_agents.protocol.models import (
     CHECK_STEP,
+    HANDLER_STEP,
     ActionDecl,
     CasesDecl,
     CheckDecl,
+    FailureDecl,
+    RevisitDecl,
     RetryPolicy,
     StepDecl,
     ToolDecl,
@@ -249,6 +252,35 @@ class Attempt:
     idempotency_key: str
 
 
+@dataclass(frozen=True)
+class CommittedEffect:
+    """An effect already admitted, as a revisit handler sees it."""
+
+    effect_id: str
+    action: str
+    args: Any
+    state: str  # admitted, attempting, executed or confirmed
+
+
+@dataclass(frozen=True)
+class Revisit:
+    """What a revisit handler receives: the step's admitted effects it no longer declares."""
+
+    effects: list[CommittedEffect]
+
+
+@dataclass(frozen=True)
+class FailedEffect:
+    """What an on_effect_failed handler receives. Pass it as `supersedes=` to
+    re-issue the effect under a fresh idempotency key."""
+
+    effect_id: str
+    action: str
+    args: Any
+    error: str | None
+    issue: int = 0
+
+
 class Workflow:
     """A named workflow: where its cases come from, what it reads, and its steps.
 
@@ -263,6 +295,10 @@ class Workflow:
         self.steps: list[Step] = []
         self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
         self.check: CheckDecl | None = None
+        self.revisit_of: RevisitDecl | None = None
+        self.failure_of: FailureDecl | None = None
+        self.revisit_handlers: dict[str, Callable] = {}
+        self.failure_handlers: dict[str, tuple[Action, Callable]] = {}
 
     def view(self, relation: str, *, key: str | None, columns: Sequence[str]) -> View:
         """Binds a relation for `ctx.read`. Only `columns` can ever be read."""
@@ -293,6 +329,30 @@ class Workflow:
             return s
 
         return wrap(fn) if fn is not None else wrap
+
+    def revisit(self, step: Step) -> Callable[[Callable], Callable]:
+        """`@wf.revisit(step)`: runs when `step` stops declaring effects that were
+        already admitted (after its latest run is done). Receives a Revisit. It is a
+        step: it can read, call models and declare effects, which pass the gate."""
+        if step.workflow is not self:
+            raise SdkError(f"{step!r} is not a step of {self.name}")
+
+        def wrap(fn: Callable) -> Callable:
+            self.revisit_handlers[step.name] = fn
+            return fn
+
+        return wrap
+
+    def on_effect_failed(self, action: Action) -> Callable[[Callable], Callable]:
+        """`@wf.on_effect_failed(action)`: runs once per effect of `action` from this
+        workflow that reaches `failed`. Receives a FailedEffect. Not for `unknown`
+        outcomes, which go to an operator."""
+
+        def wrap(fn: Callable) -> Callable:
+            self.failure_handlers[action.name] = (action, fn)
+            return fn
+
+        return wrap
 
     def step_named(self, name: str) -> Step | None:
         return next((s for s in self.steps if s.name == name), None)
@@ -328,6 +388,8 @@ class Workflow:
             name=self.name,
             cases=None if src is None else CasesDecl(relation=src.relation, key=src.key, columns=list(self.case_columns())),
             check=self.check,
+            revisit=self.revisit_of,
+            on_failed=self.failure_of,
             steps=[StepDecl(name=s.name, after=s.after.name if s.after else None) for s in self.steps],
             views=[v.decl() for v in self.views],
             uses=WorkflowUses(
@@ -367,3 +429,40 @@ def check_workflow(action: Action, kind: str, views: Sequence[View]) -> Workflow
     check.__name__ = CHECK_STEP
     wf.step(check)
     return wf
+
+
+def handler_workflows(wf: Workflow) -> list[Workflow]:
+    """The virtual workflows for `wf`'s revisit and on_effect_failed handlers. They
+    read `wf`'s views and may start `wf`'s children."""
+    out = []
+    for step, fn in wf.revisit_handlers.items():
+        h = Workflow(f"revisit:{wf.name}:{step}", children=wf._children)
+        h.revisit_of = RevisitDecl(workflow=wf.name, step=step)
+        h.views = list(wf.views)
+
+        async def handle(ctx: Any, inp: Any, fn: Callable = fn) -> Any:
+            change = Revisit(effects=[CommittedEffect(**e) for e in inp["effects"]])
+            result = fn(ctx, change)
+            return await result if inspect.isawaitable(result) else result
+
+        handle.__name__ = HANDLER_STEP
+        h.step(handle)
+        out.append(h)
+    for action_name, (action, fn) in wf.failure_handlers.items():
+        h = Workflow(f"failed:{wf.name}:{action_name}", children=wf._children)
+        h.failure_of = FailureDecl(workflow=wf.name, action=action_name)
+        h.views = list(wf.views)
+
+        async def handle(ctx: Any, inp: Any, fn: Callable = fn, action: Action = action) -> Any:
+            from mz_agents.sdk.jsonable import from_json
+
+            effect = FailedEffect(effect_id=inp["effect_id"], action=inp["action"],
+                                  args=from_json(action.args_type, inp["args"]), error=inp.get("error"),
+                                  issue=int(inp.get("issue") or 0))
+            result = fn(ctx, effect)
+            return await result if inspect.isawaitable(result) else result
+
+        handle.__name__ = HANDLER_STEP
+        h.step(handle)
+        out.append(h)
+    return out

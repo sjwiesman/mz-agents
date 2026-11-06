@@ -198,6 +198,9 @@ Done so far, committed one feature at a time:
 - **`@action.confirmed` and `@action.hold_while`** (docs/sql-deltas.md D7):
   checks are virtual workflows, re-evaluated when their reads change. Tested end
   to end (`tests/e2e/test_checks_e2e.py`).
+- **`@wf.revisit`, `@wf.on_effect_failed`, `supersedes=`** (docs/sql-deltas.md D8):
+  handler workflows for orphaned and failed effects. Tested end to end
+  (`tests/e2e/test_handlers_e2e.py`).
 - `@action.confirmed` and `hold_while` checks, budgets, `revisit`,
   `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
   canary, `Simulation`, and a real model backend.

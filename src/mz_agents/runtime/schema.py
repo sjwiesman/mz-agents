@@ -132,6 +132,20 @@ class EngineSchema:
             return "SELECT NULL::text AS action, NULL::text AS kind WHERE false"
         return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(action, kind)"
 
+    def _pairs(self, name: str, cols: tuple[str, str], pairs: list[tuple[str, str]]) -> str:
+        if not pairs:
+            return f"SELECT NULL::text AS {cols[0]}, NULL::text AS {cols[1]} WHERE false"
+        rows = ", ".join(f"({lit(a)}::text, {lit(b)}::text)" for a, b in sorted(pairs))
+        return f"SELECT * FROM (VALUES {rows}) AS t({cols[0]}, {cols[1]})"
+
+    def _revisit_handlers(self) -> str:
+        return self._pairs("revisit", ("workflow", "step"), [
+            (w.revisit.workflow, w.revisit.step) for w in self.workflows.values() if w.revisit])
+
+    def _failure_handlers(self) -> str:
+        return self._pairs("failed", ("workflow", "action"), [
+            (w.on_failed.workflow, w.on_failed.action) for w in self.workflows.values() if w.on_failed])
+
     def _check_arms(self) -> str:
         """Cases of check workflows: confirm cases are executed effects awaiting
         proof; hold cases are declared effects not yet past the gate (none, or only
@@ -193,6 +207,8 @@ class EngineSchema:
             ("CASE_ARMS", self._case_arms()),
             ("CHECK_ARMS", self._check_arms()),
             ("CHECKED_ACTIONS", self._checked_actions()),
+            ("REVISIT_HANDLERS", self._revisit_handlers()),
+            ("FAILURE_HANDLERS", self._failure_handlers()),
             ("WORLD_ARMS", self._world_arms()),
         ):
             token = f"/*@{marker}@*/"

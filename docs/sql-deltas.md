@@ -5,7 +5,7 @@ doc "Durable Workflows as SQL". It loads unchanged into Materialize v26.47.0, an
 all of the doc's scenarios pass against it (`tests/engine/test_reference_scenarios.py`).
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status. All of D1–D7 are **done** in `src/mz_agents/runtime/sql/`
+change has a status. All of D1–D8 are **done** in `src/mz_agents/runtime/sql/`
 (tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
@@ -169,3 +169,26 @@ changes. Nothing polls.
   recheck saw no `hold_clear`, and the runtime released the reservation, which
   revived the case, without end. Hold cases now end only once the effect is
   `attempting` or later.
+
+### D8. After the point of no return: revisit, on_effect_failed, supersedes — done
+
+Both handlers are virtual workflows with one step, `handle`, whose cases come from
+fixed arms of `cases` and generated lists (`revisit_handlers`,
+`failure_handlers`). Unlike checks, they are full steps: they can read, call
+models and declare effects, which pass the gate like any other.
+
+- **`revisit:<wf>:<step>`** has one case per case of `<wf>` whose `<step>` has
+  orphans: effects that are admitted, attempting, executed or confirmed, which the
+  step's latest done-or-pending run does not declare. The run must be **done**: a
+  pending re-run is still deciding, and revisiting then would compensate
+  prematurely. A cancelled case's committed effects are orphans too, so revisit is
+  also how a cancellation compensates. Input: `{effects: [{effect_id, action, args,
+  state}]}`. To support this, `latest_run` in the `cases` recursion now carries
+  `step` and `status`.
+- **`failed:<wf>:<action>`** has one case per failed effect of `<action>` emitted
+  by `<wf>`. Input: `{effect_id, action, args, error, issue}`.
+- **`supersedes`.** An effect intent's value now carries `issue` and
+  `supersedes`. A failed effect that a live effect supersedes gives up its claim
+  (`claims`), and drops out of `versions`, so the replacement neither conflicts
+  with it nor finds its key taken. The replacement's `issue` is one higher, so its
+  effect ID, and therefore its idempotency key, is fresh.
