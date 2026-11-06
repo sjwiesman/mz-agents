@@ -30,6 +30,7 @@ from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import statements
 from mz_agents.sdk import Endpoint
+from mz_agents.sdk.timescale import scaled
 
 MZ_URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materialize")
 
@@ -75,14 +76,15 @@ class Demo:
 
 @asynccontextmanager
 async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup_sql: str, models: Sequence[Model],
-                       *, keep: bool = False, quiet: bool = False) -> AsyncIterator[Demo]:
+                       *, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> AsyncIterator[Demo]:
     """Runs a demo in the database `demo_<name>`, dropped and recreated first:
     runs `setup_sql`, deploys the engine from the endpoints' manifests, and
     drives them with an in-process runtime answering models with `models`.
     Yields a Demo once the runtime has started. The database is dropped
     afterwards unless `keep`.
 
-    `endpoint` may be several endpoints, for example two code versions of a workflow."""
+    `endpoint` may be several endpoints, for example two code versions of a workflow. `time_scale` below 1
+    compresses every SDK duration (settle windows, timeouts, fresh_for), as Simulation does."""
     endpoints = [endpoint] if isinstance(endpoint, Endpoint) else list(endpoint)
     db = f"demo_{name}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
@@ -93,7 +95,8 @@ async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup
     try:
         for stmt in statements(setup_sql):
             conn.execute(stmt)
-        deploy(conn, EngineSchema.from_manifests([e.manifest() for e in endpoints]))
+        with scaled(time_scale):
+            deploy(conn, EngineSchema.from_manifests([e.manifest() for e in endpoints]))
         conn.execute("SET search_path = agents, public")
         runtime = Runtime(RuntimeConfig(
             url=url,
@@ -101,7 +104,8 @@ async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup
                        for i, e in enumerate(endpoints)],
             models=models, maintenance_every=None,
         ))
-        task = asyncio.create_task(runtime.run())
+        with scaled(time_scale):  # The runtime's tasks, and the endpoint calls they make, inherit the scale.
+            task = asyncio.create_task(runtime.run())
         try:
             await asyncio.wait_for(asyncio.shield(runtime.started.wait()), 30)
             with Client(url) as client:

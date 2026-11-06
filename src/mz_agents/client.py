@@ -174,6 +174,17 @@ class Client:
             [fingerprint_of(approval), outcome, note, approver, wire.dumps(to_json(shown)),
              wire.dumps(to_json(edited))])
 
+    def rollout(self, workflow: Workflow | str, live: str, *, canary: str | None = None, canary_percent: int = 0,
+                drain: bool = False) -> None:
+        """Chooses which code version runs the cases of `workflow`. Every case runs
+        `live`, except `canary_percent` percent of cases, picked by case ID, which
+        run `canary`. Moving a case to another version re-runs its steps on that
+        version. With `drain`, cases already started keep their current version.
+        Workflows with no rollout run whatever version the runtime serves."""
+        self.conn.execute("INSERT INTO rollout (workflow, live, canary, canary_percent, drain, at) "
+                          "VALUES (%s, %s, %s, %s, %s, now())",
+                          [name_of(workflow), live, canary, canary_percent, drain])
+
     def pause(self, *, workflow: Workflow | str | None = None, action: str = "*") -> None:
         """Holds matching effects at the gate until `resume`. `workflow=None`
         matches every workflow, and `action="*"` every action. Effects already

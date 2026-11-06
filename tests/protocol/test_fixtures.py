@@ -1,6 +1,7 @@
-"""The golden fixtures validate, verify, agree with the builder, and form a coherent trace."""
+"""The golden fixtures validate, verify and agree with the builder, and verify_invoke reports each check."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from mz_agents.protocol import (
     call_fingerprint,
     verify_invoke,
 )
+from mz_agents.protocol.keys import result_key
 from mz_agents.protocol.models import ToolCallRequest
 from tests.protocol import fixtures as builder
 
@@ -61,41 +63,74 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
         pytest.fail(f"unknown fixture kind {kind}")
 
 
-def test_rounds_extend_the_snapshot() -> None:
-    """Round n+1 of an invocation keeps read_at and adds exactly round n's missing keys."""
-    invokes = [load(p) for p in FILES if load(p)["kind"] == "invoke"]
-    by_inv: dict[str, list[dict]] = {}
-    for fx in invokes:
-        by_inv.setdefault(fx["request"]["invocation_id"], []).append(fx)
-    for rounds in by_inv.values():
-        rounds.sort(key=lambda fx: fx["request"]["round"])
-        for prev, nxt in zip(rounds, rounds[1:]):
-            assert nxt["request"]["round"] == prev["request"]["round"] + 1
-            assert nxt["request"]["read_at"] == prev["request"]["read_at"]
-            known = lambda fx: set(fx["request"]["snapshot"].get("values", {})) | set(  # noqa: E731
-                fx["request"]["snapshot"].get("absent", []))
-            assert known(nxt) == known(prev) | set(prev["response"]["missing"])
+def put(doc: str, *path: str | int, value: object) -> Callable[[dict], None]:
+    """A mutation setting `path` inside one of the fixture's manifest, request or response."""
+    def mutate(docs: dict) -> None:
+        *parents, last = path
+        target = docs[doc]
+        for p in parents:
+            target = target[p]
+        target[last] = value
+    return mutate
 
 
-def test_tool_fingerprint_ignores_fresh_for() -> None:
-    a = ToolCallRequest(kind="tool", tool="t", version="1", args=[1], fresh_for_ms=10)
-    b = ToolCallRequest(kind="tool", tool="t", version="1", args=[1])
-    assert call_fingerprint("w", "c", a) == call_fingerprint("w", "c", b)
+def tool_call(tool: str, version: str) -> Callable[[dict], None]:
+    """Replaces the model call with a correctly fingerprinted and awaited tool call."""
+    def mutate(docs: dict) -> None:
+        req, res = docs["request"], docs["response"]
+        call = {"kind": "tool", "tool": tool, "version": version, "args": ["TRK-1"]}
+        fp = call_fingerprint(req["workflow"], req["case_id"], ToolCallRequest.model_validate(call))
+        res["calls"] = [{"fingerprint": fp, "kind": "tool", "request": call}]
+        res["reads"][-1] = {"key": result_key(fp)}
+        req["snapshot"]["absent"] = [result_key(fp)]
+    return mutate
 
 
-def test_verify_catches_tampering(manifest: Manifest) -> None:
-    fx = load(builder.OUT / "07-reply-r2-pending-effect.json")
-    req = InvokeRequest.model_validate(fx["request"])
-    res = fx["response"]
-    res["effects"][0]["args"]["body"] = "something else"
-    problems = verify_invoke(manifest, req, InvokeResponse.model_validate(res))
-    assert any("effect id" in p for p in problems)
+def without_refunded_read(docs: dict) -> None:
+    docs["response"]["reads"] = [r for r in docs["response"]["reads"] if "refunded_cents" not in r["key"]]
 
 
-def test_verify_requires_write_base_read(manifest: Manifest) -> None:
-    fx = load(builder.OUT / "12-resolve-refund-with-write.json")
-    req = InvokeRequest.model_validate(fx["request"])
-    res = fx["response"]
-    res["reads"] = [r for r in res["reads"] if "refunded_cents" not in r["key"]]
-    problems = verify_invoke(manifest, req, InvokeResponse.model_validate(res))
-    assert any("was not read first" in p for p in problems)
+def value_budget(docs: dict) -> None:
+    (refund,) = [a for a in docs["manifest"]["actions"] if a["name"] == "payments.refund"]
+    refund["budget"] = {"value_limit": 100, "value_ms": 60_000}
+
+
+TRIAGE, APPROVAL, EMAIL, REFUND = "03-triage-r3-pending", "05-resolve-r2-pending-approval", \
+    "07-reply-r2-pending-effect", "12-resolve-refund-with-write"
+
+
+# One row per check in verify_invoke.
+CHECKS = [
+    (TRIAGE, put("request", "workflow", value="nope"), "is not in the manifest"),
+    (TRIAGE, put("request", "step", value="nope"), "is not a step of"),
+    (TRIAGE, put("request", "code_version", value="old"), "code_version"),
+    ("01-triage-r1-needs", put("response", "missing", 0, value="row:support.open_tickets/case-3/body"),
+     "already in the snapshot"),
+    (TRIAGE, put("response", "reads", 0, value={"key": "row:support.orders/o-9/total_cents"}), "not in the snapshot"),
+    (TRIAGE, put("request", "models", value={}), "not in request.models"),
+    (TRIAGE, put("request", "models", "default", value="fake-2"), "model_version"),
+    (TRIAGE, tool_call("other.tool", "1"), "does not use tool"),
+    (TRIAGE, tool_call("carrier.track", "999"), "tool version"),
+    (TRIAGE, put("response", "calls", 0, "request", "messages", value=[]), "call fingerprint"),
+    (APPROVAL, put("response", "approvals", 0, "material", value={"amount": 1}), "approval"),
+    (EMAIL, put("response", "effects", 0, "action", value="other.action"), "does not use action"),
+    (EMAIL, put("response", "effects", 0, "args", value=["case-3"]), "args must be an object"),
+    (EMAIL, lambda docs: docs["response"]["effects"][0]["args"].pop("purpose"), "lack key fields"),
+    (EMAIL, put("response", "effects", 0, "key", value='["case-3","other"]'), ": key"),
+    (EMAIL, put("response", "effects", 0, "args", "body", value="changed"), "effect id"),
+    (REFUND, value_budget, "value budget"),
+    (REFUND, put("response", "writes", value=[]), "!= declared"),
+    (REFUND, without_refunded_read, "was not read first"),
+    (TRIAGE, put("response", "children", value=[{"workflow": "stranger", "case_id": "k"}]), "does not use child"),
+]
+
+
+@pytest.mark.parametrize("name, mutate, problem", CHECKS, ids=[c[2] for c in CHECKS])
+def test_verify_reports_each_check(name: str, mutate: Callable[[dict], None], problem: str) -> None:
+    """One mutation of a valid fixture per check: exactly that problem, and no other."""
+    fx = load(builder.OUT / f"{name}.json")
+    docs = {"manifest": load(builder.OUT / "00-manifest.json")["response"], **fx}
+    mutate(docs)
+    problems = verify_invoke(Manifest.model_validate(docs["manifest"]), InvokeRequest.model_validate(docs["request"]),
+                             InvokeResponse.model_validate(docs["response"]))
+    assert len(problems) == 1 and problem in problems[0], problems

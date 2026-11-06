@@ -38,6 +38,7 @@ from mz_agents.protocol.models import (
 from mz_agents.sdk.declarations import Action, Tool, Workflow
 from mz_agents.sdk.virtual import check_workflows, handler_workflows, world_views
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
+from mz_agents.sdk.timescale import scale
 
 
 def _sdk_version() -> str:
@@ -76,7 +77,7 @@ class Endpoint:
         self._workflows = {w.name: w for w in reversed([*self.workflows, *self.check_workflows])}
         self.code_version = code_version
         self.secret = secret
-        self._manifest: Manifest | None = None
+        self._manifests: dict[float, Manifest] = {}
         # Resolve every annotation now, so a type that cannot be resolved fails at
         # startup rather than in the first request that needs it.
         for w in self._workflows.values():
@@ -97,9 +98,11 @@ class Endpoint:
         return self._tools.get(name)
 
     def manifest(self) -> Manifest:
-        """The declarations the runtime deploys from, built once."""
-        if self._manifest is None:
-            self._manifest = Manifest(
+        """The declarations the runtime deploys from, built once per time scale
+        (durations in it scale under Simulation)."""
+        manifest = self._manifests.get(scale())
+        if manifest is None:
+            manifest = self._manifests[scale()] = Manifest(
                 protocol=PROTOCOL_VERSION,
                 sdk=SdkInfo(name="mz-agents-python", version=_sdk_version()),
                 code_version=self.code_version,
@@ -108,7 +111,7 @@ class Endpoint:
                 actions=[a.decl() for a in self.actions],
                 tools=[t.decl() for t in self.tools],
             )
-        return self._manifest
+        return manifest
 
     def app(self) -> Starlette:
         """The endpoint as an ASGI app, to host under a server of your choice."""

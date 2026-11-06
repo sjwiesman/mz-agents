@@ -25,7 +25,7 @@ from mz_agents.protocol import wire
 from mz_agents.protocol import ActRequest, Ok
 from mz_agents.protocol.models import Idempotent
 from mz_agents.runtime.db import Pool
-from mz_agents.runtime.endpoints import EndpointError, Registry
+from mz_agents.runtime.endpoints import Registry
 
 log = logging.getLogger("mz_agents.runtime")
 
@@ -105,7 +105,9 @@ class Effects:
         """Calls the action for an admitted effect until it reaches a final outbox state.
 
         `ok` becomes `confirmed`, or `executed` when the action has a confirmed check. `retryable` is retried
-        up to `retry.max_attempts`, then `failed`. `permanent` and an endpoint refusal are `failed` at once.
+        up to `retry.max_attempts`, then `failed`. `permanent` is `failed` at once. An endpoint refusal (4xx)
+        records nothing past `attempting` and raises EndpointError: the body did not run, and a restart
+        recovers the effect like any other `attempting` one.
         `unknown` and transport errors are retried only for an idempotent action, within `ttl_ms` of this
         call's first attempt and `max_attempts`, and are otherwise final `unknown`."""
         decl, client = self.registry.action(eff["action"])
@@ -127,9 +129,6 @@ class Effects:
                     log.info("effect %s %s %s", eff["action"], eff["key"], state)
                     return
                 cls, error = res.error_class, f"{res.error.type}: {res.error.message}"
-            except EndpointError as e:
-                # The endpoint refused the request before running the body.
-                cls, error = "permanent", str(e)
             except httpx.HTTPError as e:
                 cls, error = "unknown", f"{type(e).__name__}: {e}"  # Sent or not: we cannot tell.
 

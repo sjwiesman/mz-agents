@@ -1,27 +1,35 @@
-"""A throwaway Materialize database with the engine SQL loaded, for engine tests.
+"""The shipped engine deployed into a throwaway Materialize database, for engine tests.
 
 Tests write runs, intents, results and outbox rows by hand, the way the runtime
-will, and read the views. Set MZ_URL to point at a different Materialize.
+does, and read the views. The blender scenario below (tables, manifest and
+helpers) is shared by every engine test module.
 """
 
 from __future__ import annotations
 
-import os
+import asyncio
+import json
 import re
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Any
 
+import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-ROOT = Path(__file__).resolve().parents[2]
-REFERENCE_SQL = ROOT / "sql" / "reference" / "durable-workflows.sql"
-MZ_URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materialize")
-MAINTENANCE_DELETES = "-- ## Maintenance deletes"
+from mz_agents.protocol import Manifest, wire
+from mz_agents.protocol.keys import row_key
+from mz_agents.runtime.db import Database, Pool
+from mz_agents.runtime.deploy import deploy
+from mz_agents.runtime.effects import Effects
+from mz_agents.runtime.endpoints import EndpointClient, Registry
+from mz_agents.runtime.schema import EngineSchema
+from mz_agents.runtime.sqltext import statements
+from tests.conftest import MZ_URL
+from tests.protocol.fixtures import OUT as FIXTURES
 
 
 class _Absent:
@@ -32,41 +40,23 @@ class _Absent:
 ABSENT = _Absent()  # A read of a key with no value: SQL NULL in intents.val.
 
 
-def statements(sql: str) -> list[str]:
-    """Splits a SQL file into statements. The engine SQL has no ';' inside literals."""
-    sql = re.sub(r"--[^\n]*", "", sql)
-    return [s.strip() for s in sql.split(";") if s.strip()]
-
-
-def schema_sql(path: Path = REFERENCE_SQL) -> str:
-    """The schema part of an engine file: everything before the maintenance deletes."""
-    text = path.read_text()
-    return text.split(MAINTENANCE_DELETES, 1)[0]
-
-
-def maintenance_sql(path: Path = REFERENCE_SQL) -> str:
-    text = path.read_text()
-    return text.split(MAINTENANCE_DELETES, 1)[1] if MAINTENANCE_DELETES in text else ""
-
-
 def _url_for(db: str) -> str:
     return re.sub(r"/[^/?]*(\?|$)", f"/{db}\\1", MZ_URL, count=1)
 
 
 class Engine:
-    """A connection to a fresh database holding the engine schema."""
+    """A connection to a fresh database holding the deployed engine."""
 
-    def __init__(self, conn: psycopg.Connection, db: str, schema: str | None = None) -> None:
+    def __init__(self, conn: psycopg.Connection, db: str, schema: str) -> None:
         self.conn = conn
         self.db = db
         self.schema = schema
+        self.url = _url_for(db)
 
-    def connect(self, **kw: Any) -> psycopg.Connection:
+    def connect(self, autocommit: bool = True) -> psycopg.Connection:
         """Another connection to the same database, with the engine schema on its search path."""
-        autocommit = kw.pop("autocommit", True)
-        conn = psycopg.connect(_url_for(self.db), autocommit=True, **kw)
-        if self.schema:
-            conn.execute(f"SET search_path = {self.schema}")
+        conn = psycopg.connect(self.url, autocommit=True)
+        conn.execute(f"SET search_path = {self.schema}")
         conn.autocommit = autocommit
         return conn
 
@@ -76,20 +66,9 @@ class Engine:
     def query(self, sql: str, params: Any = None) -> list[tuple]:
         return self.conn.execute(sql, params).fetchall()
 
-    def dicts(self, sql: str, params: Any = None) -> list[dict]:
-        cur = self.conn.cursor(row_factory=psycopg.rows.dict_row)
-        return cur.execute(sql, params).fetchall()
-
     def now(self) -> int:
-        """mz_now() as epoch ms, from a read that touches a user relation (see the
-        reference SQL's Time conventions)."""
+        """mz_now() as epoch ms, from a read that touches an engine table (a bare mz_now() runs elsewhere)."""
         return int(self.query("SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true")[0][0])
-
-    def insert(self, table: str, **cols: Any) -> None:
-        names = ", ".join(cols)
-        marks = ", ".join(["%s"] * len(cols))
-        vals = [Jsonb(v) if isinstance(v, (dict, list)) else v for v in cols.values()]
-        self.conn.execute(f"INSERT INTO {table} ({names}) VALUES ({marks})", vals)
 
     def record_run(
         self,
@@ -97,7 +76,7 @@ class Engine:
         case_id: str,
         *,
         workflow: str = "order_exception",
-        step: str | None = None,
+        step: str = "triage",
         version: int = 1,
         status: str = "pending",
         finished: bool = False,
@@ -108,56 +87,42 @@ class Engine:
         writes: list[dict] | None = None,
         children: list[dict] | None = None,
         approvals: list[dict] | None = None,
-        calls: list[dict] | None = None,
-        read_at: int | None = None,
+        at: str = "now()",
     ) -> None:
-        """Writes one run, its intents and its calls in one transaction, as the runtime will.
+        """Writes one run and its intents in one transaction, as the runtime does.
 
         reads:   key -> value seen, ABSENT for a key with no value.
         timed:   key -> (fire_at, ref[, value seen]) for after:/before:/race: reads; default absent.
         effects: {effect_id, action, key, args, ready_at}
         writes:  {effect_id, key, val}
         children:{workflow, case_id, input}
-        calls:   {fingerprint, kind, request}
+        at:      a SQL expression for runs.at.
         """
-        read_at = self.now() if read_at is None else read_at
         with self.conn.transaction():
             cur = self.conn.cursor()
-            # The reference schema has no `step` column; the engine schema does.
-            step_col, step_val = (", step", [step]) if step is not None else ("", [])
             cur.execute(
-                f"INSERT INTO runs (run_id, workflow, case_id{step_col}, version, status, finished, output, reason,"
-                " approvals, read_at, at)"
-                f" VALUES (%s, %s, %s{', %s' if step_col else ''}, %s, %s, %s, %s, 'test', %s,"
-                " %s::text::mz_timestamp, now())",
-                [run_id, workflow, case_id, *step_val, version, status, finished,
-                 None if output is None else Jsonb(output),
-                 None if approvals is None else Jsonb(approvals), str(read_at)],
+                "INSERT INTO runs (run_id, workflow, case_id, step, version, status, finished, output, reason,"
+                f" approvals, read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'test', %s, {at}, {at})",
+                [run_id, workflow, case_id, step, version, status, finished,
+                 None if output is None else Jsonb(output), None if approvals is None else Jsonb(approvals)],
             )
             rows: list[tuple] = []
             for key, val in (reads or {}).items():
-                rows.append(("read", key, None if val is ABSENT else Jsonb(val), None, None, None))
-            for key, spec in (timed or {}).items():
-                fire_at, ref, *seen = spec
-                val = seen[0] if seen else ABSENT
-                rows.append(("read", key, None if val is ABSENT else Jsonb(val), ref, str(fire_at), None))
+                rows.append(("read", key, val, None, None, None))
+            for key, (fire_at, ref, *seen) in (timed or {}).items():
+                rows.append(("read", key, seen[0] if seen else ABSENT, ref, str(fire_at), None))
             for e in effects or []:
                 val = {"action": e["action"], "key": e["key"], "args": e["args"]}
-                rows.append(("effect", f"effect:{e['effect_id']}", Jsonb(val), e["effect_id"], None, str(e["ready_at"])))
+                rows.append(("effect", f"effect:{e['effect_id']}", val, e["effect_id"], None, str(e["ready_at"])))
             for w in writes or []:
-                rows.append(("write", w["key"], Jsonb(w["val"]), w["effect_id"], None, None))
+                rows.append(("write", w["key"], w["val"], w["effect_id"], None, None))
             for c in children or []:
-                rows.append(("child", f"child:{c['workflow']}/{c['case_id']}", Jsonb(c), None, None, None))
+                rows.append(("child", f"child:{c['workflow']}/{c['case_id']}", c, None, None, None))
             for kind, key, val, ref, fire_at, ready_at in rows:
                 cur.execute(
                     "INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at)"
                     " VALUES (%s, %s, %s, %s, %s, %s::text::mz_timestamp, %s::text::mz_timestamp)",
-                    [run_id, kind, key, val, ref, fire_at, ready_at],
-                )
-            for c in calls or []:
-                cur.execute(
-                    "INSERT INTO calls (workflow, fingerprint, kind, request, at) VALUES (%s, %s, %s, %s, now())",
-                    [workflow, c["fingerprint"], c["kind"], Jsonb(c["request"])],
+                    [run_id, kind, key, None if val is ABSENT else Jsonb(val), ref, fire_at, ready_at],
                 )
 
     def current(self, key: str) -> Any:
@@ -165,54 +130,24 @@ class Engine:
         assert len(rows) <= 1, f"{key} has {len(rows)} values in current"
         return rows[0][0] if rows else ABSENT
 
-    def rolled_back(self, run_id: str) -> bool:
-        return bool(self.query("SELECT 1 FROM rollback WHERE run_id = %s", [run_id]))
-
-    def due(self, *case_ids: str) -> dict[str, str]:
-        rows = self.query("SELECT case_id, reason FROM due WHERE case_id = ANY(%s::text[])", [list(case_ids)])
-        return {c: r for c, r in rows}
-
-    def due_steps(self, *case_ids: str) -> dict[tuple[str, str], str]:
+    def due(self, *case_ids: str) -> dict[tuple[str, str], str]:
+        """(case, step) -> reason for every due step of `case_ids`."""
         rows = self.query("SELECT case_id, step, reason FROM due WHERE case_id = ANY(%s::text[])", [list(case_ids)])
         return {(c, st): r for c, st, r in rows}
 
-    def wait_for(self, check: Callable[[], Any], timeout: float = 20.0, interval: float = 0.1) -> Any:
-        """Polls until check() is truthy. Views reflect writes after the write's
-        timestamp closes, and temporal filters after mz_now() passes."""
+    def wait_for(self, check: Callable[[], Any], timeout: float = 20.0) -> Any:
+        """Polls until check() is truthy, for temporal filters that need mz_now() to pass an instant."""
         deadline = time.monotonic() + timeout
-        while True:
-            value = check()
-            if value:
-                return value
+        while not (value := check()):
             if time.monotonic() > deadline:
                 raise AssertionError(f"timed out after {timeout}s waiting for {check}")
-            time.sleep(interval)
+            time.sleep(0.1)
+        return value
 
 
 @contextmanager
-def fresh_engine(sql: str | None = None) -> Iterator[Engine]:
-    db = f"wf_{uuid.uuid4().hex[:10]}"
-    with psycopg.connect(MZ_URL, autocommit=True) as admin:
-        admin.execute(f"CREATE DATABASE {db}")
-    try:
-        with psycopg.connect(_url_for(db), autocommit=True) as conn:
-            for stmt in statements(schema_sql() if sql is None else sql):
-                try:
-                    conn.execute(stmt)
-                except psycopg.Error as e:
-                    raise RuntimeError(f"failed: {e}\n---\n{stmt[:400]}") from e
-            yield Engine(conn, db)
-    finally:
-        with psycopg.connect(MZ_URL, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
-
-
-@contextmanager
-def fresh_deployed(manifests: list, setup_sql: str = "", schema: str = "agents") -> Iterator[Engine]:
+def fresh_deployed(manifests: list[Manifest], setup_sql: str = "", schema: str = "agents") -> Iterator[Engine]:
     """A fresh database with user relations from `setup_sql` and the generated engine deployed."""
-    from mz_agents.runtime.deploy import deploy
-    from mz_agents.runtime.schema import EngineSchema
-
     db = f"wf_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(f"CREATE DATABASE {db}")
@@ -225,3 +160,111 @@ def fresh_deployed(manifests: list, setup_sql: str = "", schema: str = "agents")
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
             admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+
+
+WF = "order_exception"
+TICKETS, ORDERS, PAYMENTS, POLICY = "support.open_tickets", "support.orders", "payments.payment_state", "support.refund_policy"
+
+SETUP = """
+CREATE SCHEMA support;
+CREATE SCHEMA payments;
+CREATE TABLE support.open_tickets (case_id text, order_id text, customer_id text, channel text, body text);
+CREATE TABLE support.orders (order_id text, total_cents int, tracking_no text, shipping_address text);
+CREATE TABLE payments.payment_state (order_id text, refunded_cents int, open_chargeback bool);
+CREATE TABLE support.refund_policy (auto_limit_cents int);
+"""
+
+_SMS = {"name": "sms.send", "key": ["case_id"], "idempotency": {"kind": "not_idempotent"},
+        "args_schema": {"properties": {"case_id": {"type": "string"}}},
+        "budget": {"rate_count": 1, "rate_ms": 3_600_000}}
+
+
+def manifest(extra: bool = False) -> Manifest:
+    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a two-level
+    step tree and a revisit handler, and a budgeted action. `extra` adds a column and a workflow."""
+    doc = json.loads((FIXTURES / "00-manifest.json").read_text())["response"]
+    doc["actions"].append(_SMS)
+    wf = doc["workflows"][0]
+    wf["uses"]["children"] = ["fraud_review"]
+    wf["uses"]["actions"].append("sms.send")
+    doc["workflows"] += [
+        {"name": "fraud_review", "steps": [{"name": "assess"}]},
+        {"name": "price_check", "uses": {"actions": ["email.send"]}, "steps": [
+            {"name": "check"}, {"name": "notify", "after": "check"}, {"name": "audit", "after": "check"},
+            {"name": "archive", "after": "notify"}]},
+        {"name": "revisit:price_check:notify", "revisit": {"workflow": "price_check", "step": "notify"},
+         "steps": [{"name": "handle"}]},
+    ]
+    if extra:
+        wf["views"][0]["columns"].append("shipping_address")
+        doc["workflows"].append({"name": "audit_log", "steps": [{"name": "write"}]})
+    return Manifest.model_validate(doc)
+
+
+def ticket(e: Engine, case: str, order: str, body: str = "broken") -> None:
+    e.execute("INSERT INTO support.open_tickets VALUES (%s, %s, 'cust-9', 'email', %s)", [case, order, body])
+
+
+def payment(e: Engine, order: str, refunded: int = 0, chargeback: bool = False) -> None:
+    e.execute("INSERT INTO payments.payment_state VALUES (%s, %s, %s)", [order, refunded, chargeback])
+
+
+def set_payment(e: Engine, order: str, column: str, value: Any) -> None:
+    e.execute(f"UPDATE payments.payment_state SET {column} = %s WHERE order_id = %s", [value, order])
+
+
+def chargeback_key(order: str) -> str:
+    return row_key(PAYMENTS, order, "open_chargeback")
+
+
+def refunded_key(order: str) -> str:
+    return row_key(PAYMENTS, order, "refunded_cents")
+
+
+def refund(order: str, eid: str, ready_at: int = 0, amount: int = 4000) -> dict:
+    """A refund effect. The default ready_at (epoch) means already settled."""
+    return {"effect_id": eid, "action": "payments.refund", "key": json.dumps([order]),
+            "args": {"order_id": order, "amount_cents": amount}, "ready_at": ready_at}
+
+
+def admissible(e: Engine, *eids: str, view: str = "eligible") -> set[str]:
+    rows = e.query(f"SELECT effect_id FROM {view} WHERE effect_id = ANY(%s::text[])", [list(eids)])
+    return {r[0] for r in rows}
+
+
+def outbox(e: Engine, eff: dict, state: str, at: str = "now()") -> None:
+    e.execute(f"INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) VALUES (%s, %s, %s, %s, %s, %s, {at})",
+              [WF, eff["effect_id"], eff["action"], eff["key"], Jsonb(eff["args"]), state])
+
+
+def eligible_row(e: Engine, eid: str) -> tuple:
+    """The row the runtime's `eligible` subscription would hand to Effects.handle."""
+    (row,) = e.query("SELECT effect_id, action, key, args::text, workflow FROM eligible WHERE effect_id = %s", [eid])
+    return row
+
+
+def admit(e: Engine, *rows: tuple) -> list[dict]:
+    """Runs Effects.handle on `rows` concurrently against an endpoint that answers every /act with ok.
+    Returns the /act requests it received."""
+    acts: list[dict] = []
+    served = manifest().model_dump(mode="json", by_alias=True)
+
+    def endpoint(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/manifest":
+            return httpx.Response(200, content=wire.dumps(served))
+        acts.append(json.loads(req.content))
+        return httpx.Response(200, json={"status": "ok"})
+
+    async def run() -> None:
+        registry = Registry([EndpointClient("http://endpoint", transport=httpx.MockTransport(endpoint))])
+        pool = Pool(Database(e.url, e.schema), size=len(rows))
+        try:
+            await registry.load()
+            effects = Effects(pool, registry)
+            await asyncio.gather(*(effects.handle(r) for r in rows))
+        finally:
+            await pool.close()
+            await registry.close()
+
+    asyncio.run(run())
+    return acts

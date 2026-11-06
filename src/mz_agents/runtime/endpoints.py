@@ -21,12 +21,13 @@ from mz_agents.protocol import (
 )
 from mz_agents.protocol import wire
 from mz_agents.protocol.models import ActionDecl, ToolDecl, WorkflowDecl
+from mz_agents.runtime.watch import Park
 
 
-class EndpointError(Exception):
+class EndpointError(Park):
     """A 4xx answer: the endpoint refused the request without running anything (bad version, unknown name,
-    authentication). Tool calls record it as the call's error and effects as `failed`. An invocation lets it
-    propagate, so its work queue retries with backoff."""
+    authentication). It is a configuration error, so nothing is recorded and the work is parked until the
+    runtime restarts and reloads the manifests."""
 
     def __init__(self, status: int, body: Any) -> None:
         super().__init__(f"endpoint answered {status}: {body}")

@@ -1,8 +1,8 @@
 # Engine SQL: changes from the Notion reference
 
-Baseline: `sql/reference/durable-workflows.sql`, vendored verbatim from the Notion
-doc "Durable Workflows as SQL". It loads unchanged into Materialize v26.47.0, and
-all of the doc's scenarios pass against it (`tests/engine/test_reference_scenarios.py`).
+Baseline: the Notion doc "Durable Workflows as SQL", vendored verbatim as
+`sql/reference/durable-workflows.sql` at commit 0091434 and since removed. It loaded
+unchanged into Materialize v26.47.0.
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
 change has a status. All of D1–D9 are **done** in `src/mz_agents/runtime/sql/`
@@ -10,8 +10,9 @@ change has a status. All of D1–D9 are **done** in `src/mz_agents/runtime/sql/`
 
 ## Phase 1 findings
 
-Pinned by tests in `tests/engine/test_phase1_checks.py`, so a Materialize upgrade
-that changes any of these fails loudly.
+Those that still hold a runtime assumption are pinned by tests in
+`tests/engine/test_materialize.py`, so a Materialize upgrade that changes them fails
+loudly.
 
 | # | Finding | Consequence |
 |---|---|---|
@@ -57,10 +58,9 @@ no return, measured in milliseconds, not in `SUBSCRIBE` delivery latency.
 - `effect_status` never reports `released`. A released effect has no final
   `outcome:` and its emitter keeps waiting, which is correct: it was never run.
 
-Verified by `test_reserve_then_recheck_closes_the_admission_gap` and
-`test_reserve_then_recheck_admits_a_valid_effect` (spike), and by
-`test_released_reservation_frees_the_key` (engine). The runtime side (reserve,
-recheck, release) is Phase 4.
+Verified by `test_released_reservation_frees_the_key` (engine views) and
+`test_invalidated_after_eligible_is_released_without_acting` (the runtime's
+`Effects.handle` on the shipped `admissible`).
 
 **Scope.** One runtime at a time (decision 2026-11-05), so no admitter contention.
 For later reference: with several runtimes, the rule "a reservation wins only if it

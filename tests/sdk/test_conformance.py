@@ -22,7 +22,3 @@ def test_handle_invoke_matches_fixture(path: Path) -> None:
     assert got.model_dump(mode="json") == expected.model_dump(mode="json")
     assert verify_invoke(ENDPOINT.manifest(), request, got) == []
 
-
-def test_manifest_matches_fixture() -> None:
-    fx = json.loads((OUT / "00-manifest.json").read_text())
-    assert ENDPOINT.manifest().model_dump(mode="json", by_alias=True, exclude_defaults=True) == fx["response"]

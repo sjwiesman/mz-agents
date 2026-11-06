@@ -25,8 +25,6 @@ from mz_agents.protocol import (
     InvokeRequest,
     InvokeResponse,
     LogEntry,
-    Manifest,
-    ModelCallRequest,
     Ok,
     Read,
     Snapshot,

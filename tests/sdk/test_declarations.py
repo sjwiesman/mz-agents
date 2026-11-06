@@ -1,0 +1,86 @@
+"""What declarations put in the manifest, and the virtual workflows the endpoint derives."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import timedelta
+
+from pydantic import BaseModel
+
+from mz_agents.protocol import InvokeRequest, Snapshot
+from mz_agents.protocol.keys import input_key
+from mz_agents.sdk import Attempt, Budget, Ctx, Endpoint, FailedEffect, Rate, Revisit, Workflow, action
+from mz_agents.sdk.invoke import handle_invoke
+
+
+class Args(BaseModel):
+    id: str
+    amount: int = 0
+
+
+wf = Workflow("w")
+
+
+@action("g.ping", key=("id",), budget=Budget(rate=Rate(2, per=timedelta(seconds=4))))
+def ping(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("g.pay", key=("id",), budget=Budget(value=lambda a: a.amount, value_limit=250, window=timedelta(hours=1)))
+def pay(args: Args, idempotency_key: str) -> None: ...
+
+
+@pay.hold_while
+def bank_down(ctx: Ctx, args: Args) -> bool:
+    return False
+
+
+@pay.confirm_when
+def receipt_settled(ctx: Ctx, args: Args, attempt: Attempt) -> bool:
+    return True
+
+
+@wf.step
+def go(ctx: Ctx, inp: dict) -> None:
+    ctx.act(ping, Args(id=ctx.key))
+
+
+@wf.revisit(go)
+def undo(ctx: Ctx, change: Revisit) -> None: ...
+
+
+@wf.on_effect_failed(ping)
+def retry(ctx: Ctx, effect: FailedEffect[Args]) -> None: ...
+
+
+ENDPOINT = Endpoint([wf], actions=[ping, pay], code_version="v")
+
+
+def test_budgets_in_the_manifest() -> None:
+    budgets = {a.name: a.budget for a in ENDPOINT.manifest().actions}
+    assert (budgets["g.ping"].rate_count, budgets["g.ping"].rate_ms) == (2, 4000)
+    assert (budgets["g.pay"].value_limit, budgets["g.pay"].value_ms) == (250, 3_600_000)
+
+
+def test_checks_and_handlers_are_virtual_workflows() -> None:
+    workflows = {w.name: w for w in ENDPOINT.manifest().workflows}
+    assert workflows["confirm:g.pay"].check.kind == "confirm" and workflows["hold:g.pay"].check.kind == "hold"
+    assert {"revisit:w:go", "failed:w:g.ping"} <= workflows.keys()
+
+
+def test_a_check_may_only_read() -> None:
+    @action("x.do", key=("id",))
+    def do(args: dict, key: str) -> None: ...
+
+    @do.hold_while
+    async def sneaky(ctx: Ctx, args: dict) -> bool:
+        await ctx.model("is it safe?")
+        return False
+
+    w = Workflow("w")
+    w.step(lambda ctx, inp: None)
+    ep = Endpoint([w], actions=[do], code_version="v")
+    req = InvokeRequest(protocol=0, invocation_id=str(uuid.uuid4()), round=1, code_version="v", workflow="hold:x.do",
+                        case_id="e1", step="check", reason="t", read_at=0, models={"default": "m"},
+                        snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}))
+    res = handle_invoke(ep, req)
+    assert res.status == "failed" and "may only read" in res.error.message

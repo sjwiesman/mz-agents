@@ -67,12 +67,12 @@ async def done(demo: Demo, case: str) -> dict:
     return res.output
 
 
-async def run(*, keep: bool = False, quiet: bool = False) -> None:
+async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.SENT.clear()
     app.CARRIER.clear()
     fake = FakeModel(answer)
     async with running_demo("refunds", app.ENDPOINT, SETUP, [Model("default", "fake-1", fake)],
-                            keep=keep, quiet=quiet) as demo:
+                            keep=keep, quiet=quiet, time_scale=time_scale) as demo:
 
         demo.say("\n1. A cracked lid: a $40 refund goes through on its own")
         ticket(demo, "case-1", "o-1", "The lid arrived cracked, please refund $40", 9000)
@@ -80,8 +80,9 @@ async def run(*, keep: bool = False, quiet: bool = False) -> None:
         assert out["kind"] == "refund" and sent("payments.refund", order_id="o-1") == [
             {"order_id": "o-1", "amount_cents": 4000}]
         demo.say(f"   refunded {sent('payments.refund', order_id='o-1')}, emailed the customer")
-        demo.say(f"   before the payment provider's CDC arrives, current already shows refunded_cents = "
-                 f"{demo.current('row:payments.payment_state/o-1/refunded_cents')}")
+        predicted = demo.current("row:payments.payment_state/o-1/refunded_cents")
+        assert predicted == 4000, predicted  # The predicted write stands in until CDC delivers the real row.
+        demo.say(f"   before the payment provider's CDC arrives, current already shows refunded_cents = {predicted}")
 
         demo.say("\n2. A $300 refund waits for a person; a chargeback withdraws it")
         ticket(demo, "case-2", "o-2", "My blender arrived broken, please refund $300", 30000)

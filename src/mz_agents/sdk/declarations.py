@@ -232,7 +232,9 @@ class Action(Generic[A]):
         return from_json(self.args_type, args)
 
     def with_body(self, fn: Callable[[A, str], Any]) -> Action[A]:
-        """A copy of this action whose body is `fn`, for scripting it in tests."""
+        """A copy of this action whose body is `fn`, for scripting it in tests. The
+        copy keeps this action's args type, whatever `fn` is annotated with."""
+        _ = self.args_type  # Resolve from the original body before the copy swaps it.
         c = copy.copy(self)
         c._fn = fn
         return c
@@ -361,7 +363,9 @@ class Tool(Generic[P, R]):
         return _hints(self._fn).get("return", _UNTYPED)
 
     def with_body(self, fn: Callable[P, Any]) -> Tool[P, R]:
-        """A copy of this tool whose body is `fn`, for scripting it in tests."""
+        """A copy of this tool whose body is `fn`, for scripting it in tests. The copy
+        keeps this tool's parameter and result types, whatever `fn` is annotated with."""
+        _ = self.param_types, self.result_type  # Resolve from the original body before the copy swaps it.
         c = copy.copy(self)
         c._fn = fn
         return c

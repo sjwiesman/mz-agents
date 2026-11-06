@@ -9,7 +9,7 @@ import pytest
 
 from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
 from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
-from mz_agents.protocol.keys import InvalidKey, parse_key, unescape
+from mz_agents.protocol.keys import InvalidKey, escape, parse_key, unescape
 from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
 from mz_agents.protocol.keys import row_id_text
 from tests.protocol import vectors as builder
@@ -103,3 +103,8 @@ def test_row_id_text(v: dict) -> None:
 def test_escape_vector_round_trips() -> None:
     (row,) = [v for v in V["keys"] if "%" in v["key"]]
     assert unescape(row["key"].split("/")[1]) == "o/3|x%y"
+
+
+def test_escape_matches_sql_expression() -> None:
+    # replace(replace(replace(x, '%', '%25'), '/', '%2F'), '|', '%7C')
+    assert escape("a%/|") == "a%25%2F%7C"

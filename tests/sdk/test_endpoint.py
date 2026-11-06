@@ -1,4 +1,4 @@
-"""The SDK endpoint over HTTP (protocol §2, §8)."""
+"""The SDK endpoint over HTTP."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ def test_act(client: TestClient) -> None:
     assert blender_app.SENT == [("email.send", fx["request"]["args"], fx["request"]["idempotency_key"])]
 
 
-# --- failure classification (§8.2, §8.3) ---------------------------------------------
+# --- failure classification ---------------------------------------------------------
 
 
 def _failing_endpoint(exc: Exception) -> TestClient:

@@ -28,7 +28,7 @@ from hypothesis import HealthCheck, event, example, given, settings
 from hypothesis import strategies as st
 from pydantic import BaseModel
 
-from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
+from mz_agents.protocol import InvokeRequest, Snapshot, verify_invoke
 from mz_agents.protocol.keys import InvalidKey, after_key, input_key, parse_key, row_key
 from mz_agents.sdk import (
     Ctx,
@@ -44,7 +44,6 @@ from mz_agents.sdk import (
 from mz_agents.sdk.invoke import handle_invoke
 from mz_agents.sdk.errors import UsageError
 from mz_agents.sdk.jsonable import to_json
-from mz_agents.sdk.ctx import ms_of
 from mz_agents.sdk.timescale import ms
 from tests.protocol.abnf import matches
 
@@ -152,7 +151,8 @@ programs = st.lists(ops, min_size=1, max_size=8)
 ANSWERS = [
     {"result": {"kind": "k"}, "error": None}, {"result": "text", "error": None}, {"result": 3, "error": None},
     {"result": None, "error": "boom"},
-    {"result": {"outcome": "approved", "note": None, "approver": "a", "edited": None}, "error": None},
+    *({"result": {"outcome": o, "note": None, "approver": "a", "edited": e}, "error": None}
+      for o, e in (("approved", None), ("rejected", None), ("edited", {"amount": 2, "note": "y"}))),
 ]
 
 
@@ -278,12 +278,6 @@ def test_ms_is_exact(n: int) -> None:
 def _in_subprocess(code: str, env: dict[str, str]) -> str:
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                           env={**os.environ, **env}, cwd=os.getcwd()).stdout.strip()
-
-
-def test_sleep_until_rejects_naive_datetimes() -> None:
-    """Review issue 5: a naive datetime would be read in the host's timezone."""
-    with pytest.raises(UsageError, match="timezone-aware"):
-        ms_of(datetime(2026, 11, 17))
 
 
 def test_aware_sleep_until_is_host_independent() -> None:

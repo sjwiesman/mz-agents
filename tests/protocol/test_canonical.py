@@ -1,3 +1,4 @@
+import hashlib
 from decimal import Decimal
 
 import pytest
@@ -48,6 +49,11 @@ def test_rejects(bad: object) -> None:
         canonical(bad)
 
 
-def test_hash_is_tagged() -> None:
-    assert len(identity_hash("call", {})) == 32
-    assert identity_hash("call", {}) != identity_hash("effect", {})
+@pytest.mark.parametrize("tag, doc, jcs", [
+    ("call", {}, '["call",0,{}]'),
+    ("effect", {}, '["effect",0,{}]'),
+    ("effect", {"b": [1.5, None], "a": "\u00e9"}, '["effect",0,{"a":"\u00e9","b":[1.5,null]}]'),
+])
+def test_identity_hash_is_sha256_of_tagged_jcs(tag: str, doc: object, jcs: str) -> None:
+    """An oracle independent of canonical(): the JCS text is written by hand."""
+    assert identity_hash(tag, doc) == hashlib.sha256(jcs.encode()).hexdigest()[:32]

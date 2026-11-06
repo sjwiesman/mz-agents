@@ -52,7 +52,10 @@ WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.cas
   AND NOT EXISTS (SELECT FROM depends d WHERE d.run_id = l.run_id);
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
--- (case, step), and the latest done run, which supplies the step's output.
+-- (case, step), and the latest done run, which supplies the step's output. It
+-- also keeps a run that declared an effect now past the gate, for a step with a
+-- revisit handler: the revisit case is found through that run's intents, so
+-- deleting them would cancel the revisit.
 CREATE VIEW stale_runs AS
 SELECT r.run_id
 FROM runs r
@@ -62,7 +65,13 @@ WHERE EXISTS (SELECT FROM runs n
   AND (r.status <> 'done' OR EXISTS (
           SELECT FROM runs n
           WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
-            AND n.version > r.version AND n.status = 'done'));
+            AND n.version > r.version AND n.status = 'done'))
+  AND NOT EXISTS (
+          SELECT FROM intents i
+          JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step
+          JOIN effect_state s ON s.effect_id = i.ref
+          WHERE i.run_id = r.run_id AND i.kind = 'effect'
+            AND s.state IN ('admitted', 'attempting', 'executed', 'confirmed'));
 
 CREATE DEFAULT INDEX ON stale_runs;
 

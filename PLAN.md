@@ -196,14 +196,14 @@ Committed one feature at a time:
   against its `output_schema` (protocol §8.4).
 - **`@action.confirmed` and `@action.hold_while`** (docs/sql-deltas.md D7):
   checks are virtual workflows, re-evaluated when their reads change. Tested end
-  to end (`tests/e2e/test_checks_e2e.py`).
+  to end (`tests/sim/test_effects.py`).
 - **`@wf.revisit`, `@wf.on_effect_failed`, `supersedes=`** (docs/sql-deltas.md D8):
   handler workflows for orphaned and failed effects. Tested end to end
-  (`tests/e2e/test_handlers_e2e.py`).
+  (`tests/sim/test_lifecycle.py`).
 - **Budgets** (docs/sql-deltas.md D9): `Budget(rate=Rate(n, per=...), value=...,
   value_limit=..., window=...)`, enforced at the gate with sliding temporal windows.
-  Tested end to end (`tests/e2e/test_budgets_e2e.py`).
-- **Operations** (`tests/e2e/test_operations_e2e.py`): `fresh_for` refreshes end to
+  Tested end to end (`tests/sim/test_effects.py`).
+- **Operations** (`tests/sim/test_waits.py`, `tests/e2e/test_rollout_e2e.py`): `fresh_for` refreshes end to
   end (the same answer re-runs nothing, a different one re-runs the step); rollout
   and canary across two endpoints, with each run recording a read of its
   `version:` key so a rollout change re-runs exactly the cases it moves; `ctx.log`
@@ -212,7 +212,7 @@ Committed one feature at a time:
   the **real** engine and runtime, not an in-memory model of them, so it cannot
   drift from production semantics. Time is compressed rather than faked: every
   duration the SDK uses is scaled (default 1/600). The walkthrough's tests are
-  ported in `tests/sdk/test_simulation.py`. Fixed on the way: starting a case
+  ported in `tests/sim/`. Fixed on the way: starting a case
   with no input stored JSON null, not SQL NULL.
 - **Examples as real processes:** each example has an importable fake model
   (`examples/<name>/fake.py`) and `python -m examples.setup <name>` creates its

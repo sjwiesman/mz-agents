@@ -70,11 +70,16 @@ class Watcher:
         return list(self.rows)
 
 
+class Park(Exception):
+    """Raised by a handler for work this runtime must not retry, such as a request the endpoint refused as
+    misconfigured. The work queue logs it as an error and leaves the row alone until the runtime restarts."""
+
+
 class WorkQueue:
     """Dispatches the watcher's rows to `handler`, keyed by `key(row)`, at most `concurrency` at a time.
 
     A handler that raises is retried after an exponential backoff starting at `backoff` seconds, capped at a
-    minute. A row is dispatched again only while it is still in the view once the watcher has passed the
+    minute. A handler that raises Park is not retried by this queue. A row is dispatched again only while it is still in the view once the watcher has passed the
     logical time read after its handler finished, so a handler must leave its row's view or be safe to
     repeat."""
 
@@ -100,8 +105,13 @@ class WorkQueue:
         self._settled_until: dict[Hashable, int] = {}
         self._retry_at: dict[Hashable, float] = {}
         self._failures: dict[Hashable, int] = {}
+        self._parked: set[Hashable] = set()
         self._tasks: set[asyncio.Task] = set()
         self._conn = None
+
+    def busy(self) -> bool:
+        """Whether a handler is running, or the view holds a row that is not parked."""
+        return bool(self._in_flight) or any(self.key(r) not in self._parked for r in self.watcher.rows)
 
     async def run(self) -> None:
         self._conn = await self.db.connect()
@@ -125,7 +135,7 @@ class WorkQueue:
         for row in self.watcher.snapshot():
             k = self.key(row)
             live.add(k)
-            if k in self._in_flight:
+            if k in self._in_flight or k in self._parked:
                 continue
             if self._settled_until.get(k, -1) >= self.watcher.frontier:
                 continue
@@ -149,6 +159,9 @@ class WorkQueue:
         except asyncio.CancelledError:
             self._in_flight.discard(k)  # Shutting down: no bookkeeping on a closing connection.
             raise
+        except Park as e:
+            self._parked.add(k)
+            log.error("%s: %s parked until the runtime restarts: %s", self.name, k, e)
         except Exception:  # noqa: BLE001 - one row's failure must not stop the loop
             n = self._failures.get(k, 0) + 1
             self._failures[k] = n

@@ -38,6 +38,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -47,6 +48,7 @@ from psycopg.types.json import Jsonb
 
 from mz_agents.client import (
     APPROVAL_COLUMNS,
+    Client,
     ApprovalRequest,
     CaseResult,
     Response,
@@ -63,7 +65,7 @@ from mz_agents.runtime.models import Model, prompt_text
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import ident, relation
-from mz_agents.sdk import Action, Endpoint, PermanentError, Tool, OutcomeUnknownError, View, Workflow
+from mz_agents.sdk import Action, Endpoint, OutcomeUnknownError, PermanentError, RetryableError, Tool, View, Workflow
 from mz_agents.protocol.keys import row_id_text
 from mz_agents.sdk.virtual import world_views
 from mz_agents.sdk.jsonable import json_schema, to_json
@@ -191,57 +193,110 @@ class ActionScript:
 
         sim.action(refund).succeeds(lambda r: sim.table(payments).update(r.order_id, refunded_cents=r.amount_cents))
         sim.action(send_email).fails()
+        sim.action(refund).runs(flaky)  # any body, for per-call behavior
     """
 
     def __init__(self, sim: Simulation, action: Action) -> None:
         self.sim, self.action = sim, action
-        self._outcome = "ok"
-        self._apply: Callable | None = None
-        self.log: list[tuple[Any, str]] = []
+        self._body: Callable[[Any, str], Any] = _succeed(None)
+        self.log: list[tuple[Any, str, bool]] = []
 
     def succeeds(self, apply: Callable[[Any], Any] | None = None) -> ActionScript:
         """Each call succeeds. `apply(args)`, sync or async, writes the effect's
         consequence into the world (for example with sim.table(...)), which is
         how a `confirm_when` check or a later read sees it."""
-        self._outcome, self._apply = "ok", apply
-        return self
+        return self.runs(_succeed(apply))
 
     def fails(self, *, permanent: bool = True) -> ActionScript:
         """Each call fails: with PermanentError, so the effect fails at once, or with
-        `permanent=False` transiently, so it is retried per its Retry policy."""
-        self._outcome = "permanent" if permanent else "retryable"
-        return self
+        `permanent=False` with RetryableError, so it is retried per its Retry policy."""
+        error = PermanentError("scripted failure") if permanent else RetryableError("scripted transient failure")
+        return self.runs(_raise(error))
 
     def unknown(self) -> ActionScript:
         """Each call raises OutcomeUnknownError."""
-        self._outcome = "unknown"
+        return self.runs(_raise(OutcomeUnknownError("scripted unknown outcome")))
+
+    def runs(self, body: Callable[[Any, str], Any]) -> ActionScript:
+        """Each call runs `body(args, idempotency_key)`, sync or async. What it
+        raises is classified like a real action body's exception."""
+        self._body = body
         return self
 
     def calls(self) -> list[Any]:
-        """Every attempt the target received, retries included."""
-        return [a for a, _ in self.log]
+        """The args of every attempt the target received, retries included."""
+        return [a for a, _, _ in self.log]
 
     def applied(self) -> list[Any]:
         """What the target did, as a deduplicating target would: the args of each
-        distinct idempotency key called. Judged by the current script, so it is
-        [] unless the action is scripted to succeed."""
+        distinct idempotency key with at least one call that returned normally."""
         seen: dict[str, Any] = {}
-        for args, key in self.log:
-            seen.setdefault(key, args)
-        return list(seen.values()) if self._outcome == "ok" else []
+        for args, key, ok in self.log:
+            if ok:
+                seen.setdefault(key, args)
+        return list(seen.values())
 
     async def _run(self, args: Any, idempotency_key: str) -> None:
-        self.log.append((args, idempotency_key))
-        if self._outcome == "permanent":
-            raise PermanentError("scripted failure")
-        if self._outcome == "retryable":
-            raise RuntimeError("scripted transient failure")
-        if self._outcome == "unknown":
-            raise OutcomeUnknownError("scripted unknown outcome")
-        if self._apply is not None:
-            result = self._apply(args)
+        try:
+            result = self._body(args, idempotency_key)
             if inspect.isawaitable(result):
                 await result
+        except BaseException:
+            self.log.append((args, idempotency_key, False))
+            raise
+        self.log.append((args, idempotency_key, True))
+
+
+def _succeed(apply: Callable[[Any], Any] | None) -> Callable[[Any, str], Any]:
+    async def body(args: Any, idempotency_key: str) -> None:
+        if apply is not None:
+            result = apply(args)
+            if inspect.isawaitable(result):
+                await result
+    return body
+
+
+def _raise(error: Exception) -> Callable[[Any, str], Any]:
+    def body(args: Any, idempotency_key: str) -> None:
+        raise error
+    return body
+
+
+@dataclass
+class _Fault:
+    path: str
+    status: int | None
+    timeout: bool
+    after_running: bool
+    times: int
+
+
+class _FaultTransport(httpx.AsyncBaseTransport):
+    """Forwards to the endpoint's ASGI app, except for requests a pending fault matches."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self.inner = inner
+        self.faults: list[_Fault] = []
+        self._lock = threading.Lock()
+
+    def _take(self, path: str) -> _Fault | None:
+        with self._lock:
+            for f in self.faults:
+                if f.path == path and f.times > 0:
+                    f.times -= 1
+                    return f
+        return None
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        fault = self._take(request.url.path)
+        if fault is None:
+            return await self.inner.handle_async_request(request)
+        if fault.after_running:
+            await (await self.inner.handle_async_request(request)).aread()
+        if fault.timeout:
+            raise httpx.ReadTimeout("injected timeout", request=request)
+        return httpx.Response(fault.status or 503, json={"error": {"type": "Injected", "message": "injected"}},
+                              request=request)
 
 
 class Simulation:
@@ -257,12 +312,19 @@ class Simulation:
 
     Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call
     `settle` or `advance` before asserting on what the workflows did.
+
+    `maintenance_every` runs the engine's maintenance deletes on that schedule
+    (real time, not scaled). By default maintenance does not run. `max_rounds`
+    bounds the rounds of one invocation, as in RuntimeConfig.
     """
 
     def __init__(self, *workflows: Workflow, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
-                 url: str | None = None, time_scale: float = 1 / 600, model_aliases: Sequence[str] = ("default",)
-                 ) -> None:
+                 url: str | None = None, time_scale: float = 1 / 600, model_aliases: Sequence[str] = ("default",),
+                 maintenance_every: timedelta | None = None, max_rounds: int = 8) -> None:
         self.time_scale = time_scale
+        self._model_aliases = tuple(model_aliases)
+        self._maintenance_every = maintenance_every
+        self._max_rounds = max_rounds
         self._lock = threading.Lock()
         self.model = ModelScript()
         self._tools = {t.name: ToolScript(t) for t in tools}
@@ -291,13 +353,18 @@ class Simulation:
         self._views = {v.relation: v for v in world_views(workflows)}
         self._workflows = {w.name: w for w in workflows}
 
+        self._client: Client | None = None
+        self._transport = _FaultTransport(httpx.ASGITransport(app=self.endpoint.app()))
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._thread.start()
+        self._start_runtime()
+
+    def _start_runtime(self) -> None:
         self.runtime = Runtime(RuntimeConfig(
-            url=self.url, maintenance_every=None,
-            endpoints=[EndpointClient("http://sim", transport=httpx.ASGITransport(app=self.endpoint.app()))],
-            models=[Model(alias, "sim", self.model) for alias in model_aliases],
+            url=self.url, maintenance_every=self._maintenance_every, max_rounds=self._max_rounds,
+            endpoints=[EndpointClient("http://sim", transport=self._transport)],
+            models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
         ))
         self._task: asyncio.Task = asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result()
         deadline = time.monotonic() + 30
@@ -321,6 +388,33 @@ class Simulation:
     async def _run_scaled(self) -> None:
         with scaled(self.time_scale):
             await self.runtime.run()
+
+    @property
+    def client(self) -> Client:
+        """A Client on this Simulation's database, for operations Simulation does
+        not mirror: `pause`, `resume`, `cancel`, `resolve_conflict`, `rollout`."""
+        if self._client is None:
+            self._client = Client(self.url)
+        return self._client
+
+    def restart(self) -> None:
+        """Stops the runtime and starts a new one on the same database, as after a
+        crash or a deploy. Work in flight is abandoned, and the new runtime
+        recovers it the way a production runtime would."""
+        asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
+        self._start_runtime()
+
+    def fail_requests(self, path: str, *, status: int = 503, timeout: bool = False, after_running: bool = False,
+                      times: int = 1) -> None:
+        """Makes the next `times` runtime requests to `path` (`/invoke`, `/tool`,
+        `/act`) fail: with HTTP `status`, or with a timeout when `timeout` is set.
+        With `after_running`, the endpoint handles the request first and only the
+        response is lost, so an action body runs and the runtime cannot tell.
+
+            sim.fail_requests("/act", after_running=True)  # the refund happens, the answer is lost
+        """
+        with self._transport._lock:
+            self._transport.faults.append(_Fault(path, status, timeout, after_running, times))
 
     def _create_world(self, workflows: Sequence[Workflow]) -> None:
         for v in world_views(workflows):
@@ -465,6 +559,8 @@ class Simulation:
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=5)
+        if self._client is not None:
+            self._client.close()
         self.conn.close()
         with psycopg.connect(self._base, autocommit=True) as admin:
             admin.execute(f"DROP DATABASE IF EXISTS {self.db} CASCADE")

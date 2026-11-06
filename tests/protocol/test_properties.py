@@ -81,7 +81,7 @@ def test_built_keys_match_the_grammar_and_parse_back(a: str, b: str, c: str) -> 
         assert parse_key(key).components == parts
 
 
-# --- wire JSON (protocol §3.1) ----------------------------------------------------------
+# --- wire JSON ------------------------------------------------------------------------
 
 wire_scalars = (st.none() | st.booleans() | st.integers() | st.text()
                 | st.decimals(allow_nan=False, allow_infinity=False))

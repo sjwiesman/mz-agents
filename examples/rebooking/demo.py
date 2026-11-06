@@ -50,14 +50,14 @@ def plans(fake: FakeModel) -> list[str]:
     return [prompt_text(r).split("arrive in time: ", 1)[1].split(". Answer", 1)[0] for r in fake.calls]
 
 
-async def run(*, keep: bool = False, quiet: bool = False) -> None:
+async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.QUOTES.clear()
     app.QUOTES.update({"S-2": 240000, "S-3": 120000, "S-5": 90000})
     app.BOOKINGS.clear()
     app.NOTICES.clear()
     fake = FakeModel(answer)
     async with running_demo("rebooking", app.ENDPOINT, SETUP, [Model("default", "fake-1", fake)],
-                            keep=keep, quiet=quiet) as demo:
+                            keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         await story_of_c7(demo, fake)
         await story_of_c8(demo)
 

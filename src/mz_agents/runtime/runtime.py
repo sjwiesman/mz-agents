@@ -110,8 +110,8 @@ class Runtime:
             await self.registry.close()
 
     def busy(self) -> bool:
-        """Whether any watched view has rows, or any work is in flight."""
-        return any(w.rows for w in self.watchers) or any(q._in_flight for q in self.queues)
+        """Whether any work queue has work it will act on: a running handler or a row that is not parked."""
+        return any(q.busy() for q in self.queues)
 
     async def _deploy(self) -> None:
         import psycopg

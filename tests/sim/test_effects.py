@@ -1,0 +1,312 @@
+"""Effects through the real engine and runtime: how outcomes and transport faults
+are classified, budgets, checks, settle windows and conflicts.
+
+One Simulation serves the module. Each test uses its own case IDs, and the
+action bodies look up per-ID behavior in OUTCOMES.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+from pydantic import BaseModel
+
+from mz_agents.protocol.identity import effect_key
+from mz_agents.sdk import (
+    Attempt,
+    Budget,
+    Ctx,
+    EffectError,
+    Idempotent,
+    OutcomeUnknownError,
+    PermanentError,
+    Rate,
+    Retry,
+    RetryableError,
+    Workflow,
+    Writes,
+    action,
+    tool,
+)
+from mz_agents.testing import Simulation
+
+pytestmark = pytest.mark.usefixtures("mz")
+
+
+class Job(BaseModel):
+    mode: str
+    amount: int
+
+
+class Args(BaseModel):
+    id: str
+    amount: int = 0
+
+
+wf = Workflow("jobs")
+wf.cases("s.jobs", key="id", columns=("mode", "amount"))
+health = wf.view("s.health", key="provider", columns=("healthy",))
+receipts = wf.view("s.receipts", key="idempotency_key", columns=("status",))
+noise = wf.view("s.noise", key="id", columns=("n",))
+ledger = wf.view("s.ledger", key="id", columns=("balance",))
+
+RETRY = Retry(max_attempts=3, backoff=timedelta(seconds=1))
+
+
+@action("t.idem", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)), retry=RETRY)
+def idem(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("t.once", key=("id",), retry=RETRY)
+def once(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("t.ping", key=("id",), budget=Budget(rate=Rate(2, per=timedelta(hours=1))))
+def ping(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("t.pay", key=("id",), budget=Budget(value=lambda a: a.amount, value_limit=250, window=timedelta(days=1)))
+def pay(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("t.payout", key=("id",), settle=timedelta(hours=1), idempotency=Idempotent(ttl=timedelta(hours=1)))
+def payout(args: Args, idempotency_key: str) -> None: ...
+
+
+@payout.hold_while
+def bank_down(ctx: Ctx, args: Args) -> bool:
+    row = ctx.read(health, "bank")
+    return row is None or not row.healthy  # Fails closed: no health row, no payouts.
+
+
+@payout.confirm_when
+def receipt_settled(ctx: Ctx, args: Args, attempt: Attempt) -> bool:
+    row = ctx.read(receipts, attempt.idempotency_key)
+    return row is not None and row.status == "settled"
+
+
+@action("t.claim", key=("id",), settle=timedelta(minutes=30))
+def claim(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("t.slow", key=("id",), settle=timedelta(hours=1))
+def slow(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("t.debit", key=("id",),
+        writes=[Writes(view=ledger, key_arg="id", field="balance", value=lambda cur, a: cur - Decimal("0.10"))])
+def debit(args: Args, idempotency_key: str) -> None: ...
+
+
+@tool("t.lookup", retry=Retry(max_attempts=2))
+def lookup(key: str) -> str: ...
+
+
+ACTIONS = {a.name.removeprefix("t."): a for a in (idem, once, ping, pay, payout, claim, slow, debit)}
+SEEN: list[Decimal] = []
+
+
+@wf.step
+async def go(ctx: Ctx, job: Job) -> object:
+    if job.mode == "tool":
+        answer = await ctx.tool(lookup, ctx.key)
+        ctx.finish()
+        return answer
+    if job.mode == "slow":
+        ctx.read(noise, "n")  # A premise the effect does not depend on.
+    if job.mode == "debit":
+        row = ctx.read(ledger, "acct")
+        assert row is not None
+        SEEN.append(row.balance)
+    key = "shared" if job.mode == "claim" else ctx.key
+    try:
+        await ctx.confirmed(ctx.act(ACTIONS[job.mode], Args(id=key, amount=job.amount)))
+    except EffectError as e:
+        ctx.finish()
+        return e.state
+    ctx.finish()
+    return "confirmed"
+
+
+# Per case ID, the outcome of each successive call: ok, retryable, permanent,
+# unknown, or boom (an exception the action does not classify).
+OUTCOMES: dict[str, list[str]] = {}
+ERRORS = {"retryable": RetryableError, "permanent": PermanentError, "unknown": OutcomeUnknownError,
+          "boom": RuntimeError}
+
+
+def scripted(args: Args, idempotency_key: str) -> None:
+    plan = OUTCOMES.get(args.id) or ["ok"]
+    outcome = plan.pop(0) if len(plan) > 1 else plan[0]
+    if outcome != "ok":
+        raise ERRORS[outcome](outcome)
+
+
+@pytest.fixture(scope="module")
+def sim() -> Iterator[Simulation]:
+    with Simulation(wf, actions=list(ACTIONS.values()), tools=[lookup]) as sim:
+        for a in (idem, once):
+            sim.action(a).runs(scripted)
+        sim.tool(lookup).returns(lambda key: f"answer for {key}")
+        yield sim
+
+
+def start(sim: Simulation, case: str, mode: str, amount: int = 0) -> None:
+    sim.cases(wf).insert({"id": case, "mode": mode, "amount": amount})
+
+
+def calls(sim: Simulation, a: object, case: str) -> list[str]:
+    """The idempotency keys of every call the target received for `case`."""
+    return [k for args, k, _ in sim.action(a).log if args.id == case]
+
+
+def output(sim: Simulation, case: str) -> object:
+    res = sim.result(wf, case)
+    return None if res is None else res.output
+
+
+@pytest.mark.parametrize("mode, outcomes, attempts, final", [
+    ("idem", ["retryable", "ok"], 2, "confirmed"),
+    ("idem", ["retryable"], 3, "failed"),
+    ("idem", ["permanent"], 1, "failed"),
+    ("idem", ["unknown", "ok"], 2, "confirmed"),
+    ("idem", ["unknown"], 3, "unknown"),
+    ("idem", ["boom", "ok"], 2, "confirmed"),
+    ("once", ["retryable", "ok"], 2, "confirmed"),
+    ("once", ["unknown"], 1, "unknown"),
+    ("once", ["boom"], 1, "unknown"),
+])
+def test_action_outcomes(sim: Simulation, mode: str, outcomes: list[str], attempts: int, final: str) -> None:
+    """Retries reuse the idempotency key. A not-idempotent action whose outcome is
+    unknown is never called again."""
+    case = f"{mode}-{'-'.join(outcomes)}"
+    OUTCOMES[case] = list(outcomes)
+    start(sim, case, mode)
+    sim.settle()
+    keys = calls(sim, ACTIONS[mode], case)
+    assert len(keys) == attempts and len(set(keys)) == 1
+    assert output(sim, case) == final
+
+
+@pytest.mark.parametrize("case, mode, fault, calls_made, final", [
+    ("lost-request", "idem", {"status": 503}, 1, "confirmed"),
+    ("lost-response", "idem", {"timeout": True, "after_running": True}, 2, "confirmed"),
+    ("ran-then-503", "once", {"status": 503, "after_running": True}, 1, "unknown"),
+    ("timed-out", "once", {"timeout": True}, 0, "unknown"),
+])
+def test_act_transport_faults_are_unknown(sim: Simulation, case: str, mode: str, fault: dict, calls_made: int,
+                                          final: str) -> None:
+    """A 5xx or timeout on /act may or may not have run the body: an idempotent
+    action is retried with the same key, any other is final `unknown`."""
+    sim.fail_requests("/act", **fault)
+    start(sim, case, mode)
+    sim.settle()
+    assert len(calls(sim, ACTIONS[mode], case)) == calls_made
+    assert output(sim, case) == final
+
+
+@pytest.mark.parametrize("path, mode", [("/invoke", "tool"), ("/tool", "tool"), ("/act", "idem")])
+def test_endpoint_refusals_park_until_restart(sim: Simulation, path: str, mode: str) -> None:
+    """A 4xx records nothing and is not retried until the runtime restarts."""
+    case = f"refused-{path.strip('/')}"
+    sim.fail_requests(path, status=401)
+    start(sim, case, mode)
+    sim.settle()
+    assert sim.result(wf, case) is None
+    if mode == "idem":
+        assert calls(sim, idem, case) == []
+
+    sim.restart()
+    sim.settle()
+    assert output(sim, case) in ("confirmed", f"answer for {case}")
+
+
+def test_tool_transport_faults_are_retried(sim: Simulation) -> None:
+    sim.fail_requests("/tool", status=503)
+    sim.fail_requests("/invoke", status=503)
+    start(sim, "tool-503", "tool")
+    sim.settle()
+    assert output(sim, "tool-503") == "answer for tool-503"
+
+
+def test_rate_and_value_budgets(sim: Simulation) -> None:
+    """Over budget, an effect waits until spend leaves the window."""
+    for i in range(3):
+        start(sim, f"ping-{i}", "ping")
+        start(sim, f"pay-{i}", "pay", 100)
+    sim.settle()
+    def admitted(a: object) -> int:
+        return sum(e["status"] == "confirmed" for e in sim.effects(a))
+    assert (admitted(ping), admitted(pay)) == (2, 2)
+
+    sim.advance(timedelta(hours=1))  # The rate window passes. The value window (a day) does not.
+    assert (admitted(ping), admitted(pay)) == (3, 2)
+
+
+def test_hold_while_and_confirm_when(sim: Simulation) -> None:
+    start(sim, "po-1", "payout", 500)
+    sim.advance(timedelta(hours=1))
+    assert sim.action(payout).calls() == []  # No health row: the hold fails closed.
+
+    sim.table(health).insert({"provider": "bank", "healthy": True})
+    sim.settle()
+    (key,) = calls(sim, payout, "po-1")
+    status = {e["args"]["id"]: e["status"] for e in sim.effects(payout)}
+    assert status["po-1"] == "executed"  # The bank said OK, which is not proof.
+
+    sim.table(receipts).insert({"idempotency_key": key, "status": "pending"})
+    sim.settle()
+    assert sim.result(wf, "po-1") is None
+    sim.table(receipts).update(key, status="settled")
+    sim.settle()
+    assert output(sim, "po-1") == "confirmed" and len(calls(sim, payout, "po-1")) == 1
+
+    # A hold that re-engages inside the settle window blocks admission again.
+    start(sim, "po-2", "payout", 10)
+    sim.settle()
+    sim.table(health).update("bank", healthy=False)
+    sim.advance(timedelta(hours=1))
+    assert calls(sim, payout, "po-2") == []
+    sim.table(health).update("bank", healthy=True)
+    sim.settle()
+    assert len(calls(sim, payout, "po-2")) == 1
+
+
+def test_settle_window_survives_reruns(sim: Simulation) -> None:
+    """A re-run that declares the same effect keeps its first emission time, so
+    unrelated changes cannot postpone it forever."""
+    sim.table(noise).insert({"id": "n", "n": 0})
+    start(sim, "slow-1", "slow")
+    sim.advance(timedelta(minutes=40))
+    sim.table(noise).update("n", n=1)
+    sim.advance(timedelta(minutes=40))  # 80 minutes since emission, 40 since the re-run.
+    assert len(calls(sim, slow, "slow-1")) == 1
+
+
+def test_a_conflict_waits_for_an_operator(sim: Simulation) -> None:
+    """Different args under one key: neither runs until one is chosen."""
+    start(sim, "conflict-a", "claim", 1)
+    start(sim, "conflict-b", "claim", 2)
+    sim.advance(timedelta(minutes=30))
+    assert sim.action(claim).calls() == []
+
+    chosen = next(e for e in sim.effects(claim) if e["args"] == {"id": "shared", "amount": 2})
+    sim.client.resolve_conflict(claim.name, effect_key(["id"], chosen["args"]), chosen["effect_id"], resolver="ops")
+    sim.settle()
+    assert [a.amount for a in sim.action(claim).calls()] == [2]
+    assert output(sim, "conflict-b") == "confirmed" and output(sim, "conflict-a") == "superseded"
+
+
+def test_numerics_keep_every_digit(sim: Simulation) -> None:
+    """A numeric with more digits than a double reaches user code, the predicted
+    write and the output exactly."""
+    sim.table(ledger).insert({"id": "acct", "balance": Decimal("12345678901234567.01")})
+    start(sim, "acct", "debit")
+    sim.settle()
+    exact = {Decimal("12345678901234567.01"), Decimal("12345678901234566.91")}  # World, then prediction.
+    assert SEEN and set(SEEN) <= exact and all(isinstance(b, Decimal) for b in SEEN)
+    assert sim.client.conn.execute("SELECT val FROM current WHERE key = 'row:s.ledger/acct/balance'"
+                                   ).fetchone()["val"] == Decimal("12345678901234566.91")

@@ -27,6 +27,11 @@ def ms(d: timedelta) -> int:
     return round(d / _MS * _scale.get())
 
 
+def scale() -> float:
+    """The current scale: 1 outside `scaled`."""
+    return _scale.get()
+
+
 @contextmanager
 def scaled(factor: float) -> Iterator[None]:
     """Multiplies every duration converted by `ms` by `factor` within the block."""

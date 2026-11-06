@@ -45,7 +45,7 @@ endpoints, and the runtime routes each case to the version it is assigned (§4.3
   both sides. mTLS comes later. An endpoint with a secret configured rejects requests
   without it with `401`.
 - Maximum body size: 16 MiB in both directions. An invocation that would exceed it
-  is a runtime error for that case (§9).
+  is a runtime error for that case (§9). *Not implemented: no limit is enforced.*
 
 ### Endpoints
 
@@ -64,8 +64,8 @@ endpoints, and the runtime routes each case to the version it is assigned (§4.3
 - `400`: malformed request. `404`: unknown workflow, step, tool or action.
   `409`: `code_version` mismatch. `401`, `426` as above. All 4xx bodies are
   `{"error": {"type": ..., "message": ...}}`. The runtime treats a 4xx as a
-  configuration error. It records nothing, alerts, and does not retry until the
-  manifest is reloaded.
+  configuration error. It records nothing, logs an error, and does not retry the
+  work until the runtime restarts and reloads the manifests.
 - `5xx`, connection errors and timeouts: the runtime records nothing for an
   invocation or tool call and retries with backoff. For `/act` see §8.2.
 
@@ -147,8 +147,8 @@ of identity can never collide, and `0` is the protocol version.
 
 ## 4. `GET /manifest`
 
-The runtime fetches the manifest when it starts, when the endpoint's health check
-recovers, and whenever an operator runs `mz-agents reload`. `mz-agents deploy`
+The runtime fetches the manifest when it starts. *Not implemented: refetching when
+the endpoint's health check recovers, and `mz-agents reload`.* `mz-agents deploy`
 generates the engine's DDL from the union of the manifests of every live code
 version.
 
@@ -219,7 +219,8 @@ version.
   an SDK error raised in user code, not a protocol error.
 - Actions and tools are global by name. Two endpoints that declare the same action
   must declare it identically (except `args_schema` descriptions). The runtime
-  refuses a manifest that disagrees with the deployed declaration.
+  refuses a manifest that disagrees with the deployed declaration. *Not
+  implemented: the runtime routes a name to the first endpoint that declares it.*
 
 ### 4.2 Manifest changes
 
@@ -228,7 +229,8 @@ The runtime compares the manifest with what is deployed:
 - Same relations, columns, steps and actions: accepted with no DDL.
 - New relations or columns, new workflows, steps or actions: the runtime refuses
   to invoke this endpoint until `mz-agents deploy` has run. It reports the missing
-  arms.
+  arms. *Not implemented: the runtime deploys the union of the manifests it loads
+  when it starts.*
 - Removed columns stay in the deployed `world` until no live code version reads
   them.
 
@@ -384,7 +386,7 @@ The SDK:
   outside `ctx`;
 - raises a `failed` with type `NondeterminismError` when one round reads the same
   key and gets two different values (impossible with an honest runtime; it is a
-  guard against bugs in either side);
+  guard against bugs in either side). *Not implemented.*
 - records `ctx.log` once per emission (§5.2).
 
 ## 6. Keys
@@ -618,10 +620,10 @@ step sees `ModelError`.
 |---|---|
 | User code raises in a step | Records `failed` with its reads. The case re-runs when one of them changes. |
 | Endpoint unreachable, 5xx or timeout on `/invoke` | Records nothing. The lease expires or the runtime retries with backoff, and the case stays in `due`. |
-| 4xx from the endpoint | Records nothing, marks the endpoint unhealthy, alerts. |
+| 4xx from the endpoint | Records nothing, logs an error, and parks the work until the runtime restarts. |
 | Malformed response, or an identity mismatch (§7) | Records nothing, alerts, and backs off that case. |
 | Round limit reached | Restarts the invocation at a new `read_at` (§5.3). |
-| Request over 16 MiB | Records a `failed` run with type `SnapshotTooLarge` and **no reads**, so it is not retried automatically. An operator must intervene. |
+| Request over 16 MiB | Records a `failed` run with type `SnapshotTooLarge` and **no reads**, so it is not retried automatically. An operator must intervene. *Not implemented.* |
 
 ## 10. Worked trace: the broken blender
 

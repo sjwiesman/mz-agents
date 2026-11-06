@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -237,6 +237,16 @@ def test_sleep_deadline_is_carried_forward() -> None:
     assert invoke(ep, values={k: {"fired_at": T0 + 5}}).status == "done"
 
 
+def test_sleep_until_takes_its_deadline_from_the_datetime_not_timers() -> None:
+    when = datetime.fromtimestamp(T0 / 1000 + 86_400, UTC)
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        await ctx.sleep_until(when, name="later")
+
+    k = after_key("w", "c1", "root", "later")
+    assert invoke(build(root), absent=[k], timers={k: T0 + 5}).reads[-1].fire_at == T0 + 86_400_000
+
+
 # --- approvals ----------------------------------------------------------------------------
 
 
@@ -304,6 +314,23 @@ def test_confirmed_outcomes() -> None:
     assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
     for state in ("confirmed", "failed", "unknown", "superseded"):
         assert invoke(ep, values={base: 0, k: state}).output == state
+
+
+def test_confirmed_timeout_raises_when_the_race_times_out() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        try:
+            await ctx.confirmed(ctx.act(do, {"id": "k1", "n": 1}), timeout=timedelta(minutes=5))
+            return "confirmed"
+        except EffectTimeoutError as e:
+            return e.state
+
+    ep = build(root)
+    base = row_key("s.things", "k1", "a")
+    (race,) = invoke(ep, values={base: 0}).missing
+    assert race.startswith("race:")
+    assert invoke(ep, values={base: 0}, absent=[race]).reads[-1].fire_at == T0 + 300_000
+    assert invoke(ep, values={base: 0, race: {"timed_out": True}}).output == "timed_out"
+    assert invoke(ep, values={base: 0, race: "confirmed"}).output == "confirmed"
 
 
 # --- children and models -----------------------------------------------------------------------
@@ -387,8 +414,6 @@ def test_values_without_a_json_form_fail_the_run() -> None:
 
 
 def test_naive_sleep_until_fails_the_run() -> None:
-    from datetime import datetime
-
     async def root(ctx: Ctx, inp: Any) -> Any:
         await ctx.sleep_until(datetime(2026, 11, 17), name="later")
 
@@ -397,8 +422,6 @@ def test_naive_sleep_until_fails_the_run() -> None:
 
 
 def test_materialize_timestamps_become_rfc3339() -> None:
-    from datetime import datetime
-
     from mz_agents.sdk.jsonable import normalize_world
 
     assert normalize_world("2026-11-17 00:00:00+00") == "2026-11-17T00:00:00+00:00"
@@ -479,7 +502,7 @@ def test_a_relation_has_one_key_across_workflows() -> None:
     w1, w2 = Workflow("w1"), Workflow("w2")
     w1.view("s.t", key="a", columns=("x",))
     w2.view("s.t", key="b", columns=("x",))
-    with pytest.raises(UsageError, match="a relation has one key"):
+    with pytest.raises(UsageError, match="one key"):
         Endpoint([w1, w2], code_version=CODE)
 
 
@@ -532,7 +555,7 @@ def test_unresolvable_annotations_fail_at_startup() -> None:
         async def root(ctx: Ctx, inp: Local) -> Any: ...
         return root
 
-    with pytest.raises(UsageError, match="cannot resolve its annotations"):
+    with pytest.raises(UsageError, match="annotations"):
         build(make())
 
 

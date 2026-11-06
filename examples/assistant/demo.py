@@ -38,11 +38,11 @@ async def say_and_wait(demo: Demo, fake: FakeModel, text: str, turn: int) -> int
     return cost
 
 
-async def run(*, keep: bool = False, quiet: bool = False) -> None:
+async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.OUTBOX.clear()
     fake = FakeModel(answer)
     async with running_demo("assistant", app.ENDPOINT, "", [Model("default", "fake-1", fake)],
-                            keep=keep, quiet=quiet) as demo:
+                            keep=keep, quiet=quiet, time_scale=time_scale) as demo:
         demo.client.start("assistant", "conv-1", {"user": "Dana"})
         assert await say_and_wait(demo, fake, "How long do I have to return a blender?", 0) == 2
         assert await say_and_wait(demo, fake, "Do you ship to Canada?", 1) == 2

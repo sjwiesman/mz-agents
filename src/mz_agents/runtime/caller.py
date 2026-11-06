@@ -18,7 +18,7 @@ import psycopg
 from mz_agents.protocol import wire
 from mz_agents.protocol import ModelCallRequest, Ok, ToolCallRequest, ToolRequest
 from mz_agents.runtime.db import Pool
-from mz_agents.runtime.endpoints import EndpointError, Registry
+from mz_agents.runtime.endpoints import Registry
 from mz_agents.runtime.models import Model
 
 log = logging.getLogger("mz_agents.runtime")
@@ -35,9 +35,10 @@ class Caller:
     async def handle(self, row: tuple) -> None:
         """Answers an `open_calls` row `(workflow, fingerprint, kind, request, code_version)`.
 
-        A failed model or tool call is recorded as the call's error. Raises RuntimeError when the call names
-        a model version this runtime does not run, and lets registry lookup and database errors propagate.
-        In both cases nothing is recorded and the call stays open."""
+        A failed model or tool call is recorded as the call's error. Nothing is recorded, and the call stays
+        open, when the call names a model version this runtime does not run (RuntimeError), when the endpoint
+        refuses a tool request with a 4xx (EndpointError, which parks the call), and on registry lookup and
+        database errors."""
         workflow, fingerprint, kind, request_text, _code_version = row
         request = wire.loads(request_text)
         request.pop("case", None)
@@ -76,8 +77,6 @@ class Caller:
             try:
                 res = await client.tool(ToolRequest(protocol=0, workflow=workflow, tool=req.tool, version=req.version,
                                                     args=req.args, fingerprint=fingerprint, attempt=attempt))
-            except EndpointError as e:
-                return None, str(e), None
             except httpx.HTTPError as e:
                 error = f"{type(e).__name__}: {e}"
             else:

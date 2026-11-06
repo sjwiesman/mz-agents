@@ -11,16 +11,21 @@ import httpx2
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.runtime.anthropic_backend import AnthropicModel, ModelRefused, claude, strict_schema, to_messages
+from mz_agents.runtime.anthropic_backend import AnthropicModel, ModelRefused, claude
 from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.models import FakeModel, Model
 from mz_agents.sdk.ctx import model_request
+
+
+class Where(BaseModel):
+    city: str
 
 
 class Intent(BaseModel):
     kind: str
     claims: list[str]
     note: str | None = None
+    where: Where | None = None
 
 
 def reply(content: list[dict], stop_reason: str = "end_turn", **extra: Any) -> dict:
@@ -51,7 +56,10 @@ def test_structured_request_and_answer() -> None:
     assert body["model"] == "claude-opus-5-5"
     assert body["output_config"]["effort"] == "medium"
     fmt = body["output_config"]["format"]
-    assert fmt["type"] == "json_schema" and fmt["schema"]["additionalProperties"] is False
+    assert fmt["type"] == "json_schema"
+    # Structured outputs need every object closed, nested ones included.
+    assert fmt["schema"]["additionalProperties"] is False
+    assert fmt["schema"]["$defs"]["Where"]["additionalProperties"] is False
     # Refusal fallbacks are on by default.
     assert body["fallbacks"] == "default"
     assert "server-side-fallback-2026-07-01" in request.headers["anthropic-beta"]
@@ -60,12 +68,15 @@ def test_structured_request_and_answer() -> None:
 def test_text_answer_and_message_mapping() -> None:
     seen: list = []
     model = backend(reply([{"type": "text", "text": "Hello "}, {"type": "text", "text": "there"}]), seen)
-    req = model_request([{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"},
+    req = model_request([{"role": "system", "content": "Be brief."}, {"role": "assistant", "content": "Hi"},
                          {"role": "tool", "content": "3 results"}], model_version="v")
     assert asyncio.run(model.complete(req)) == "Hello there"
     body = seen[0][1]
     assert body["system"] == "Be brief."
-    assert body["messages"] == [{"role": "user", "content": "Hi"}, {"role": "user", "content": "[tool] 3 results"}]
+    # The API requires the first turn to be the user's.
+    assert body["messages"][0]["role"] == "user"
+    assert body["messages"][1:] == [{"role": "assistant", "content": "Hi"},
+                                    {"role": "user", "content": "[tool] 3 results"}]
     assert "output_config" in body and "format" not in body["output_config"]
 
 
@@ -87,16 +98,6 @@ def test_fallbacks_can_be_turned_off() -> None:
 
 def test_version_names_model_and_effort() -> None:
     assert claude("default", effort="high").version == "claude-opus-5-5@high"
-
-
-def test_strict_schema_closes_nested_objects() -> None:
-    s = strict_schema({"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}},
-                       "$defs": {"A": {"type": "object", "properties": {"x": {"type": "integer"}}}}})
-    assert s["additionalProperties"] is False and s["$defs"]["A"]["additionalProperties"] is False
-
-
-def test_to_messages_starts_with_user() -> None:
-    assert to_messages([{"role": "assistant", "content": "hi"}])[1][0]["role"] == "user"
 
 
 def test_caller_records_off_schema_answers_as_errors() -> None:

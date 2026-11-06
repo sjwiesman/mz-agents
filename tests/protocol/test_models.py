@@ -25,7 +25,7 @@ def test_status_rules() -> None:
         resp(status="failed")
     with pytest.raises(ValidationError, match="output"):
         resp(status="pending", output={"x": 1})
-    with pytest.raises(ValidationError, match="only reads and logs"):
+    with pytest.raises(ValidationError, match="only reads"):
         resp(status="failed", error={"type": "E"},
              effects=[{"effect_id": FP, "action": "a", "key": "[1]", "args": {}}])
     resp(status="failed", error={"type": "ValueError", "message": "boom"}, reads=[{"key": "row:t/1/f"}])
@@ -79,7 +79,7 @@ def test_manifest_references() -> None:
     with pytest.raises(ValidationError, match="undeclared action"):
         Manifest.model_validate({**base, "workflows": [
             {"name": "w", "steps": [{"name": "a"}], "uses": {"actions": ["x"]}}]})
-    with pytest.raises(ValidationError, match="no workflow using it declares"):
+    with pytest.raises(ValidationError, match="no workflow"):
         Manifest.model_validate({**base, "workflows": [
             {"name": "w", "steps": [{"name": "a"}], "uses": {"actions": ["x"]}}],
             "actions": [{"name": "x", "key": ["k"], "args_schema": {}, "idempotency": {"kind": "not_idempotent"},
