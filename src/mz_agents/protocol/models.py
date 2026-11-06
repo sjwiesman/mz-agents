@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from typing_extensions import TypeAliasType
 
 from mz_agents.protocol.keys import InvalidKey, is_timed, parse_key, result_key
 
@@ -25,6 +28,11 @@ Version = Literal[0]
 Ms = Annotated[int, Field(ge=0, description="Milliseconds, or an mz_timestamp in epoch ms")]
 Name = Annotated[str, Field(min_length=1)]
 Fingerprint = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+# A JSON value as wire.loads parses it: a number with a fraction or exponent is a
+# Decimal, so Materialize's numeric survives exactly (§3.1). pydantic's smart
+# unions keep each member's exact type (bool stays bool, Decimal stays Decimal).
+JsonValue = TypeAliasType(
+    "JsonValue", "Union[None, bool, int, float, Decimal, str, list[JsonValue], dict[str, JsonValue]]")
 JsonObject = dict[str, JsonValue]
 
 

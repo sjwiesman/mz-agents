@@ -4,12 +4,14 @@ refunds example."""
 from __future__ import annotations
 
 from datetime import timedelta
+from decimal import Decimal
 
 import psycopg
 import pytest
+from pydantic import BaseModel
 
 from examples.refunds import app
-from mz_agents.sdk import Ctx, Workflow
+from mz_agents.sdk import Ctx, View, Workflow, Writes, action
 from mz_agents.testing import DEFAULT_URL, Simulation
 
 @pytest.fixture(autouse=True)
@@ -97,3 +99,44 @@ def test_advance_compresses_time() -> None:
         assert sim.case(wf, "n-1")["status"] == "pending"
         sim.advance(timedelta(hours=1))
         assert sim.case(wf, "n-1") == {"status": "done", "output": "rested", "error": None}
+
+
+class Debit(BaseModel):
+    id: str
+    amount: Decimal
+
+
+LEDGER = View("s.ledger", "id", ("balance",))
+
+
+@action("ledger.debit", key=("id",), writes=[Writes(LEDGER, "id", "balance", lambda cur, a: cur - a.amount)])
+def debit(args: Debit, idempotency_key: str) -> None: ...
+
+
+def test_numerics_keep_every_digit_through_materialize() -> None:
+    """Review issue 5: a numeric with more digits than a double reaches user code,
+    the predicted write and the step output exactly, through the real runtime."""
+    wf = Workflow("payer")
+    wf.view(LEDGER.relation, key=LEDGER.key, columns=LEDGER.columns)
+    seen: list = []
+
+    @wf.step
+    def pay(ctx: Ctx[str], inp: dict) -> dict:
+        balance = ctx.read(LEDGER, "acct", fields=("balance",)).balance
+        seen.append(balance)
+        ctx.act(debit, {"id": "acct", "amount": Decimal("0.10")})
+        ctx.finish()
+        return {"balance": balance}
+
+    with Simulation(wf, actions=[debit]) as sim:
+        sim.action(debit).succeeds()
+        sim.table(LEDGER).insert({"id": "acct", "balance": Decimal("12345678901234567.01")})
+        sim.start(wf, "p-1")
+        sim.settle()
+        # Read first from the world, then possibly from the prediction (overlay).
+        exact = {Decimal("12345678901234567.01"), Decimal("12345678901234566.91")}
+        assert seen and set(seen) <= exact and all(isinstance(b, Decimal) for b in seen)
+        case = sim.case(wf, "p-1")
+        assert case["status"] == "done" and case["output"]["balance"] in exact
+        predicted = sim.conn.execute("SELECT val::text FROM intents WHERE kind = 'write'").fetchall()
+        assert predicted and {Decimal(v) for (v,) in predicted} == {Decimal("12345678901234566.91")}

@@ -10,6 +10,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from mz_agents.protocol import wire
 from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
 from mz_agents.protocol.keys import after_key, escape, output_key, parse_key, row_key, unescape
 from tests.protocol.abnf import matches
@@ -78,3 +79,32 @@ def test_built_keys_match_the_grammar_and_parse_back(a: str, b: str, c: str) -> 
                        (after_key(a, b, c, a), (a, b, c, a))):
         assert matches("key", key), key
         assert parse_key(key).components == parts
+
+
+# --- wire JSON (protocol §3.1) ----------------------------------------------------------
+
+wire_scalars = (st.none() | st.booleans() | st.integers() | st.text()
+                | st.decimals(allow_nan=False, allow_infinity=False))
+wire_values = st.recursive(wire_scalars, lambda children: st.lists(children, max_size=4)
+                           | st.dictionaries(st.text(max_size=6), children, max_size=4), max_leaves=20)
+
+
+@given(wire_values)
+def test_wire_round_trips_numbers_exactly(value: object) -> None:
+    text = wire.dumps(value)
+    assert wire.loads(text) == value
+    assert wire.dumps(wire.loads(text)) == text  # digits too, not just the value: 12.50 stays 12.50
+
+
+@given(st.floats(allow_nan=False, allow_infinity=False))
+def test_a_float_parsed_as_decimal_hashes_like_the_float(x: float) -> None:
+    """The runtime parses an SDK's float argument as a Decimal (wire.loads), and
+    must recompute the same identity (verify)."""
+    parsed = wire.loads(json.dumps(x))
+    assert canonical(parsed) == canonical(x)
+    assert identity_hash("t", {"temperature": parsed}) == identity_hash("t", {"temperature": x})
+
+
+def test_a_decimal_no_double_carries_has_no_canonical_form() -> None:
+    with pytest.raises(CanonicalizationError):
+        canonical(wire.loads("0.10000000000000000001"))

@@ -42,7 +42,7 @@ def test_string_escapes() -> None:
     assert canonical("a\"b\\c\n\u0001\u007f€") == '"a\\"b\\\\c\\n\\u0001\u007f€"'
 
 
-@pytest.mark.parametrize("bad", [Decimal("1.5"), float("nan"), float("inf"), 2**53 + 1, {1: "x"}, {1, 2}])
+@pytest.mark.parametrize("bad", [Decimal("0.10000000000000000001"), float("nan"), float("inf"), 2**53 + 1, {1: "x"}, {1, 2}])
 def test_rejects(bad: object) -> None:
     with pytest.raises(CanonicalizationError):
         canonical(bad)

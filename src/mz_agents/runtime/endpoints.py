@@ -19,6 +19,7 @@ from mz_agents.protocol import (
     ToolFailure,
     ToolRequest,
 )
+from mz_agents.protocol import wire
 from mz_agents.protocol.models import ActionDecl, ToolDecl, WorkflowDecl
 
 
@@ -42,24 +43,26 @@ class EndpointClient:
         self.manifest: Manifest | None = None
 
     async def _send(self, method: str, path: str, body: Any = None) -> Any:
-        r = await self._http.request(method, path, json=body)
+        content = None if body is None else wire.dumps(body)
+        r = await self._http.request(method, path, content=content,
+                                     headers=None if body is None else {"content-type": "application/json"})
         if 400 <= r.status_code < 500:
             raise EndpointError(r.status_code, r.text)
         r.raise_for_status()  # 5xx: retried by the caller
-        return r.json()
+        return wire.loads(r.content)
 
     async def load_manifest(self) -> Manifest:
         self.manifest = Manifest.model_validate(await self._send("GET", "/manifest"))
         return self.manifest
 
     async def invoke(self, req: InvokeRequest) -> InvokeResponse:
-        return InvokeResponse.model_validate(await self._send("POST", "/invoke", req.model_dump(mode="json")))
+        return InvokeResponse.model_validate(await self._send("POST", "/invoke", req.model_dump()))
 
     async def tool(self, req: ToolRequest) -> Ok | ToolFailure:
-        return TOOL_RESPONSE.validate_python(await self._send("POST", "/tool", req.model_dump(mode="json")))
+        return TOOL_RESPONSE.validate_python(await self._send("POST", "/tool", req.model_dump()))
 
     async def act(self, req: ActRequest) -> Ok | ActFailure:
-        return ACT_RESPONSE.validate_python(await self._send("POST", "/act", req.model_dump(mode="json")))
+        return ACT_RESPONSE.validate_python(await self._send("POST", "/act", req.model_dump()))
 
     async def close(self) -> None:
         await self._http.aclose()

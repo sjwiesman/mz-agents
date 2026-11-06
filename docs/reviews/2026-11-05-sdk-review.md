@@ -111,6 +111,14 @@ The classification problems are confirmed; the blocking problem is from reading.
 **Fix:** decode args before the catch-all and classify decode errors as
 `permanent`; check arity; run non-coroutine bodies with `run_in_threadpool`.
 
+**Resolved:** `/act` and `/tool` decode arguments (and check a tool's arity)
+before the body runs, and a failure there is `permanent`. Sync bodies run in a
+worker thread. An action whose body succeeded is always `ok`: if its result has
+no JSON form, the endpoint logs a warning and records `null`, because failing
+would make the runtime retry an action that already happened. A tool whose
+result has no JSON form is `permanent`. Tests: `test_endpoint.py`, issue 4
+section.
+
 ### 5. SDK and runtime disagree on identity or wire format in three places
 
 - **Row IDs in predicted writes** (low-medium, confirmed). The SDK computes the
@@ -124,6 +132,16 @@ The classification problems are confirmed; the blocking problem is from reading.
   `json.loads` (`request.json()`, endpoint.py:105). Precision is lost before user
   code and predicted writes see the value.
   Fix: `parse_float=Decimal`, or pydantic's JSON parsing.
+  **Resolved**, and wider than described: the runtime's `jsonb` reads, its HTTP
+  client and its database writes also used plain `json`, so the value was a
+  float before the SDK saw it. Every boundary now goes through
+  `protocol/wire.py` (parse as `Decimal`, write exact text); the protocol's
+  `JsonValue` admits `Decimal`; `to_json` keeps Decimals as numbers in stored
+  values (outputs, predicted writes) while `to_identity_json` keeps the spec's
+  strings for hashed documents; and `canonical` hashes a parsed number as the
+  double it denotes, so the runtime's `verify` still agrees with the SDK. Spec
+  §3.1, §3.4. Tests: `test_endpoint.py::test_numerics_round_trip_exactly_through_the_endpoint`,
+  wire properties in `tests/protocol/test_properties.py`.
 - **Naive datetimes in `sleep_until`** (medium, confirmed). `ms_of` (ctx.py:75)
   calls `.timestamp()`, which uses the host's local timezone.
   `datetime(2026, 11, 17)` gives 1794895200000 on this machine and 1794891600000
@@ -283,7 +301,6 @@ and round-loop convergence over 150 programs.
 1. ~~Issue 1 (sets): the only finding that can cause a double execution.~~ Done: sets are disallowed.
 2. Issues 2–5, plus millisecond rounding, each with a database-free regression
    test. Done for issue 3 and the two pinned parts of issue 5 (bool row IDs, naive
-   datetimes), millisecond rounding, P1 and P2. Still open: issue 2 (check views),
-   issue 4 (`/act` and `/tool` failure classification), issue 5's numerics
-   decoded as floats.
+   datetimes), millisecond rounding, P1 and P2, issue 4, and issue 5's numerics.
+   Still open: issue 2 (check views).
 3. The simplifications, then the missing tests and spec fixes.

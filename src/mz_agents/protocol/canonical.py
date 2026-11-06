@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from decimal import Decimal
 from typing import Any
 
 PROTOCOL_VERSION = 0
@@ -14,7 +15,7 @@ _MAX_SAFE_INT = 2**53 - 1
 
 
 class CanonicalizationError(TypeError):
-    """A value has no canonical JSON form (Decimal, NaN, non-str keys, ...)."""
+    """A value has no canonical JSON form (NaN, an inexact number, non-str keys, ...)."""
 
 
 def _number(x: float) -> str:
@@ -59,8 +60,14 @@ def canonical(value: Any) -> str:
     (`9007199254740992`) and 1152921504606847000 (the double 2**60) are; 2**60
     written out exactly (`1152921504606846976`) and 10**21 (JCS: `1e+21`) are
     not. So canonical() accepts its own output, and distinct integers never share
-    a canonical form. Decimal is rejected: the SDK encodes decimals as strings
-    first.
+    a canonical form.
+
+    A Decimal is a JSON number as wire.loads parsed it. JCS reads every number as
+    a double, so a Decimal is accepted exactly when it equals the shortest text
+    of its nearest double (`0.7`, `12.50`), and is hashed as that double; one
+    that a double cannot carry (`0.10000000000000000001`) is refused. The SDK
+    turns user Decimals into strings before hashing (to_identity_json), so this
+    only ever sees numbers parsed off the wire.
     """
     if value is None:
         return "null"
@@ -81,6 +88,13 @@ def canonical(value: Any) -> str:
         return text
     if isinstance(value, float):
         return _number(value)
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise CanonicalizationError(f"{value} has no JSON form")
+        as_double = float(value)
+        if math.isinf(as_double) or Decimal(repr(as_double)) != value:
+            raise CanonicalizationError(f"number {value} is not exactly a double")
+        return _number(as_double)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, (list, tuple)):

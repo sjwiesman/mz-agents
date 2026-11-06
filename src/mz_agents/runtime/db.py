@@ -7,8 +7,17 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import psycopg
+from psycopg.types.json import set_json_dumps, set_json_loads
 
+from mz_agents.protocol import wire
 from mz_agents.runtime.sqltext import ident
+
+
+def exact_json(conn: psycopg.Connection | psycopg.AsyncConnection) -> None:
+    """jsonb in and out of this connection keeps numbers exact (protocol §3.1)."""
+    set_json_loads(wire.loads, conn)
+    set_json_dumps(wire.dumps, conn)
+
 
 # The run's logical time. A transaction's first statement must read an engine
 # relation, or it is routed to mz_catalog_server (docs/sql-deltas.md F7).
@@ -22,6 +31,7 @@ class Database:
 
     async def connect(self, *, autocommit: bool = True) -> psycopg.AsyncConnection:
         conn = await psycopg.AsyncConnection.connect(self.url, autocommit=True)
+        exact_json(conn)
         await conn.execute(f"SET search_path = {ident(self.schema)}")
         if not autocommit:
             await conn.set_autocommit(False)

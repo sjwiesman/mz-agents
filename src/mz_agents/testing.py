@@ -39,6 +39,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from mz_agents.protocol import ModelCallRequest
+from mz_agents.runtime.db import exact_json
 from mz_agents.runtime.deploy import deploy
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.runtime.models import Model, prompt_text
@@ -221,6 +222,7 @@ class Simulation:
         self._base = base
         self.url = _url_for(base, self.db)
         self.conn = psycopg.connect(self.url, autocommit=True)
+        exact_json(self.conn)
         self._create_world(workflows)
         deploy(self.conn, EngineSchema.from_manifests([manifest]))
         self.conn.execute("SET search_path = agents, public")

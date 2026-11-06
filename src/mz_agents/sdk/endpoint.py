@@ -17,9 +17,10 @@ from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from mz_agents.protocol import wire
 from mz_agents.protocol.models import (
     PROTOCOL_HEADER,
     SUPPORTED_VERSIONS,
@@ -87,7 +88,8 @@ def _error(status: int, type_: str, message: str = "", **extra: Any) -> JSONResp
 
 
 def _dump(model: Any) -> dict:
-    return model.model_dump(mode="json", by_alias=True)
+    # Python mode keeps Decimals, which wire.dumps writes as exact numbers.
+    return model.model_dump(by_alias=True)
 
 
 def build_app(endpoint: Endpoint) -> Starlette:
@@ -102,7 +104,7 @@ def build_app(endpoint: Endpoint) -> Starlette:
 
     async def parse(request: Request, model: Any) -> Any:
         try:
-            return model.model_validate(await request.json())
+            return model.model_validate(wire.loads(await request.body()))
         except (ValidationError, ValueError) as e:
             raise _BadRequest(str(e)) from e
 
@@ -111,7 +113,7 @@ def build_app(endpoint: Endpoint) -> Starlette:
             if (refusal := gate(request)) is not None:
                 return refusal
             try:
-                return JSONResponse(await fn(request))
+                return Response(wire.dumps(await fn(request)), media_type="application/json")
             except _BadRequest as e:
                 return _error(400, "bad_request", str(e))
             except NotFound as e:

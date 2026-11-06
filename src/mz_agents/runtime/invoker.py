@@ -9,7 +9,6 @@ case is simply due again.
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 import uuid
@@ -18,6 +17,7 @@ from typing import Any
 
 import psycopg
 
+from mz_agents.protocol import wire
 from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
 from mz_agents.protocol.keys import input_key, is_timed, output_key, row_key, version_key
 from mz_agents.protocol.models import WorkflowDecl
@@ -41,7 +41,7 @@ class _Snapshot:
         return key in self.text or key in self.absent
 
     def wire(self) -> Snapshot:
-        return Snapshot(values={k: json.loads(v) for k, v in self.text.items()}, absent=sorted(self.absent))
+        return Snapshot(values={k: wire.loads(v) for k, v in self.text.items()}, absent=sorted(self.absent))
 
 
 def input_keys(wf: WorkflowDecl, case_id: str, step: str) -> list[str]:
@@ -121,7 +121,7 @@ class Invoker:
                 if multi:
                     warm.append(version_key(workflow, case_id))
                 await self._fetch(conn, snap, workflow, case_id, warm)
-                assigned = json.loads(snap.text[version_key(workflow, case_id)]) if multi and \
+                assigned = wire.loads(snap.text[version_key(workflow, case_id)]) if multi and \
                     version_key(workflow, case_id) in snap.text else None
                 endpoint = self.registry.endpoint_for(workflow, assigned)
 
@@ -178,25 +178,25 @@ class Invoker:
         for e in res.effects:
             settle = manifest.action(e.action).settle_ms
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)  # Continuous emission (§8.1).
-            val = json.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
+            val = wire.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
                               "supersedes": e.supersedes, "value": e.value})
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at))
         for w in res.writes:
-            rows.append(("write", w.key, json.dumps(w.val), w.effect_id, None, None))
+            rows.append(("write", w.key, wire.dumps(w.val), w.effect_id, None, None))
         for c in res.children:
-            val = json.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})
+            val = wire.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})
             rows.append(("child", f"child:{c.workflow}/{c.case_id}", val, None, None, None))
 
-        approvals = [a.model_dump(mode="json") for a in res.approvals]
+        approvals = [a.model_dump() for a in res.approvals]
         async with conn.transaction():
             await conn.execute(
                 "INSERT INTO runs (run_id, workflow, case_id, step, version, status, finished, output, error, reason,"
                 " approvals, read_at, at, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,"
                 " %s::jsonb, %s::text::mz_timestamp, now(), %s)",
                 [run_id, req.workflow, req.case_id, req.step, version, res.status, res.finished,
-                 None if res.status != "done" else json.dumps(res.output),
+                 None if res.status != "done" else wire.dumps(res.output),
                  None if res.error is None else f"{res.error.type}: {res.error.message}", req.reason,
-                 json.dumps(approvals) if approvals else None, str(req.read_at), req.code_version],
+                 wire.dumps(approvals) if approvals else None, str(req.read_at), req.code_version],
             )
             if rows:
                 values = ", ".join(["(%s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp)"]
@@ -212,7 +212,7 @@ class Invoker:
                 params = []
                 for entry in res.logs:
                     params += [run_id, req.workflow, req.case_id, req.step, entry.level, entry.msg,
-                               json.dumps(entry.fields)]
+                               wire.dumps(entry.fields)]
                 await conn.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, fields, at) "
                                    f"VALUES {values}", params)
             new_calls = [c for c in res.calls if c.fingerprint not in existing_calls]
@@ -220,8 +220,8 @@ class Invoker:
                 values = ", ".join(["(%s, %s, %s, %s::jsonb, now(), %s)"] * len(new_calls))
                 params = []
                 for c in new_calls:
-                    request = {"case": req.case_id, **c.request.model_dump(mode="json")}
-                    params += [req.workflow, c.fingerprint, c.kind, json.dumps(request), req.code_version]
+                    request = {"case": req.case_id, **c.request.model_dump()}
+                    params += [req.workflow, c.fingerprint, c.kind, wire.dumps(request), req.code_version]
                 await conn.execute(f"INSERT INTO calls (workflow, fingerprint, kind, request, at, code_version) "
                                    f"VALUES {values}", params)
         log.debug("%s/%s/%s v%d: %s", req.workflow, req.case_id, req.step, version, res.status)

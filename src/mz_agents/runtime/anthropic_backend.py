@@ -14,11 +14,11 @@ fallback model within the same call. Pass `fallbacks=False` to turn that off.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import anthropic
 
+from mz_agents.protocol import wire
 from mz_agents.protocol import ModelCallRequest
 from mz_agents.runtime.models import Model
 
@@ -61,11 +61,11 @@ def to_messages(messages: list[Any]) -> tuple[str | None, list[dict]]:
             m = {"role": "user", "content": m}
         role, content = m.get("role", "user"), m.get("content", "")
         if role == "system" and not out:
-            system.append(content if isinstance(content, str) else json.dumps(content))
+            system.append(content if isinstance(content, str) else wire.dumps(content))
         elif role in ("user", "assistant"):
             out.append({"role": role, "content": content})
         else:
-            text = content if isinstance(content, str) else json.dumps(content)
+            text = content if isinstance(content, str) else wire.dumps(content)
             out.append({"role": "user", "content": f"[{role}] {text}"})
     if out and out[0]["role"] != "user":
         out.insert(0, {"role": "user", "content": "(conversation start)"})
@@ -110,7 +110,7 @@ class AnthropicModel:
         if response.stop_reason == "max_tokens":
             raise ModelTruncated(f"answer exceeded max_tokens={kwargs['max_tokens']}")
         text = "".join(b.text for b in response.content if b.type == "text")
-        return json.loads(text) if request.output_schema else text
+        return wire.loads(text) if request.output_schema else text
 
 
 def claude(alias: str = "default", model: str = DEFAULT_MODEL, *, effort: str = "medium", **kwargs: Any) -> Model:

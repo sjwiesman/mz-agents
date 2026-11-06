@@ -9,7 +9,6 @@ action, writing `attempting` before every attempt and a final state after.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from datetime import timedelta
@@ -18,6 +17,7 @@ from typing import Any
 import httpx
 import psycopg
 
+from mz_agents.protocol import wire
 from mz_agents.protocol import ActRequest, Ok
 from mz_agents.protocol.models import Idempotent
 from mz_agents.runtime.db import Pool
@@ -39,7 +39,7 @@ async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, error: s
     await conn.execute(
         "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, at) "
         "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, now())",
-        [eff["workflow"], eff["effect_id"], eff["action"], eff["key"], json.dumps(eff["args"]), state, error],
+        [eff["workflow"], eff["effect_id"], eff["action"], eff["key"], wire.dumps(eff["args"]), state, error],
     )
 
 
@@ -54,7 +54,7 @@ class Effects:
 
     async def handle(self, row: tuple) -> None:
         effect_id, action, key, args_text, workflow = row
-        eff = {"effect_id": effect_id, "action": action, "key": key, "args": json.loads(args_text),
+        eff = {"effect_id": effect_id, "action": action, "key": key, "args": wire.loads(args_text),
                "workflow": workflow}
         decl, _ = self.registry.action(action)
         # Admissions under one budget are serialized: concurrent rechecks would each
@@ -145,7 +145,7 @@ class Effects:
             rows = await cur.fetchall()
             for effect_id, action, key, args_text, workflow, state in rows:
                 eff: dict[str, Any] = {"effect_id": effect_id, "action": action, "key": key,
-                                       "args": json.loads(args_text), "workflow": workflow}
+                                       "args": wire.loads(args_text), "workflow": workflow}
                 try:
                     await self._recover_one(conn, eff, state)
                 except Exception:  # noqa: BLE001 - one effect must not stop the runtime starting
@@ -174,7 +174,7 @@ class Effects:
     async def prove(self, row: tuple) -> None:
         """An executed effect whose confirmed check now holds: record it confirmed."""
         effect_id, action, key, args_text, workflow = row
-        eff = {"effect_id": effect_id, "action": action, "key": key, "args": json.loads(args_text),
+        eff = {"effect_id": effect_id, "action": action, "key": key, "args": wire.loads(args_text),
                "workflow": workflow}
         async with self.pool.connection() as conn:
             await _outbox(conn, eff, "confirmed")

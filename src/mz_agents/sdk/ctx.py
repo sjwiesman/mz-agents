@@ -61,7 +61,7 @@ from mz_agents.sdk.errors import (
     ToolError,
 )
 from mz_agents.sdk.timescale import ms
-from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, row_id_text, to_json
+from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, row_id_text, to_identity_json, to_json
 
 if TYPE_CHECKING:
     from mz_agents.sdk.declarations import Action, Step, Tool, View, Workflow
@@ -92,14 +92,14 @@ def model_request(
     salt: str | None = None,
 ) -> ModelCallRequest:
     """The request `ctx.model` records. A string prompt is one user message."""
-    messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else to_json(prompt)
+    messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else to_identity_json(prompt)
     return ModelCallRequest(
         kind="model",
         model=model,
         model_version=model_version,
         messages=messages,
         output_schema=json_schema(output) or None,
-        params=params or {},
+        params=to_identity_json(params or {}),
         salt=salt,
     )
 
@@ -202,7 +202,7 @@ class _Approval(Pending[Decision]):
         self.name, self.show, self.material, self.queue, self.timeout = name, show, material, queue, timeout
 
     def _resolve(self, ctx: Ctx) -> Decision:
-        show = to_json(self.show)
+        show = to_identity_json(self.show)
         material = material_of(show, self.material)
         fp = approval_fingerprint(ctx.workflow.name, ctx.key, ctx.step.name, self.name, material)
         prior = ctx._approvals.get(self.name)
@@ -418,7 +418,7 @@ class Ctx(Generic[K]):
         """A tool call, memoized by (tool, version, args). With fresh_for, the answer
         is fetched again once it expires; a different answer re-runs the step."""
         self._no_check("call a tool")
-        req = ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=[to_json(a) for a in args],
+        req = ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=[to_identity_json(a) for a in args],
                               fresh_for_ms=None if fresh_for is None else ms(fresh_for))
         return _Call(req, tool.result_type, ToolError)._bind(self)
 
@@ -461,8 +461,8 @@ class Ctx(Generic[K]):
         the target will not dedupe away, and the failed one gives up its key."""
         self._no_check("declare an effect")
         tp = action.args_type
-        args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else from_json(tp, to_json(args))
-        args_json = to_json(args_obj)
+        args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else from_json(tp, to_identity_json(args))
+        args_json = to_identity_json(args_obj)
         if not isinstance(args_json, dict):
             raise SdkError(f"{action.name}: args must serialize to an object")
         missing = [f for f in action.key if f not in args_json]

@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from datetime import timedelta
+from decimal import Decimal
+
+import httpx
 
 import pytest
+from pydantic import BaseModel
 from starlette.testclient import TestClient
 
-from mz_agents.protocol import ACT_RESPONSE, TOOL_RESPONSE, InvokeResponse
+from mz_agents.protocol import ACT_RESPONSE, TOOL_RESPONSE, InvokeResponse, wire
+from mz_agents.protocol.keys import row_key
 from mz_agents.sdk import (
     Endpoint,
     Idempotent,
@@ -16,7 +23,9 @@ from mz_agents.sdk import (
     PermanentError,
     RetryableError,
     UnknownOutcome,
+    View,
     Workflow,
+    Writes,
     action,
     tool,
 )
@@ -136,3 +145,132 @@ def test_failure_classes(exc: Exception, idempotent: str, not_idempotent: str, t
     assert _act(c, "a.idem") == idempotent
     assert _act(c, "a.once") == not_idempotent
     assert _tool(c) == tool_class
+
+
+# --- review issue 4: classification before the body runs, and threading ---------------
+
+
+class Amount(BaseModel):
+    id: str
+    n: int
+
+
+def _classifying_endpoint(calls: list) -> TestClient:
+    @action("a.once", key=("id",), idempotency=NotIdempotent())
+    def once(args: Amount, idempotency_key: str) -> object:
+        calls.append(args)
+        return object()  # No JSON form.
+
+    @tool("t.add")
+    def add(a: int, b: int) -> int:
+        calls.append((a, b))
+        return a + b
+
+    wf = Workflow("w")
+    wf.step(lambda ctx, inp: None)
+    return TestClient(Endpoint([wf], actions=[once], tools=[add], code_version="v").app())
+
+
+def test_undecodable_action_args_are_permanent_and_never_run() -> None:
+    calls: list = []
+    c = _classifying_endpoint(calls)
+    body = {"protocol": 0, "workflow": "w", "action": "a.once", "effect_id": "0" * 32, "idempotency_key": "0" * 32,
+            "args": {"id": "1", "n": "not a number"}, "attempt": 1}
+    res = ACT_RESPONSE.validate_python(c.post("/act", headers=H, json=body).json())
+    assert res.status == "error" and res.error_class == "permanent" and calls == []
+
+
+def test_an_action_that_ran_is_ok_even_if_its_result_has_no_json_form() -> None:
+    calls: list = []
+    c = _classifying_endpoint(calls)
+    body = {"protocol": 0, "workflow": "w", "action": "a.once", "effect_id": "0" * 32, "idempotency_key": "0" * 32,
+            "args": {"id": "1", "n": 2}, "attempt": 1}
+    res = ACT_RESPONSE.validate_python(c.post("/act", headers=H, json=body).json())
+    assert res.status == "ok" and res.result is None and len(calls) == 1
+
+
+@pytest.mark.parametrize("args", [[1], [1, 2, 3], [1, "x"]])
+def test_bad_tool_arguments_are_permanent_and_never_run(args: list) -> None:
+    calls: list = []
+    c = _classifying_endpoint(calls)
+    body = {"protocol": 0, "workflow": "w", "tool": "t.add", "version": "1", "args": args,
+            "fingerprint": "0" * 32, "attempt": 1}
+    res = TOOL_RESPONSE.validate_python(c.post("/tool", headers=H, json=body).json())
+    assert res.status == "error" and res.error_class == "permanent" and calls == []
+
+
+def test_sync_bodies_do_not_block_the_event_loop() -> None:
+    """A sync tool sleeping in one request must not delay another request."""
+    started, release = threading.Event(), threading.Event()
+
+    @tool("t.block")
+    def block(x: str) -> str:
+        started.set()
+        release.wait(5)
+        return x
+
+    @tool("t.quick")
+    async def quick(x: str) -> str:
+        return x
+
+    wf = Workflow("w")
+    wf.step(lambda ctx, inp: None)
+    app = Endpoint([wf], tools=[block, quick], code_version="v").app()
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://e") as http:
+            def body(name: str) -> dict:
+                return {"protocol": 0, "workflow": "w", "tool": name, "version": "1", "args": ["x"],
+                        "fingerprint": "0" * 32, "attempt": 1}
+            slow = asyncio.create_task(http.post("/tool", headers=H, json=body("t.block")))
+            await asyncio.to_thread(started.wait, 5)
+            fast = await asyncio.wait_for(http.post("/tool", headers=H, json=body("t.quick")), timeout=2)
+            assert fast.json()["status"] == "ok" and not slow.done()
+            release.set()
+            assert (await slow).json()["result"] == "x"
+
+    asyncio.run(scenario())
+
+
+# --- review issue 5: numeric values keep their exact digits ---------------------------
+
+
+class Debit(BaseModel):
+    id: str
+    amount: Decimal
+
+
+def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
+    """A numeric read from Materialize reaches user code as a Decimal, and a
+    predicted write built from it goes back as an exact JSON number."""
+    ledger = View("s.ledger", "id", ("balance",))
+
+    @action("ledger.debit", key=("id",),
+            writes=[Writes(ledger, "id", "balance", lambda cur, a: cur - a.amount)])
+    def debit(args: Debit, idempotency_key: str) -> None: ...
+
+    seen: list = []
+    wf = Workflow("w")
+    wf.view(ledger.relation, key=ledger.key, columns=ledger.columns)
+
+    @wf.step
+    def go(ctx, inp) -> object:
+        row = ctx.read(ledger, "acct", fields=("balance",))
+        seen.append(row.balance)
+        ctx.act(debit, {"id": "acct", "amount": Decimal("0.10")})
+        return {"balance": row.balance}
+
+    c = TestClient(Endpoint([wf], actions=[debit], code_version="v").app())
+    balance = row_key("s.ledger", "acct", "balance")
+    # 12345678901234567.01 has more digits than a double carries.
+    raw = ('{"protocol": 0, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
+           '"code_version": "v", "workflow": "w", "case_id": "c", "step": "go", "reason": "t", '
+           '"read_at": 1793905200000, "models": {}, "timers": {}, '
+           '"snapshot": {"values": {"input:w/c": {}, "%s": 12345678901234567.01}, "absent": []}}' % balance)
+    r = c.post("/invoke", headers={**H, "content-type": "application/json"}, content=raw)
+    assert seen == [Decimal("12345678901234567.01")]
+    assert '"balance":12345678901234567.01' in r.text  # the output, as an exact number
+    assert '"val":12345678901234566.91' in r.text  # the predicted write
+    res = wire.loads(r.content)
+    assert res["status"] == "done" and res["output"]["balance"] == Decimal("12345678901234567.01")

@@ -7,7 +7,6 @@ call and recording its answer makes the call again. Tools must be safe to repeat
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from typing import Any
@@ -16,6 +15,7 @@ import httpx
 import jsonschema
 import psycopg
 
+from mz_agents.protocol import wire
 from mz_agents.protocol import ModelCallRequest, Ok, ToolCallRequest, ToolRequest
 from mz_agents.runtime.db import Pool
 from mz_agents.runtime.endpoints import EndpointError, Registry
@@ -32,7 +32,7 @@ class Caller:
 
     async def handle(self, row: tuple) -> None:
         workflow, fingerprint, kind, request_text, _code_version = row
-        request = json.loads(request_text)
+        request = wire.loads(request_text)
         request.pop("case", None)
         if kind == "model":
             result, error, expires = await self._model(ModelCallRequest.model_validate(request))
@@ -90,5 +90,5 @@ async def record_result(conn: psycopg.AsyncConnection, fingerprint: str, result:
     await conn.execute(
         "INSERT INTO results (fingerprint, result, error, at, expires_at) "
         "VALUES (%s, %s::jsonb, %s, now(), %s::text::mz_timestamp)",
-        [fingerprint, None if error else json.dumps(result), error, None if expires_at is None else str(expires_at)],
+        [fingerprint, None if error else wire.dumps(result), error, None if expires_at is None else str(expires_at)],
     )

@@ -6,6 +6,7 @@ import dataclasses
 import inspect
 import re
 from collections.abc import Mapping
+from decimal import Decimal
 from functools import lru_cache
 from typing import Any
 
@@ -17,17 +18,46 @@ from mz_agents.sdk.errors import SdkError
 
 
 def to_json(value: Any, *, allow_sets: bool = False) -> Any:
-    """Python value -> JSON. Pydantic models, dataclasses, datetimes and Decimals
-    (as strings, per protocol §3.4) are supported. Sets are not: they serialize
-    in hash order, which differs between processes, so an identity built from
-    one would change on restart. Use a list or a sorted tuple.
+    """Python value -> JSON value, for values that are stored, not hashed: step
+    outputs, predicted writes, logs, child inputs, tool and action results.
+    Pydantic models, dataclasses and datetimes are supported. A Decimal stays a
+    Decimal, which wire.dumps writes as an exact JSON number, so it lands in
+    Materialize exactly as `numeric` renders it (protocol §3.1).
 
-    `allow_sets` is for tool and action results only. They are recorded once and
-    never hashed, and refusing an action's result after the action ran would make
-    the runtime retry it."""
+    Sets are refused: they serialize in hash order, which differs between
+    processes. Use a list or sorted(...). `allow_sets` is for tool and action
+    results only: they are never hashed, and refusing an action's result after
+    the action ran would make the runtime retry it."""
     if not allow_sets:
         _reject_sets(value)
+    return _value(value)
+
+
+def to_identity_json(value: Any) -> Any:
+    """Python value -> JSON, for identity-bearing documents (protocol §3.4, §7):
+    tool args, model messages and params, approval material, action args. A
+    Decimal becomes a string, since JCS can only hash numbers as doubles."""
+    _reject_sets(value)
     return to_jsonable_python(value)
+
+
+def _value(v: Any) -> Any:
+    if isinstance(v, Decimal):
+        if not v.is_finite():
+            raise SdkError(f"value has no JSON form (NaN or Infinity): {v}")
+        return v
+    if v is None or isinstance(v, (str, bool, int, float)):
+        return v
+    if isinstance(v, Mapping):
+        return {k if isinstance(k, str) else next(iter(to_jsonable_python({k: None}))): _value(x)
+                for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_value(x) for x in v]
+    if isinstance(v, BaseModel):
+        return _value(v.model_dump(mode="python", by_alias=True))
+    if dataclasses.is_dataclass(v) and not isinstance(v, type):
+        return _value({f.name: getattr(v, f.name) for f in dataclasses.fields(v)})
+    return to_jsonable_python(v)
 
 
 def _reject_sets(value: Any) -> None:

@@ -87,6 +87,14 @@ fields reach `current` through `to_jsonb`, so:
 | `jsonb` | itself |
 | SQL `NULL` in a present field | JSON `null` |
 
+Numbers keep their exact digits end to end. Every reader (the runtime reading
+`jsonb`, the endpoint reading a request, the runtime reading a response) parses a
+number with a fraction or an exponent as an arbitrary-precision decimal, and every
+writer writes such a decimal back with its exact text, so no digit is lost. A
+predicted write (§7.4) built from a `numeric` therefore equals what Materialize
+will hold. (Materialize's `jsonb` drops trailing zeros, `12.50` reads back as
+`12.5`, and compares numbers by value.)
+
 The SDK converts values to the declared Python types (pydantic) for user code.
 Before that, it rewrites Materialize's timestamp text (`2026-11-17 00:00:00+00`,
 valid ISO 8601 but not RFC 3339) as RFC 3339 (`2026-11-17T00:00:00+00:00`).
@@ -114,7 +122,10 @@ Identity-bearing documents (§7) are hashed over their **canonical JSON**:
 RFC 8785 (JCS). Keys are sorted, there is no insignificant whitespace, and strings
 are UTF-8. Because JCS normalizes numbers as IEEE doubles, the SDK encodes
 `Decimal` values **as strings** before hashing. Floats are allowed (for example
-model `temperature`).
+model `temperature`). A reader that parses numbers as decimals (§3.1) hashes a
+parsed number as the double it denotes, so `0.7` gives the same identity either
+way; a number no double can carry exactly (`0.10000000000000000001`) has no
+canonical form.
 
 A value with no canonical form is refused, and the run fails (§9):
 
