@@ -76,6 +76,8 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         eid = effect_id(e.action, key, e.args, e.issue)
         if eid != e.effect_id:
             problems.append(f"effect id {e.effect_id} != recomputed {eid}")
+        if action.budget is not None and action.budget.value_limit is not None and e.value is None:
+            problems.append(f"effect {e.effect_id}: {e.action} has a value budget but the effect carries no value")
         # §7.4: one predicted write per declared write, and its base is a premise.
         expected = {row_key(w.relation, str(e.args.get(w.key_arg)), w.field) for w in action.writes}
         got = {w.key for w in response.writes if w.effect_id == e.effect_id}

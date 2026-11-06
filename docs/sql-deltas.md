@@ -5,7 +5,7 @@ doc "Durable Workflows as SQL". It loads unchanged into Materialize v26.47.0, an
 all of the doc's scenarios pass against it (`tests/engine/test_reference_scenarios.py`).
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status. All of D1–D8 are **done** in `src/mz_agents/runtime/sql/`
+change has a status. All of D1–D9 are **done** in `src/mz_agents/runtime/sql/`
 (tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
@@ -192,3 +192,23 @@ models and declare effects, which pass the gate like any other.
   (`claims`), and drops out of `versions`, so the replacement neither conflicts
   with it nor finds its key taken. The replacement's `issue` is one higher, so its
   effect ID, and therefore its idempotency key, is fresh.
+
+### D9. Budgets — done
+
+An action may declare a budget: at most `rate_count` admissions per `rate_ms`,
+and at most `value_limit` total value per `value_ms`, shared by every case and
+workflow. A step computes each effect's `value` when it declares the effect (the
+action's `value=` function), and it travels in the effect intent.
+
+- A generated `budgets` view lists each action's limits.
+- `budget_spend` is the effects admitted and not released, with their first
+  admission time and value. `budget_rate_use` and `budget_value_use` keep the spend
+  inside each window with a temporal filter, so held effects drain on their own as
+  old spend leaves the window. Nothing schedules them.
+- `over_budget` lists candidates whose admission would exceed a limit, counting
+  every other effect's usage but not their own. That makes the admission recheck,
+  which sees the effect's own reservation, agree with `eligible`. `admissible`
+  excludes them; `held` reports `over budget`.
+- The runtime serializes admissions of one budgeted action. Concurrent rechecks
+  would each count the other's reservation, both release, and retry without end
+  (the livelock seen in Phase 1).

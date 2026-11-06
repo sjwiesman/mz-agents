@@ -32,6 +32,10 @@ CREATE VIEW revisit_handlers AS
 CREATE VIEW failure_handlers AS
 /*@FAILURE_HANDLERS@*/;
 
+-- Budgets per action (generated): (action, rate_count, rate_ms, value_limit, value_ms).
+CREATE VIEW budgets AS
+/*@BUDGETS@*/;
+
 -- ---------------------------------------------------------------------------
 -- Cases and their latest runs
 -- ---------------------------------------------------------------------------
@@ -477,7 +481,8 @@ SELECT i.ref AS effect_id,
        i.val -> 'args' AS args,
        min(i.ready_at) AS ready_at,
        min(i.workflow) AS workflow,
-       count(*) AS emitters
+       count(*) AS emitters,
+       max((i.val ->> 'value')::numeric) AS value
 FROM valid_intents i
 WHERE i.kind = 'effect'
   -- A superseded version is no longer wanted, so it does not conflict with its replacement.
@@ -496,6 +501,46 @@ JOIN wanted w USING (action, key)
 WHERE (w.versions = 1 AND NOT EXISTS (
           SELECT FROM conflict_resolutions r WHERE r.action = v.action AND r.key = v.key))
    OR EXISTS (SELECT FROM conflict_resolutions r WHERE r.effect_id = v.effect_id);
+
+-- Budget spend: effects admitted and not released, with when they were first
+-- admitted and what they spent. Usage windows are temporal filters, so held
+-- effects drain on their own as old spend leaves the window.
+CREATE VIEW budget_spend AS
+SELECT a.effect_id, a.action, a.admitted_at, v.value
+FROM (SELECT effect_id, action, min(at) AS admitted_at FROM outbox WHERE state = 'admitted'
+      GROUP BY effect_id, action) a
+JOIN effect_state s USING (effect_id)
+LEFT JOIN (SELECT ref, max((val ->> 'value')::numeric) AS value FROM intents WHERE kind = 'effect'
+           GROUP BY ref) v ON v.ref = a.effect_id
+WHERE s.state <> 'released';
+
+CREATE VIEW budget_rate_use AS
+SELECT u.action, u.effect_id
+FROM budget_spend u
+JOIN budgets b USING (action)
+WHERE b.rate_count IS NOT NULL
+  AND mz_now() < u.admitted_at::timestamptz + b.rate_ms * INTERVAL '1 millisecond';
+
+CREATE VIEW budget_value_use AS
+SELECT u.action, u.effect_id, coalesce(u.value, 0) AS value
+FROM budget_spend u
+JOIN budgets b USING (action)
+WHERE b.value_limit IS NOT NULL
+  AND mz_now() < u.admitted_at::timestamptz + b.value_ms * INTERVAL '1 millisecond';
+
+-- Candidates whose admission would exceed a budget. Usage excludes the effect
+-- itself, so the admission recheck (which sees its own reservation) agrees.
+CREATE VIEW over_budget AS
+SELECT c.effect_id
+FROM candidates c
+JOIN budgets b ON b.action = c.action
+WHERE (b.rate_count IS NOT NULL
+       AND (SELECT count(*) FROM budget_rate_use u
+            WHERE u.action = c.action AND u.effect_id <> c.effect_id) >= b.rate_count)
+   OR (b.value_limit IS NOT NULL
+       AND coalesce((SELECT sum(u.value) FROM budget_value_use u
+                     WHERE u.action = c.action AND u.effect_id <> c.effect_id), 0)
+           + coalesce(c.value, 0) > b.value_limit);
 
 -- May this effect run now, ignoring whether its key is already claimed? The
 -- runtime's admission recheck reads this after writing its reservation (D1).
@@ -520,7 +565,8 @@ WHERE mz_now() >= c.ready_at
   AND NOT EXISTS (
       SELECT FROM checked_actions k
       WHERE k.action = c.action AND k.kind = 'hold'
-        AND NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id));
+        AND NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id))
+  AND NOT EXISTS (SELECT FROM over_budget o WHERE o.effect_id = c.effect_id);
 
 CREATE INDEX admissible_effect_id ON admissible (effect_id);
 
@@ -562,6 +608,9 @@ SELECT w.action, w.key, w.versions, w.emitters,
                          WHERE c.action = w.action AND c.key = w.key
                            AND NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id))
                 THEN 'held by hold_while'
+            WHEN EXISTS (SELECT FROM candidates c JOIN over_budget o USING (effect_id)
+                         WHERE c.action = w.action AND c.key = w.key)
+                THEN 'over budget'
             ELSE 'settling or paused'
        END AS why
 FROM wanted w

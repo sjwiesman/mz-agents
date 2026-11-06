@@ -16,6 +16,7 @@ from mz_agents.protocol.models import (
     TOOL_RESPONSE,
     ActFailure,
     ActionDecl,
+    BudgetDecl,
     ActRequest,
     Approval,
     Call,

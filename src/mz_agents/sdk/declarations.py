@@ -77,6 +77,43 @@ class NotIdempotent:
         return NotIdempotentDecl(kind="not_idempotent")
 
 
+@dataclass(frozen=True)
+class Rate:
+    """At most `count` admissions per `per`."""
+
+    count: int
+    per: timedelta
+
+
+@dataclass(frozen=True)
+class Budget:
+    """Limits shared by every effect of an action, across all cases and workflows.
+
+    rate         a Rate, e.g. Rate(10, per=timedelta(seconds=1))
+    value        args -> the effect's value, e.g. lambda r: r.amount_cents
+    value_limit  the most total value admitted per `window`
+    value_per_day shorthand for value_limit with a one-day window
+    """
+
+    rate: Rate | None = None
+    value: Callable[[Any], float] | None = None
+    value_limit: float | None = None
+    window: timedelta = timedelta(days=1)
+    value_per_day: float | None = None
+
+    def decl(self) -> Any:
+        from mz_agents.protocol.models import BudgetDecl
+
+        limit = self.value_limit if self.value_limit is not None else self.value_per_day
+        window = self.window if self.value_per_day is None else timedelta(days=1)
+        if (limit is None) != (self.value is None):
+            raise SdkError("a value budget needs both value= and a limit")
+        return BudgetDecl(
+            rate_count=None if self.rate is None else self.rate.count,
+            rate_ms=None if self.rate is None else ms(self.rate.per),
+            value_limit=limit, value_ms=None if limit is None else ms(window))
+
+
 # --- Views and cases ----------------------------------------------------------------
 
 
@@ -126,7 +163,8 @@ class Action:
     """A side effect. Steps declare it with `ctx.act`; the body runs only after admission."""
 
     def __init__(self, fn: Callable, name: str, *, key: Sequence[str], args: Any, settle: timedelta,
-                 writes: Sequence[Writes], idempotency: Idempotent | NotIdempotent, retry: Retry) -> None:
+                 writes: Sequence[Writes], idempotency: Idempotent | NotIdempotent, retry: Retry,
+                 budget: Budget | None = None) -> None:
         self.fn = fn
         self.name = name
         self.key = tuple(key)
@@ -136,6 +174,7 @@ class Action:
         self.writes = tuple(writes)
         self.idempotency = idempotency
         self.retry = retry
+        self.budget = budget
         self.confirm_fn: Callable | None = None
         self.hold_fn: Callable | None = None
         self.__doc__ = fn.__doc__
@@ -168,6 +207,7 @@ class Action:
             writes=[w.decl() for w in self.writes],
             idempotency=self.idempotency.decl(),
             retry=self.retry.decl(),
+            budget=None if self.budget is None else self.budget.decl(),
         )
 
     def __repr__(self) -> str:
@@ -183,11 +223,13 @@ def action(
     writes: Sequence[Writes] = (),
     idempotency: Idempotent | NotIdempotent = NotIdempotent(),
     retry: Retry = Retry(),
+    budget: Budget | None = None,
 ) -> Callable[[Callable], Action]:
     """Declares an action. The body is `fn(args, idempotency_key)`, sync or async."""
 
     def wrap(fn: Callable) -> Action:
-        return Action(fn, name, key=key, args=args, settle=settle, writes=writes, idempotency=idempotency, retry=retry)
+        return Action(fn, name, key=key, args=args, settle=settle, writes=writes, idempotency=idempotency, retry=retry,
+                      budget=budget)
 
     return wrap
 

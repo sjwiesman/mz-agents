@@ -13,6 +13,7 @@ and maintenance deletes. Only the views template has generated parts:
 from __future__ import annotations
 
 import re
+from typing import Any
 from dataclasses import dataclass, field
 from importlib import resources
 
@@ -45,6 +46,7 @@ class Relation:
 class EngineSchema:
     workflows: dict[str, WorkflowDecl]
     relations: dict[str, Relation]
+    manifests: tuple[Manifest, ...] = ()
 
     @classmethod
     def from_manifests(cls, manifests: list[Manifest]) -> EngineSchema:
@@ -82,7 +84,7 @@ class EngineSchema:
                     add_relation(v.relation, v.key, v.columns, by)
                 if wf.cases is not None:
                     add_relation(wf.cases.relation, wf.cases.key, wf.cases.columns, by)
-        return cls(workflows, relations)
+        return cls(workflows, relations, tuple(manifests))
 
     # -- generated parts ----------------------------------------------------
 
@@ -145,6 +147,24 @@ class EngineSchema:
     def _failure_handlers(self) -> str:
         return self._pairs("failed", ("workflow", "action"), [
             (w.on_failed.workflow, w.on_failed.action) for w in self.workflows.values() if w.on_failed])
+
+    def _budgets(self) -> str:
+        actions: dict = {}
+        for m in self.manifests:
+            for a in m.actions:
+                if a.budget is not None:
+                    actions[a.name] = a.budget
+
+        def num(v: Any) -> str:
+            return "NULL" if v is None else repr(v)
+
+        rows = [f"({lit(n)}::text, {num(b.rate_count)}::int, {num(b.rate_ms)}::bigint, "
+                f"{num(b.value_limit)}::numeric, {num(b.value_ms)}::bigint)" for n, b in sorted(actions.items())]
+        if not rows:
+            return ("SELECT NULL::text AS action, NULL::int AS rate_count, NULL::bigint AS rate_ms, "
+                    "NULL::numeric AS value_limit, NULL::bigint AS value_ms WHERE false")
+        return ("SELECT * FROM (VALUES " + ", ".join(rows) +
+                ") AS t(action, rate_count, rate_ms, value_limit, value_ms)")
 
     def _check_arms(self) -> str:
         """Cases of check workflows: confirm cases are executed effects awaiting
@@ -209,6 +229,7 @@ class EngineSchema:
             ("CHECKED_ACTIONS", self._checked_actions()),
             ("REVISIT_HANDLERS", self._revisit_handlers()),
             ("FAILURE_HANDLERS", self._failure_handlers()),
+            ("BUDGETS", self._budgets()),
             ("WORLD_ARMS", self._world_arms()),
         ):
             token = f"/*@{marker}@*/"

@@ -469,8 +469,12 @@ class Ctx(Generic[K]):
             current = self._get(wkey)
             predicted = to_json(w.value(None if current is _ABSENT else current, args_obj))
             self._writes[(eid, wkey)] = Write(effect_id=eid, key=wkey, val=predicted)
+        value = None
+        if action.budget is not None and action.budget.value is not None:
+            value = float(action.budget.value(args_obj))
         self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json, issue=issue,
-                                             supersedes=None if supersedes is None else supersedes.effect_id))
+                                             supersedes=None if supersedes is None else supersedes.effect_id,
+                                             value=value))
         return EffectHandle(effect_id=eid, action=action.name, issue=issue)
 
     def confirmed(self, effect: EffectHandle, *, timeout: timedelta | None = None) -> Pending[EffectHandle]:

@@ -26,6 +26,15 @@ from mz_agents.runtime.endpoints import EndpointError, Registry
 log = logging.getLogger("mz_agents.runtime")
 
 
+class _NoLock:
+    async def __aenter__(self) -> None: ...
+
+    async def __aexit__(self, *exc: Any) -> None: ...
+
+
+_NO_LOCK = _NoLock()
+
+
 async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, error: str | None = None) -> None:
     await conn.execute(
         "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, at) "
@@ -39,6 +48,7 @@ class Effects:
         self.pool = pool
         self.registry = registry
         self.observe_window = observe_window
+        self._budget_locks: dict[str, asyncio.Lock] = {}
 
     # -- admission ----------------------------------------------------------------
 
@@ -46,12 +56,17 @@ class Effects:
         effect_id, action, key, args_text, workflow = row
         eff = {"effect_id": effect_id, "action": action, "key": key, "args": json.loads(args_text),
                "workflow": workflow}
+        decl, _ = self.registry.action(action)
+        # Admissions under one budget are serialized: concurrent rechecks would each
+        # count the other's reservation, both release, and retry without end.
+        lock = self._budget_locks.setdefault(action, asyncio.Lock()) if decl.budget else _NO_LOCK
         async with self.pool.connection() as conn:
-            await _outbox(conn, eff, "admitted")  # Reserve: claims (action, key).
-            if not await self._admissible(conn, effect_id):
-                await _outbox(conn, eff, "released")
-                log.info("effect %s %s released: invalidated before admission", action, key)
-                return
+            async with lock:
+                await _outbox(conn, eff, "admitted")  # Reserve: claims (action, key).
+                if not await self._admissible(conn, effect_id):
+                    await _outbox(conn, eff, "released")
+                    log.info("effect %s %s released: invalidated before admission", action, key)
+                    return
             await self._record_writes(conn, effect_id)
             log.info("effect %s %s admitted", action, key)
             await self.execute(conn, eff)

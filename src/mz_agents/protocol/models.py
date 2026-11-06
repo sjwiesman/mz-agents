@@ -185,6 +185,25 @@ def _schema_properties(schema: JsonObject) -> set[str] | None:
     return set(props) if isinstance(props, dict) else None
 
 
+class BudgetDecl(_Model):
+    """Limits shared by every effect of an action, across cases and workflows: at
+    most `rate_count` admissions per `rate_ms`, and at most `value_limit` total
+    value (each effect's `value`) per `value_ms`."""
+
+    rate_count: Annotated[int, Field(ge=1)] | None = None
+    rate_ms: Ms | None = None
+    value_limit: float | None = None
+    value_ms: Ms | None = None
+
+    @model_validator(mode="after")
+    def _pairs(self) -> BudgetDecl:
+        if (self.rate_count is None) != (self.rate_ms is None):
+            raise ValueError("rate_count and rate_ms go together")
+        if (self.value_limit is None) != (self.value_ms is None):
+            raise ValueError("value_limit and value_ms go together")
+        return self
+
+
 class ActionDecl(_Model):
     name: Name
     key: Annotated[list[Name], Field(min_length=1)]
@@ -193,6 +212,7 @@ class ActionDecl(_Model):
     writes: list[WriteDecl] = []
     idempotency: Idempotency
     retry: RetryPolicy = RetryPolicy()
+    budget: BudgetDecl | None = None
 
     @model_validator(mode="after")
     def _fields_exist(self) -> ActionDecl:
@@ -369,6 +389,7 @@ class Effect(_Model):
     args: JsonValue
     issue: Annotated[int, Field(ge=0)] = 0
     supersedes: Fingerprint | None = None  # A failed effect this one deliberately replaces.
+    value: float | None = None  # What the effect spends against its action's value budget.
 
 
 class Write(_Model):
