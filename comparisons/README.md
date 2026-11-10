@@ -1,6 +1,6 @@
 # Durable execution, four ways
 
-The same seven functions written in Temporal, Restate, DBOS and mz-agents, to compare what each makes easy and what each makes hard. Every implementation is in Python and uses the shared service stubs in `common/services.py`, so differences come from the framework, not the business logic.
+The same scenarios written in Temporal, Restate, DBOS and mz-agents, to compare what each makes easy and what each makes hard. Every implementation is in Python and uses the shared service stubs in `common/services.py`, so differences come from the framework, not the business logic.
 
 ```
 comparisons/
@@ -73,6 +73,15 @@ Build a monthly statement for a customer: page through `invoices.list_page(custo
 
 Book a trip: flight, then hotel, then car. If any booking fails permanently, cancel the ones already made, in reverse order, then email the traveller that the trip could not be booked. If all succeed, email the itinerary. Bookings accept an idempotency key.
 
+### S8. Code changes while 1,000 cases wait
+
+S1 is running and 1,000 tickets are waiting on a person's approval. The refund rule changes: the auto-approve limit doubles for customers whose `customers.tier` is `gold` (a new Postgres table other teams own, `customers(customer_id, tier)`).
+1. The waiting cases get the new rule. A gold customer's refund that is now under the limit stops waiting for the person, whose request is withdrawn, and is issued exactly once.
+2. A case still over the limit keeps waiting on the same request. An answer already given still counts, and the four-hour deadline does not restart.
+3. Nothing already decided is decided again: no model call is repeated, and no refund already issued is reversed or repeated.
+
+Deploy the change the way the framework intends. Say what the author writes beyond the changed rule, and what the operator runs.
+
 ## NOTES.md, per framework
 
 For each scenario:
@@ -80,6 +89,6 @@ For each scenario:
 - **Difficulty**, 1 (trivial) to 5 (needed infrastructure the framework does not provide).
 - **How it works**, in two or three sentences.
 - **Gaps and workarounds**, especially for S2, S3 and S4.
-- **What a code change mid-flight costs.** For S1, suppose the auto-approve limit logic changes while 1,000 cases are waiting on approvals. What must the author do?
+- **What a code change mid-flight costs.** S8 makes this a scenario of its own.
 
 End with the framework's three biggest strengths and three biggest pains, based only on these scenarios.

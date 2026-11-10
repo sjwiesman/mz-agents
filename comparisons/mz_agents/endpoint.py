@@ -3,7 +3,8 @@
     uv run mz-agents serve comparisons.mz_agents.endpoint:ENDPOINT --port 8765
 
 The runtime deploys from `ENDPOINT.manifest()`. Change `code_version` whenever
-workflow behavior changes, then move cases with `Client.rollout`.
+workflow behavior changes, then move cases with `Client.rollout`, as
+`s8_rollout.py` shows.
 """
 
 from __future__ import annotations
@@ -27,21 +28,26 @@ ENDPOINT = Endpoint(
         s4_shared_work.wf,
         s4_shared_work.fraud_review,
         s5_agent_loop.chat,
-        s5_agent_loop.turn,
         s6_statement.wf,
         s7_trip_saga.wf,
     ],
     actions=[
         s1_refund.refund,
+        s1_refund.reverse_refund,
         s1_refund.send_mail,
-        s2_chargeback.reverse_refund,
         s3_delivery_wait.reship,
         *s7_trip_saga.BOOK.values(),
-        *s7_trip_saga.CANCEL.values(),
+        *(book.undo for book in s7_trip_saga.BOOK.values()),
     ],
     tools=[
         s5_agent_loop.track_shipment,
         s6_statement.list_page,
+    ],
+    views=[
+        s1_refund.orders,
+        s1_refund.payment_state,
+        s1_refund.policy,
+        s3_delivery_wait.shipments,
     ],
     code_version="comparisons-1",
 )

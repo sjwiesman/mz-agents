@@ -1,22 +1,14 @@
 """S5. A chat assistant: an agent loop with tools, one case per conversation.
 
-    converse (one case per conversation, user messages are events)
-       |
-       +-- child: s5_turn, one case per user message, runs the agent loop
-
 Start a conversation with `client.start("s5_chat", conversation_id,
-{"customer_id": ...})` and send each user message with
-`client.send("s5_chat", conversation_id, "message", {"text": ...})`.
+{"customer_id": ...})`, send each user message with
+`client.send("s5_chat", conversation_id, "message", {"text": ...})`, and end it
+with a `closed` event.
 
-A new event re-runs `converse` from the top over every message. Earlier turns
-cost nothing: each is a finished child whose result is recorded.
-
-Each turn is a child case rather than a loop inside `converse` because
-`lookup_order` reads `support.orders`, a live view. Inside one long-lived step,
-an order changing between messages would re-derive every earlier turn with the
-new row, ask the model new questions, and try to send different replies for
-turns already answered. A finished child no longer re-runs, so the turn's
-reads, model calls and reply are fixed once it finishes.
+Each user message is one iteration of `ctx.each`: the agent loop for that
+message, which runs as its own settled child case. An iteration is fixed once
+it ends, so a new message runs only its own turn, and an order that changes
+later never re-derives a reply already sent.
 """
 
 from __future__ import annotations
@@ -26,35 +18,18 @@ from datetime import timedelta
 from pydantic import BaseModel
 
 from comparisons.common.services import ChatMessage, ModelTurn, carrier
-from comparisons.mz_agents.s1_refund import Email, send_mail
+from comparisons.mz_agents.s1_refund import Email, orders, send_mail
 from mz_agents.sdk import Ctx, Retry, Workflow, tool
 
 MAX_TURNS = 8
-
-turn = Workflow("s5_turn")
-orders = turn.view("support.orders", key="order_id", columns=("customer_id", "total_cents", "tracking_no"))
-chat = Workflow("s5_chat", children=[turn])
+IDLE = timedelta(days=30)  # How long a conversation without a `closed` event stays open.
+FALLBACK = "Sorry, I could not work that out. A person will follow up."
+SYSTEM = ChatMessage(role="user", content="You are a store's support assistant. Tools: lookup_order(order_id), "
+                                          "track_shipment(tracking_no). Answer, or ask for one tool.")
 
 
 class Conversation(BaseModel):
     customer_id: str
-
-
-class TurnInput(BaseModel):
-    conversation: str
-    customer_id: str
-    index: int
-    history: list[ChatMessage]
-
-
-class TurnResult(BaseModel):
-    reply: str
-
-
-class OrderSummary(BaseModel):
-    customer_id: str
-    total_cents: int
-    tracking_no: str | None
 
 
 @tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=500)))
@@ -62,44 +37,36 @@ async def track_shipment(tracking_no: str) -> str:
     return await carrier.track(tracking_no)
 
 
-SYSTEM = ChatMessage(role="user", content="You are a store's support assistant. Tools: lookup_order(order_id), "
-                                          "track_shipment(tracking_no). Answer, or ask for one tool.")
-
-
-@chat.step
-async def converse(ctx: Ctx, convo: Conversation) -> int:
-    history: list[ChatMessage] = []
-    for i, message in enumerate(ctx.events("message")):
-        history.append(ChatMessage(role="user", content=message["text"]))
-        # Turns run one at a time: the next starts once this one has its result.
-        result = await ctx.child(turn, f"{ctx.key}#{i}", TurnInput(conversation=ctx.key, customer_id=convo.customer_id,
-                                                                    index=i, history=list(history)), output=TurnResult)
-        history.append(ChatMessage(role="assistant", content=result.reply))
-    return len(history) // 2
-
-
-@turn.step
-async def answer(ctx: Ctx, t: TurnInput) -> TurnResult:
-    history = [SYSTEM, *t.history]
-    reply = "Sorry, I could not work that out. A person will follow up."
+async def agent(ctx: Ctx, customer_id: str, history: list) -> str:
     for _ in range(MAX_TURNS):
-        # The transcript is the memo key: on a replay each model call returns its
-        # recorded answer, and so does each tool call.
-        step = await ctx.model(history, output=ModelTurn)
-        if step.answer is not None:
-            reply = step.answer
-            break
-        if step.tool == "lookup_order" and step.tool_arg:
-            row = ctx.read(orders, step.tool_arg, into=OrderSummary)
+        m = await ctx.model([SYSTEM, *history], output=ModelTurn)
+        if m.answer is not None:
+            return m.answer
+        if m.tool == "lookup_order" and m.tool_arg:
+            row = ctx.read(orders, m.tool_arg)
             # Only the customer's own orders. Other rows read as not found.
-            mine = row is not None and row.customer_id == t.customer_id
-            result = row.model_dump_json() if mine else "no such order"  # type: ignore[union-attr]
-        elif step.tool == "track_shipment" and step.tool_arg:
-            result = await ctx.tool(track_shipment, step.tool_arg)
+            result = row.model_dump_json() if row and row.customer_id == customer_id else "no such order"
+        elif m.tool == "track_shipment" and m.tool_arg:
+            result = await ctx.tool(track_shipment, m.tool_arg)
         else:
             result = "unknown tool"
-        history.append(ChatMessage(role="tool", content=result))
-    ctx.act(send_mail, Email(ref=t.conversation, purpose=f"reply:{t.index}", customer_id=t.customer_id,
-                             subject="Re: your question", body=reply))
-    ctx.finish()
-    return TurnResult(reply=reply)
+        history = [*history, ChatMessage(role="tool", content=result)]
+    return FALLBACK
+
+
+chat = Workflow("s5_chat")
+
+
+@chat.run
+async def converse(ctx: Ctx, c: Conversation) -> int:
+    conversation = ctx.key
+    turns = ctx.each("turns", ctx.events("message"), init=[])
+    async for turn in turns:
+        history = [*turn.state, ChatMessage(role="user", content=turn.item["text"])]
+        reply = await agent(ctx, c.customer_id, history)
+        ctx.act(send_mail, Email(ref=conversation, purpose=f"reply:{turn.index}", customer_id=c.customer_id,
+                                 subject="Re: your question", body=reply))
+        turn.state = [*history, ChatMessage(role="assistant", content=reply)]
+    if not ctx.events("closed"):
+        ctx.keep_open(IDLE)  # Stay open for the next message.
+    return len(turns.state) // 2

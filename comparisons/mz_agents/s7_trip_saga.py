@@ -1,42 +1,25 @@
 """S7. Book flight, hotel and car in order, and unwind on a permanent failure.
 
-    book  ->  settle_trip
+Each booking action declares its cancellation as `undo=`. The body books one at
+a time, awaiting each for its reference. On a failure, `ctx.undo()` cancels
+every booking this case made, newest first, one at a time, and the body mails
+the traveller.
 
-`book` declares one booking at a time and waits for each to be confirmed
-before declaring the next. If one fails, `settle_trip` cancels the bookings
-already made, newest first, one at a time, then mails the traveller.
-
-A revisit handler is the framework's compensation hook, but it does not fit a
-saga: it fires when a step stops declaring an effect, and a booking that
-failed later does not make the step stop declaring the earlier ones. It also
-receives the effects unordered. So compensation is ordinary step code.
+A cancelled booking is `compensated`, and awaiting it raises EffectUndoneError,
+an EffectFailedError. So every later run reaches `ctx.undo()` again and finds
+nothing left to undo.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Literal
 
 from pydantic import BaseModel
 
 from comparisons.common.services import PermanentFailure, travel
-from comparisons.mz_agents.s1_refund import Email, send_mail
-from mz_agents.sdk import (
-    Action,
-    Ctx,
-    EffectFailedError,
-    Idempotent,
-    PermanentError,
-    Retry,
-    Workflow,
-    action,
-)
-
-Kind = Literal["flight", "hotel", "car"]
-ORDER: tuple[Kind, ...] = ("flight", "hotel", "car")
-
-wf = Workflow("s7_trip_saga")
+from comparisons.mz_agents.s1_refund import DAY, Email, send_mail
+from mz_agents.sdk import Action, Ctx, EffectFailedError, Idempotent, Retry, Workflow, action
 
 
 class Trip(BaseModel):
@@ -53,83 +36,43 @@ class Cancellation(BaseModel):
     ref: str
 
 
-class Booked(BaseModel):
-    trip_id: str
-    traveller_id: str
-    refs: dict[str, str]  # kind -> booking reference. Unordered: outputs are stored as jsonb, which sorts keys.
-    failed: Kind | None = None
+def booking(kind: str, book: Callable[[str, str], Awaitable[str]],
+            cancel: Callable[[str, str], Awaitable[None]]) -> Action[Booking, str]:
+    """The booking action for `kind`, whose undo is its cancellation."""
+    options: dict = {"key": ("trip_id",), "settle": timedelta(seconds=5), "idempotency": Idempotent(ttl=DAY),
+                     "retry": Retry(max_attempts=5, backoff=timedelta(seconds=2))}
+
+    @action(f"travel.cancel_{kind}", **options)
+    async def undo(args: Cancellation, idempotency_key: str) -> None:
+        await cancel(args.ref, idempotency_key)
+
+    @action(f"travel.book_{kind}", **options, permanent=(PermanentFailure,), undo=undo,
+            undo_args=lambda b, ref: Cancellation(trip_id=b.trip_id, ref=ref))
+    async def do(args: Booking, idempotency_key: str) -> str:
+        return await book(args.trip_id, idempotency_key)
+
+    return do
 
 
-async def _book(fn: Callable[[str, str], Awaitable[str]], args: Booking, idempotency_key: str) -> str:
-    try:
-        return await fn(args.trip_id, idempotency_key)
-    except PermanentFailure as e:
-        raise PermanentError(str(e)) from e
+BOOK = {"flight": booking("flight", travel.book_flight, travel.cancel_flight),
+        "hotel": booking("hotel", travel.book_hotel, travel.cancel_hotel),
+        "car": booking("car", travel.book_car, travel.cancel_car)}
+
+wf = Workflow("s7_trip_saga")
 
 
-BOOKING: dict = {"key": ("trip_id",), "settle": timedelta(seconds=5),
-                 "idempotency": Idempotent(ttl=timedelta(hours=24)),
-                 "retry": Retry(max_attempts=5, backoff=timedelta(seconds=2))}
-
-
-@action("travel.book_flight", **BOOKING)
-async def book_flight(args: Booking, idempotency_key: str) -> str:
-    return await _book(travel.book_flight, args, idempotency_key)
-
-
-@action("travel.book_hotel", **BOOKING)
-async def book_hotel(args: Booking, idempotency_key: str) -> str:
-    return await _book(travel.book_hotel, args, idempotency_key)
-
-
-@action("travel.book_car", **BOOKING)
-async def book_car(args: Booking, idempotency_key: str) -> str:
-    return await _book(travel.book_car, args, idempotency_key)
-
-
-@action("travel.cancel_flight", **BOOKING)
-async def cancel_flight(args: Cancellation, idempotency_key: str) -> None:
-    await travel.cancel_flight(args.ref, idempotency_key)
-
-
-@action("travel.cancel_hotel", **BOOKING)
-async def cancel_hotel(args: Cancellation, idempotency_key: str) -> None:
-    await travel.cancel_hotel(args.ref, idempotency_key)
-
-
-@action("travel.cancel_car", **BOOKING)
-async def cancel_car(args: Cancellation, idempotency_key: str) -> None:
-    await travel.cancel_car(args.ref, idempotency_key)
-
-
-BOOK: dict[Kind, Action[Booking, str]] = {"flight": book_flight, "hotel": book_hotel, "car": book_car}
-CANCEL: dict[Kind, Action[Cancellation, None]] = {"flight": cancel_flight, "hotel": cancel_hotel, "car": cancel_car}
-
-
-@wf.step
-async def book(ctx: Ctx, trip: Trip) -> Booked:
+@wf.run
+async def trip(ctx: Ctx, t: Trip) -> dict[str, str] | None:
     refs: dict[str, str] = {}
-    for kind in ORDER:
-        try:
-            refs[kind] = await ctx.act(BOOK[kind], Booking(trip_id=trip.trip_id))  # The booking reference.
-        except EffectFailedError:
-            return Booked(trip_id=trip.trip_id, traveller_id=trip.traveller_id, refs=refs, failed=kind)
-    return Booked(trip_id=trip.trip_id, traveller_id=trip.traveller_id, refs=refs)
-
-
-@wf.step(after=book)
-async def settle_trip(ctx: Ctx, b: Booked) -> str:
-    if b.failed is None:
-        itinerary = ", ".join(f"{kind} {b.refs[kind]}" for kind in ORDER)
-        mail = Email(ref=b.trip_id, purpose="itinerary", customer_id=b.traveller_id,
-                     subject="Your trip is booked", body=itinerary)
-    else:
-        for kind in reversed([k for k in ORDER if k in b.refs]):
-            # One at a time, newest first. A cancellation that fails fails the run,
-            # which leaves the case for an operator.
-            await ctx.act(CANCEL[kind], Cancellation(trip_id=b.trip_id, ref=b.refs[kind]))
-        mail = Email(ref=b.trip_id, purpose="not-booked", customer_id=b.traveller_id,
-                     subject="We could not book your trip", body=f"The {b.failed} could not be booked.")
-    ctx.act(send_mail, mail)
-    ctx.finish()
-    return mail.purpose
+    try:
+        for kind, book in BOOK.items():
+            refs[kind] = await ctx.act(book, Booking(trip_id=t.trip_id))
+    except EffectFailedError:
+        await ctx.undo()  # A cancellation that fails raises here, and the case waits for an operator.
+        ctx.act(send_mail, Email(ref=t.trip_id, purpose="not-booked", customer_id=t.traveller_id,
+                                 subject="We could not book your trip", body="One of the bookings failed."))
+        return None
+    itinerary = ", ".join(f"{kind} {ref}" for kind, ref in refs.items())
+    ctx.act(send_mail, Email(ref=t.trip_id, purpose="itinerary", customer_id=t.traveller_id,
+                             subject="Your trip is booked", body=itinerary))
+    return refs

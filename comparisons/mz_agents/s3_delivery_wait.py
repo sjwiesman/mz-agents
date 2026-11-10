@@ -1,11 +1,9 @@
 """S3. Reship, then wait for delivery or seven days.
 
-    ship  ->  follow_up
-
-`follow_up` reads the shipment's status from `support.shipments`, a relation
-the carrier integration's table reaches by CDC, and sleeps seven days. The
-pending run wakes when either the row it read changes or the timer fires.
-Nothing polls and nothing in the endpoint holds the wait.
+`ctx.until` reads the shipment's status from `support.shipments`, a relation
+the carrier integration's table reaches by CDC, with a seven-day deadline. The
+waiting run wakes when the row it read changes or the deadline fires. Nothing
+polls and nothing in the endpoint holds the wait.
 """
 
 from __future__ import annotations
@@ -16,13 +14,17 @@ from typing import Literal
 from pydantic import BaseModel
 
 from comparisons.common.services import carrier
-from comparisons.mz_agents.s1_refund import Email, send_mail
-from mz_agents.sdk import Ctx, Idempotent, Retry, Workflow, action
+from comparisons.mz_agents.s1_refund import DAY, Email, send_mail
+from mz_agents.sdk import Ctx, Idempotent, Retry, Workflow, action, view
 
 DELIVERY_DEADLINE = timedelta(days=7)
 
-wf = Workflow("s3_delivery_wait")
-shipments = wf.view("support.shipments", key="tracking_no", columns=("status",))
+
+class ShipmentRow(BaseModel):
+    status: Literal["in_transit", "delivered", "lost"]
+
+
+shipments = view("support.shipments", key="tracking_no", row=ShipmentRow)
 
 
 class ReshipCase(BaseModel):
@@ -35,41 +37,25 @@ class Reship(BaseModel):
     order_id: str
 
 
-class Shipped(BaseModel):
-    ticket_id: str
-    customer_id: str
-    tracking_no: str
-
-
-class ShipmentRow(BaseModel):
-    status: Literal["in_transit", "delivered", "lost"]
-
-
-@action("carrier.reship", key=("order_id",), settle=timedelta(seconds=30),
-        idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5, backoff=timedelta(seconds=2)))
+@action("carrier.reship", key=("order_id",), settle=timedelta(seconds=30), idempotency=Idempotent(ttl=DAY),
+        retry=Retry(max_attempts=5, backoff=timedelta(seconds=2)))
 async def reship(args: Reship, idempotency_key: str) -> str:
     return await carrier.reship(args.order_id, idempotency_key)
 
 
-@wf.step
-async def ship(ctx: Ctx, c: ReshipCase) -> Shipped:
+TEXT = {"survey": ("How did we do?", "Your replacement arrived. Tell us how we did."),
+        "apology": ("Sorry for the delay", "Your replacement is late. We are on it.")}
+
+wf = Workflow("s3_delivery_wait")
+
+
+@wf.run
+async def follow_up(ctx: Ctx, c: ReshipCase) -> str:
     # The reship's result is its tracking number. A failed or unknown reship fails
     # the run, for an operator.
     tracking_no = await ctx.act(reship, Reship(order_id=c.order_id))
-    return Shipped(ticket_id=c.ticket_id, customer_id=c.customer_id, tracking_no=tracking_no)
-
-
-@wf.step(after=ship)
-async def follow_up(ctx: Ctx, s: Shipped) -> str:
-    row = ctx.read(shipments, s.tracking_no, into=ShipmentRow)
-    if row is not None and row.status == "delivered":
-        purpose, subject, body = "survey", "How did we do?", "Your replacement arrived. Tell us how we did."
-    else:
-        # Suspends until the deadline. A change to the row read above re-runs the
-        # step first. The deadline is fixed on the first run and re-runs keep it.
-        await ctx.sleep(DELIVERY_DEADLINE, name="delivery-deadline")
-        purpose, subject, body = "apology", "Sorry for the delay", "Your replacement is late. We are on it."
-    ctx.act(send_mail, Email(ref=s.ticket_id, purpose=purpose, customer_id=s.customer_id, subject=subject,
-                             body=body))
-    ctx.finish()
+    row = await ctx.until(shipments, tracking_no, lambda s: s.status == "delivered", timeout=DELIVERY_DEADLINE)
+    purpose = "survey" if row else "apology"
+    subject, body = TEXT[purpose]
+    ctx.act(send_mail, Email(ref=c.ticket_id, purpose=purpose, customer_id=c.customer_id, subject=subject, body=body))
     return purpose
