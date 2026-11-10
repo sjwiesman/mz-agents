@@ -30,7 +30,6 @@ from mz_agents.sdk import (
     NotIdempotent,
     Retry,
     Workflow,
-    Writes,
     action,
     tool,
 )
@@ -161,7 +160,6 @@ async def track(tracking_no: str) -> Tracking:
     "payments.refund",
     key=("order_id",),
     settle=timedelta(seconds=1),
-    writes=[Writes(view=payments, key_arg="order_id", field="refunded_cents", value=lambda current, r: (current or 0) + r.amount_cents)],
     idempotency=Idempotent(ttl=timedelta(hours=24)),
     retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
 )

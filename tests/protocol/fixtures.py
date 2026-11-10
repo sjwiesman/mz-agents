@@ -30,7 +30,6 @@ from mz_agents.protocol import (
     Snapshot,
     ToolCallRequest,
     ToolRequest,
-    Write,
     approval_fingerprint,
     call_fingerprint,
     effect_id,
@@ -287,7 +286,7 @@ def build() -> dict[str, dict]:
         ),
     ))
 
-    # Beyond the trace: a tool call, an act failure, and an effect with a predicted write.
+    # Beyond the trace: a tool call, an act failure, and a refund effect.
     track_args = ["TRK-3"]
     track = ToolCallRequest(kind="tool", tool="carrier.track", version="2", args=track_args, fresh_for_ms=600000)
     fixtures["10-tool-track-ok.json"] = {
@@ -325,9 +324,8 @@ def build() -> dict[str, dict]:
                                       "error": None},
     }
     add(_invoke(
-        "12-resolve-refund-with-write.json",
-        "A $40 refund under the auto limit. The effect carries a predicted write of refunded_cents, whose "
-        "current value is read first so that it is a premise (§7.4).",
+        "12-resolve-refund.json",
+        "A $40 refund under the auto limit, declared as an effect the step awaits.",
         case_id=small, invocation="resolve-small", round=1, step="resolve",
         reason=f"read {result_key(small_decide_fp)}", read_at=T0 + 90000,
         values=small_values, absent=[outcome_key(refund_id)],
@@ -336,7 +334,6 @@ def build() -> dict[str, dict]:
             status="pending",
             reads=_reads(*small_values, outcome_key(refund_id)),
             effects=[Effect(effect_id=refund_id, action="payments.refund", key=refund_key, args=refund_args)],
-            writes=[Write(effect_id=refund_id, key=row_key(PAYMENTS, "o-4", "refunded_cents"), val=4000)],
         ),
     ))
     return fixtures

@@ -281,3 +281,12 @@ def test_redeploy_with_a_changed_manifest_keeps_state(engine: Engine, ns: str) -
     engine.execute("INSERT INTO started VALUES ('audit_log', %s, '{}', now())", [case])
     assert engine.query("SELECT step, reason FROM due WHERE workflow = 'audit_log' AND case_id = %s", [case]) == [
         ("write", "new case")]
+
+
+def test_no_predicted_write_views(engine: Engine) -> None:
+    views = {r[0] for r in engine.query(
+        "SELECT v.name FROM mz_views v JOIN mz_schemas s ON s.id = v.schema_id "
+        "JOIN mz_databases d ON d.id = s.database_id WHERE s.name = %s AND d.name = current_database()",
+        [engine.schema])}
+    assert "rollback" in views
+    assert not views & {"overlay", "unobserved", "own_admitted", "tentative", "visible", "depends"}

@@ -80,9 +80,6 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
         assert out["kind"] == "refund" and sent("payments.refund", order_id="o-1") == [
             {"order_id": "o-1", "amount_cents": 4000}]
         demo.say(f"   refunded {sent('payments.refund', order_id='o-1')}, emailed the customer")
-        predicted = demo.current("row:payments.payment_state/o-1/refunded_cents")
-        assert predicted == 4000, predicted  # The predicted write stands in until CDC delivers the real row.
-        demo.say(f"   before the payment provider's CDC arrives, current already shows refunded_cents = {predicted}")
 
         demo.say("\n2. A $300 refund waits for a person; a chargeback withdraws it")
         ticket(demo, "case-2", "o-2", "My blender arrived broken, please refund $300", 30000)

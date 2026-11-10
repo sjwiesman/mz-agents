@@ -27,7 +27,6 @@ from mz_agents.sdk import (
     Retry,
     RetryableError,
     Workflow,
-    Writes,
     action,
     tool,
 )
@@ -96,8 +95,7 @@ def claim(args: Args, idempotency_key: str) -> None: ...
 def slow(args: Args, idempotency_key: str) -> None: ...
 
 
-@action("t.debit", key=("id",),
-        writes=[Writes(view=ledger, key_arg="id", field="balance", value=lambda cur, a: cur - Decimal("0.10"))])
+@action("t.debit", key=("id",))
 def debit(args: Args, idempotency_key: str) -> None: ...
 
 
@@ -301,12 +299,11 @@ def test_a_conflict_waits_for_an_operator(sim: Simulation) -> None:
 
 
 def test_numerics_keep_every_digit(sim: Simulation) -> None:
-    """A numeric with more digits than a double reaches user code, the predicted
-    write and the output exactly."""
+    """A numeric with more digits than a double reaches user code and `current`
+    exactly."""
     sim.table(ledger).insert({"id": "acct", "balance": Decimal("12345678901234567.01")})
     start(sim, "acct", "debit")
     sim.settle()
-    exact = {Decimal("12345678901234567.01"), Decimal("12345678901234566.91")}  # World, then prediction.
-    assert SEEN and set(SEEN) <= exact and all(isinstance(b, Decimal) for b in SEEN)
+    assert set(SEEN) == {Decimal("12345678901234567.01")} and all(isinstance(b, Decimal) for b in SEEN)
     assert sim.client.conn.execute("SELECT val FROM current WHERE key = 'row:s.ledger/acct/balance'"
-                                   ).fetchone()["val"] == Decimal("12345678901234566.91")
+                                   ).fetchone()["val"] == Decimal("12345678901234567.01")

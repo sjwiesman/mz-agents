@@ -95,13 +95,6 @@
           "type": "object"
         },
         "settle_ms": 8000,
-        "writes": [
-          {
-            "relation": "payments.payment_state",
-            "key_arg": "order_id",
-            "field": "refunded_cents"
-          }
-        ],
         "idempotency": {
           "kind": "idempotent",
           "ttl_ms": 86400000

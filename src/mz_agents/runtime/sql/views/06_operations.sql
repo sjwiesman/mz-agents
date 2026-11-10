@@ -48,8 +48,7 @@ WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.cas
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
   AND NOT EXISTS (SELECT FROM step_blocked b
                   WHERE b.workflow = l.workflow AND b.case_id = l.case_id AND b.step = l.step)
-  AND NOT EXISTS (SELECT FROM current c WHERE c.key = 'result:' || (a.elem ->> 'fingerprint'))
-  AND NOT EXISTS (SELECT FROM depends d WHERE d.run_id = l.run_id);
+  AND NOT EXISTS (SELECT FROM current c WHERE c.key = 'result:' || (a.elem ->> 'fingerprint'));
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
 -- (case, step), and the latest done run, which supplies the step's output. It

@@ -7,7 +7,6 @@ is a protocol error: the runtime records nothing for the invocation and alerts.
 from __future__ import annotations
 
 from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
-from mz_agents.protocol.keys import row_id_text, row_key
 from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Manifest, ModelCallRequest
 
 
@@ -15,9 +14,8 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
     """Checks `response` against the `request` it answers and the endpoint's `manifest`.
 
     Recomputes every call fingerprint, approval fingerprint, effect key and effect ID, and checks that the
-    workflow declares each tool, action and child it uses, that model versions match the request and that
-    each effect's predicted writes match its action's declared writes and were read first. Returns every
-    problem found as a message. An empty list means the response may be recorded."""
+    workflow declares each tool, action and child it uses, and that model versions match the request. Returns every problem
+    found as a message. An empty list means the response may be recorded."""
     problems: list[str] = []
     wf = manifest.workflow(request.workflow)
     if wf is None:
@@ -61,7 +59,6 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         if fp != a.fingerprint:
             problems.append(f"approval {a.name}: fingerprint {a.fingerprint} != recomputed {fp}")
 
-    read_keys = {r.key for r in response.reads}
     for e in response.effects:
         action = manifest.action(e.action)
         if action is None or e.action not in wf.uses.actions:
@@ -82,14 +79,6 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
             problems.append(f"effect id {e.effect_id} != recomputed {eid}")
         if action.budget is not None and action.budget.value_limit is not None and e.value is None:
             problems.append(f"effect {e.effect_id}: {e.action} has a value budget but the effect carries no value")
-        # One predicted write per declared write, and its base value must be a read (a premise), so a change to
-        # it before admission rolls the run back.
-        expected = {row_key(w.relation, row_id_text(e.args.get(w.key_arg)), w.field) for w in action.writes}
-        got = {w.key for w in response.writes if w.effect_id == e.effect_id}
-        if got != expected:
-            problems.append(f"effect {e.effect_id}: writes {sorted(got)} != declared {sorted(expected)}")
-        for k in expected - read_keys:
-            problems.append(f"effect {e.effect_id}: predicted write {k} was not read first")
 
     for c in response.children:
         if c.workflow not in wf.uses.children:

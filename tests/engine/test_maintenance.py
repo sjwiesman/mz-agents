@@ -9,7 +9,7 @@ from collections.abc import Callable
 import pytest
 from psycopg.types.json import Jsonb
 
-from mz_agents.protocol.keys import outcome_key, result_key, row_key
+from mz_agents.protocol.keys import result_key, row_key
 from mz_agents.runtime.deploy import maintain
 from mz_agents.runtime.schema import EngineSchema
 from tests.engine.conftest import hexid
@@ -81,15 +81,6 @@ def retention(e: Engine, ns: str) -> str:
             f" UNION ALL SELECT 1 FROM logs WHERE case_id = '{case}' UNION ALL SELECT 1 FROM events WHERE case_id = '{case}'")
 
 
-def admitted_writes(e: Engine, ns: str) -> str:
-    eff = refund(f"{ns}-o", hexid(ns))
-    triage(e, ns, status="done", output={}, effects=[eff], reads={outcome_key(eff["effect_id"]): "confirmed"})
-    outbox(e, eff, "confirmed")
-    e.execute("INSERT INTO admitted_writes VALUES (%s, %s, '0', '4000', now() - INTERVAL '3 days', now() - INTERVAL '2 days')",
-              [eff["effect_id"], row_key("payments.payment_state", f"{ns}-o", "refunded_cents")])
-    return f"SELECT 1 FROM admitted_writes WHERE effect_id = '{eff['effect_id']}'"
-
-
 def leases(e: Engine, ns: str) -> str:
     case = triage(e, ns, status="done", output={})
     e.execute("INSERT INTO leases VALUES (%s, %s, 'resolve', 'gone', now() - INTERVAL '2 hours')", [WF, case])
@@ -124,7 +115,7 @@ def revisit_handled(e: Engine, ns: str) -> str:
 
 
 ARMS = [
-    stale_runs, stale_results, leases, admitted_writes, retention, revisit_pending, revisit_handled,
+    stale_runs, stale_results, leases, retention, revisit_pending, revisit_handled,
     retired_runs,
 ]
 

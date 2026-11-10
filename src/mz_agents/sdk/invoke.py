@@ -116,7 +116,6 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         calls=list(ctx._calls.values()),
         approvals=list(ctx._approvals.values()),
         effects=list(ctx._effects.values()),
-        writes=list(ctx._writes.values()),
         children=list(ctx._children.values()),
         output=output,
         finished=ctx._finished and status == "done",

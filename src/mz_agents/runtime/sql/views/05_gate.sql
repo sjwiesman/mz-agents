@@ -87,10 +87,6 @@ WHERE mz_now() >= c.ready_at
       WHERE i.kind = 'effect' AND i.ref = c.effect_id)
   AND NOT EXISTS (
       SELECT FROM valid_intents i
-      JOIN depends d USING (run_id)
-      WHERE i.kind = 'effect' AND i.ref = c.effect_id)
-  AND NOT EXISTS (
-      SELECT FROM valid_intents i
       JOIN step_blocked b ON b.workflow = i.workflow AND b.case_id = i.case_id AND b.step = i.step
       WHERE i.kind = 'effect' AND i.ref = c.effect_id)
   AND NOT EXISTS (
@@ -126,11 +122,6 @@ SELECT w.action, w.key, w.versions, w.emitters,
                 THEN 'conflict'
             WHEN NOT EXISTS (SELECT FROM candidates c WHERE c.action = w.action AND c.key = w.key)
                 THEN 'chosen version no longer wanted'
-            WHEN EXISTS (SELECT FROM candidates c
-                         JOIN valid_intents i ON i.ref = c.effect_id
-                         JOIN depends d USING (run_id)
-                         WHERE c.action = w.action AND c.key = w.key)
-                THEN 'waiting on an ancestor''s write'
             WHEN EXISTS (SELECT FROM candidates c
                          JOIN valid_intents i ON i.ref = c.effect_id AND i.kind = 'effect'
                          JOIN step_blocked b ON b.workflow = i.workflow AND b.case_id = i.case_id AND b.step = i.step

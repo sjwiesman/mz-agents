@@ -35,7 +35,6 @@ from mz_agents.sdk import (
     UsageError,
     View,
     Workflow,
-    Writes,
     action,
     tool,
 )
@@ -55,8 +54,7 @@ THINGS = View("s.things", "id", ("a", "b"))
 FLAGS = View("s.flags", "on", ("note",))
 
 
-@action("act.do", key=("id",), writes=[Writes(view=THINGS, key_arg="id", field="a", value=lambda cur, args: (cur or 0) + args.n)],
-        idempotency=Idempotent(ttl=timedelta(hours=1)))
+@action("act.do", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
 async def do(args: Args, idempotency_key: str) -> None: ...
 
 
@@ -284,17 +282,14 @@ def test_approval_timeout_and_answer() -> None:
 # --- effects --------------------------------------------------------------------------------
 
 
-def test_act_predicts_writes_from_a_read_base() -> None:
+def test_act_emits_one_effect_per_identity() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         h = ctx.act(do, {"id": "k1", "n": 5})
         ctx.act(do, Args(id="k1", n=5))  # The same effect twice is one emission.
         return h.effect_id
 
-    ep = build(root)
-    base = row_key("s.things", "k1", "a")
-    assert invoke(ep).missing == [base]
-    res = invoke(ep, values={base: 10})
-    assert len(res.effects) == 1 and res.writes[0].val == 15 and base in keys(res)
+    res = invoke(build(root))
+    assert res.status == "done" and len(res.effects) == 1 and res.output == res.effects[0].effect_id
 
 
 def test_confirmed_outcomes() -> None:

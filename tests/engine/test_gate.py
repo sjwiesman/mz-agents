@@ -1,15 +1,13 @@
-"""The effect gate on the shipped engine: settle windows, conflicts, predicted writes, ancestry, and
-admission through the runtime's Effects.handle."""
+"""The effect gate on the shipped engine: settle windows, conflicts, budgets, pauses, and admission
+through the runtime's Effects.handle."""
 
 from __future__ import annotations
 
 import json
 
 from mz_agents.client import Client
-from mz_agents.protocol.keys import outcome_key
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
-    ABSENT,
     WF,
     Engine,
     admissible,
@@ -25,10 +23,10 @@ from tests.engine.harness import (
 
 
 def decide(e: Engine, case: str, order: str, *effects: dict, run: str | None = None, version: int = 1,
-           writes: tuple[dict, ...] | list[dict] = (), **kw) -> None:
+           **kw) -> None:
     """A pending triage run of `case` that read the order's payment state and declared `effects`."""
     e.record_run(run or f"{case}-r{version}", case, version=version, effects=list(effects),
-                 writes=list(writes), reads={chargeback_key(order): False, refunded_key(order): 0, **kw.pop("reads", {})},
+                 reads={chargeback_key(order): False, refunded_key(order): 0, **kw.pop("reads", {})},
                  **kw)
 
 
@@ -78,53 +76,6 @@ def test_conflicting_versions_wait_for_a_resolution(engine: Engine, ns: str) -> 
     # c3 re-decides without the chosen version: the key admits nothing until an operator chooses again.
     decide(engine, c3, order, version=2)
     assert admissible(engine, same["effect_id"], other["effect_id"]) == set()
-
-
-def test_predicted_write_covers_cdc_lag_then_the_world_wins(engine: Engine, ns: str) -> None:
-    case, order, eff = refund_case(engine, ns)
-    bystander = f"{ns}-b"
-    ticket(engine, bystander, order)
-    decide(engine, case, order, eff, reads={outcome_key(eff["effect_id"]): ABSENT},
-           writes=[{"effect_id": eff["effect_id"], "key": refunded_key(order), "val": 4000}])
-    decide(engine, bystander, order)
-
-    assert len(admit(engine, eligible_row(engine, eff["effect_id"]))) == 1
-    # The prediction stands in for the world. The emitter re-runs only for the outcome,
-    # not for its own write, and the bystander re-decides on the new balance.
-    assert engine.current(refunded_key(order)) == 4000
-    assert engine.due(case) == {(case, "triage"): f"read {outcome_key(eff['effect_id'])}"}
-    assert engine.due(bystander) == {(bystander, "triage"): f"read {refunded_key(order)}"}
-
-    set_payment(engine, order, "refunded_cents", 4000)  # CDC catches up.
-    assert engine.current(refunded_key(order)) == 4000
-    set_payment(engine, order, "refunded_cents", 9000)  # From here on only the world counts.
-    assert engine.current(refunded_key(order)) == 9000
-
-
-def test_child_sees_the_parent_tentative_write(engine: Engine, ns: str) -> None:
-    parent, order, eff = refund_case(engine, ns, "p")
-    eff["ready_at"] = engine.now() + 600_000
-    child, stranger = f"{ns}-child", f"{ns}-s"
-    ticket(engine, stranger, order)
-    child_eff = refund(f"{ns}-other", hexid(ns, "child"))
-    spawn = [{"workflow": "fraud_review", "case_id": child, "input": {"order_id": order}}]
-    decide(engine, parent, order, eff, writes=[{"effect_id": eff["effect_id"], "key": refunded_key(order), "val": 4000}],
-           children=spawn)
-    engine.record_run(f"{ns}-rc", child, workflow="fraud_review", step="assess", status="done",
-                      reads={refunded_key(order): 4000}, effects=[child_eff])
-    decide(engine, stranger, order)
-    # The child holds on the parent's tentative balance and the stranger on the committed one. The
-    # child's effect waits until the parent's effect is admitted.
-    assert engine.due(parent, child, stranger) == {}
-    assert not admissible(engine, child_eff["effect_id"])
-
-    # The parent re-decides: the child waits for it rather than running.
-    set_payment(engine, order, "open_chargeback", True)
-    assert engine.due(parent, child) == {(parent, "triage"): f"read {chargeback_key(order)}"}
-
-    # The parent keeps the child but drops its effect: the child re-decides on the committed balance.
-    decide(engine, parent, order, version=2, reads={chargeback_key(order): True}, children=spawn)
-    assert engine.due(parent, child) == {(child, "assess"): f"read {refunded_key(order)}"}
 
 
 def test_invalidated_after_eligible_is_released_without_acting(engine: Engine, ns: str) -> None:

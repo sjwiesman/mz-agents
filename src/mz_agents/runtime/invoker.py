@@ -76,20 +76,13 @@ class Invoker:
         async with self.pool.connection() as conn:
             await self.invoke(conn, workflow, case_id, step, reason)
 
-    async def _fetch(self, conn: psycopg.AsyncConnection, snap: _Snapshot, workflow: str, case_id: str,
-                     keys: list[str]) -> None:
+    async def _fetch(self, conn: psycopg.AsyncConnection, snap: _Snapshot, keys: list[str]) -> None:
         """Adds the keys `snap` does not know yet, as present or absent."""
         keys = [k for k in dict.fromkeys(keys) if not snap.knows(k)]
         if not keys:
             return
         found: dict[str, str] = {}
         cur = await conn.execute("SELECT key, val::text FROM current WHERE key = ANY(%s::text[])", [keys])
-        for k, v in await cur.fetchall():
-            found[k] = v
-        # A child sees its nearest ancestor's tentative writes (the `visible` view).
-        cur = await conn.execute(
-            "SELECT key, val::text FROM visible WHERE workflow = %s AND case_id = %s AND key = ANY(%s::text[])",
-            [workflow, case_id, keys])
         for k, v in await cur.fetchall():
             found[k] = v
         for k in keys:
@@ -136,7 +129,7 @@ class Invoker:
                 multi = len(self.registry.serving(workflow)) > 1
                 if multi:
                     warm.append(version_key(workflow, case_id))
-                await self._fetch(conn, snap, workflow, case_id, warm)
+                await self._fetch(conn, snap, warm)
                 assigned = wire.loads(snap.text[version_key(workflow, case_id)]) if multi and \
                     version_key(workflow, case_id) in snap.text else None
                 endpoint = self.registry.endpoint_for(workflow, assigned)
@@ -157,7 +150,7 @@ class Invoker:
                     learned += res.missing
                     if time.monotonic() - started > self.max_hold:
                         break
-                    await self._fetch(conn, snap, workflow, case_id, res.missing)
+                    await self._fetch(conn, snap, res.missing)
                 if res is None or res.status == "needs":
                     log.info("%s/%s/%s: restarting at a fresh read_at after %d rounds", workflow, case_id, step, rnd)
                     continue
@@ -199,8 +192,6 @@ class Invoker:
             val = wire.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
                               "supersedes": e.supersedes, "value": e.value})
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at))
-        for w in res.writes:
-            rows.append(("write", w.key, wire.dumps(w.val), w.effect_id, None, None))
         for c in res.children:
             val = wire.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})
             rows.append(("child", f"child:{c.workflow}/{c.case_id}", val, None, None, None))

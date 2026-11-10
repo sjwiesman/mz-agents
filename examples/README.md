@@ -20,8 +20,8 @@ Set `MZ_URL` to use another Materialize. The default is
 
 | Example | Shows |
 |---|---|
-| `refunds` | The support agent from the design: three steps (`triage`, `resolve`, `reply`), a tool called in parallel with a model, approvals withdrawn by a chargeback, a fraud-review child shared by one customer's tickets with salted best-of-three votes, predicted writes, reships. |
-| `rebooking` | A long-running decision under a moving world: a slipped sailing, space taken mid-approval, re-deciding with fewer options, rebooking with a predicted write that stands in until the carrier's CDC arrives, and a recovered ETA that withdraws everything. The run history matches the logistics write-up's r1 to r7. |
+| `refunds` | The support agent from the design: three steps (`triage`, `resolve`, `reply`), a tool called in parallel with a model, approvals withdrawn by a chargeback, a fraud-review child shared by one customer's tickets with salted best-of-three votes, reships. |
+| `rebooking` | A long-running decision under a moving world: a slipped sailing, space taken mid-approval, re-deciding with fewer options, rebooking, and a recovered ETA that withdraws everything. The run history matches the logistics write-up's r1 to r7. |
 | `assistant` | An agent loop: a chat assistant whose user messages are events. A new message re-derives the whole conversation, but earlier turns replay from the ledger, so each message costs only its own model calls, and each reply is sent once. |
 
 To run an example as real processes instead (the endpoint and the runtime as two

@@ -90,9 +90,9 @@ fields reach `current` through `to_jsonb`, so:
 Numbers keep their exact digits end to end. Every reader (the runtime reading
 `jsonb`, the endpoint reading a request, the runtime reading a response) parses a
 number with a fraction or an exponent as an arbitrary-precision decimal, and every
-writer writes such a decimal back with its exact text, so no digit is lost. A
-predicted write (§7.4) built from a `numeric` therefore equals what Materialize
-will hold. (Materialize's `jsonb` drops trailing zeros, `12.50` reads back as
+writer writes such a decimal back with its exact text, so no digit is lost. Effect
+args built from a `numeric` therefore carry every digit Materialize holds.
+(Materialize's `jsonb` drops trailing zeros, `12.50` reads back as
 `12.5`, and compares numbers by value.)
 
 The SDK converts values to the declared Python types (pydantic) for user code.
@@ -182,7 +182,6 @@ version.
       "key": ["order_id"],
       "args_schema": {"type": "object", "...": "JSON Schema from the pydantic model"},
       "settle_ms": 8000,
-      "writes": [{"relation": "payments.payment_state", "key_arg": "order_id", "field": "refunded_cents"}],
       "idempotency": {"kind": "idempotent", "ttl_ms": 86400000},
       "retry": {"max_attempts": 5, "backoff_ms": 2000}
     }
@@ -282,7 +281,7 @@ until the step returns, raises, waits, or touches a key it was not given.
 | `round` | 1-based. Increments each time the runtime re-sends after `needs`. |
 | `reason` | Why the step is running, from `due.reason`. Exposed to user code as `ctx.reason`. |
 | `read_at` | The logical time of every value in `snapshot`. Becomes `ctx.now`. |
-| `snapshot` | What this case can see at `read_at`: `current` with its nearest ancestor's tentative writes laid over it (the `visible` view). The endpoint cannot tell the two apart. |
+| `snapshot` | What this case can see at `read_at`: values from `current`. |
 | `timers` | Deadlines this (case, step) already fixed in an earlier run, keyed by their timer, deadline or race key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
 | `models` | Model alias → resolved model version, from the runtime's backend config. Included in model-call fingerprints, so changing the model version misses the ledger. |
 
@@ -312,7 +311,6 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
      "material": {"kind": "refund", "amount_cents": 30000}}
   ],
   "effects": [],
-  "writes": [],
   "children": [],
   "output": null,
   "finished": false,
@@ -339,8 +337,7 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 | `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}` (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2). They become `runs.approvals`. |
 | `effects` | Every effect the step declared this run, admitted or not: `{effect_id, action, key, args, issue}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
-| `writes` | Predicted world writes of declared effects: `{effect_id, key, val}` (§7.4). |
-| `children` | `{workflow, case_id, input}` (§7.5). |
+| `children` | `{workflow, case_id, input}` (§7.4). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. |
 | `error` | `{type, message, traceback}` for `failed`. |
 | `logs` | `ctx.log` entries. They are recorded only with a recorded run, so a `needs` round logs nothing and each emission logs once. |
@@ -391,8 +388,8 @@ The SDK:
 
 A step also sees its own effects. It runs again after an effect it declared
 settles (for example when it awaits the outcome), and from then on its
-snapshot shows the world as the effect left it: the predicted writes until the
-source catches up, then the source's own rows. A decision must therefore rest
+snapshot shows the world as the effect left it, once the source's own rows
+reflect it. A decision must therefore rest
 on facts its own effects leave unchanged, or still hold once they have
 happened. A refund decided by "at most what remains refundable" fails this:
 after the refund lands, less remains, and the re-run reverses a refund that
@@ -532,22 +529,7 @@ idempotency_key = effect_id
 - `args` is validated against the action's `args_schema` and serialized with
   `model_dump(mode="json")` before hashing.
 
-### 7.4 Predicted writes
-
-For each declared `writes` entry `{relation, key_arg, field}` of an emitted effect,
-the SDK:
-
-1. reads `row:<relation>/<args[key_arg]>/<field>` (a normal read, so it is a premise
-   and can produce `needs`), and
-2. applies the action's write function to that value and the args, and emits
-   `{effect_id, key, val}`.
-
-Because the base value is a premise, a change to it before admission rolls the run
-back, and the effect leaves `eligible`. At admission the runtime copies the write
-into `admitted_writes`, using the recorded read as `snapshot` and `val` as the
-prediction. Children see the write through `visible` before admission.
-
-### 7.5 Children
+### 7.4 Children
 
 `{workflow, case_id, input}`. `input` is canonical JSON. Two parents that start the
 same (workflow, case_id) must pass equal `input`. If they don't, the `cases` view
@@ -679,7 +661,7 @@ the ticket appears.
 Fixtures for this trace live in `tests/protocol/blender/`, built by
 `tests/protocol/fixtures.py`. Where an invocation took several rounds, a fixture
 may show only the last one and its description says so. Fixtures 10–12 add a
-tool call, an `unknown` act outcome, and an effect with a predicted write.
+tool call, an `unknown` act outcome, and a refund effect.
 The message types are `src/mz_agents/protocol/`, and their JSON Schema is
 `docs/protocol.schema.json` (`uv run python -m mz_agents.protocol`).
 

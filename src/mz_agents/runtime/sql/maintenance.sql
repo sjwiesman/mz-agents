@@ -9,7 +9,7 @@ DELETE FROM runs    WHERE run_id IN (SELECT run_id FROM stale_runs);
 -- Results replaced by a newer result for the same call.
 DELETE FROM results WHERE (fingerprint, at) IN (SELECT fingerprint, at FROM stale_results);
 
--- Reads and writes of finished cases' latest runs, once every effect they declare
+-- Reads and children of finished cases' latest runs, once every effect they declare
 -- has its key claimed. Effect intents stay: `orphans` tells an effect the case
 -- still declares from one nothing declares by them.
 DELETE FROM intents WHERE run_id IN (SELECT run_id FROM retired_runs) AND kind <> 'effect';
@@ -31,9 +31,6 @@ DELETE FROM logs WHERE (workflow, case_id) IN (
 
 DELETE FROM events WHERE (workflow, case_id) IN (
     SELECT workflow, case_id FROM latest WHERE finished AND at < now() - INTERVAL '7 days');
-
--- Predicted writes whose overlay can never apply again.
-DELETE FROM admitted_writes WHERE observe_until < now() - INTERVAL '1 day';
 
 -- Leases long expired.
 DELETE FROM leases WHERE until < now() - INTERVAL '1 hour';

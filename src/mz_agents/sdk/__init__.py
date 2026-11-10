@@ -22,7 +22,6 @@ from mz_agents.sdk.declarations import (
     Tool,
     View,
     Workflow,
-    Writes,
     action,
     tool,
 )
@@ -44,7 +43,7 @@ from mz_agents.sdk.errors import (
 
 __all__ = [
     # Declaring
-    "Workflow", "Step", "View", "action", "Action", "tool", "Tool", "Writes",
+    "Workflow", "Step", "View", "action", "Action", "tool", "Tool",
     "Retry", "Idempotent", "NotIdempotent", "Budget", "Rate",
     # Inside a step
     "Ctx", "Pending", "Row", "Decision", "ApprovalOutcome", "LogLevel", "EffectHandle",

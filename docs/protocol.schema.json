@@ -31,6 +31,7 @@
     },
     "ActRequest": {
       "additionalProperties": false,
+      "description": "One attempt of an admitted effect. In protocol 0 the idempotency key is the effect ID.",
       "properties": {
         "action": {
           "minLength": 1,
@@ -88,6 +89,17 @@
           "title": "Args Schema",
           "type": "object"
         },
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BudgetDecl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "idempotency": {
           "discriminator": {
             "mapping": {
@@ -133,14 +145,6 @@
           "minimum": 0,
           "title": "Settle Ms",
           "type": "integer"
-        },
-        "writes": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/WriteDecl"
-          },
-          "title": "Writes",
-          "type": "array"
         }
       },
       "required": [
@@ -185,6 +189,67 @@
         "material"
       ],
       "title": "Approval",
+      "type": "object"
+    },
+    "BudgetDecl": {
+      "additionalProperties": false,
+      "description": "Limits shared by every effect of an action, across cases and workflows: at\nmost `rate_count` admissions per `rate_ms`, and at most `value_limit` total\nvalue (each effect's `value`) per `value_ms`.",
+      "properties": {
+        "rate_count": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rate Count"
+        },
+        "rate_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rate Ms"
+        },
+        "value_limit": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value Limit"
+        },
+        "value_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value Ms"
+        }
+      },
+      "title": "BudgetDecl",
       "type": "object"
     },
     "Call": {
@@ -260,6 +325,31 @@
       "title": "CasesDecl",
       "type": "object"
     },
+    "CheckDecl": {
+      "additionalProperties": false,
+      "description": "Marks a virtual workflow that evaluates an action's check. Its cases are\neffects, not rows: `confirm` cases are executed effects awaiting proof, `hold`\ncases are declared effects not yet admitted. Its one step returns a bool.",
+      "properties": {
+        "action": {
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "confirm",
+            "hold"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "action"
+      ],
+      "title": "CheckDecl",
+      "type": "object"
+    },
     "Child": {
       "additionalProperties": false,
       "properties": {
@@ -310,6 +400,31 @@
         "key": {
           "title": "Key",
           "type": "string"
+        },
+        "supersedes": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supersedes"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
         }
       },
       "required": [
@@ -353,6 +468,28 @@
       "title": "ErrorInfo",
       "type": "object"
     },
+    "FailureDecl": {
+      "additionalProperties": false,
+      "description": "Marks `failed:<workflow>:<action>`: one case per failed effect of `action`\nemitted by `workflow`.",
+      "properties": {
+        "action": {
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "workflow": {
+          "minLength": 1,
+          "title": "Workflow",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow",
+        "action"
+      ],
+      "title": "FailureDecl",
+      "type": "object"
+    },
     "HttpError": {
       "additionalProperties": false,
       "properties": {
@@ -368,6 +505,7 @@
     },
     "HttpErrorInfo": {
       "additionalProperties": false,
+      "description": "The body of a non-2xx endpoint response. `supported` lists the accepted protocol versions on a\n`protocol_version` error.",
       "properties": {
         "message": {
           "default": "",
@@ -517,6 +655,7 @@
     },
     "InvokeResponse": {
       "additionalProperties": false,
+      "description": "The result of one round of one step.\n\n`needs` carries only `missing`, the keys to fetch at the same `read_at` before the next round. `pending`,\n`done` and `failed` are recorded as a run. `output` and `finished` go with `done` only, `error` with\n`failed` only, and a failed run records only its reads and logs. Every emitted call or approval must\nbe awaited through a `result:<fingerprint>` read or race ref.",
       "properties": {
         "approvals": {
           "default": [],
@@ -608,14 +747,6 @@
           ],
           "title": "Status",
           "type": "string"
-        },
-        "writes": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/Write"
-          },
-          "title": "Writes",
-          "type": "array"
         }
       },
       "required": [
@@ -625,7 +756,37 @@
       "title": "InvokeResponse",
       "type": "object"
     },
-    "JsonValue": {},
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "LogEntry": {
       "additionalProperties": false,
       "properties": {
@@ -814,6 +975,7 @@
     },
     "Read": {
       "additionalProperties": false,
+      "description": "A key the step read. `fire_at` is set exactly on after:/before:/race: keys, `ref` (the raced key)\nexactly on race: keys.",
       "properties": {
         "fire_at": {
           "anyOf": [
@@ -874,6 +1036,28 @@
       "title": "RetryPolicy",
       "type": "object"
     },
+    "RevisitDecl": {
+      "additionalProperties": false,
+      "description": "Marks `revisit:<workflow>:<step>`: one case per case of `workflow` whose\n`step` stopped declaring effects that were already admitted.",
+      "properties": {
+        "step": {
+          "minLength": 1,
+          "title": "Step",
+          "type": "string"
+        },
+        "workflow": {
+          "minLength": 1,
+          "title": "Workflow",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow",
+        "step"
+      ],
+      "title": "RevisitDecl",
+      "type": "object"
+    },
     "SdkInfo": {
       "additionalProperties": false,
       "properties": {
@@ -897,6 +1081,7 @@
     },
     "Snapshot": {
       "additionalProperties": false,
+      "description": "What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.\nA key in neither is unknown, and a step that touches it answers `needs`.",
       "properties": {
         "absent": {
           "default": [],
@@ -1165,10 +1350,43 @@
           ],
           "default": null
         },
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckDecl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "name": {
           "minLength": 1,
           "title": "Name",
           "type": "string"
+        },
+        "on_failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureDecl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "revisit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RevisitDecl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "steps": {
           "items": {
@@ -1234,58 +1452,6 @@
         }
       },
       "title": "WorkflowUses",
-      "type": "object"
-    },
-    "Write": {
-      "additionalProperties": false,
-      "properties": {
-        "effect_id": {
-          "pattern": "^[0-9a-f]{32}$",
-          "title": "Effect Id",
-          "type": "string"
-        },
-        "key": {
-          "minLength": 1,
-          "title": "Key",
-          "type": "string"
-        },
-        "val": {
-          "$ref": "#/$defs/JsonValue"
-        }
-      },
-      "required": [
-        "effect_id",
-        "key",
-        "val"
-      ],
-      "title": "Write",
-      "type": "object"
-    },
-    "WriteDecl": {
-      "additionalProperties": false,
-      "properties": {
-        "field": {
-          "minLength": 1,
-          "title": "Field",
-          "type": "string"
-        },
-        "key_arg": {
-          "minLength": 1,
-          "title": "Key Arg",
-          "type": "string"
-        },
-        "relation": {
-          "minLength": 1,
-          "title": "Relation",
-          "type": "string"
-        }
-      },
-      "required": [
-        "relation",
-        "key_arg",
-        "field"
-      ],
-      "title": "WriteDecl",
       "type": "object"
     }
   },

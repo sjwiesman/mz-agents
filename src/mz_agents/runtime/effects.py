@@ -3,8 +3,7 @@
 The `eligible` subscription can be stale, so admission is reserve-then-recheck. Write the outbox `admitted`
 row, which claims (action, key) so `eligible` stops offering it. Then read `admissible`, which under strict
 serializability sees every invalidation committed before the reservation. If the effect no longer holds,
-write `released` and run nothing, which frees the key. Otherwise record its predicted writes and call the
-action, writing `attempting` before every attempt and a final state after. The window between the recheck and
+write `released` and run nothing, which frees the key. Otherwise call the action, writing `attempting` before every attempt and a final state after. The window between the recheck and
 the `/act` call is the point of no return.
 
 This assumes one runtime per engine schema. Concurrent admitters could both win a recheck.
@@ -15,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -48,13 +46,11 @@ async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, error: s
 
 
 class Effects:
-    """Admits, executes, recovers and proves effects. `observe_window` is how long an admitted write keeps
-    being compared with the world after admission."""
+    """Admits, executes, recovers and proves effects."""
 
-    def __init__(self, pool: Pool, registry: Registry, *, observe_window: timedelta = timedelta(minutes=10)) -> None:
+    def __init__(self, pool: Pool, registry: Registry) -> None:
         self.pool = pool
         self.registry = registry
-        self.observe_window = observe_window
         self._budget_locks: dict[str, asyncio.Lock] = {}
 
     async def handle(self, row: tuple) -> None:
@@ -77,7 +73,6 @@ class Effects:
                     await _outbox(conn, eff, "released")
                     log.info("effect %s %s released: invalidated before admission", action, key)
                     return
-            await self._record_writes(conn, effect_id)
             log.info("effect %s %s admitted", action, key)
             await self.execute(conn, eff)
 
@@ -85,21 +80,6 @@ class Effects:
         # Strictly after the reservation, so it sees every invalidation committed before it.
         cur = await conn.execute("SELECT 1 FROM admissible WHERE effect_id = %s", [effect_id])
         return await cur.fetchone() is not None
-
-    async def _record_writes(self, conn: psycopg.AsyncConnection, effect_id: str) -> None:
-        cur = await conn.execute(
-            "SELECT DISTINCT i.key, i.val::text, w.val::text FROM valid_intents i LEFT JOIN world w USING (key) "
-            "WHERE i.kind = 'write' AND i.ref = %s", [effect_id])
-        rows = await cur.fetchall()
-        if not rows:
-            return
-        observe_until = int(time.time() * 1000 + self.observe_window.total_seconds() * 1000)
-        async with conn.transaction():
-            for key, val, snapshot in rows:
-                await conn.execute(
-                    "INSERT INTO admitted_writes (effect_id, key, snapshot, val, admitted_at, observe_until) "
-                    "VALUES (%s, %s, %s::jsonb, %s::jsonb, now(), %s::text::mz_timestamp)",
-                    [effect_id, key, snapshot, val, str(observe_until)])
 
     async def execute(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
         """Calls the action for an admitted effect until it reaches a final outbox state.
@@ -168,9 +148,6 @@ class Effects:
         effect_id, action, key = eff["effect_id"], eff["action"], eff["key"]
         if state == "admitted":
             if await self._admissible(conn, effect_id):
-                cur = await conn.execute("SELECT 1 FROM admitted_writes WHERE effect_id = %s", [effect_id])
-                if await cur.fetchone() is None:
-                    await self._record_writes(conn, effect_id)
                 await self.execute(conn, eff)
             else:
                 await _outbox(conn, eff, "released")

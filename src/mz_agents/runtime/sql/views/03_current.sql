@@ -1,6 +1,6 @@
--- What a run sees and whether it still holds: the world as keys, effect claims
--- and predicted writes, every key's current value, and the runs whose reads no
--- longer match it (rollback).
+-- What a run sees and whether it still holds: the world as keys, effect claims,
+-- every key's current value, and the runs whose reads no longer match it
+-- (rollback).
 
 -- User relations and engine inputs as `row:`, `input:` and `events:` keys. The
 -- generated arms read one column of one relation each, and a SQL NULL column is
@@ -38,30 +38,6 @@ WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state <> 'released')
   AND EXISTS (SELECT FROM claims c WHERE c.action = i.val ->> 'action' AND c.key = i.val ->> 'key');
 
--- Predictions standing in for the world while the effect has not failed, the
--- world still shows the snapshot, and the observe window is open. The window is a
--- temporal filter, so a prediction retracts on its own when it closes.
-CREATE VIEW overlay AS
-SELECT DISTINCT ON (aw.key) aw.key, aw.val, aw.admitted_at
-FROM admitted_writes aw
-JOIN effect_state s USING (effect_id)
-LEFT JOIN world w ON w.key = aw.key
-WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed', 'unknown')
-  AND w.val IS NOT DISTINCT FROM aw.snapshot
-  AND mz_now() < aw.observe_until
-ORDER BY aw.key, aw.admitted_at DESC;
-
--- Confirmed effects whose prediction the world still does not show once the
--- observe window has closed.
-CREATE VIEW unobserved AS
-SELECT aw.effect_id, aw.key, aw.val AS predicted, w.val AS actual
-FROM admitted_writes aw
-JOIN effect_state s USING (effect_id)
-LEFT JOIN world w ON w.key = aw.key
-WHERE s.state = 'confirmed'
-  AND mz_now() >= aw.observe_until
-  AND w.val IS DISTINCT FROM aw.val;
-
 -- Each approver's latest answer per request. The fingerprint covers the material
 -- fields, so an answer binds to exactly what the reviewer approved, and a request
 -- whose material changes is a new request with no answer.
@@ -92,9 +68,6 @@ LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_versio
 CREATE VIEW current_base AS
           SELECT w.key, w.val, NULL::mz_timestamp AS since
           FROM world w
-          WHERE NOT EXISTS (SELECT FROM overlay o WHERE o.key = w.key)
-UNION ALL SELECT o.key, o.val, o.admitted_at
-          FROM overlay o
 UNION ALL SELECT 'result:' || fingerprint, jsonb_build_object('result', result, 'error', error), at
           FROM latest_results
 UNION ALL SELECT 'result:' || r.fingerprint,
@@ -161,46 +134,12 @@ WHERE i.kind = 'read' AND i.key LIKE 'race:%' AND mz_now() >= i.fire_at
 
 CREATE INDEX current_key ON current (key);
 
--- Predicted writes of a run's own admitted effects. A read of such a key does not
--- roll the run back while `current` shows the prediction.
-CREATE VIEW own_admitted AS
-SELECT i.run_id, i.key, i.val
-FROM live_intents i
-JOIN effect_state s ON s.effect_id = i.ref
-WHERE i.kind = 'write' AND s.state IN ('admitted', 'attempting', 'executed', 'confirmed', 'unknown');
-
--- Runs whose reads no longer hold. A read compares against the nearest ancestor's
--- uncommitted write of the key if there is one, else `current`. Rolling back a run
--- withdraws its writes, which can roll back its descendants, hence the recursion.
+-- Runs whose reads no longer hold: a read whose value differs from `current`.
 CREATE VIEW rollback AS
-WITH MUTUALLY RECURSIVE
-    uncommitted (run_id text, workflow text, case_id text, key text, val jsonb) AS (
-        SELECT i.run_id, i.workflow, i.case_id, i.key, i.val
-        FROM live_intents i
-        WHERE i.kind = 'write'
-          AND NOT EXISTS (SELECT FROM rolled_back r WHERE r.run_id = i.run_id)
-          AND NOT EXISTS (SELECT FROM admitted_writes a WHERE a.effect_id = i.ref)
-    ),
-    prior (run_id text, key text, val jsonb) AS (
-        SELECT DISTINCT ON (rd.run_id, rd.key) rd.run_id, rd.key, t.val
-        FROM live_intents rd
-        JOIN ancestors a ON a.workflow = rd.workflow AND a.case_id = rd.case_id
-        JOIN uncommitted t ON t.key = rd.key AND t.workflow = a.anc_workflow AND t.case_id = a.anc_case
-        WHERE rd.kind = 'read'
-        OPTIONS (DISTINCT ON INPUT GROUP SIZE = 16)
-        ORDER BY rd.run_id, rd.key, a.depth
-    ),
-    rolled_back (run_id text) AS (
-        SELECT DISTINCT rd.run_id
-        FROM live_intents rd
-        LEFT JOIN prior p ON p.run_id = rd.run_id AND p.key = rd.key
-        LEFT JOIN current cur ON cur.key = rd.key
-        LEFT JOIN own_admitted own ON own.run_id = rd.run_id AND own.key = rd.key
-        WHERE rd.kind = 'read'
-          AND (CASE WHEN p.run_id IS NOT NULL THEN p.val ELSE cur.val END) IS DISTINCT FROM rd.val
-          AND (own.key IS NULL OR cur.val IS DISTINCT FROM own.val)
-    )
-SELECT run_id FROM rolled_back;
+SELECT DISTINCT rd.run_id
+FROM live_intents rd
+LEFT JOIN current cur ON cur.key = rd.key
+WHERE rd.kind = 'read' AND cur.val IS DISTINCT FROM rd.val;
 
 CREATE DEFAULT INDEX ON rollback;
 
@@ -208,31 +147,6 @@ CREATE VIEW valid_intents AS
 SELECT i.*
 FROM live_intents i
 WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id);
-
--- Predicted writes of valid runs whose effects are not yet admitted.
-CREATE VIEW tentative AS
-SELECT i.run_id, i.workflow, i.case_id, i.key, i.val, i.ref AS effect
-FROM valid_intents i
-WHERE i.kind = 'write'
-  AND NOT EXISTS (SELECT FROM admitted_writes a WHERE a.effect_id = i.ref);
-
--- What a case sees of its ancestors' tentative writes: the nearest ancestor wins.
-CREATE VIEW visible AS
-SELECT DISTINCT ON (a.workflow, a.case_id, t.key) a.workflow, a.case_id, t.key, t.val
-FROM ancestors a
-JOIN tentative t ON t.workflow = a.anc_workflow AND t.case_id = a.anc_case
-ORDER BY a.workflow, a.case_id, t.key, a.depth;
-
-CREATE INDEX visible_key ON visible (key);
-
--- Runs that read an ancestor's tentative write, with the effect behind it. Their
--- effects and approvals wait until that effect is admitted.
-CREATE VIEW depends AS
-SELECT DISTINCT rd.run_id, t.effect AS on_effect
-FROM valid_intents rd
-JOIN ancestors a ON a.workflow = rd.workflow AND a.case_id = rd.case_id
-JOIN tentative t ON t.key = rd.key AND t.workflow = a.anc_workflow AND t.case_id = a.anc_case
-WHERE rd.kind = 'read';
 
 CREATE VIEW waiting_on_ancestor AS
 SELECT DISTINCT a.workflow, a.case_id

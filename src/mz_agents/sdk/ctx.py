@@ -54,7 +54,6 @@ from mz_agents.protocol.models import (
     ModelCallRequest,
     Read,
     ToolCallRequest,
-    Write,
 )
 from mz_agents.sdk.errors import (
     EffectFailedError,
@@ -395,7 +394,6 @@ class Ctx:
         self._calls: dict[str, Call] = {}
         self._approvals: dict[str, Approval] = {}
         self._effects: dict[str, Effect] = {}
-        self._writes: dict[tuple[str, str], Write] = {}
         self._children: dict[tuple[str, str], Child] = {}
         self._logs: list[LogEntry] = []
         self._pending: list[Pending[Any]] = []
@@ -693,8 +691,8 @@ class Ctx:
         key the target will not dedupe away, and the failed one gives up its key.
 
         The step sees its own effects. Once an effect has happened the step runs
-        again, and its reads show the world as the effect left it (its `writes=`
-        predictions, then the source's rows). So base the decision to act only
+        again, and its reads show the world as the effect left it, as soon as the
+        source's rows reflect it. So base the decision to act only
         on facts the effect leaves unchanged, or that still justify it afterwards.
         Checking a balance the effect itself reduces would reverse the decision
         after the effect is done. Leave such checks to the target, which sees
@@ -714,11 +712,6 @@ class Ctx:
         key = effect_key(action.key, args_json)
         issue = 0 if supersedes is None else supersedes.issue + 1
         eid = effect_id(action.name, key, args_json, issue)
-        for w in action.writes:
-            wkey = row_key(w.view.relation, row_id_text(args_json[w.key_arg]), w.field)
-            current = self._get(wkey)
-            predicted = to_json(w.value(None if current is _ABSENT else current, args_obj))
-            self._writes[(eid, wkey)] = Write(effect_id=eid, key=wkey, val=predicted)
         value = None
         if action.budget is not None and action.budget.value is not None:
             value = float(action.budget.value(args_obj))

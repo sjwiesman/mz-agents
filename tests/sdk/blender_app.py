@@ -19,7 +19,6 @@ from mz_agents.sdk import (
     NotIdempotent,
     Retry,
     Workflow,
-    Writes,
     action,
     tool,
 )
@@ -81,7 +80,6 @@ SENT: list[tuple[str, dict, str]] = []
     "payments.refund",
     key=("order_id",),
     settle=timedelta(seconds=8),
-    writes=[Writes(view=payments, key_arg="order_id", field="refunded_cents", value=lambda current, args: (current or 0) + args.amount_cents)],
     idempotency=Idempotent(ttl=timedelta(hours=24)),
     retry=Retry(max_attempts=5, backoff=timedelta(seconds=2)),
 )

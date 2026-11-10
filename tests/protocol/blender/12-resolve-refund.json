@@ -1,6 +1,6 @@
 {
   "kind": "invoke",
-  "description": "A $40 refund under the auto limit. The effect carries a predicted write of refunded_cents, whose current value is read first so that it is a premise (§7.4).",
+  "description": "A $40 refund under the auto limit, declared as an effect the step awaits.",
   "request": {
     "protocol": 0,
     "invocation_id": "ffde78af-43e1-5fb0-86b4-1a630fb1c95a",
@@ -75,13 +75,6 @@
           "order_id": "o-4",
           "amount_cents": 4000
         }
-      }
-    ],
-    "writes": [
-      {
-        "effect_id": "bf66dae44bedee14758aa5c9d8e0f406",
-        "key": "row:payments.payment_state/o-4/refunded_cents",
-        "val": 4000
       }
     ]
   }

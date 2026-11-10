@@ -84,7 +84,6 @@ class Engine:
         reads: dict[str, Any] | None = None,
         timed: dict[str, tuple] | None = None,
         effects: list[dict] | None = None,
-        writes: list[dict] | None = None,
         children: list[dict] | None = None,
         approvals: list[dict] | None = None,
         at: str = "now()",
@@ -94,7 +93,6 @@ class Engine:
         reads:   key -> value seen, ABSENT for a key with no value.
         timed:   key -> (fire_at, ref[, value seen]) for after:/before:/race: reads; default absent.
         effects: {effect_id, action, key, args, ready_at}
-        writes:  {effect_id, key, val}
         children:{workflow, case_id, input}
         at:      a SQL expression for runs.at.
         """
@@ -114,8 +112,6 @@ class Engine:
             for e in effects or []:
                 val = {"action": e["action"], "key": e["key"], "args": e["args"]}
                 rows.append(("effect", f"effect:{e['effect_id']}", val, e["effect_id"], None, str(e["ready_at"])))
-            for w in writes or []:
-                rows.append(("write", w["key"], w["val"], w["effect_id"], None, None))
             for c in children or []:
                 rows.append(("child", f"child:{c['workflow']}/{c['case_id']}", c, None, None, None))
             for kind, key, val, ref, fire_at, ready_at in rows:

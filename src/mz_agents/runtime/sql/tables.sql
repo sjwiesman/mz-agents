@@ -27,12 +27,12 @@ CREATE TABLE IF NOT EXISTS runs (
 
 CREATE TABLE IF NOT EXISTS intents (
     run_id   text,
-    kind     text,              -- read | write | effect | child
-    key      text,              -- read, write: the protocol key; effect: effect:<id>; child: child:<wf>/<case>
-    val      jsonb,             -- read: value seen, SQL NULL if absent; write: predicted value;
+    kind     text,              -- read | effect | child
+    key      text,              -- read: the protocol key; effect: effect:<id>; child: child:<wf>/<case>
+    val      jsonb,             -- read: value seen, SQL NULL if absent;
                                 -- effect: {action, key, args, issue, supersedes, value};
                                 -- child: {workflow, case_id, input}
-    ref      text,              -- write, effect: effect_id; race read: the raced key
+    ref      text,              -- effect: effect_id; race read: the raced key
     fire_at  mz_timestamp,      -- after:, before:, race: reads
     ready_at mz_timestamp       -- effect: end of its settle window, kept from the previous run while the
                                 -- same effect is emitted continuously
@@ -85,17 +85,6 @@ CREATE TABLE IF NOT EXISTS conflict_resolutions (
     at        mz_timestamp
 );
 
--- Predicted writes, written only after admission's recheck passes. `snapshot` is
--- the world value the prediction was based on.
-CREATE TABLE IF NOT EXISTS admitted_writes (
-    effect_id     text,
-    key           text,
-    snapshot      jsonb,
-    val           jsonb,
-    admitted_at   mz_timestamp,
-    observe_until mz_timestamp
-);
-
 CREATE TABLE IF NOT EXISTS approval_responses (
     fingerprint text,
     outcome     text,           -- approved | rejected | edited
@@ -137,5 +126,3 @@ CREATE INDEX IF NOT EXISTS intents_key ON intents (key);
 CREATE INDEX IF NOT EXISTS logs_case ON logs (workflow, case_id);
 CREATE INDEX IF NOT EXISTS outbox_effect_id ON outbox (effect_id);
 CREATE INDEX IF NOT EXISTS outbox_action_key ON outbox (action, key);
-CREATE INDEX IF NOT EXISTS admitted_writes_effect_id ON admitted_writes (effect_id);
-CREATE INDEX IF NOT EXISTS admitted_writes_key ON admitted_writes (key);

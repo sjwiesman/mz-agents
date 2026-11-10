@@ -81,10 +81,8 @@ async def story_of_c7(demo: Demo, fake: FakeModel) -> None:
     assert plans(fake) == ["[['S-2', '2026-11-15'], ['S-3', '2026-11-16']]", "[['S-3', '2026-11-16']]"]
     assert app.BOOKINGS == [{"container_id": "C-7", "to": "S-3"}]
     demo.say("   ...the stale request left the queue; re-decided with S-3 only ($1200, under the limit): rebooked")
-    demo.say(f"   before the carrier's CDC arrives, current shows C-7 on "
-             f"{demo.current('row:logistics.containers/C-7/sailing_id')}")
 
-    # The carrier's CDC catches up with the prediction.
+    # The carrier's CDC delivers the rebooking.
     demo.sql("UPDATE logistics.containers SET sailing_id = 'S-3' WHERE container_id = 'C-7'")
     demo.sql("UPDATE logistics.sailings SET free_teu = 11 WHERE sailing_id = 'S-3'")
     res = await demo.until(lambda: demo.client.result("container_exception", "case-7"), "case-7 to finish")

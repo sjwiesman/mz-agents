@@ -43,11 +43,6 @@ def test_calls_and_approvals_must_be_awaited() -> None:
          reads=[{"key": "race:wf/c/s/refund", "fire_at": 5, "ref": f"result:{FP}"}])
 
 
-def test_writes_need_their_effect() -> None:
-    with pytest.raises(ValidationError, match="undeclared effect"):
-        resp(status="pending", writes=[{"effect_id": FP, "key": "row:t/1/f", "val": None}])
-
-
 def test_timed_reads() -> None:
     Read(key="after:wf/c/s/n", fire_at=1)
     with pytest.raises(ValidationError):
@@ -79,11 +74,6 @@ def test_manifest_references() -> None:
     with pytest.raises(ValidationError, match="undeclared action"):
         Manifest.model_validate({**base, "workflows": [
             {"name": "w", "steps": [{"name": "a"}], "uses": {"actions": ["x"]}}]})
-    with pytest.raises(ValidationError, match="no workflow"):
-        Manifest.model_validate({**base, "workflows": [
-            {"name": "w", "steps": [{"name": "a"}], "uses": {"actions": ["x"]}}],
-            "actions": [{"name": "x", "key": ["k"], "args_schema": {}, "idempotency": {"kind": "not_idempotent"},
-                         "writes": [{"relation": "t", "key_arg": "k", "field": "f"}]}]})
 
 
 def test_unknown_fields_rejected() -> None:

@@ -37,7 +37,6 @@ from mz_agents.sdk import (
     Idempotent,
     View,
     Workflow,
-    Writes,
     action,
     tool,
 )
@@ -60,8 +59,7 @@ class Kind(BaseModel):
     kind: str
 
 
-@action("x.do", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)),
-        writes=[Writes(view=THINGS, key_arg="id", field="a", value=lambda cur, a: (cur if isinstance(cur, int) else 0) + a.n)])
+@action("x.do", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
 async def do(args: Args, idempotency_key: str) -> None: ...
 
 
@@ -197,7 +195,7 @@ def test_random_programs_are_deterministic_verified_and_convergent(program: list
         if res.status != "needs":
             event(f"final status: {res.status}")
             event(f"rounds: {'1' if rnd == 1 else '2-3' if rnd <= 3 else '4+'}")
-            for e in ("effects", "calls", "approvals", "children", "writes"):
+            for e in ("effects", "calls", "approvals", "children"):
                 if getattr(res, e):
                     event(f"emitted {e}")
             return
@@ -244,14 +242,11 @@ class FlagArgs(BaseModel):
 
 
 @given(st.booleans() | st.integers(-3, 3) | names)
-def test_predicted_write_keys_agree_with_verify(key_value: Any) -> None:
-    flags = View("s.f", "k", ("cnt",))
-
-    @action("f.bump", key=("k",), writes=[Writes(view=flags, key_arg="k", field="cnt", value=lambda cur, a: 1)])
+def test_effect_keys_agree_with_verify(key_value: Any) -> None:
+    @action("f.bump", key=("k",))
     def bump(args: FlagArgs, key: str) -> None: ...
 
     w = Workflow("flags")
-    w.view(flags.relation, key=flags.key, columns=flags.columns)
 
     @w.step
     def go(ctx: Ctx, inp: Any) -> None:
@@ -261,9 +256,6 @@ def test_predicted_write_keys_agree_with_verify(key_value: Any) -> None:
     base = {input_key("flags", "c"): {}}
     req = InvokeRequest(protocol=0, invocation_id=str(uuid.UUID(int=0)), round=1, code_version="v", workflow="flags",
                         case_id="c", step="go", reason="t", read_at=T0, models={}, snapshot=Snapshot(values=base))
-    res = handle_invoke(ep, req)
-    req = InvokeRequest(**{**req.model_dump(), "round": 2,
-                           "snapshot": Snapshot(values=base, absent=res.missing)})
     res = handle_invoke(ep, req)
     assert res.status == "done"
     assert verify_invoke(ep.manifest(), req, res) == []

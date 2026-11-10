@@ -30,7 +30,6 @@ from mz_agents.protocol.models import (
     ViewDecl,
     WorkflowDecl,
     WorkflowUses,
-    WriteDecl,
 )
 from mz_agents.protocol.models import Idempotent as IdempotentDecl
 from mz_agents.protocol.models import NotIdempotent as NotIdempotentDecl
@@ -168,45 +167,13 @@ class CaseSource:
     columns: tuple[str, ...]
 
 
-@dataclass(frozen=True, kw_only=True)
-class Writes:
-    """A predicted world write of an action: the value one field will hold once
-    the action has happened, for `@action(writes=[...])`.
-
-    The row is the one of `view` keyed by the args field `key_arg`.
-    `value(current, args)` returns `field`'s new value, given its current value
-    (None if absent) and the action's args.
-
-        Writes(view=payments, key_arg="order_id", field="refunded_cents",
-               value=lambda current, r: (current or 0) + r.amount_cents)
-
-    Declaring the effect reads `field`, so a change to it before admission
-    re-runs the step. Once the effect is admitted, reads of the field see the
-    prediction until the source itself changes it, so a step that re-runs
-    before the source catches up sees the world as the action leaves it rather
-    than acting again. The prediction is dropped if the effect fails.
-
-    That includes the step that declared the effect: when it runs again it reads
-    the predicted value, so its decision must not depend on `field` (see
-    `Ctx.act`).
-    """
-
-    view: View
-    key_arg: str
-    field: str
-    value: Callable[[Any, Any], Any]
-
-    def decl(self) -> WriteDecl:
-        return WriteDecl(relation=self.view.relation, key_arg=self.key_arg, field=self.field)
-
-
 class Action(Generic[A]):
     """A side effect, declared with `@action(...)`. Steps declare effects of it with
     `ctx.act`, and the body runs only after the gate admits one. Calling the
     action runs its body directly, for tests."""
 
     def __init__(self, fn: Callable[[A, str], Any], name: str, *, key: Sequence[str], args: Any,
-                 settle: timedelta, writes: Sequence[Writes], idempotency: Idempotent | NotIdempotent,
+                 settle: timedelta, idempotency: Idempotent | NotIdempotent,
                  retry: Retry, budget: Budget | None = None) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
@@ -214,7 +181,6 @@ class Action(Generic[A]):
         self.name = name
         self.key = tuple(key)
         self.settle = settle
-        self.writes = tuple(writes)
         self.idempotency = idempotency
         self.retry = retry
         self.budget = budget
@@ -284,7 +250,6 @@ class Action(Generic[A]):
             key=list(self.key),
             args_schema=json_schema(self.args_type) or {"type": "object"},
             settle_ms=ms(self.settle),
-            writes=[w.decl() for w in self.writes],
             idempotency=self.idempotency.decl(),
             retry=self.retry.decl(),
             budget=None if self.budget is None else self.budget.decl(),
@@ -304,7 +269,6 @@ def action(
     key: Sequence[str],
     args: Any = None,
     settle: timedelta = timedelta(0),
-    writes: Sequence[Writes] = (),
     idempotency: Idempotent | NotIdempotent = NotIdempotent(),
     retry: Retry = Retry(),
     budget: Budget | None = None,
@@ -325,7 +289,6 @@ def action(
                  parameter (a pydantic model or dataclass).
     settle       how long an effect must stay declared before it is admitted, so
                  a decision that flips back and forth never reaches the target.
-    writes       predicted world writes (see Writes).
     idempotency  Idempotent(ttl=...) or NotIdempotent() (the default).
     retry        Retry policy for attempts.
     budget       a Budget shared by every effect of the action.
@@ -337,7 +300,7 @@ def action(
     """
 
     def wrap(fn: Callable[[Any, str], Any]) -> Action[Any]:
-        return Action(fn, name, key=key, args=args, settle=settle, writes=writes, idempotency=idempotency, retry=retry,
+        return Action(fn, name, key=key, args=args, settle=settle, idempotency=idempotency, retry=retry,
                       budget=budget)
 
     return wrap  # type: ignore[return-value]

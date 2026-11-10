@@ -103,7 +103,7 @@ CREATE VIEW finished AS
 SELECT DISTINCT workflow, case_id FROM latest WHERE finished;
 
 -- Intents of latest runs. Reads count until the case finishes, failed runs
--- included. Writes, effects and children count for done and pending runs.
+-- included. Effects and children count for done and pending runs.
 CREATE VIEW live_intents AS
 SELECT i.*, l.workflow, l.case_id, l.step, l.version
 FROM intents i

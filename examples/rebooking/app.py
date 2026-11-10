@@ -22,7 +22,7 @@ from typing import Literal, TypeVar
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectError, Endpoint, Idempotent, Workflow, Writes, action, tool
+from mz_agents.sdk import Ctx, EffectError, Endpoint, Idempotent, Workflow, action, tool
 
 T = TypeVar("T")
 
@@ -110,7 +110,6 @@ async def quote(container_id: str, to: str) -> Quote:
     "carrier.rebook",
     key=("container_id",),
     settle=timedelta(seconds=1),
-    writes=[Writes(view=containers, key_arg="container_id", field="sailing_id", value=lambda current, r: r.to)],
     idempotency=Idempotent(ttl=timedelta(hours=24)),
 )
 async def rebook(args: Rebook, idempotency_key: str) -> None:

@@ -56,10 +56,7 @@ FROM (
         JOIN latest l USING (run_id)
         JOIN intents rd ON rd.run_id = rb.run_id AND rd.kind = 'read'
         LEFT JOIN current cur ON cur.key = rd.key
-        LEFT JOIN visible v ON v.workflow = l.workflow AND v.case_id = l.case_id AND v.key = rd.key
-        LEFT JOIN own_admitted own ON own.run_id = rd.run_id AND own.key = rd.key
-        WHERE (CASE WHEN v.key IS NOT NULL THEN v.val ELSE cur.val END) IS DISTINCT FROM rd.val
-          AND (own.key IS NULL OR cur.val IS DISTINCT FROM own.val)
+        WHERE cur.val IS DISTINCT FROM rd.val
     ) arms
     ORDER BY workflow, case_id, step, reason
 ) d

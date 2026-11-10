@@ -86,17 +86,13 @@ def tool_call(tool: str, version: str) -> Callable[[dict], None]:
     return mutate
 
 
-def without_refunded_read(docs: dict) -> None:
-    docs["response"]["reads"] = [r for r in docs["response"]["reads"] if "refunded_cents" not in r["key"]]
-
-
 def value_budget(docs: dict) -> None:
     (refund,) = [a for a in docs["manifest"]["actions"] if a["name"] == "payments.refund"]
     refund["budget"] = {"value_limit": 100, "value_ms": 60_000}
 
 
 TRIAGE, APPROVAL, EMAIL, REFUND = "03-triage-r3-pending", "05-resolve-r2-pending-approval", \
-    "07-reply-r2-pending-effect", "12-resolve-refund-with-write"
+    "07-reply-r2-pending-effect", "12-resolve-refund"
 
 
 # One row per check in verify_invoke.
@@ -119,8 +115,6 @@ CHECKS = [
     (EMAIL, put("response", "effects", 0, "key", value='["case-3","other"]'), ": key"),
     (EMAIL, put("response", "effects", 0, "args", "body", value="changed"), "effect id"),
     (REFUND, value_budget, "value budget"),
-    (REFUND, put("response", "writes", value=[]), "!= declared"),
-    (REFUND, without_refunded_read, "was not read first"),
     (TRIAGE, put("response", "children", value=[{"workflow": "stranger", "case_id": "k"}]), "does not use child"),
 ]
 

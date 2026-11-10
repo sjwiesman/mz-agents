@@ -160,12 +160,6 @@ class WorkflowDecl(_Model):
         return next((v for v in self.views if v.relation == relation), None)
 
 
-class WriteDecl(_Model):
-    relation: Name
-    key_arg: Name
-    field: Name
-
-
 class Idempotent(_Model):
     kind: Literal["idempotent"]
     ttl_ms: Ms
@@ -212,7 +206,6 @@ class ActionDecl(_Model):
     key: Annotated[list[Name], Field(min_length=1)]
     args_schema: JsonObject
     settle_ms: Ms = 0
-    writes: list[WriteDecl] = []
     idempotency: Idempotency
     retry: RetryPolicy = RetryPolicy()
     budget: BudgetDecl | None = None
@@ -221,7 +214,7 @@ class ActionDecl(_Model):
     def _fields_exist(self) -> ActionDecl:
         props = _schema_properties(self.args_schema)
         if props is not None:
-            for f in [*self.key, *(w.key_arg for w in self.writes)]:
+            for f in self.key:
                 if f not in props:
                     raise ValueError(f"action {self.name}: {f!r} is not a property of args_schema")
         return self
@@ -260,15 +253,6 @@ class Manifest(_Model):
         for w in self.workflows:
             if w.check is not None and w.check.action not in actions:
                 raise ValueError(f"check workflow {w.name} names undeclared action {w.check.action!r}")
-        # A predicted write targets a view of some workflow that uses the action.
-        for a in self.actions:
-            users = [w for w in self.workflows if a.name in w.uses.actions]
-            for wr in a.writes:
-                view = next((w.view(wr.relation) for w in users if w.view(wr.relation)), None)
-                if view is None:
-                    raise ValueError(f"action {a.name} writes {wr.relation}, which no workflow using it declares")
-                if wr.field not in view.columns:
-                    raise ValueError(f"action {a.name} writes {wr.relation}.{wr.field}, which is not a declared column")
         return self
 
     def workflow(self, name: str) -> WorkflowDecl | None:
@@ -396,19 +380,6 @@ class Effect(_Model):
     value: float | None = None  # What the effect spends against its action's value budget.
 
 
-class Write(_Model):
-    effect_id: Fingerprint
-    key: Name
-    val: JsonValue  # Required, and may be JSON null.
-
-    @model_validator(mode="after")
-    def _row_key(self) -> Write:
-        if not self.key.startswith("row:"):
-            raise ValueError(f"write {self.key}: predicted writes target row: keys")
-        _check_key(self.key)
-        return self
-
-
 class Child(_Model):
     workflow: Name
     case_id: Name
@@ -445,7 +416,6 @@ class InvokeResponse(_Model):
     calls: list[Call] = []
     approvals: list[Approval] = []
     effects: list[Effect] = []
-    writes: list[Write] = []
     children: list[Child] = []
     output: JsonValue = None
     finished: bool = False
@@ -457,7 +427,7 @@ class InvokeResponse(_Model):
         s = self.status
         emissions = {
             "reads": self.reads, "calls": self.calls, "approvals": self.approvals,
-            "effects": self.effects, "writes": self.writes, "children": self.children, "logs": self.logs,
+            "effects": self.effects, "children": self.children, "logs": self.logs,
         }
         if s == "needs":
             if not self.missing:
@@ -478,7 +448,7 @@ class InvokeResponse(_Model):
         if self.output is not None and s != "done":
             raise ValueError(f"{s}: output is only allowed with done")
         if s == "failed":
-            extra = [n for n in ("calls", "approvals", "effects", "writes", "children") if emissions[n]]
+            extra = [n for n in ("calls", "approvals", "effects", "children") if emissions[n]]
             if extra:
                 raise ValueError(f"failed: only reads and logs count, found {extra}")
 
@@ -491,11 +461,7 @@ class InvokeResponse(_Model):
         for fp in [c.fingerprint for c in self.calls] + [a.fingerprint for a in self.approvals]:
             if result_key(fp) not in awaited:
                 raise ValueError(f"{fp} is emitted but result:{fp} is not read")
-        effect_ids = [e.effect_id for e in self.effects]
-        _unique(effect_ids, "effect")
-        for w in self.writes:
-            if w.effect_id not in effect_ids:
-                raise ValueError(f"write {w.key} belongs to undeclared effect {w.effect_id}")
+        _unique([e.effect_id for e in self.effects], "effect")
         _unique([(c.workflow, c.case_id) for c in self.children], "child")
         return self
 

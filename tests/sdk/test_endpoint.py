@@ -25,7 +25,6 @@ from mz_agents.sdk import (
     OutcomeUnknownError,
     View,
     Workflow,
-    Writes,
     action,
     tool,
 )
@@ -242,12 +241,12 @@ class Debit(BaseModel):
 
 
 def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
-    """A numeric read from Materialize reaches user code as a Decimal, and a
-    predicted write built from it goes back as an exact JSON number."""
+    """A numeric read from Materialize reaches user code as a Decimal. The output
+    goes back as an exact JSON number, and effect args built from it keep every
+    digit."""
     ledger = View("s.ledger", "id", ("balance",))
 
-    @action("ledger.debit", key=("id",),
-            writes=[Writes(view=ledger, key_arg="id", field="balance", value=lambda cur, a: cur - a.amount)])
+    @action("ledger.debit", key=("id",))
     def debit(args: Debit, idempotency_key: str) -> None: ...
 
     seen: list = []
@@ -258,7 +257,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     def go(ctx, inp) -> object:
         row = ctx.read(ledger, "acct", fields=("balance",))
         seen.append(row.balance)
-        ctx.act(debit, {"id": "acct", "amount": Decimal("0.10")})
+        ctx.act(debit, {"id": "acct", "amount": row.balance - Decimal("0.10")})
         return {"balance": row.balance}
 
     c = TestClient(Endpoint([wf], actions=[debit], code_version="v").app())
@@ -271,6 +270,6 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     r = c.post("/invoke", headers={**H, "content-type": "application/json"}, content=raw)
     assert seen == [Decimal("12345678901234567.01")]
     assert '"balance":12345678901234567.01' in r.text  # the output, as an exact number
-    assert '"val":12345678901234566.91' in r.text  # the predicted write
+    assert '"amount":"12345678901234566.91"' in r.text  # the effect's args, every digit kept
     res = wire.loads(r.content)
     assert res["status"] == "done" and res["output"]["balance"] == Decimal("12345678901234567.01")

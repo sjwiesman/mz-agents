@@ -33,8 +33,7 @@ log = logging.getLogger("mz_agents.runtime")
 @dataclass
 class RuntimeConfig:
     """`concurrency` caps in-flight handlers per work queue. `max_rounds` and `max_hold` (seconds) bound one
-    invocation's read transaction. `observe_window` is how long an admitted prediction stands in for the
-    world. `maintenance_every` of None disables the maintenance timer."""
+    invocation's read transaction. `maintenance_every` of None disables the maintenance timer."""
 
     url: str
     endpoints: Sequence[EndpointClient]
@@ -43,7 +42,6 @@ class RuntimeConfig:
     concurrency: int = 16
     max_rounds: int = 8
     max_hold: float = 5.0
-    observe_window: timedelta = timedelta(minutes=10)
     maintenance_every: timedelta | None = timedelta(minutes=5)
     deploy: bool = False  # Deploy the engine from the endpoints' manifests on start.
     extra: dict = field(default_factory=dict)
@@ -72,7 +70,7 @@ class Runtime:
         await self.registry.load()
         if cfg.deploy:
             await self._deploy()
-        effects = Effects(self.pool, self.registry, observe_window=cfg.observe_window)
+        effects = Effects(self.pool, self.registry)
         await effects.recover()
 
         invoker = Invoker(self.db, self.pool, self.registry, self.models, max_rounds=cfg.max_rounds,
