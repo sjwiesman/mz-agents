@@ -83,8 +83,12 @@ async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup
     Yields a Demo once the runtime has started. The database is dropped
     afterwards unless `keep`.
 
-    `endpoint` may be several endpoints, for example two code versions of a workflow. `time_scale` below 1
-    compresses every SDK duration (settle windows, timeouts, fresh_for), as Simulation does."""
+    `endpoint` may be several endpoints, for example two code versions of a workflow. `time_scale` is how
+    many times faster than real time every SDK duration passes (settle windows, timeouts, fresh_for), as in
+    Simulation: at 10, a ten-second settle window takes one second."""
+    if time_scale <= 0:
+        raise ValueError(f"time_scale must be positive, not {time_scale}")
+    factor = 1 / time_scale
     endpoints = [endpoint] if isinstance(endpoint, Endpoint) else list(endpoint)
     db = f"demo_{name}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
@@ -95,7 +99,7 @@ async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup
     try:
         for stmt in statements(setup_sql):
             conn.execute(stmt)
-        with scaled(time_scale):
+        with scaled(factor):
             deploy(conn, EngineSchema.from_manifests([e.manifest() for e in endpoints]))
         conn.execute("SET search_path = agents, public")
         runtime = Runtime(RuntimeConfig(
@@ -104,7 +108,7 @@ async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup
                        for i, e in enumerate(endpoints)],
             models=models, maintenance_every=None,
         ))
-        with scaled(time_scale):  # The runtime's tasks, and the endpoint calls they make, inherit the scale.
+        with scaled(factor):  # The runtime's tasks, and the endpoint calls they make, inherit the scale.
             task = asyncio.create_task(runtime.run())
         try:
             await asyncio.wait_for(asyncio.shield(runtime.started.wait()), 30)

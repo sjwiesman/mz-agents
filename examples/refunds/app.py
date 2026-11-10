@@ -1,12 +1,13 @@
 """Order exceptions: a support agent that refunds, reships and replies.
 
-    triage  ->  resolve  ->  reply
-                   |
-                   +-- child: fraud_review (one per customer, shared by tickets)
+    body:  triage (step)  ->  choose (step)  ->  refund or reship  ->  reply
+                                 |
+                                 +-- child: fraud_review (one per customer, shared by tickets)
 
-Each open ticket row is a case. `triage` classifies it and checks the carrier,
-`resolve` picks a remedy (with a fraud review and a person's approval for large
-refunds) and carries it out, and `reply` emails the customer.
+Each open ticket row is a case. `triage` classifies the ticket and checks the
+carrier. `choose` picks a remedy, with a fraud review and a person's approval
+for large refunds. Both are steps: live while they run, and fixed once they
+return. The body then carries the remedy out and emails the customer.
 
 Serve it with `mz-agents serve examples.refunds.app:ENDPOINT`.
 
@@ -32,6 +33,7 @@ from mz_agents.sdk import (
     Workflow,
     action,
     tool,
+    view,
 )
 
 T = TypeVar("T")
@@ -103,14 +105,11 @@ class FraudVerdict(BaseModel):
     reason: str
 
 
-# Rows the steps read, typed: ctx.read(view, key, into=Order) reads exactly these fields.
 class Order(BaseModel):
     total_cents: int
     tracking_no: str | None
 
 
-# Not refunded_cents: the refund itself changes it, so a decision based on it
-# would reverse itself once the refund lands (see guard).
 class Payment(BaseModel):
     open_chargeback: bool
 
@@ -120,31 +119,27 @@ class Policy(BaseModel):
     fraud_review_over_cents: int
 
 
-class Contact(BaseModel):
-    channel: str
-    customer_id: str
-
-
 class Signals(BaseModel):
     chargebacks_90d: int
     account_age_days: int
 
 
 def need(row: T | None, what: str) -> T:
-    """A row the step cannot do without. Missing, it fails the run."""
+    """A row the step cannot do without. Missing, it fails the run, which re-runs
+    when the row appears."""
     if row is None:
         raise LookupError(f"no {what}")
     return row
 
 
-wf = Workflow("order_exception")
-wf.cases("support.open_tickets", key="case_id")  # Columns: the fields of Ticket.
-orders = wf.view("support.orders", key="order_id", columns=("total_cents", "tracking_no"))
-payments = wf.view("payments.payment_state", key="order_id", columns=("refunded_cents", "open_chargeback"))
-policy = wf.view("support.refund_policy", key=None, columns=("auto_limit_cents", "fraud_review_over_cents"))
+tickets = view("support.open_tickets", key="case_id", row=Ticket)
+orders = view("support.orders", key="order_id", row=Order)
+payments = view("payments.payment_state", key="order_id", row=Payment)
+policy = view("support.refund_policy", key=None, row=Policy)
+signals = view("risk.customer_signals", key="customer_id", row=Signals)
 
+wf = Workflow("order_exception", cases=tickets)
 fraud_review = Workflow("fraud_review")
-signals = fraud_review.view("risk.customer_signals", key="customer_id", columns=("chargebacks_90d", "account_age_days"))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 CARRIER: dict[str, TrackingStatus] = {}  # tracking_no -> status
@@ -166,7 +161,7 @@ async def track(tracking_no: str) -> Tracking:
 async def refund(args: Refund, idempotency_key: str) -> None:
     """The payment provider refuses a refund beyond what remains of the charge, and
     sees each idempotency key once. A refusal raises PermanentError, which the
-    step sees as EffectFailedError."""
+    body sees as EffectFailedError."""
     SENT.append(("payments.refund", args.model_dump(), idempotency_key))
 
 
@@ -196,12 +191,7 @@ def risk_prompt(chargebacks: int, age_days: int) -> str:
 
 def guard(remedy: Remedy, ev: Evidence, pay: Payment) -> Remedy:
     """Invariants the model is never trusted with. Applied to model output and to
-    human edits alike.
-
-    Each check rests on a fact the refund leaves unchanged. The step runs again
-    after its refund is confirmed and then sees the refund in `refunded_cents`,
-    so a check like "at most what remains refundable" would escalate a refund
-    that already went out. That check belongs to the payment provider."""
+    human edits alike."""
     if remedy.kind == "refund" and pay.open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     if remedy.kind == "refund" and remedy.amount_cents > ev.total_cents:
@@ -211,7 +201,7 @@ def guard(remedy: Remedy, ev: Evidence, pay: Payment) -> Remedy:
 
 @wf.step
 async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
-    order = need(ctx.read(orders, ticket.order_id, into=Order), f"order {ticket.order_id}")
+    order = need(ctx.read(orders, ticket.order_id), f"order {ticket.order_id}")
     # Independent calls in one round: the model and the carrier are asked in parallel.
     intent, tracking = await ctx.all(
         ctx.model(classify_prompt(ticket), output=Intent),
@@ -221,10 +211,12 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
                     intent=intent, tracking=tracking.status if tracking else None)
 
 
-@wf.step(after=triage)
-async def resolve(ctx: Ctx, ev: Evidence) -> Remedy:
-    pay = need(ctx.read(payments, ev.order_id, into=Payment), f"payment state of {ev.order_id}")
-    rules = need(ctx.read(policy, into=Policy), "refund policy")
+@wf.step
+async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
+    """Live until it returns: a chargeback opened while the approval waits re-runs
+    it, the request leaves the queue, and the recorded model answer is reused."""
+    pay = need(ctx.read(payments, ev.order_id), f"payment state of {ev.order_id}")
+    rules = need(ctx.read(policy), "refund policy")
     remedy = guard(await ctx.model(decide_prompt(ev.intent, ev.tracking), output=Remedy), ev, pay)
 
     # Large refunds get a fraud review: a child case keyed by customer, so several
@@ -233,16 +225,22 @@ async def resolve(ctx: Ctx, ev: Evidence) -> Remedy:
         verdict = await ctx.child(fraud_review, ev.customer_id, FraudInput(customer_id=ev.customer_id),
                                   output=FraudVerdict)
         if verdict.risk != "low":
-            remedy = Remedy(kind="escalate", rationale=f"fraud review: {verdict.risk}")
+            return Remedy(kind="escalate", rationale=f"fraud review: {verdict.risk}")
 
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"), queue="refunds",
                                       timeout=timedelta(hours=4))
         if decision.outcome == "edited":
-            remedy = guard(Remedy.model_validate(decision.edited), ev, pay)
-        elif decision.outcome != "approved":
-            remedy = Remedy(kind="reply_only", rationale=decision.note or "a reviewer declined the refund")
+            return guard(Remedy.model_validate(decision.edited), ev, pay)
+        if decision.outcome != "approved":
+            return Remedy(kind="reply_only", rationale=decision.note or "a reviewer declined the refund")
+    return remedy
 
+
+@wf.run
+async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
+    ev = await ctx.step(triage, ticket)
+    remedy = await ctx.step(choose, ev)
     if remedy.kind == "refund":
         try:
             await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
@@ -250,35 +248,27 @@ async def resolve(ctx: Ctx, ev: Evidence) -> Remedy:
             remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
     elif remedy.kind == "reship":
         await ctx.act(reship, Reship(order_id=ev.order_id))
-    return remedy
-
-
-@wf.step(after=resolve)
-async def reply(ctx: Ctx, remedy: Remedy) -> Remedy:
-    who = need(ctx.case(into=Contact), "ticket")
-    body = await ctx.model(f"Write a short reply. channel={who.channel} remedy={remedy.kind} why={remedy.rationale}")
-    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=who.customer_id,
+    body = await ctx.model(f"Write a short reply. channel={ticket.channel} remedy={remedy.kind} "
+                           f"why={remedy.rationale}")
+    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id,
                                     body=body))
-    ctx.finish()
     return remedy
 
 
-@fraud_review.step
+@fraud_review.run
 async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
-    s = ctx.read(signals, ctx.key, into=Signals)
+    s = ctx.read(signals, ctx.key)
     if s is None:
-        verdict = FraudVerdict(risk="unknown", reason="no risk signals for customer")
-    elif s.chargebacks_90d >= 3:
-        verdict = FraudVerdict(risk="high", reason="repeated chargebacks")
-    else:
-        # Best of three. Without `salt` the three identical requests would share one answer.
-        prompt = risk_prompt(s.chargebacks_90d, s.account_age_days)
-        votes = await ctx.all(*(ctx.model(prompt, output=RiskVote, salt=f"vote-{i}") for i in range(3)))
-        tally: Counter[Risk] = Counter(v.risk for v in votes)
-        risk, _ = tally.most_common(1)[0]
-        verdict = FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes))
-    ctx.finish()
-    return verdict
+        return FraudVerdict(risk="unknown", reason="no risk signals for customer")
+    if s.chargebacks_90d >= 3:
+        return FraudVerdict(risk="high", reason="repeated chargebacks")
+    # Best of three. Without `salt` the three identical requests would share one answer.
+    prompt = risk_prompt(s.chargebacks_90d, s.account_age_days)
+    votes = await ctx.all(*(ctx.model(prompt, output=RiskVote, salt=f"vote-{i}") for i in range(3)))
+    tally: Counter[Risk] = Counter(v.risk for v in votes)
+    risk, _ = tally.most_common(1)[0]
+    return FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes))
 
 
-ENDPOINT = Endpoint([wf, fraud_review], actions=[refund, reship, send_email], tools=[track], code_version="refunds-1")
+ENDPOINT = Endpoint([wf, fraud_review], actions=[refund, reship, send_email], tools=[track],
+                    views=[tickets, orders, payments, policy, signals], code_version="refunds-1")

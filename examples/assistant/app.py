@@ -1,11 +1,13 @@
 """A support chat assistant: an agent loop with a tool, one case per conversation.
 
-Each user message is an event on the case. A new message re-runs the step from
-the top, and the whole conversation is re-derived. Earlier turns are ledger hits,
-because their model and tool calls have the same content as before, so only the
-new turn costs anything. Replies are effects keyed by (conversation, turn):
-re-deriving an old turn re-declares a reply that was already sent, and the gate
-does not send it again.
+Each user message is an event on the case, and each message is one iteration of
+`ctx.each`: an agent loop that searches the knowledge base and replies. An
+iteration is fixed once it ends, so a new message runs only its own turn, and
+the replies to earlier turns are never re-derived. Replies are effects keyed by
+(conversation, turn), so each is sent once.
+
+The conversation stays open for new messages until the user says goodbye, or
+for a day.
 
 Cases are started from code: `client.start("assistant", conversation_id, {...})`,
 then `client.send("assistant", conversation_id, "message", {"text": ...})`.
@@ -73,16 +75,19 @@ async def send(args: Message, idempotency_key: str) -> None:
     OUTBOX.append(args.model_dump())
 
 
-@wf.step
+GOODBYES = ("bye", "thanks, bye")
+
+
+@wf.run
 async def converse(ctx: Ctx, convo: Conversation) -> dict:
-    transcript: list[dict] = [{"role": "system", "content": f"You help {convo.user} with orders. "
-                                                           "Search the knowledge base before answering."}]
+    conversation = ctx.key
     messages = ctx.events("message")
-    for turn, message in enumerate(messages):
-        transcript.append({"role": "user", "content": message["text"]})
+    system = {"role": "system", "content": f"You help {convo.user} with orders. "
+                                           "Search the knowledge base before answering."}
+    turns = ctx.each("turns", messages, init=[system])
+    async for turn in turns:
+        transcript = [*turn.state, {"role": "user", "content": turn.item["text"]}]
         for _ in range(MAX_HOPS):
-            # The transcript so far is the prompt: an old turn re-derives the same
-            # transcript, so its calls are ledger hits.
             decision = await ctx.model(transcript, output=Decision)
             if decision.kind == "search":
                 hits = await ctx.tool(search, decision.query)
@@ -91,10 +96,11 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
             if decision.text is None:
                 raise ValueError("the model chose to reply but wrote no text")
             transcript.append({"role": "assistant", "content": decision.text})
-            ctx.act(send, Message(conversation=ctx.key, turn=turn, text=decision.text))
+            ctx.act(send, Message(conversation=conversation, turn=turn.index, text=decision.text))
             break
-        if message["text"].strip().lower() in ("bye", "thanks, bye"):
-            ctx.finish()
+        turn.state = transcript
+    if not messages or messages[-1]["text"].strip().lower() not in GOODBYES:
+        ctx.keep_open(timedelta(days=1), name="conversation")  # Wait for the next message.
     return {"turns": len(messages)}
 
 

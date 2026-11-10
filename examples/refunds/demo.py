@@ -53,6 +53,12 @@ def ticket(demo: Demo, case: str, order: str, body: str, total_cents: int, *, cu
     demo.sql("INSERT INTO support.open_tickets VALUES (%s, %s, %s, 'email', %s)", [case, order, customer, body])
 
 
+def asked_by(case: str, approvals: list) -> list:
+    """The approvals of `case`, including those its steps asked: a step runs as a
+    child case whose ID starts with `<case>/`."""
+    return [a for a in approvals if a.case_id == case or a.case_id.startswith(f"{case}/")]
+
+
 def sent(action: str, **match: Any) -> list[dict]:
     return [a for name, a, _ in app.SENT if name == action and all(a.get(k) == v for k, v in match.items())]
 
@@ -83,8 +89,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
 
         demo.say("\n2. A $300 refund waits for a person; a chargeback withdraws it")
         ticket(demo, "case-2", "o-2", "My blender arrived broken, please refund $300", 30000)
-        await demo.until(lambda: [a for a in demo.client.approvals("refunds") if a.case_id == "case-2"],
-                         "the approval request")
+        await demo.until(lambda: asked_by("case-2", demo.client.approvals("refunds")), "the approval request")
         demo.say("   the refund request is in the reviewers' queue")
         demo.sql("UPDATE payments.payment_state SET open_chargeback = true WHERE order_id = 'o-2'")
         demo.say("   the customer opened a chargeback...")
@@ -97,10 +102,12 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
         demo.sql("INSERT INTO risk.customer_signals VALUES ('cust-7', 0, 2400)")
         ticket(demo, "case-3", "o-3", "Both speakers dead, refund $1500", 150000, customer="cust-7")
         ticket(demo, "case-4", "o-4", "TV screen cracked, refund $1200", 120000, customer="cust-7")
-        reqs = await demo.until(lambda: sorted(
-            (a for a in demo.client.approvals("refunds") if a.case_id in ("case-3", "case-4")),
-            key=lambda a: a.case_id) if len(demo.client.approvals("refunds")) >= 2 else None,
-            "both approval requests")
+        def both() -> list | None:
+            queue = demo.client.approvals("refunds")
+            found = asked_by("case-3", queue) + asked_by("case-4", queue)
+            return found if len(found) == 2 else None
+
+        reqs = await demo.until(both, "both approval requests")
         assert calls(fake, "Assess refund risk") == 3  # Three salted votes, once, not six.
         demo.say("   one review of cust-7 (three votes: low risk) cleared both tickets for a person")
         for r in reqs:
