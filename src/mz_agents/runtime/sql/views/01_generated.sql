@@ -1,5 +1,5 @@
 -- Relations generated from the manifests: the step graph, which actions have
--- checks, which steps have revisit handlers, and budgets.
+-- checks, which steps have revisit handlers, budgets, and conflict policies.
 
 -- (workflow, step, after): one row per declared step; after is NULL for the root.
 CREATE VIEW steps AS
@@ -20,3 +20,7 @@ CREATE VIEW revisit_handlers AS
 -- Budgets per action (generated): (action, rate_count, rate_ms, value_limit, value_ms).
 CREATE VIEW budgets AS
 /*@BUDGETS@*/;
+
+-- Actions whose conflicts go to the version declared first (generated): (action).
+CREATE VIEW first_actions AS
+/*@FIRST_ACTIONS@*/;

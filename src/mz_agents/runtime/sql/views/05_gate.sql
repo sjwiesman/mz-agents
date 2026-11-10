@@ -1,5 +1,6 @@
--- The effect gate: which version of an (action, key) may run, budgets, and what
--- is admissible now. `held` explains why anything wanted is not admitted.
+-- The effect gate: which version of an (action, key) may run, the predicates
+-- that block a commit (`blocked_commits`), and what is admissible now. `held`
+-- explains why anything wanted is not admitted.
 
 -- The effect gate. Each distinct (effect_id, action, key, args) wanted by a valid
 -- run is a version of its (action, key). Several emitters of one version share it.
@@ -24,14 +25,24 @@ SELECT action, key, count(*) AS versions, sum(emitters) AS emitters
 FROM versions
 GROUP BY action, key;
 
--- The version that may take its key: the only one, or the one an operator chose.
+-- The versions that may take their key, before any gate predicate: the version
+-- an operator chose most recently, when the key has a resolution. Otherwise,
+-- for an action with on_conflict "first", the version whose settle window ends
+-- first. Otherwise every version, and more than one is a conflict.
 CREATE VIEW candidates AS
 SELECT v.*
 FROM versions v
-JOIN wanted w USING (action, key)
-WHERE (w.versions = 1 AND NOT EXISTS (
-          SELECT FROM conflict_resolutions r WHERE r.action = v.action AND r.key = v.key))
-   OR EXISTS (SELECT FROM conflict_resolutions r WHERE r.effect_id = v.effect_id);
+WHERE CASE
+    WHEN EXISTS (SELECT FROM conflict_resolutions r WHERE r.action = v.action AND r.key = v.key)
+        THEN v.effect_id = (SELECT DISTINCT ON (r.action, r.key) r.effect_id FROM conflict_resolutions r
+                            WHERE r.action = v.action AND r.key = v.key
+                            ORDER BY r.action, r.key, r.at DESC, r.effect_id)
+    WHEN EXISTS (SELECT FROM first_actions f WHERE f.action = v.action)
+        THEN NOT EXISTS (SELECT FROM versions o
+                         WHERE o.action = v.action AND o.key = v.key
+                           AND (o.ready_at < v.ready_at OR (o.ready_at = v.ready_at AND o.effect_id < v.effect_id)))
+    ELSE true
+END;
 
 -- Budget spend: effects admitted and not released, with when they were first
 -- admitted and what they spent. Usage windows are temporal filters, so held
@@ -85,25 +96,38 @@ WHERE o.kind = 'effect'
         AND NOT EXISTS (SELECT FROM unsettled u
                         WHERE u.workflow = p.workflow AND u.case_id = p.case_id AND u.step = p.step));
 
--- May this effect run now, ignoring whether its key is already claimed? The
--- runtime's admission recheck reads this after writing its reservation, so it must
--- not exclude an effect for its own reservation.
+-- Candidates a gate predicate stops from committing, each with why: a conflict
+-- with another candidate of its key, a pause, a hold_while check that has not
+-- cleared it, or a budget it would exceed. An effect may appear once per reason.
+CREATE VIEW blocked_commits AS
+SELECT c.effect_id, 'conflict' AS why
+FROM candidates c
+WHERE EXISTS (SELECT FROM candidates o WHERE o.action = c.action AND o.key = c.key AND o.effect_id <> c.effect_id)
+UNION ALL
+SELECT DISTINCT c.effect_id, 'paused'
+FROM candidates c
+JOIN valid_intents i ON i.kind = 'effect' AND i.ref = c.effect_id
+JOIN pauses p ON (p.action = c.action OR p.action = '*') AND (p.workflow IS NULL OR p.workflow = i.workflow)
+UNION ALL
+SELECT c.effect_id, 'held by hold_while'
+FROM candidates c
+JOIN checked_actions k ON k.action = c.action AND k.kind = 'hold'
+WHERE NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id)
+UNION ALL
+SELECT effect_id, 'over budget'
+FROM over_budget;
+
+-- May this effect run now, ignoring whether its key is already claimed? A
+-- candidate past its settle window, not held by a re-deciding owner, and
+-- blocked by no gate predicate. The runtime's admission recheck reads this
+-- after writing its reservation, so it must not exclude an effect for its own
+-- reservation.
 CREATE VIEW admissible AS
 SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates
 FROM candidates c
 WHERE mz_now() >= c.ready_at
-  AND NOT EXISTS (
-      SELECT FROM valid_intents i
-      JOIN pauses p
-        ON (p.action = c.action OR p.action = '*')
-       AND (p.workflow IS NULL OR p.workflow = i.workflow)
-      WHERE i.kind = 'effect' AND i.ref = c.effect_id)
   AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = c.effect_id)
-  AND NOT EXISTS (
-      SELECT FROM checked_actions k
-      WHERE k.action = c.action AND k.kind = 'hold'
-        AND NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id))
-  AND NOT EXISTS (SELECT FROM over_budget o WHERE o.effect_id = c.effect_id);
+  AND NOT EXISTS (SELECT FROM blocked_commits b WHERE b.effect_id = c.effect_id);
 
 CREATE INDEX admissible_effect_id ON admissible (effect_id);
 
@@ -115,35 +139,27 @@ WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = a.action AND k.key = a.k
 
 CREATE DEFAULT INDEX ON eligible;
 
--- Unclaimed keys wanted by more than one version, awaiting an operator's choice.
+-- Unclaimed keys whose candidates conflict, awaiting an operator's choice.
 CREATE VIEW conflicts AS
-SELECT v.workflow, v.action, v.key, v.effect_id, v.args
-FROM versions v
-JOIN wanted w USING (action, key)
-WHERE w.versions > 1
-  AND NOT EXISTS (SELECT FROM conflict_resolutions r WHERE r.action = v.action AND r.key = v.key)
-  AND NOT EXISTS (SELECT FROM claims k WHERE k.action = v.action AND k.key = v.key);
+SELECT c.workflow, c.action, c.key, c.effect_id, c.args
+FROM candidates c
+JOIN blocked_commits b ON b.effect_id = c.effect_id AND b.why = 'conflict'
+WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = c.action AND k.key = c.key);
 
--- Every unclaimed wanted key with the first reason it is not admitted.
+-- Every unclaimed wanted key with the first reason it is not admitted: no
+-- candidate left, a re-deciding owner, then the reasons in `blocked_commits`,
+-- else its settle window.
 CREATE VIEW held AS
 SELECT w.action, w.key, w.versions, w.emitters,
-       CASE WHEN w.versions > 1 AND NOT EXISTS (
-                SELECT FROM conflict_resolutions r WHERE r.action = w.action AND r.key = w.key)
-                THEN 'conflict'
-            WHEN NOT EXISTS (SELECT FROM candidates c WHERE c.action = w.action AND c.key = w.key)
+       CASE WHEN NOT EXISTS (SELECT FROM candidates c WHERE c.action = w.action AND c.key = w.key)
                 THEN 'chosen version no longer wanted'
             WHEN EXISTS (SELECT FROM candidates c JOIN held_effects h USING (effect_id)
                          WHERE c.action = w.action AND c.key = w.key)
                 THEN 'held by a re-deciding owner'
-            WHEN EXISTS (SELECT FROM candidates c
-                         JOIN checked_actions k ON k.action = c.action AND k.kind = 'hold'
-                         WHERE c.action = w.action AND c.key = w.key
-                           AND NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id))
-                THEN 'held by hold_while'
-            WHEN EXISTS (SELECT FROM candidates c JOIN over_budget o USING (effect_id)
-                         WHERE c.action = w.action AND c.key = w.key)
-                THEN 'over budget'
-            ELSE 'settling or paused'
+            ELSE coalesce(
+                (SELECT min(b.why) FROM candidates c JOIN blocked_commits b USING (effect_id)
+                 WHERE c.action = w.action AND c.key = w.key),
+                'settling')
        END AS why
 FROM wanted w
 WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = w.action AND k.key = w.key);

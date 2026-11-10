@@ -183,7 +183,8 @@ version.
       "args_schema": {"type": "object", "...": "JSON Schema from the pydantic model"},
       "settle_ms": 8000,
       "idempotency": {"kind": "idempotent", "ttl_ms": 86400000},
-      "retry": {"max_attempts": 5, "backoff_ms": 2000}
+      "retry": {"max_attempts": 5, "backoff_ms": 2000},
+      "on_conflict": "hold"
     }
   ],
   "tools": [
@@ -212,6 +213,10 @@ version.
 - A view's `key: null` binds a single-row relation. Its row ID in keys is `_` (§6).
 - `columns` is the full projection a workflow may read. Reading any other field is
   an SDK error raised in user code, not a protocol error.
+- An action's `on_conflict` settles two versions of one (action, key) with
+  different args. `hold` (the default) admits neither until an operator chooses.
+  `first` admits the version whose `ready_at` is earliest, and the others are
+  superseded.
 - Actions and tools are global by name. Two endpoints that declare the same action
   must declare it identically (except `args_schema` descriptions). The runtime
   refuses a manifest that disagrees with the deployed declaration. *Not
@@ -597,11 +602,14 @@ action's idempotency: `retryable` for `idempotent`, `unknown` for
 | `ok` | `confirmed` | same |
 | `retryable` | retry with the same key until `max_attempts`, then `failed` | same |
 | `permanent` | `failed` | `failed` |
-| `unknown` | retry with the same key, within `ttl_ms` of the first attempt; after that, `unknown` | `unknown` (goes to an operator) |
+| `unknown` | retry with the same key, within `ttl_ms` of the effect's first `attempting` row; after that, `unknown` | `unknown` (goes to an operator) |
 | HTTP timeout, 5xx, connection error | treated as `unknown` | treated as `unknown` |
 
-A runtime that restarts and finds an `attempting` row with no outcome treats it
-as `unknown` and applies the same table.
+A runtime that restarts, or whose periodic sweep finds an effect stuck, treats
+an `attempting` row with no outcome as `unknown` and applies the same table.
+`attempt` and the `ttl_ms` window count every `attempting` row the effect has, so
+a restart extends neither. Once any attempt may have run, the final state is
+`unknown`, never `failed`.
 
 ### 8.3 `POST /tool`
 
@@ -614,7 +622,9 @@ The response is `{"status": "ok", "result": <json>}` or
 `{"status": "error", "class": "retryable"|"permanent", "error": {...}}`.
 The runtime retries `retryable` errors (and HTTP failures) up to
 `retry.max_attempts`, then records the error in `results.error`. The step sees a
-`ToolError` raised from `await ctx.tool(...)`. A `version` that doesn't match the
+`ToolError` raised from `await ctx.tool(...)`. An error result expires after the
+runtime's `error_retry` (default 5 minutes): while a run still awaits it, the call
+is made again, and a new answer re-runs the step. A `version` that doesn't match the
 endpoint's declaration is a `404`.
 
 ### 8.4 Model calls
@@ -622,7 +632,7 @@ endpoint's declaration is a `404`.
 Model calls never reach the endpoint. The runtime sends `requests.request` to the
 backend named by `model`, validates the answer against `output_schema`, and records
 `{result}` or `{error}`. A schema-invalid answer is recorded as an error, and the
-step sees `ModelError`.
+step sees `ModelError`. Errors expire after `error_retry`, as tool errors do.
 
 ## 9. Failures
 

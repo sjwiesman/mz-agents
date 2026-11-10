@@ -175,7 +175,8 @@ class Action(Generic[A, R]):
     def __init__(self, fn: Callable[[A, str], Any], name: str, *, key: Sequence[str], args: Any,
                  settle: timedelta, idempotency: Idempotent | NotIdempotent,
                  retry: Retry, budget: Budget | None = None,
-                 permanent: tuple[type[BaseException], ...] = ()) -> None:
+                 permanent: tuple[type[BaseException], ...] = (),
+                 on_conflict: Literal["hold", "first"] = "hold") -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self._args = args
@@ -186,6 +187,9 @@ class Action(Generic[A, R]):
         self.retry = retry
         self.budget = budget
         self.permanent = tuple(permanent)
+        if on_conflict not in ("hold", "first"):
+            raise UsageError(f"action {name}: on_conflict must be 'hold' or 'first', not {on_conflict!r}")
+        self.on_conflict = on_conflict
         self._hold_while: Callable[..., Any] | None = None
 
     def __call__(self, args: A, idempotency_key: str) -> Any:
@@ -239,6 +243,7 @@ class Action(Generic[A, R]):
             idempotency=self.idempotency.decl(),
             retry=self.retry.decl(),
             budget=None if self.budget is None else self.budget.decl(),
+            on_conflict=self.on_conflict,
         )
 
     def __repr__(self) -> str:
@@ -262,6 +267,7 @@ def action(
     retry: Retry = Retry(),
     budget: Budget | None = None,
     permanent: tuple[type[BaseException], ...] = (),
+    on_conflict: Literal["hold", "first"] = "hold",
 ) -> _ActionDecorator:
     """Declares an action: a side effect steps request with `ctx.act`.
 
@@ -277,7 +283,7 @@ def action(
     name         a stable name, unique within the endpoint.
     key          the args fields that name the business object the effect acts
                  on. Two effects with equal key fields but different args are a
-                 conflict, held for an operator.
+                 conflict, settled by `on_conflict`.
     args         the args type. Default: the annotation of the body's first
                  parameter (a pydantic model or dataclass).
     settle       how long an effect must stay declared before it is admitted, so
@@ -287,6 +293,9 @@ def action(
     budget       a Budget shared by every effect of the action.
     permanent    exception types the body may raise for a failure retrying cannot
                  fix, like PermanentError: the effect fails at once.
+    on_conflict  "hold" (the default): a conflict waits for an operator to choose
+                 one version. "first": the version first declared, the one whose
+                 settle window ends first, runs and the others are superseded.
 
         @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
                 idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
@@ -297,7 +306,7 @@ def action(
 
     def wrap(fn: Callable[[Any, str], Any]) -> Action[Any, Any]:
         return Action(fn, name, key=key, args=args, settle=settle, idempotency=idempotency, retry=retry,
-                      budget=budget, permanent=permanent)
+                      budget=budget, permanent=permanent, on_conflict=on_conflict)
 
     return wrap  # type: ignore[return-value]
 

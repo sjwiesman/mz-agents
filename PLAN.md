@@ -233,6 +233,9 @@ A `seals` table. A case finishes when the runtime's Sealer reserves its seal and
 ### Phase 10: ownership, hold, `compensated`, done (2026-11-09)
 A done run withdraws what it omits. A pending or failed run holds the declarations of the runs since the latest done run that it omits (`declarations`, `owned`). Held declarations and cells in `unsettled` may run but not commit: no admission, no approval in the queue, no seal. An effect is orphaned only when no live case declares or holds it. `ctx.child` raises `ChildFailedError`, `ChildInputMismatchError` and `ChildTimeoutError`. `ctx.act(compensates=)` marks its target `compensated` on confirm, which frees the key and raises `EffectUndoneError`, and `reissue=` declares it anew. Approvals are `requests` of kind `person`. T1, T5 and T7 pass.
 
+### Phase 11: gate hardening and liveness, done (2026-11-10)
+Every outbox row carries its runtime's `owner`. A reservation stands only when `key_holders` shows no other effect and no other runtime on its key, so two runtimes on one engine admit each effect once, and a released contender backs off. Effect work is queued per (action, key) and re-read from `eligible` before it runs. The idempotency window and the attempt count come from the outbox, and a periodic sweep recovers `stuck_effects`. Discovery restarts at a fresh `read_at` while it learns new keys, up to `max_keys`. Model and tool errors expire after `error_retry`. Every row the runtime and client write is stamped with Materialize's logical time. Gate predicates are rows of `blocked_commits`, and `on_conflict="first"` admits the earliest version. T4 passes, and no counterexample is marked.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

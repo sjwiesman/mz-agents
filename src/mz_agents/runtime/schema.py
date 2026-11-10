@@ -13,6 +13,7 @@ these generated parts:
     /*@CHECKED_ACTIONS@*/   (action, kind) for every action with a check
     /*@REVISIT_HANDLERS@*/  (workflow, step) for every revisit handler
     /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
+    /*@FIRST_ACTIONS@*/     (action) for every action with on_conflict "first"
     /*@WORLD_ARMS@*/        one `world` arm per (relation, column) any workflow may read
     ESC(x)                  the key-component escaping expression. x must not contain parentheses
 
@@ -72,7 +73,7 @@ class EngineSchema:
         A workflow declared by several manifests must declare the same steps and case source in each.
         Relations merge: their keys must agree, and their columns are the union. Raises SchemaError
         otherwise. Beyond that, the first manifest's declaration of a workflow is kept, and the last
-        manifest's budget for an action wins.
+        manifest's budget and conflict policy for an action win.
         """
         workflows: dict[str, WorkflowDecl] = {}
         relations: dict[str, Relation] = {}
@@ -178,6 +179,16 @@ class EngineSchema:
         return ("SELECT * FROM (VALUES " + ", ".join(rows) +
                 ") AS t(action, rate_count, rate_ms, value_limit, value_ms)")
 
+    def _first_actions(self) -> str:
+        policy: dict[str, str] = {}
+        for m in self.manifests:
+            for a in m.actions:
+                policy[a.name] = a.on_conflict
+        rows = [f"({lit(n)}::text)" for n, p in sorted(policy.items()) if p == "first"]
+        if not rows:
+            return "SELECT NULL::text AS action WHERE false"
+        return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(action)"
+
     def _check_arms(self) -> str:
         """Cases of hold check workflows, keyed by effect ID with input {effect_id, args}: an effect a live
         case declares, not held, that has no outbox row past a reservation."""
@@ -233,6 +244,7 @@ class EngineSchema:
             ("CHECKED_ACTIONS", self._checked_actions()),
             ("REVISIT_HANDLERS", self._revisit_handlers()),
             ("BUDGETS", self._budgets()),
+            ("FIRST_ACTIONS", self._first_actions()),
             ("WORLD_ARMS", self._world_arms()),
         ):
             token = f"/*@{marker}@*/"

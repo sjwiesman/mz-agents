@@ -119,7 +119,12 @@ async def resend(ctx: Ctx, inp: dict) -> str:
 def window(args: Args, idempotency_key: str) -> None: ...
 
 
-ACTIONS = {a.name.removeprefix("t."): a for a in (idem, once, ping, pay, payout, claim, slow, debit, window)}
+@action("t.first", key=("id",), settle=timedelta(hours=1), on_conflict="first")
+def first(args: Args, idempotency_key: str) -> None: ...
+
+
+ACTIONS = {a.name.removeprefix("t."): a for a in (idem, once, ping, pay, payout, claim, slow, debit, window, first)}
+SHARED = {"claim": "shared", "first": "shared-first"}
 SEEN: list[Decimal] = []
 
 
@@ -135,7 +140,7 @@ async def go(ctx: Ctx, job: Job) -> object:
         row = ctx.read(ledger, "acct")
         assert row is not None
         SEEN.append(row.balance)
-    key = "shared" if job.mode == "claim" else ctx.key
+    key = SHARED.get(job.mode, ctx.key)
     try:
         await ctx.act(ACTIONS[job.mode], Args(id=key, amount=job.amount))
     except EffectError as e:
@@ -389,6 +394,17 @@ def test_a_conflict_waits_for_an_operator(sim: Simulation) -> None:
     sim.settle()
     assert [a.amount for a in sim.action(claim).calls()] == [2]
     assert output(sim, "conflict-b") == "confirmed" and output(sim, "conflict-a") == "superseded"
+
+
+def test_on_conflict_first(sim: Simulation) -> None:
+    """With on_conflict="first", the version declared first runs and the other is
+    superseded, with no operator."""
+    start(sim, "first-a", "first", 300)
+    sim.settle()
+    start(sim, "first-b", "first", 250)
+    sim.advance(timedelta(hours=1))
+    assert [a.amount for a in sim.action(first).applied()] == [300]
+    assert output(sim, "first-a") == "confirmed" and output(sim, "first-b") == "superseded"
 
 
 def test_numerics_keep_every_digit(sim: Simulation) -> None:

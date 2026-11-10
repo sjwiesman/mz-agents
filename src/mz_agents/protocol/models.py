@@ -199,6 +199,7 @@ class ActionDecl(_Model):
     idempotency: Idempotency
     retry: RetryPolicy = RetryPolicy()
     budget: BudgetDecl | None = None
+    on_conflict: Literal["hold", "first"] = "hold"
 
     @model_validator(mode="after")
     def _fields_exist(self) -> ActionDecl:

@@ -132,6 +132,15 @@
           "title": "Name",
           "type": "string"
         },
+        "on_conflict": {
+          "default": "hold",
+          "enum": [
+            "hold",
+            "first"
+          ],
+          "title": "On Conflict",
+          "type": "string"
+        },
         "retry": {
           "$ref": "#/$defs/RetryPolicy",
           "default": {
