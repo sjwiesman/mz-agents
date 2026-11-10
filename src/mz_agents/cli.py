@@ -5,6 +5,7 @@
     mz-agents maintain [--url URL] [--schema agents] MANIFEST...
     mz-agents reset    [--url URL] [--schema agents] --yes
     mz-agents cancel   [--url URL] [--schema agents] WORKFLOW CASE
+    mz-agents why      [--url URL] [--schema agents] WORKFLOW CASE
     mz-agents serve    module:ENDPOINT [--host H] [--port P]
     mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--model ALIAS@VERSION=module:attr]...
                        [--claude ALIAS[=MODEL[@EFFORT]]]... [--deploy]
@@ -102,6 +103,15 @@ def cmd_cancel(args: argparse.Namespace) -> None:
     with Client(args.url, args.schema) as client:
         client.cancel(args.workflow, args.case_id)
     print(f"cancelled {args.workflow}/{args.case_id}")
+
+
+def cmd_why(args: argparse.Namespace) -> None:
+    from mz_agents.client import Client
+
+    if not args.url:
+        sys.exit("error: pass --url or set MZ_URL")
+    with Client(args.url, args.schema) as client:
+        print(client.describe(args.workflow, args.case_id))
 
 
 def cmd_rollout(args: argparse.Namespace) -> None:
@@ -269,6 +279,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("workflow", metavar="WORKFLOW")
     p.add_argument("case_id", metavar="CASE")
     p.set_defaults(fn=cmd_cancel)
+
+    p = sub.add_parser("why", help="say where a case stands and what it, and the steps under it, wait for")
+    common(p, manifests=False)
+    p.add_argument("workflow", metavar="WORKFLOW")
+    p.add_argument("case_id", metavar="CASE")
+    p.set_defaults(fn=cmd_why)
 
     p = sub.add_parser("rollout", help="preview or apply moving a workflow's open cases to another code version")
     rollout = p.add_subparsers(dest="action", required=True)

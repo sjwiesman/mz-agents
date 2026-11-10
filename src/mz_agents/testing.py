@@ -51,6 +51,7 @@ from mz_agents.client import (
     APPROVAL_COLUMNS,
     Client,
     ApprovalRequest,
+    CaseDescription,
     CaseHandle,
     CaseResult,
     Response,
@@ -603,6 +604,11 @@ class Simulation:
         check_case_id(case_id)
         self._sql("INSERT INTO cancels VALUES (%s, %s, %s::text::mz_timestamp)",
                   [name_of(workflow), case_id, str(self._now())])
+
+    def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
+        """Where a case stands and what it waits for (as Client.describe). Settle first to describe a
+        case at rest."""
+        return self.client.describe(workflow, case_id)
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event to a case (as Client.send)."""

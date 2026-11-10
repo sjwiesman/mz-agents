@@ -105,3 +105,26 @@ check_stable(wf, ticket, world={orders: {...}, payments: {...}, policy: ...},
 instability: the rebooking body offers only sailings with free space, so when
 its own rebooking takes the last slot, the next run no longer offers that
 sailing and withdraws the rebooking it already made.
+
+## Asking why a case waits
+
+`mz-agents why <workflow> <case>` (or `print(client.case(wf, case).describe())`)
+says where a case stands and what it waits for, including the steps,
+iterations and children under it, so you need not know their case IDs. With
+the refunds endpoint running under `mz-agents dev`, a $500 refund waits for a
+person inside the `choose` step:
+
+```
+$ uv run mz-agents why --url $MZ_URL order_exception case-7
+order_exception/case-7: waiting, run 2 on refunds-1 (read result:case:order_exception.triage/case-7%2Ftriage%2F3b598f0f083534c1)
+  waits on step choose (order_exception.choose/case-7/choose/e2a09a7d8c9444b7)
+  asks a person: refund
+  order_exception.choose/case-7/choose/e2a09a7d8c9444b7: waiting, run 2 on refunds-1 (read result:9da2e5c337cc8d860d424d9919d1ba6e)
+    waits on approval 'refund' in queue refunds, until 2026-11-10T22:39:42+00:00
+  finished under it: 1
+```
+
+It also shows effects held at the gate or held by a run that waits, the undos
+running for a cancelled case, a case kept open by `ctx.keep_open` and the timer
+that ends it, and steps an undo voided. `CaseHandle.describe()` returns the same
+as a `CaseDescription`.

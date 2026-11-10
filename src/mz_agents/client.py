@@ -20,7 +20,7 @@ import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import psycopg
@@ -29,6 +29,7 @@ from psycopg.rows import dict_row, tuple_row
 
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.protocol import wire
+from mz_agents.protocol.keys import parse_key
 from mz_agents.runtime.db import READ_AT_SQL, exact_json
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.runtime.rollout import RolloutPlan
@@ -76,10 +77,112 @@ class ApprovalRequest:
     material: Any
 
 
+@dataclass(frozen=True)
+class RunSummary:
+    """A case's newest run: its `version` (1, 2, ...), `status` ("done", "pending" or "failed"), the
+    code version it ran, why it ran (`reason`), and `at`, the logical time it was recorded."""
+
+    run_id: str
+    version: int
+    status: str
+    finished: bool
+    code_version: str | None
+    reason: str
+    at: int
+
+
+CaseStatus = Literal["absent", "new", "waiting", "open", "sealing", "done", "failed", "cancelled"]
+
+
+@dataclass(frozen=True)
+class CaseDescription:
+    """Where a case stands and what it waits for, from `CaseHandle.describe` or `mz-agents why`.
+
+    `status` is one of:
+
+    - "absent": no case of this ID exists, and none ever ran.
+    - "new": the case exists and has not run yet.
+    - "waiting": its newest run waits (`waiting_on`).
+    - "open": its newest run returned, and the case stays reactive (`ctx.keep_open`) until a deadline.
+    - "sealing": its newest run returned, and the runtime is about to seal it.
+    - "done": sealed. `output` is its result.
+    - "failed": its newest run failed with `error`. It re-runs when something it read changes.
+    - "cancelled": an operator cancelled it. `undos` shows its committed effects being undone.
+
+    `waiting_on` lists the keys (docs/keys.abnf) the newest run read as absent and that are still
+    absent: what has to appear for it to run again. `notes` says what each one is, such as an approval
+    or a step. `due` is why the runtime is about to run it again, if it is. `pending_requests` names the
+    open approvals of the case and of every step, iteration and child under it.
+
+    `held_effects` lists (action, key, why) for the effects of the case and the cases under it that wait:
+    held at the gate (`why` as the engine's `held` view gives it), or committed, no longer declared by a
+    newest run that waits or failed, and held by it until that run completes ("held by a waiting run",
+    "held by a failed run"). `undos` lists (action, effect ID, state) for the effects of the case and the
+    cases under it that an undo or `ctx.undo()` is compensating: "waiting" before its undo is declared,
+    then the compensating effect's state, "confirmed" once undone. `voided` names the steps and
+    iterations an automatic undo voided, which run afresh when reached again.
+
+    `children` describes the steps, iterations and children under the case that have not finished, and
+    `finished_children` counts those that have. `str()` renders it all as text, as `mz-agents why`
+    prints it."""
+
+    workflow: str
+    case_id: str
+    status: CaseStatus
+    sealed: bool
+    latest_run: RunSummary | None
+    waiting_on: list[str]
+    held_effects: list[tuple[str, str, str]]
+    pending_requests: list[str]
+    last_rerun_reason: str
+    due: str | None = None
+    output: Any = None
+    error: str | None = None
+    notes: dict[str, str] = field(default_factory=dict)
+    undos: list[tuple[str, str, str]] = field(default_factory=list)
+    voided: list[str] = field(default_factory=list)
+    children: list[CaseDescription] = field(default_factory=list)
+    finished_children: int = 0
+
+    def __str__(self) -> str:
+        return "\n".join(self._lines(0))
+
+    def _lines(self, depth: int) -> list[str]:
+        pad = "  " * depth
+        run = self.latest_run
+        head = f"{pad}{self.workflow}/{self.case_id}: {self.status}"
+        if run is not None:
+            head += f", run {run.version} on {run.code_version or 'no code version'} ({run.reason})"
+        lines = [head]
+        if self.status == "failed" and self.error:
+            lines.append(f"{pad}  error: {self.error}")
+        if self.status == "done":
+            lines.append(f"{pad}  output: {wire.dumps(self.output)}")
+        for k in self.waiting_on:
+            lines.append(f"{pad}  waits on {self.notes.get(k, k)}")
+        if self.due:
+            lines.append(f"{pad}  runs again now: {self.due}")
+        if depth == 0 and self.pending_requests:
+            lines.append(f"{pad}  asks a person: {', '.join(self.pending_requests)}")
+        for action, key, why in self.held_effects:
+            lines.append(f"{pad}  effect {action} {key}: {why}")
+        for action, eid, state in self.undos:
+            lines.append(f"{pad}  undo of {action} {eid}: {state}")
+        for v in self.voided:
+            lines.append(f"{pad}  voided by an undo, runs afresh when reached: {v}")
+        for c in self.children:
+            lines += c._lines(depth + 1)
+        if self.finished_children:
+            lines.append(f"{pad}  finished under it: {self.finished_children}")
+        return lines
+
+
 class _Cases(Protocol):
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None: ...
 
     def cancel(self, workflow: Workflow | str, case_id: str) -> None: ...
+
+    def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription: ...
 
     def _await_result(self, workflow: str, case_id: str, timeout: timedelta | None) -> CaseResult: ...
 
@@ -116,6 +219,14 @@ class CaseHandle:
     def cancel(self) -> None:
         """Cancels the case, as `Client.cancel`."""
         self._cases.cancel(self.workflow, self.case_id)
+
+    def describe(self) -> CaseDescription:
+        """Where the case stands and what it waits for, the steps and iterations under it included (see
+        CaseDescription). Print it for the text `mz-agents why` shows:
+
+            print(client.case("order_exception", "case-7").describe())
+        """
+        return self._cases.describe(self.workflow, self.case_id)
 
 
 APPROVAL_COLUMNS = "workflow, case_id, step, name, queue, fingerprint, show, material"
@@ -205,6 +316,13 @@ class Client:
         check_case_id(case_id)
         self.conn.execute("INSERT INTO cancels (workflow, case_id, at) VALUES (%s, %s, %s::text::mz_timestamp)",
                           [name_of(workflow), case_id, self._now()])
+
+    def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
+        """Describes a case (see CaseDescription), from one consistent read of the engine. Also
+        `CaseHandle.describe` and `mz-agents why <workflow> <case>`."""
+        check_case_id(case_id)
+        with self.conn.transaction(), self.conn.cursor(row_factory=tuple_row) as cur:
+            return describe_case(cur, name_of(workflow), case_id)
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event named `name` to a case. `payload` is any JSON-able value.
@@ -354,3 +472,204 @@ class Client:
         self.conn.execute("INSERT INTO conflict_resolutions (action, key, effect_id, resolver, at) "
                           "VALUES (%s, %s, %s, %s, %s::text::mz_timestamp)",
                           [action, key, effect_id, resolver, self._now()])
+
+
+# Keys whose absence makes a run wait. A row is waited on only when nothing else is, since a body may
+# read a missing row and go on.
+_AWAITED = ("result:", "outcome:", "after:", "race:", "events:", "input:")
+
+
+def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescription:
+    """Describes a case and the cases under it, from the engine schema `cur` reads (see CaseDescription).
+    `cur` returns tuples and should be in a read transaction, so every query sees one time."""
+
+    def rows(q: str, params: list[Any]) -> list[tuple]:
+        return cur.execute(q, params).fetchall()
+
+    root = (workflow, case_id)
+    below = [(w, c) for w, c in rows("SELECT DISTINCT workflow, case_id FROM ancestors "
+                                     "WHERE anc_workflow = %s AND anc_case = %s ORDER BY 1, 2", [workflow, case_id])]
+    cells = [root, *below]
+    ws, cs = [w for w, _ in cells], [c for _, c in cells]
+    family = "workflow = ANY(%s::text[]) AND case_id = ANY(%s::text[])"
+
+    def mine(found: list[tuple]) -> list[tuple]:
+        want = set(cells)
+        return [r for r in found if (r[0], r[1]) in want]
+
+    runs = {(r[0], r[1]): RunSummary(run_id=r[2], version=r[3], status=r[4], finished=r[5], code_version=r[6],
+                                     reason=r[7], at=int(r[8])) for r in mine(rows(
+        "SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, version, status, finished, code_version, "
+        f"reason, at::text FROM runs WHERE {family} ORDER BY workflow, case_id, version DESC, run_id DESC",
+        [ws, cs]))}
+    outputs = {(r[0], r[1]): (r[2], r[3]) for r in mine(rows(
+        f"SELECT DISTINCT ON (workflow, case_id) workflow, case_id, output, error FROM runs WHERE {family} "
+        "ORDER BY workflow, case_id, version DESC, run_id DESC", [ws, cs]))}
+    exists = {(r[0], r[1]) for r in mine(rows(f"SELECT workflow, case_id FROM cases WHERE {family}", [ws, cs]))}
+    sealed = {(r[0], r[1]): r[2] for r in mine(rows(
+        f"SELECT workflow, case_id, output FROM finished WHERE {family}", [ws, cs]))}
+    cancelled = bool(rows("SELECT 1 FROM cancels WHERE workflow = %s AND case_id = %s", [workflow, case_id]))
+    due = {(r[0], r[1]): r[2] for r in mine(rows(f"SELECT workflow, case_id, reason FROM due WHERE {family}",
+                                                 [ws, cs]))}
+    by_run = {r.run_id: cell for cell, r in runs.items()}
+    absent: dict[tuple[str, str], list[tuple[str, str | None, int | None]]] = {}
+    for run_id, key, ref, fire_at in rows(
+            "SELECT run_id, key, ref, fire_at::text FROM intents WHERE run_id = ANY(%s::text[]) AND kind = 'read' "
+            "AND val IS NULL ORDER BY key", [list(by_run)]):
+        absent.setdefault(by_run[run_id], []).append((key, ref, None if fire_at is None else int(fire_at)))
+    probe = sorted({k for reads in absent.values() for key, ref, _ in reads for k in (key, ref) if k})
+    present = {k for (k,) in rows("SELECT key FROM current WHERE key = ANY(%s::text[])", [probe])}
+
+    approvals: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for w, c, name, queue, fp in mine(rows(
+            f"SELECT workflow, case_id, name, queue, fingerprint FROM approvals WHERE {family} ORDER BY name",
+            [ws, cs])):
+        approvals.setdefault((w, c), []).append((name, queue, fp))
+
+    # What each awaited key is, for the notes.
+    fps = [k.removeprefix("result:") for k in probe if k.startswith("result:") and not k.startswith("result:case:")]
+    requests = {fp: (kind, wire.loads(req)) for fp, kind, req in rows(
+        "SELECT DISTINCT ON (fingerprint) fingerprint, kind, request::text FROM requests "
+        "WHERE fingerprint = ANY(%s::text[]) ORDER BY fingerprint, at DESC", [fps])}
+    declared = {ref: (action, key) for ref, action, key in rows(
+        "SELECT ref, val ->> 'action', val ->> 'key' FROM intents WHERE run_id = ANY(%s::text[]) AND kind = 'effect'",
+        [list(by_run)])}
+    eids = [k.removeprefix("outcome:") for k in probe if k.startswith("outcome:")]
+    states = {e: st for e, st in rows("SELECT effect_id, state FROM effect_state WHERE effect_id = ANY(%s::text[])",
+                                      [eids])}
+    gate = {(a, k): why for a, k, why in rows("SELECT action, key, why FROM held", [])}
+
+    held: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for w, c, action, key, why in mine(rows(
+            "SELECT o.workflow, o.case_id, h.action, h.key, h.why FROM owned o "
+            "JOIN held h ON h.action = o.val ->> 'action' AND h.key = o.val ->> 'key' "
+            "WHERE o.kind = 'effect' AND o.workflow = ANY(%s::text[]) AND o.case_id = ANY(%s::text[]) "
+            "ORDER BY 3, 4", [ws, cs])):
+        held.setdefault((w, c), []).append((action, key, why))
+    for w, c, action, key in mine(rows(
+            "SELECT DISTINCT o.workflow, o.case_id, s.action, s.key FROM owned o "
+            "JOIN effect_state s ON s.effect_id = o.ref "
+            "WHERE o.kind = 'effect' AND o.held AND s.state IN ('admitted', 'attempting', 'confirmed') "
+            "AND o.workflow = ANY(%s::text[]) AND o.case_id = ANY(%s::text[]) ORDER BY 3, 4", [ws, cs])):
+        run = runs.get((w, c))
+        why = "held by a failed run" if run is not None and run.status == "failed" else "held by a waiting run"
+        held.setdefault((w, c), []).append((action, key, why))
+
+    # Undos of the effects this case, or a step or iteration of it, declared, whether or not it still exists.
+    prefix = case_id + "/"
+    effects = [e for (e,) in rows(
+        "SELECT DISTINCT effect_id FROM effect_declarers WHERE (workflow = %s AND case_id = %s) "
+        "OR (root = %s AND substr(case_id, 1, %s) = %s)", [workflow, case_id, workflow, len(prefix), prefix])]
+    effects += [e for (e,) in rows("SELECT DISTINCT ref FROM owned WHERE kind = 'effect' "
+                                   "AND workflow = ANY(%s::text[]) AND case_id = ANY(%s::text[])", [ws, cs])
+                if e not in effects]
+    originals = {e: a for e, a in rows("SELECT effect_id, action FROM effect_state WHERE effect_id = ANY(%s::text[])",
+                                       [effects])}
+    undos: dict[str, tuple[str, str, str]] = {}
+    for (e,) in rows("SELECT case_id FROM cases WHERE workflow LIKE 'undo:%%' AND case_id = ANY(%s::text[])",
+                     [effects]):
+        undos[e] = (originals.get(e, "?"), e, "waiting")
+    for e, state in rows("SELECT compensates, state FROM effect_state WHERE compensates = ANY(%s::text[]) "
+                         "AND state <> 'released' ORDER BY at", [effects]):
+        undos[e] = (originals.get(e, "?"), e, state)
+    voided = [f"{w}/{c}" for w, c in rows(
+        "SELECT v.workflow, v.case_id FROM voided v JOIN derived_workflows d ON d.workflow = v.workflow "
+        "WHERE d.parent = %s AND substr(v.case_id, 1, %s) = %s ORDER BY 2", [workflow, len(prefix), prefix])]
+
+    def note(key: str, fire_at: int | None) -> str:
+        if key.startswith("result:case:"):
+            return f"{_child_label(*parse_key(key).components)}"
+        if key.startswith("result:"):
+            kind, req = requests.get(key.removeprefix("result:"), (None, {}))
+            if kind == "person":
+                return f"approval {req.get('name')!r} in queue {req.get('queue')}"
+            if kind == "tool":
+                return f"tool {req.get('tool')} {wire.dumps(req.get('args'))}"
+            if kind == "model":
+                return f"model {req.get('model')} ({req.get('model_version')})"
+            return f"an answer ({key})"
+        if key.startswith("outcome:"):
+            eid = key.removeprefix("outcome:")
+            action, ekey = declared.get(eid, ("?", "?"))
+            state = states.get(eid)
+            why = state if state not in (None, "released") else gate.get((action, ekey), "not yet admitted")
+            return f"effect {action} {ekey}: {why}"
+        if key.startswith("after:"):
+            name = parse_key(key).components[-1]
+            when = "" if fire_at is None else f" at {_iso(fire_at)}"
+            return f"timer {name}{when}"
+        if key.startswith("events:"):
+            return f"event {parse_key(key).components[-1]!r}"
+        if key.startswith("input:"):
+            return "the case's input"
+        if key.startswith("row:"):
+            rel, rid, col = parse_key(key).components
+            return f"{col} of row {rid} of {rel}"
+        return key
+
+    def one(cell: tuple[str, str]) -> CaseDescription:
+        run = runs.get(cell)
+        is_sealed = cell in sealed
+        if cell == root and cancelled:
+            status: CaseStatus = "cancelled"
+        elif is_sealed:
+            status = "done"
+        elif run is None:
+            status = "new" if cell in exists else "absent"
+        elif run.status == "failed":
+            status = "failed"
+        elif run.status == "pending":
+            status = "waiting"
+        else:
+            status = "sealing" if run.finished else "open"
+        waiting: list[str] = []
+        notes: dict[str, str] = {}
+        if status in ("waiting", "open"):
+            reads = [(k, ref, f) for k, ref, f in absent.get(cell, []) if k not in present]
+            for k, ref, f in reads:
+                if status == "open" and not k.startswith("after:"):
+                    continue
+                if k.startswith("race:"):
+                    if ref is not None and ref not in present:
+                        waiting.append(ref)
+                        notes[ref] = f"{note(ref, None)}, until {_iso(f) if f else 'its timeout'}"
+                elif k.startswith(_AWAITED):
+                    waiting.append(k)
+                    notes[k] = note(k, f)
+            if status == "waiting" and not waiting:
+                for k, _, f in reads:
+                    if k.startswith("row:"):
+                        waiting.append(k)
+                        notes[k] = note(k, f)
+        output, error = outputs.get(cell, (None, None))
+        return CaseDescription(
+            workflow=cell[0], case_id=cell[1], status=status, sealed=is_sealed, latest_run=run,
+            waiting_on=list(dict.fromkeys(waiting)), held_effects=held.get(cell, []),
+            pending_requests=[name for name, _, _ in approvals.get(cell, [])],
+            last_rerun_reason="" if run is None else run.reason, due=None if is_sealed else due.get(cell),
+            output=sealed.get(cell, output if status == "done" else None),
+            error=error if status == "failed" else None, notes=notes)
+
+    top = one(root)
+    kids = [one(c) for c in below]
+    open_kids = [k for k in kids if not k.sealed]
+    return CaseDescription(
+        **{**top.__dict__,
+           "pending_requests": [*top.pending_requests, *(r for k in kids for r in k.pending_requests)],
+           "held_effects": [*top.held_effects, *(h for k in kids for h in k.held_effects)],
+           "undos": list(undos.values()), "voided": voided, "children": open_kids,
+           "finished_children": len(kids) - len(open_kids)})
+
+
+def _child_label(workflow: str, case_id: str) -> str:
+    """A child case as a body names it: a step, an iteration, or a child workflow."""
+    if workflow.endswith(".each"):
+        _, name, index = case_id.rsplit("/", 2)
+        return f"iteration {index} of {name!r} ({workflow}/{case_id})"
+    if "." in workflow:
+        return f"step {workflow.rsplit('.', 1)[1]} ({workflow}/{case_id})"
+    return f"child {workflow}/{case_id}"
+
+
+def _iso(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat(timespec="seconds")
