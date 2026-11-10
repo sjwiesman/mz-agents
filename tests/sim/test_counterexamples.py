@@ -1,7 +1,9 @@
 """The kernel review's counterexamples T1 to T7.
 
 Each test asserts the behavior the kernel should have. The review describes
-each one (`docs/reviews/2026-11-09-kernel-and-api/kernel-review.md`).
+each one (`docs/reviews/2026-11-09-kernel-and-api/kernel-review.md`). A body
+that must stay reactive after it returns, as the review's never-finishing
+steps did, calls `ctx.keep_open`.
 
 One Simulation serves the module, and each test uses its own workflows and case
 IDs.
@@ -9,22 +11,19 @@ IDs.
 
 from __future__ import annotations
 
-import pytest
-
-pytest.skip("ported in 12.8", allow_module_level=True)
-
 from collections.abc import Iterator
 from datetime import timedelta
 
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Action, Ctx, EffectError, EffectUndoneError, Idempotent, Revisit, Workflow, action
+from mz_agents.sdk import Action, Ctx, EffectError, EffectUndoneError, Idempotent, Revisit, Workflow, action, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 
 IDEMPOTENT = Idempotent(ttl=timedelta(hours=1))
+OPEN = timedelta(days=1)
 
 
 class Shipment(BaseModel):
@@ -34,6 +33,41 @@ class Shipment(BaseModel):
 class Pay(BaseModel):
     order_id: str
     amount: int
+
+
+class Decision(BaseModel):
+    ship: bool
+
+
+class Sku(BaseModel):
+    sku: str
+
+
+class Flag(BaseModel):
+    n: int
+
+
+class Link(BaseModel):
+    nxt: str
+
+
+class Pin(BaseModel):
+    v: int
+
+
+class Amount(BaseModel):
+    amount: int
+
+
+decisions = view("k.decisions", key="order_id", row=Decision)
+fin_cases = view("k.fin_cases", key="order_id", row=Sku)
+dl_flags = view("k.dl_flags", key="id", row=Flag)
+chain = view("k.chain", key="id", row=Link)
+pin = view("k.pin", key="id", row=Pin)
+par_flags = view("k.par_flags", key="id", row=Flag)
+amounts = view("k.amounts", key="id", row=Amount)
+und_flags = view("k.und", key="id", row=Decision)
+VIEWS = [decisions, dl_flags, chain, pin, par_flags, amounts, und_flags]
 
 
 @action("wh.ship", key=("order_id",), idempotency=IDEMPOTENT)
@@ -59,11 +93,11 @@ async def recall_all(ctx: Ctx, change: Revisit) -> None:
 
 # T1: a decision flips to ship, away, and back.
 flip = Workflow("flip")
-decisions = flip.view("k.decisions", key="order_id", columns=("ship",))
 
 
-@flip.step
+@flip.run
 async def decide(ctx: Ctx, inp: dict) -> dict:
+    ctx.keep_open(OPEN)
     d = ctx.read(decisions, ctx.key)
     if d is None or not d.ship:
         return {"shipped": False}
@@ -77,30 +111,27 @@ async def decide(ctx: Ctx, inp: dict) -> dict:
     return {"shipped": True}
 
 
-flip.revisit(decide)(recall_all)
+flip.revisit(recall_all)
 
 
 # T2: a case from a relation finishes, then its row is deleted.
-fin = Workflow("fin")
-fin.cases("k.fin_cases", key="order_id", columns=("sku",))
+fin = Workflow("fin", cases=fin_cases)
 
 
-@fin.step
-async def fulfil(ctx: Ctx, row: dict) -> str:
+@fin.run
+async def fulfil(ctx: Ctx, row: Sku) -> str:
     await ctx.act(ship, Shipment(order_id=ctx.key))
-    ctx.finish()
     return "shipped"
 
 
-fin.revisit(fulfil)(recall_all)
+fin.revisit(recall_all)
 
 
 # T3: a run that suspends before reaching a sleep, between two that reach it.
 dl = Workflow("dl")
-dl_flags = dl.view("k.dl_flags", key="id", columns=("n",))
 
 
-@dl.step
+@dl.run
 async def waiter(ctx: Ctx, inp: dict) -> str:
     f = ctx.read(dl_flags, ctx.key)
     if f is not None and f.n > 0:
@@ -111,14 +142,13 @@ async def waiter(ctx: Ctx, inp: dict) -> str:
 
 # T4: a cold chain of data-dependent reads longer than 3 transactions of 8 rounds.
 chain_wf = Workflow("chain")
-chain = chain_wf.view("k.chain", key="id", columns=("nxt",))
 
 
-@chain_wf.step
+@chain_wf.run
 async def walk(ctx: Ctx, inp: dict) -> str:
     k = "0"
     for _ in range(30):
-        k = ctx.read(chain, k).nxt
+        k = ctx.get(chain, k).nxt
     return k
 
 
@@ -126,19 +156,18 @@ async def walk(ctx: Ctx, inp: dict) -> str:
 echo = Workflow("echo")
 
 
-@echo.step
+@echo.run
 async def say(ctx: Ctx, inp: dict) -> dict:
-    ctx.finish()
     return inp
 
 
 parent = Workflow("parent", children=[echo])
-pin = parent.view("k.pin", key="id", columns=("v",))
 
 
-@parent.step
+@parent.run
 async def ask(ctx: Ctx, inp: dict) -> dict:
-    v = ctx.read(pin, ctx.key).v
+    ctx.keep_open(OPEN)
+    v = ctx.get(pin, ctx.key).v
     got = await ctx.child(echo, ctx.key, {"v": v})
     return {"passed": v, "got": got["v"]}
 
@@ -147,21 +176,20 @@ async def ask(ctx: Ctx, inp: dict) -> dict:
 kid = Workflow("kid")
 
 
-@kid.step
+@kid.run
 async def work(ctx: Ctx, inp: dict) -> str:
     await ctx.act(ship, Shipment(order_id=ctx.key))
-    ctx.finish()
     return "ok"
 
 
-kid.revisit(work)(recall_all)
+kid.revisit(recall_all)
 
 par = Workflow("par", children=[kid])
-par_flags = par.view("k.par_flags", key="id", columns=("n",))
 
 
-@par.step
+@par.run
 async def lead(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(OPEN)
     f = ctx.read(par_flags, ctx.key)
     if f is not None and f.n > 0:
         await ctx.approval("go", show={"n": f.n})
@@ -170,12 +198,12 @@ async def lead(ctx: Ctx, inp: dict) -> str:
 
 # T7: an amount is paid, then re-decided.
 amt = Workflow("amt")
-amounts = amt.view("k.amounts", key="id", columns=("amount",))
 
 
-@amt.step
+@amt.run
 async def settle(ctx: Ctx, inp: dict) -> dict:
-    a = ctx.read(amounts, ctx.key).amount
+    ctx.keep_open(OPEN)
+    a = ctx.get(amounts, ctx.key).amount
     try:
         await ctx.act(pay, Pay(order_id=ctx.key, amount=a))
     except EffectError as e:
@@ -183,7 +211,7 @@ async def settle(ctx: Ctx, inp: dict) -> dict:
     return {"paid": a}
 
 
-@amt.revisit(settle)
+@amt.revisit
 async def reverse(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
         ctx.act(unpay, Pay(order_id=e.args.order_id, amount=e.args.amount), compensates=e.effect_id)
@@ -191,25 +219,33 @@ async def reverse(ctx: Ctx, change: Revisit) -> None:
 
 # A shipment whose recall fails for good.
 und = Workflow("und")
-und_flags = und.view("k.und", key="id", columns=("ship",))
 
 
-@und.step
+@und.run
 async def und_decide(ctx: Ctx, inp: dict) -> bool:
-    if ctx.read(und_flags, ctx.key).ship:
+    ctx.keep_open(OPEN)
+    if ctx.get(und_flags, ctx.key).ship:
         await ctx.act(ship, Shipment(order_id=ctx.key))
     return True
 
 
-und.revisit(und_decide)(recall_all)
+und.revisit(recall_all)
 
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(flip, fin, dl, chain_wf, echo, parent, kid, par, amt, und,
-                    actions=[ship, recall, pay, unpay]) as sim:
+                    actions=[ship, recall, pay, unpay], views=VIEWS) as sim:
         sim.model.on(str, "answer")
         yield sim
+
+
+def latest(sim: Simulation, workflow: Workflow, case_id: str) -> tuple:
+    """The (status, output, error) of the case's latest run: what it currently
+    decides, sealed or not."""
+    (row,) = sim._query("SELECT status, output, error FROM latest WHERE workflow = %s AND case_id = %s",
+                          [workflow.name, case_id])
+    return row
 
 
 def applied(sim: Simulation, a: Action, order_id: str) -> list:
@@ -218,7 +254,7 @@ def applied(sim: Simulation, a: Action, order_id: str) -> list:
 
 
 def test_t1_redeclared_after_recall(sim: Simulation) -> None:
-    """Ship, recall, ship again: the second ship happens, or the step learns that
+    """Ship, recall, ship again: the second ship happens, or the body learns that
     the first was undone."""
     sim.table(decisions).insert({"order_id": "o1", "ship": True})
     sim.start(flip, "o1", {})
@@ -228,7 +264,7 @@ def test_t1_redeclared_after_recall(sim: Simulation) -> None:
     assert len(applied(sim, recall, "o1")) == 1
     sim.table(decisions).update("o1", ship=True)
     sim.settle()
-    out = sim.output(flip, "o1", "decide")
+    _, out, _ = latest(sim, flip, "o1")
     assert len(applied(sim, ship, "o1")) == 2 or out.get("error") == "EffectUndoneError", out
 
 
@@ -263,10 +299,10 @@ def test_t5_child_input_mismatch(sim: Simulation) -> None:
     sim.table(pin).insert({"id": "p1", "v": 1})
     sim.start(parent, "p1", {})
     sim.settle()
-    assert sim.output(parent, "p1", "ask") == {"passed": 1, "got": 1}
+    assert latest(sim, parent, "p1")[1] == {"passed": 1, "got": 1}
     sim.table(pin).update("p1", v=2)
     sim.settle()
-    ((status, error),) = sim._query("SELECT status, error FROM latest WHERE workflow = 'parent' AND case_id = 'p1'")
+    status, _, error = latest(sim, parent, "p1")
     assert status == "failed" and "ChildInputMismatchError" in (error or ""), (status, error)
 
 
@@ -321,4 +357,4 @@ def test_t4_cold_chain(sim: Simulation) -> None:
         sim.table(chain).insert({"id": str(i), "nxt": str(i + 1)})
     sim.start(chain_wf, "c4", {})
     sim.settle()
-    assert sim.output(chain_wf, "c4", "walk") == "30"
+    assert sim.output(chain_wf, "c4") == "30"

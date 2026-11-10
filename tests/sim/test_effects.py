@@ -7,10 +7,6 @@ action bodies look up per-ID behavior in OUTCOMES.
 
 from __future__ import annotations
 
-import pytest
-
-pytest.skip("ported in 12.8", allow_module_level=True)
-
 import time
 from collections.abc import Iterator
 from datetime import timedelta
@@ -33,6 +29,7 @@ from mz_agents.sdk import (
     Workflow,
     action,
     tool,
+    view,
 )
 from mz_agents.testing import Simulation
 
@@ -49,11 +46,23 @@ class Args(BaseModel):
     amount: int = 0
 
 
-wf = Workflow("jobs")
-wf.cases("s.jobs", key="id", columns=("mode", "amount"))
-health = wf.view("s.health", key="provider", columns=("healthy",))
-noise = wf.view("s.noise", key="id", columns=("n",))
-ledger = wf.view("s.ledger", key="id", columns=("balance",))
+class Health(BaseModel):
+    healthy: bool
+
+
+class Noise(BaseModel):
+    n: int
+
+
+class Ledger(BaseModel):
+    balance: Decimal
+
+
+jobs = view("s.jobs", key="id", row=Job)
+health = view("s.health", key="provider", row=Health)
+noise = view("s.noise", key="id", row=Noise)
+ledger = view("s.ledger", key="id", row=Ledger)
+wf = Workflow("jobs", cases=jobs)
 
 RETRY = Retry(max_attempts=3, backoff=timedelta(seconds=1))
 
@@ -111,11 +120,9 @@ def reship(args: Reship, idempotency_key: str) -> str: ...
 reships = Workflow("reships")
 
 
-@reships.step
+@reships.run
 async def resend(ctx: Ctx, inp: dict) -> str:
-    tracking = await ctx.act(reship, Reship(order_id=ctx.key))
-    ctx.finish()
-    return tracking
+    return await ctx.act(reship, Reship(order_id=ctx.key))
 
 
 @action("t.window", key=("id",), idempotency=Idempotent(ttl=timedelta(minutes=10)),
@@ -132,12 +139,10 @@ SHARED = {"claim": "shared", "first": "shared-first"}
 SEEN: list[Decimal] = []
 
 
-@wf.step
+@wf.run
 async def go(ctx: Ctx, job: Job) -> object:
     if job.mode == "tool":
-        answer = await ctx.tool(lookup, ctx.key)
-        ctx.finish()
-        return answer
+        return await ctx.tool(lookup, ctx.key)
     if job.mode == "slow":
         ctx.read(noise, "n")  # A premise the effect does not depend on.
     if job.mode == "debit":
@@ -148,9 +153,7 @@ async def go(ctx: Ctx, job: Job) -> object:
     try:
         await ctx.act(ACTIONS[job.mode], Args(id=key, amount=job.amount))
     except EffectError as e:
-        ctx.finish()
         return e.state
-    ctx.finish()
     return "confirmed"
 
 
@@ -170,7 +173,8 @@ def scripted(args: Args, idempotency_key: str) -> None:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(wf, reships, actions=[*ACTIONS.values(), reship], tools=[lookup]) as sim:
+    with Simulation(wf, reships, actions=[*ACTIONS.values(), reship], tools=[lookup],
+                    views=[health, noise, ledger]) as sim:
         for a in (idem, once, window):
             sim.action(a).runs(scripted)
         sim.action(reship).runs(lambda args, key: "TRK-1")
@@ -321,7 +325,7 @@ def test_tool_transport_faults_are_retried(sim: Simulation) -> None:
 
 def test_tool_error_retries_after_expiry(sim: Simulation) -> None:
     """A tool's error result expires after error_retry. The call opens again, and
-    the step re-runs on the new answer."""
+    the body re-runs on the new answer."""
     down = {"tool-expiry"}
 
     def answer(key: str) -> str:
@@ -429,10 +433,9 @@ twin = Workflow("twin")
 def twin_act(args: Args, idempotency_key: str) -> None: ...
 
 
-@twin.step
+@twin.run
 async def twin_go(ctx: Ctx, inp: dict) -> str:
     await ctx.act(twin_act, Args(id=ctx.key))
-    ctx.finish()
     return "ok"
 
 

@@ -6,10 +6,6 @@ four-hour timeout takes eight seconds.
 
 from __future__ import annotations
 
-import pytest
-
-pytest.skip("ported in 12.8", allow_module_level=True)
-
 from collections.abc import Iterator
 import time
 from datetime import UTC, datetime, timedelta
@@ -19,7 +15,7 @@ from pydantic import BaseModel
 
 from examples.refunds import app
 from mz_agents.client import CaseResult
-from mz_agents.sdk import Ctx, ModelError, Workflow, tool
+from mz_agents.sdk import Ctx, ModelError, Workflow, tool, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -28,22 +24,24 @@ pytestmark = pytest.mark.usefixtures("mz")
 napper = Workflow("napper")
 
 
-@napper.step
+@napper.run
 async def nap(ctx: Ctx, inp: dict) -> str:
     await ctx.sleep(timedelta(hours=1), name="nap")
-    ctx.finish()
     return "rested"
 
 
+class AlarmTime(BaseModel):
+    at_ms: int
+
+
+alarm_times = view("alarm.times", key="id", row=AlarmTime)
 alarm = Workflow("alarm")
-alarm_times = alarm.view("alarm.times", key="id", columns=("at_ms",))
 
 
-@alarm.step
+@alarm.run
 async def ring(ctx: Ctx, inp: dict) -> str:
-    when = datetime.fromtimestamp(ctx.read(alarm_times, ctx.key).at_ms / 1000, tz=UTC)
+    when = datetime.fromtimestamp(ctx.get(alarm_times, ctx.key).at_ms / 1000, tz=UTC)
     await ctx.sleep_until(when, name="ring")
-    ctx.finish()
     return "rang"
 
 
@@ -54,8 +52,9 @@ def status(tracking_no: str) -> str: ...
 watch = Workflow("watch")
 
 
-@watch.step
+@watch.run
 async def poll(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(timedelta(days=1))  # Stays reactive, so the answer is refreshed.
     answer = await ctx.tool(status, inp["tracking_no"], fresh_for=timedelta(hours=2))
     ctx.log("tracked", status=answer)
     return answer
@@ -68,12 +67,11 @@ class Verdict(BaseModel):
 asker = Workflow("asker")
 
 
-@asker.step
+@asker.run
 async def ask(ctx: Ctx, inp: dict) -> str:
     try:
         await ctx.model("Is it fine?", output=Verdict)
     except ModelError as e:
-        ctx.finish()
         return f"model failed: {e}"
     return "answered"
 
@@ -89,7 +87,7 @@ def unavailable(request: object) -> Verdict:
 def sim() -> Iterator[Simulation]:
     with Simulation(app.wf, app.fraud_review, napper, alarm, watch, asker,
                     actions=[app.refund, app.reship, app.send_email], tools=[app.track, status],
-                    time_scale=1800) as sim:
+                    views=[app.orders, app.payments, app.policy, app.signals, alarm_times], time_scale=1800) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
         sim.model.on(app.Intent, app.Intent(kind="damaged", claims=["broken"]))
         sim.model.on(str, "Thanks for writing in.")
@@ -117,12 +115,18 @@ def remedy(sim: Simulation, case_id: str) -> str | None:
     return None if res is None else res.output["kind"]
 
 
+def asked_by(sim: Simulation, case_id: str) -> list:
+    """The case's open refund approvals, which its `choose` step asks: a step
+    runs as a child case whose ID starts with `<case>/`."""
+    return [a for a in sim.approvals("refunds") if a.case_id.startswith(f"{case_id}/")]
+
+
 def ask_for_approval(sim: Simulation, case_id: str, order_id: str) -> None:
     sim.model.on(app.Remedy, app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
     order(sim, order_id)
     ticket(sim, case_id, order_id)
     sim.settle()
-    assert [a.case_id for a in sim.approvals("refunds")].count(case_id) == 1
+    assert len(asked_by(sim, case_id)) == 1
 
 
 def test_an_unanswered_approval_times_out(sim: Simulation) -> None:
@@ -132,8 +136,8 @@ def test_an_unanswered_approval_times_out(sim: Simulation) -> None:
 
 
 def test_a_rerun_keeps_the_approval_deadline(sim: Simulation) -> None:
-    """The deadline is fixed when the step first asks. A re-run that asks again,
-    because something else it read changed, does not move it."""
+    """The deadline is fixed when the `choose` step first asks. A re-run that asks
+    again, because something else it read changed, does not move it."""
     ask_for_approval(sim, "rerun", "o-rerun")
     sim.advance(timedelta(hours=2))
     sim.table(app.policy).update(None, fraud_review_over_cents=200000)  # Read by the asking step.
@@ -149,7 +153,7 @@ def test_a_rerun_keeps_the_approval_deadline(sim: Simulation) -> None:
 def test_a_reviewer_can_reject_or_edit(sim: Simulation, answer: dict, kind: str, refunds: list[int]) -> None:
     case = answer["outcome"]
     ask_for_approval(sim, case, f"o-{case}")
-    (request,) = [a for a in sim.approvals("refunds") if a.case_id == case]
+    (request,) = asked_by(sim, case)
     sim.respond(request, **answer)
     sim.advance(timedelta(minutes=1))
     assert refunded(sim, f"o-{case}") == refunds
@@ -202,11 +206,12 @@ def test_handle_send_and_cancel(sim: Simulation) -> None:
 
 
 def test_time_scale_parameter() -> None:
-    """A one-hour sleep at time_scale=3600 takes about a second."""
-    with Simulation(napper, time_scale=3600) as sim:
+    """A one-hour sleep at time_scale=1800 takes about two seconds. Logical time
+    trails the wall clock by about half a second, and settling adds a few."""
+    with Simulation(napper, time_scale=1800) as sim:
         began = time.monotonic()
-        assert sim.start(napper, "fast").result(timedelta(seconds=5)) == CaseResult("done", "rested")
-        assert time.monotonic() - began < 5
+        assert sim.start(napper, "fast").result(timedelta(seconds=10)) == CaseResult("done", "rested")
+        assert 1 < time.monotonic() - began < 6
 
 
 def test_sleep_until_moves_with_its_data(sim: Simulation) -> None:
@@ -233,13 +238,13 @@ def test_fresh_for_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation) ->
     assert len(sim.tool(status).calls()) >= 2  # Refetched once the answer expired.
     STATUS["T1"] = "delivered"
     sim.advance(timedelta(hours=2))
-    assert sim.output(watch, "w-1", "poll") == "delivered"
+    assert sim._query("SELECT output FROM latest WHERE workflow = 'watch' AND case_id = 'w-1'") == [("delivered",)]
     logged = [r[0] for r in sim.conn.execute(
         "SELECT fields ->> 'status' FROM logs WHERE case_id = 'w-1' AND msg = 'tracked' ORDER BY at").fetchall()]
     assert logged == ["in_transit", "delivered"]  # The same answer re-ran nothing.
 
 
-def test_a_model_failure_reaches_the_step(sim: Simulation) -> None:
+def test_a_model_failure_reaches_the_body(sim: Simulation) -> None:
     sim.start(asker, "a-1")
     sim.settle()
     out = sim.result(asker, "a-1").output

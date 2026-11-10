@@ -6,10 +6,6 @@ also checks that maintenance never changes an outcome.
 
 from __future__ import annotations
 
-import pytest
-
-pytest.skip("ported in 12.8", allow_module_level=True)
-
 import json
 import time
 from collections.abc import Callable, Iterator
@@ -27,11 +23,14 @@ from mz_agents.sdk import (
     Revisit,
     Workflow,
     action,
+    view,
 )
 from mz_agents.runtime.sealer import Sealer
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
+
+OPEN = timedelta(days=1)
 
 
 class Order(BaseModel):
@@ -47,9 +46,21 @@ class Recall(BaseModel):
     order_id: str
 
 
-shipping = Workflow("shipping")
-shipping.cases("ship.orders", key="order_id", columns=("sku",))
-decisions = shipping.view("ship.decisions", key="order_id", columns=("ship",))
+class Decision(BaseModel):
+    ship: bool
+
+
+class Flag(BaseModel):
+    n: int
+
+
+ship_orders = view("ship.orders", key="order_id", row=Order)
+decisions = view("ship.decisions", key="order_id", row=Decision)
+flags = view("f.flags", key="id", row=Flag)
+pool_wants = view("pool.wants", key="case_id", row=Decision)
+dispatch_flags = view("d.flags", key="id", row=Flag)
+
+shipping = Workflow("shipping", cases=ship_orders)
 
 
 @action("wh.ship", key=("order_id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
@@ -60,8 +71,9 @@ def ship(args: Shipment, idempotency_key: str) -> None: ...
 def recall(args: Recall, idempotency_key: str) -> None: ...
 
 
-@shipping.step
+@shipping.run
 async def decide(ctx: Ctx, order: Order) -> dict:
+    ctx.keep_open(OPEN)
     d = ctx.read(decisions, ctx.key)
     if d is None or not d.ship:
         return {"shipped": False}
@@ -72,7 +84,7 @@ async def decide(ctx: Ctx, order: Order) -> dict:
     return {"shipped": True}
 
 
-@shipping.revisit(decide)
+@shipping.revisit
 async def undo(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
         if e.action == ship.name:
@@ -90,35 +102,34 @@ errand = Workflow("errand")
 def post(args: Errand, idempotency_key: str) -> None: ...
 
 
-@errand.step
+@errand.run
 def run(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(OPEN)
     ctx.act(post, Errand(id=ctx.key))
     return "posted"
 
 
-# A step that finishes on the flag it read. `during_run` hooks run inside the step's
+# A body that returns the flag it read. `during_run` hooks run inside its
 # invocation, after its read and before the runtime records it.
 flagged = Workflow("flagged")
-flags = flagged.view("f.flags", key="id", columns=("n",))
 during_run: list[Callable[[], None]] = []
 
 
-@flagged.step
+@flagged.run
 def finish_on_flag(ctx: Ctx, inp: dict) -> dict:
-    n = ctx.read(flags, ctx.key).n
+    n = ctx.get(flags, ctx.key).n
     while during_run:
         during_run.pop()()
-    ctx.finish()
     return {"flag": n}
 
 
 # Two cases that ship one shared order: equal args, so one effect with two owners.
 pool = Workflow("pool")
-pool_wants = pool.view("pool.wants", key="case_id", columns=("ship",))
 
 
-@pool.step
+@pool.run
 async def share(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(OPEN)
     w = ctx.read(pool_wants, ctx.key)
     if w is None or not w.ship:
         return "kept back"
@@ -126,7 +137,7 @@ async def share(ctx: Ctx, inp: dict) -> str:
     return "shipped"
 
 
-@pool.revisit(share)
+@pool.revisit
 async def unshare(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
         ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
@@ -137,19 +148,18 @@ async def unshare(ctx: Ctx, change: Revisit) -> None:
 courier = Workflow("courier")
 
 
-@courier.step
+@courier.run
 async def deliver(ctx: Ctx, inp: dict) -> str:
     await ctx.act(post, Errand(id=ctx.key))
-    ctx.finish()
     return "delivered"
 
 
 dispatch = Workflow("dispatch", children=[courier])
-dispatch_flags = dispatch.view("d.flags", key="id", columns=("n",))
 
 
-@dispatch.step
+@dispatch.run
 async def send(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(OPEN)
     f = ctx.read(dispatch_flags, ctx.key)
     if f is not None and f.n > 0:
         await ctx.approval("go", show={"n": f.n})
@@ -160,7 +170,7 @@ async def send(ctx: Ctx, inp: dict) -> str:
 brittle = Workflow("brittle")
 
 
-@brittle.step
+@brittle.run
 async def crack(ctx: Ctx, inp: dict) -> str:
     raise RuntimeError("cracked")
 
@@ -168,7 +178,7 @@ async def crack(ctx: Ctx, inp: dict) -> str:
 careful = Workflow("careful", children=[brittle])
 
 
-@careful.step
+@careful.run
 async def lean(ctx: Ctx, inp: dict) -> str:
     return await ctx.child(brittle, ctx.key, {})
 
@@ -178,25 +188,22 @@ async def lean(ctx: Ctx, inp: dict) -> str:
 slow = Workflow("slow")
 
 
-@slow.step
+@slow.run
 async def wait_for_ok(ctx: Ctx, inp: dict) -> str:
     await ctx.approval("ok", show={"case": ctx.key})
     await ctx.act(ship, Shipment(order_id=ctx.key, sku="late"))
-    ctx.finish()
     return "shipped late"
 
 
 impatient = Workflow("impatient", children=[slow])
 
 
-@impatient.step
+@impatient.run
 async def ask_slow(ctx: Ctx, inp: dict) -> str:
     try:
-        out = await ctx.child(slow, ctx.key, {}, timeout=timedelta(hours=1))
+        return await ctx.child(slow, ctx.key, {}, timeout=timedelta(hours=1))
     except ChildTimeoutError:
-        out = "timed out"
-    ctx.finish()
-    return out
+        return "timed out"
 
 
 @pytest.fixture(scope="module")
@@ -204,6 +211,8 @@ def sim() -> Iterator[Simulation]:
     with Simulation(app.wf, app.fraud_review, shipping, errand, flagged, pool, courier, dispatch, brittle, careful,
                     slow, impatient,
                     actions=[app.refund, app.reship, app.send_email, ship, recall, post], tools=[app.track],
+                    views=[app.orders, app.payments, app.policy, app.signals, decisions, flags, pool_wants,
+                           dispatch_flags],
                     maintenance_every=timedelta(seconds=0.3)) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
         sim.model.on(app.Intent, app.Intent(kind="damaged", claims=["broken"]))
@@ -221,6 +230,18 @@ def ticket(sim: Simulation, case_id: str, order_id: str) -> None:
                               "channel": "email", "body": "it arrived broken"})
 
 
+def latest_output(sim: Simulation, workflow: Workflow, case_id: str) -> object:
+    """The output of the case's latest run: what it currently decides, sealed or not."""
+    rows = sim._query("SELECT output FROM latest WHERE workflow = %s AND case_id = %s", [workflow.name, case_id])
+    return rows[0][0] if rows else None
+
+
+def asked_by(sim: Simulation, case_id: str, queue: str | None = None) -> list:
+    """The open approvals of the case, including those its steps asked: a step
+    runs as a child case whose ID starts with `<case>/`."""
+    return [a for a in sim.approvals(queue) if a.case_id == case_id or a.case_id.startswith(f"{case_id}/")]
+
+
 def shipped(sim: Simulation, a: object, order_id: str) -> list[str]:
     return [k for args, k, ok in sim.action(a).log if args.order_id == order_id and ok]
 
@@ -234,7 +255,7 @@ def test_revisit_compensates_an_effect_the_step_no_longer_wants(sim: Simulation)
     sim.table(decisions).update("s-1", ship=False)
     sim.settle()
     assert len(shipped(sim, recall, "s-1")) == 1 and len(shipped(sim, ship, "s-1")) == 1
-    assert sim.output(shipping, "s-1", "decide") == {"shipped": False}
+    assert latest_output(sim, shipping, "s-1") == {"shipped": False}
 
 
 def test_shared_effect_not_orphaned_while_another_case_declares_it(sim: Simulation) -> None:
@@ -249,7 +270,7 @@ def test_shared_effect_not_orphaned_while_another_case_declares_it(sim: Simulati
 
     sim.table(pool_wants).update("c1", ship=False)
     sim.settle()
-    assert sim.output(pool, "c1", "share") == "kept back"
+    assert latest_output(sim, pool, "c1") == "kept back"
     assert shipped(sim, recall, "o9") == []
 
     sim.table(pool_wants).update("c2", ship=False)
@@ -270,7 +291,7 @@ def test_child_effect_held_while_parent_redecides(sim: Simulation) -> None:
 
     sim.table(dispatch_flags).update("p15", n=1)
     sim.settle()
-    assert sim._query("SELECT step FROM unsettled WHERE workflow = 'courier' AND case_id = 'p15'") == [("deliver",)]
+    assert sim._query("SELECT step FROM unsettled WHERE workflow = 'courier' AND case_id = 'p15'") == [("run",)]
     sim.advance(timedelta(hours=2))
     assert posted() == []
     assert ("held by a re-deciding owner",) in sim._query("SELECT why FROM held WHERE action = 'errand.post'")
@@ -279,7 +300,7 @@ def test_child_effect_held_while_parent_redecides(sim: Simulation) -> None:
     sim.respond(request, "approved")
     sim.settle()
     assert len(posted()) == 1
-    assert sim.output(dispatch, "p15", "send") == "delivered"
+    assert latest_output(sim, dispatch, "p15") == "delivered"
 
 
 def test_child_failure_raises(sim: Simulation) -> None:
@@ -316,7 +337,7 @@ def test_approval_is_a_request(sim: Simulation) -> None:
     sim.settle()
     (req,) = [a for a in sim.approvals() if a.case_id == "p16"]
     assert sim._query("SELECT kind FROM requests WHERE fingerprint = %s", [req.fingerprint]) == [("person",)]
-    assert (req.step, req.name, req.show) == ("send", "go", {"n": 1})
+    assert (req.step, req.name, req.show) == ("run", "go", {"n": 1})
 
 
 def test_cancel_withdraws_an_effect_before_admission(sim: Simulation) -> None:
@@ -329,7 +350,7 @@ def test_cancel_withdraws_an_effect_before_admission(sim: Simulation) -> None:
 
 def test_a_failed_step_reruns_when_its_input_appears(sim: Simulation) -> None:
     sim.model.on(app.Remedy, app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
-    ticket(sim, "late-order", "o-late")  # triage needs the order row, which is not there yet.
+    ticket(sim, "late-order", "o-late")  # The triage step needs the order row, which is not there yet.
     sim.settle()
     assert sim.result(app.wf, "late-order").status == "failed"
 
@@ -345,7 +366,7 @@ def test_a_restart_loses_nothing_and_repeats_nothing(sim: Simulation) -> None:
     ticket(sim, "restart", "o-restart")
     sim.settle()
     decided = len(sim.model.calls(app.Remedy))
-    (request,) = [a for a in sim.approvals("refunds") if a.case_id == "restart"]
+    (request,) = asked_by(sim, "restart", "refunds")
 
     sim.restart()
     sim.respond(request, "approved")
@@ -385,8 +406,8 @@ def test_a_restart_recovers_effects_left_mid_flight(sim: Simulation) -> None:
 
 
 def test_finish_over_stale_read_reruns(sim: Simulation) -> None:
-    """A finishing run whose read changed before it was recorded does not end the
-    case. The step re-runs on the new value, and that run's output is the result."""
+    """A returning run whose read changed before it was recorded does not end the
+    case. The body re-runs on the new value, and that run's output is the result."""
     sim.table(flags).insert({"id": "s1", "n": 1})
     during_run.append(lambda: sim.table(flags).update("s1", n=2))
     sim.start(flagged, "s1")
@@ -422,7 +443,7 @@ def test_seal_recovered_after_restart(sim: Simulation, monkeypatch: pytest.Monke
 
 
 def test_maintenance_runs(sim: Simulation) -> None:
-    """The scenarios above re-ran steps, so maintenance had superseded runs to delete."""
+    """The scenarios above re-ran bodies, so maintenance had superseded runs to delete."""
     deadline = time.monotonic() + 10
     while sim.conn.execute("SELECT count(*) FROM stale_runs").fetchone()[0] > 0:
         assert time.monotonic() < deadline, "maintenance did not delete the superseded runs"
