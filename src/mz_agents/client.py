@@ -175,7 +175,7 @@ class Client:
         To start a case of a workflow with a case relation, insert a row into
         that relation instead, and use `case` for its handle."""
         check_case_id(case_id)
-        # None is SQL NULL, so the case has no input key at all, rather than one holding JSON null.
+        # None is SQL NULL. The case's `input:` key then holds JSON null.
         self.conn.execute("INSERT INTO started (workflow, case_id, input, at) VALUES (%s, %s, %s::jsonb, "
                           "%s::text::mz_timestamp)",
                           [name_of(workflow), case_id, None if input is None else wire.dumps(to_json(input)),

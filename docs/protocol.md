@@ -489,7 +489,7 @@ change S5).
 | Key | Value when present | Absent when | Read by |
 |---|---|---|---|
 | `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.get`; the body input of a case from a relation |
-| `input:<wf>/<case>` | The `input` a parent or `client.start` gave | Case not started from code or a parent | The body input of child and started cases |
+| `input:<wf>/<case>` | The `input` a parent or `client.start` gave, JSON null when none was given | No such case at `read_at` | The body input of child and started cases |
 | `result:<fp>` | `{"result": ..., "error": ...}`, plus `"digest"` for a keyed call (§7.1) | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "voided" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `voided`: the same, for a step seal an automatic undo voided. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child`, `ctx.step` |
 | `after:<wf>/<case>/run/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.keep_open`, `ctx.until(timeout=)` |
@@ -504,7 +504,12 @@ request carries no separate input field:
 
 - A workflow with a `cases` relation reads `row:<cases.relation>/<case>/<col>` for
   every declared case column, and receives them as one typed row.
-- A child or started case reads `input:<wf>/<case>`.
+- A child or started case reads `input:<wf>/<case>`, and receives None when it
+  holds JSON null.
+
+Every live case has its input keys, so absent input keys mean the case is not
+visible at the run's `read_at`. The body then does not run: the run is `pending`
+with the input reads alone, so the keys appearing re-runs it.
 
 **Reading a row.** `ctx.read(view, id, fields=(f1, f2))` reads one key per field.
 If every field is absent, it returns `None`. Otherwise it returns the view's row

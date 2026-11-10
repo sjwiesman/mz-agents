@@ -63,17 +63,22 @@ def _drive(coro: Coroutine) -> Any:
 
 def _input(ctx: Ctx, wf: Workflow) -> Any:
     """The body's input: the case row, every column of the `cases` view, or the
-    case's `input:` key. None when there is none."""
+    case's `input:` key, which is JSON null for a case given no input (None).
+    Raises Suspend while the row or key is absent: the case is not visible at
+    the run's `read_at`, so the body waits for it rather than running on
+    nothing. The probe records the read, so the key appearing re-runs it."""
     if wf.cases is not None:
         cols = wf.cases.columns
         vals = ctx._probe([row_key(wf.cases.relation, ctx.key, c) for c in cols])
         if all(v is _ABSENT for v in vals):
-            return None
+            raise Suspend()
         val = {c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals)}
     else:
         (val,) = ctx._probe([input_key(wf.name, ctx.key)])
-    if val is _ABSENT:
-        return None
+        if val is _ABSENT:
+            raise Suspend()
+        if val is None:
+            return None
     ctx._input_json = val
     return from_json(wf.input_type, val)
 

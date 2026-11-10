@@ -29,6 +29,7 @@ from mz_agents.runtime.endpoints import EndpointClient
 MAX_ROUNDS = 16  # `needs` rounds of one dry invocation.
 MAX_PASSES = 8  # Dry invocations of one case, each with the results of the steps it awaits that would finish.
 MAX_DEPTH = 16  # Nesting of steps and iterations under a root case.
+UNREAD = object()  # A case input `diff` reads from `current`, as the case's first run would.
 
 
 class RolloutRefused(Exception):
@@ -249,13 +250,13 @@ class _Planner:
         raise RuntimeError(f"{wf}/{case_id}: read more than {MAX_ROUNDS} rounds of keys")
 
     async def diff(self, wf: str, case_id: str, inp: Any, d: CaseDiff, depth: int = 0) -> InvokeResponse | None:
-        """Dry-runs one case and the steps and iterations it declares, adding what changes to `d`. Returns
-        the case's last dry response."""
+        """Dry-runs one case and the steps and iterations it declares, adding what changes to `d`. `inp` is
+        the input its parent declares, or UNREAD for a root case. Returns the case's last dry response."""
         if depth > MAX_DEPTH:
             raise RuntimeError(f"{wf}/{case_id}: steps nested more than {MAX_DEPTH} deep")
         cell = self.cells.get((wf, case_id), _Cell())
         values, absent = dict(cell.values), set(cell.absent)
-        if cell.run_id is None and inp is not None:
+        if cell.run_id is None and inp is not UNREAD:
             values[input_key(wf, case_id)] = inp
         vkey = version_key(wf, case_id)
         absent.discard(vkey)
@@ -420,7 +421,7 @@ async def plan_rollout(conn: psycopg.AsyncConnection, endpoint: EndpointClient |
     await planner.load()
     for case_id in roots:
         d = CaseDiff(workflow=workflow, case_id=case_id)
-        await planner.diff(workflow, case_id, None, d)
+        await planner.diff(workflow, case_id, UNREAD, d)
         plan._add(d)
     return plan
 

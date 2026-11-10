@@ -169,6 +169,35 @@ def test_user_error_fails_with_reads_only() -> None:
     assert keys(res) == [input_key("w", "c1"), k]
 
 
+def test_absent_input_suspends_without_running_the_body() -> None:
+    """An absent `input:` key means the case is not visible at `read_at`. The
+    body does not run on nothing: the run is pending with the input read alone,
+    so no child is declared from a missing input."""
+    ran: list[Any] = []
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ran.append(inp)
+        return await ctx.child("kid", "k", {"from": inp})
+
+    ep = build(root)
+    req = InvokeRequest(
+        protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
+        step="run", reason="test", read_at=T0, snapshot=Snapshot(absent=[input_key("w", "c1")]), timers={},
+        models={"default": "m1"})
+    res = handle_invoke(ep, req)
+    assert verify_invoke(ep.manifest(), req, res) == []
+    assert res.status == "pending" and keys(res) == [input_key("w", "c1")]
+    assert res.children == [] and res.effects == [] and ran == []
+
+
+def test_null_input_is_none() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return {"inp": inp}
+
+    res = invoke(build(root), values={input_key("w", "c1"): None})
+    assert res.status == "done" and res.output == {"inp": None}
+
+
 def test_awaiting_foreign_io_fails() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         await asyncio.sleep(0)

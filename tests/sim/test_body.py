@@ -7,12 +7,14 @@ IDs.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from datetime import timedelta
 
 import pytest
 from pydantic import BaseModel
 
+from mz_agents.runtime.invoker import Invoker
 from mz_agents.sdk import Ctx, Workflow, action, view
 from mz_agents.testing import Simulation
 
@@ -154,7 +156,22 @@ async def outer_body(ctx: Ctx, inp: dict) -> str:
     return turns.state
 
 
-WORKFLOWS = [sealer, fixed, stepper, shipper, chat, outer]
+# Hands its input to a step, so a body run on a missing input would declare a
+# step of None.
+echo = Workflow("echo")
+
+
+@echo.step
+async def copy(ctx: Ctx, v: dict | None) -> dict | None:
+    return v
+
+
+@echo.run
+async def echo_body(ctx: Ctx, inp: dict | None) -> dict | None:
+    return await ctx.step(copy, inp)
+
+
+WORKFLOWS = [sealer, fixed, stepper, shipper, chat, outer, echo]
 
 
 @pytest.fixture(scope="module")
@@ -346,3 +363,26 @@ def test_deploy_serves_a_second_version(mz: str) -> None:
 def latest_output(sim: Simulation, workflow: str, case_id: str) -> object:
     rows = sim._query("SELECT output FROM latest WHERE workflow = %s AND case_id = %s", [workflow, case_id])
     return rows[0][0] if rows else None
+
+
+def test_a_run_that_cannot_see_its_case_waits_for_its_input(sim: Simulation) -> None:
+    """A run whose `read_at` precedes its case, as when the case's due row
+    reaches the runtime before a read sees the case, records a pending run that
+    reads the absent input and declares nothing. The case appearing re-runs it
+    on its input."""
+    r = sim.runtime
+    invoker = Invoker(r.db, r.pool, r.registry, r.models)
+    asyncio.run_coroutine_threadsafe(invoker.handle(("echo", "v1", "run", "new case")), sim._loop).result(30)
+    assert sim._query("SELECT status FROM runs WHERE workflow = 'echo' AND case_id = 'v1'") == [("pending",)]
+    assert sim._query("SELECT i.kind, i.key, i.val FROM intents i JOIN runs r USING (run_id) "
+                      "WHERE r.workflow = 'echo' AND r.case_id = 'v1' ORDER BY 2") \
+        == [("read", "input:echo/v1", None), ("read", "version:echo/v1", None)]
+
+    assert sim.start(echo, "v1", {"v": 1}).result(WAIT).output == {"v": 1}
+    assert sim._query("SELECT DISTINCT i.val -> 'input' FROM intents i JOIN runs r USING (run_id) "
+                      "WHERE r.workflow = 'echo' AND r.case_id = 'v1' AND i.kind = 'child'") == [({"args": [{"v": 1}]},)]
+
+
+def test_a_case_started_without_input_runs_on_none(sim: Simulation) -> None:
+    assert sim.start(echo, "v2").result(WAIT).output is None
+    assert sim._query("SELECT val FROM current WHERE key = 'input:echo/v2'") == [(None,)]

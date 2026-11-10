@@ -4,12 +4,12 @@
 
 -- User relations and case inputs as `row:` and `input:` keys. The generated
 -- arms read one column of one relation each, and a SQL NULL column is present
--- as JSON null.
+-- as JSON null. Every live case has an `input:` key, JSON null when it was
+-- given no input, so an absent key means the case does not exist yet.
 CREATE VIEW world AS
 /*@WORLD_ARMS@*/
-          SELECT 'input:' || ESC(workflow) || '/' || ESC(case_id) AS key, input AS val
-          FROM cases
-          WHERE input IS NOT NULL;
+          SELECT 'input:' || ESC(workflow) || '/' || ESC(case_id) AS key, coalesce(input, 'null'::jsonb) AS val
+          FROM cases;
 
 -- (action, key) pairs held by an effect whose reservation was not released and
 -- that was not compensated. Only one effect can hold a key, and it keeps it until

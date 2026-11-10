@@ -65,7 +65,7 @@ def test_started_case_input_key(engine: Engine, ns: str, value: object) -> None:
     case = f"{ns}-p"
     with Client(engine.url, engine.schema) as client:
         client.start("price_check", case, value)
-    assert engine.current(input_key("price_check", case)) == (ABSENT if value is None else value)
+    assert engine.current(input_key("price_check", case)) == value  # No input is present JSON null.
     assert engine.due(case) == {(case, "run"): "new case"}
 
 

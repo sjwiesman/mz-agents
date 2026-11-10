@@ -319,3 +319,15 @@ Every case a rollout touches has one defined code version, and every run reads i
   `latest`, `intents`, `owned`, `seal_state`, `voided`, `requests`,
   `key_holders`, `ancestors`, `effect_state`, `undo_actions`,
   `revisit_handlers` and `current`.
+
+### D13. Every live case has an input key (done)
+
+A body never runs on an input it cannot see.
+
+- **`world`** emits `input:<wf>/<case>` for every row of `cases`, JSON null for
+  a case given no input. The key is absent only while the case is not in
+  `cases` at the run's `read_at`.
+- **The SDK suspends on absent input.** A run whose `input:` key, or every
+  case-relation column, is absent ends `pending` with those reads alone. It
+  declares nothing, so no child or effect is declared from a missing input,
+  and the key appearing rolls the run back.
