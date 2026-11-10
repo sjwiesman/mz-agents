@@ -8,36 +8,43 @@ Seven scenarios from one support-system domain (`README.md`), implemented in eac
 |---|---|---|
 | Temporal | `temporalio` 1.35.0 | All seven scenarios ran against stubbed services, on the local dev server and the time-skipping test server |
 | mz-agents | this repo | All seven ran in `Simulation` against a local Materialize with the real engine and runtime, including a 200-page S6 run with a restart and an S1 run with a lost `/act` response |
+| mz-agents, one body | this repo | S1 to S8 run in `Simulation` as `tests/examples/test_comparisons.py`, which asserts each scenario's outcome |
 | Restate | `restate-sdk` 1.5.0 | Import-checked and lint-clean, and the registration manifest builds. Not run against a server. |
 | DBOS | `dbos` 3.4.0 | Import-checked and lint-clean. Not run against Postgres. |
 
 ## Scores
 
-Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does not provide).
+Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does not provide). The last column is mz-agents after its one-body API (`@wf.run`, settled steps, `ctx.keep_open`, `ctx.until`, `ctx.each`, `undo=` and `ctx.undo()`). `mz_agents/NOTES.md` has the detail behind it, and the sections below describe the first mz-agents column.
 
-| Scenario | Temporal | Restate | DBOS | mz-agents |
-|---|---|---|---|---|
-| S1 refund with approval | 2 | 2 | **1** | 2 |
-| S2 react to a chargeback | 4 | 4 | 4 | **2** |
-| S3 wait for a data condition | 3 | 3 | 3 | **2** |
-| S4 shared review, deduplicated refund | 4 | 2 | 2 | 2 |
-| S5 agent loop with tools | 2 | **1** | 2 | 3 |
-| S6 200-page accumulation | 2 | **1** | **1** | 3 |
-| S7 saga across three bookings | 2 | 2 | **1** | 3 |
+| Scenario | Temporal | Restate | DBOS | mz-agents | mz-agents, one body |
+|---|---|---|---|---|---|
+| S1 refund with approval | 2 | 2 | **1** | 2 | **1** |
+| S2 react to a chargeback | 4 | 4 | 4 | **2** | **2** |
+| S3 wait for a data condition | 3 | 3 | 3 | 2 | **1** |
+| S4 shared review, deduplicated refund | 4 | 2 | 2 | 2 | 2 |
+| S5 agent loop with tools | 2 | **1** | 2 | 3 | 2 |
+| S6 200-page accumulation | 2 | **1** | **1** | 3 | 3 |
+| S7 saga across three bookings | 2 | 2 | **1** | 3 | **1** |
+| S8 code change, 1,000 waiting | 4† | 4† | 3† | not scored | 3 |
+
+† Estimated from each framework's documentation by the API review (`docs/reviews/2026-11-09-kernel-and-api/api-review.md`). No S8 implementation exists for these frameworks yet.
+
+mz-agents scores S8 at 3 because a rollout reaches only cases whose runs read their assigned version, which happens only while two versions serve the workflow. Cases started on a single endpoint ignore it, so the author must keep the previous version serving beside the live one.
 
 Lines of code, excluding imports and blank lines:
 
-| Scenario | Temporal* | Restate | DBOS | mz-agents |
-|---|---|---|---|---|
-| S1 | 96 | 82 | 74 | 96 |
-| S2 | 165 | 144 | 127 | **64** |
-| S3 | 58 | 36 | 39 | 40 |
-| S4 | 126 | 72 | 56 | **48** |
-| S5 | 92 | **34** | 42 | 53 |
-| S6 | 58 | 32 | **20** | 32 |
-| S7 | 65 | 47 | **34** | 73 |
+| Scenario | Temporal* | Restate | DBOS | mz-agents | mz-agents, one body |
+|---|---|---|---|---|---|
+| S1 | 96 | 82 | 74 | 96 | 82 |
+| S2 | 165 | 144 | 127 | 64 | **28** |
+| S3 | 58 | 36 | 39 | 40 | **25** |
+| S4 | 126 | 72 | 56 | 48 | **29** |
+| S5 | 92 | **34** | 42 | 53 | 38 |
+| S6 | 58 | 32 | **20** | 32 | 31 |
+| S7 | 65 | 47 | **34** | 73 | 39 |
+| S8 | | | | | 19 |
 
-\* Temporal's counts include comments and docstrings. The others exclude them. Shared wiring is not included: Temporal 92, DBOS 30, mz-agents 28, and Restate's `app.py`.
+\* Temporal's counts include comments and docstrings. The others exclude them. Shared wiring is not included: Temporal 92, DBOS 30, mz-agents 28 (one body: 31), and Restate's `app.py`. The one-body S1 holds the views, actions, mail templates and helpers that S2, S4 and S8 reuse.
 
 ## The shape of the result
 

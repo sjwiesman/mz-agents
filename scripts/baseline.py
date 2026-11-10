@@ -7,7 +7,7 @@ Every measurement runs the `comparisons/mz_agents` workflows in a `Simulation`
 scratch database:
 
 seconds_per_hop         the mean time from a tool call's `requests` row to the next
-                        run of its step, over the first 50 page calls of S6.
+                        run of its case, over the first 50 page calls of S6.
 s6_200_pages_seconds    S6 over 200 pages of 20 invoices: from the case's first
                         run to the run that finished it.
 s6_intent_rows          the `intents` rows of that case, before maintenance.
@@ -141,7 +141,8 @@ def waiting(cases: int, storage_wait: timedelta) -> dict:
     """`cases` S1 cases waiting on an approval: their bytes, the view count and
     the hydration time of a redeploy over them."""
     # Real time, so the approvals' four-hour timeout cannot fire while the cases are created.
-    with Simulation(s1.wf, actions=[s1.refund, s1.send_mail], time_scale=1) as sim:
+    with Simulation(s1.wf, actions=[s1.refund, s1.reverse_refund, s1.send_mail],
+                    views=[s1.orders, s1.payment_state, s1.policy], time_scale=1) as sim:
         sim.model.on(Remedy, Remedy(kind="refund", amount_cents=50_000))
         sim.table(s1.policy).insert({"auto_limit_cents": 10_000})
         with sim._lock, sim.conn.transaction():
@@ -149,8 +150,8 @@ def waiting(cases: int, storage_wait: timedelta) -> dict:
                 order = f"o-{i}"
                 sim.conn.execute("INSERT INTO support.orders (order_id, customer_id, total_cents) VALUES (%s, %s, %s)",
                                  [order, Jsonb(f"c-{i}"), Jsonb(100_000)])
-                sim.conn.execute("INSERT INTO payments.payment_state (order_id, open_chargeback) VALUES (%s, %s)",
-                                 [order, Jsonb(False)])
+                sim.conn.execute("INSERT INTO payments.payment_state (order_id, refunded_cents, open_chargeback) "
+                                 "VALUES (%s, %s, %s)", [order, Jsonb(0), Jsonb(False)])
         with sim._lock, sim.conn.transaction():
             for i in range(cases):
                 t = Ticket(ticket_id=f"t-{i}", order_id=f"o-{i}", customer_id=f"c-{i}", body="It arrived broken.")
@@ -200,7 +201,7 @@ def main() -> None:
         "redeploy_ddl_seconds": round(waiting_numbers["redeploy_ddl_seconds"], 2),
         "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "methods": {
-            "seconds_per_hop": f"Mean of runs.at of the step's next run minus requests.at, over the first {HOPS} "
+            "seconds_per_hop": f"Mean of runs.at of the case's next run minus requests.at, over the first {HOPS} "
                                f"list_page calls of the S6 case.",
             "s6_200_pages_seconds": f"S6 over {args.pages} pages of {INVOICES_PER_PAGE} invoices: max(runs.at) minus "
                                     "min(runs.at) for the case, so it excludes Simulation startup.",

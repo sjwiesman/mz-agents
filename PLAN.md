@@ -239,6 +239,9 @@ Every outbox row carries its runtime's `owner`. A reservation stands only when `
 ### Phase D1: developer loop, first half, done (2026-11-10)
 `Client.start`, `Client.case` and `Simulation.start` return a `CaseHandle` with `result(timeout)`, `send` and `cancel`. A Client waits on one SUBSCRIBE, and a Simulation settles while it waits. `Simulation(time_scale=)` is a speed-up factor (default 600), reliable up to 3600 for `tests/sim/test_waits.py`. `mz-agents dev module:ENDPOINT` deploys, serves the endpoint on a free port and runs the runtime against it in one process, and names the `docker run` command when Materialize is unreachable.
 
+### Phase 12: the new surface over child cases, done (2026-11-10)
+A workflow is one `@wf.run` body, and returning seals the case unless it called `ctx.keep_open`. Views are declared once with `view(relation, key=, row=)` and registered on the endpoint. `@wf.step` functions run as derived child workflows `<wf>.<fn>`, fixed once they return, and each `ctx.each` iteration runs as a case of `<wf>.each`. `ctx.until`, `ctx.signal` and tool timeouts, `undo=` with `ctx.undo()`, and the `changes=` lint. A workflow's rollout row also assigns its derived workflows' cases, and `Simulation.deploy` serves a second code version. The examples, the Simulation tests and `comparisons/mz_agents` use the one-body API, S8 is new, and `tests/examples/test_comparisons.py` asserts the outcome of S1 to S8. Re-scored 15 against 20 before (`comparisons/mz_agents/NOTES.md`). Cost against the phase 8 baseline in `docs/reviews/2026-11-09-kernel-and-api/baseline-phase12.json`.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

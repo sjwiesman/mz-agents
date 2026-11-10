@@ -1,88 +1,99 @@
 # mz-agents
 
-Written against the SDK in this repository (`mz_agents.sdk`, protocol 0). `endpoint.py` serves every workflow from one `Endpoint`. Running it needs Materialize, the mz-agents runtime and the endpoint process. The four Postgres tables are Materialize relations ingested by CDC (`support.orders`, `payments.payment_state`, `support.shipments`, `support.refund_policy`), bound with `wf.view`. Tickets, trips, statements and conversations are cases started from code with `Client.start`.
+Written against the SDK in this repository (`mz_agents.sdk`, protocol 1) and its one-body API: a workflow is one `@wf.run` body that re-runs from the top when something it read changes, `@wf.step` functions are fixed once they return, and returning ends the case unless the body called `ctx.keep_open`. `endpoint.py` serves S1 to S7 from one `Endpoint`, and `s8_rollout.py` is the second version S8 deploys beside it. Running them needs Materialize, the mz-agents runtime and the endpoint process. The four Postgres tables are Materialize relations ingested by CDC (`support.orders`, `payments.payment_state`, `support.shipments`, `support.refund_policy`), declared once with `view(...)`. Tickets, trips, statements and conversations are cases started from code with `Client.start`.
 
-Types: the SDK validates dataclasses as well as pydantic models, so `Ticket`, `Remedy`, `ChatMessage`, `ModelTurn` and `InvoicePage` from `common/services.py` are used as they are. Pydantic models are defined only where the shared types do not fit: row projections (`Order` and `PaymentState` include the key column and `refunded_cents`, and a projection may name only readable columns), action args, and step outputs.
+Types: the SDK validates dataclasses as well as pydantic models, so `Ticket`, `Remedy`, `ChatMessage`, `ModelTurn` and `InvoicePage` from `common/services.py` are used as they are. A view's row is a pydantic model, and action args and step results are pydantic models where the shared types do not fit.
 
-Lines of code exclude imports and blank lines. The first number counts comments and docstrings, the second does not. S2 and S4 reuse `s1_refund.py` (the refund and mail actions, `Outcome`, the prompt, the mail templates, `need`), so their counts exclude those. `endpoint.py` is 33 / 28.
+Lines of code exclude imports and blank lines. The first number counts comments and docstrings, the second does not. S2, S4 and S8 reuse `s1_refund.py` (the views, the refund, reversal and mail actions, `Choice`, the prompt, the mail templates, `ask_approval` and `resolve`), so their counts exclude those. `endpoint.py` is 37 / 31.
 
-Verified: the endpoint imports and its manifest builds. Throwaway `Simulation` runs on a local Materialize (real engine and runtime, scripted model, tools and actions) passed for every scenario: S1 under the limit with a lost `/act` response and a runtime restart (one refund applied), S1 approved and timed out, S2 chargeback during approval then cleared (the request left and re-entered the queue, the remedy was not re-asked), S2 chargeback after the refund (reversed), S3 delivered and late, S4 two tickets sharing one review and one refund, S5 two messages with a tool turn (no model call repeated), S6 200 pages with a restart at page 100 (200 fetches, none repeated), and S7 with the hotel failing (flight cancelled, car never attempted).
+Verified: `tests/examples/test_comparisons.py` runs every scenario in a `Simulation` (real engine and runtime on a local Materialize, scripted model, tools and actions) and asserts the outcome the scenario requires: S1 under the limit with a lost `/act` response and a runtime restart (one refund applied), approved, and timed out; S2 with a chargeback during the approval that then clears (the request leaves and re-enters the queue, the remedy is not re-asked), and with a chargeback after the refund (reversed once, and reported as reversed when the flag clears again); S3 delivered and late; S4 two tickets sharing one review and one refund; S5 two messages with a tool turn and a restart (no model call repeated, each reply sent once, an order change after a turn does not re-derive it); S6 with a restart halfway (no answered page fetched again); S7 booked, and with the hotel failing (flight cancelled, car never attempted); S8 with gold and standard customers waiting and finished cases beside them.
 
 Email "exactly once" is at most once with an operator queue. `mail.send` is a `NotIdempotent` action: the gate admits it once and attempts it once. An attempt whose outcome is unclear becomes `unknown` and is never retried automatically.
 
+## Scores
+
+| Scenario | Before the one-body API | Now | Lines now | Lines before |
+|---|---|---|---|---|
+| S1 refund with approval | 2 | **1** | 103 / 82 | 112 / 89 |
+| S2 react to a chargeback | 3 | **2** | 46 / 28 | 88 / 58 |
+| S3 wait for a data condition | 2 | **1** | 33 / 25 | 46 / 35 |
+| S4 shared review, deduplicated refund | 2 | 2 | 44 / 29 | 65 / 48 |
+| S5 agent loop with tools | 3 | **2** | 49 / 38 | 73 / 53 |
+| S6 200-page accumulation | 3 | 3 | 42 / 31 | 44 / 32 |
+| S7 saga across three bookings | 3 | **1** | 49 / 39 | 79 / 67 |
+| S8 code change, 1,000 waiting | 2 | 3 | 40 / 19 | none |
+| Sum | 20 | 15 | | |
+
+"Before" is the reconciled review's score for the step-chain implementation (S2 is 3 there, not the 2 this file once gave, for the three wrong behaviors listed under S2 below). Both line counts are taken the same way, from the files as they are and as they were. S1 holds what S2 to S8 share, so its count grew while theirs shrank.
+
 ## S1. Refund with approval
 
-- **LOC:** 119 / 96 (includes the pieces S2 to S7 share)
-- **Difficulty:** 2
-- **How it works:** `decide` reads the order and the chargeback flag as view rows, asks `ctx.model(..., output=Remedy)`, and above `refund_policy.auto_limit_cents` awaits `ctx.approval(..., timeout=4h)`, whose `timed_out` outcome counts as declined. It then declares the refund and awaits it, `await ctx.act(refund, ...)`. The idempotency key is the effect's content-derived ID, so a retry after a crash or a lost response reuses it. `notify` declares the mail and calls `ctx.finish()`.
-- **Gaps and workarounds:**
-  - The model never sees `refunded_cents`, although `llm.remedy` takes the whole `PaymentState`. The refund changes that field. After the refund `decide` must run again to read its outcome, and it would then build a different prompt, miss the memo, possibly get a different remedy and stop declaring the refund, which the engine treats as unwanted. The documented rule today is that a decision must rest only on facts its own effects leave unchanged. Nothing enforces it. The planned own-writes freezing (`docs/plans/2026-11-06-own-writes.md`, option C) would let the step read the field.
-  - A reviewer's "edited" answer is treated as a decline. Accepting it is a few more lines (`Remedy.model_validate(decision.edited)`).
-- **Mid-flight code change:** If the limit is the data in `refund_policy`, the author updates the row and deploys nothing. Every waiting `decide` read it, so all 1,000 re-run within seconds. Cases now under the limit drop their approval request and refund after the settle window. Cases still over it keep the same request, because its identity is its material (order and amount), not its position. If the limit *logic* changes, the author deploys the endpoint with a new `code_version` and calls `Client.rollout(wf, live="v2")`. Each case re-runs its steps from the top on the new code. There is no history to replay, so no replay-compatibility rule and no version branches. Model calls replay from the ledger while their prompt is unchanged, approvals keep their answers and requests while their material is unchanged, and the four-hour deadline is carried over. The cost is in what the change touches: rewording the prompt re-asks the model for all 1,000 cases, and any that come back with a new amount open new approval requests. `rollout(..., drain=True)` keeps started cases on the old version instead, which needs the old endpoint kept running.
+- **Difficulty:** 1
+- **How it works:** The `choose` step reads the order and the payment state with `ctx.get`, asks `ctx.model(..., output=Remedy)`, and above `refund_policy.auto_limit_cents` awaits `ctx.approval(..., timeout=4h)`, whose `timed_out` outcome counts as declined. The body awaits the step, then refunds with `await ctx.act(refund, ...)` and mails the outcome. The idempotency key is the effect's content-derived ID, so a retry after a crash or a lost response reuses it.
+- **Gaps and workarounds:** None the scenario hits. The model now sees `refunded_cents`: `choose` is fixed once it returns, so the refund changing that field later does not re-decide it. `choose` reads only that field of the payment row, so S2's chargeback flag, checked in the body, never re-asks the model while the step waits. A reviewer's "edited" answer is treated as a decline.
+- **Mid-flight code change:** See S8.
 
 ## S2. React to a chargeback
 
-- **LOC:** 93 / 64
 - **Difficulty:** 2
-- **How it works:** `decide` reads `open_chargeback` first. Every read is a recorded premise, so when the CDC'd row changes the engine marks the run stale and invokes the step again. Before the refund is admitted, the re-run returns `chargeback` and no longer asks for approval or declares the refund: the approval leaves the queue as soon as the run is marked stale, and the refund is withdrawn inside its 30 second settle window. After the refund is admitted, the refund the step stopped declaring goes to the `@wf.revisit(decide)` handler, which calls `reverse_refund` once the refund's listed state is `confirmed`. A refund still executing is listed as admitted or attempting, and the handler re-runs when the state changes. A failed refund leaves the list. If the flag clears first, the re-run asks for the same approval: same material, same request, and an answer already given still counts. The remedy is not re-asked because the flag is checked in code and kept out of the prompt.
-- **How the change arrives:** Postgres to Materialize by CDC, then through the engine's incrementally maintained views to the runtime's `SUBSCRIBE`, then one invocation. Latency is the CDC lag plus a view update plus one step run, on the order of a second. I did not measure it against a real Postgres source. Nothing polls and a waiting case costs nothing while the row is unchanged. The payments system is not touched.
+- **How it works:** The body reads `open_chargeback` first and calls `ctx.keep_open(120 days)`, so every run that returns leaves the case reactive until the window ends, then the case seals. A chargeback before the refund makes the run return `"chargeback"` without reaching `choose`: the step's approval leaves the queue and the refund is withdrawn inside its settle window. A chargeback after the refund makes the returning run omit the refund, which is orphaned, and the `@wf.revisit` handler reverses it with `compensates=`. If the flag clears before the refund, the body reaches `choose` again, which kept its model answer and its approval request with any answer. If it clears after the reversal, awaiting the refund raises `EffectUndoneError`, and the body reports `"reversed"`.
+- **How the change arrives:** Postgres to Materialize by CDC, then through the engine's views to the runtime's `SUBSCRIBE`, then one invocation. On the order of a second, not measured against a real Postgres source. Nothing polls.
 - **Gaps and workarounds:**
-  - The case must stay open for the chargeback window, because a finished case's reads stop counting. `notify` sleeps 120 days. During that window every premise of `decide` stays live, not just the flag. If `refund_policy` is lowered, `decide` re-runs and asks a reviewer to approve a refund that was already made, and a decline or timeout then reverses it through the revisit handler. There is no way to read a view row once and pin it. The workaround the SDK allows is to read the policy through a `@tool` without `fresh_for`, whose answer is kept for the life of the case, but that means not reading the table as a view.
-  - A flapping flag restarts the approval clock. Deadlines are carried only from the immediately previous run (`runtime/invoker.py`), and the run that returned early on the chargeback did not read the approval's race key. I confirmed this from the code, not in the simulation.
-  - The customer can get two mails ("chargeback in progress", then "refunded", or the reverse). The mail is keyed by outcome, so the second is a new effect rather than a conflict. The earlier mail stays in the operator's `orphans` view although nothing is wrong. A flap shorter than the mail's 10 second settle window sends nothing.
-  - Not handled: a chargeback that clears after the reversal. `decide` declares the original refund again, which is already confirmed, so the case reports `refunded` while the money was reversed. Detecting it would mean reading `refunded_cents`, which the own-writes rule forbids.
+  - The author must know that returning is what withdraws. A body that parked in a long wait after changing its mind would hold the refund instead.
+  - The reversal is a revisit handler. The refund declares `undo=reverse_refund`, so once orphans with a declared undo are reversed automatically the handler goes away.
+  - The customer can get two mails ("chargeback in progress", then "refunded", or the reverse), and an earlier mail stays in the `orphans` view though nothing is wrong. A flap shorter than the mail's settle window sends nothing.
+  - Fixed by the one-body API: a lower policy limit no longer re-asks approval for a refund already made (the policy is read inside `choose`, which is fixed), the approval clock survives a flapping flag (deadlines are timer seals), and a chargeback that clears after the reversal is reported instead of showing `refunded`.
 
 ## S3. Wait for a data condition
 
-- **LOC:** 50 / 35
 - **Difficulty:** 1
-- **How it works:** `follow_up` reads the shipment row and, unless it is delivered, awaits `ctx.sleep(7 days)`. The pending run has two premises: the row and the timer. Whichever changes first re-runs the step. It checks the row before the timer, so a delivery and the deadline arriving together resolve deterministically, and `ctx.finish()` stops any later re-run.
-- **What a waiting case costs:** No process, poll or endpoint memory. A pending run row and a few intent rows in the engine's tables, plus their share of the indexed engine views in Materialize. The timer is a temporal filter (`mz_now() >= fire_at`), not a scheduler. A carrier update for an unrelated tracking number does not wake the case. I did not measure bytes per case.
-- **The tracking number:** `ship` awaits the reship, `await ctx.act(reship, ...)`, which returns what `carrier.reship` returned. The runtime records the result with the confirmed effect, so a re-run reads it from the outbox and never calls the carrier again. A lost `/act` response is retried under the same idempotency key, and the retry's result is recorded.
+- **How it works:** The body awaits the reship for its tracking number, then `await ctx.until(shipments, tracking_no, delivered, timeout=7 days)`: a read of the row plus a named deadline. The waiting run wakes when the row changes or the deadline fires. `until` returns the row, or None at the deadline, and the body mails the survey or the apology.
+- **What a waiting case costs:** No process, poll or endpoint memory. A pending run and a few intent rows, and the deadline is a temporal filter. An update to another tracking number does not wake the case.
 
 ## S4. Shared child work and deduplicated effects
 
-- **LOC:** 65 / 48
 - **Difficulty:** 2
-- **How it works:** Above $200, `decide` awaits `ctx.child(fraud_review, customer_id, ...)`. A child case is named by (workflow, key), so the first ticket that needs it starts it and the others join and wait for the same result. The refund needs nothing: an effect's identity is (action, key fields, args) and is not scoped to a case, so two tickets that decide the same amount for one order declare one effect, admitted once under one idempotency key. The second ticket sees it confirmed. The simulation showed one review model call and one refund for two tickets.
+- **How it works:** Inside `choose`, a refund over $200 awaits `ctx.child(fraud_review, customer_id, customer_id, timeout=1h)`. The child is named by (workflow, key), so every ticket of the customer joins one review. A refund's identity is (action, key fields, args), not the case, so two tickets that choose the same amount for one order declare one effect, admitted once.
 - **Gaps and workarounds:**
-  - The review is keyed by customer forever, so a ticket next year reuses this year's verdict. Keying by period instead splits concurrent tickets at the boundary. Ending it needs a key the spec does not give.
-  - `ctx.child` has no timeout and there is no race or first-of primitive. A review that fails or hangs blocks every open ticket of that customer. Only approvals and confirmations take a timeout.
-  - Different amounts for one order are a conflict that the gate holds for an operator (`Client.resolve_conflict`). That is a safe default, but each ticket asks the model separately, so with a non-deterministic model a conflict is the likely outcome.
+  - The review is keyed by customer forever, so a ticket next year reuses this year's verdict, until child results can expire.
   - Each ticket over the limit opens its own approval for the same refund.
+  - Different amounts for one order are a conflict the gate holds for an operator, or `on_conflict="first"` admits the earlier one.
 
 ## S5. An agent loop with tools
 
-- **LOC:** 73 / 53
-- **Difficulty:** 3
-- **How it works:** A conversation is a case and each user message is an event (`ctx.events("message")`). `converse` re-runs on every event. For each message it awaits a child case `s5_turn` keyed `<conversation>#<index>`, passing the history so far. The child runs up to eight model turns. `lookup_order` is a `ctx.read` of `support.orders` (restricted to the customer's own orders), `track_shipment` is a `@tool`. The child declares the reply mail keyed by (conversation, `reply:<index>`) and finishes. Model and tool calls are memoized by content within the case, so replays never repeat them.
-- **Gaps and workarounds:** The shorter design, one step looping over all messages as in `examples/assistant`, is unsafe once a tool is a live view. An order changing between messages would re-derive every earlier turn with the new row, ask the model new questions, and declare different replies for turns already answered. Those are conflicts held for an operator. A child per message is the workaround: a finished case's reads no longer count, so its turn is fixed. The costs are a case per message and a child input that carries the whole history, so storage grows quadratically with conversation length. During a turn the order read is still live, so an order changing mid-turn makes the turn re-ask the model (a new question, not a repeat). The conversation never finishes because the spec gives no end signal.
+- **Difficulty:** 2
+- **How it works:** `ctx.each("turns", ctx.events("message"), init=[])` runs each user message as one iteration: the agent loop of up to eight model turns, `lookup_order` as a read of `support.orders` restricted to the customer, `track_shipment` as a `@tool`, and the reply mail keyed by (conversation, `reply:<index>`). Each iteration runs as its own child case and is fixed once it ends, with the history so far as its state. The body calls `ctx.keep_open` until a `closed` event arrives.
+- **Gaps and workarounds:** Each message is a child case whose input carries the history, so storage grows with the square of the conversation's length, and every iteration re-runs the code before the loop. Each model or tool hop is at least one engine cycle, which is slow for interactive chat.
 
 ## S6. Paginated accumulation
 
-- **LOC:** 44 / 32
 - **Difficulty:** 3
-- **How it works:** One step waits for the month to close (`ctx.sleep_until`), then loops: `await ctx.tool(list_page, customer, cursor)`. Each unanswered page ends the run. When its answer is recorded the step re-runs from the top, replays every earlier page from the ledger, and re-folds the totals. The accumulator is never stored. It is recomputed from recorded answers, so a crash at page 150 refetches nothing.
-- **Gaps and workarounds:** The cost is quadratic. Run *k* replays *k-1* recorded pages, and each invocation's snapshot carries every key the previous run read, including all earlier page payloads. The simulation's 200-page run (20 invoices per page, local Materialize) recorded 202 runs with 20,705 intent rows and took 149 seconds, about 0.7 s per page throughout. At that size the per-run overhead dominates. With large pages the snapshot size would dominate (200 pages of 20 KB is 4 MB on the last invocation and about 400 MB across the case). There is no way to checkpoint an accumulator: a step's only memory is its recorded calls, steps are static so pagination cannot be split across them, and a child per page means 200 nested cases. Stale runs are pruned only when maintenance runs.
+- **How it works:** The body waits for the month to close (`ctx.sleep_until`), then loops `await ctx.tool(list_page, customer, cursor)`. Each unanswered page ends the run, and the next run replays every earlier page from the ledger and re-folds the totals. A crash at page 150 fetches nothing again.
+- **Gaps and workarounds:** Unchanged by the one-body API. The cost is quadratic in pages: 200 pages took 157 s and 20,854 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase12.json`, 106 s in the phase 8 baseline). `ctx.each` would make each page a child case, too heavy to recommend. A checkpointed loop is what this needs.
 
 ## S7. Saga across three bookings
 
-- **LOC:** 83 / 66
+- **Difficulty:** 1
+- **How it works:** Each booking action declares its cancellation as `undo=`, with `undo_args` building it from the booking's reference. The body books in order, awaiting each for its reference. On `EffectFailedError` it awaits `ctx.undo()`, which cancels this case's confirmed bookings newest first, one at a time, then mails the traveller. A cancelled booking is `compensated`, and awaiting it raises `EffectUndoneError`, an `EffectFailedError`, so every later run reaches `ctx.undo()` again and finds nothing left.
+- **Gaps and workarounds:** A cancellation that fails raises from `ctx.undo()` and fails the run, and the case waits for an operator. A booking whose outcome is `unknown` does the same.
+
+## S8. The code changes while 1,000 cases wait
+
 - **Difficulty:** 3
-- **How it works:** `book` declares one booking, awaits it for its reference (`await ctx.act(...)` returns what the booking returned), and only then declares the next. Each await ends the run and the next run replays the confirmed ones. On `EffectFailedError` it returns the references made so far and which booking failed. `settle_trip` cancels them newest first, awaiting each cancellation before the next, then declares the failure or itinerary mail.
+- **How it works:** Version 2 of S1 doubles the auto-approve limit for gold customers. Only `choose` changes. The author serves `s8_rollout:ENDPOINT` (code version `comparisons-2`) beside version 1, deploys the engine from both, and calls `client.rollout("s1_refund", live="comparisons-2")`. Each waiting case and its `choose` step re-run on version 2 against what they recorded. The model is not asked again, because the prompt is unchanged. A gold customer's request leaves the queue and the body refunds. A request still over the limit keeps its fingerprint, so any answer and the deadline are kept. A finished `choose` is fixed, so no refund already made is re-decided. No replay rule and no version branch.
 - **Gaps and workarounds:**
-  - The framework's compensation hooks do not fit. A revisit handler fires when a step stops declaring an admitted effect, but a later failure does not make the step stop declaring the earlier bookings, and the handler receives the effects unordered. Compensation is plain step code.
-  - Step outputs are stored as jsonb, which sorts object keys, so the booking order in a returned dict is lost. The reverse order comes from a constant.
-  - A cancellation that fails, or a booking whose outcome is `unknown`, fails the run, and the case waits for an operator.
-  - Six action declarations, because an action is one call to one target.
+  - A run reads its case's assigned version only while two versions serve the workflow. Cases whose latest run was recorded while version 1 alone was served ignore the rollout until something else they read changes. The workaround is operational: keep the previous version's endpoint serving beside the live one, so every run reads its version. `test_s8_rollout_moves_cases_started_on_one_version` pins this as an expected failure.
+  - Nothing previews a rollout. A reworded prompt would re-ask the model for every waiting case, and a changed decision on a case whose refund is committed would orphan it.
+  - Adding a field with a default to an action's args changes every effect ID that action declares from then on.
 
 ## Strengths
 
-1. **Reacting to data other teams write is native.** In S2 and S3 a read is a subscription. A chargeback or a delivery written to Postgres reaches the waiting step through CDC with no polling, signals, CDC consumer or change to the writing system. Withdrawing a pending approval or a not-yet-admitted refund needs no code, because the re-run simply stops asking.
-2. **Effects are identified by content and pass through a gate.** The idempotency key is derived for you. Equal effects from different cases collapse into one (S4), conflicting ones are held for a person, settle windows absorb flapping decisions (S2), and a lost response after a crash was retried under the same key and applied once (S1).
-3. **Code and policy changes reach waiting cases without replay constraints.** Calls are memoized by content, not position, so new code re-runs against the ledger. A change to a policy row re-decides 1,000 waiting cases with no deploy (S1).
+1. **Reacting to data other teams write is native.** In S2 and S3 a read is a subscription. A chargeback or a delivery written to Postgres reaches the waiting body through CDC with no polling, signals or CDC consumer. Withdrawing a pending approval or a not-yet-admitted refund needs no code.
+2. **Decisions are fixed where they should be and live where they should be.** A step is live until it returns and fixed after, so S1's model may see the field its refund changes, S2's policy is read once, and S5's turns are never re-derived. The body around the steps stays reactive for as long as `keep_open` says.
+3. **Effects are identified by content, return results and declare their undo.** The idempotency key is derived for you, equal effects from different cases collapse into one (S4), the result of an effect is a value the body awaits (S3, S7), and a saga is `try` plus `ctx.undo()` (S7).
 
 ## Pains
 
-1. **Every read is a premise until the case finishes, and you must reason about fixed points.** The model cannot see `refunded_cents` (S1). A policy change during S2's 120-day chargeback window re-asks approval for a refund already made and can reverse it. A live tool view forced S5 into a child case per message. None of this is checked: the rules are documentation (own-writes) or discovered by tracing re-runs. There is no read-once for facts that should be pinned at decision time.
-2. **Sequential and long-running control flow is awkward.** Replay from the top makes S6 quadratic in pages. Sagas get no help from the compensation hooks (S7). There is no timeout on `ctx.child` and no race primitive other than a timer paired with a premise (S4).
+1. **Long sequential loops are quadratic.** S6 replays every recorded page on every page, and `ctx.each` makes every iteration a child case. Both wait on a checkpointed loop.
+2. **Rollout reaches only cases that read their version.** S8 works when two versions are always served, and silently does nothing for cases started on one endpoint. Nothing previews what a rollout will re-decide.
+3. **Some rules still live in the author's head.** Returning withdraws and waiting holds (S2). Code before a `ctx.each` loop must be cheap and reach the loop on every run (S5). An approval asked inside a step is listed under the step's case ID, `<case>/choose/<hash>`, so a reviewer's tooling must map it back to the ticket.
