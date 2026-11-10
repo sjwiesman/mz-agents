@@ -1,4 +1,4 @@
-; Keys of the runtime <-> SDK protocol, version 0 (docs/protocol.md §6).
+; Keys of the runtime <-> SDK protocol, version 1 (docs/protocol.md §6).
 ;
 ; Normative. ABNF per RFC 5234, with RFC 7405 %s"..." for case-sensitive
 ; literals. A key is a string of Unicode scalar values; character ranges below
@@ -11,8 +11,8 @@
 ; (protocol §6.1), so a component never contains a bare "/" and is never empty.
 
 key              = row-key / input-key / output-key / result-key / child-result-key
-                 / after-key / before-key / race-key / outcome-key
-                 / events-key / orphans-key / version-key
+                 / after-key / race-key / outcome-key
+                 / events-key / version-key
 
 ; One field of one row of a relation a workflow declares.
 row-key          = %s"row:" relation "/" row-id "/" field
@@ -30,17 +30,15 @@ result-key       = %s"result:" fingerprint
 ; lowercase hex and never contains ":".
 child-result-key = %s"result:case:" workflow "/" case-id
 
-; Timers, deadlines and races (protocol §6.3).
+; Timers and races (protocol §6.3).
 after-key        = %s"after:" workflow "/" case-id "/" step "/" name
-before-key       = %s"before:" workflow "/" case-id "/" step "/" name
 race-key         = %s"race:" workflow "/" case-id "/" step "/" name
 
 ; An effect's final state.
 outcome-key      = %s"outcome:" fingerprint
 
-; Events sent to a case, and admitted effects it no longer wants.
+; Events sent to a case.
 events-key       = %s"events:" workflow "/" case-id "/" name
-orphans-key      = %s"orphans:" workflow "/" case-id
 
 ; The code version a rollout assigns a case.
 version-key      = %s"version:" workflow "/" case-id

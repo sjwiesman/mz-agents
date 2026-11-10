@@ -70,7 +70,7 @@ from mz_agents.sdk.jsonable import fields_of, from_json, json_schema, normalize_
 from mz_agents.sdk.timescale import ms
 
 if TYPE_CHECKING:
-    from mz_agents.sdk.declarations import Action, FailedEffect, Step, Tool, View, Workflow
+    from mz_agents.sdk.declarations import Action, Step, Tool, View, Workflow
 
 A = TypeVar("A")
 T = TypeVar("T")
@@ -176,11 +176,10 @@ class Decision:
 @dataclass(frozen=True)
 class EffectHandle:
     """One declared effect, as `ctx.act` returns it. Pass it to `ctx.confirmed` to
-    wait for the effect, or as `supersedes=` to re-issue it."""
+    wait for the effect."""
 
     effect_id: str
     action: str
-    issue: int = 0
 
 
 class Pending(Generic[T]):
@@ -374,8 +373,8 @@ class Ctx:
 
     Reads (`read`, `case`, `events`) return at once. Calls, approvals, children,
     sleeps and confirmations return a Pending to await. `act` declares an effect
-    without waiting. A check (`@action.confirm_when`, `@action.hold_while`) may
-    only read: anything else raises UsageError.
+    without waiting. A check (`@action.hold_while`) may only read: anything else
+    raises UsageError.
     """
 
     def __init__(self, workflow: Workflow, step: Step, request: InvokeRequest, allowed_children: Sequence[str]) -> None:
@@ -669,8 +668,7 @@ class Ctx:
         self._no_check("sleep")
         return _Sleep(self, name, when, None)
 
-    def act(self, action: Action[A], args: A | Mapping[str, Any], *,
-            supersedes: FailedEffect[Any] | EffectHandle | None = None) -> EffectHandle:
+    def act(self, action: Action[A], args: A | Mapping[str, Any]) -> EffectHandle:
         """Declares an effect of `action` and returns its handle at once. Nothing
         runs here: the effect waits for the gate, which admits it once it has been
         declared continuously for the action's settle window and no pause, check,
@@ -685,10 +683,6 @@ class Ctx:
 
             ctx.act(notify, notice)  # fire and forget
             await ctx.confirmed(ctx.act(refund, Refund(order_id=o, amount_cents=4000)))  # wait for it
-
-        `supersedes=` (a FailedEffect or EffectHandle) deliberately re-issues a
-        failed effect: the new one gets the next issue, so a fresh idempotency
-        key the target will not dedupe away, and the failed one gives up its key.
 
         The step sees its own effects. Once an effect has happened the step runs
         again, and its reads show the world as the effect left it, as soon as the
@@ -710,22 +704,19 @@ class Ctx:
         if missing:
             raise UsageError(f"{action.name}: args lack key fields {missing}")
         key = effect_key(action.key, args_json)
-        issue = 0 if supersedes is None else supersedes.issue + 1
-        eid = effect_id(action.name, key, args_json, issue)
+        eid = effect_id(action.name, key, args_json, 0)
         value = None
         if action.budget is not None and action.budget.value is not None:
             value = float(action.budget.value(args_obj))
             if not math.isfinite(value):
                 raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
-        self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json, issue=issue,
-                                             supersedes=None if supersedes is None else supersedes.effect_id,
+        self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json,
                                              value=value))
-        return EffectHandle(effect_id=eid, action=action.name, issue=issue)
+        return EffectHandle(effect_id=eid, action=action.name)
 
     def confirmed(self, effect: EffectHandle, *, timeout: timedelta | None = None) -> Pending[EffectHandle]:
-        """Waits until the effect is confirmed and returns its handle. An action with
-        `@action.confirm_when` is confirmed when that check passes, any other once
-        its body succeeds.
+        """Waits until the effect is confirmed, which is once its body succeeds, and
+        returns its handle.
 
         Awaiting raises EffectFailedError, EffectUnknownError or
         EffectSupersededError if the effect ends in that state instead, and, with

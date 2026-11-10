@@ -1,4 +1,4 @@
-# Runtime ↔ SDK protocol, version 0
+# Runtime ↔ SDK protocol, version 1
 
 Status: **approved** (2026-11-05). This document is the contract between the two halves
 of mz-agents. The engine semantics come from the Notion doc "Durable Workflows as
@@ -38,9 +38,9 @@ endpoints, and the runtime routes each case to the version it is assigned (§4.3
 ## 2. Transport
 
 - HTTP/1.1 or HTTP/2, JSON bodies, `Content-Type: application/json`, UTF-8.
-- Every request carries `Mz-Agents-Protocol: 0`. An endpoint that does not support
+- Every request carries `Mz-Agents-Protocol: 1`. An endpoint that does not support
   the version answers `426 Upgrade Required` with
-  `{"error": {"type": "protocol_version", "supported": [0]}}`.
+  `{"error": {"type": "protocol_version", "supported": [1]}}`.
 - Authentication: `Authorization: Bearer <secret>`, a shared secret configured on
   both sides. mTLS comes later. An endpoint with a secret configured rejects requests
   without it with `401`.
@@ -142,8 +142,8 @@ Absolute times given to the SDK (`ctx.sleep_until`) must carry a timezone, so a
 deadline does not depend on the host.
 
 `H(tag, doc)` = the first 32 hex characters of
-`sha256(JCS([tag, 0, doc]))`. Here `tag` names the kind of identity, so two kinds
-of identity can never collide, and `0` is the protocol version.
+`sha256(JCS([tag, 1, doc]))`. Here `tag` names the kind of identity, so two kinds
+of identity can never collide, and `1` is the protocol version.
 
 ## 4. `GET /manifest`
 
@@ -154,7 +154,7 @@ version.
 
 ```json
 {
-  "protocol": 0,
+  "protocol": 1,
   "sdk": {"name": "mz-agents-python", "version": "0.1.0"},
   "code_version": "2026-11-05.1",
   "workflows": [
@@ -196,18 +196,14 @@ version.
 
 ### 4.1 Rules
 
-- **Check workflows.** For every action with a `confirmed` or `hold_while` check,
-  the manifest carries a virtual workflow named `confirm:<action>` or
-  `hold:<action>`, with `check: {kind, action}`, no case relation, and one step
+- **Check workflows.** For every action with a `hold_while` check, the manifest
+  carries a virtual workflow named `hold:<action>`, with `check: {kind, action}`, no case relation, and one step
   named `check`. Its cases are effects (docs/sql-deltas.md D7), its input is
   `{effect_id, args}`, and its output is a bool. It may only read; any other ctx
   call fails the run.
 - **Handler workflows.** `revisit:<wf>:<step>` (with `revisit: {workflow, step}`)
-  and `failed:<wf>:<action>` (with `on_failed: {workflow, action}`) are virtual
-  workflows with one step named `handle`. They are full steps (docs/sql-deltas.md
+  is a virtual workflow with one step named `handle`. They are full steps (docs/sql-deltas.md
   D8).
-- **Superseding.** An effect may carry `supersedes: <effect_id>` with `issue`
-  one higher than the effect it replaces (§7.3).
 
 - `steps` form a tree. Exactly one step has `after: null`. Names are unique within
   a workflow.
@@ -249,7 +245,7 @@ until the step returns, raises, waits, or touches a key it was not given.
 
 ```json
 {
-  "protocol": 0,
+  "protocol": 1,
   "invocation_id": "0b6f1c2e-6a8e-4c39-9a52-9f7a3c1d2e40",
   "round": 1,
   "code_version": "2026-11-05.1",
@@ -293,7 +289,7 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 
 ```json
 {
-  "protocol": 0,
+  "protocol": 1,
   "status": "pending",
   "reads": [
     {"key": "output:order_exception/case-3/triage"},
@@ -333,7 +329,7 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 | Field | Contents |
 |---|---|
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
-| `reads` | Every key the step read, deduplicated, in first-read order. `fire_at` is set on `after:`, `before:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
+| `reads` | Every key the step read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
 | `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}` (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2). They become `runs.approvals`. |
 | `effects` | Every effect the step declared this run, admitted or not: `{effect_id, action, key, args, issue}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
@@ -429,11 +425,9 @@ change S5).
 | `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | The child case's output (open question Q3) | Child not finished | `ctx.child` |
 | `after:<wf>/<case>/<step>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
-| `before:<wf>/<case>/<step>/<name>` | `true` | After `fire_at` | deadline checks |
 | `race:<wf>/<case>/<step>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `ctx.confirmed(timeout=)` |
 | `outcome:<effect_id>` | `"confirmed"`, `"failed"`, `"unknown"` or `"superseded"` | No final state yet | `ctx.confirmed` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first | No events | `ctx.events` |
-| `orphans:<wf>/<case>` | Array of admitted effects the case no longer wants | None | revisit (Phase 6) |
 | `version:<wf>/<case>` | The assigned code version | No rollout row | runtime only |
 
 **Step input.** The SDK derives a step's input reads from its manifest, so the
@@ -524,8 +518,7 @@ idempotency_key = effect_id
 - An effect ID is **not** scoped to a case. Two cases that emit equal arguments
   under one key emit the same effect (one refund, two emitters). Unequal arguments
   under one key are two versions, and the gate sees a conflict.
-- `issue` is 0. `supersedes=` (Phase 6) increments it, so a deliberate re-issue gets
-  a fresh idempotency key.
+- `issue` is 0.
 - `args` is validated against the action's `args_schema` and serialized with
   `model_dump(mode="json")` before hashing.
 
@@ -556,7 +549,7 @@ Sent once per attempt of an admitted effect. The runtime writes an `attempting`
 outbox row **before** each request.
 
 ```json
-{"protocol": 0, "action": "payments.refund", "effect_id": "c41d…", "idempotency_key": "c41d…",
+{"protocol": 1, "action": "payments.refund", "effect_id": "c41d…", "idempotency_key": "c41d…",
  "args": {"order_id": "o-3", "amount_cents": 30000}, "attempt": 1, "workflow": "order_exception"}
 ```
 
@@ -576,7 +569,7 @@ action's idempotency: `retryable` for `idempotent`, `unknown` for
 
 | Outcome | Idempotent | Not idempotent |
 |---|---|---|
-| `ok` | `confirmed`, or `executed` if the action has a `confirmed` check | same |
+| `ok` | `confirmed` | same |
 | `retryable` | retry with the same key until `max_attempts`, then `failed` | same |
 | `permanent` | `failed` | `failed` |
 | `unknown` | retry with the same key, within `ttl_ms` of the first attempt; after that, `unknown` | `unknown` (goes to an operator) |
@@ -588,7 +581,7 @@ as `unknown` and applies the same table.
 ### 8.3 `POST /tool`
 
 ```json
-{"protocol": 0, "tool": "carrier.track", "version": "2", "args": ["TRK-1"],
+{"protocol": 1, "tool": "carrier.track", "version": "2", "args": ["TRK-1"],
  "fingerprint": "77ab…", "attempt": 1, "workflow": "order_exception"}
 ```
 
@@ -611,7 +604,7 @@ step sees `ModelError`.
 | What happens | Runtime does |
 |---|---|
 | User code raises in a step | Records `failed` with its reads. The case re-runs when one of them changes. |
-| Endpoint unreachable, 5xx or timeout on `/invoke` | Records nothing. The lease expires or the runtime retries with backoff, and the case stays in `due`. |
+| Endpoint unreachable, 5xx or timeout on `/invoke` | Records nothing. The runtime retries with backoff, and the case stays in `due`. |
 | 4xx from the endpoint | Records nothing, logs an error, and parks the work until the runtime restarts. |
 | Malformed response, or an identity mismatch (§7) | Records nothing, alerts, and backs off that case. |
 | Round limit reached | Restarts the invocation at a new `read_at` (§5.3). |

@@ -30,10 +30,10 @@ CREATE TABLE IF NOT EXISTS intents (
     kind     text,              -- read | effect | child
     key      text,              -- read: the protocol key; effect: effect:<id>; child: child:<wf>/<case>
     val      jsonb,             -- read: value seen, SQL NULL if absent;
-                                -- effect: {action, key, args, issue, supersedes, value};
+                                -- effect: {action, key, args, issue, value};
                                 -- child: {workflow, case_id, input}
     ref      text,              -- effect: effect_id; race read: the raced key
-    fire_at  mz_timestamp,      -- after:, before:, race: reads
+    fire_at  mz_timestamp,      -- after: and race: reads
     ready_at mz_timestamp       -- effect: end of its settle window, kept from the previous run while the
                                 -- same effect is emitted continuously
 );
@@ -59,10 +59,9 @@ CREATE TABLE IF NOT EXISTS started (workflow text, case_id text, input jsonb, at
 
 CREATE TABLE IF NOT EXISTS events (workflow text, case_id text, name text, payload jsonb, at mz_timestamp);
 
--- States: admitted | released | attempting | executed | confirmed | failed | unknown.
+-- States: admitted | released | attempting | confirmed | failed | unknown.
 -- `admitted` is a reservation until the runtime's recheck passes, and `released`
--- withdraws it and frees the key. `executed` means the action returned ok but its
--- confirmed check has not yet seen the evidence.
+-- withdraws it and frees the key.
 CREATE TABLE IF NOT EXISTS outbox (
     workflow     text,
     effect_id    text,
@@ -115,9 +114,6 @@ CREATE TABLE IF NOT EXISTS logs (
     fields   jsonb,
     at       mz_timestamp
 );
-
--- Claims on in-flight invocations (per step). The runtime does not write it.
-CREATE TABLE IF NOT EXISTS leases (workflow text, case_id text, step text, holder text, until mz_timestamp);
 
 CREATE INDEX IF NOT EXISTS runs_run_id ON runs (run_id);
 CREATE INDEX IF NOT EXISTS runs_case ON runs (workflow, case_id);

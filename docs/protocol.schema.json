@@ -31,7 +31,7 @@
     },
     "ActRequest": {
       "additionalProperties": false,
-      "description": "One attempt of an admitted effect. In protocol 0 the idempotency key is the effect ID.",
+      "description": "One attempt of an admitted effect. The idempotency key is the effect ID.",
       "properties": {
         "action": {
           "minLength": 1,
@@ -57,7 +57,7 @@
           "type": "string"
         },
         "protocol": {
-          "const": 0,
+          "const": 1,
           "title": "Protocol",
           "type": "integer"
         },
@@ -327,7 +327,7 @@
     },
     "CheckDecl": {
       "additionalProperties": false,
-      "description": "Marks a virtual workflow that evaluates an action's check. Its cases are\neffects, not rows: `confirm` cases are executed effects awaiting proof, `hold`\ncases are declared effects not yet admitted. Its one step returns a bool.",
+      "description": "Marks a virtual workflow that evaluates an action's check. Its cases are\neffects, not rows: declared effects not yet admitted. Its one step returns a\nbool.",
       "properties": {
         "action": {
           "minLength": 1,
@@ -335,10 +335,7 @@
           "type": "string"
         },
         "kind": {
-          "enum": [
-            "confirm",
-            "hold"
-          ],
+          "const": "hold",
           "title": "Kind",
           "type": "string"
         }
@@ -401,19 +398,6 @@
           "title": "Key",
           "type": "string"
         },
-        "supersedes": {
-          "anyOf": [
-            {
-              "pattern": "^[0-9a-f]{32}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Supersedes"
-        },
         "value": {
           "anyOf": [
             {
@@ -466,28 +450,6 @@
         "type"
       ],
       "title": "ErrorInfo",
-      "type": "object"
-    },
-    "FailureDecl": {
-      "additionalProperties": false,
-      "description": "Marks `failed:<workflow>:<action>`: one case per failed effect of `action`\nemitted by `workflow`.",
-      "properties": {
-        "action": {
-          "minLength": 1,
-          "title": "Action",
-          "type": "string"
-        },
-        "workflow": {
-          "minLength": 1,
-          "title": "Workflow",
-          "type": "string"
-        }
-      },
-      "required": [
-        "workflow",
-        "action"
-      ],
-      "title": "FailureDecl",
       "type": "object"
     },
     "HttpError": {
@@ -595,7 +557,7 @@
           "type": "object"
         },
         "protocol": {
-          "const": 0,
+          "const": 1,
           "title": "Protocol",
           "type": "integer"
         },
@@ -726,7 +688,7 @@
           "default": null
         },
         "protocol": {
-          "const": 0,
+          "const": 1,
           "title": "Protocol",
           "type": "integer"
         },
@@ -837,7 +799,7 @@
           "type": "string"
         },
         "protocol": {
-          "const": 0,
+          "const": 1,
           "title": "Protocol",
           "type": "integer"
         },
@@ -975,7 +937,7 @@
     },
     "Read": {
       "additionalProperties": false,
-      "description": "A key the step read. `fire_at` is set exactly on after:/before:/race: keys, `ref` (the raced key)\nexactly on race: keys.",
+      "description": "A key the step read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)\nexactly on race: keys.",
       "properties": {
         "fire_at": {
           "anyOf": [
@@ -1265,7 +1227,7 @@
           "type": "string"
         },
         "protocol": {
-          "const": 0,
+          "const": 1,
           "title": "Protocol",
           "type": "integer"
         },
@@ -1366,17 +1328,6 @@
           "title": "Name",
           "type": "string"
         },
-        "on_failed": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FailureDecl"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
         "revisit": {
           "anyOf": [
             {
@@ -1455,5 +1406,5 @@
       "type": "object"
     }
   },
-  "title": "mz-agents protocol v0"
+  "title": "mz-agents protocol v1"
 }

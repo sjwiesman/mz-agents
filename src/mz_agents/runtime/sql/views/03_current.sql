@@ -16,14 +16,11 @@ UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC
           GROUP BY workflow, case_id, name;
 
 -- (action, key) pairs held by an effect whose reservation was not released.
--- Only one effect can hold a key, and it keeps it, except as below.
+-- Only one effect can hold a key, and it keeps it.
 CREATE VIEW claims AS
 SELECT DISTINCT action, key
 FROM effect_state s
-WHERE state <> 'released'
-  -- A failed effect gives up its key once a live effect deliberately supersedes it.
-  AND NOT (state = 'failed' AND EXISTS (
-      SELECT FROM live_intents i WHERE i.kind = 'effect' AND i.val ->> 'supersedes' = s.effect_id));
+WHERE state <> 'released';
 
 -- An emitted version that never got its key, because another version holds
 -- it, is superseded. A released effect has no status: it never ran.
@@ -63,8 +60,8 @@ LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_versio
 
 -- Every key's committed value, except race: keys. `since` is when the value
 -- appeared, and is NULL for values with no such time. Only a value with a `since`
--- before the deadline can win a race in `current`. The after: and before: arms are
--- temporal filters on the read's fire_at.
+-- before the deadline can win a race in `current`. The after: arm is a temporal
+-- filter on the read's fire_at.
 CREATE VIEW current_base AS
           SELECT w.key, w.val, NULL::mz_timestamp AS since
           FROM world w
@@ -79,9 +76,6 @@ UNION ALL SELECT 'result:' || r.fingerprint,
 UNION ALL SELECT DISTINCT i.key, jsonb_build_object('fired_at', i.fire_at), i.fire_at
           FROM live_intents i
           WHERE i.kind = 'read' AND i.key LIKE 'after:%' AND mz_now() >= i.fire_at
-UNION ALL SELECT DISTINCT i.key, to_jsonb(true), NULL::mz_timestamp
-          FROM live_intents i
-          WHERE i.kind = 'read' AND i.key LIKE 'before:%' AND mz_now() < i.fire_at
 UNION ALL SELECT 'outcome:' || s.effect_id, to_jsonb(s.state), es.at
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
@@ -99,19 +93,6 @@ UNION ALL SELECT 'output:' || ESC(d.workflow) || '/' || ESC(d.case_id) || '/' ||
 UNION ALL SELECT 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id), coalesce(f.output, 'null'::jsonb), f.at
           FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE finished
                 ORDER BY workflow, case_id, at DESC) f
-UNION ALL SELECT 'orphans:' || ESC(o.workflow) || '/' || ESC(i.case_id),
-                 jsonb_agg(jsonb_build_object('effect_id', o.effect_id, 'action', o.action,
-                                              'args', o.args, 'state', o.state)),
-                 NULL::mz_timestamp
-          FROM effect_state o
-          JOIN (SELECT DISTINCT ref, case_id, workflow
-                FROM intents
-                JOIN runs USING (run_id)
-                WHERE kind = 'effect') i
-            ON i.ref = o.effect_id AND i.workflow = o.workflow
-          WHERE o.state IN ('admitted', 'attempting', 'executed', 'confirmed')
-            AND NOT EXISTS (SELECT FROM live_intents l WHERE l.kind = 'effect' AND l.ref = o.effect_id)
-          GROUP BY o.workflow, i.case_id
 UNION ALL SELECT 'version:' || ESC(workflow) || '/' || ESC(case_id), to_jsonb(version), NULL::mz_timestamp
           FROM assigned_version;
 

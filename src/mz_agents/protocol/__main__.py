@@ -21,7 +21,7 @@ from mz_agents.protocol.models import (
 
 def schema() -> dict:
     models = [Manifest, InvokeRequest, InvokeResponse, ToolRequest, ActRequest, Ok, ToolFailure, ActFailure, HttpError]
-    _, top = models_json_schema([(m, "validation") for m in models], title="mz-agents protocol v0", by_alias=True)
+    _, top = models_json_schema([(m, "validation") for m in models], title="mz-agents protocol v1", by_alias=True)
     return top
 
 

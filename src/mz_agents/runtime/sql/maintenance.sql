@@ -31,6 +31,3 @@ DELETE FROM logs WHERE (workflow, case_id) IN (
 
 DELETE FROM events WHERE (workflow, case_id) IN (
     SELECT workflow, case_id FROM latest WHERE finished AND at < now() - INTERVAL '7 days');
-
--- Leases long expired.
-DELETE FROM leases WHERE until < now() - INTERVAL '1 hour';

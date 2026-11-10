@@ -91,7 +91,7 @@ class Engine:
         """Writes one run and its intents in one transaction, as the runtime does.
 
         reads:   key -> value seen, ABSENT for a key with no value.
-        timed:   key -> (fire_at, ref[, value seen]) for after:/before:/race: reads; default absent.
+        timed:   key -> (fire_at, ref[, value seen]) for after: and race: reads; default absent.
         effects: {effect_id, action, key, args, ready_at}
         children:{workflow, case_id, input}
         at:      a SQL expression for runs.at.

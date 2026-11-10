@@ -47,8 +47,7 @@ class EffectError(MzAgentsError):
 
 
 class EffectFailedError(EffectError):
-    """The effect failed: its body raised PermanentError, or ran out of retries.
-    `@wf.on_effect_failed` can re-issue it."""
+    """The effect failed: its body raised PermanentError, or ran out of retries."""
 
 
 class EffectUnknownError(EffectError):
@@ -56,7 +55,8 @@ class EffectUnknownError(EffectError):
 
 
 class EffectSupersededError(EffectError):
-    """A re-issue of the effect (`ctx.act(..., supersedes=)`) replaced it."""
+    """Another version of the effect, with equal key fields and different args,
+    holds its key, so this one never runs."""
 
 
 class EffectTimeoutError(EffectError, TimeoutError):

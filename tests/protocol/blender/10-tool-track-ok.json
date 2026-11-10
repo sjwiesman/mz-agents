@@ -2,14 +2,14 @@
   "kind": "tool",
   "description": "A tool call from open_calls. fresh_for_ms is not part of the fingerprint.",
   "request": {
-    "protocol": 0,
+    "protocol": 1,
     "workflow": "order_exception",
     "tool": "carrier.track",
     "version": "2",
     "args": [
       "TRK-3"
     ],
-    "fingerprint": "0909f9860273fc2cb76da8eec61cf05d",
+    "fingerprint": "d17d9dbd0e1b7be9f1ce58f3726d6359",
     "attempt": 1
   },
   "response": {

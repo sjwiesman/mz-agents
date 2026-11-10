@@ -14,8 +14,6 @@ SELECT i.ref AS effect_id,
        max((i.val ->> 'value')::numeric) AS value
 FROM valid_intents i
 WHERE i.kind = 'effect'
-  -- A superseded version is no longer wanted, so it does not conflict with its replacement.
-  AND NOT EXISTS (SELECT FROM valid_intents j WHERE j.kind = 'effect' AND j.val ->> 'supersedes' = i.ref)
 GROUP BY i.ref, i.val ->> 'action', i.val ->> 'key', i.val -> 'args';
 
 CREATE VIEW wanted AS

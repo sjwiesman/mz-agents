@@ -21,7 +21,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from mz_agents.protocol import PROTOCOL_HEADER, Manifest
+from mz_agents.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION, Manifest
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 
 
@@ -29,7 +29,7 @@ def load_manifest(source: str) -> Manifest:
     """Reads a manifest from an endpoint URL (sending $MZ_AGENTS_SECRET as a bearer token if set), a manifest
     JSON file, or a protocol fixture file of kind "manifest"."""
     if source.startswith(("http://", "https://")):
-        req = urllib.request.Request(source.rstrip("/") + "/manifest", headers={PROTOCOL_HEADER: "0"})
+        req = urllib.request.Request(source.rstrip("/") + "/manifest", headers={PROTOCOL_HEADER: str(PROTOCOL_VERSION)})
         if token := os.environ.get("MZ_AGENTS_SECRET"):
             req.add_header("Authorization", f"Bearer {token}")
         with urllib.request.urlopen(req, timeout=10) as resp:

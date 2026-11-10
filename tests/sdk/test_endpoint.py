@@ -31,7 +31,7 @@ from mz_agents.sdk import (
 from tests.protocol.fixtures import OUT
 from tests.sdk import blender_app
 
-H = {"Mz-Agents-Protocol": "0"}
+H = {"Mz-Agents-Protocol": "1"}
 
 
 @pytest.fixture
@@ -45,7 +45,8 @@ def fixture(name: str) -> dict:
 
 def test_requires_protocol_header(client: TestClient) -> None:
     r = client.get("/manifest")
-    assert r.status_code == 426 and r.json()["error"]["supported"] == [0]
+    assert r.status_code == 426 and r.json()["error"]["supported"] == [1]
+    assert client.get("/manifest", headers={"Mz-Agents-Protocol": "0"}).status_code == 426
     assert client.get("/manifest", headers={"Mz-Agents-Protocol": "7"}).status_code == 426
     assert client.get("/healthz").status_code == 200
 
@@ -76,7 +77,7 @@ def test_invoke_errors(client: TestClient) -> None:
     assert client.post("/invoke", headers=H, json={**req, "step": "nope"}).status_code == 404
     r = client.post("/invoke", headers=H, json={**req, "code_version": "other"})
     assert r.status_code == 409 and r.json()["error"]["type"] == "code_version"
-    assert client.post("/invoke", headers=H, json={"protocol": 0}).status_code == 400
+    assert client.post("/invoke", headers=H, json={"protocol": 1}).status_code == 400
     assert client.post("/invoke", headers=H, content=b"not json").status_code == 400
 
 
@@ -118,14 +119,14 @@ def _failing_endpoint(exc: Exception) -> TestClient:
 
 def _act(c: TestClient, name: str) -> str:
     eid = "0" * 32
-    body = {"protocol": 0, "workflow": "w", "action": name, "effect_id": eid, "idempotency_key": eid,
+    body = {"protocol": 1, "workflow": "w", "action": name, "effect_id": eid, "idempotency_key": eid,
             "args": {"id": "1"}, "attempt": 1}
     res = ACT_RESPONSE.validate_python(c.post("/act", headers=H, json=body).json())
     return res.error_class
 
 
 def _tool(c: TestClient) -> str:
-    body = {"protocol": 0, "workflow": "w", "tool": "t.flaky", "version": "1", "args": ["x"],
+    body = {"protocol": 1, "workflow": "w", "tool": "t.flaky", "version": "1", "args": ["x"],
             "fingerprint": "0" * 32, "attempt": 1}
     return TOOL_RESPONSE.validate_python(c.post("/tool", headers=H, json=body).json()).error_class
 
@@ -173,7 +174,7 @@ def _classifying_endpoint(calls: list) -> TestClient:
 def test_undecodable_action_args_are_permanent_and_never_run() -> None:
     calls: list = []
     c = _classifying_endpoint(calls)
-    body = {"protocol": 0, "workflow": "w", "action": "a.once", "effect_id": "0" * 32, "idempotency_key": "0" * 32,
+    body = {"protocol": 1, "workflow": "w", "action": "a.once", "effect_id": "0" * 32, "idempotency_key": "0" * 32,
             "args": {"id": "1", "n": "not a number"}, "attempt": 1}
     res = ACT_RESPONSE.validate_python(c.post("/act", headers=H, json=body).json())
     assert res.status == "error" and res.error_class == "permanent" and calls == []
@@ -182,7 +183,7 @@ def test_undecodable_action_args_are_permanent_and_never_run() -> None:
 def test_an_action_that_ran_is_ok_even_if_its_result_has_no_json_form() -> None:
     calls: list = []
     c = _classifying_endpoint(calls)
-    body = {"protocol": 0, "workflow": "w", "action": "a.once", "effect_id": "0" * 32, "idempotency_key": "0" * 32,
+    body = {"protocol": 1, "workflow": "w", "action": "a.once", "effect_id": "0" * 32, "idempotency_key": "0" * 32,
             "args": {"id": "1", "n": 2}, "attempt": 1}
     res = ACT_RESPONSE.validate_python(c.post("/act", headers=H, json=body).json())
     assert res.status == "ok" and res.result is None and len(calls) == 1
@@ -192,7 +193,7 @@ def test_an_action_that_ran_is_ok_even_if_its_result_has_no_json_form() -> None:
 def test_bad_tool_arguments_are_permanent_and_never_run(args: list) -> None:
     calls: list = []
     c = _classifying_endpoint(calls)
-    body = {"protocol": 0, "workflow": "w", "tool": "t.add", "version": "1", "args": args,
+    body = {"protocol": 1, "workflow": "w", "tool": "t.add", "version": "1", "args": args,
             "fingerprint": "0" * 32, "attempt": 1}
     res = TOOL_RESPONSE.validate_python(c.post("/tool", headers=H, json=body).json())
     assert res.status == "error" and res.error_class == "permanent" and calls == []
@@ -220,7 +221,7 @@ def test_sync_bodies_do_not_block_the_event_loop() -> None:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://e") as http:
             def body(name: str) -> dict:
-                return {"protocol": 0, "workflow": "w", "tool": name, "version": "1", "args": ["x"],
+                return {"protocol": 1, "workflow": "w", "tool": name, "version": "1", "args": ["x"],
                         "fingerprint": "0" * 32, "attempt": 1}
             slow = asyncio.create_task(http.post("/tool", headers=H, json=body("t.block")))
             await asyncio.to_thread(started.wait, 5)
@@ -263,7 +264,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     c = TestClient(Endpoint([wf], actions=[debit], code_version="v").app())
     balance = row_key("s.ledger", "acct", "balance")
     # 12345678901234567.01 has more digits than a double carries.
-    raw = ('{"protocol": 0, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
+    raw = ('{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
            '"code_version": "v", "workflow": "w", "case_id": "c", "step": "go", "reason": "t", '
            '"read_at": 1793905200000, "models": {}, "timers": {}, '
            '"snapshot": {"values": {"input:w/c": {}, "%s": 12345678901234567.01}, "absent": []}}' % balance)

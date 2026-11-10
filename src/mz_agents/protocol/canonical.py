@@ -8,7 +8,7 @@ import math
 from decimal import Decimal
 from typing import Any
 
-PROTOCOL_VERSION = 0
+PROTOCOL_VERSION = 1
 
 # JCS numbers are IEEE doubles. Integers beyond this cannot be represented exactly.
 _MAX_SAFE_INT = 2**53 - 1

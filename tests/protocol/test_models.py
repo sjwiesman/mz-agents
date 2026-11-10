@@ -1,13 +1,13 @@
 import pytest
 from pydantic import ValidationError
 
-from mz_agents.protocol import InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
+from mz_agents.protocol import SUPPORTED_VERSIONS, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
 
 FP = "a" * 32
 
 
 def resp(**kw) -> InvokeResponse:
-    return InvokeResponse.model_validate({"protocol": 0, **kw})
+    return InvokeResponse.model_validate({"protocol": 1, **kw})
 
 
 def test_needs_carries_only_missing() -> None:
@@ -70,7 +70,7 @@ def test_steps_form_a_tree() -> None:
 
 
 def test_manifest_references() -> None:
-    base = {"protocol": 0, "sdk": {"name": "s", "version": "1"}, "code_version": "v"}
+    base = {"protocol": 1, "sdk": {"name": "s", "version": "1"}, "code_version": "v"}
     with pytest.raises(ValidationError, match="undeclared action"):
         Manifest.model_validate({**base, "workflows": [
             {"name": "w", "steps": [{"name": "a"}], "uses": {"actions": ["x"]}}]})
@@ -79,3 +79,7 @@ def test_manifest_references() -> None:
 def test_unknown_fields_rejected() -> None:
     with pytest.raises(ValidationError):
         resp(status="pending", surprise=1)
+
+
+def test_protocol_version_is_1() -> None:
+    assert SUPPORTED_VERSIONS == (1,)

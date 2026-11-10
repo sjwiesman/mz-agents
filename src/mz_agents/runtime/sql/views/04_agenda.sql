@@ -18,17 +18,6 @@ FROM latest l
 WHERE l.workflow LIKE 'hold:%' AND l.status = 'done' AND l.output = 'false'::jsonb
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
 
--- Executed effects whose confirmed check returned true on current data. The
--- runtime SUBSCRIBEs and records each as confirmed.
-CREATE VIEW proven AS
-SELECT s.effect_id, s.action, s.key, s.args::text AS args, s.workflow
-FROM effect_state s
-JOIN latest l ON l.workflow = 'confirm:' || s.action AND l.case_id = s.effect_id
-WHERE s.state = 'executed' AND l.status = 'done' AND l.output = 'true'::jsonb
-  AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
-
-CREATE DEFAULT INDEX ON proven;
-
 -- One row per (case, step) that needs a run, with one reason.
 CREATE VIEW due AS
 SELECT d.*
@@ -66,14 +55,3 @@ WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = d.workflow AND f.cas
                   WHERE b.workflow = d.workflow AND b.case_id = d.case_id AND b.step = d.step);
 
 CREATE DEFAULT INDEX ON due;
-
--- due, minus (case, step)s held by a live lease. The runtime subscribes to `due`
--- directly and writes no leases.
-CREATE VIEW claimable AS
-SELECT d.*
-FROM due d
-WHERE NOT EXISTS (SELECT FROM leases l
-                  WHERE l.workflow = d.workflow AND l.case_id = d.case_id AND l.step = d.step
-                    AND mz_now() < l.until);
-
-CREATE DEFAULT INDEX ON claimable;

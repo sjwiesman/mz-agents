@@ -9,10 +9,9 @@ these generated parts:
     /*@STEPS@*/             (workflow, step, after) for every declared step
     /*@STEP_ANCESTORS@*/    (workflow, step, anc_step, depth), computed here
     /*@CASE_ARMS@*/         one `cases` arm per workflow whose cases come from a relation
-    /*@CHECK_ARMS@*/        `cases` arms for confirm and hold check workflows
+    /*@CHECK_ARMS@*/        `cases` arms for hold check workflows
     /*@CHECKED_ACTIONS@*/   (action, kind) for every action with a check
     /*@REVISIT_HANDLERS@*/  (workflow, step) for every revisit handler
-    /*@FAILURE_HANDLERS@*/  (workflow, action) for every on-failed handler
     /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
     /*@WORLD_ARMS@*/        one `world` arm per (relation, column) any workflow may read
     ESC(x)                  the key-component escaping expression. x must not contain parentheses
@@ -146,7 +145,7 @@ class EngineSchema:
         return sorted(w.check.action for w in self.workflows.values() if w.check and w.check.kind == kind)
 
     def _checked_actions(self) -> str:
-        rows = [f"({lit(a)}::text, {lit(k)}::text)" for k in ("confirm", "hold") for a in self._checks(k)]
+        rows = [f"({lit(a)}::text, 'hold'::text)" for a in self._checks("hold")]
         if not rows:
             return "SELECT NULL::text AS action, NULL::text AS kind WHERE false"
         return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(action, kind)"
@@ -160,10 +159,6 @@ class EngineSchema:
     def _revisit_handlers(self) -> str:
         return self._pairs("revisit", ("workflow", "step"), [
             (w.revisit.workflow, w.revisit.step) for w in self.workflows.values() if w.revisit])
-
-    def _failure_handlers(self) -> str:
-        return self._pairs("failed", ("workflow", "action"), [
-            (w.on_failed.workflow, w.on_failed.action) for w in self.workflows.values() if w.on_failed])
 
     def _budgets(self) -> str:
         actions: dict = {}
@@ -184,17 +179,9 @@ class EngineSchema:
                 ") AS t(action, rate_count, rate_ms, value_limit, value_ms)")
 
     def _check_arms(self) -> str:
-        """Cases of check workflows, keyed by effect ID with input {effect_id, args}. A confirm case is an
-        executed effect awaiting proof. A hold case is an effect a latest run declares that has no outbox
-        row past a reservation."""
+        """Cases of hold check workflows, keyed by effect ID with input {effect_id, args}: an effect a latest
+        run declares that has no outbox row past a reservation."""
         arms = []
-        if confirm := self._checks("confirm"):
-            arms.append(
-                "        SELECT 'confirm:' || s.action, s.effect_id,\n"
-                "               jsonb_build_object('effect_id', s.effect_id, 'args', s.args), NULL::text, NULL::text\n"
-                "        FROM effect_state s\n"
-                f"        WHERE s.state = 'executed' AND s.action IN ({', '.join(lit(a) for a in confirm)})\n"
-                "        UNION")
         if hold := self._checks("hold"):
             arms.append(
                 "        SELECT DISTINCT 'hold:' || (i.val ->> 'action'), i.ref,\n"
@@ -244,7 +231,6 @@ class EngineSchema:
             ("CHECK_ARMS", self._check_arms()),
             ("CHECKED_ACTIONS", self._checked_actions()),
             ("REVISIT_HANDLERS", self._revisit_handlers()),
-            ("FAILURE_HANDLERS", self._failure_handlers()),
             ("BUDGETS", self._budgets()),
             ("WORLD_ARMS", self._world_arms()),
         ):

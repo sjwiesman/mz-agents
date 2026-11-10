@@ -7,8 +7,7 @@ CREATE VIEW effect_state AS
 SELECT DISTINCT ON (effect_id) *
 FROM outbox
 ORDER BY effect_id, at DESC,
-         CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2 WHEN 'executed' THEN 3
-                    ELSE 4 END DESC;
+         CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2 ELSE 3 END DESC;
 
 -- A case exists while some relation says it does: a row of a declared case
 -- relation (generated arms), a row of `started`, or a `child` intent of a
@@ -34,24 +33,13 @@ WITH MUTUALLY RECURSIVE
               JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
               JOIN runs r ON r.run_id = i.run_id
               JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step
-              WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed')
+              WHERE s.state IN ('admitted', 'attempting', 'confirmed')
                 AND NOT EXISTS (SELECT FROM latest_run l
                                 WHERE l.workflow = r.workflow AND l.case_id = r.case_id AND l.step = r.step
                                   AND (l.status <> 'done' OR EXISTS (
                                       SELECT FROM intents j
                                       WHERE j.run_id = l.run_id AND j.kind = 'effect' AND j.ref = s.effect_id)))) o
         GROUP BY o.workflow, o.case_id, o.step
-        UNION
-        -- failed:<wf>:<action>: one case per failed effect of an action with a handler.
-        SELECT 'failed:' || s.workflow || ':' || s.action, s.effect_id,
-               jsonb_build_object('effect_id', s.effect_id, 'action', s.action, 'args', s.args, 'error', s.error,
-                                  'issue', coalesce(iss.issue, 0)),
-               NULL::text, NULL::text
-        FROM effect_state s
-        JOIN failure_handlers h ON h.workflow = s.workflow AND h.action = s.action
-        LEFT JOIN (SELECT ref, max((val ->> 'issue')::int) AS issue
-                   FROM intents WHERE kind = 'effect' GROUP BY ref) iss ON iss.ref = s.effect_id
-        WHERE s.state = 'failed'
         UNION
         SELECT workflow, case_id, input, NULL, NULL
         FROM started

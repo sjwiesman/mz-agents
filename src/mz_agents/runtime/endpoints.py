@@ -20,6 +20,7 @@ from mz_agents.protocol import (
     ToolRequest,
 )
 from mz_agents.protocol import wire
+from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.models import ActionDecl, ToolDecl, WorkflowDecl
 from mz_agents.runtime.watch import Park
 
@@ -44,7 +45,7 @@ class EndpointClient:
 
     def __init__(self, url: str, *, secret: str | None = None, transport: httpx.AsyncBaseTransport | None = None,
                  timeout: float = 60.0) -> None:
-        headers = {PROTOCOL_HEADER: "0"}
+        headers = {PROTOCOL_HEADER: str(PROTOCOL_VERSION)}
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
         self.url = url
@@ -123,11 +124,6 @@ class Registry:
             if c.manifest and (a := c.manifest.action(name)) is not None:
                 return a, c
         raise LookupError(f"no endpoint serves action {name}")
-
-    def has_check(self, action: str, kind: str) -> bool:
-        """Whether any manifest declares a `kind` ("confirm" or "hold") check workflow for `action`."""
-        return any(w.check is not None and w.check.action == action and w.check.kind == kind
-                   for m in self.manifests for w in m.workflows)
 
     def tool(self, name: str, version: str) -> tuple[ToolDecl, EndpointClient]:
         """The declaration and endpoint of `name` at exactly `version`."""

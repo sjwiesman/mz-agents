@@ -23,7 +23,7 @@ def test_a_response_that_fails_verification_records_nothing(engine: Engine, ns: 
         if req.url.path == "/manifest":
             return httpx.Response(200, content=wire.dumps(served))
         # A read of a key the runtime never sent: the response cannot be trusted.
-        return httpx.Response(200, json={"protocol": 0, "status": "done", "reads": [{"key": "row:nowhere/x/y"}],
+        return httpx.Response(200, json={"protocol": 1, "status": "done", "reads": [{"key": "row:nowhere/x/y"}],
                                          "output": "ok"})
 
     async def run() -> None:

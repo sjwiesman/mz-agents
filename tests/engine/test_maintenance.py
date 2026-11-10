@@ -81,12 +81,6 @@ def retention(e: Engine, ns: str) -> str:
             f" UNION ALL SELECT 1 FROM logs WHERE case_id = '{case}' UNION ALL SELECT 1 FROM events WHERE case_id = '{case}'")
 
 
-def leases(e: Engine, ns: str) -> str:
-    case = triage(e, ns, status="done", output={})
-    e.execute("INSERT INTO leases VALUES (%s, %s, 'resolve', 'gone', now() - INTERVAL '2 hours')", [WF, case])
-    return f"SELECT 1 FROM leases WHERE case_id = '{case}'"
-
-
 def revisit(e: Engine, ns: str, handled: bool) -> str:
     """notify dropped its admitted email and the case finished. The revisit handler has run when `handled`."""
     case = f"{ns}-p"
@@ -115,7 +109,7 @@ def revisit_handled(e: Engine, ns: str) -> str:
 
 
 ARMS = [
-    stale_runs, stale_results, leases, retention, revisit_pending, revisit_handled,
+    stale_runs, stale_results, retention, revisit_pending, revisit_handled,
     retired_runs,
 ]
 

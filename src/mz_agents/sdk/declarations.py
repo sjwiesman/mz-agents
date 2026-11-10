@@ -22,7 +22,6 @@ from mz_agents.protocol.models import (
     BudgetDecl,
     CasesDecl,
     CheckDecl,
-    FailureDecl,
     RevisitDecl,
     RetryPolicy,
     StepDecl,
@@ -184,7 +183,6 @@ class Action(Generic[A]):
         self.idempotency = idempotency
         self.retry = retry
         self.budget = budget
-        self._confirm_when: Callable[..., Any] | None = None
         self._hold_while: Callable[..., Any] | None = None
 
     def __call__(self, args: A, idempotency_key: str) -> Any:
@@ -208,26 +206,6 @@ class Action(Generic[A]):
         c = copy.copy(self)
         c._fn = fn
         return c
-
-    def confirm_when(self, fn: Callable[[Ctx, A, Attempt], bool | Awaitable[bool]]) -> Callable[..., Any]:
-        """`@action.confirm_when`: decides when an executed effect counts as confirmed.
-
-        Without it, an effect is confirmed as soon as its body succeeds. With it,
-        the effect stays `executed` until `fn(ctx, args, attempt)` returns True,
-        and `ctx.confirmed` waits until then. `fn` may only read (`ctx.read`), and
-        looks for proof of this attempt, usually the target system's record of
-        its idempotency key. It is re-evaluated whenever what it read changes.
-        Nothing polls. It must return a bool. Returns `fn`.
-
-            @pay.confirm_when
-            def receipt_settled(ctx: Ctx, args: Payout, attempt: Attempt) -> bool:
-                row = ctx.read(receipts, attempt.idempotency_key, fields=("status",))
-                return row is not None and row.status == "settled"
-
-        The views it reads must be declared by some workflow of the endpoint.
-        """
-        self._confirm_when = fn
-        return fn
 
     def hold_while(self, fn: Callable[[Ctx, A], bool | Awaitable[bool]]) -> Callable[..., Any]:
         """`@action.hold_while`: a circuit breaker. While `fn(ctx, args)` returns True
@@ -400,16 +378,7 @@ class Step:
         return f"<step {self.workflow.name}.{self.name}>"
 
 
-@dataclass(frozen=True)
-class Attempt:
-    """The admitted effect a `confirm_when` check looks for proof of.
-    `idempotency_key` is the key the action body was given."""
-
-    effect_id: str
-    idempotency_key: str
-
-
-EffectState = Literal["admitted", "attempting", "executed", "confirmed"]
+EffectState = Literal["admitted", "attempting", "confirmed"]
 
 
 @dataclass(frozen=True)
@@ -430,19 +399,6 @@ class Revisit:
     latest run no longer declares."""
 
     effects: list[CommittedEffect[Any]]
-
-
-@dataclass(frozen=True)
-class FailedEffect(Generic[A]):
-    """What an `@wf.on_effect_failed` handler receives. `error` is the failure's
-    message, and `issue` counts earlier re-issues (0 for the original). Pass it
-    as `supersedes=` to re-issue the effect under a fresh idempotency key."""
-
-    effect_id: str
-    action: str
-    args: A
-    error: str | None
-    issue: int = 0
 
 
 class Workflow:
@@ -474,9 +430,7 @@ class Workflow:
         # Set only on the virtual workflows the SDK derives (checks and handlers).
         self._check: CheckDecl | None = None
         self._revisit_of: RevisitDecl | None = None
-        self._failure_of: FailureDecl | None = None
         self._revisit_handlers: dict[str, Callable[..., Any]] = {}
-        self._failure_handlers: dict[str, tuple[Action[Any], Callable[..., Any]]] = {}
 
     def __repr__(self) -> str:
         return f"<workflow {self.name}>"
@@ -563,25 +517,6 @@ class Workflow:
 
         return wrap
 
-    def on_effect_failed(self, action: Action[A]) -> Callable[[Callable[[Ctx, FailedEffect[A]], Any]],
-                                                              Callable[[Ctx, FailedEffect[A]], Any]]:
-        """`@wf.on_effect_failed(action)`: runs once per effect of `action` from this
-        workflow that reaches `failed`, and receives a FailedEffect. It is a full
-        step, like a revisit handler. Not for `unknown` outcomes, which go to an
-        operator. Returns the handler.
-
-            @wf.on_effect_failed(ship)
-            async def retry_once(ctx: Ctx, effect: FailedEffect) -> None:
-                if effect.issue == 0:
-                    ctx.act(ship, effect.args, supersedes=effect)
-        """
-
-        def wrap(fn: Callable[[Ctx, FailedEffect[A]], Any]) -> Callable[[Ctx, FailedEffect[A]], Any]:
-            self._failure_handlers[action.name] = (action, fn)
-            return fn
-
-        return wrap
-
     def step_named(self, name: str) -> Step | None:
         return next((s for s in self.steps if s.name == name), None)
 
@@ -622,7 +557,6 @@ class Workflow:
             cases=None if src is None else CasesDecl(relation=src.relation, key=src.key, columns=list(self.case_columns())),
             check=self._check,
             revisit=self._revisit_of,
-            on_failed=self._failure_of,
             steps=[StepDecl(name=s.name, after=s.after.name if s.after else None) for s in self.steps],
             views=[v.decl() for v in self.views],
             uses=WorkflowUses(

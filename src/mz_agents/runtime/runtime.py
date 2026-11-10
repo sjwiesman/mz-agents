@@ -1,9 +1,8 @@
-"""The runtime: four subscription loops and a maintenance timer.
+"""The runtime: three subscription loops and a maintenance timer.
 
     due          -> Invoker  (run a step for a case)
     open_calls   -> Caller   (answer a model or tool call)
     eligible     -> Effects  (admit and execute an effect)
-    proven       -> Effects  (confirm an executed effect its check has proven)
 
 It decides nothing. Materialize's views decide, and the runtime moves rows between
 them and the endpoints. Only one runtime may run against an engine at a time.
@@ -80,14 +79,12 @@ class Runtime:
         calls = Watcher(self.db, "open_calls",
                         "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls")
         eligible = Watcher(self.db, "eligible", "SELECT effect_id, action, key, args::text, workflow FROM eligible")
-        proven = Watcher(self.db, "proven", "SELECT effect_id, action, key, args, workflow FROM proven")
         queues = [
             WorkQueue("invoke", due, lambda r: r[:3], invoker.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("call", calls, lambda r: r[1], caller.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("effect", eligible, lambda r: r[0], effects.handle, db=self.db, concurrency=cfg.concurrency),
-            WorkQueue("prove", proven, lambda r: r[0], effects.prove, db=self.db, concurrency=cfg.concurrency),
         ]
-        watchers = (due, calls, eligible, proven)
+        watchers = (due, calls, eligible)
         self.queues, self.watchers = queues, watchers
         tasks = [asyncio.create_task(w.run(), name=f"watch:{w.name}") for w in watchers]
         tasks += [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in queues]

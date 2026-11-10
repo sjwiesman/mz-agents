@@ -20,7 +20,6 @@ from comparisons.common.services import PermanentFailure, Remedy, Ticket, mail, 
 from mz_agents.sdk import (
     Ctx,
     EffectFailedError,
-    FailedEffect,
     Idempotent,
     NotIdempotent,
     PermanentError,
@@ -159,15 +158,8 @@ async def decide(ctx: Ctx, t: Ticket) -> Outcome:
 
 @wf.step(after=decide)
 async def notify(ctx: Ctx, o: Outcome) -> Outcome:
-    ctx.act(send_mail, outcome_mail(o))  # The declared effect outlives the finished case.
+    # The declared effect outlives the finished case. A mail the provider refuses
+    # ends `failed` and is not resent.
+    ctx.act(send_mail, outcome_mail(o))
     ctx.finish()
     return o
-
-
-@wf.on_effect_failed(send_mail)
-async def resend_later(ctx: Ctx, failed: FailedEffect[Email]) -> None:
-    """The mail provider refused (so nothing was sent). Try once more an hour later
-    under a fresh idempotency key."""
-    if failed.issue == 0:
-        await ctx.sleep(timedelta(hours=1), name="resend")
-        ctx.act(send_mail, failed.args, supersedes=failed)

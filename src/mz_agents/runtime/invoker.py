@@ -17,7 +17,7 @@ from typing import Any
 import psycopg
 
 from mz_agents.protocol import wire
-from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
+from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
 from mz_agents.protocol.keys import input_key, is_timed, output_key, row_key, version_key
 from mz_agents.protocol.models import WorkflowDecl
 from mz_agents.runtime.db import Database, Pool
@@ -139,7 +139,7 @@ class Invoker:
                 res: InvokeResponse | None = None
                 for rnd in range(1, self.max_rounds + 1):
                     req = InvokeRequest(
-                        protocol=0, invocation_id=invocation_id, round=rnd,
+                        protocol=PROTOCOL_VERSION, invocation_id=invocation_id, round=rnd,
                         code_version=endpoint.manifest.code_version, workflow=workflow, case_id=case_id, step=step,
                         reason=reason, read_at=read_at, snapshot=snap.wire(), timers=timers,
                         models={m.alias: m.version for m in self.models.values()},
@@ -190,7 +190,7 @@ class Invoker:
             # The settle window runs from the first of an unbroken series of runs emitting this effect.
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)
             val = wire.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
-                              "supersedes": e.supersedes, "value": e.value})
+                              "value": e.value})
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at))
         for c in res.children:
             val = wire.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})

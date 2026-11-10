@@ -1,4 +1,4 @@
-"""Wire types for the runtime/SDK protocol, version 0.
+"""Wire types for the runtime/SDK protocol, version 1.
 
 Every model forbids unknown fields and is immutable. Validators enforce the structural rules a single message
 must satisfy. Rules that need more than one message (identity recomputation, snapshot coverage) live in
@@ -17,14 +17,14 @@ from typing_extensions import TypeAliasType
 from mz_agents.protocol.keys import InvalidKey, is_timed, parse_key, result_key
 
 PROTOCOL_HEADER = "Mz-Agents-Protocol"
-SUPPORTED_VERSIONS = (0,)
+SUPPORTED_VERSIONS = (1,)
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
 
-Version = Literal[0]
+Version = Literal[1]
 Ms = Annotated[int, Field(ge=0, description="Milliseconds, or an mz_timestamp in epoch ms")]
 Name = Annotated[str, Field(min_length=1)]
 Fingerprint = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -81,10 +81,10 @@ class WorkflowUses(_Model):
 
 class CheckDecl(_Model):
     """Marks a virtual workflow that evaluates an action's check. Its cases are
-    effects, not rows: `confirm` cases are executed effects awaiting proof, `hold`
-    cases are declared effects not yet admitted. Its one step returns a bool."""
+    effects, not rows: declared effects not yet admitted. Its one step returns a
+    bool."""
 
-    kind: Literal["confirm", "hold"]
+    kind: Literal["hold"]
     action: Name
 
 
@@ -100,20 +100,11 @@ class RevisitDecl(_Model):
     step: Name
 
 
-class FailureDecl(_Model):
-    """Marks `failed:<workflow>:<action>`: one case per failed effect of `action`
-    emitted by `workflow`."""
-
-    workflow: Name
-    action: Name
-
-
 class WorkflowDecl(_Model):
     name: Name
     cases: CasesDecl | None = None
     check: CheckDecl | None = None
     revisit: RevisitDecl | None = None
-    on_failed: FailureDecl | None = None
     steps: Annotated[list[StepDecl], Field(min_length=1)]
     views: list[ViewDecl] = []
     uses: WorkflowUses = WorkflowUses()
@@ -141,9 +132,8 @@ class WorkflowDecl(_Model):
         if reached != set(names):
             raise ValueError(f"workflow {self.name}: steps {sorted(set(names) - reached)} form a cycle")
         _unique([v.relation for v in self.views], "view relation")
-        if self.revisit is not None or self.on_failed is not None:
-            want = (f"revisit:{self.revisit.workflow}:{self.revisit.step}" if self.revisit
-                    else f"failed:{self.on_failed.workflow}:{self.on_failed.action}")
+        if self.revisit is not None:
+            want = f"revisit:{self.revisit.workflow}:{self.revisit.step}"
             if self.name != want or self.cases is not None or [s.name for s in self.steps] != [HANDLER_STEP]:
                 raise ValueError(f"handler workflow must be named {want}, with one step {HANDLER_STEP!r}")
         if self.check is not None:
@@ -304,12 +294,12 @@ class InvokeRequest(_Model):
     def _timer_keys(self) -> InvokeRequest:
         for k in self.timers:
             if not is_timed(k):
-                raise ValueError(f"timers key {k!r} is not an after:/before:/race: key")
+                raise ValueError(f"timers key {k!r} is not an after: or race: key")
         return self
 
 
 class Read(_Model):
-    """A key the step read. `fire_at` is set exactly on after:/before:/race: keys, `ref` (the raced key)
+    """A key the step read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)
     exactly on race: keys."""
 
     key: Name
@@ -321,7 +311,7 @@ class Read(_Model):
         _check_key(self.key)
         timed = is_timed(self.key)
         if timed != (self.fire_at is not None):
-            raise ValueError(f"read {self.key}: fire_at is required exactly on after:/before:/race: keys")
+            raise ValueError(f"read {self.key}: fire_at is required exactly on after: and race: keys")
         if self.key.startswith("race:") != (self.ref is not None):
             raise ValueError(f"read {self.key}: ref is required exactly on race: keys")
         if self.ref is not None:
@@ -376,7 +366,6 @@ class Effect(_Model):
     key: str
     args: JsonValue
     issue: Annotated[int, Field(ge=0)] = 0
-    supersedes: Fingerprint | None = None  # A failed effect this one deliberately replaces.
     value: float | None = None  # What the effect spends against its action's value budget.
 
 
@@ -477,7 +466,7 @@ class ToolRequest(_Model):
 
 
 class ActRequest(_Model):
-    """One attempt of an admitted effect. In protocol 0 the idempotency key is the effect ID."""
+    """One attempt of an admitted effect. The idempotency key is the effect ID."""
 
     protocol: Version
     workflow: Name
@@ -490,7 +479,7 @@ class ActRequest(_Model):
     @model_validator(mode="after")
     def _key_is_effect_id(self) -> ActRequest:
         if self.idempotency_key != self.effect_id:
-            raise ValueError("protocol 0: idempotency_key must equal effect_id")
+            raise ValueError("idempotency_key must equal effect_id")
         return self
 
 

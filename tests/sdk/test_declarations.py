@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from mz_agents.protocol import InvokeRequest, Snapshot
 from mz_agents.protocol.keys import input_key
-from mz_agents.sdk import Attempt, Budget, Ctx, Endpoint, FailedEffect, Rate, Revisit, Workflow, action
+from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, Revisit, Workflow, action
 from mz_agents.sdk.invoke import handle_invoke
 
 
@@ -34,11 +34,6 @@ def bank_down(ctx: Ctx, args: Args) -> bool:
     return False
 
 
-@pay.confirm_when
-def receipt_settled(ctx: Ctx, args: Args, attempt: Attempt) -> bool:
-    return True
-
-
 @wf.step
 def go(ctx: Ctx, inp: dict) -> None:
     ctx.act(ping, Args(id=ctx.key))
@@ -46,10 +41,6 @@ def go(ctx: Ctx, inp: dict) -> None:
 
 @wf.revisit(go)
 def undo(ctx: Ctx, change: Revisit) -> None: ...
-
-
-@wf.on_effect_failed(ping)
-def retry(ctx: Ctx, effect: FailedEffect[Args]) -> None: ...
 
 
 ENDPOINT = Endpoint([wf], actions=[ping, pay], code_version="v")
@@ -63,8 +54,8 @@ def test_budgets_in_the_manifest() -> None:
 
 def test_checks_and_handlers_are_virtual_workflows() -> None:
     workflows = {w.name: w for w in ENDPOINT.manifest().workflows}
-    assert workflows["confirm:g.pay"].check.kind == "confirm" and workflows["hold:g.pay"].check.kind == "hold"
-    assert {"revisit:w:go", "failed:w:g.ping"} <= workflows.keys()
+    assert workflows["hold:g.pay"].check.kind == "hold"
+    assert "revisit:w:go" in workflows
 
 
 def test_a_check_may_only_read() -> None:
@@ -79,8 +70,12 @@ def test_a_check_may_only_read() -> None:
     w = Workflow("w")
     w.step(lambda ctx, inp: None)
     ep = Endpoint([w], actions=[do], code_version="v")
-    req = InvokeRequest(protocol=0, invocation_id=str(uuid.uuid4()), round=1, code_version="v", workflow="hold:x.do",
+    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version="v", workflow="hold:x.do",
                         case_id="e1", step="check", reason="t", read_at=0, models={"default": "m"},
                         snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}))
     res = handle_invoke(ep, req)
     assert res.status == "failed" and "may only read" in res.error.message
+
+
+def test_removed_surface() -> None:
+    assert not hasattr(Action, "confirm_when") and not hasattr(Workflow, "on_effect_failed")

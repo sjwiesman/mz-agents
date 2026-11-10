@@ -20,11 +20,9 @@ from mz_agents.protocol.canonical import canonical, identity_hash
 from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
 from mz_agents.protocol.keys import (
     after_key,
-    before_key,
     child_result_key,
     events_key,
     input_key,
-    orphans_key,
     outcome_key,
     output_key,
     race_key,
@@ -108,23 +106,21 @@ KEYS = [
     ("result", [FP]),
     ("child_result", ["fraud_review", "cust-7"]),
     ("after", ["order_exception", "case-3", "reply", "follow_up"]),
-    ("before", ["order_exception", "case-3", "resolve", "refund"]),
     ("race", ["order_exception", "case-3", "resolve", f"confirm:{FP}"]),
     ("outcome", [FP]),
     ("events", ["assistant", "conv-1", "message"]),
-    ("orphans", ["order_exception", "case-3"]),
     ("version", ["order_exception", "case-3"]),
 ]
 BUILDERS = {
     "row": row_key, "input": input_key, "output": output_key, "result": result_key,
-    "child_result": child_result_key, "after": after_key, "before": before_key, "race": race_key,
-    "outcome": outcome_key, "events": events_key, "orphans": orphans_key, "version": version_key,
+    "child_result": child_result_key, "after": after_key, "race": race_key,
+    "outcome": outcome_key, "events": events_key, "version": version_key,
 }
 
 INVALID_KEYS = [
     "", "row:", "row:a/b", "row:a//c", "row:a/b/c/d", "row:a/b|c/d", "row:a/%zz/c", "row:a/%2f/c",
     "ROW:a/b/c", "nope:a", "result:", "result:XYZ", f"result:{FP.upper()}", f"result:{FP}0",
-    "output:w/c", "after:w/c/s/", "result:case:w",
+    "output:w/c", "after:w/c/s/", "result:case:w", "before:w/c/s/n", "orphans:w/c",
 ]
 
 # SQL ::text renderings of key column values, the row-id component of a row key.
@@ -136,9 +132,9 @@ ROW_ID_TEXT = [
 
 def build() -> dict[str, Any]:
     return {
-        "description": "Test vectors for the mz-agents runtime <-> SDK protocol, version 0. See docs/protocol.md "
+        "description": "Test vectors for the mz-agents runtime <-> SDK protocol, version 1. See docs/protocol.md "
                        "(§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
-        "protocol": 0,
+        "protocol": 1,
         "canonical_json": [{"value": v, "canonical": canonical(v)} for v in CANONICAL],
         "not_canonical": NOT_CANONICAL,
         "identity_hash": [{"tag": t, "doc": d, "hash": identity_hash(t, d)} for t, d in HASH],

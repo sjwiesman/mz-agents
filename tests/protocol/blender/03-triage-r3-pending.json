@@ -2,7 +2,7 @@
   "kind": "invoke",
   "description": "The result is absent, so the step waits. The run is recorded with its call.",
   "request": {
-    "protocol": 0,
+    "protocol": 1,
     "invocation_id": "58343050-1ea7-56c5-add8-3fc50b8d8a23",
     "round": 3,
     "code_version": "2026-11-05.1",
@@ -21,7 +21,7 @@
         "row:support.orders/o-3/tracking_no": "TRK-3"
       },
       "absent": [
-        "result:fa7708909a05d2fb3cfc1fe2f5481d14"
+        "result:ddd87253089ae4799cdecaa350794934"
       ]
     },
     "models": {
@@ -29,7 +29,7 @@
     }
   },
   "response": {
-    "protocol": 0,
+    "protocol": 1,
     "status": "pending",
     "reads": [
       {
@@ -51,12 +51,12 @@
         "key": "row:support.orders/o-3/tracking_no"
       },
       {
-        "key": "result:fa7708909a05d2fb3cfc1fe2f5481d14"
+        "key": "result:ddd87253089ae4799cdecaa350794934"
       }
     ],
     "calls": [
       {
-        "fingerprint": "fa7708909a05d2fb3cfc1fe2f5481d14",
+        "fingerprint": "ddd87253089ae4799cdecaa350794934",
         "kind": "model",
         "request": {
           "kind": "model",

@@ -2,7 +2,7 @@
   "kind": "invoke",
   "description": "A chargeback broke a premise. The decide call is a ledger hit; guard turns the refund into reply_only, so the approval is no longer requested and leaves the queue. The deadline is carried in timers.",
   "request": {
-    "protocol": 0,
+    "protocol": 1,
     "invocation_id": "75c4c577-e209-5bb2-9174-aea3b637e309",
     "round": 1,
     "code_version": "2026-11-05.1",
@@ -26,7 +26,7 @@
         "row:payments.payment_state/o-3/refunded_cents": 0,
         "row:payments.payment_state/o-3/open_chargeback": true,
         "row:support.refund_policy/_/auto_limit_cents": 20000,
-        "result:cb4eb841ba4de3636658a83e503d4458": {
+        "result:86ed473ca38ca62228f53679401d197e": {
           "result": {
             "kind": "refund",
             "amount_cents": 30000,
@@ -47,7 +47,7 @@
     }
   },
   "response": {
-    "protocol": 0,
+    "protocol": 1,
     "status": "done",
     "reads": [
       {
@@ -63,7 +63,7 @@
         "key": "row:support.refund_policy/_/auto_limit_cents"
       },
       {
-        "key": "result:cb4eb841ba4de3636658a83e503d4458"
+        "key": "result:86ed473ca38ca62228f53679401d197e"
       }
     ],
     "output": {

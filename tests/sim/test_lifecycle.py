@@ -18,9 +18,7 @@ from examples.refunds import app
 from mz_agents.sdk import (
     Ctx,
     EffectError,
-    FailedEffect,
     Idempotent,
-    PermanentError,
     Revisit,
     Workflow,
     action,
@@ -75,12 +73,6 @@ async def undo(ctx: Ctx, change: Revisit) -> None:
             ctx.act(recall, Recall(order_id=e.args.order_id))
 
 
-@shipping.on_effect_failed(ship)
-async def retry_once(ctx: Ctx, effect: FailedEffect[Shipment]) -> None:
-    if effect.issue == 0:
-        ctx.act(ship, effect.args, supersedes=effect)
-
-
 class Errand(BaseModel):
     id: str
 
@@ -98,15 +90,6 @@ def run(ctx: Ctx, inp: dict) -> str:
     return "posted"
 
 
-FAIL_FIRST: set[str] = set()
-
-
-def ship_body(args: Shipment, idempotency_key: str) -> None:
-    if args.order_id in FAIL_FIRST:
-        FAIL_FIRST.discard(args.order_id)
-        raise PermanentError("loading dock closed")
-
-
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(app.wf, app.fraud_review, shipping, errand,
@@ -115,7 +98,6 @@ def sim() -> Iterator[Simulation]:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
         sim.model.on(app.Intent, app.Intent(kind="damaged", claims=["broken"]))
         sim.model.on(str, "Thanks for writing in.")
-        sim.action(ship).runs(ship_body)
         yield sim
 
 
@@ -143,18 +125,6 @@ def test_revisit_compensates_an_effect_the_step_no_longer_wants(sim: Simulation)
     sim.settle()
     assert len(shipped(sim, recall, "s-1")) == 1 and len(shipped(sim, ship, "s-1")) == 1
     assert sim.output(shipping, "s-1", "decide") == {"shipped": False}
-
-
-def test_a_failed_effect_is_reissued_under_a_fresh_key(sim: Simulation) -> None:
-    FAIL_FIRST.add("s-2")
-    sim.table(decisions).insert({"order_id": "s-2", "ship": True})
-    sim.cases(shipping).insert({"order_id": "s-2", "sku": "toaster"})
-    sim.settle()
-    keys = [k for args, k, _ in sim.action(ship).log if args.order_id == "s-2"]
-    assert len(keys) == 2 and len(set(keys)) == 2  # The target must not dedupe the re-issue away.
-    assert len(shipped(sim, ship, "s-2")) == 1
-    assert sim.output(shipping, "s-2", "decide") == {"shipped": False, "failed": True}
-    assert shipped(sim, recall, "s-2") == []  # The failed attempt is not an effect to compensate.
 
 
 def test_cancel_withdraws_an_effect_before_admission(sim: Simulation) -> None:

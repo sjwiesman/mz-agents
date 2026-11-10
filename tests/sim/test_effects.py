@@ -16,7 +16,6 @@ from pydantic import BaseModel
 
 from mz_agents.protocol.identity import effect_key
 from mz_agents.sdk import (
-    Attempt,
     Budget,
     Ctx,
     EffectError,
@@ -48,7 +47,6 @@ class Args(BaseModel):
 wf = Workflow("jobs")
 wf.cases("s.jobs", key="id", columns=("mode", "amount"))
 health = wf.view("s.health", key="provider", columns=("healthy",))
-receipts = wf.view("s.receipts", key="idempotency_key", columns=("status",))
 noise = wf.view("s.noise", key="id", columns=("n",))
 ledger = wf.view("s.ledger", key="id", columns=("balance",))
 
@@ -79,12 +77,6 @@ def payout(args: Args, idempotency_key: str) -> None: ...
 def bank_down(ctx: Ctx, args: Args) -> bool:
     row = ctx.read(health, "bank")
     return row is None or not row.healthy  # Fails closed: no health row, no payouts.
-
-
-@payout.confirm_when
-def receipt_settled(ctx: Ctx, args: Args, attempt: Attempt) -> bool:
-    row = ctx.read(receipts, attempt.idempotency_key)
-    return row is not None and row.status == "settled"
 
 
 @action("t.claim", key=("id",), settle=timedelta(minutes=30))
@@ -244,21 +236,12 @@ def test_rate_and_value_budgets(sim: Simulation) -> None:
     assert (admitted(ping), admitted(pay)) == (3, 2)
 
 
-def test_hold_while_and_confirm_when(sim: Simulation) -> None:
+def test_hold_while(sim: Simulation) -> None:
     start(sim, "po-1", "payout", 500)
     sim.advance(timedelta(hours=1))
     assert sim.action(payout).calls() == []  # No health row: the hold fails closed.
 
     sim.table(health).insert({"provider": "bank", "healthy": True})
-    sim.settle()
-    (key,) = calls(sim, payout, "po-1")
-    status = {e["args"]["id"]: e["status"] for e in sim.effects(payout)}
-    assert status["po-1"] == "executed"  # The bank said OK, which is not proof.
-
-    sim.table(receipts).insert({"idempotency_key": key, "status": "pending"})
-    sim.settle()
-    assert sim.result(wf, "po-1") is None
-    sim.table(receipts).update(key, status="settled")
     sim.settle()
     assert output(sim, "po-1") == "confirmed" and len(calls(sim, payout, "po-1")) == 1
 

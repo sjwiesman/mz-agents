@@ -2,14 +2,14 @@
   "kind": "invoke",
   "description": "A $40 refund under the auto limit, declared as an effect the step awaits.",
   "request": {
-    "protocol": 0,
+    "protocol": 1,
     "invocation_id": "ffde78af-43e1-5fb0-86b4-1a630fb1c95a",
     "round": 1,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",
     "case_id": "case-4",
     "step": "resolve",
-    "reason": "read result:a86f435c920fee4acc9af2ffa0cf9ee9",
+    "reason": "read result:732199dcba1df046c0e0a40cc9372ede",
     "read_at": 1793905290000,
     "snapshot": {
       "values": {
@@ -26,7 +26,7 @@
         "row:payments.payment_state/o-4/refunded_cents": 0,
         "row:payments.payment_state/o-4/open_chargeback": false,
         "row:support.refund_policy/_/auto_limit_cents": 20000,
-        "result:a86f435c920fee4acc9af2ffa0cf9ee9": {
+        "result:732199dcba1df046c0e0a40cc9372ede": {
           "result": {
             "kind": "refund",
             "amount_cents": 4000,
@@ -36,7 +36,7 @@
         }
       },
       "absent": [
-        "outcome:bf66dae44bedee14758aa5c9d8e0f406"
+        "outcome:d1b6a72504d8ea822f8c264c056c8d7f"
       ]
     },
     "models": {
@@ -44,7 +44,7 @@
     }
   },
   "response": {
-    "protocol": 0,
+    "protocol": 1,
     "status": "pending",
     "reads": [
       {
@@ -60,15 +60,15 @@
         "key": "row:support.refund_policy/_/auto_limit_cents"
       },
       {
-        "key": "result:a86f435c920fee4acc9af2ffa0cf9ee9"
+        "key": "result:732199dcba1df046c0e0a40cc9372ede"
       },
       {
-        "key": "outcome:bf66dae44bedee14758aa5c9d8e0f406"
+        "key": "outcome:d1b6a72504d8ea822f8c264c056c8d7f"
       }
     ],
     "effects": [
       {
-        "effect_id": "bf66dae44bedee14758aa5c9d8e0f406",
+        "effect_id": "d1b6a72504d8ea822f8c264c056c8d7f",
         "action": "payments.refund",
         "key": "[\"o-4\"]",
         "args": {

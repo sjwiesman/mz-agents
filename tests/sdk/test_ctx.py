@@ -84,7 +84,7 @@ def invoke(endpoint: Endpoint, step: str = "root", *, values: dict | None = None
            timers: dict | None = None, models: dict | None = None, read_at: int = T0) -> InvokeResponse:
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
     req = InvokeRequest(
-        protocol=0, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
+        protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
         step=step, reason="test", read_at=read_at, snapshot=Snapshot(values=values, absent=list(absent)),
         timers=timers or {}, models={"default": "m1"} if models is None else models)
     res = handle_invoke(endpoint, req)
@@ -448,10 +448,10 @@ def _shared_relation_endpoint() -> Endpoint:
     @action("ship.send", key=("id",))
     def send(args: Ship, idempotency_key: str) -> None: ...
 
-    @send.confirm_when
-    def sent(ctx: Ctx, args: Ship, attempt: Any) -> bool:
+    @send.hold_while
+    def unsent(ctx: Ctx, args: Ship) -> bool:
         row = ctx.read(SHIP_A, args.id)  # Only carrier_ref, though the merged view also has eta.
-        return row is not None and row.carrier_ref is not None
+        return row is None or row.carrier_ref is None
 
     w1, w2 = Workflow("w1"), Workflow("w2")
     w1.view(SHIP_A.relation, key=SHIP_A.key, columns=SHIP_A.columns)
@@ -468,17 +468,17 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
 
     def run(values: dict, absent: list[str] = ()) -> InvokeResponse:
         req = InvokeRequest(
-            protocol=0, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="confirm:ship.send",
+            protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="hold:ship.send",
             case_id=eid, step="check", reason="test", read_at=T0,
-            snapshot=Snapshot(values={input_key("confirm:ship.send", eid): {"effect_id": eid, "args": {"id": "s-1"}},
+            snapshot=Snapshot(values={input_key("hold:ship.send", eid): {"effect_id": eid, "args": {"id": "s-1"}},
                                       **values}, absent=list(absent)), models={})
         res = handle_invoke(ep, req)
         assert verify_invoke(ep.manifest(), req, res) == []
         return res
 
     assert run({}).missing == [ref]  # The read records only the field it asked for.
-    assert run({ref: "TRK-1"}).output is True
-    assert run({}, absent=[ref]).output is False
+    assert run({ref: "TRK-1"}).output is False
+    assert run({}, absent=[ref]).output is True
 
 
 def test_a_read_must_match_the_declared_key_and_columns() -> None:

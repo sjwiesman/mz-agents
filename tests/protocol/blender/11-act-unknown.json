@@ -2,11 +2,11 @@
   "kind": "act",
   "description": "A not_idempotent action whose outcome is ambiguous: the effect goes to unknown, not retry.",
   "request": {
-    "protocol": 0,
+    "protocol": 1,
     "workflow": "order_exception",
     "action": "email.send",
-    "effect_id": "a9b1ca05c823a32d00069c6bf1ca8c16",
-    "idempotency_key": "a9b1ca05c823a32d00069c6bf1ca8c16",
+    "effect_id": "5b0004c661838bec282d7e9f21221fcf",
+    "idempotency_key": "5b0004c661838bec282d7e9f21221fcf",
     "args": {
       "case_id": "case-3",
       "purpose": "resolution",

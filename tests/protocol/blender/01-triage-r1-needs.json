@@ -2,7 +2,7 @@
   "kind": "invoke",
   "description": "New case. Warm snapshot is the case row. ctx.read(orders) misses: needs.",
   "request": {
-    "protocol": 0,
+    "protocol": 1,
     "invocation_id": "58343050-1ea7-56c5-add8-3fc50b8d8a23",
     "round": 1,
     "code_version": "2026-11-05.1",
@@ -24,7 +24,7 @@
     }
   },
   "response": {
-    "protocol": 0,
+    "protocol": 1,
     "status": "needs",
     "missing": [
       "row:support.orders/o-3/total_cents",

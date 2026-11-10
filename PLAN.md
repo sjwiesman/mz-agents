@@ -221,6 +221,9 @@ Committed one feature at a time:
   `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
   canary, `Simulation`, and a real model backend.
 
+### Phase 7: clean slate, done (2026-11-09)
+Predicted writes, leases, `before:` and `orphans:` keys, `confirm_when`, `on_effect_failed` and `supersedes=` deleted. Wire protocol 1 only (docs/plans/2026-11-09-kernel-and-api-implementation.md).
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

@@ -16,7 +16,7 @@ import jsonschema
 import psycopg
 
 from mz_agents.protocol import wire
-from mz_agents.protocol import ModelCallRequest, Ok, ToolCallRequest, ToolRequest
+from mz_agents.protocol import PROTOCOL_VERSION, ModelCallRequest, Ok, ToolCallRequest, ToolRequest
 from mz_agents.runtime.db import Pool
 from mz_agents.runtime.endpoints import Registry
 from mz_agents.runtime.models import Model
@@ -75,8 +75,9 @@ class Caller:
         error = "no attempt made"
         for attempt in range(1, decl.retry.max_attempts + 1):
             try:
-                res = await client.tool(ToolRequest(protocol=0, workflow=workflow, tool=req.tool, version=req.version,
-                                                    args=req.args, fingerprint=fingerprint, attempt=attempt))
+                res = await client.tool(ToolRequest(protocol=PROTOCOL_VERSION, workflow=workflow, tool=req.tool,
+                                                    version=req.version, args=req.args, fingerprint=fingerprint,
+                                                    attempt=attempt))
             except httpx.HTTPError as e:
                 error = f"{type(e).__name__}: {e}"
             else:

@@ -204,7 +204,7 @@ class ActionScript:
     def succeeds(self, apply: Callable[[Any], Any] | None = None) -> ActionScript:
         """Each call succeeds. `apply(args)`, sync or async, writes the effect's
         consequence into the world (for example with sim.table(...)), which is
-        how a `confirm_when` check or a later read sees it."""
+        how a later read sees it."""
         return self.runs(_succeed(apply))
 
     def fails(self, *, permanent: bool = True) -> ActionScript:
@@ -542,7 +542,7 @@ class Simulation:
     def effects(self, action: Action) -> list[dict]:
         """Every effect of `action` ever declared, with its status: emitted (wanted,
         not yet admitted), dropped (no longer wanted, never admitted), or its outbox
-        state (admitted, attempting, executed, confirmed, failed, unknown)."""
+        state (admitted, attempting, confirmed, failed, unknown)."""
         rows = self._query("""
             SELECT e.effect_id, e.args,
                    coalesce(s.state, CASE WHEN v.effect_id IS NOT NULL THEN 'emitted' ELSE 'dropped' END)

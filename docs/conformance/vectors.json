@@ -1,6 +1,6 @@
 {
-  "description": "Test vectors for the mz-agents runtime <-> SDK protocol, version 0. See docs/protocol.md (§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
-  "protocol": 0,
+  "description": "Test vectors for the mz-agents runtime <-> SDK protocol, version 1. See docs/protocol.md (§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
+  "protocol": 1,
   "canonical_json": [
     {
       "value": null,
@@ -183,19 +183,19 @@
     {
       "tag": "call",
       "doc": {},
-      "hash": "6fb16cba7e6ddb9042ad797737ded493"
+      "hash": "6000f0734f0772727286593d18a84c6f"
     },
     {
       "tag": "effect",
       "doc": {},
-      "hash": "4a0092fb9223ed19e469c86e3f3bab44"
+      "hash": "a48047395c14f651ddb7b4a3f1620f96"
     },
     {
       "tag": "approval",
       "doc": {
         "material": null
       },
-      "hash": "b43857cafd2c1dedd98a10363487ec70"
+      "hash": "1efd52a7f8f97240b80cd6a9b62dc63f"
     },
     {
       "tag": "call",
@@ -206,7 +206,7 @@
           "kind": "model"
         }
       },
-      "hash": "5f5a51e7b9252baf1fd43c147215869d"
+      "hash": "e4e8cf2711db42f225eae1708b9b0a62"
     }
   ],
   "model_call_fingerprint": [
@@ -227,7 +227,7 @@
         "params": {},
         "salt": null
       },
-      "fingerprint": "66ff7578ef7a72ba313dc636530c4eff"
+      "fingerprint": "fd713bf3089510b224b3273b546c9702"
     },
     {
       "workflow": "order_exception",
@@ -246,7 +246,7 @@
         "params": {},
         "salt": "vote-1"
       },
-      "fingerprint": "2d6436883e559a40f6cb2c54e450beb8"
+      "fingerprint": "84b0562efcdad53b2c744299c3bd7361"
     },
     {
       "workflow": "order_exception",
@@ -265,7 +265,7 @@
         "params": {},
         "salt": null
       },
-      "fingerprint": "65a6b04e12f3ce708c7311115ba6e593"
+      "fingerprint": "d008932256794db60ae34731dd22dcdc"
     },
     {
       "workflow": "assistant",
@@ -298,7 +298,7 @@
         },
         "salt": null
       },
-      "fingerprint": "a2cf0379f68adbf5b946a44578236205"
+      "fingerprint": "aa5b27f0871a6a4e3db12397d526a9cb"
     }
   ],
   "tool_call_fingerprint": [
@@ -314,7 +314,7 @@
         ],
         "fresh_for_ms": null
       },
-      "fingerprint": "0909f9860273fc2cb76da8eec61cf05d"
+      "fingerprint": "d17d9dbd0e1b7be9f1ce58f3726d6359"
     },
     {
       "workflow": "order_exception",
@@ -328,7 +328,7 @@
         ],
         "fresh_for_ms": 600000
       },
-      "fingerprint": "0909f9860273fc2cb76da8eec61cf05d"
+      "fingerprint": "d17d9dbd0e1b7be9f1ce58f3726d6359"
     },
     {
       "workflow": "order_exception",
@@ -342,7 +342,7 @@
         ],
         "fresh_for_ms": null
       },
-      "fingerprint": "5982db99ad3368efb8359b97e857b78d"
+      "fingerprint": "945f2bcc85e30eaec051d66843036fce"
     },
     {
       "workflow": "rebooking",
@@ -357,7 +357,7 @@
         ],
         "fresh_for_ms": null
       },
-      "fingerprint": "1758e3a53d117cf7690377ac52dca4ce"
+      "fingerprint": "47be4a993147a22542f58eef52fbc5ba"
     }
   ],
   "approval_fingerprint": [
@@ -370,7 +370,7 @@
         "kind": "refund",
         "amount_cents": 30000
       },
-      "fingerprint": "b04b74c1812bbc64975cf3fdcf23f46a"
+      "fingerprint": "08193409c5c42e1eff9730cd703232a4"
     },
     {
       "workflow": "order_exception",
@@ -381,7 +381,7 @@
         "amount_cents": 30000,
         "kind": "refund"
       },
-      "fingerprint": "b04b74c1812bbc64975cf3fdcf23f46a"
+      "fingerprint": "08193409c5c42e1eff9730cd703232a4"
     },
     {
       "workflow": "order_exception",
@@ -392,7 +392,7 @@
         "kind": "refund",
         "amount_cents": 30001
       },
-      "fingerprint": "0816de8c1d5f6146710e0f12f81ff6a1"
+      "fingerprint": "ba6e7f4a801a61b26f4c1dbe0f75d9a5"
     },
     {
       "workflow": "order_exception",
@@ -403,7 +403,7 @@
         "kind": "refund",
         "amount_cents": 30000
       },
-      "fingerprint": "8184b315a2002fa0c86dc41f9cdc93eb"
+      "fingerprint": "46371e40991d292f8dc4b551688cad17"
     },
     {
       "workflow": "w",
@@ -411,7 +411,7 @@
       "step": "s",
       "name": "n",
       "material": null,
-      "fingerprint": "8430f836f989a300f5e65e7e877ebe39"
+      "fingerprint": "a2f99040abfd6ac221df0f6b32011439"
     }
   ],
   "effect": [
@@ -426,7 +426,7 @@
       },
       "issue": 0,
       "key": "[\"o-3\"]",
-      "effect_id": "51d441f50c9c6b5fa9eafbdcf68876c2"
+      "effect_id": "eed3f699a57e1fc2e9483d19c8611951"
     },
     {
       "action": "payments.refund",
@@ -439,7 +439,7 @@
       },
       "issue": 0,
       "key": "[\"o-3\"]",
-      "effect_id": "51d441f50c9c6b5fa9eafbdcf68876c2"
+      "effect_id": "eed3f699a57e1fc2e9483d19c8611951"
     },
     {
       "action": "payments.refund",
@@ -452,7 +452,7 @@
       },
       "issue": 1,
       "key": "[\"o-3\"]",
-      "effect_id": "1ab3ed61a4067839ba75161881304cb2"
+      "effect_id": "1c317c28252a4a449c4d57ac333229ac"
     },
     {
       "action": "email.send",
@@ -468,7 +468,7 @@
       },
       "issue": 0,
       "key": "[\"case-3\",\"resolution\"]",
-      "effect_id": "ef34b79432ba7dc5b53c6e065762bc72"
+      "effect_id": "5caf2bd76730e29d9c841557701a1e74"
     },
     {
       "action": "ledger.post",
@@ -484,7 +484,7 @@
       },
       "issue": 0,
       "key": "[42,\"2026-11-05\"]",
-      "effect_id": "84c34a6584d46595fca76a5a56e4eabf"
+      "effect_id": "2fbf1d5b01e584fcfdf820feac431166"
     }
   ],
   "keys": [
@@ -566,16 +566,6 @@
       "key": "after:order_exception/case-3/reply/follow_up"
     },
     {
-      "kind": "before",
-      "components": [
-        "order_exception",
-        "case-3",
-        "resolve",
-        "refund"
-      ],
-      "key": "before:order_exception/case-3/resolve/refund"
-    },
-    {
       "kind": "race",
       "components": [
         "order_exception",
@@ -600,14 +590,6 @@
         "message"
       ],
       "key": "events:assistant/conv-1/message"
-    },
-    {
-      "kind": "orphans",
-      "components": [
-        "order_exception",
-        "case-3"
-      ],
-      "key": "orphans:order_exception/case-3"
     },
     {
       "kind": "version",
@@ -635,7 +617,9 @@
     "result:0123456789abcdef0123456789abcdef0",
     "output:w/c",
     "after:w/c/s/",
-    "result:case:w"
+    "result:case:w",
+    "before:w/c/s/n",
+    "orphans:w/c"
   ],
   "row_id_text": [
     {

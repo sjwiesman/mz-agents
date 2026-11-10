@@ -128,7 +128,7 @@ def _invoke(
     case_id: str = CASE,
 ) -> tuple[str, dict]:
     request = InvokeRequest(
-        protocol=0,
+        protocol=1,
         invocation_id=_iid(invocation),
         round=round,
         code_version=CODE_VERSION,
@@ -162,14 +162,14 @@ def build() -> dict[str, dict]:
         "New case. Warm snapshot is the case row. ctx.read(orders) misses: needs.",
         invocation="triage-1", round=1, step="triage", reason="new case", read_at=T0,
         values=CASE_ROW,
-        response=InvokeResponse(protocol=0, status="needs", missing=list(ORDER_KEYS)),
+        response=InvokeResponse(protocol=1, status="needs", missing=list(ORDER_KEYS)),
     ))
     add(_invoke(
         "02-triage-r2-needs.json",
         "Same read_at. The classify call's result key is unknown: needs.",
         invocation="triage-1", round=2, step="triage", reason="new case", read_at=T0,
         values=triage_r3_values,
-        response=InvokeResponse(protocol=0, status="needs", missing=[result_key(CLASSIFY_FP)]),
+        response=InvokeResponse(protocol=1, status="needs", missing=[result_key(CLASSIFY_FP)]),
     ))
     add(_invoke(
         "03-triage-r3-pending.json",
@@ -177,7 +177,7 @@ def build() -> dict[str, dict]:
         invocation="triage-1", round=3, step="triage", reason="new case", read_at=T0,
         values=triage_r3_values, absent=[result_key(CLASSIFY_FP)],
         response=InvokeResponse(
-            protocol=0,
+            protocol=1,
             status="pending",
             reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
             calls=[Call(fingerprint=CLASSIFY_FP, kind="model", request=CLASSIFY)],
@@ -189,7 +189,7 @@ def build() -> dict[str, dict]:
         invocation="triage-2", round=1, step="triage", reason=f"read {result_key(CLASSIFY_FP)}", read_at=T0 + 1500,
         values={**triage_r3_values, result_key(CLASSIFY_FP): {"result": INTENT, "error": None}},
         response=InvokeResponse(
-            protocol=0,
+            protocol=1,
             status="done",
             reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
             output=TRIAGE_OUT,
@@ -213,7 +213,7 @@ def build() -> dict[str, dict]:
         invocation="resolve-2", round=2, step="resolve", reason=f"read {result_key(DECIDE_FP)}", read_at=T0 + 4000,
         values=resolve_values, absent=[APPROVAL_RACE],
         response=InvokeResponse(
-            protocol=0,
+            protocol=1,
             status="pending",
             reads=[
                 *_reads(output_key(WF, CASE, "triage"), PAY_REFUNDED, PAY_CHARGEBACK, POLICY_LIMIT,
@@ -233,7 +233,7 @@ def build() -> dict[str, dict]:
         absent=[APPROVAL_RACE],
         timers={APPROVAL_RACE: approval_deadline},
         response=InvokeResponse(
-            protocol=0,
+            protocol=1,
             status="done",
             reads=_reads(output_key(WF, CASE, "triage"), PAY_REFUNDED, PAY_CHARGEBACK, POLICY_LIMIT,
                          result_key(DECIDE_FP)),
@@ -261,7 +261,7 @@ def build() -> dict[str, dict]:
         invocation="reply-2", round=2, step="reply", reason=f"read {result_key(BODY_FP)}", read_at=T0 + 62000,
         values=reply_values, absent=[outcome_key(EMAIL_ID)],
         response=InvokeResponse(
-            protocol=0,
+            protocol=1,
             status="pending",
             reads=reply_reads,
             effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],
@@ -270,7 +270,7 @@ def build() -> dict[str, dict]:
     fixtures["08-act-email-ok.json"] = {
         "kind": "act",
         "description": "The effect settled and was admitted. First attempt; the provider accepts it.",
-        "request": ActRequest(protocol=0, workflow=WF, action="email.send", effect_id=EMAIL_ID,
+        "request": ActRequest(protocol=1, workflow=WF, action="email.send", effect_id=EMAIL_ID,
                               idempotency_key=EMAIL_ID, args=EMAIL_ARGS, attempt=1),
         "response": Ok(status="ok", result={"message_id": "msg-77"}),
     }
@@ -281,7 +281,7 @@ def build() -> dict[str, dict]:
         invocation="reply-3", round=1, step="reply", reason=f"read {outcome_key(EMAIL_ID)}", read_at=T0 + 66000,
         values={**reply_values, outcome_key(EMAIL_ID): "confirmed"},
         response=InvokeResponse(
-            protocol=0, status="done", reads=reply_reads, finished=True,
+            protocol=1, status="done", reads=reply_reads, finished=True,
             effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],
         ),
     ))
@@ -292,14 +292,14 @@ def build() -> dict[str, dict]:
     fixtures["10-tool-track-ok.json"] = {
         "kind": "tool",
         "description": "A tool call from open_calls. fresh_for_ms is not part of the fingerprint.",
-        "request": ToolRequest(protocol=0, workflow=WF, tool="carrier.track", version="2", args=track_args,
+        "request": ToolRequest(protocol=1, workflow=WF, tool="carrier.track", version="2", args=track_args,
                                fingerprint=call_fingerprint(WF, CASE, track), attempt=1),
         "response": Ok(status="ok", result={"status": "delivered"}),
     }
     fixtures["11-act-unknown.json"] = {
         "kind": "act",
         "description": "A not_idempotent action whose outcome is ambiguous: the effect goes to unknown, not retry.",
-        "request": ActRequest(protocol=0, workflow=WF, action="email.send", effect_id=EMAIL_ID,
+        "request": ActRequest(protocol=1, workflow=WF, action="email.send", effect_id=EMAIL_ID,
                               idempotency_key=EMAIL_ID, args=EMAIL_ARGS, attempt=1),
         "response": ActFailure.model_validate(
             {"status": "error", "class": "unknown",
@@ -330,7 +330,7 @@ def build() -> dict[str, dict]:
         reason=f"read {result_key(small_decide_fp)}", read_at=T0 + 90000,
         values=small_values, absent=[outcome_key(refund_id)],
         response=InvokeResponse(
-            protocol=0,
+            protocol=1,
             status="pending",
             reads=_reads(*small_values, outcome_key(refund_id)),
             effects=[Effect(effect_id=refund_id, action="payments.refund", key=refund_key, args=refund_args)],

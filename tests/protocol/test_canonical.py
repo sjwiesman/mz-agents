@@ -50,9 +50,9 @@ def test_rejects(bad: object) -> None:
 
 
 @pytest.mark.parametrize("tag, doc, jcs", [
-    ("call", {}, '["call",0,{}]'),
-    ("effect", {}, '["effect",0,{}]'),
-    ("effect", {"b": [1.5, None], "a": "\u00e9"}, '["effect",0,{"a":"\u00e9","b":[1.5,null]}]'),
+    ("call", {}, '["call",1,{}]'),
+    ("effect", {}, '["effect",1,{}]'),
+    ("effect", {"b": [1.5, None], "a": "\u00e9"}, '["effect",1,{"a":"\u00e9","b":[1.5,null]}]'),
 ])
 def test_identity_hash_is_sha256_of_tagged_jcs(tag: str, doc: object, jcs: str) -> None:
     """An oracle independent of canonical(): the JCS text is written by hand."""

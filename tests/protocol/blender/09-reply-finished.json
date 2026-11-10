@@ -2,14 +2,14 @@
   "kind": "invoke",
   "description": "outcome:<email> = confirmed broke the read. ctx.confirmed is a hit; the step finishes the case. The email is still emitted: an admitted effect the latest run stops emitting would be an orphan.",
   "request": {
-    "protocol": 0,
+    "protocol": 1,
     "invocation_id": "a2a38a10-7635-5716-b74c-8e1b04e11672",
     "round": 1,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",
     "case_id": "case-3",
     "step": "reply",
-    "reason": "read outcome:a9b1ca05c823a32d00069c6bf1ca8c16",
+    "reason": "read outcome:5b0004c661838bec282d7e9f21221fcf",
     "read_at": 1793905266000,
     "snapshot": {
       "values": {
@@ -20,11 +20,11 @@
         },
         "row:support.open_tickets/case-3/channel": "email",
         "row:support.open_tickets/case-3/customer_id": "cust-9",
-        "result:1f0005ee7aadb8e27e7b58f4774c808f": {
+        "result:4a49ee16ab0701774d5083c10903881e": {
           "result": "We can't issue a refund while a chargeback is open with your bank.",
           "error": null
         },
-        "outcome:a9b1ca05c823a32d00069c6bf1ca8c16": "confirmed"
+        "outcome:5b0004c661838bec282d7e9f21221fcf": "confirmed"
       }
     },
     "models": {
@@ -32,7 +32,7 @@
     }
   },
   "response": {
-    "protocol": 0,
+    "protocol": 1,
     "status": "done",
     "reads": [
       {
@@ -45,15 +45,15 @@
         "key": "row:support.open_tickets/case-3/customer_id"
       },
       {
-        "key": "result:1f0005ee7aadb8e27e7b58f4774c808f"
+        "key": "result:4a49ee16ab0701774d5083c10903881e"
       },
       {
-        "key": "outcome:a9b1ca05c823a32d00069c6bf1ca8c16"
+        "key": "outcome:5b0004c661838bec282d7e9f21221fcf"
       }
     ],
     "effects": [
       {
-        "effect_id": "a9b1ca05c823a32d00069c6bf1ca8c16",
+        "effect_id": "5b0004c661838bec282d7e9f21221fcf",
         "action": "email.send",
         "key": "[\"case-3\",\"resolution\"]",
         "args": {

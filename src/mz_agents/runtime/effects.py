@@ -3,8 +3,9 @@
 The `eligible` subscription can be stale, so admission is reserve-then-recheck. Write the outbox `admitted`
 row, which claims (action, key) so `eligible` stops offering it. Then read `admissible`, which under strict
 serializability sees every invalidation committed before the reservation. If the effect no longer holds,
-write `released` and run nothing, which frees the key. Otherwise call the action, writing `attempting` before every attempt and a final state after. The window between the recheck and
-the `/act` call is the point of no return.
+write `released` and run nothing, which frees the key. Otherwise call the action, writing `attempting` before
+every attempt and a final state after. The window between the recheck and the `/act` call is the point of no
+return.
 
 This assumes one runtime per engine schema. Concurrent admitters could both win a recheck.
 """
@@ -21,6 +22,7 @@ import psycopg
 
 from mz_agents.protocol import wire
 from mz_agents.protocol import ActRequest, Ok
+from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.models import Idempotent
 from mz_agents.runtime.db import Pool
 from mz_agents.runtime.endpoints import Registry
@@ -46,7 +48,7 @@ async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, error: s
 
 
 class Effects:
-    """Admits, executes, recovers and proves effects."""
+    """Admits, executes and recovers effects."""
 
     def __init__(self, pool: Pool, registry: Registry) -> None:
         self.pool = pool
@@ -84,7 +86,7 @@ class Effects:
     async def execute(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
         """Calls the action for an admitted effect until it reaches a final outbox state.
 
-        `ok` becomes `confirmed`, or `executed` when the action has a confirmed check. `retryable` is retried
+        `ok` becomes `confirmed`. `retryable` is retried
         up to `retry.max_attempts`, then `failed`. `permanent` is `failed` at once. An endpoint refusal (4xx)
         records nothing past `attempting` and raises EndpointError: the body did not run, and a restart
         recovers the effect like any other `attempting` one.
@@ -98,15 +100,13 @@ class Effects:
             attempt += 1
             await _outbox(conn, eff, "attempting")
             try:
-                res = await client.act(ActRequest(protocol=0, workflow=eff["workflow"], action=eff["action"],
-                                                  effect_id=eff["effect_id"], idempotency_key=eff["effect_id"],
-                                                  args=eff["args"], attempt=attempt))
+                res = await client.act(ActRequest(protocol=PROTOCOL_VERSION, workflow=eff["workflow"],
+                                                  action=eff["action"], effect_id=eff["effect_id"],
+                                                  idempotency_key=eff["effect_id"], args=eff["args"],
+                                                  attempt=attempt))
                 if isinstance(res, Ok):
-                    # With a confirmed check, success at the endpoint is not proof: the
-                    # effect is `executed` until the check sees evidence in the world.
-                    state = "executed" if self.registry.has_check(eff["action"], "confirm") else "confirmed"
-                    await _outbox(conn, eff, state)
-                    log.info("effect %s %s %s", eff["action"], eff["key"], state)
+                    await _outbox(conn, eff, "confirmed")
+                    log.info("effect %s %s confirmed", eff["action"], eff["key"])
                     return
                 cls, error = res.error_class, f"{res.error.type}: {res.error.message}"
             except httpx.HTTPError as e:
@@ -159,13 +159,3 @@ class Effects:
         else:
             await _outbox(conn, eff, "unknown", "runtime restarted mid-attempt")
             log.warning("effect %s %s unknown: runtime restarted mid-attempt", action, key)
-
-    async def prove(self, row: tuple) -> None:
-        """Records `confirmed` for an `executed` effect whose confirmed check holds, given as
-        `(effect_id, action, key, args, workflow)`."""
-        effect_id, action, key, args_text, workflow = row
-        eff = {"effect_id": effect_id, "action": action, "key": key, "args": wire.loads(args_text),
-               "workflow": workflow}
-        async with self.pool.connection() as conn:
-            await _outbox(conn, eff, "confirmed")
-        log.info("effect %s %s confirmed by its check", action, key)

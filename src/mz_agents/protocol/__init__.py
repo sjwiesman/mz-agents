@@ -1,4 +1,4 @@
-"""The runtime/SDK wire protocol, version 0: message models, identity hashing, keys and response verification."""
+"""The runtime/SDK wire protocol, version 1: message models, identity hashing, keys and response verification."""
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION, CanonicalizationError, canonical, identity_hash
 from mz_agents.protocol.identity import (
@@ -22,7 +22,6 @@ from mz_agents.protocol.models import (
     Call,
     CHECK_STEP,
     HANDLER_STEP,
-    FailureDecl,
     RevisitDecl,
     CasesDecl,
     CheckDecl,

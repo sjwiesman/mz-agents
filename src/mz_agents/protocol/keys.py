@@ -21,11 +21,9 @@ PREFIXES = (
     "output:",
     "result:",
     "after:",
-    "before:",
     "race:",
     "outcome:",
     "events:",
-    "orphans:",
     "version:",
 )
 
@@ -37,16 +35,14 @@ _ARITY = {
     "output:": 3,
     "result:": 1,
     "after:": 4,
-    "before:": 4,
     "race:": 4,
     "outcome:": 1,
     "events:": 3,
-    "orphans:": 2,
     "version:": 2,
 }
 
 # Keys whose reads carry `fire_at`. `race:` reads also carry `ref`.
-TIMED_PREFIXES = ("after:", "before:", "race:")
+TIMED_PREFIXES = ("after:", "race:")
 
 
 class InvalidKey(ValueError):
@@ -114,10 +110,6 @@ def after_key(workflow: str, case_id: str, step: str, name: str) -> str:
     return _build("after:", workflow, case_id, step, name)
 
 
-def before_key(workflow: str, case_id: str, step: str, name: str) -> str:
-    return _build("before:", workflow, case_id, step, name)
-
-
 def race_key(workflow: str, case_id: str, step: str, name: str) -> str:
     return _build("race:", workflow, case_id, step, name)
 
@@ -133,10 +125,6 @@ def outcome_key(effect_id: str) -> str:
 
 def events_key(workflow: str, case_id: str, name: str) -> str:
     return _build("events:", workflow, case_id, name)
-
-
-def orphans_key(workflow: str, case_id: str) -> str:
-    return _build("orphans:", workflow, case_id)
 
 
 def version_key(workflow: str, case_id: str) -> str:

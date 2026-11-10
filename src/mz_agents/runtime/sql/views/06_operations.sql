@@ -5,7 +5,7 @@
 CREATE VIEW orphans AS
 SELECT s.*
 FROM effect_state s
-WHERE s.state IN ('admitted', 'attempting', 'executed', 'confirmed')
+WHERE s.state IN ('admitted', 'attempting', 'confirmed')
   AND NOT EXISTS (SELECT FROM live_intents i WHERE i.kind = 'effect' AND i.ref = s.effect_id);
 
 -- Effects whose latest outbox row has been admitted or attempting for five minutes.
@@ -70,7 +70,7 @@ WHERE EXISTS (SELECT FROM runs n
           JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step
           JOIN effect_state s ON s.effect_id = i.ref
           WHERE i.run_id = r.run_id AND i.kind = 'effect'
-            AND s.state IN ('admitted', 'attempting', 'executed', 'confirmed'));
+            AND s.state IN ('admitted', 'attempting', 'confirmed'));
 
 CREATE DEFAULT INDEX ON stale_runs;
 

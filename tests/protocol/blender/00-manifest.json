@@ -2,7 +2,7 @@
   "kind": "manifest",
   "description": "GET /manifest",
   "response": {
-    "protocol": 0,
+    "protocol": 1,
     "sdk": {
       "name": "mz-agents-python",
       "version": "0.0.1"
