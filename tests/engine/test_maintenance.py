@@ -50,7 +50,7 @@ def stale_runs(e: Engine, ns: str) -> str:
 
 
 def call(e: Engine, case: str, fp: str, at: str = "now()") -> None:
-    e.execute(f"INSERT INTO calls (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {at})",
+    e.execute(f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {at})",
               [WF, fp, Jsonb({"case": case})])
     e.execute(f"INSERT INTO results (fingerprint, result, at) VALUES (%s, %s, {at})", [fp, Jsonb({"at": at})])
 
@@ -77,7 +77,7 @@ def retention(e: Engine, ns: str) -> str:
     e.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, at) VALUES (%s, %s, %s, 'triage', 'info', 'x', {OLD})",
               [f"{ns}-t1", WF, case])
     e.execute(f"INSERT INTO events (workflow, case_id, name, payload, at) VALUES (%s, %s, 'note', '{{}}', {OLD})", [WF, case])
-    return (f"SELECT 1 FROM calls WHERE fingerprint = '{hexid(ns)}' UNION ALL SELECT 1 FROM results WHERE fingerprint = '{hexid(ns)}'"
+    return (f"SELECT 1 FROM requests WHERE fingerprint = '{hexid(ns)}' UNION ALL SELECT 1 FROM results WHERE fingerprint = '{hexid(ns)}'"
             f" UNION ALL SELECT 1 FROM logs WHERE case_id = '{case}' UNION ALL SELECT 1 FROM events WHERE case_id = '{case}'")
 
 

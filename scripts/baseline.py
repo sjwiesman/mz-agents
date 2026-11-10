@@ -6,7 +6,7 @@ Every measurement runs the `comparisons/mz_agents` workflows in a `Simulation`
 (real engine and runtime, scripted model, tools and actions), each in its own
 scratch database:
 
-seconds_per_hop         the mean time from a tool call's `calls` row to the next
+seconds_per_hop         the mean time from a tool call's `requests` row to the next
                         run of its step, over the first 50 page calls of S6.
 s6_200_pages_seconds    S6 over 200 pages of 20 invoices: from the case's first
                         run to the run that finished it.
@@ -71,7 +71,7 @@ def statement(pages: int) -> dict:
         hops = sim._query(
             "SELECT c.at::text::bigint, (SELECT min(r.at)::text::bigint FROM runs r "
             "WHERE r.workflow = c.workflow AND r.case_id = c.request ->> 'case' AND r.at > c.at) "
-            "FROM calls c WHERE c.workflow = 's6_statement' AND c.kind = 'tool' ORDER BY c.at LIMIT %s", [HOPS])
+            "FROM requests c WHERE c.workflow = 's6_statement' AND c.kind = 'tool' ORDER BY c.at LIMIT %s", [HOPS])
         assert hops and all(nxt is not None for _, nxt in hops), hops
         return {
             "seconds_per_hop": sum(nxt - at for at, nxt in hops) / len(hops) / 1000,
@@ -200,7 +200,7 @@ def main() -> None:
         "redeploy_ddl_seconds": round(waiting_numbers["redeploy_ddl_seconds"], 2),
         "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "methods": {
-            "seconds_per_hop": f"Mean of runs.at of the step's next run minus calls.at, over the first {HOPS} "
+            "seconds_per_hop": f"Mean of runs.at of the step's next run minus requests.at, over the first {HOPS} "
                                f"list_page calls of the S6 case.",
             "s6_200_pages_seconds": f"S6 over {args.pages} pages of {INVOICES_PER_PAGE} invoices: max(runs.at) minus "
                                     "min(runs.at) for the case, so it excludes Simulation startup.",

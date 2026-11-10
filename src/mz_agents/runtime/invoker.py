@@ -161,11 +161,13 @@ class Invoker:
                     log.info("%s/%s/%s: restarting at a fresh read_at after %d rounds", workflow, case_id, step, rnd)
                     continue
 
-                existing: set[str] = set()
-                if res.calls:
-                    cur = await conn.execute("SELECT fingerprint FROM calls WHERE fingerprint = ANY(%s::text[])",
-                                             [[c.fingerprint for c in res.calls]])
-                    existing = {r[0] for r in await cur.fetchall()}
+                existing: dict[str, Any] = {}
+                asked = [c.fingerprint for c in res.calls] + [a.fingerprint for a in res.approvals]
+                if asked:
+                    cur = await conn.execute(
+                        "SELECT DISTINCT ON (fingerprint) fingerprint, request::text FROM requests "
+                        "WHERE fingerprint = ANY(%s::text[]) ORDER BY fingerprint, at DESC", [asked])
+                    existing = {fp: wire.loads(request) for fp, request in await cur.fetchall()}
 
             problems = verify_invoke(endpoint.manifest, req, res)
             if problems:
@@ -180,7 +182,10 @@ class Invoker:
 
     async def _record(self, conn: psycopg.AsyncConnection, endpoint: EndpointClient, req: InvokeRequest,
                       res: InvokeResponse, snap: _Snapshot, version: int, prev_ready: dict[str, int],
-                      existing_calls: set[str], timers: dict[str, int], extra_reads: list[str] = ()) -> None:
+                      existing: dict[str, Any], timers: dict[str, int], extra_reads: list[str] = ()) -> None:
+        """Writes the run, its intents, logs, moved deadlines and new requests in one transaction. `existing`
+        maps each request fingerprint already recorded to its newest request. A model or tool request is
+        written once. A person's request is written again when what the reviewer is shown changes."""
         manifest = endpoint.manifest
         run_id = uuid.uuid4().hex
         rows: list[tuple] = []
@@ -202,16 +207,24 @@ class Invoker:
             val = wire.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})
             rows.append(("child", f"child:{c.workflow}/{c.case_id}", val, None, None, None))
 
-        approvals = [a.model_dump() for a in res.approvals]
+        new_requests: list[tuple[str, str, Any]] = []
+        for c in res.calls:
+            if c.fingerprint not in existing:
+                new_requests.append((c.fingerprint, c.kind, {"case": req.case_id, **c.request.model_dump()}))
+        for a in res.approvals:
+            request = {"case": req.case_id, "step": req.step, "name": a.name, "queue": a.queue, "show": a.show,
+                       "material": a.material}
+            if existing.get(a.fingerprint) != request:
+                new_requests.append((a.fingerprint, "person", request))
         async with conn.transaction():
             await conn.execute(
                 "INSERT INTO runs (run_id, workflow, case_id, step, version, status, finished, output, error, reason,"
-                " approvals, read_at, at, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,"
-                " %s::jsonb, %s::text::mz_timestamp, now(), %s)",
+                " read_at, at, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,"
+                " %s::text::mz_timestamp, now(), %s)",
                 [run_id, req.workflow, req.case_id, req.step, version, res.status, res.finished,
                  None if res.status != "done" else wire.dumps(res.output),
                  None if res.error is None else f"{res.error.type}: {res.error.message}", req.reason,
-                 wire.dumps(approvals) if approvals else None, str(req.read_at), req.code_version],
+                 str(req.read_at), req.code_version],
             )
             if rows:
                 values = ", ".join(["(%s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp)"]
@@ -240,13 +253,11 @@ class Invoker:
                     params += [req.workflow, req.case_id, TIMER + r.key, run_id, self.owner, str(r.fire_at)]
                 await conn.execute(f"INSERT INTO seals (workflow, case_id, scope, run_id, state, owner, fire_at, at) "
                                    f"VALUES {values}", params)
-            new_calls = [c for c in res.calls if c.fingerprint not in existing_calls]
-            if new_calls:
-                values = ", ".join(["(%s, %s, %s, %s::jsonb, now(), %s)"] * len(new_calls))
+            if new_requests:
+                values = ", ".join(["(%s, %s, %s, %s::jsonb, now(), %s)"] * len(new_requests))
                 params = []
-                for c in new_calls:
-                    request = {"case": req.case_id, **c.request.model_dump()}
-                    params += [req.workflow, c.fingerprint, c.kind, wire.dumps(request), req.code_version]
-                await conn.execute(f"INSERT INTO calls (workflow, fingerprint, kind, request, at, code_version) "
+                for fp, kind, request in new_requests:
+                    params += [req.workflow, fp, kind, wire.dumps(request), req.code_version]
+                await conn.execute(f"INSERT INTO requests (workflow, fingerprint, kind, request, at, code_version) "
                                    f"VALUES {values}", params)
         log.debug("%s/%s/%s v%d: %s", req.workflow, req.case_id, req.step, version, res.status)

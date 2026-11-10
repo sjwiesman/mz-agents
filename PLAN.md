@@ -230,6 +230,9 @@ Predicted writes, leases, `before:` and `orphans:` keys, `confirm_when`, `on_eff
 ### Phase 9: validated seals at case grain, fixed deadlines, done (2026-11-09)
 A `seals` table. A case finishes when the runtime's Sealer reserves its seal and a later recheck finds the finishing run still valid. A sealed case keeps its result and effects whatever its source says. Deadlines are timer seals, read by every run of the case. T2, T3 and T6 pass.
 
+### Phase 10: ownership, hold, `compensated`, done (2026-11-09)
+A done run withdraws what it omits. A pending or failed run holds the declarations of the runs since the latest done run that it omits (`declarations`, `owned`). Held declarations and cells in `unsettled` may run but not commit: no admission, no approval in the queue, no seal. An effect is orphaned only when no live case declares or holds it. `ctx.child` raises `ChildFailedError`, `ChildInputMismatchError` and `ChildTimeoutError`. `ctx.act(compensates=)` marks its target `compensated` on confirm, which frees the key and raises `EffectUndoneError`, and `reissue=` declares it anew. Approvals are `requests` of kind `person`. T1, T5 and T7 pass.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

@@ -18,12 +18,12 @@ INTENT = "INSERT INTO intents (run_id, kind, key) VALUES (%s, 'read', 'row:t/1/f
 
 
 def test_multi_table_write_transaction_is_atomic(engine: Engine, ns: str) -> None:
-    """A run, its intents and its calls are recorded all or nothing."""
+    """A run, its intents and its requests are recorded all or nothing."""
     with pytest.raises(psycopg.Error):
         with engine.conn.transaction():
             engine.execute(RUN, [f"{ns}-r"])
             engine.execute(INTENT, [f"{ns}-r"])
-            engine.execute("INSERT INTO calls (workflow, fingerprint, kind, request) VALUES ('w', %s, 'model', %s)",
+            engine.execute("INSERT INTO requests (workflow, fingerprint, kind, request) VALUES ('w', %s, 'model', %s)",
                            [hexid(ns, "fp"), Jsonb({})])
             engine.execute("INSERT INTO no_such_table VALUES (1)")
     assert engine.query("SELECT 1 FROM runs WHERE run_id = %s", [f"{ns}-r"]) == []

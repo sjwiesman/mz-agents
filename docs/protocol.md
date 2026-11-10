@@ -320,7 +320,7 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 | Status | Meaning | Runtime records |
 |---|---|---|
 | `needs` | The step touched keys missing from the snapshot. Only `missing` is set. | Nothing. It fetches `missing` at the same `read_at` and sends round + 1. |
-| `pending` | The step reached an `await` whose key is absent (a result, timer, outcome or child output). | A `runs` row with `status = 'pending'`, plus its intents and calls. |
+| `pending` | The step reached an `await` whose key is absent (a result, timer, outcome or child output). | A `runs` row with `status = 'pending'`, plus its intents and requests. |
 | `done` | The step returned. `output` holds the return value. | A `runs` row with `status = 'done'`. |
 | `failed` | User code raised. `error` is set. | A `runs` row with `status = 'failed'`. Only its reads count, so it re-runs when an input changes (Notion `live_intents`). |
 
@@ -337,7 +337,7 @@ when its case row or start is removed.
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
 | `reads` | Every key the step read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
 | `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}` (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
-| `approvals` | Requests to people (§7.2). They become `runs.approvals`. |
+| `approvals` | Requests to people (§7.2). They become `requests` rows of kind `person`, `{case, step, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
 | `effects` | Every effect the step declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
 | `children` | `{workflow, case_id, input}` (§7.4). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. |
@@ -356,7 +356,7 @@ runtime                                         endpoint
    │──── invoke(round=2, snapshot ∪ {k1,k2}) ─────▶│ run step from the top
    │◀─── pending | done | failed ───────────────────│
    │ COMMIT read txn                                │
-   │ write txn: runs + intents + calls              │
+   │ write txn: runs + intents + requests           │
 ```
 
 - The runtime holds one read transaction for all rounds of an invocation, so every
@@ -494,7 +494,7 @@ fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request
   same request share one answer.
 - `fresh_for_ms` is outside the fingerprint and stored on the call. It is shown
   here for completeness: it only determines `results.expires_at`.
-- The runtime stores `{case: case_id, ...request}` as `calls.request` (the Notion
+- The runtime stores `{case: case_id, ...request}` as `requests.request` (the Notion
   SQL reads `request ->> 'case'`).
 
 ### 7.2 Approvals
@@ -619,7 +619,7 @@ endpoint's declaration is a `404`.
 
 ### 8.4 Model calls
 
-Model calls never reach the endpoint. The runtime sends `calls.request` to the
+Model calls never reach the endpoint. The runtime sends `requests.request` to the
 backend named by `model`, validates the answer against `output_schema`, and records
 `{result}` or `{error}`. A schema-invalid answer is recorded as an error, and the
 step sees `ModelError`.
@@ -719,4 +719,4 @@ These go into `docs/sql-deltas.md`, together with the step changes from `PLAN.md
   makes 100k cases due. Defer until measured.
 - **Q6. Streaming model calls through the endpoint.** Some users will want their own
   model client in the endpoint, which would mean the runtime sending model calls to
-  `POST /model`. The protocol leaves room for it, since `calls.kind` is open.
+  `POST /model`. The protocol leaves room for it, since `requests.kind` is open.

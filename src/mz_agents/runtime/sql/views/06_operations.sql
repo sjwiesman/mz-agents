@@ -23,40 +23,49 @@ FROM effect_state
 WHERE state IN ('admitted', 'attempting')
   AND mz_now() >= at::timestamptz + INTERVAL '5 minutes';
 
--- Model and tool calls a live run awaits that have no result, or whose result
--- has expired.
+-- Model and tool requests a live run awaits that have no result, or whose
+-- result has expired.
 CREATE VIEW open_calls AS
 SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text AS request, c.code_version
-FROM calls c
+FROM requests c
 WHERE c.kind IN ('model', 'tool')
   AND NOT EXISTS (SELECT FROM results r WHERE r.fingerprint = c.fingerprint)
   AND EXISTS (SELECT FROM live_intents i
               WHERE i.kind = 'read' AND i.key = 'result:' || c.fingerprint)
 UNION
 SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text, c.code_version
-FROM calls c
+FROM requests c
 JOIN latest_results r USING (fingerprint)
-WHERE r.expires_at IS NOT NULL
+WHERE c.kind IN ('model', 'tool')
+  AND r.expires_at IS NOT NULL
   AND mz_now() >= r.expires_at
   AND EXISTS (SELECT FROM live_intents i
               WHERE i.kind = 'read' AND i.key = 'result:' || c.fingerprint);
 
--- The reviewers' queue. A request leaves it the moment its run is rolled back
--- or its cell becomes unsettled, not when the re-run lands.
+-- The reviewers' queue: requests to a person that a live run awaits, directly
+-- or through a timeout race that has not resolved, with no answer. A request
+-- leaves it the moment its run is rolled back or its cell becomes unsettled,
+-- not when the re-run lands.
 CREATE VIEW approvals AS
-SELECT l.workflow, l.case_id, l.step,
-       a.elem ->> 'name' AS name,
-       a.elem ->> 'queue' AS queue,
-       a.elem ->> 'fingerprint' AS fingerprint,
-       a.elem -> 'show' AS show,
-       a.elem -> 'material' AS material
-FROM latest l
-CROSS JOIN jsonb_array_elements(coalesce(l.approvals, '[]')) AS a(elem)
-WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
-  AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
+SELECT DISTINCT i.workflow, i.case_id, i.step,
+       q.request ->> 'name' AS name,
+       q.request ->> 'queue' AS queue,
+       q.fingerprint,
+       q.request -> 'show' AS show,
+       q.request -> 'material' AS material
+FROM (SELECT DISTINCT ON (fingerprint) * FROM requests WHERE kind = 'person'
+      ORDER BY fingerprint, at DESC) q
+JOIN (SELECT run_id, workflow, case_id, step, key, key AS awaited
+      FROM live_intents WHERE kind = 'read' AND key LIKE 'result:%'
+      UNION ALL
+      SELECT run_id, workflow, case_id, step, key, ref
+      FROM live_intents WHERE kind = 'read' AND key LIKE 'race:%') i
+  ON i.awaited = 'result:' || q.fingerprint AND i.workflow = q.workflow AND i.case_id = q.request ->> 'case'
+WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
   AND NOT EXISTS (SELECT FROM unsettled u
-                  WHERE u.workflow = l.workflow AND u.case_id = l.case_id AND u.step = l.step)
-  AND NOT EXISTS (SELECT FROM current c WHERE c.key = 'result:' || (a.elem ->> 'fingerprint'));
+                  WHERE u.workflow = i.workflow AND u.case_id = i.case_id AND u.step = i.step)
+  AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.awaited)
+  AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.key);
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
 -- (case, step), and the latest done run, which supplies the step's output. It

@@ -104,10 +104,15 @@ class Engine:
             cur = self.conn.cursor()
             cur.execute(
                 "INSERT INTO runs (run_id, workflow, case_id, step, version, status, finished, output, reason,"
-                f" approvals, read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'test', %s, {at}, {at})",
+                f" read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at})",
                 [run_id, workflow, case_id, step, version, status, finished,
-                 None if output is None else Jsonb(output), None if approvals is None else Jsonb(approvals)],
+                 None if output is None else Jsonb(output)],
             )
+            for a in approvals or []:
+                request = {"case": case_id, "step": step, "name": a["name"], "queue": a["queue"], "show": a["show"],
+                           "material": a["material"]}
+                cur.execute("INSERT INTO requests (workflow, fingerprint, kind, request, at)"
+                            f" VALUES (%s, %s, 'person', %s, {at})", [workflow, a["fingerprint"], Jsonb(request)])
             rows: list[tuple] = []
             for key, val in (reads or {}).items():
                 rows.append(("read", key, val, None, None, None))

@@ -306,6 +306,15 @@ def test_child_timeout_and_a_sealed_parent_keeps_its_child(sim: Simulation) -> N
     assert sim.result(slow, "p3").output == "shipped late"
 
 
+def test_approval_is_a_request(sim: Simulation) -> None:
+    sim.table(dispatch_flags).insert({"id": "p16", "n": 1})
+    sim.start(dispatch, "p16")
+    sim.settle()
+    (req,) = [a for a in sim.approvals() if a.case_id == "p16"]
+    assert sim._query("SELECT kind FROM requests WHERE fingerprint = %s", [req.fingerprint]) == [("person",)]
+    assert (req.step, req.name, req.show) == ("send", "go", {"n": 1})
+
+
 def test_cancel_withdraws_an_effect_before_admission(sim: Simulation) -> None:
     sim.start(errand, "e-1")
     sim.settle()

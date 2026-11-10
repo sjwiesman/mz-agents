@@ -19,7 +19,6 @@ CREATE TABLE IF NOT EXISTS runs (
     output       jsonb,         -- the step's return value (done only)
     error        text,
     reason       text,          -- why this run happened, from due.reason
-    approvals    jsonb,         -- [{fingerprint, name, queue, show, material}]
     read_at      mz_timestamp,
     at           mz_timestamp,
     code_version text
@@ -38,11 +37,15 @@ CREATE TABLE IF NOT EXISTS intents (
                                 -- same effect is emitted continuously
 );
 
-CREATE TABLE IF NOT EXISTS calls (
+-- Questions a run asks: of a model, a tool or a person. A person's request is
+-- written again when what the reviewer is shown changes, and the newest row
+-- per fingerprint is the one shown.
+CREATE TABLE IF NOT EXISTS requests (
     workflow     text,
     fingerprint  text,
-    kind         text,          -- model | tool
-    request      jsonb,         -- {case, ...the call request}
+    kind         text,          -- model | tool | person
+    request      jsonb,         -- model, tool: {case, ...the call request}
+                                -- person: {case, step, name, queue, show, material}
     at           mz_timestamp,
     code_version text
 );
