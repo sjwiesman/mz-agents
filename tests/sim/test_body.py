@@ -300,3 +300,50 @@ def test_iteration_waiting_outside_its_loop_wakes(sim: Simulation) -> None:
     sim.settle()
     sim.table(gates).insert({"id": "w-gate", "open": True})
     assert h.result(WAIT).output == "a2"
+
+
+class Tier(BaseModel):
+    tier: str
+
+
+tiers = view("body.tiers", key="id", row=Tier)
+
+
+def versioned(code: str) -> Workflow:
+    """A body that stays open and returns the code that ran it. Version 2 also
+    reads a view version 1 does not declare."""
+    wf = Workflow("versioned")
+
+    @wf.run
+    async def body(ctx: Ctx, inp: dict) -> str:
+        ctx.keep_open(timedelta(days=1))
+        if code == "v2":
+            return f"v2 {ctx.get(tiers, ctx.key).tier}"
+        return code
+
+    return wf
+
+
+def test_deploy_serves_a_second_version(mz: str) -> None:
+    """Cases started while two versions serve their workflow run the version the
+    rollout assigns, and move when it changes."""
+    with Simulation(versioned("v1"), time_scale=1800) as two:
+        two.client.rollout("versioned", live="sim")
+        two.deploy(versioned("v2"), code_version="v2", views=[tiers])
+        two.table(tiers).insert({"id": "a", "tier": "gold"})
+        two.table(tiers).insert({"id": "b", "tier": "basic"})
+        for c in ("a", "b"):
+            two.start("versioned", c)
+        two.settle()
+        assert [latest_output(two, "versioned", c) for c in ("a", "b")] == ["v1", "v1"]
+
+        two.client.rollout("versioned", live="v2")
+        two.settle()
+        assert [latest_output(two, "versioned", c) for c in ("a", "b")] == ["v2 gold", "v2 basic"]
+        with pytest.raises(ValueError):
+            two.deploy(versioned("v2"), code_version="v2")
+
+
+def latest_output(sim: Simulation, workflow: str, case_id: str) -> object:
+    rows = sim._query("SELECT output FROM latest WHERE workflow = %s AND case_id = %s", [workflow, case_id])
+    return rows[0][0] if rows else None

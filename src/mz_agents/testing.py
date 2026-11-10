@@ -279,10 +279,11 @@ class _Fault:
 
 
 class _FaultTransport(httpx.AsyncBaseTransport):
-    """Forwards to the endpoint's ASGI app, except for requests a pending fault matches."""
+    """Forwards to the ASGI app of the endpoint the request's host names, except
+    for requests a pending fault matches."""
 
-    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
-        self.inner = inner
+    def __init__(self) -> None:
+        self.inners: dict[str, httpx.AsyncBaseTransport] = {}
         self.faults: list[_Fault] = []
         self._lock = threading.Lock()
 
@@ -295,11 +296,12 @@ class _FaultTransport(httpx.AsyncBaseTransport):
         return None
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        inner = self.inners[request.url.host]
         fault = self._take(request.url.path)
         if fault is None:
-            return await self.inner.handle_async_request(request)
+            return await inner.handle_async_request(request)
         if fault.after_running:
-            await (await self.inner.handle_async_request(request)).aread()
+            await (await inner.handle_async_request(request)).aread()
         if fault.timeout:
             raise httpx.ReadTimeout("injected timeout", request=request)
         return httpx.Response(fault.status or 503, json={"error": {"type": "Injected", "message": "injected"}},
@@ -329,6 +331,8 @@ class Simulation:
     `tests/sim/test_waits.py` passes reliably at 3600 (its one-hour sleep takes
     one second) and fails at 7200.
 
+    `deploy` serves another code version of the workflows beside the first.
+
     `maintenance_every` runs the engine's maintenance deletes on that schedule
     (real time, not scaled). By default maintenance does not run. `max_rounds`
     bounds the rounds of one invocation, as in RuntimeConfig. `runtimes` runs
@@ -349,15 +353,12 @@ class Simulation:
         self._runtime_count = runtimes
         self._lock = threading.Lock()
         self.model = ModelScript()
-        self._tools = {t.name: ToolScript(t) for t in tools}
-        self._actions = {a.name: ActionScript(self, a) for a in actions}
-
-        # Serve copies of the tools and actions whose bodies are the scripts.
-        tool_copies = [t.with_body(self._tools[t.name]._run) for t in tools]
-        action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
+        self._tools: dict[str, ToolScript] = {}
+        self._actions: dict[str, ActionScript] = {}
+        self._transport = _FaultTransport()
+        self._endpoints: dict[str, Endpoint] = {}  # By host.
+        self.endpoint = self._serve(workflows, actions, tools, views, "sim")
         with scaled(self._factor):
-            self.endpoint = Endpoint(list(workflows), actions=action_copies, tools=tool_copies, views=views,
-                                     code_version="sim")
             manifest = self.endpoint.manifest()
 
         base = url or os.environ.get("MZ_URL", DEFAULT_URL)
@@ -368,16 +369,13 @@ class Simulation:
         self.url = _url_for(base, self.db)
         self.conn = psycopg.connect(self.url, autocommit=True)
         exact_json(self.conn)
+        # One table per relation, with every column any view declares on it.
+        self._views: dict[str, ViewDecl] = {}
         self._create_world(manifest.views)
         deploy(self.conn, EngineSchema.from_manifests([manifest]))
         self.conn.execute("SET search_path = agents, public")
 
-        # One table per relation, with every column any view declares on it.
-        self._views = {v.relation: v for v in manifest.views}
-        self._workflows = {w.name: w for w in workflows}
-
         self._client: Client | None = None
-        self._transport = _FaultTransport(httpx.ASGITransport(app=self.endpoint.app()))
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._thread.start()
@@ -387,7 +385,7 @@ class Simulation:
         self.runtimes = [Runtime(RuntimeConfig(
             url=self.url, maintenance_every=self._maintenance_every, max_rounds=self._max_rounds,
             sweep=timedelta(minutes=1) / self.time_scale, error_retry=timedelta(minutes=5) / self.time_scale,
-            endpoints=[EndpointClient("http://sim", transport=self._transport)],
+            endpoints=[EndpointClient(f"http://{host}", transport=self._transport) for host in self._endpoints],
             models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
         )) for _ in range(self._runtime_count)]
         self.runtime = self.runtimes[0]
@@ -398,6 +396,52 @@ class Simulation:
             if time.monotonic() > deadline:
                 raise TimeoutError("the runtime did not start")
             time.sleep(0.05)
+
+    def _serve(self, workflows: Sequence[Workflow], actions: Sequence[Action], tools: Sequence[Tool],
+               views: Sequence[View], code_version: str) -> Endpoint:
+        """An endpoint of `workflows` at `code_version`, routed by the transport.
+        Its tools and actions are copies whose bodies are the scripts, which
+        every code version shares by name."""
+        for t in tools:
+            self._tools.setdefault(t.name, ToolScript(t))
+        for a in actions:
+            self._actions.setdefault(a.name, ActionScript(self, a))
+        tool_copies = [t.with_body(self._tools[t.name]._run) for t in tools]
+        action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
+        with scaled(self._factor):
+            endpoint = Endpoint(list(workflows), actions=action_copies, tools=tool_copies, views=views,
+                                code_version=code_version)
+        host = "sim" if not self._endpoints else f"sim-{code_version}"
+        self._endpoints[host] = endpoint
+        self._transport.inners[host] = httpx.ASGITransport(app=endpoint.app())
+        return endpoint
+
+    def deploy(self, *workflows: Workflow, code_version: str, actions: Sequence[Action] = (),
+               tools: Sequence[Tool] = (), views: Sequence[View] = ()) -> None:
+        """Serves `workflows` at `code_version` beside the code already served, as
+        a second endpoint process would, then redeploys the engine and restarts
+        the runtime. Its actions and tools share the scripts of those already
+        served under the same name. The first code version is "sim".
+
+        While two versions serve a workflow, its cases run only once a rollout
+        assigns them one, so pin the current version before deploying:
+
+            sim.client.rollout(wf, live="sim")
+            sim.deploy(v2.wf, code_version="v2", actions=[refund], views=[orders])
+            sim.client.rollout(wf, live="v2")  # Every case re-runs on v2.
+
+        Raises ValueError for a code version already served."""
+        if any(e.code_version == code_version for e in self._endpoints.values()):
+            raise ValueError(f"code version {code_version!r} is already served")
+        asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
+        endpoint = self._serve(workflows, actions, tools, views, code_version)
+        with scaled(self._factor):
+            manifests = [e.manifest() for e in self._endpoints.values()]
+        with self._lock:
+            self._create_world(manifests[-1].views)
+            deploy(self.conn, EngineSchema.from_manifests(manifests))
+            self.conn.execute("SET search_path = agents, public")
+        self._start_runtime()
 
     async def _spawn(self) -> list[asyncio.Task]:
         return [asyncio.create_task(self._run_scaled(r)) for r in self.runtimes]
@@ -445,12 +489,26 @@ class Simulation:
             self._transport.faults.append(_Fault(path, status, timeout, after_running, times))
 
     def _create_world(self, views: Sequence[ViewDecl]) -> None:
+        """Creates the table of each relation not created yet, and adds the
+        columns a later view declares to one that was."""
         for v in views:
+            prior = self._views.get(v.relation)
+            if prior is not None:
+                if prior.key != v.key:
+                    raise ValueError(f"{v.relation} is keyed by {prior.key!r}, not {v.key!r}")
+                for c in v.columns:
+                    if c != v.key and c not in prior.columns:
+                        self.conn.execute(f"ALTER TABLE {relation(v.relation)} ADD COLUMN {ident(c)} jsonb")
+                self._views[v.relation] = ViewDecl(relation=v.relation, key=v.key,
+                                                   columns=prior.columns + [c for c in v.columns
+                                                                            if c not in prior.columns])
+                continue
             if "." in v.relation:
                 self.conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(v.relation.split('.')[0])}")
             cols = [c for c in v.columns if c != v.key]
             defs = ([f"{ident(v.key)} text"] if v.key else []) + [f"{ident(c)} jsonb" for c in cols]
             self.conn.execute(f"CREATE TABLE {relation(v.relation)} ({', '.join(defs)})")
+            self._views[v.relation] = v
 
     def _sql(self, stmt: str, params: Sequence[Any] | None = None) -> None:
         with self._lock:
