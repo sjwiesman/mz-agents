@@ -532,15 +532,6 @@
       "key": "input:confirm:bank.pay/0123456789abcdef0123456789abcdef"
     },
     {
-      "kind": "output",
-      "components": [
-        "order_exception",
-        "case-3",
-        "triage"
-      ],
-      "key": "output:order_exception/case-3/triage"
-    },
-    {
       "kind": "result",
       "components": [
         "0123456789abcdef0123456789abcdef"
@@ -560,20 +551,20 @@
       "components": [
         "order_exception",
         "case-3",
-        "reply",
+        "run",
         "follow_up"
       ],
-      "key": "after:order_exception/case-3/reply/follow_up"
+      "key": "after:order_exception/case-3/run/follow_up"
     },
     {
       "kind": "race",
       "components": [
         "order_exception",
         "case-3",
-        "resolve",
+        "run",
         "confirm:0123456789abcdef0123456789abcdef"
       ],
-      "key": "race:order_exception/case-3/resolve/confirm:0123456789abcdef0123456789abcdef"
+      "key": "race:order_exception/case-3/run/confirm:0123456789abcdef0123456789abcdef"
     },
     {
       "kind": "outcome",

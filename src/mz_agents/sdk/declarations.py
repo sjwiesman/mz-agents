@@ -1,9 +1,9 @@
-"""Declaring workflows, views, steps, actions and tools.
+"""Declaring workflows, views, actions and tools.
 
 Everything here is declarative: building a Workflow, decorating an action or a
-tool, and binding views runs no workflow code. An `Endpoint` collects the
-declarations into the manifest the runtime deploys from. Calling a Step, Action
-or Tool object runs its body directly, which is how unit tests exercise them.
+tool, and declaring views runs no workflow code. An `Endpoint` collects the
+declarations into the manifest the runtime deploys from. Calling an Action or
+Tool object runs its body directly, which is how unit tests exercise them.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from mz_agents.protocol.models import (
     CheckDecl,
     RevisitDecl,
     RetryPolicy,
-    StepDecl,
     ToolDecl,
     ViewDecl,
     WorkflowDecl,
@@ -35,7 +34,7 @@ from mz_agents.protocol.models import (
 from mz_agents.protocol.models import Idempotent as IdempotentDecl
 from mz_agents.protocol.models import NotIdempotent as NotIdempotentDecl
 from mz_agents.sdk.errors import UsageError
-from mz_agents.sdk.jsonable import fields_of, from_json, json_schema
+from mz_agents.sdk.jsonable import from_json, json_schema
 from mz_agents.sdk.timescale import ms  # Durations scale under Simulation.
 
 if TYPE_CHECKING:
@@ -60,6 +59,7 @@ def _hints(fn: Callable) -> dict[str, Any]:
                          f"define the types they name at module level") from e
 
 
+@functools.lru_cache(maxsize=None)
 def _param_types(fn: Callable) -> list[Any]:
     hints = _hints(fn)
     return [hints.get(p.name, _UNTYPED) for p in inspect.signature(fn).parameters.values()]
@@ -185,13 +185,6 @@ def view(relation: str, *, key: str | None, row: type[T]) -> View[T]:
     if not (isinstance(row, type) and issubclass(row, BaseModel) and row.model_fields):
         raise UsageError(f"view {relation}: row= must be a pydantic model with at least one field, not {row!r}")
     return View(relation, key, row)
-
-
-@dataclass(frozen=True)
-class CaseSource:
-    relation: str
-    key: str
-    columns: tuple[str, ...]
 
 
 class Action(Generic[A, R]):
@@ -410,29 +403,6 @@ def tool(name: str, *, version: str = "1", retry: Retry = Retry()) -> _ToolDecor
     return wrap  # type: ignore[return-value]
 
 
-class Step:
-    """A step of a workflow, as `@wf.step` returns it. Calling it runs its body
-    directly, for tests: `await triage(ctx, ticket)`."""
-
-    def __init__(self, workflow: Workflow, fn: Callable[..., Any], after: Step | None) -> None:
-        functools.update_wrapper(self, fn)
-        self._fn = fn
-        self.workflow = workflow
-        self.name: str = fn.__name__
-        self.after = after
-
-    def __call__(self, ctx: Ctx, inp: Any) -> Any:
-        return self._fn(ctx, inp)
-
-    @functools.cached_property
-    def input_type(self) -> Any:
-        types = _param_types(self._fn)
-        return types[1] if len(types) > 1 else _UNTYPED
-
-    def __repr__(self) -> str:
-        return f"<step {self.workflow.name}.{self.name}>"
-
-
 EffectState = Literal["admitted", "attempting", "confirmed"]
 
 
@@ -450,40 +420,47 @@ class CommittedEffect(Generic[A]):
 
 @dataclass(frozen=True)
 class Revisit:
-    """What a `@wf.revisit` handler receives: the step's admitted effects that no
+    """What a `@wf.revisit` handler receives: the case's admitted effects that no
     live case declares or holds anymore."""
 
     effects: list[CommittedEffect[Any]]
 
 
+Body = Callable[..., Any]
+
+
 class Workflow:
-    """A named workflow: where its cases come from, what it reads, and its steps.
+    """A named workflow: one body, run for each of its cases.
 
-        wf = Workflow("order_exception")
-        wf.cases("support.open_tickets", key="case_id")
+        tickets = view("support.open_tickets", key="case_id", row=Ticket)
+        wf = Workflow("refund", cases=tickets)
 
-        @wf.step
-        async def triage(ctx: Ctx, ticket: Ticket) -> Evidence: ...
-
-        @wf.step(after=triage)
-        async def resolve(ctx: Ctx, ev: Evidence) -> Remedy: ...
+        @wf.run
+        async def body(ctx: Ctx, ticket: Ticket) -> str:
+            ...
+            return "refunded"
 
     A case is one run of the workflow, identified by a case ID. Cases come from
-    a relation (`cases`), from code (`Client.start`), or from a parent
-    (`ctx.child`). `children` names the workflows this one may start with
-    `ctx.child`. By default it is every other workflow served by the same
-    endpoint.
+    a relation (`cases=`, a view keyed by the case ID, whose rows start cases),
+    from code (`Client.start`), or from a parent (`ctx.child`). The body
+    re-runs from the top whenever something it read changes, and returning
+    ends the case: its return value is the case's result. `children` names the
+    workflows this one may start with `ctx.child`. By default it is every other
+    workflow served by the same endpoint.
     """
 
-    def __init__(self, name: str, *, children: Sequence[str | Workflow] | None = None) -> None:
+    def __init__(self, name: str, *, cases: View[Any] | None = None,
+                 children: Sequence[str | Workflow] | None = None) -> None:
+        if cases is not None and cases.key is None:
+            raise UsageError(f"{name}: cases= must be a view with a key, the case ID column")
         self.name = name
-        self.case_source: CaseSource | None = None
-        self.steps: list[Step] = []
+        self.cases = cases
         self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
+        self._bodies: list[Body] = []
         # Set only on the virtual workflows the SDK derives (checks and handlers).
         self._check: CheckDecl | None = None
         self._revisit_of: RevisitDecl | None = None
-        self._revisit_handlers: dict[str, Callable[..., Any]] = {}
+        self._revisit: Callable[..., Any] | None = None
 
     def __repr__(self) -> str:
         return f"<workflow {self.name}>"
@@ -492,94 +469,64 @@ class Workflow:
     def is_check(self) -> bool:
         return self._check is not None
 
-    def cases(self, relation: str, *, key: str, columns: Sequence[str] | None = None) -> None:
-        """Names the relation cases come from: a row appearing starts a case keyed by
-        its `key` column, and the row retracting cancels the case. The row's
-        `columns` are the first step's input. They default to the fields of that
-        step's input type.
+    @property
+    def seals(self) -> bool:
+        """Whether returning ends a case. A check or handler case re-runs for as
+        long as it exists."""
+        return self._check is None and self._revisit_of is None
 
-        A workflow without a case relation starts its cases from code
-        (`Client.start`) or as children (`ctx.child`)."""
-        self.case_source = CaseSource(relation, key, tuple(columns) if columns is not None else ())
+    def run(self, fn: Callable[[Ctx, Any], Any]) -> Callable[[Ctx, Any], Any]:
+        """`@wf.run`: declares the body, `async def body(ctx, input) -> output`.
+        Its annotation of `input` is the type the case input is validated into:
+        the `cases` row, or the input a parent or `Client.start` gave. With
+        `cases=` and no annotation, the input is the view's row model. Its return
+        value is the case's result and must be JSON-able. A workflow has exactly
+        one body: Endpoint raises UsageError otherwise. Returns `fn`."""
+        self._bodies.append(fn)
+        return fn
 
-    @overload
-    def step(self, fn: Callable[..., Any], /) -> Step: ...
-    @overload
-    def step(self, *, after: Step | None = None) -> Callable[[Callable[..., Any]], Step]: ...
+    @property
+    def body(self) -> Body:
+        """The one body. Raises UsageError when there is none, or more than one."""
+        if len(self._bodies) != 1:
+            raise UsageError(f"workflow {self.name} must have exactly one @{self.name}.run body, "
+                             f"found {len(self._bodies)}")
+        return self._bodies[0]
 
-    def step(self, fn: Callable[..., Any] | None = None, *, after: Step | None = None) -> Any:
-        """Declares a step. `@wf.step` declares the first step, whose input is the
-        case input. `@wf.step(after=x)` declares one whose input is x's latest
-        output, and which re-runs when that output changes. A step is
-        `async def name(ctx, inp) -> output`, and its annotation of `inp` is the
-        type the input is validated into. Its return value must be JSON-able.
+    @property
+    def input_type(self) -> Any:
+        types = _param_types(self.body)
+        if len(types) > 1 and types[1] is not _UNTYPED:
+            return types[1]
+        return self.cases.row if self.cases is not None else _UNTYPED
 
-        Raises UsageError if two steps omit `after=`, a name repeats, or `after`
-        is a step of another workflow."""
+    def revisit(self, fn: Callable[[Ctx, Revisit], Any]) -> Callable[[Ctx, Revisit], Any]:
+        """`@wf.revisit`: handles effects this workflow stopped declaring after they
+        were already admitted, too late to withdraw. This happens when a re-run
+        decides differently, or the case is cancelled.
 
-        def wrap(f: Callable[..., Any]) -> Step:
-            if after is None and any(s.after is None for s in self.steps):
-                raise UsageError(f"{self.name}: only one step may omit after=")
-            if after is not None and after.workflow is not self:
-                raise UsageError(f"{self.name}: after={after!r} belongs to another workflow")
-            if any(s.name == f.__name__ for s in self.steps):
-                raise UsageError(f"{self.name}: step {f.__name__} declared twice")
-            s = Step(self, f, after)
-            self.steps.append(s)
-            return s
-
-        return wrap(fn) if fn is not None else wrap
-
-    def revisit(self, step: Step) -> Callable[[Callable[[Ctx, Revisit], Any]], Callable[[Ctx, Revisit], Any]]:
-        """`@wf.revisit(step)`: handles effects that `step` stopped declaring after
-        they were already admitted, too late to withdraw. This happens when a
-        re-run decides differently, or the case is cancelled.
-
-        The handler runs once the step's latest run is done (a pending run is
-        still deciding) and receives a Revisit listing those effects. It is a
-        full step: it can read, call models and declare effects, typically
+        The handler runs once the declaring case's latest run is done (a pending
+        run is still deciding) and receives a Revisit listing those effects. It
+        is a full body: it can read, call models and declare effects, typically
         compensating ones, which pass the gate like any other. A compensating
         effect names its target with `compensates=e.effect_id`: once it
         confirms, the target is `compensated`, leaves the Revisit and frees its
-        key. Returns the handler.
+        key. Raises UsageError for a second handler. Returns the handler.
 
-            @wf.revisit(decide)
+            @wf.revisit
             async def undo(ctx: Ctx, change: Revisit) -> None:
                 for e in change.effects:
                     if e.action == ship.name:
                         ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
         """
-        if step.workflow is not self:
-            raise UsageError(f"{step!r} is not a step of {self.name}")
-
-        def wrap(fn: Callable[[Ctx, Revisit], Any]) -> Callable[[Ctx, Revisit], Any]:
-            self._revisit_handlers[step.name] = fn
-            return fn
-
-        return wrap
-
-    def step_named(self, name: str) -> Step | None:
-        return next((s for s in self.steps if s.name == name), None)
-
-    @property
-    def root(self) -> Step:
-        return next(s for s in self.steps if s.after is None)
-
-    def case_columns(self) -> tuple[str, ...]:
-        src = self.case_source
-        if src is None:
-            return ()
-        if src.columns:
-            return src.columns
-        fields = fields_of(self.root.input_type)
-        if fields is None:
-            raise UsageError(f"{self.name}: pass columns= to wf.cases, or annotate the first step's input type")
-        return fields
+        if self._revisit is not None:
+            raise UsageError(f"{self.name}: a workflow has one revisit handler")
+        self._revisit = fn
+        return fn
 
     def case_view(self) -> ViewDecl | None:
         """The case relation as a view declaration, with the columns cases carry."""
-        src = self.case_source
-        return None if src is None else ViewDecl(relation=src.relation, key=src.key, columns=list(self.case_columns()))
+        return None if self.cases is None else self.cases.decl()
 
     def children(self, served: Sequence[Workflow]) -> list[str]:
         if self._children is not None:
@@ -588,17 +535,15 @@ class Workflow:
 
     def decl(self, *, actions: Sequence[Action[Any, Any]], tools: Sequence[Tool[..., Any]],
              served: Sequence[Workflow]) -> WorkflowDecl:
-        if not self.steps:
-            raise UsageError(f"workflow {self.name} has no steps")
-        src = self.case_source
+        _ = self.body
+        cv = self.cases
         if self.is_check:
             actions, tools, served = (), (), [self]
         return WorkflowDecl(
             name=self.name,
-            cases=None if src is None else CasesDecl(relation=src.relation, key=src.key, columns=list(self.case_columns())),
+            cases=None if cv is None else CasesDecl(relation=cv.relation, key=cv.key, columns=list(cv.columns)),
             check=self._check,
             revisit=self._revisit_of,
-            steps=[StepDecl(name=s.name, after=s.after.name if s.after else None) for s in self.steps],
             uses=WorkflowUses(
                 actions=[a.name for a in actions],
                 tools=[t.name for t in tools],

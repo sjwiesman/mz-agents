@@ -91,16 +91,16 @@ def value_budget(docs: dict) -> None:
     refund["budget"] = {"value_limit": 100, "value_ms": 60_000}
 
 
-TRIAGE, APPROVAL, EMAIL, REFUND = "03-triage-r3-pending", "05-resolve-r2-pending-approval", \
-    "07-reply-r2-pending-effect", "12-resolve-refund"
+TRIAGE, APPROVAL, EMAIL, REFUND = "03-run1-r3-pending", "05-run3-r2-pending-approval", \
+    "07-run5-r2-pending-effect", "12-refund-pending-effect"
 
 
 # One row per check in verify_invoke.
 CHECKS = [
     (TRIAGE, put("request", "workflow", value="nope"), "is not in the manifest"),
-    (TRIAGE, put("request", "step", value="nope"), "is not a step of"),
+    (TRIAGE, put("request", "step", value="nope"), "the step of every workflow"),
     (TRIAGE, put("request", "code_version", value="old"), "code_version"),
-    ("01-triage-r1-needs", put("response", "missing", 0, value="row:support.open_tickets/case-3/body"),
+    ("01-run1-r1-needs", put("response", "missing", 0, value="row:support.open_tickets/case-3/body"),
      "already in the snapshot"),
     (TRIAGE, put("response", "reads", 0, value={"key": "row:support.orders/o-9/total_cents"}), "not in the snapshot"),
     (TRIAGE, put("request", "models", value={}), "not in request.models"),

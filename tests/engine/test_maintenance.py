@@ -74,7 +74,7 @@ def retired_runs(e: Engine, ns: str) -> str:
 def retention(e: Engine, ns: str) -> str:
     case = triage(e, ns, status="done", finished=True, sealed=True, output={}, at=OLD)
     call(e, case, hexid(ns), OLD)
-    e.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, at) VALUES (%s, %s, %s, 'triage', 'info', 'x', {OLD})",
+    e.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, at) VALUES (%s, %s, %s, 'run', 'info', 'x', {OLD})",
               [f"{ns}-t1", WF, case])
     e.execute(f"INSERT INTO events (workflow, case_id, name, payload, at) VALUES (%s, %s, 'note', '{{}}', {OLD})", [WF, case])
     return (f"SELECT 1 FROM requests WHERE fingerprint = '{hexid(ns)}' UNION ALL SELECT 1 FROM results WHERE fingerprint = '{hexid(ns)}'"
@@ -82,21 +82,20 @@ def retention(e: Engine, ns: str) -> str:
 
 
 def revisit(e: Engine, ns: str, handled: bool) -> str:
-    """notify dropped its admitted email and the case finished. The revisit handler has run when `handled`."""
+    """The body dropped its admitted email and the case finished. The revisit handler has run when `handled`."""
     case = f"{ns}-p"
     e.execute("INSERT INTO started VALUES ('price_check', %s, '{}', now())", [case])
     eff = {"effect_id": hexid(ns), "action": "email.send", "key": json.dumps([case, "x"]), "args": {"case_id": case},
            "ready_at": 0}
-    e.record_run(f"{ns}-n1", case, workflow="price_check", step="notify", status="done", output={}, effects=[eff])
+    e.record_run(f"{ns}-n1", case, workflow="price_check", status="done", output={}, effects=[eff])
     outbox(e, eff, "confirmed")
-    e.record_run(f"{ns}-n2", case, workflow="price_check", step="notify", version=2, status="done", finished=True,
+    e.record_run(f"{ns}-n2", case, workflow="price_check", version=2, status="done", finished=True,
                  output={})
-    e.record_run(f"{ns}-n3", case, workflow="price_check", step="notify", version=3, status="done", finished=True,
+    e.record_run(f"{ns}-n3", case, workflow="price_check", version=3, status="done", finished=True,
                  sealed=True, output={})
-    assert e.due(case) == {(case, "handle"): "new case"}
+    assert e.due(case) == {(case, "run"): "new case"}
     if handled:
-        e.record_run(f"{ns}-h1", case, workflow="revisit:price_check:notify", step="handle", status="done",
-                     finished=True, sealed=True, output={})
+        e.record_run(f"{ns}-h1", case, workflow="revisit:price_check", status="done", output={})
     return f"SELECT 1 FROM runs WHERE run_id = '{ns}-n2'"
 
 

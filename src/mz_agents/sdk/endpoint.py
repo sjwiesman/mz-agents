@@ -4,7 +4,7 @@
     serve(endpoint, port=8765)
 
 It never connects to Materialize: the runtime calls it. `GET /manifest` returns
-the declarations, `POST /invoke` runs one round of a step, `POST /tool` and
+the declarations, `POST /invoke` runs one round of a workflow's body, `POST /tool` and
 `POST /act` run tool and action bodies, and `GET /healthz` answers liveness.
 Every route but /healthz requires the protocol version header, and the bearer
 secret when one is set.
@@ -57,9 +57,9 @@ class Endpoint:
     workflow behavior changes. With `secret`, requests must carry `Authorization: Bearer
     <secret>`.
 
-    Raises UsageError at construction if two workflows key a relation
-    differently or an annotation cannot be resolved, rather than on the first
-    request that needs it.
+    Raises UsageError at construction if a workflow does not have exactly one
+    `@wf.run` body, two views key a relation differently, or an annotation
+    cannot be resolved, rather than on the first request that needs it.
     """
 
     def __init__(self, workflows: Sequence[Workflow], *, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
@@ -79,11 +79,11 @@ class Endpoint:
         self.code_version = code_version
         self.secret = secret
         self._manifests: dict[float, Manifest] = {}
-        # Resolve every annotation now, so a type that cannot be resolved fails at
-        # startup rather than in the first request that needs it.
+        # Resolve every body and annotation now, so a workflow without exactly one
+        # body or a type that cannot be resolved fails at startup rather than in
+        # the first request that needs it.
         for w in self._workflows.values():
-            for s in w.steps:
-                _ = s.input_type
+            _ = w.input_type
         for a in self.actions:
             _ = a.args_type
         for t in self.tools:
@@ -91,6 +91,10 @@ class Endpoint:
 
     def workflow(self, name: str) -> Workflow | None:
         return self._workflows.get(name)
+
+    def children_of(self, wf: Workflow) -> list[str]:
+        """The workflows `wf` may start with `ctx.child`."""
+        return wf.children(self.workflows)
 
     def action(self, name: str) -> Action | None:
         return self._actions.get(name)
@@ -165,7 +169,7 @@ def build_app(endpoint: Endpoint) -> Starlette:
 
     async def invoke(request: Request) -> str:
         req = await parse(request, InvokeRequest)
-        # Step code is synchronous (ctx never really awaits), and a response can be
+        # Body code is synchronous (ctx never really awaits), and a response can be
         # large, so run and serialize it off the event loop.
         return await run_in_threadpool(lambda: _text(handle_invoke(endpoint, req)))
 

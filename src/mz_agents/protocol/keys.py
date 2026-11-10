@@ -18,7 +18,6 @@ PREFIXES = (
     "result:case:",
     "row:",
     "input:",
-    "output:",
     "result:",
     "after:",
     "race:",
@@ -32,7 +31,6 @@ _ARITY = {
     "result:case:": 2,
     "row:": 3,
     "input:": 2,
-    "output:": 3,
     "result:": 1,
     "after:": 4,
     "race:": 4,
@@ -92,10 +90,6 @@ def row_key(relation: str, row_id: str | None, field: str) -> str:
 
 def input_key(workflow: str, case_id: str) -> str:
     return _build("input:", workflow, case_id)
-
-
-def output_key(workflow: str, case_id: str, step: str) -> str:
-    return _build("output:", workflow, case_id, step)
 
 
 def result_key(fingerprint: str) -> str:

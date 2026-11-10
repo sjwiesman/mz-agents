@@ -6,11 +6,11 @@
 ; is executable: every key the SDK emits and every key the SQL builds must match
 ; `key`.
 ;
-; Everything a step can read is a key in `current`: a prefix, then components
+; Everything a workflow body can read is a key in `current`: a prefix, then components
 ; separated by "/". Components are percent-escaped for exactly "%", "/" and "|"
 ; (protocol §6.1), so a component never contains a bare "/" and is never empty.
 
-key              = row-key / input-key / output-key / result-key / child-result-key
+key              = row-key / input-key / result-key / child-result-key
                  / after-key / race-key / outcome-key
                  / events-key / version-key
 
@@ -19,9 +19,6 @@ row-key          = %s"row:" relation "/" row-id "/" field
 
 ; The input of a case started from code or by a parent.
 input-key        = %s"input:" workflow "/" case-id
-
-; The output of the latest done run of a step.
-output-key       = %s"output:" workflow "/" case-id "/" step
 
 ; The answer to a model call, tool call or approval (protocol §7).
 result-key       = %s"result:" fingerprint

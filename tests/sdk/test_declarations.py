@@ -5,11 +5,12 @@ from __future__ import annotations
 import uuid
 from datetime import timedelta
 
+import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import InvokeRequest, Snapshot
+from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot
 from mz_agents.protocol.keys import input_key
-from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, Revisit, Workflow, action
+from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, Revisit, UsageError, Workflow, action
 from mz_agents.sdk.invoke import handle_invoke
 
 
@@ -34,12 +35,12 @@ def bank_down(ctx: Ctx, args: Args) -> bool:
     return False
 
 
-@wf.step
+@wf.run
 def go(ctx: Ctx, inp: dict) -> None:
     ctx.act(ping, Args(id=ctx.key))
 
 
-@wf.revisit(go)
+@wf.revisit
 def undo(ctx: Ctx, change: Revisit) -> None: ...
 
 
@@ -55,7 +56,7 @@ def test_budgets_in_the_manifest() -> None:
 def test_checks_and_handlers_are_virtual_workflows() -> None:
     workflows = {w.name: w for w in ENDPOINT.manifest().workflows}
     assert workflows["hold:g.pay"].check.kind == "hold"
-    assert "revisit:w:go" in workflows
+    assert workflows["revisit:w"].revisit.workflow == "w"
 
 
 def test_a_check_may_only_read() -> None:
@@ -68,10 +69,10 @@ def test_a_check_may_only_read() -> None:
         return False
 
     w = Workflow("w")
-    w.step(lambda ctx, inp: None)
+    w.run(lambda ctx, inp: None)
     ep = Endpoint([w], actions=[do], code_version="v")
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version="v", workflow="hold:x.do",
-                        case_id="e1", step="check", reason="t", read_at=0, models={"default": "m"},
+                        case_id="e1", step="run", reason="t", read_at=0, models={"default": "m"},
                         snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}))
     res = handle_invoke(ep, req)
     assert res.status == "failed" and "may only read" in res.error.message
@@ -79,3 +80,28 @@ def test_a_check_may_only_read() -> None:
 
 def test_removed_surface() -> None:
     assert not hasattr(Action, "confirm_when") and not hasattr(Workflow, "on_effect_failed")
+    assert not any(hasattr(Workflow, n) for n in ("view", "step_named", "root"))
+    assert not any(hasattr(Ctx, n) for n in ("finish", "case"))
+
+
+def test_two_bodies_rejected() -> None:
+    w = Workflow("twice")
+    w.run(lambda ctx, inp: None)
+    w.run(lambda ctx, inp: None)
+    with pytest.raises(UsageError, match="exactly one"):
+        Endpoint([w], code_version="v")
+    with pytest.raises(UsageError, match="exactly one"):
+        Endpoint([Workflow("none")], code_version="v")
+
+
+def test_returning_finishes_the_case() -> None:
+    def invoke(ep: Endpoint, workflow: str) -> InvokeResponse:
+        req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version="v",
+                            workflow=workflow, case_id="c", step="run", reason="t", read_at=0, models={},
+                            snapshot=Snapshot(values={input_key(workflow, "c"): {"effect_id": "e", "args": {"id": "c"}},
+                                                      "outcome:" + "0" * 32: None}))
+        return handle_invoke(ep, req)
+
+    res = invoke(ENDPOINT, "w")
+    assert res.status == "done" and res.finished
+    assert invoke(ENDPOINT, "hold:g.pay").finished is False  # A check re-runs for as long as its case exists.

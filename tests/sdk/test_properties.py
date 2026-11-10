@@ -77,12 +77,12 @@ wf = Workflow("prop")
 kid = Workflow("kid")
 
 
-@kid.step
+@kid.run
 async def only(ctx: Ctx, inp: Any) -> Any:
     return inp
 
 
-@wf.step
+@wf.run
 async def run(ctx: Ctx, inp: dict) -> list:
     """Interprets inp["ops"], one ctx operation each."""
     out: list = []
@@ -121,8 +121,6 @@ async def run(ctx: Ctx, inp: dict) -> list:
             ctx.log("step", n=len(out))
         elif k == "fail":
             raise ValueError("boom")
-        elif k == "finish":
-            ctx.finish()
     return out
 
 
@@ -147,7 +145,6 @@ ops = st.one_of(
     st.fixed_dictionaries({"op": st.just("child"), "key": names}),
     st.just({"op": "log"}),
     st.just({"op": "fail"}),
-    st.just({"op": "finish"}),
 )
 programs = st.lists(ops, min_size=1, max_size=8)
 
@@ -232,13 +229,13 @@ def test_key_builders_only_build_grammatical_keys(a: str, b: str, c: str) -> Non
 def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
     w = Workflow("empty")
 
-    @w.step
+    @w.run
     def read_empty(ctx: Ctx, inp: Any) -> Any:
         return ctx.read(THINGS, "", fields=("a",))
 
     ep = Endpoint([w], views=[THINGS], code_version="v")
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.UUID(int=0)), round=1, code_version="v", workflow="empty",
-                        case_id="c", step="read_empty", reason="t", read_at=T0, models={},
+                        case_id="c", step="run", reason="t", read_at=T0, models={},
                         snapshot=Snapshot(values={input_key("empty", "c"): {}}))
     assert handle_invoke(ep, req).status == "failed"
 
@@ -254,14 +251,14 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
 
     w = Workflow("flags")
 
-    @w.step
+    @w.run
     def go(ctx: Ctx, inp: Any) -> None:
         ctx.act(bump, {"k": key_value})
 
     ep = Endpoint([w], actions=[bump], code_version="v")
     base = {input_key("flags", "c"): {}}
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.UUID(int=0)), round=1, code_version="v", workflow="flags",
-                        case_id="c", step="go", reason="t", read_at=T0, models={}, snapshot=Snapshot(values=base))
+                        case_id="c", step="run", reason="t", read_at=T0, models={}, snapshot=Snapshot(values=base))
     res = handle_invoke(ep, req)
     assert res.status == "done"
     assert verify_invoke(ep.manifest(), req, res) == []

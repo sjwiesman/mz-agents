@@ -21,19 +21,6 @@
             "body"
           ]
         },
-        "steps": [
-          {
-            "name": "triage"
-          },
-          {
-            "name": "resolve",
-            "after": "triage"
-          },
-          {
-            "name": "reply",
-            "after": "resolve"
-          }
-        ],
         "uses": {
           "actions": [
             "payments.refund",

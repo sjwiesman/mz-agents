@@ -1,0 +1,121 @@
+{
+  "kind": "invoke",
+  "description": "The reply answer landed; round 1 asked for the outcome key. The email is declared and the body waits on its outcome. The runtime sets ready_at = read_at + 2s.",
+  "request": {
+    "protocol": 1,
+    "invocation_id": "99ab1d64-5c5e-51a4-bc86-f00e5ae29ff8",
+    "round": 2,
+    "code_version": "2026-11-05.1",
+    "workflow": "order_exception",
+    "case_id": "case-3",
+    "step": "run",
+    "reason": "read result:4a49ee16ab0701774d5083c10903881e",
+    "read_at": 1793905262000,
+    "snapshot": {
+      "values": {
+        "row:support.open_tickets/case-3/order_id": "o-3",
+        "row:support.open_tickets/case-3/customer_id": "cust-9",
+        "row:support.open_tickets/case-3/channel": "email",
+        "row:support.open_tickets/case-3/body": "My blender arrived broken",
+        "row:support.orders/o-3/total_cents": 30000,
+        "row:support.orders/o-3/tracking_no": "TRK-3",
+        "result:ddd87253089ae4799cdecaa350794934": {
+          "result": {
+            "kind": "damaged",
+            "claims": [
+              "arrived broken"
+            ]
+          },
+          "error": null
+        },
+        "row:payments.payment_state/o-3/refunded_cents": 0,
+        "row:payments.payment_state/o-3/open_chargeback": true,
+        "row:support.refund_policy/_/auto_limit_cents": 20000,
+        "result:86ed473ca38ca62228f53679401d197e": {
+          "result": {
+            "kind": "refund",
+            "amount_cents": 30000,
+            "rationale": "damaged on arrival"
+          },
+          "error": null
+        },
+        "result:4a49ee16ab0701774d5083c10903881e": {
+          "result": "We can't issue a refund while a chargeback is open with your bank.",
+          "error": null
+        }
+      },
+      "absent": [
+        "outcome:5b0004c661838bec282d7e9f21221fcf"
+      ]
+    },
+    "models": {
+      "default": "fake-1"
+    }
+  },
+  "response": {
+    "protocol": 1,
+    "status": "pending",
+    "reads": [
+      {
+        "key": "row:support.open_tickets/case-3/order_id"
+      },
+      {
+        "key": "row:support.open_tickets/case-3/customer_id"
+      },
+      {
+        "key": "row:support.open_tickets/case-3/channel"
+      },
+      {
+        "key": "row:support.open_tickets/case-3/body"
+      },
+      {
+        "key": "row:support.orders/o-3/total_cents"
+      },
+      {
+        "key": "row:support.orders/o-3/tracking_no"
+      },
+      {
+        "key": "result:ddd87253089ae4799cdecaa350794934"
+      },
+      {
+        "key": "row:payments.payment_state/o-3/refunded_cents"
+      },
+      {
+        "key": "row:payments.payment_state/o-3/open_chargeback"
+      },
+      {
+        "key": "row:support.refund_policy/_/auto_limit_cents"
+      },
+      {
+        "key": "result:86ed473ca38ca62228f53679401d197e"
+      },
+      {
+        "key": "result:4a49ee16ab0701774d5083c10903881e"
+      },
+      {
+        "key": "outcome:5b0004c661838bec282d7e9f21221fcf"
+      }
+    ],
+    "effects": [
+      {
+        "effect_id": "5b0004c661838bec282d7e9f21221fcf",
+        "action": "email.send",
+        "key": "[\"case-3\",\"resolution\"]",
+        "args": {
+          "case_id": "case-3",
+          "purpose": "resolution",
+          "customer_id": "cust-9",
+          "body": "We can't issue a refund while a chargeback is open with your bank."
+        }
+      }
+    ],
+    "logs": [
+      {
+        "msg": "triaged",
+        "fields": {
+          "intent": "damaged"
+        }
+      }
+    ]
+  }
+}

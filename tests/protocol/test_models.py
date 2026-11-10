@@ -59,21 +59,22 @@ def test_snapshot_present_xor_absent() -> None:
         Snapshot(values={"row:t/1/f": 1}, absent=["row:t/1/f"])
 
 
-def test_steps_form_a_tree() -> None:
-    with pytest.raises(ValidationError, match="exactly one"):
-        WorkflowDecl(name="w", steps=[{"name": "a"}, {"name": "b"}])
-    with pytest.raises(ValidationError, match="not a step"):
-        WorkflowDecl(name="w", steps=[{"name": "a"}, {"name": "b", "after": "zz"}])
-    with pytest.raises(ValidationError, match="cycle"):
-        WorkflowDecl(name="w", steps=[{"name": "a"}, {"name": "b", "after": "c"}, {"name": "c", "after": "b"}])
-    WorkflowDecl(name="w", steps=[{"name": "a"}, {"name": "b", "after": "a"}, {"name": "c", "after": "a"}])
+def test_virtual_workflows_are_named_for_what_they_mark() -> None:
+    with pytest.raises(ValidationError, match="revisit:w"):
+        WorkflowDecl(name="other", revisit={"workflow": "w"})
+    with pytest.raises(ValidationError, match="hold:a"):
+        WorkflowDecl(name="other", check={"kind": "hold", "action": "a"})
+    WorkflowDecl(name="revisit:w", revisit={"workflow": "w"})
 
 
 def test_manifest_references() -> None:
     base = {"protocol": 1, "sdk": {"name": "s", "version": "1"}, "code_version": "v"}
     with pytest.raises(ValidationError, match="undeclared action"):
         Manifest.model_validate({**base, "workflows": [
-            {"name": "w", "steps": [{"name": "a"}], "uses": {"actions": ["x"]}}]})
+            {"name": "w", "uses": {"actions": ["x"]}}]})
+    with pytest.raises(ValidationError, match="case relation"):
+        Manifest.model_validate({**base, "workflows": [
+            {"name": "w", "cases": {"relation": "s.t", "key": "id", "columns": ["a"]}}]})
 
 
 def test_unknown_fields_rejected() -> None:

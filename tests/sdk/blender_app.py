@@ -39,12 +39,6 @@ class Intent(BaseModel):
     claims: list[str]
 
 
-class Triaged(BaseModel):
-    order_id: str
-    total_cents: int
-    intent: Intent
-
-
 class Remedy(BaseModel):
     kind: Literal["refund", "reship", "reply_only", "escalate"]
     amount_cents: int
@@ -81,11 +75,11 @@ class Policy(BaseModel):
     auto_limit_cents: int
 
 
-wf = Workflow("order_exception")
-wf.cases("support.open_tickets", key="case_id", columns=("order_id", "customer_id", "channel", "body"))
+tickets = view("support.open_tickets", key="case_id", row=Ticket)
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
 policy = view("support.refund_policy", key=None, row=Policy)
+wf = Workflow("order_exception", cases=tickets)
 
 # What the fake providers received, for endpoint tests.
 SENT: list[tuple[str, dict, str]] = []
@@ -135,19 +129,15 @@ def guard(remedy: Remedy, total_cents: int, pay) -> Remedy:
     return remedy
 
 
-@wf.step
-async def triage(ctx: Ctx, ticket: Ticket) -> Triaged:
+@wf.run
+async def resolve(ctx: Ctx, ticket: Ticket) -> Remedy:
     order = ctx.read(orders, ticket.order_id, fields=("total_cents", "tracking_no"))
     intent = await ctx.model(classify_prompt(ticket), output=Intent)
     ctx.log("triaged", intent=intent.kind)
-    return Triaged(order_id=ticket.order_id, total_cents=order.total_cents, intent=intent)
 
-
-@wf.step(after=triage)
-async def resolve(ctx: Ctx, ev: Triaged) -> Remedy:
-    pay = ctx.read(payments, ev.order_id, fields=("refunded_cents", "open_chargeback"))
+    pay = ctx.read(payments, ticket.order_id, fields=("refunded_cents", "open_chargeback"))
     rules = ctx.read(policy, fields=("auto_limit_cents",))
-    remedy = guard(await ctx.model(decide_prompt(ev.intent), output=Remedy), ev.total_cents, pay)
+    remedy = guard(await ctx.model(decide_prompt(intent), output=Remedy), order.total_cents, pay)
 
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         ctx.log("awaiting approval", amount_cents=remedy.amount_cents)
@@ -157,17 +147,12 @@ async def resolve(ctx: Ctx, ev: Triaged) -> Remedy:
             remedy = Remedy(kind="reply_only", amount_cents=0, rationale=decision.note or "not approved")
 
     if remedy.kind == "refund":
-        await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
-    return remedy
+        await ctx.act(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
 
-
-@wf.step(after=resolve)
-async def reply(ctx: Ctx, remedy: Remedy) -> None:
-    who = ctx.case(fields=("channel", "customer_id"))
-    body = await ctx.model(reply_prompt(who.channel, remedy.rationale))
-    email = Email(case_id=ctx.key, purpose="resolution", customer_id=who.customer_id, body=body)
+    body = await ctx.model(reply_prompt(ticket.channel, remedy.rationale))
+    email = Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id, body=body)
     await ctx.act(send_email, email)
-    ctx.finish()
+    return remedy
 
 
 ENDPOINT = Endpoint([wf], actions=[refund, send_email], tools=[track], views=[orders, payments, policy],

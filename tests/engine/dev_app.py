@@ -5,9 +5,8 @@ from mz_agents.sdk import Ctx, Endpoint, Workflow
 echo = Workflow("dev_echo")
 
 
-@echo.step
+@echo.run
 def answer(ctx: Ctx, inp: dict) -> dict:
-    ctx.finish()
     return inp
 
 

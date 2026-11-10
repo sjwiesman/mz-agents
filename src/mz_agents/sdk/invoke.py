@@ -1,4 +1,4 @@
-"""Running a step, a tool or an action for one endpoint request.
+"""Running a workflow body, a tool or an action for one endpoint request.
 
 `handle_invoke` is a pure function of (workflow code, invocation): the same
 request always produces the same response. `run_tool` and `run_act` run user
@@ -17,21 +17,22 @@ from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
-from mz_agents.protocol.keys import input_key, output_key
+from mz_agents.protocol.keys import input_key, row_key
 from mz_agents.protocol.models import (
     ActFailure,
     ActRequest,
     ErrorInfo,
     InvokeRequest,
     InvokeResponse,
+    RUN_STEP,
     Ok,
     ToolFailure,
     ToolRequest,
 )
 from mz_agents.sdk.ctx import _ABSENT, Ctx
-from mz_agents.sdk.declarations import Idempotent, Step
+from mz_agents.sdk.declarations import Idempotent, Workflow
 from mz_agents.sdk.errors import NeedKeys, PermanentError, RetryableError, UsageError, Suspend, OutcomeUnknownError
-from mz_agents.sdk.jsonable import from_json, to_json
+from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
 
 if TYPE_CHECKING:
     from mz_agents.sdk.endpoint import Endpoint
@@ -48,7 +49,7 @@ class VersionMismatch(Exception):
 
 
 def _drive(coro: Coroutine) -> Any:
-    """Runs a step coroutine to completion without an event loop. Every ctx await
+    """Runs a body coroutine to completion without an event loop. Every ctx await
     resolves synchronously, so the coroutine never yields. One that does awaited
     something other than ctx, which is a UsageError."""
     try:
@@ -57,19 +58,21 @@ def _drive(coro: Coroutine) -> Any:
         return stop.value
     finally:
         coro.close()
-    raise UsageError("a step awaited something other than ctx (steps may not do their own I/O)")
+    raise UsageError("a body awaited something other than ctx (bodies may not do their own I/O)")
 
 
-def _step_input(ctx: Ctx, step: Step) -> Any:
-    wf = ctx.workflow
-    if step.after is not None:
-        (val,) = ctx._probe([output_key(wf.name, ctx.key, step.after.name)])
-    elif wf.case_source is not None:
-        row = ctx.case()
-        val = _ABSENT if row is None else dict(row)
+def _input(ctx: Ctx, wf: Workflow) -> Any:
+    """The body's input: the case row, every column of the `cases` view, or the
+    case's `input:` key. None when there is none."""
+    if wf.cases is not None:
+        cols = wf.cases.columns
+        vals = ctx._probe([row_key(wf.cases.relation, ctx.key, c) for c in cols])
+        if all(v is _ABSENT for v in vals):
+            return None
+        val = {c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals)}
     else:
         (val,) = ctx._probe([input_key(wf.name, ctx.key)])
-    return None if val is _ABSENT else from_json(step.input_type, val)
+    return None if val is _ABSENT else from_json(wf.input_type, val)
 
 
 def _error(e: BaseException) -> ErrorInfo:
@@ -78,22 +81,22 @@ def _error(e: BaseException) -> ErrorInfo:
 
 
 def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
-    """Runs one round of a step. Raises NotFound or VersionMismatch for a request
-    this endpoint cannot serve. A failed run reports only its reads, and a
-    `needs` response reports only the missing keys."""
+    """Runs one round of a workflow's body. Raises NotFound or VersionMismatch
+    for a request this endpoint cannot serve. A failed run reports only its
+    reads, and a `needs` response reports only the missing keys. A `done` run
+    is `finished`, so its case seals, unless the workflow is a check or handler."""
     wf = endpoint.workflow(request.workflow)
     if wf is None:
         raise NotFound(f"unknown workflow {request.workflow!r}")
-    step = wf.step_named(request.step)
-    if step is None:
+    if request.step != RUN_STEP:
         raise NotFound(f"unknown step {request.workflow}.{request.step}")
     if request.code_version != endpoint.code_version:
         raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
 
-    ctx = Ctx(wf, step, request, wf.children(endpoint.workflows), endpoint.views)
+    ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views)
     status, output, error = "done", None, None
     try:
-        result = step(ctx, _step_input(ctx, step))
+        result = wf.body(ctx, _input(ctx, wf))
         if inspect.iscoroutine(result):
             result = _drive(result)
         if unawaited := ctx._unawaited():
@@ -119,7 +122,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         effects=list(ctx._effects.values()),
         children=list(ctx._children.values()),
         output=output,
-        finished=ctx._finished and status == "done",
+        finished=status == "done" and wf.seals,
         logs=ctx._logs,
     )
 

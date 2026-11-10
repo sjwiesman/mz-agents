@@ -71,7 +71,7 @@ WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
 -- (case, step), and the latest done run, which supplies the step's output. It
 -- keeps a run newer than the latest done run that declares an effect or child
 -- no newer run declares: `declarations` holds it. It also keeps a run that
--- declared an effect now past the gate, for a step with a revisit handler: the
+-- declared an effect now past the gate, for a workflow with a revisit handler: the
 -- revisit case is found through that run's intents, so deleting them would
 -- cancel the revisit.
 CREATE VIEW stale_runs AS
@@ -96,7 +96,7 @@ WHERE EXISTS (SELECT FROM runs n
                               AND n.version > r.version AND j.kind = i.kind AND j.key = i.key)))
   AND NOT EXISTS (
           SELECT FROM intents i
-          JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step
+          JOIN revisit_handlers h ON h.workflow = r.workflow
           JOIN effect_state s ON s.effect_id = i.ref
           WHERE i.run_id = r.run_id AND i.kind = 'effect'
             AND s.state IN ('admitted', 'attempting', 'confirmed'));

@@ -2,8 +2,8 @@
 merged relations it reads.
 
 A check (`@action.hold_while`) runs as a workflow named `hold:<action>` whose
-cases are effects. A revisit handler (`@wf.revisit`) runs as
-`revisit:<wf>:<step>`. Each has a single step wrapping the user's function.
+cases are effects. A revisit handler (`@wf.revisit`) runs as `revisit:<wf>`.
+Each has a body wrapping the user's function.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import inspect
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from mz_agents.protocol.models import CHECK_STEP, HANDLER_STEP, CheckDecl, RevisitDecl, ViewDecl
+from mz_agents.protocol.models import CheckDecl, RevisitDecl, ViewDecl
 from mz_agents.sdk.declarations import (
     Action,
     CommittedEffect,
@@ -53,51 +53,43 @@ def world_views(views: Sequence[View], workflows: Sequence[Workflow]) -> list[Vi
 
 
 def check_workflows(action: Action[Any, Any]) -> list[Workflow]:
-    """The virtual workflows that evaluate an action's check. Their cases are
-    effects, their input is {effect_id, args}, and their one step returns a
-    bool. A check may read any view the endpoint registers."""
+    """The virtual workflow that evaluates an action's check. Its cases are
+    effects, its input is {effect_id, args}, and its body returns a bool. A
+    check may read any view the endpoint registers."""
     fn = action._hold_while
     if fn is None:
         return []
     wf = Workflow(f"hold:{action.name}", children=())
     wf._check = CheckDecl(kind="hold", action=action.name)
 
+    @wf.run
     async def check(ctx: Any, inp: Any) -> bool:
         result = await _maybe_await(fn(ctx, action.decode_args(inp["args"])))
         if not isinstance(result, bool):
             raise UsageError(f"{action.name}.hold_while must return a bool")
         return result
 
-    check.__name__ = CHECK_STEP
-    wf.step(check)
     return [wf]
 
 
-def _handler(wf: Workflow, name: str, fn: Callable[..., Any], make_input: Callable[[Any], Any]) -> Workflow:
-    h = Workflow(name, children=wf._children)
-
-    async def handle(ctx: Any, inp: Any) -> Any:
-        return await _maybe_await(fn(ctx, make_input(inp)))
-
-    handle.__name__ = HANDLER_STEP
-    h.step(handle)
-    return h
-
-
 def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> list[Workflow]:
-    """The virtual workflows for `wf`'s revisit handlers. They may start `wf`'s
-    children. `actions` are the served
-    actions, by name, for decoding effect args."""
+    """The virtual workflow `revisit:<wf>` for `wf`'s revisit handler. It may
+    start `wf`'s children. `actions` are the served actions, by name, for
+    decoding effect args."""
+    fn = wf._revisit
+    if fn is None:
+        return []
 
     def committed(e: Any) -> CommittedEffect[Any]:
         a = actions.get(e["action"])
         return CommittedEffect(effect_id=e["effect_id"], action=e["action"], state=e["state"],
                                args=e["args"] if a is None else a.decode_args(e["args"]))
 
-    out = []
-    for step, fn in wf._revisit_handlers.items():
-        h = _handler(wf, f"revisit:{wf.name}:{step}", fn,
-                     lambda inp: Revisit(effects=[committed(e) for e in inp["effects"]]))
-        h._revisit_of = RevisitDecl(workflow=wf.name, step=step)
-        out.append(h)
-    return out
+    h = Workflow(f"revisit:{wf.name}", children=wf._children)
+    h._revisit_of = RevisitDecl(workflow=wf.name)
+
+    @h.run
+    async def handle(ctx: Any, inp: Any) -> Any:
+        return await _maybe_await(fn(ctx, Revisit(effects=[committed(e) for e in inp["effects"]])))
+
+    return [h]

@@ -24,7 +24,6 @@ from mz_agents.protocol.keys import (
     events_key,
     input_key,
     outcome_key,
-    output_key,
     race_key,
     result_key,
     row_key,
@@ -102,17 +101,16 @@ KEYS = [
     ("row", ["support.orders", "o/3|x%y", "total_cents"]),
     ("input", ["fraud_review", "cust-7"]),
     ("input", ["confirm:bank.pay", FP]),
-    ("output", ["order_exception", "case-3", "triage"]),
     ("result", [FP]),
     ("child_result", ["fraud_review", "cust-7"]),
-    ("after", ["order_exception", "case-3", "reply", "follow_up"]),
-    ("race", ["order_exception", "case-3", "resolve", f"confirm:{FP}"]),
+    ("after", ["order_exception", "case-3", "run", "follow_up"]),
+    ("race", ["order_exception", "case-3", "run", f"confirm:{FP}"]),
     ("outcome", [FP]),
     ("events", ["assistant", "conv-1", "message"]),
     ("version", ["order_exception", "case-3"]),
 ]
 BUILDERS = {
-    "row": row_key, "input": input_key, "output": output_key, "result": result_key,
+    "row": row_key, "input": input_key, "result": result_key,
     "child_result": child_result_key, "after": after_key, "race": race_key,
     "outcome": outcome_key, "events": events_key, "version": version_key,
 }

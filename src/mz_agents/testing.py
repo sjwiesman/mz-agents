@@ -1,6 +1,6 @@
 """Simulation: test workflows with real engine semantics.
 
-    with Simulation(wf, fraud_review, actions=[refund, send_email], tools=[track]) as sim:
+    with Simulation(wf, fraud_review, actions=[refund, send_email], tools=[track], views=[orders]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 40000, "tracking_no": "T-1"})
         sim.model.on(Remedy, Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
         sim.cases(wf).insert({"case_id": "case-1", ...})
@@ -117,7 +117,7 @@ class Table:
 
 class ModelScript:
     """Scripted model answers, as `sim.model`, matched by the call's output type.
-    A call no rule matches fails, so the step sees ModelError."""
+    A call no rule matches fails, so the body sees ModelError."""
 
     def __init__(self) -> None:
         self._rules: list[tuple[Any, Any]] = []
@@ -506,7 +506,7 @@ class Simulation:
         return self._actions[action.name]
 
     def settle(self, timeout: timedelta = timedelta(seconds=30)) -> None:
-        """Waits until the runtime has nothing left to do: no step due, no call
+        """Waits until the runtime has nothing left to do: no case due, no call
         open, no effect eligible or in flight, no case waiting to be sealed. Effects still in their settle
         window, and timers not yet due, wait for `advance`. Raises TimeoutError
         after `timeout` (real time), and re-raises the runtime's error if it
@@ -572,11 +572,11 @@ class Simulation:
                 return res
             time.sleep(0.02)
 
-    def output(self, workflow: Workflow | str, case_id: str, step: str) -> Any:
-        """The output of the latest done run of one step of a case, as JSON, or None
-        if the step has not completed."""
-        rows = self._query("SELECT output FROM latest WHERE workflow = %s AND case_id = %s AND step = %s "
-                           "AND status = 'done'", [name_of(workflow), case_id, step])
+    def output(self, workflow: Workflow | str, case_id: str) -> Any:
+        """What the case's body returned, as JSON, once the case is sealed, else
+        None."""
+        rows = self._query("SELECT output FROM finished WHERE workflow = %s AND case_id = %s",
+                           [name_of(workflow), case_id])
         return rows[0][0] if rows else None
 
     def approvals(self, queue: str | None = None) -> list[ApprovalRequest]:

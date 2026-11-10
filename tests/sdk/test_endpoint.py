@@ -65,14 +65,14 @@ def test_secret() -> None:
 
 
 def test_invoke_round_trip(client: TestClient) -> None:
-    fx = fixture("05-resolve-r2-pending-approval.json")
+    fx = fixture("05-run3-r2-pending-approval.json")
     r = client.post("/invoke", headers=H, json=fx["request"])
     assert r.status_code == 200
     assert InvokeResponse.model_validate(r.json()) == InvokeResponse.model_validate(fx["response"])
 
 
 def test_invoke_errors(client: TestClient) -> None:
-    req = fixture("01-triage-r1-needs.json")["request"]
+    req = fixture("01-run1-r1-needs.json")["request"]
     assert client.post("/invoke", headers=H, json={**req, "workflow": "nope"}).status_code == 404
     assert client.post("/invoke", headers=H, json={**req, "step": "nope"}).status_code == 404
     r = client.post("/invoke", headers=H, json={**req, "code_version": "other"})
@@ -113,7 +113,7 @@ def _failing_endpoint(exc: Exception) -> TestClient:
         raise exc
 
     wf = Workflow("w")
-    wf.step(lambda ctx, inp: None)
+    wf.run(lambda ctx, inp: None)
     return TestClient(Endpoint([wf], actions=[idem, once], tools=[flaky], code_version="v").app())
 
 
@@ -167,7 +167,7 @@ def _classifying_endpoint(calls: list) -> TestClient:
         return a + b
 
     wf = Workflow("w")
-    wf.step(lambda ctx, inp: None)
+    wf.run(lambda ctx, inp: None)
     return TestClient(Endpoint([wf], actions=[once], tools=[add], code_version="v").app())
 
 
@@ -214,7 +214,7 @@ def test_sync_bodies_do_not_block_the_event_loop() -> None:
         return x
 
     wf = Workflow("w")
-    wf.step(lambda ctx, inp: None)
+    wf.run(lambda ctx, inp: None)
     app = Endpoint([wf], tools=[block, quick], code_version="v").app()
 
     async def scenario() -> None:
@@ -256,7 +256,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     seen: list = []
     wf = Workflow("w")
 
-    @wf.step
+    @wf.run
     def go(ctx, inp) -> object:
         row = ctx.read(ledger, "acct", fields=("balance",))
         seen.append(row.balance)
@@ -267,7 +267,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     balance = row_key("s.ledger", "acct", "balance")
     # 12345678901234567.01 has more digits than a double carries.
     raw = ('{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
-           '"code_version": "v", "workflow": "w", "case_id": "c", "step": "go", "reason": "t", '
+           '"code_version": "v", "workflow": "w", "case_id": "c", "step": "run", "reason": "t", '
            '"read_at": 1793905200000, "models": {}, "timers": {}, '
            '"snapshot": {"values": {"input:w/c": {}, "%s": 12345678901234567.01}, "absent": []}}' % balance)
     r = c.post("/invoke", headers={**H, "content-type": "application/json"}, content=raw)

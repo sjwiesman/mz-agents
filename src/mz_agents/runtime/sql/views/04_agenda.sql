@@ -43,20 +43,12 @@ SELECT d.*
 FROM (
     SELECT DISTINCT ON (workflow, case_id, step) workflow, case_id, step, reason
     FROM (
-        -- A case's root step, when it has never run.
+        -- A case's step, when it has never run.
         SELECT c.workflow, c.case_id, s.step, 'new case' AS reason
         FROM cases c
         JOIN steps s ON s.workflow = c.workflow AND s.after IS NULL
         WHERE NOT EXISTS (SELECT FROM runs r
                           WHERE r.workflow = c.workflow AND r.case_id = c.case_id AND r.step = s.step)
-        UNION ALL
-        -- A later step, once its upstream step has an output and it has never run.
-        SELECT o.workflow, o.case_id, s.step, 'after ' || s.after
-        FROM (SELECT DISTINCT workflow, case_id, step FROM runs WHERE status = 'done') o
-        JOIN cases USING (workflow, case_id)
-        JOIN steps s ON s.workflow = o.workflow AND s.after = o.step
-        WHERE NOT EXISTS (SELECT FROM runs r
-                          WHERE r.workflow = o.workflow AND r.case_id = o.case_id AND r.step = s.step)
         UNION ALL
         -- A step whose latest run was rolled back, naming a read that changed.
         SELECT l.workflow, l.case_id, l.step, 'read ' || rd.key

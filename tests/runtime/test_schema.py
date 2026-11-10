@@ -30,10 +30,10 @@ def test_versions_merge_columns() -> None:
     assert schema.relations["support.orders"].columns == ["total_cents", "tracking_no", "currency"]
 
 
-def test_versions_must_agree_on_steps_and_keys() -> None:
+def test_versions_must_agree_on_case_sources_and_keys() -> None:
     b = blender()
-    b["workflows"][0]["steps"] = [{"name": "triage"}, {"name": "reply", "after": "triage"}]
-    with pytest.raises(SchemaError, match="steps"):
+    b["workflows"][0]["cases"]["columns"] = ["order_id"]
+    with pytest.raises(SchemaError, match="case sources"):
         EngineSchema.from_manifests([manifest(), manifest(b)])
     c = blender()
     c["views"][0]["key"] = "id"

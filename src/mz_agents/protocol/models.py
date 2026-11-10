@@ -62,11 +62,6 @@ class CasesDecl(_Model):
     columns: list[Name] = []
 
 
-class StepDecl(_Model):
-    name: Name
-    after: Name | None = None
-
-
 class ViewDecl(_Model):
     relation: Name
     key: Name | None = Field(description="Key column, or null for a single-row relation")
@@ -81,68 +76,46 @@ class WorkflowUses(_Model):
 
 class CheckDecl(_Model):
     """Marks a virtual workflow that evaluates an action's check. Its cases are
-    effects, not rows: declared effects not yet admitted. Its one step returns a
+    effects, not rows: declared effects not yet admitted. Its body returns a
     bool."""
 
     kind: Literal["hold"]
     action: Name
 
 
-CHECK_STEP = "check"
-HANDLER_STEP = "handle"
+# The step every invocation names: a workflow is one body.
+RUN_STEP = "run"
 
 
 class RevisitDecl(_Model):
-    """Marks `revisit:<workflow>:<step>`: one case per case of `workflow` whose
-    `step` stopped declaring effects that were already admitted."""
+    """Marks `revisit:<workflow>`: one case per case of `workflow` that stopped
+    declaring effects that were already admitted."""
 
     workflow: Name
-    step: Name
 
 
 class WorkflowDecl(_Model):
+    """One workflow: a body invoked as step `run`. A virtual workflow carries
+    `check` or `revisit`."""
+
     name: Name
     cases: CasesDecl | None = None
     check: CheckDecl | None = None
     revisit: RevisitDecl | None = None
-    steps: Annotated[list[StepDecl], Field(min_length=1)]
     uses: WorkflowUses = WorkflowUses()
 
     @model_validator(mode="after")
-    def _steps_form_a_tree(self) -> WorkflowDecl:
-        names = [s.name for s in self.steps]
-        _unique(names, "step")
-        roots = [s.name for s in self.steps if s.after is None]
-        if len(roots) != 1:
-            raise ValueError(f"workflow {self.name}: exactly one step must have after=null, found {roots}")
-        for s in self.steps:
-            if s.after is not None and s.after not in names:
-                raise ValueError(f"step {s.name}: after={s.after!r} is not a step of {self.name}")
-        # One root and one parent per step: a tree iff everything is reachable.
-        children: dict[str, list[str]] = {}
-        for s in self.steps:
-            if s.after is not None:
-                children.setdefault(s.after, []).append(s.name)
-        reached, frontier = set(), [roots[0]]
-        while frontier:
-            n = frontier.pop()
-            reached.add(n)
-            frontier.extend(children.get(n, []))
-        if reached != set(names):
-            raise ValueError(f"workflow {self.name}: steps {sorted(set(names) - reached)} form a cycle")
+    def _virtual_shape(self) -> WorkflowDecl:
         if self.revisit is not None:
-            want = f"revisit:{self.revisit.workflow}:{self.revisit.step}"
-            if self.name != want or self.cases is not None or [s.name for s in self.steps] != [HANDLER_STEP]:
-                raise ValueError(f"handler workflow must be named {want}, with one step {HANDLER_STEP!r}")
+            want = f"revisit:{self.revisit.workflow}"
+            if self.name != want or self.cases is not None:
+                raise ValueError(f"handler workflow must be named {want}, with no case relation")
         if self.check is not None:
-            if self.cases is not None or [s.name for s in self.steps] != [CHECK_STEP]:
-                raise ValueError(f"check workflow {self.name}: no case relation, and exactly one step named {CHECK_STEP!r}")
+            if self.cases is not None:
+                raise ValueError(f"check workflow {self.name}: no case relation")
             if self.name != f"{self.check.kind}:{self.check.action}":
                 raise ValueError(f"check workflow must be named {self.check.kind}:{self.check.action}")
         return self
-
-    def step(self, name: str) -> StepDecl | None:
-        return next((s for s in self.steps if s.name == name), None)
 
 
 class Idempotent(_Model):

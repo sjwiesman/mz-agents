@@ -1,11 +1,13 @@
--- Relations generated from the manifests: the step graph, which actions have
--- checks, which steps have revisit handlers, budgets, and conflict policies.
+-- Relations generated from the manifests: each workflow's step, which actions
+-- have checks, which workflows have revisit handlers, budgets, and conflict
+-- policies.
 
--- (workflow, step, after): one row per declared step; after is NULL for the root.
+-- (workflow, step, after): one row per workflow, its body as step `run`, after NULL.
 CREATE VIEW steps AS
 /*@STEPS@*/;
 
 -- (workflow, step, anc_step, depth): every step with each of its upstream steps.
+-- Empty, since a workflow has one step.
 CREATE VIEW step_ancestors AS
 /*@STEP_ANCESTORS@*/;
 
@@ -13,7 +15,8 @@ CREATE VIEW step_ancestors AS
 CREATE VIEW checked_actions AS
 /*@CHECKED_ACTIONS@*/;
 
--- Steps with a revisit handler, per workflow (generated).
+-- Workflows with a revisit handler, and the handler workflow (generated):
+-- (workflow, handler).
 CREATE VIEW revisit_handlers AS
 /*@REVISIT_HANDLERS@*/;
 

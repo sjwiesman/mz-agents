@@ -82,25 +82,25 @@ async def look(q: str) -> int:
 
 def build(root: Any) -> Endpoint:
     """An endpoint serving workflow `w` (started cases, two views, `root` as its
-    only step) and child-only workflow `kid`."""
+    body) and child-only workflow `kid`."""
     wf = Workflow("w")
-    wf.step(root)
+    wf.run(root)
 
     kid = Workflow("kid")
 
-    @kid.step
+    @kid.run
     async def only(ctx: Ctx, inp: Any) -> Any:
         return inp
 
     return Endpoint([wf, kid], actions=[do, done], tools=[look], views=[THINGS, FLAGS], code_version=CODE)
 
 
-def invoke(endpoint: Endpoint, step: str = "root", *, values: dict | None = None, absent: list[str] = (),
+def invoke(endpoint: Endpoint, *, values: dict | None = None, absent: list[str] = (),
            timers: dict | None = None, models: dict | None = None, read_at: int = T0) -> InvokeResponse:
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
     req = InvokeRequest(
         protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
-        step=step, reason="test", read_at=read_at, snapshot=Snapshot(values=values, absent=list(absent)),
+        step="run", reason="test", read_at=read_at, snapshot=Snapshot(values=values, absent=list(absent)),
         timers=timers or {}, models={"default": "m1"} if models is None else models)
     res = handle_invoke(endpoint, req)
     assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
@@ -216,14 +216,6 @@ def test_bool_keys_render_like_sql_text() -> None:
     assert invoke(ep).missing == [row_key("s.flags", "true", "note")]
 
 
-def test_case_on_a_workflow_without_case_relation_fails() -> None:
-    async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.case()
-
-    ep = build(root)
-    assert invoke(ep).error.type == "UsageError"
-
-
 def test_events_default_to_empty() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return ctx.events("ping")
@@ -242,7 +234,7 @@ def test_sleep_deadline_is_carried_forward() -> None:
         await ctx.sleep(timedelta(days=2), name="nudge")
 
     ep = build(root)
-    k = after_key("w", "c1", "root", "nudge")
+    k = after_key("w", "c1", "run", "nudge")
     first = invoke(ep, absent=[k])
     assert first.status == "pending" and first.reads[-1].fire_at == T0 + 2 * 86_400_000
     later = invoke(ep, absent=[k], timers={k: T0 + 5}, read_at=T0 + 3_600_000)
@@ -256,7 +248,7 @@ def test_sleep_until_takes_its_deadline_from_the_datetime_not_timers() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         await ctx.sleep_until(when, name="later")
 
-    k = after_key("w", "c1", "root", "later")
+    k = after_key("w", "c1", "run", "later")
     assert invoke(build(root), absent=[k], timers={k: T0 + 5}).reads[-1].fire_at == T0 + 86_400_000
 
 
@@ -276,7 +268,7 @@ def test_approval_identity_is_material_only() -> None:
         res = invoke(ep, absent=missing)
         assert res.approvals[0].show == {"amount": 3, "why": why}
         fps.add(res.approvals[0].fingerprint)
-    assert fps == {approval_fingerprint("w", "c1", "root", "refund", {"amount": 3})}
+    assert fps == {approval_fingerprint("w", "c1", "run", "refund", {"amount": 3})}
 
 
 def test_approval_timeout_and_answer() -> None:
@@ -285,7 +277,7 @@ def test_approval_timeout_and_answer() -> None:
         return d.outcome
 
     ep = build(root)
-    race = race_key("w", "c1", "root", "ok")
+    race = race_key("w", "c1", "run", "ok")
     assert invoke(ep).missing == [race]
     pending = invoke(ep, absent=[race])
     assert pending.reads[-1].fire_at == T0 + 4 * 3_600_000
@@ -508,7 +500,7 @@ def _shared_relation_endpoint() -> Endpoint:
 
     w1, w2 = Workflow("w1"), Workflow("w2")
     for w in (w1, w2):
-        w.step(lambda ctx, inp: None)
+        w.run(lambda ctx, inp: None)
     return Endpoint([w1, w2], actions=[send], views=[SHIP_A, SHIP_B], code_version=CODE)
 
 
@@ -520,7 +512,7 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
     def run(values: dict, absent: list[str] = ()) -> InvokeResponse:
         req = InvokeRequest(
             protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="hold:ship.send",
-            case_id=eid, step="check", reason="test", read_at=T0,
+            case_id=eid, step="run", reason="test", read_at=T0,
             snapshot=Snapshot(values={input_key("hold:ship.send", eid): {"effect_id": eid, "args": {"id": "s-1"}},
                                       **values}, absent=list(absent)), models={})
         res = handle_invoke(ep, req)
@@ -544,7 +536,7 @@ def test_unregistered_view_raises() -> None:
 
 def test_a_relation_has_one_key_across_views() -> None:
     w = Workflow("w")
-    w.step(lambda ctx, inp: None)
+    w.run(lambda ctx, inp: None)
     with pytest.raises(UsageError, match="one key"):
         Endpoint([w], views=[view("s.t", key="a", row=Thing), view("s.t", key="b", row=Flag)], code_version=CODE)
 

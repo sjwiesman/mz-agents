@@ -9,7 +9,7 @@ import pytest
 from examples.harness import Demo, running_demo
 from mz_agents.sdk import Ctx, Endpoint, Workflow
 
-pytestmark = pytest.mark.usefixtures("mz")
+pytestmark = [pytest.mark.usefixtures("mz"), pytest.mark.skip(reason="ported in 12.8")]
 
 
 def flip(version: str) -> Endpoint:

@@ -7,7 +7,7 @@ is a protocol error: the runtime records nothing for the invocation and alerts.
 from __future__ import annotations
 
 from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
-from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Manifest, ModelCallRequest
+from mz_agents.protocol.models import RUN_STEP, InvokeRequest, InvokeResponse, Manifest, ModelCallRequest
 
 
 def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeResponse) -> list[str]:
@@ -20,8 +20,8 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
     wf = manifest.workflow(request.workflow)
     if wf is None:
         return [f"workflow {request.workflow!r} is not in the manifest"]
-    if wf.step(request.step) is None:
-        problems.append(f"step {request.step!r} is not a step of {wf.name}")
+    if request.step != RUN_STEP:
+        problems.append(f"step {request.step!r} is not {RUN_STEP!r}, the step of every workflow")
     if request.code_version != manifest.code_version:
         problems.append(f"code_version {request.code_version!r} != manifest {manifest.code_version!r}")
 

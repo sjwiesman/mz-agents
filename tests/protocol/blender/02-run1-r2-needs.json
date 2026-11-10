@@ -3,12 +3,12 @@
   "description": "Same read_at. The classify call's result key is unknown: needs.",
   "request": {
     "protocol": 1,
-    "invocation_id": "58343050-1ea7-56c5-add8-3fc50b8d8a23",
+    "invocation_id": "11cdc2a6-16a1-580c-a858-70f2d6445864",
     "round": 2,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",
     "case_id": "case-3",
-    "step": "triage",
+    "step": "run",
     "reason": "new case",
     "read_at": 1793905200000,
     "snapshot": {

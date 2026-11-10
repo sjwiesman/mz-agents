@@ -336,7 +336,7 @@
     },
     "CheckDecl": {
       "additionalProperties": false,
-      "description": "Marks a virtual workflow that evaluates an action's check. Its cases are\neffects, not rows: declared effects not yet admitted. Its one step returns a\nbool.",
+      "description": "Marks a virtual workflow that evaluates an action's check. Its cases are\neffects, not rows: declared effects not yet admitted. Its body returns a\nbool.",
       "properties": {
         "action": {
           "minLength": 1,
@@ -1032,13 +1032,8 @@
     },
     "RevisitDecl": {
       "additionalProperties": false,
-      "description": "Marks `revisit:<workflow>:<step>`: one case per case of `workflow` whose\n`step` stopped declaring effects that were already admitted.",
+      "description": "Marks `revisit:<workflow>`: one case per case of `workflow` that stopped\ndeclaring effects that were already admitted.",
       "properties": {
-        "step": {
-          "minLength": 1,
-          "title": "Step",
-          "type": "string"
-        },
         "workflow": {
           "minLength": 1,
           "title": "Workflow",
@@ -1046,8 +1041,7 @@
         }
       },
       "required": [
-        "workflow",
-        "step"
+        "workflow"
       ],
       "title": "RevisitDecl",
       "type": "object"
@@ -1095,34 +1089,6 @@
         }
       },
       "title": "Snapshot",
-      "type": "object"
-    },
-    "StepDecl": {
-      "additionalProperties": false,
-      "properties": {
-        "after": {
-          "anyOf": [
-            {
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "After"
-        },
-        "name": {
-          "minLength": 1,
-          "title": "Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "name"
-      ],
-      "title": "StepDecl",
       "type": "object"
     },
     "ToolCallRequest": {
@@ -1332,6 +1298,7 @@
     },
     "WorkflowDecl": {
       "additionalProperties": false,
+      "description": "One workflow: a body invoked as step `run`. A virtual workflow carries\n`check` or `revisit`.",
       "properties": {
         "cases": {
           "anyOf": [
@@ -1371,14 +1338,6 @@
           ],
           "default": null
         },
-        "steps": {
-          "items": {
-            "$ref": "#/$defs/StepDecl"
-          },
-          "minItems": 1,
-          "title": "Steps",
-          "type": "array"
-        },
         "uses": {
           "$ref": "#/$defs/WorkflowUses",
           "default": {
@@ -1389,8 +1348,7 @@
         }
       },
       "required": [
-        "name",
-        "steps"
+        "name"
       ],
       "title": "WorkflowDecl",
       "type": "object"

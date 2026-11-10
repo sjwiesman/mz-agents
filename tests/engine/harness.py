@@ -76,7 +76,7 @@ class Engine:
         case_id: str,
         *,
         workflow: str = "order_exception",
-        step: str = "triage",
+        step: str = "run",
         version: int = 1,
         status: str = "pending",
         finished: bool = False,
@@ -192,24 +192,21 @@ _SMS = {"name": "sms.send", "key": ["case_id"], "idempotency": {"kind": "not_ide
 
 
 def manifest(extra: bool = False) -> Manifest:
-    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a two-level
-    step tree and a revisit handler, and a budgeted action. `extra` adds a column and a workflow."""
+    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a revisit
+    handler, and a budgeted action. `extra` adds a column and a workflow."""
     doc = json.loads((FIXTURES / "00-manifest.json").read_text())["response"]
     doc["actions"].append(_SMS)
     wf = doc["workflows"][0]
     wf["uses"]["children"] = ["fraud_review"]
     wf["uses"]["actions"].append("sms.send")
     doc["workflows"] += [
-        {"name": "fraud_review", "steps": [{"name": "assess"}]},
-        {"name": "price_check", "uses": {"actions": ["email.send"]}, "steps": [
-            {"name": "check"}, {"name": "notify", "after": "check"}, {"name": "audit", "after": "check"},
-            {"name": "archive", "after": "notify"}]},
-        {"name": "revisit:price_check:notify", "revisit": {"workflow": "price_check", "step": "notify"},
-         "steps": [{"name": "handle"}]},
+        {"name": "fraud_review"},
+        {"name": "price_check", "uses": {"actions": ["email.send"]}},
+        {"name": "revisit:price_check", "revisit": {"workflow": "price_check"}},
     ]
     if extra:
         doc["views"][0]["columns"].append("shipping_address")
-        doc["workflows"].append({"name": "audit_log", "steps": [{"name": "write"}]})
+        doc["workflows"].append({"name": "audit_log"})
     return Manifest.model_validate(doc)
 
 

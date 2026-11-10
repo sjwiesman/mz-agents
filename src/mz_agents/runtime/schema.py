@@ -6,12 +6,12 @@ read earlier ones) and `maintenance.sql` (deletes). Deploy drops and recreates
 every view, so the views hold no state. Only the views are a template, with
 these generated parts:
 
-    /*@STEPS@*/             (workflow, step, after) for every declared step
-    /*@STEP_ANCESTORS@*/    (workflow, step, anc_step, depth), computed here
+    /*@STEPS@*/             (workflow, step, after): one row per workflow, its body as step `run`
+    /*@STEP_ANCESTORS@*/    (workflow, step, anc_step, depth): no rows, since a workflow has one step
     /*@CASE_ARMS@*/         one `cases` arm per workflow whose cases come from a relation
     /*@CHECK_ARMS@*/        `cases` arms for hold check workflows
     /*@CHECKED_ACTIONS@*/   (action, kind) for every action with a check
-    /*@REVISIT_HANDLERS@*/  (workflow, step) for every revisit handler
+    /*@REVISIT_HANDLERS@*/  (workflow, handler) for every workflow with a revisit handler
     /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
     /*@FIRST_ACTIONS@*/     (action) for every action with on_conflict "first"
     /*@WORLD_ARMS@*/        one `world` arm per (relation, column) any workflow may read
@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from importlib import resources
 
 from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
-from mz_agents.protocol.models import Manifest, WorkflowDecl
+from mz_agents.protocol.models import RUN_STEP, Manifest, WorkflowDecl
 from mz_agents.runtime.sqltext import esc, ident, lit, relation
 
 _ESC_CALL = re.compile(r"ESC\(([^()]+)\)")
@@ -70,7 +70,7 @@ class EngineSchema:
     def from_manifests(cls, manifests: list[Manifest]) -> EngineSchema:
         """Merges the manifests of every live code version.
 
-        A workflow declared by several manifests must declare the same steps and case source in each.
+        A workflow declared by several manifests must declare the same case source in each.
         Relations merge: their keys must agree, and their columns are the union. Raises SchemaError
         otherwise. Beyond that, the first manifest's declaration of a workflow is kept, and the last
         manifest's budget and conflict policy for an action win.
@@ -94,8 +94,6 @@ class EngineSchema:
                 if prior is None:
                     workflows[wf.name] = wf
                 else:
-                    if {(s.name, s.after) for s in prior.steps} != {(s.name, s.after) for s in wf.steps}:
-                        raise SchemaError(f"workflow {wf.name}: code versions declare different steps")
                     if prior.cases != wf.cases:
                         raise SchemaError(f"workflow {wf.name}: code versions declare different case sources")
                 if wf.cases is not None:
@@ -105,27 +103,14 @@ class EngineSchema:
         return cls(workflows, relations, tuple(manifests))
 
     def _steps(self) -> str:
-        rows = [
-            f"({lit(wf.name)}::text, {lit(s.name)}::text, {lit(s.after) if s.after else 'NULL'}::text)"
-            for wf in self._sorted_workflows() for s in wf.steps
-        ]
+        rows = [f"({lit(wf.name)}::text, {lit(RUN_STEP)}::text, NULL::text)" for wf in self._sorted_workflows()]
         if not rows:
             return "SELECT NULL::text AS workflow, NULL::text AS step, NULL::text AS after WHERE false"
         return "SELECT * FROM (VALUES\n    " + ",\n    ".join(rows) + "\n) AS t(workflow, step, after)"
 
     def _step_ancestors(self) -> str:
-        rows = []
-        for wf in self._sorted_workflows():
-            after = {s.name: s.after for s in wf.steps}
-            for s in wf.steps:
-                anc, depth = after[s.name], 1
-                while anc is not None:
-                    rows.append(f"({lit(wf.name)}::text, {lit(s.name)}::text, {lit(anc)}::text, {depth})")
-                    anc, depth = after[anc], depth + 1
-        if not rows:
-            return ("SELECT NULL::text AS workflow, NULL::text AS step, NULL::text AS anc_step, "
-                    "NULL::int AS depth WHERE false")
-        return "SELECT * FROM (VALUES\n    " + ",\n    ".join(rows) + "\n) AS t(workflow, step, anc_step, depth)"
+        return ("SELECT NULL::text AS workflow, NULL::text AS step, NULL::text AS anc_step, "
+                "NULL::int AS depth WHERE false")
 
     def _case_arms(self) -> str:
         arms = []
@@ -157,8 +142,8 @@ class EngineSchema:
         return f"SELECT * FROM (VALUES {rows}) AS t({cols[0]}, {cols[1]})"
 
     def _revisit_handlers(self) -> str:
-        return self._pairs("revisit", ("workflow", "step"), [
-            (w.revisit.workflow, w.revisit.step) for w in self.workflows.values() if w.revisit])
+        return self._pairs("revisit", ("workflow", "handler"), [
+            (w.revisit.workflow, w.name) for w in self.workflows.values() if w.revisit])
 
     def _budgets(self) -> str:
         actions: dict = {}

@@ -12,7 +12,7 @@ from hypothesis import strategies as st
 
 from mz_agents.protocol import wire
 from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
-from mz_agents.protocol.keys import after_key, escape, output_key, parse_key, row_key, unescape
+from mz_agents.protocol.keys import after_key, escape, input_key, parse_key, row_key, unescape
 from tests.protocol.abnf import matches
 
 SAFE_INT = 2**53 - 1
@@ -75,7 +75,7 @@ def test_escape_round_trips_and_leaves_no_separators(raw: str) -> None:
 
 @given(components, components, components)
 def test_built_keys_match_the_grammar_and_parse_back(a: str, b: str, c: str) -> None:
-    for key, parts in ((row_key(a, b, c), (a, b, c)), (output_key(a, b, c), (a, b, c)),
+    for key, parts in ((row_key(a, b, c), (a, b, c)), (input_key(a, b), (a, b)),
                        (after_key(a, b, c, a), (a, b, c, a))):
         assert matches("key", key), key
         assert parse_key(key).components == parts

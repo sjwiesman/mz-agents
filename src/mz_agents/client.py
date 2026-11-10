@@ -38,8 +38,8 @@ Response = Literal["approved", "rejected", "edited"]
 class CaseResult:
     """A case's result, from `Client.result` or `Simulation.result`.
 
-    status "done": a step called `ctx.finish()`, and `output` is its return value.
-    status "failed": the latest run of some step raised, and `error` describes
+    status "done": the body returned, and `output` is its return value.
+    status "failed": the case's latest run raised, and `error` describes
     it. A failed case is not final: it re-runs when anything that run read
     changes, so it may later succeed.
     """
@@ -54,10 +54,10 @@ class ApprovalRequest:
     """An open request for a person's decision, from `ctx.approval`. Answer it
     with `respond`.
 
-    `name` and `step` identify the request within its case, and `queue` is the
-    queue the step chose. `show` is what to show the reviewer, and `material` is
+    `name` identifies the request within its case, `step` is always "run", and
+    `queue` is the queue the body chose. `show` is what to show the reviewer, and `material` is
     the part of it the answer binds to. `fingerprint` identifies the request:
-    if the step changes the material, the request is replaced by a new one with
+    if the body changes the material, the request is replaced by a new one with
     another fingerprint, and answers to the old one are ignored.
     """
 
@@ -164,7 +164,7 @@ class Client:
     def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> CaseHandle:
         """Starts the case `case_id` of a workflow whose cases come from code (one
         without `wf.cases`) and returns its handle. `input` (any JSON-able value,
-        or None for no input) is the first step's input. Raises ValueError for an
+        or None for no input) is the body's input. Raises ValueError for an
         empty case_id.
 
         To start a case of a workflow with a case relation, insert a row into
@@ -188,7 +188,7 @@ class Client:
         cancelled by deleting its row instead.
 
         Effects not yet admitted are withdrawn. Effects already admitted are not
-        undone: a `@wf.revisit` handler of the step that declared them sees them
+        undone: the workflow's `@wf.revisit` handler sees them
         and can compensate.
 
         A finished case is sealed, and neither this nor deleting its row changes
@@ -198,7 +198,7 @@ class Client:
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event named `name` to a case. `payload` is any JSON-able value.
-        Steps read it with `ctx.events(name)`, and the step that reads events of
+        Bodies read it with `ctx.events(name)`, and a body that reads events of
         that name re-runs."""
         self.conn.execute("INSERT INTO events (workflow, case_id, name, payload, at) VALUES (%s, %s, %s, %s::jsonb, "
                           "%s::text::mz_timestamp)",
@@ -207,8 +207,8 @@ class Client:
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
         """The case's result (see CaseResult), or None while it has neither
         finished nor failed. A case finishes when the runtime seals it, shortly
-        after a step that called `ctx.finish()` returns and only if that step's
-        reads still hold. A case that never calls `ctx.finish()` has no "done"
+        after its body returns and only if that run's reads still hold. A case
+        whose body never returns has no "done"
         result."""
         row = self.conn.execute("SELECT status, output, error FROM case_results WHERE workflow = %s AND case_id = %s",
                                 [name_of(workflow), case_id]).fetchone()
@@ -249,7 +249,7 @@ class Client:
 
     def approvals(self, queue: str | None = None) -> list[ApprovalRequest]:
         """The open approval requests, of every queue or of `queue`, in no particular
-        order. A request leaves the list once answered, when its step stops
+        order. A request leaves the list once answered, when its body stops
         asking for it, or when its case finishes."""
         sql = f"SELECT {APPROVAL_COLUMNS} FROM approvals"
         rows = self.conn.execute(sql) if queue is None else self.conn.execute(sql + " WHERE queue = %s", [queue])
@@ -261,12 +261,12 @@ class Client:
 
         `outcome` is "approved", "rejected" or "edited" (raises ValueError
         otherwise). With "edited", pass the reviewer's replacement for `show` as
-        `edited`. The step receives it as `Decision.edited`. `approver` names who
+        `edited`. The body receives it as `Decision.edited`. `approver` names who
         answered, and `note` is optional free text. `shown` is what the reviewer
         was actually shown, recorded for audit only.
 
         A later answer to the same request replaces an earlier one. An answer to
-        a request the step has since replaced (its material changed) has no
+        a request the body has since replaced (its material changed) has no
         effect."""
         check_response(outcome)
         self.conn.execute(
@@ -279,7 +279,7 @@ class Client:
                 drain: bool = False) -> None:
         """Chooses which code version runs the cases of `workflow`. Every case runs
         `live`, except `canary_percent` percent of cases, picked by case ID, which
-        run `canary`. Moving a case to another version re-runs its steps on that
+        run `canary`. Moving a case to another version re-runs its body on that
         version. With `drain`, cases already started keep their current version.
         Workflows with no rollout run whatever version the runtime serves."""
         self.conn.execute("INSERT INTO rollout (workflow, live, canary, canary_percent, drain, at) "
@@ -289,7 +289,7 @@ class Client:
     def pause(self, *, workflow: Workflow | str | None = None, action: str = "*") -> None:
         """Holds matching effects at the gate until `resume`. `workflow=None`
         matches every workflow, and `action="*"` every action. Effects already
-        admitted are not affected, and steps keep running."""
+        admitted are not affected, and bodies keep running."""
         self.conn.execute("INSERT INTO pauses (workflow, action) VALUES (%s, %s)",
                           [None if workflow is None else name_of(workflow), action])
 

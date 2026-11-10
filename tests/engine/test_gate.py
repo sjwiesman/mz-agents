@@ -53,7 +53,7 @@ def test_premise_change_inside_the_settle_window_drops_the_effect(engine: Engine
     set_payment(engine, a_order, "open_chargeback", True)
     engine.wait_for(lambda: admissible(engine, b["effect_id"]))
     assert admissible(engine, a["effect_id"], b["effect_id"]) == {b["effect_id"]}
-    assert engine.due(a_case) == {(a_case, "triage"): f"read {chargeback_key(a_order)}"}
+    assert engine.due(a_case) == {(a_case, "run"): f"read {chargeback_key(a_order)}"}
 
 
 def test_conflicting_versions_wait_for_a_resolution(engine: Engine, ns: str) -> None:

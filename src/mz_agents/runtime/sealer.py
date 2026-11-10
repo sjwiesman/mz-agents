@@ -1,10 +1,9 @@
 """Sealing cases.
 
-A run that calls `ctx.finish()` ends its case only once the case seal is written, and only while that run
-still holds. The `sealing` subscription can be stale, so sealing is reserve-then-recheck, as admission is.
+A body that returns ends its case only once the case seal is written, and only while that run still holds. The `sealing` subscription can be stale, so sealing is reserve-then-recheck, as admission is.
 Write a `reserved` seal row, which takes the case out of `sealing`. Then read `sealable`, which under strict
 serializability sees every invalidation committed before the reservation. If the run is still the latest done
-run of its step and still valid, write `sealed` with its output, which finishes the case. Otherwise write
+run of its case and still valid, write `sealed` with its output, which finishes the case. Otherwise write
 `released`, and the case runs on.
 
 Several runtimes may try to seal one case at once. A `sealed` row is final: a later `released` from another

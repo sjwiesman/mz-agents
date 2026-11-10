@@ -26,6 +26,7 @@ from mz_agents.protocol import (
     InvokeResponse,
     LogEntry,
     Ok,
+    RUN_STEP,
     Read,
     Snapshot,
     ToolCallRequest,
@@ -38,7 +39,6 @@ from mz_agents.protocol import (
 from mz_agents.sdk.ctx import model_request
 from tests.sdk import blender_app as app
 from mz_agents.protocol.keys import (
-    output_key,
     outcome_key,
     race_key,
     result_key,
@@ -95,11 +95,9 @@ DECIDE = model_request(app.decide_prompt(app.Intent(**INTENT)), output=app.Remed
 DECIDE_FP = call_fingerprint(WF, CASE, DECIDE)
 REMEDY = {"kind": "refund", "amount_cents": 30000, "rationale": "damaged on arrival"}
 
-TRIAGE_OUT = {"order_id": "o-3", "total_cents": 30000, "intent": INTENT}
-
 MATERIAL = {"kind": "refund", "amount_cents": 30000}
-APPROVAL_FP = approval_fingerprint(WF, CASE, "resolve", "refund", MATERIAL)
-APPROVAL_RACE = race_key(WF, CASE, "resolve", "refund")
+APPROVAL_FP = approval_fingerprint(WF, CASE, RUN_STEP, "refund", MATERIAL)
+APPROVAL_RACE = race_key(WF, CASE, RUN_STEP, "refund")
 
 REPLY_REMEDY = {"kind": "reply_only", "amount_cents": 0, "rationale": "a chargeback is in progress"}
 
@@ -111,6 +109,8 @@ EMAIL_ARGS = {"case_id": CASE, "purpose": "resolution", "customer_id": "cust-9",
 EMAIL_KEY = effect_key(["case_id", "purpose"], EMAIL_ARGS)
 EMAIL_ID = effect_id("email.send", EMAIL_KEY, EMAIL_ARGS)
 
+TRIAGED = LogEntry(msg="triaged", fields={"intent": "damaged"})
+
 
 def _invoke(
     name: str,
@@ -118,7 +118,6 @@ def _invoke(
     *,
     invocation: str,
     round: int,
-    step: str,
     reason: str,
     read_at: int,
     values: dict[str, Any],
@@ -134,7 +133,7 @@ def _invoke(
         code_version=CODE_VERSION,
         workflow=WF,
         case_id=case_id,
-        step=step,
+        step=RUN_STEP,
         reason=reason,
         read_at=read_at,
         snapshot=Snapshot(values=values, absent=absent or []),
@@ -156,26 +155,26 @@ def build() -> dict[str, dict]:
     def add(item: tuple[str, dict]) -> None:
         fixtures[item[0]] = item[1]
 
-    triage_r3_values = {**CASE_ROW, **ORDER_KEYS}
+    first = {**CASE_ROW, **ORDER_KEYS}
     add(_invoke(
-        "01-triage-r1-needs.json",
-        "New case. Warm snapshot is the case row. ctx.read(orders) misses: needs.",
-        invocation="triage-1", round=1, step="triage", reason="new case", read_at=T0,
+        "01-run1-r1-needs.json",
+        "New case. Warm snapshot is the case row, the body's input. ctx.read(orders) misses: needs.",
+        invocation="run-1", round=1, reason="new case", read_at=T0,
         values=CASE_ROW,
         response=InvokeResponse(protocol=1, status="needs", missing=list(ORDER_KEYS)),
     ))
     add(_invoke(
-        "02-triage-r2-needs.json",
+        "02-run1-r2-needs.json",
         "Same read_at. The classify call's result key is unknown: needs.",
-        invocation="triage-1", round=2, step="triage", reason="new case", read_at=T0,
-        values=triage_r3_values,
+        invocation="run-1", round=2, reason="new case", read_at=T0,
+        values=first,
         response=InvokeResponse(protocol=1, status="needs", missing=[result_key(CLASSIFY_FP)]),
     ))
     add(_invoke(
-        "03-triage-r3-pending.json",
-        "The result is absent, so the step waits. The run is recorded with its call.",
-        invocation="triage-1", round=3, step="triage", reason="new case", read_at=T0,
-        values=triage_r3_values, absent=[result_key(CLASSIFY_FP)],
+        "03-run1-r3-pending.json",
+        "The result is absent, so the body waits. The run is recorded with its call.",
+        invocation="run-1", round=3, reason="new case", read_at=T0,
+        values=first, absent=[result_key(CLASSIFY_FP)],
         response=InvokeResponse(
             protocol=1,
             status="pending",
@@ -183,88 +182,77 @@ def build() -> dict[str, dict]:
             calls=[Call(fingerprint=CLASSIFY_FP, kind="model", request=CLASSIFY)],
         ),
     ))
+
+    classified = {**first, result_key(CLASSIFY_FP): {"result": INTENT, "error": None}, PAY_REFUNDED: 0,
+                  PAY_CHARGEBACK: False, POLICY_LIMIT: 20000}
+    before_decide = [*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP), PAY_REFUNDED, PAY_CHARGEBACK, POLICY_LIMIT]
     add(_invoke(
-        "04-triage-done.json",
-        "The answer landed and broke the read of result:<classify>. Warm snapshot covers every read: one round.",
-        invocation="triage-2", round=1, step="triage", reason=f"read {result_key(CLASSIFY_FP)}", read_at=T0 + 1500,
-        values={**triage_r3_values, result_key(CLASSIFY_FP): {"result": INTENT, "error": None}},
+        "04-run2-r3-pending.json",
+        "The classify answer landed and broke the read of result:<classify>. The body re-runs from the top: the "
+        "answer is a ledger hit. Rounds 1 and 2 fetched the payment state and the policy, and the decide call's "
+        "result is absent.",
+        invocation="run-2", round=3, reason=f"read {result_key(CLASSIFY_FP)}", read_at=T0 + 1500,
+        values=classified, absent=[result_key(DECIDE_FP)],
         response=InvokeResponse(
             protocol=1,
-            status="done",
-            reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
-            output=TRIAGE_OUT,
-            logs=[LogEntry(msg="triaged", fields={"intent": "damaged"})],
+            status="pending",
+            reads=_reads(*before_decide, result_key(DECIDE_FP)),
+            calls=[Call(fingerprint=DECIDE_FP, kind="model", request=DECIDE)],
+            logs=[TRIAGED],
         ),
     ))
 
-    resolve_values = {
-        output_key(WF, CASE, "triage"): TRIAGE_OUT,
-        PAY_REFUNDED: 0,
-        PAY_CHARGEBACK: False,
-        POLICY_LIMIT: 20000,
-        result_key(DECIDE_FP): {"result": REMEDY, "error": None},
-    }
+    decided = {**classified, result_key(DECIDE_FP): {"result": REMEDY, "error": None}}
     approval_deadline = T0 + 4000 + 4 * HOUR
     add(_invoke(
-        "05-resolve-r2-pending-approval.json",
-        "Second invocation of resolve (the decide answer has landed); round 1 asked for the race key. "
-        "$300 is over the $200 limit, so the step asks a person, with a 4h timeout: it reads only the race key, "
-        "whose ref is the answer.",
-        invocation="resolve-2", round=2, step="resolve", reason=f"read {result_key(DECIDE_FP)}", read_at=T0 + 4000,
-        values=resolve_values, absent=[APPROVAL_RACE],
+        "05-run3-r2-pending-approval.json",
+        "The decide answer landed; round 1 asked for the race key. $300 is over the $200 limit, so the body asks "
+        "a person, with a 4h timeout: it reads only the race key, whose ref is the answer.",
+        invocation="run-3", round=2, reason=f"read {result_key(DECIDE_FP)}", read_at=T0 + 4000,
+        values=decided, absent=[APPROVAL_RACE],
         response=InvokeResponse(
             protocol=1,
             status="pending",
             reads=[
-                *_reads(output_key(WF, CASE, "triage"), PAY_REFUNDED, PAY_CHARGEBACK, POLICY_LIMIT,
-                        result_key(DECIDE_FP)),
+                *_reads(*before_decide, result_key(DECIDE_FP)),
                 Read(key=APPROVAL_RACE, fire_at=approval_deadline, ref=result_key(APPROVAL_FP)),
             ],
             approvals=[Approval(fingerprint=APPROVAL_FP, name="refund", queue="refunds", show=REMEDY, material=MATERIAL)],
-            logs=[LogEntry(msg="awaiting approval", fields={"amount_cents": 30000})],
+            logs=[TRIAGED, LogEntry(msg="awaiting approval", fields={"amount_cents": 30000})],
         ),
     ))
+    chargeback = {**decided, PAY_CHARGEBACK: True}
     add(_invoke(
-        "06-resolve-chargeback-done.json",
+        "06-run4-r2-pending-reply.json",
         "A chargeback broke a premise. The decide call is a ledger hit; guard turns the refund into reply_only, "
-        "so the approval is no longer requested and leaves the queue. The deadline is carried in timers.",
-        invocation="resolve-3", round=1, step="resolve", reason=f"read {PAY_CHARGEBACK}", read_at=T0 + 60000,
-        values={**resolve_values, PAY_CHARGEBACK: True},
-        absent=[APPROVAL_RACE],
+        "so the approval is no longer requested and leaves the queue. The deadline is carried in timers. Round 1 "
+        "asked for the reply call's result, which is absent.",
+        invocation="run-4", round=2, reason=f"read {PAY_CHARGEBACK}", read_at=T0 + 60000,
+        values=chargeback, absent=[APPROVAL_RACE, result_key(BODY_FP)],
         timers={APPROVAL_RACE: approval_deadline},
         response=InvokeResponse(
             protocol=1,
-            status="done",
-            reads=_reads(output_key(WF, CASE, "triage"), PAY_REFUNDED, PAY_CHARGEBACK, POLICY_LIMIT,
-                         result_key(DECIDE_FP)),
-            output=REPLY_REMEDY,
+            status="pending",
+            reads=_reads(*before_decide, result_key(DECIDE_FP), result_key(BODY_FP)),
+            calls=[Call(fingerprint=BODY_FP, kind="model", request=BODY)],
+            logs=[TRIAGED],
         ),
     ))
 
-    reply_values = {
-        output_key(WF, CASE, "resolve"): REPLY_REMEDY,
-        row_key(TICKETS, CASE, "channel"): "email",
-        row_key(TICKETS, CASE, "customer_id"): "cust-9",
-        result_key(BODY_FP): {"result": EMAIL_TEXT, "error": None},
-    }
-    reply_reads = _reads(
-        output_key(WF, CASE, "resolve"),
-        row_key(TICKETS, CASE, "channel"),
-        row_key(TICKETS, CASE, "customer_id"),
-        result_key(BODY_FP),
-        outcome_key(EMAIL_ID),
-    )
+    replied = {**chargeback, result_key(BODY_FP): {"result": EMAIL_TEXT, "error": None}}
+    reply_reads = _reads(*before_decide, result_key(DECIDE_FP), result_key(BODY_FP), outcome_key(EMAIL_ID))
     add(_invoke(
-        "07-reply-r2-pending-effect.json",
-        "Second invocation of reply (the body answer has landed); round 1 asked for the outcome key. "
-        "The email is declared and the step waits on its outcome. The runtime sets ready_at = read_at + 2s.",
-        invocation="reply-2", round=2, step="reply", reason=f"read {result_key(BODY_FP)}", read_at=T0 + 62000,
-        values=reply_values, absent=[outcome_key(EMAIL_ID)],
+        "07-run5-r2-pending-effect.json",
+        "The reply answer landed; round 1 asked for the outcome key. The email is declared and the body waits on "
+        "its outcome. The runtime sets ready_at = read_at + 2s.",
+        invocation="run-5", round=2, reason=f"read {result_key(BODY_FP)}", read_at=T0 + 62000,
+        values=replied, absent=[outcome_key(EMAIL_ID)],
         response=InvokeResponse(
             protocol=1,
             status="pending",
             reads=reply_reads,
             effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],
+            logs=[TRIAGED],
         ),
     ))
     fixtures["08-act-email-ok.json"] = {
@@ -275,16 +263,17 @@ def build() -> dict[str, dict]:
         "response": Ok(status="ok", result={"message_id": "msg-77"}),
     }
     add(_invoke(
-        "09-reply-finished.json",
+        "09-run6-done.json",
         "outcome:<email> = confirmed broke the read. The awaited email is a hit, carrying the action's result; "
-        "the step finishes the case. "
-        "The email is still emitted: an admitted effect the latest run stops emitting would be an orphan.",
-        invocation="reply-3", round=1, step="reply", reason=f"read {outcome_key(EMAIL_ID)}", read_at=T0 + 66000,
-        values={**reply_values,
+        "the body returns, which finishes the case. The email is still emitted: an admitted effect the latest run "
+        "stops emitting would be an orphan.",
+        invocation="run-6", round=1, reason=f"read {outcome_key(EMAIL_ID)}", read_at=T0 + 66000,
+        values={**replied,
                 outcome_key(EMAIL_ID): {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": None}},
         response=InvokeResponse(
-            protocol=1, status="done", reads=reply_reads, finished=True,
+            protocol=1, status="done", reads=reply_reads, output=REPLY_REMEDY, finished=True,
             effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],
+            logs=[TRIAGED],
         ),
     ))
 
@@ -310,15 +299,20 @@ def build() -> dict[str, dict]:
     }
 
     small = "case-4"
+    small_ticket = app.Ticket(order_id="o-4", customer_id="cust-9", channel="email", body="The lid is cracked")
     refund_args = {"order_id": "o-4", "amount_cents": 4000}
     refund_key = effect_key(["order_id"], refund_args)
     refund_id = effect_id("payments.refund", refund_key, refund_args)
     small_intent = {"kind": "damaged", "claims": ["lid cracked"]}
-    small_decide = model_request(app.decide_prompt(app.Intent(**small_intent)), output=app.Remedy,
-                                 model_version=MODELS["default"])
-    small_decide_fp = call_fingerprint(WF, small, small_decide)
+    small_classify_fp = call_fingerprint(WF, small, model_request(
+        app.classify_prompt(small_ticket), output=app.Intent, model_version=MODELS["default"]))
+    small_decide_fp = call_fingerprint(WF, small, model_request(
+        app.decide_prompt(app.Intent(**small_intent)), output=app.Remedy, model_version=MODELS["default"]))
     small_values = {
-        output_key(WF, small, "triage"): {"order_id": "o-4", "total_cents": 9000, "intent": small_intent},
+        **_case_row(small, "o-4", small_ticket.body),
+        row_key(ORDERS, "o-4", "total_cents"): 9000,
+        row_key(ORDERS, "o-4", "tracking_no"): None,
+        result_key(small_classify_fp): {"result": small_intent, "error": None},
         row_key(PAYMENTS, "o-4", "refunded_cents"): 0,
         row_key(PAYMENTS, "o-4", "open_chargeback"): False,
         POLICY_LIMIT: 20000,
@@ -326,9 +320,9 @@ def build() -> dict[str, dict]:
                                       "error": None},
     }
     add(_invoke(
-        "12-resolve-refund.json",
-        "A $40 refund under the auto limit, declared as an effect the step awaits.",
-        case_id=small, invocation="resolve-small", round=1, step="resolve",
+        "12-refund-pending-effect.json",
+        "A $40 refund under the auto limit, declared as an effect the body awaits.",
+        case_id=small, invocation="run-small", round=1,
         reason=f"read {result_key(small_decide_fp)}", read_at=T0 + 90000,
         values=small_values, absent=[outcome_key(refund_id)],
         response=InvokeResponse(
@@ -336,6 +330,7 @@ def build() -> dict[str, dict]:
             status="pending",
             reads=_reads(*small_values, outcome_key(refund_id)),
             effects=[Effect(effect_id=refund_id, action="payments.refund", key=refund_key, args=refund_args)],
+            logs=[TRIAGED],
         ),
     ))
     return fixtures

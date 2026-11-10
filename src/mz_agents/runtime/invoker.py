@@ -18,7 +18,7 @@ import psycopg
 
 from mz_agents.protocol import wire
 from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
-from mz_agents.protocol.keys import input_key, output_key, row_key, version_key
+from mz_agents.protocol.keys import input_key, row_key, version_key
 from mz_agents.protocol.models import WorkflowDecl
 from mz_agents.runtime.db import Database, Pool, logical_now
 from mz_agents.runtime.endpoints import EndpointClient, Registry
@@ -47,12 +47,9 @@ class _Snapshot:
         return Snapshot(values={k: wire.loads(v) for k, v in self.text.items()}, absent=sorted(self.absent))
 
 
-def input_keys(wf: WorkflowDecl, case_id: str, step: str) -> list[str]:
-    """The keys a step's input is read from: the upstream step's output for a step with `after`, the case
-    relation's columns for a root step of a workflow with `cases`, else the case's `input:` key."""
-    decl = next(s for s in wf.steps if s.name == step)
-    if decl.after is not None:
-        return [output_key(wf.name, case_id, decl.after)]
+def input_keys(wf: WorkflowDecl, case_id: str) -> list[str]:
+    """The keys a body's input is read from: the case relation's columns for a workflow with `cases`, else the
+    case's `input:` key."""
     if wf.cases is not None:
         return [row_key(wf.cases.relation, case_id, c) for c in wf.cases.columns]
     return [input_key(wf.name, case_id)]
@@ -133,7 +130,7 @@ class Invoker:
                 version = (prev[1] if prev else 0) + 1
 
                 snap = _Snapshot()
-                warm = [*input_keys(wf, case_id, step), *prev_reads, *learned]
+                warm = [*input_keys(wf, case_id), *prev_reads, *learned]
                 multi = len(self.registry.serving(workflow)) > 1
                 if multi:
                     warm.append(version_key(workflow, case_id))

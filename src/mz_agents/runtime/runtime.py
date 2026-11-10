@@ -1,6 +1,6 @@
 """The runtime: four subscription loops, an effect sweep and a maintenance timer.
 
-    due          -> Invoker  (run a step for a case)
+    due          -> Invoker  (run a case's body)
     open_calls   -> Caller   (answer a model or tool call)
     eligible     -> Effects  (admit and execute an effect)
     sealing      -> Sealer   (seal a case whose finishing run still holds)

@@ -8,9 +8,9 @@ listed under [SQL changes this protocol implies](#sql-changes-this-protocol-impl
 ## 1. Roles
 
 - **The runtime** (`mz-agents run`) is the only process that connects to Materialize.
-  It subscribes to the engine's views, decides when to invoke a step, assembles
-  what the step may read, records what the step emitted, makes model calls, and
-  admits and executes effects. It is the HTTP **client**.
+  It subscribes to the engine's views, decides when to invoke a workflow's body
+  for a case, assembles what the body may read, records what it emitted, makes
+  model calls, and admits and executes effects. It is the HTTP **client**.
 - **The SDK endpoint** (`mz-agents serve`, or `mz_agents.serve(...)` inside a user's
   app) hosts workflow code, tool bodies and action bodies. It is the HTTP **server**.
   It holds no state between requests and never connects to Materialize.
@@ -24,7 +24,7 @@ endpoints, and the runtime routes each case to the version it is assigned (§4.3
 1. **The endpoint is a pure function.** `/invoke` maps (workflow code, invocation)
    to a response. The same invocation always produces the same response. Retrying
    an invocation is always safe.
-2. **The runtime owns every value.** The endpoint reports *which* keys a step read,
+2. **The runtime owns every value.** The endpoint reports *which* keys a body read,
    never *what* it saw. The runtime records the values from the snapshot it sent.
    This keeps the stored read values byte-identical to what `current` holds, which
    is what the `rollback` comparison needs.
@@ -53,7 +53,7 @@ endpoints, and the runtime routes each case to the version it is assigned (§4.3
 |---|---|---|---|
 | `GET` | `/manifest` | Declarations served by this endpoint | Yes |
 | `GET` | `/healthz` | Liveness | Yes |
-| `POST` | `/invoke` | Run one round of one step for one case | Yes (pure) |
+| `POST` | `/invoke` | Run one round of a workflow's body for one case | Yes (pure) |
 | `POST` | `/tool` | Run a tool body | Yes, by contract: tools must be safe to repeat |
 | `POST` | `/act` | Run an action body for an admitted effect | Only with the same idempotency key, subject to the action's idempotency class (§8.2) |
 
@@ -162,11 +162,6 @@ version.
       "name": "order_exception",
       "cases": {"relation": "support.open_tickets", "key": "case_id",
                 "columns": ["order_id", "customer_id", "channel", "body", "opened_at"]},
-      "steps": [
-        {"name": "triage",  "after": null},
-        {"name": "resolve", "after": "triage"},
-        {"name": "reply",   "after": "resolve"}
-      ],
       "uses": {"actions": ["payments.refund", "email.send"], "tools": ["carrier.track"],
                "children": ["fraud_review"]}
     }
@@ -199,17 +194,19 @@ version.
 
 ### 4.1 Rules
 
+- **One body.** A workflow is one body. Every invocation names the step `run`,
+  which is also the step component of the workflow's timer and race keys and of
+  its approval fingerprints. A `done` run is `finished` (§5.2), except in a
+  check or handler workflow, whose cases re-run for as long as they exist.
 - **Check workflows.** For every action with a `hold_while` check, the manifest
-  carries a virtual workflow named `hold:<action>`, with `check: {kind, action}`, no case relation, and one step
-  named `check`. Its cases are effects (docs/sql-deltas.md D7), its input is
-  `{effect_id, args}`, and its output is a bool. It may only read; any other ctx
-  call fails the run.
-- **Handler workflows.** `revisit:<wf>:<step>` (with `revisit: {workflow, step}`)
-  is a virtual workflow with one step named `handle`. They are full steps (docs/sql-deltas.md
+  carries a virtual workflow named `hold:<action>`, with `check: {kind, action}`
+  and no case relation. Its cases are effects (docs/sql-deltas.md D7), its input
+  is `{effect_id, args}`, and its output is a bool. It may only read; any other
+  ctx call fails the run.
+- **Handler workflows.** `revisit:<wf>` (with `revisit: {workflow}`) is a virtual
+  workflow whose body is `<wf>`'s revisit handler, a full body (docs/sql-deltas.md
   D8).
 
-- `steps` form a tree. Exactly one step has `after: null`. Names are unique within
-  a workflow.
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
   or from application code (`client.start`).
 - `views` has one entry per relation the endpoint reads, with the union of the
@@ -231,8 +228,8 @@ version.
 
 The runtime compares the manifest with what is deployed:
 
-- Same relations, columns, steps and actions: accepted with no DDL.
-- New relations or columns, new workflows, steps or actions: the runtime refuses
+- Same relations, columns, workflows and actions: accepted with no DDL.
+- New relations or columns, new workflows or actions: the runtime refuses
   to invoke this endpoint until `mz-agents deploy` has run. It reports the missing
   arms. *Not implemented: the runtime deploys the union of the manifests it loads
   when it starts.*
@@ -248,8 +245,8 @@ version answers `409`, which guards against misrouting.
 
 ## 5. `POST /invoke`
 
-One request runs **one round**: one pass of one step, for one case, from the top,
-until the step returns, raises, waits, or touches a key it was not given.
+One request runs **one round**: one pass of a workflow's body, for one case, from
+the top, until the body returns, raises, waits, or touches a key it was not given.
 
 ### 5.1 Request
 
@@ -261,22 +258,20 @@ until the step returns, raises, waits, or touches a key it was not given.
   "code_version": "2026-11-05.1",
   "workflow": "order_exception",
   "case_id": "case-3",
-  "step": "resolve",
-  "reason": "read row:payment_state/o-3/open_chargeback",
+  "step": "run",
+  "reason": "read result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f",
   "read_at": 1793905200000,
   "snapshot": {
     "values": {
-      "output:order_exception/case-3/triage": {"intent": {"kind": "damaged", "claims": []}},
+      "row:support.open_tickets/case-3/order_id": "o-3",
       "row:payments.payment_state/o-3/refunded_cents": 0,
-      "row:payments.payment_state/o-3/open_chargeback": true,
+      "row:payments.payment_state/o-3/open_chargeback": false,
       "row:support.refund_policy/_/auto_limit_cents": 20000,
       "result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f": {"result": {"kind": "refund", "amount_cents": 30000}, "error": null}
     },
-    "absent": ["race:order_exception/case-3/resolve/refund"]
+    "absent": ["race:order_exception/case-3/run/refund"]
   },
-  "timers": {
-    "race:order_exception/case-3/resolve/refund": 1793919600000
-  },
+  "timers": {},
   "models": {"default": "fake-1"}
 }
 ```
@@ -285,14 +280,14 @@ until the step returns, raises, waits, or touches a key it was not given.
 |---|---|
 | `invocation_id` | Unique per invocation and shared by all its rounds. For logs and tracing only. |
 | `round` | 1-based. Increments each time the runtime re-sends after `needs`. |
-| `reason` | Why the step is running, from `due.reason`. Exposed to user code as `ctx.reason`. |
+| `reason` | Why the body is running, from `due.reason`. Exposed to user code as `ctx.reason`. |
 | `read_at` | The logical time of every value in `snapshot`. Becomes `ctx.now`. |
 | `snapshot` | What this case can see at `read_at`: values from `current`. |
 | `timers` | Deadlines this case already fixed in an earlier run, keyed by their timer, deadline or race key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
 | `models` | Model alias → resolved model version, from the runtime's backend config. Included in model-call fingerprints, so changing the model version misses the ledger. |
 
 **Warm start.** On round 1 the runtime fills `snapshot` with every key the latest
-run of this (case, step) read, plus the step's input keys (§6.2). On later rounds it
+run of this case read, plus the body's input keys (§6.2). On later rounds it
 adds the keys from `missing`. Each value comes from a read at the same `read_at`.
 
 ### 5.2 Response
@@ -302,12 +297,12 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
   "protocol": 1,
   "status": "pending",
   "reads": [
-    {"key": "output:order_exception/case-3/triage"},
+    {"key": "row:support.open_tickets/case-3/order_id"},
     {"key": "row:payments.payment_state/o-3/refunded_cents"},
     {"key": "row:payments.payment_state/o-3/open_chargeback"},
     {"key": "row:support.refund_policy/_/auto_limit_cents"},
     {"key": "result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f"},
-    {"key": "race:order_exception/case-3/resolve/refund",
+    {"key": "race:order_exception/case-3/run/refund",
      "fire_at": 1793919600000, "ref": "result:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"}
   ],
   "calls": [],
@@ -329,26 +324,27 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 
 | Status | Meaning | Runtime records |
 |---|---|---|
-| `needs` | The step touched keys missing from the snapshot. Only `missing` is set. | Nothing. It fetches `missing` at the same `read_at` and sends round + 1. |
-| `pending` | The step reached an `await` whose key is absent (a result, timer, outcome or child output). | A `runs` row with `status = 'pending'`, plus its intents and requests. |
-| `done` | The step returned. `output` holds the return value. | A `runs` row with `status = 'done'`. |
+| `needs` | The body touched keys missing from the snapshot. Only `missing` is set. | Nothing. It fetches `missing` at the same `read_at` and sends round + 1. |
+| `pending` | The body reached an `await` whose key is absent (a result, timer, outcome or child result). | A `runs` row with `status = 'pending'`, plus its intents and requests. |
+| `done` | The body returned. `output` holds the return value. | A `runs` row with `status = 'done'`. |
 | `failed` | User code raised. `error` is set. | A `runs` row with `status = 'failed'`. Only its reads count, so it re-runs when an input changes (Notion `live_intents`). |
 
-`finished: true` (from `ctx.finish()`) may accompany `done` only. It asks the
+`finished: true` may accompany `done` only, and does on every `done` run of a
+workflow that is not a check or handler: returning ends the case. It asks the
 runtime to seal the case. The runtime seals it with the run's `output` once a
 recheck, after the run is recorded, finds the run still valid: the latest run of
-its step, with every read still current. A run whose read changed before the seal
-does not finish the case, and the step re-runs. A sealed case is finished for
+its case, with every read still current. A run whose read changed before the seal
+does not finish the case, and the body re-runs. A sealed case is finished for
 good: it no longer runs, its reads stop counting, and it keeps its effects even
 when its case row or start is removed.
 
 | Field | Contents |
 |---|---|
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
-| `reads` | Every key the step read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
+| `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
 | `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}` (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2). They become `requests` rows of kind `person`, `{case, step, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
-| `effects` | Every effect the step declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
+| `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
 | `children` | `{workflow, case_id, input}` (§7.4). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. |
 | `error` | `{type, message, traceback}` for `failed`. |
@@ -360,10 +356,10 @@ when its case row or start is removed.
 runtime                                         endpoint
    │ BEGIN read txn; read_at := mz_now()            │
    │ fetch warm keys at read_at                     │
-   │──── invoke(round=1, snapshot) ───────────────▶│ run step from the top
+   │──── invoke(round=1, snapshot) ───────────────▶│ run body from the top
    │◀─── needs(missing=[k1,k2]) ────────────────────│ touched k1 (unknown)
    │ fetch k1,k2 at read_at                         │
-   │──── invoke(round=2, snapshot ∪ {k1,k2}) ─────▶│ run step from the top
+   │──── invoke(round=2, snapshot ∪ {k1,k2}) ─────▶│ run body from the top
    │◀─── pending | done | failed ───────────────────│
    │ COMMIT read txn                                │
    │ write txn: runs + intents + requests           │
@@ -386,19 +382,19 @@ runtime                                         endpoint
 
 ### 5.4 Determinism rules the SDK enforces or documents
 
-A step must be a function of its snapshot, `read_at`, `timers`, `models` and code.
+A body must be a function of its snapshot, `read_at`, `timers`, `models` and code.
 The SDK:
 
 - implements suspension and `needs` as `BaseException` subclasses, so
   `except Exception` in user code cannot swallow them;
-- gives `ctx.now` instead of a wall clock, and documents that a step must do no I/O
+- gives `ctx.now` instead of a wall clock, and documents that a body must do no I/O
   outside `ctx`;
 - raises a `failed` with type `NondeterminismError` when one round reads the same
   key and gets two different values (impossible with an honest runtime; it is a
   guard against bugs in either side). *Not implemented.*
 - records `ctx.log` once per emission (§5.2).
 
-A step also sees its own effects. It runs again after an effect it declared
+A body also sees its own effects. It runs again after an effect it declared
 settles (for example when it awaits the outcome), and from then on its
 snapshot shows the world as the effect left it, once the source's own rows
 reflect it. A decision must therefore rest
@@ -410,7 +406,7 @@ each idempotency key once.
 
 ## 6. Keys
 
-Everything a step can read is a key in `current`. Keys are text: `prefix:` followed
+Everything a body can read is a key in `current`. Keys are text: `prefix:` followed
 by `/`-separated components.
 
 **The grammar is normative and lives in [`docs/keys.abnf`](keys.abnf)** (ABNF,
@@ -435,33 +431,30 @@ change S5).
 
 | Key | Value when present | Absent when | Read by |
 |---|---|---|---|
-| `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.case`; first-step input |
-| `input:<wf>/<case>` | The `input` a parent or `client.start` gave | Case not started from code or a parent | First-step input of child/started cases |
-| `output:<wf>/<case>/<step>` | Output of the latest **done** run of that step | No done run | Step input when `after = <step>` |
+| `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.get`; the body input of a case from a relation |
+| `input:<wf>/<case>` | The `input` a parent or `client.start` gave | Case not started from code or a parent | The body input of child and started cases |
 | `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child` |
-| `after:<wf>/<case>/<step>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
-| `race:<wf>/<case>/<step>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)` |
+| `after:<wf>/<case>/run/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
+| `race:<wf>/<case>/run/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first | No events | `ctx.events` |
 | `version:<wf>/<case>` | The assigned code version | No rollout row | runtime only |
 
-**Step input.** The SDK derives a step's input reads from its manifest, so the
+**Body input.** The SDK derives the body's input reads from its manifest, so the
 request carries no separate input field:
 
-- The first step of a workflow with a `cases` relation reads
-  `row:<cases.relation>/<case>/<col>` for every declared case column, and receives
-  them as one typed row. It is the same premise `ctx.case` records.
-- The first step of a child or started case reads `input:<wf>/<case>`.
-- A step with `after = x` reads `output:<wf>/<case>/x`.
+- A workflow with a `cases` relation reads `row:<cases.relation>/<case>/<col>` for
+  every declared case column, and receives them as one typed row.
+- A child or started case reads `input:<wf>/<case>`.
 
 **Reading a row.** `ctx.read(view, id, fields=(f1, f2))` reads one key per field.
-If every field is absent, it returns `None`. Otherwise it returns a typed projection
-with exactly those fields.
+If every field is absent, it returns `None`. Otherwise it returns the view's row
+model holding exactly those fields.
 
 ### 6.3 Timers and deadlines
 
-`ctx.sleep(duration, name=n)` reads `after:<wf>/<case>/<step>/<n>`:
+`ctx.sleep(duration, name=n)` reads `after:<wf>/<case>/run/<n>`:
 
 - If the key is in `request.timers`, the SDK uses that `fire_at`. Otherwise
   `fire_at = read_at + duration_ms`. The first run that records the read fixes the
@@ -472,9 +465,9 @@ with exactly those fields.
   different `t` replaces the timer seal, so the deadline moves with the data.
 
 `ctx.approval(..., timeout=)` and `await ctx.act(..., timeout=)` work the same way.
-They read **only** `race:<wf>/<case>/<step>/<name>`, with `ref` set to the awaited
+They read **only** `race:<wf>/<case>/run/<name>`, with `ref` set to the awaited
 key, and take `fire_at` from `timers` or from `read_at + timeout`. They do not read
-the awaited key itself, so a late answer cannot re-run a step that already timed out. For `ctx.act` the
+the awaited key itself, so a late answer cannot re-run a body that already timed out. For `ctx.act` the
 name is `confirm:<effect_id>`.
 
 ## 7. Identities
@@ -500,8 +493,7 @@ fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request
 ```
 
 - Calls are scoped to a case, as in the Notion design, so cleanup can retire them
-  with the case. They are not scoped to a step: two steps of one case making the
-  same request share one answer.
+  with the case: two runs of one case making the same request share one answer.
 - `fresh_for_ms` is outside the fingerprint and stored on the call. It is shown
   here for completeness: it only determines `results.expires_at`.
 - The runtime stores `{case: case_id, ...request}` as `requests.request` (the Notion
@@ -511,7 +503,7 @@ fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request
 
 ```
 material    = the `material` fields of `show` (default: all of `show`)
-fingerprint = H("approval", {"workflow": wf, "case": case_id, "step": step,
+fingerprint = H("approval", {"workflow": wf, "case": case_id, "step": "run",
                              "name": name, "material": material})
 ```
 
@@ -536,7 +528,7 @@ idempotency_key = effect_id
 - An effect ID is **not** scoped to a case. Two cases that emit equal arguments
   under one key emit the same effect (one refund, two emitters). Unequal arguments
   under one key are two versions, and the gate sees a conflict.
-- `issue` is 0, unless the step re-issues a failed or compensated effect
+- `issue` is 0, unless the body re-issues a failed or compensated effect
   (`ctx.act(..., reissue=e)`), which declares issue `e.issue + 1`.
 - `compensates`, when set, is the effect ID this effect undoes. It is not part of
   the identity. When the compensating effect confirms, the runtime writes a
@@ -566,7 +558,7 @@ unsealed children until they end.
 
 The endpoint never sees `ready_at`. The runtime sets it when it records the run:
 
-- If the previous latest run of the same (case, step) emitted the same `effect_id`,
+- If the previous latest run of the same case emitted the same `effect_id`,
   the runtime keeps its `ready_at`, so the settle window runs from **continuous
   emission**, not from the latest re-run.
 - Otherwise `ready_at = read_at + action.settle_ms`.
@@ -594,7 +586,7 @@ The response is one of:
 ```
 
 On `ok` the runtime records `result` with the `confirmed` outbox row, and
-`outcome:<effect_id>` carries it to the step that awaits the effect.
+`outcome:<effect_id>` carries it to the body that awaits the effect.
 
 Action bodies classify their failures by raising `RetryableError`,
 `PermanentError` or `OutcomeUnknownError`, or an exception type the action lists
@@ -626,10 +618,10 @@ a restart extends neither. Once any attempt may have run, the final state is
 The response is `{"status": "ok", "result": <json>}` or
 `{"status": "error", "class": "retryable"|"permanent", "error": {...}}`.
 The runtime retries `retryable` errors (and HTTP failures) up to
-`retry.max_attempts`, then records the error in `results.error`. The step sees a
+`retry.max_attempts`, then records the error in `results.error`. The body sees a
 `ToolError` raised from `await ctx.tool(...)`. An error result expires after the
 runtime's `error_retry` (default 5 minutes): while a run still awaits it, the call
-is made again, and a new answer re-runs the step. A `version` that doesn't match the
+is made again, and a new answer re-runs the body. A `version` that doesn't match the
 endpoint's declaration is a `404`.
 
 ### 8.4 Model calls
@@ -637,13 +629,13 @@ endpoint's declaration is a `404`.
 Model calls never reach the endpoint. The runtime sends `requests.request` to the
 backend named by `model`, validates the answer against `output_schema`, and records
 `{result}` or `{error}`. A schema-invalid answer is recorded as an error, and the
-step sees `ModelError`. Errors expire after `error_retry`, as tool errors do.
+body sees `ModelError`. Errors expire after `error_retry`, as tool errors do.
 
 ## 9. Failures
 
 | What happens | Runtime does |
 |---|---|
-| User code raises in a step | Records `failed` with its reads. The case re-runs when one of them changes. |
+| User code raises in a body | Records `failed` with its reads. The case re-runs when one of them changes. |
 | Endpoint unreachable, 5xx or timeout on `/invoke` | Records nothing. The runtime retries with backoff, and the case stays in `due`. |
 | 4xx from the endpoint | Records nothing, logs an error, and parks the work until the runtime restarts. |
 | Malformed response, or an identity mismatch (§7) | Records nothing, alerts, and backs off that case. |
@@ -652,35 +644,36 @@ step sees `ModelError`. Errors expire after `error_retry`, as tool errors do.
 
 ## 10. Worked trace: the broken blender
 
-Steps: `triage → resolve → reply`. Fingerprints are shortened. `t0` is the moment
-the ticket appears.
+One body classifies the ticket, decides a remedy, may ask a person, may refund,
+and mails a reply. Fingerprints are shortened. `t0` is the moment the ticket
+appears.
 
-1. **Ticket arrives.** `due` shows `case-3`/`triage` with reason `new case`. The
+1. **Ticket arrives.** `due` shows `case-3`/`run` with reason `new case`. The
    runtime warms the snapshot with the case-row keys (§6.2) at `read_at = t0`.
-2. **`triage` round 1** reads `row:support.orders/o-3/total_cents`, which is not in
-   the snapshot. Response: `needs(missing=[row:support.orders/o-3/total_cents])`.
-3. **Round 2** with that key added. The step reaches
+2. **Round 1** reads `row:support.orders/o-3/total_cents`, which is not in the
+   snapshot. Response: `needs`.
+3. **Round 2** with those keys added. The body reaches
    `ctx.model(classify_prompt, output=Intent)`, and `result:7c1e` is unknown, so the
    response is `needs` again. Round 3 sends it as `absent`. Response: `pending`,
    with `calls = [{7c1e, model, …}]` and a read of `result:7c1e`. The runtime
    records run v1.
 4. **`open_calls`** lists `7c1e`. The runtime calls the fake backend and inserts the
    answer into `results`. `result:7c1e` now has a value, so run v1 is rolled back and
-   `triage` is due with reason `read result:7c1e`.
-5. **`triage` re-runs.** The warm snapshot already holds every key, so a single round
-   returns `done` with `output = {intent, order, tracking}`.
-6. **`resolve` becomes due** (`output:…/triage` is present, and `resolve` has no run).
-   It reads payments and policy, gets a model remedy of a $300 refund (steps 3–4
-   again), and reaches `ctx.approval("refund", timeout=4h)`. Response: `pending`,
-   with `approvals = [{fp: 9a8b, …}]` and a `race:…/resolve/refund` read with
+   the case is due with reason `read result:7c1e`.
+5. **The body re-runs from the top.** The classify call is a ledger hit. It reads
+   payments and policy (two more rounds) and asks the model for a remedy, whose
+   result is absent: `pending` with the decide call.
+6. **The remedy lands**: a $300 refund, over the $200 limit. The body reaches
+   `ctx.approval("refund", timeout=4h)`. Response: `pending`, with
+   `approvals = [{fp: 9a8b, …}]` and a `race:…/run/refund` read with
    `fire_at = t + 4h`. The approval appears in the `approvals` view.
-7. **Chargeback.** `payment_state.open_chargeback` turns true, so `resolve` is due
+7. **Chargeback.** `payment_state.open_chargeback` turns true, so the case is due
    with reason `read row:payments.payment_state/o-3/open_chargeback`. The request
    carries the earlier deadline in `timers`. `guard` turns the remedy into
-   `reply_only`, the step no longer reaches `ctx.approval`, and the response is
-   `done` with no approvals. The request leaves the queue. Its model call was a
-   ledger hit.
-8. **`reply` becomes due.** It calls the model for the email body, then
+   `reply_only`, the body no longer reaches `ctx.approval`, and the request leaves
+   the queue. Its decide call was a ledger hit. The body asks the model for the
+   email text: `pending` with that call.
+8. **The text lands.** The body calls
    `ctx.act(send_email, {case_id: "case-3", purpose: "resolution", …})` and
    `await`s it. Response: `pending` with
    `effects = [{effect_id: e51, action: "email.send", key: "[\"case-3\",\"resolution\"]", …}]`
@@ -688,10 +681,9 @@ the ticket appears.
 9. **The gate.** After the settle window, `e51` is in `eligible`. The runtime
    admits it and writes `attempting`, then `POST /act` returns `ok` and it writes
    `confirmed` with the body's result. `outcome:e51 = {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": null}`
-   rolls `reply` back, and it re-runs.
-10. **`reply` re-runs.** The awaited effect is a hit, and the step calls
-    `ctx.finish()`. Response: `done`, `finished: true`. The runtime rechecks the run
-    and seals the case, which is then finished.
+   rolls the run back, and the body re-runs.
+10. **The body returns** the remedy. Response: `done`, `finished: true`. The
+    runtime rechecks the run and seals the case, which is then finished.
 
 Fixtures for this trace live in `tests/protocol/blender/`, built by
 `tests/protocol/fixtures.py`. Where an invocation took several rounds, a fixture
@@ -702,18 +694,17 @@ The message types are `src/mz_agents/protocol/`, and their JSON Schema is
 
 ## SQL changes this protocol implies
 
-These go into `docs/sql-deltas.md`, together with the step changes from `PLAN.md`.
+These go into `docs/sql-deltas.md`.
 
 | # | Change | Reason |
 |---|---|---|
-| S1 | New key arm `output:<wf>/<case>/<step>` in `current_base`, from the latest done run per step | Step input (§6.2) |
 | S2 | `row:case/<wf>\|<case>/input` becomes `input:<wf>/<case>` | Uniform key grammar |
 | S3 | `row:event_log/…/events` becomes `events:<wf>/<case>/<name>` | Uniform key grammar |
 | S4 | `valid_responses` loses the "later call with the same name" rule. Approval identity carries the material fields instead. | §7.2 |
 | S5 | Every generated ID component goes through the escaping expression, and single-row views use the ID `_` | §6.1 |
-| S6 | Timer, deadline and race keys gain a `<step>` component | §6.3 |
+| S6 | Timer, deadline and race keys gain a step component, always `run` | §6.3 |
 | S7 | The runtime computes `intents.ready_at` with carry-forward. The SQL doesn't change, but `versions.min(ready_at)` now measures continuous emission. | §8.1 |
-| S8 | A child result comes from the finishing run, not from the latest done run of any step | Q3 |
+| S8 | A child result comes from the case seal, the output of the run that returned | §5.2 |
 
 ## Open questions
 
@@ -724,12 +715,9 @@ These go into `docs/sql-deltas.md`, together with the step changes from `PLAN.md
 - **Q2. Typed reads.** Should the manifest carry column types (introspected at
   deploy) so the SDK can decode values without the user declaring pydantic row
   types?
-- **Q3. Child output.** With steps, which output is the case's result? The proposal
-  is `ctx.finish(output)`, or else the return value of the step that calls
-  `ctx.finish()`.
 - **Q4. Conflicting child inputs.** Pick one deterministically and alert (the
   current proposal), or fail the later parent?
-- **Q5. Batching invocations.** One `/invoke` per (case, step) is simple. A batch
+- **Q5. Batching invocations.** One `/invoke` per case is simple. A batch
   form (many cases per request) would amortize HTTP overhead when a policy change
   makes 100k cases due. Defer until measured.
 - **Q6. Streaming model calls through the endpoint.** Some users will want their own

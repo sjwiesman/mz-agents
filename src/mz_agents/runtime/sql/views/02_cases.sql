@@ -91,24 +91,24 @@ WITH MUTUALLY RECURSIVE
            by_seal bool) AS (
 /*@CASE_ARMS@*/
 /*@CHECK_ARMS@*/
-        -- revisit:<wf>:<step>: a case whose step once declared an effect that is
+        -- The handler of <wf>: a case of <wf> that once declared an effect that is
         -- past the gate, when no live case declares or holds that effect anymore.
         -- A compensating effect is never revisited.
-        SELECT 'revisit:' || o.workflow || ':' || o.step, o.case_id,
+        SELECT o.handler, o.case_id,
                jsonb_build_object('effects', jsonb_agg(
                    jsonb_build_object('effect_id', o.effect_id, 'action', o.action, 'args', o.args,
                                       'state', o.state) ORDER BY o.effect_id)),
                NULL::text, NULL::text, false
-        FROM (SELECT DISTINCT r.workflow, r.case_id, r.step, s.effect_id, s.action, s.args, s.state
+        FROM (SELECT DISTINCT h.handler, r.case_id, s.effect_id, s.action, s.args, s.state
               FROM effect_state s
               JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
               JOIN runs r ON r.run_id = i.run_id
-              JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step
+              JOIN revisit_handlers h ON h.workflow = r.workflow
               WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
                 AND NOT EXISTS (SELECT FROM declarations d
                                 JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
                                 WHERE d.kind = 'effect' AND d.ref = s.effect_id)) o
-        GROUP BY o.workflow, o.case_id, o.step
+        GROUP BY o.handler, o.case_id
         UNION
         SELECT workflow, case_id, input, NULL, NULL, false
         FROM started

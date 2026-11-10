@@ -1,27 +1,32 @@
 {
   "kind": "invoke",
-  "description": "A $40 refund under the auto limit, declared as an effect the step awaits.",
+  "description": "A $40 refund under the auto limit, declared as an effect the body awaits.",
   "request": {
     "protocol": 1,
-    "invocation_id": "ffde78af-43e1-5fb0-86b4-1a630fb1c95a",
+    "invocation_id": "d7a21280-3a8f-5da5-93d6-72352b340427",
     "round": 1,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",
     "case_id": "case-4",
-    "step": "resolve",
+    "step": "run",
     "reason": "read result:732199dcba1df046c0e0a40cc9372ede",
     "read_at": 1793905290000,
     "snapshot": {
       "values": {
-        "output:order_exception/case-4/triage": {
-          "order_id": "o-4",
-          "total_cents": 9000,
-          "intent": {
+        "row:support.open_tickets/case-4/order_id": "o-4",
+        "row:support.open_tickets/case-4/customer_id": "cust-9",
+        "row:support.open_tickets/case-4/channel": "email",
+        "row:support.open_tickets/case-4/body": "The lid is cracked",
+        "row:support.orders/o-4/total_cents": 9000,
+        "row:support.orders/o-4/tracking_no": null,
+        "result:507c7b2a3f700e3ebc74edcd412ee362": {
+          "result": {
             "kind": "damaged",
             "claims": [
               "lid cracked"
             ]
-          }
+          },
+          "error": null
         },
         "row:payments.payment_state/o-4/refunded_cents": 0,
         "row:payments.payment_state/o-4/open_chargeback": false,
@@ -48,7 +53,25 @@
     "status": "pending",
     "reads": [
       {
-        "key": "output:order_exception/case-4/triage"
+        "key": "row:support.open_tickets/case-4/order_id"
+      },
+      {
+        "key": "row:support.open_tickets/case-4/customer_id"
+      },
+      {
+        "key": "row:support.open_tickets/case-4/channel"
+      },
+      {
+        "key": "row:support.open_tickets/case-4/body"
+      },
+      {
+        "key": "row:support.orders/o-4/total_cents"
+      },
+      {
+        "key": "row:support.orders/o-4/tracking_no"
+      },
+      {
+        "key": "result:507c7b2a3f700e3ebc74edcd412ee362"
       },
       {
         "key": "row:payments.payment_state/o-4/refunded_cents"
@@ -74,6 +97,14 @@
         "args": {
           "order_id": "o-4",
           "amount_cents": 4000
+        }
+      }
+    ],
+    "logs": [
+      {
+        "msg": "triaged",
+        "fields": {
+          "intent": "damaged"
         }
       }
     ]

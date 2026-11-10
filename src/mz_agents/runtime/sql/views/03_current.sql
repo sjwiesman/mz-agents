@@ -99,15 +99,6 @@ UNION ALL SELECT 'outcome:' || s.effect_id,
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
           WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded', 'compensated')
--- A step's output: its latest done run, so a re-run that suspends does not make
--- downstream steps flicker. A step that returned None is present as JSON null.
-UNION ALL SELECT 'output:' || ESC(d.workflow) || '/' || ESC(d.case_id) || '/' || ESC(d.step),
-                 coalesce(d.output, 'null'::jsonb), d.at
-          FROM (SELECT DISTINCT ON (workflow, case_id, step) *
-                FROM runs
-                WHERE status = 'done'
-                ORDER BY workflow, case_id, step, version DESC) d
-          JOIN cases USING (workflow, case_id)
 -- A child's result: `done` with the output and input its case seal holds, or
 -- `failed` with the error of a latest run that failed and the case's input.
 UNION ALL SELECT 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id),
