@@ -12,7 +12,7 @@
 
 key              = row-key / input-key / result-key / child-result-key
                  / after-key / race-key / outcome-key
-                 / events-key / version-key
+                 / events-key / version-key / undoable-key
 
 ; One field of one row of a relation a workflow declares.
 row-key          = %s"row:" relation "/" row-id "/" field
@@ -39,6 +39,9 @@ events-key       = %s"events:" workflow "/" case-id "/" name
 
 ; The code version a rollout assigns a case.
 version-key      = %s"version:" workflow "/" case-id
+
+; A case's confirmed effects that declare an undo (ctx.undo).
+undoable-key     = %s"undoable:" workflow "/" case-id
 
 ; A relation as the manifest names it (for example "support.orders").
 relation         = component

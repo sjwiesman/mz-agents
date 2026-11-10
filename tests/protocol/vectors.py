@@ -34,6 +34,7 @@ from mz_agents.protocol.keys import (
     race_key,
     result_key,
     row_key,
+    undoable_key,
     version_key,
 )
 from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
@@ -105,12 +106,13 @@ STEP_ARGS = [
 ]
 
 EFFECTS = [
-    ("payments.refund", ["order_id"], {"order_id": "o-3", "amount_cents": 30000}, 0),
-    ("payments.refund", ["order_id"], {"amount_cents": 30000, "order_id": "o-3"}, 0),  # same
-    ("payments.refund", ["order_id"], {"order_id": "o-3", "amount_cents": 30000}, 1),  # superseding issue
+    ("payments.refund", ["order_id"], {"order_id": "o-3", "amount_cents": 30000}, 0, None),
+    ("payments.refund", ["order_id"], {"amount_cents": 30000, "order_id": "o-3"}, 0, None),  # same
+    ("payments.refund", ["order_id"], {"order_id": "o-3", "amount_cents": 30000}, 1, None),  # superseding issue
     ("email.send", ["case_id", "purpose"], {"case_id": "case-3", "purpose": "resolution", "customer_id": "k",
-                                            "body": "Hello"}, 0),
-    ("ledger.post", ["account", "day"], {"account": 42, "day": "2026-11-05", "amount": 1.25, "memo": None}, 0),
+                                            "body": "Hello"}, 0, None),
+    ("ledger.post", ["account", "day"], {"account": 42, "day": "2026-11-05", "amount": 1.25, "memo": None}, 0, None),
+    ("payments.reverse", ["order_id"], {"order_id": "o-3"}, 0, FP),  # compensates the effect FP
 ]
 
 KEYS = [
@@ -126,11 +128,12 @@ KEYS = [
     ("outcome", [FP]),
     ("events", ["assistant", "conv-1", "message"]),
     ("version", ["order_exception", "case-3"]),
+    ("undoable", ["trip", "t-1"]),
 ]
 BUILDERS = {
     "row": row_key, "input": input_key, "result": result_key,
     "child_result": child_result_key, "after": after_key, "race": race_key,
-    "outcome": outcome_key, "events": events_key, "version": version_key,
+    "outcome": outcome_key, "events": events_key, "version": version_key, "undoable": undoable_key,
 }
 
 INVALID_KEYS = [
@@ -177,9 +180,9 @@ def build() -> dict[str, Any]:
              "fingerprint": approval_fingerprint(w, c, s, n, m)}
             for w, c, s, n, m in APPROVALS],
         "effect": [
-            {"action": a, "key_fields": k, "args": args, "issue": i,
-             "key": (key := effect_key(k, args)), "effect_id": effect_id(a, key, args, i)}
-            for a, k, args, i in EFFECTS],
+            {"action": a, "key_fields": k, "args": args, "issue": i, "compensates": comp,
+             "key": (key := effect_key(k, args, comp)), "effect_id": effect_id(a, key, args, i)}
+            for a, k, args, i, comp in EFFECTS],
         "keys": [{"kind": kind, "components": comps, "key": BUILDERS[kind](*comps)} for kind, comps in KEYS],
         "invalid_keys": INVALID_KEYS,
         "row_id_text": ROW_ID_TEXT,

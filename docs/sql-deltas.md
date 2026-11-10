@@ -253,3 +253,10 @@ Steps and `ctx.each` iterations are cases of workflows the SDK derives.
 - **Raced calls are asked.** `awaited_results` lists the `result:` keys live runs
   read directly or race through a timeout that has not resolved. `open_calls`
   reads it, so `ctx.tool(timeout=)` makes its call.
+- **Declared undo.** A generated `undo_actions (action, undo)` lists the actions
+  that declare `undo=`. The `undoable:<wf>/<case>` arm of `current_base` lists,
+  newest confirmed first, the confirmed effects of those actions that the case
+  owns, or that a step or iteration child it still reaches owns (`ancestors`
+  through `derived_workflows`, with the child's case ID under the case's). A
+  compensating effect's key ends with the effect ID it compensates, so undos of
+  different targets never conflict and each has its own ID.

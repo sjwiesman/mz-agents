@@ -198,7 +198,8 @@ class Action(Generic[A, R]):
                  settle: timedelta, idempotency: Idempotent | NotIdempotent,
                  retry: Retry, budget: Budget | None = None,
                  permanent: tuple[type[BaseException], ...] = (),
-                 on_conflict: Literal["hold", "first"] = "hold") -> None:
+                 on_conflict: Literal["hold", "first"] = "hold", undo: Action[Any, Any] | None = None,
+                 undo_args: Callable[[A, R], Any] | None = None) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self._args = args
@@ -212,6 +213,12 @@ class Action(Generic[A, R]):
         if on_conflict not in ("hold", "first"):
             raise UsageError(f"action {name}: on_conflict must be 'hold' or 'first', not {on_conflict!r}")
         self.on_conflict = on_conflict
+        if undo_args is not None and undo is None:
+            raise UsageError(f"action {name}: undo_args= needs undo=")
+        if undo is not None and not isinstance(undo, Action):
+            raise UsageError(f"action {name}: undo= must be an action, not {undo!r}")
+        self.undo = undo
+        self.undo_args = undo_args
         self._hold_while: Callable[..., Any] | None = None
 
     def __call__(self, args: A, idempotency_key: str) -> Any:
@@ -266,6 +273,7 @@ class Action(Generic[A, R]):
             retry=self.retry.decl(),
             budget=None if self.budget is None else self.budget.decl(),
             on_conflict=self.on_conflict,
+            undo=None if self.undo is None else self.undo.name,
         )
 
     def __repr__(self) -> str:
@@ -290,6 +298,8 @@ def action(
     budget: Budget | None = None,
     permanent: tuple[type[BaseException], ...] = (),
     on_conflict: Literal["hold", "first"] = "hold",
+    undo: Action[Any, Any] | None = None,
+    undo_args: Callable[[Any, Any], Any] | None = None,
 ) -> _ActionDecorator:
     """Declares an action: a side effect steps request with `ctx.act`.
 
@@ -318,17 +328,23 @@ def action(
     on_conflict  "hold" (the default): a conflict waits for an operator to choose
                  one version. "first": the version first declared, the one whose
                  settle window ends first, runs and the others are superseded.
+    undo         the action that reverses a confirmed effect of this one, which
+                 `ctx.undo()` declares. The endpoint must serve it too.
+    undo_args    `(args, result) -> undo args`, from the effect's args and what
+                 its body returned. Default: the effect's own args.
 
         @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
                 idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
-                permanent=(CardDeclined,))
+                permanent=(CardDeclined,), undo=reverse,
+                undo_args=lambda r, receipt: Reversal(order_id=r.order_id, receipt=receipt.id))
         async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
             return await payments.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
     """
 
     def wrap(fn: Callable[[Any, str], Any]) -> Action[Any, Any]:
         return Action(fn, name, key=key, args=args, settle=settle, idempotency=idempotency, retry=retry,
-                      budget=budget, permanent=permanent, on_conflict=on_conflict)
+                      budget=budget, permanent=permanent, on_conflict=on_conflict, undo=undo,
+                      undo_args=undo_args)
 
     return wrap  # type: ignore[return-value]
 

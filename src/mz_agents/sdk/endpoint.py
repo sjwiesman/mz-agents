@@ -59,8 +59,9 @@ class Endpoint:
     <secret>`.
 
     Raises UsageError at construction if a workflow does not have exactly one
-    `@wf.run` body, two views key a relation differently, or an annotation
-    cannot be resolved, rather than on the first request that needs it.
+    `@wf.run` body, two views key a relation differently, an action's `undo=`
+    is not served, or an annotation cannot be resolved, rather than on the
+    first request that needs it.
     """
 
     def __init__(self, workflows: Sequence[Workflow], *, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
@@ -74,6 +75,10 @@ class Endpoint:
         # By name. The first declaration of a name wins.
         self._actions = {a.name: a for a in reversed(self.actions)}
         self._tools = {t.name: t for t in reversed(self.tools)}
+        unserved = sorted(f"{a.name} -> {a.undo.name}" for a in self.actions
+                          if a.undo is not None and a.undo.name not in self._actions)
+        if unserved:
+            raise UsageError(f"undo actions are not served: {unserved}; pass them in actions=")
         self.check_workflows = [c for a in self.actions for c in check_workflows(a)]
         self.check_workflows += [h for w in self.workflows for h in handler_workflows(w, self._actions)]
         self.derived_workflows = [d for w in self.workflows for d in [*step_workflows(w), each_workflow(w)]]

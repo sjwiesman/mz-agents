@@ -33,3 +33,7 @@ CREATE VIEW budgets AS
 -- Actions whose conflicts go to the version declared first (generated): (action).
 CREATE VIEW first_actions AS
 /*@FIRST_ACTIONS@*/;
+
+-- Actions that declare an undo, and the undo action (generated): (action, undo).
+CREATE VIEW undo_actions AS
+/*@UNDO_ACTIONS@*/;

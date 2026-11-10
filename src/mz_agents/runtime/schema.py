@@ -15,6 +15,7 @@ these generated parts:
     /*@DERIVED_WORKFLOWS@*/ (workflow, kind, parent) for every workflow derived from another's steps
     /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
     /*@FIRST_ACTIONS@*/     (action) for every action with on_conflict "first"
+    /*@UNDO_ACTIONS@*/      (action, undo) for every action that declares an undo
     /*@WORLD_ARMS@*/        one `world` arm per (relation, column) any workflow may read
     ESC(x)                  the key-component escaping expression. x must not contain parentheses
 
@@ -184,6 +185,13 @@ class EngineSchema:
             return "SELECT NULL::text AS action WHERE false"
         return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(action)"
 
+    def _undo_actions(self) -> str:
+        undo: dict[str, str | None] = {}
+        for m in self.manifests:
+            for a in m.actions:
+                undo[a.name] = a.undo
+        return self._pairs("undo", ("action", "undo"), [(a, u) for a, u in undo.items() if u is not None])
+
     def _check_arms(self) -> str:
         """Cases of hold check workflows, keyed by effect ID with input {effect_id, args}: an effect a live
         case declares, not held, that has no outbox row past a reservation."""
@@ -241,6 +249,7 @@ class EngineSchema:
             ("DERIVED_WORKFLOWS", self._derived_workflows()),
             ("BUDGETS", self._budgets()),
             ("FIRST_ACTIONS", self._first_actions()),
+            ("UNDO_ACTIONS", self._undo_actions()),
             ("WORLD_ARMS", self._world_arms()),
         ):
             token = f"/*@{marker}@*/"

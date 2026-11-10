@@ -80,7 +80,7 @@ def test_approval_fingerprints(v: dict) -> None:
 
 @pytest.mark.parametrize("v", V["effect"], ids=lambda v: v["effect_id"])
 def test_effects(v: dict) -> None:
-    key = effect_key(v["key_fields"], v["args"])
+    key = effect_key(v["key_fields"], v["args"], v["compensates"])
     assert key == v["key"]
     assert effect_id(v["action"], key, v["args"], v["issue"]) == v["effect_id"]
     assert matches("fingerprint", v["effect_id"])

@@ -184,6 +184,7 @@ class ActionDecl(_Model):
     retry: RetryPolicy = RetryPolicy()
     budget: BudgetDecl | None = None
     on_conflict: Literal["hold", "first"] = "hold"
+    undo: Name | None = Field(default=None, description="The action that reverses a confirmed effect of this one")
 
     @model_validator(mode="after")
     def _fields_exist(self) -> ActionDecl:

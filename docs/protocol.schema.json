@@ -154,6 +154,20 @@
           "minimum": 0,
           "title": "Settle Ms",
           "type": "integer"
+        },
+        "undo": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The action that reverses a confirmed effect of this one",
+          "title": "Undo"
         }
       },
       "required": [

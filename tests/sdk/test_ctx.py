@@ -894,3 +894,44 @@ def test_iteration_that_never_reaches_its_loop_says_what_to_do() -> None:
     res = _each_request(_looping(root), {a: 1, b: 1})
     assert res.status == "failed" and res.error.type == "UsageError"
     assert "must reach it on every run" in res.error.message and {a, b} <= set(keys(res))
+
+
+# --- undo --------------------------------------------------------------------------
+
+
+@action("act.cancel", key=("id",))
+async def cancel(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("act.book", key=("id",), undo=cancel, undo_args=lambda a, ref: Args(id=a.id, n=ref["n"]))
+async def book(args: Args, idempotency_key: str) -> dict: ...
+
+
+def test_undo_declares_one_undo_at_a_time_newest_first() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        await ctx.undo()
+        return "undone"
+
+    wf = Workflow("w")
+    wf.run(root)
+    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    k = "undoable:w/c1"
+    assert invoke(ep, absent=[k]).output == "undone"
+    entries = [{"effect_id": "a" * 32, "action": "act.book", "args": {"id": "b", "n": 1}, "result": {"n": 7}},
+               {"effect_id": "b" * 32, "action": "act.book", "args": {"id": "a", "n": 1}, "result": {"n": 8}}]
+    args = {"id": "b", "n": 7}
+    eid = effect_id("act.cancel", effect_key(["id"], args, "a" * 32), args)
+    first = invoke(ep, values={k: entries}, absent=[outcome_key(eid)])
+    assert first.status == "pending"
+    assert [(e.args, e.compensates, e.effect_id) for e in first.effects] == [(args, "a" * 32, eid)]
+    failed = invoke(ep, values={k: entries, outcome_key(eid): outcome("failed", error="no")})
+    assert failed.error.type == "EffectFailedError"
+
+
+def test_undo_must_be_served() -> None:
+    wf = Workflow("w")
+    wf.run(lambda ctx, inp: None)
+    with pytest.raises(UsageError, match="not served"):
+        Endpoint([wf], actions=[book], code_version=CODE)
+    with pytest.raises(UsageError, match="undo_args= needs undo="):
+        action("act.x", key=("id",), undo_args=lambda a, r: a)(do._fn)

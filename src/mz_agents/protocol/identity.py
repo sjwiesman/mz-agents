@@ -59,12 +59,15 @@ def material_of(show: Any, fields: Sequence[str] | None) -> Any:
     return {f: show.get(f) for f in fields}
 
 
-def effect_key(key_fields: Sequence[str], args: dict[str, Any]) -> str:
-    """The effect's business key as text: JCS of the key fields' values, in `key_fields` order.
+def effect_key(key_fields: Sequence[str], args: dict[str, Any], compensates: str | None = None) -> str:
+    """The effect's business key as text: JCS of the key fields' values, in `key_fields` order, followed
+    by the effect ID it compensates when it is a compensating effect. So each compensated effect gets its own
+    undo, with its own key and ID, even when the undo's args are equal.
 
     Raises KeyError when `args` lacks a key field, and CanonicalizationError when a value has no
     canonical form."""
-    return canonical([args[f] for f in key_fields])
+    values = [args[f] for f in key_fields]
+    return canonical(values if compensates is None else [*values, compensates])
 
 
 def effect_id(action: str, key: str, args: Any, issue: int = 0) -> str:

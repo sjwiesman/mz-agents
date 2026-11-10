@@ -81,7 +81,7 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         if missing:
             problems.append(f"effect {e.effect_id}: args lack key fields {missing}")
             continue
-        key = effect_key(action.key, e.args)
+        key = effect_key(action.key, e.args, e.compensates)
         if key != e.key:
             problems.append(f"effect {e.effect_id}: key {e.key!r} != recomputed {key!r}")
         eid = effect_id(e.action, key, e.args, e.issue)

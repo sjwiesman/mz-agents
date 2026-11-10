@@ -118,7 +118,26 @@ UNION ALL SELECT 'result:case:' || ESC(x.workflow) || '/' || ESC(x.case_id),
           JOIN cases c ON c.workflow = x.workflow AND c.case_id = x.case_id
           WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = x.workflow AND f.case_id = x.case_id)
 UNION ALL SELECT 'version:' || ESC(workflow) || '/' || ESC(case_id), to_jsonb(version), NULL::mz_timestamp
-          FROM assigned_version;
+          FROM assigned_version
+-- What `ctx.undo()` may undo for a case: the confirmed effects whose action
+-- declares an undo, that the case or a step or iteration child it still reaches
+-- owns, newest confirmed first. Compensating effects are never listed.
+UNION ALL SELECT 'undoable:' || ESC(x.workflow) || '/' || ESC(x.case_id),
+                 jsonb_agg(jsonb_build_object('effect_id', s.effect_id, 'action', s.action, 'args', s.args,
+                                              'result', s.result) ORDER BY s.at DESC, s.effect_id),
+                 NULL::mz_timestamp
+          FROM (SELECT DISTINCT workflow, case_id, ref FROM owned WHERE kind = 'effect'
+                UNION
+                SELECT DISTINCT a.anc_workflow, a.anc_case, o.ref
+                FROM ancestors a
+                JOIN derived_workflows d ON d.workflow = a.workflow AND d.parent = a.anc_workflow
+                JOIN owned o ON o.workflow = a.workflow AND o.case_id = a.case_id
+                WHERE o.kind = 'effect'
+                  AND substr(a.case_id, 1, length(a.anc_case) + 1) = a.anc_case || '/') x
+          JOIN effect_state s ON s.effect_id = x.ref
+          JOIN undo_actions u ON u.action = s.action
+          WHERE s.state = 'confirmed' AND s.compensates IS NULL
+          GROUP BY x.workflow, x.case_id;
 
 -- current_base plus race: keys. A race takes the raced key's value if it appeared
 -- before fire_at, else {"timed_out": true} once mz_now() reaches fire_at. A late

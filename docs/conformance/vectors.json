@@ -462,6 +462,7 @@
         "amount_cents": 30000
       },
       "issue": 0,
+      "compensates": null,
       "key": "[\"o-3\"]",
       "effect_id": "eed3f699a57e1fc2e9483d19c8611951"
     },
@@ -475,6 +476,7 @@
         "order_id": "o-3"
       },
       "issue": 0,
+      "compensates": null,
       "key": "[\"o-3\"]",
       "effect_id": "eed3f699a57e1fc2e9483d19c8611951"
     },
@@ -488,6 +490,7 @@
         "amount_cents": 30000
       },
       "issue": 1,
+      "compensates": null,
       "key": "[\"o-3\"]",
       "effect_id": "1c317c28252a4a449c4d57ac333229ac"
     },
@@ -504,6 +507,7 @@
         "body": "Hello"
       },
       "issue": 0,
+      "compensates": null,
       "key": "[\"case-3\",\"resolution\"]",
       "effect_id": "5caf2bd76730e29d9c841557701a1e74"
     },
@@ -520,8 +524,22 @@
         "memo": null
       },
       "issue": 0,
+      "compensates": null,
       "key": "[42,\"2026-11-05\"]",
       "effect_id": "2fbf1d5b01e584fcfdf820feac431166"
+    },
+    {
+      "action": "payments.reverse",
+      "key_fields": [
+        "order_id"
+      ],
+      "args": {
+        "order_id": "o-3"
+      },
+      "issue": 0,
+      "compensates": "0123456789abcdef0123456789abcdef",
+      "key": "[\"o-3\",\"0123456789abcdef0123456789abcdef\"]",
+      "effect_id": "1ff632441f181bdcfefe5d0cbb4ed295"
     }
   ],
   "keys": [
@@ -626,6 +644,14 @@
         "case-3"
       ],
       "key": "version:order_exception/case-3"
+    },
+    {
+      "kind": "undoable",
+      "components": [
+        "trip",
+        "t-1"
+      ],
+      "key": "undoable:trip/t-1"
     }
   ],
   "invalid_keys": [

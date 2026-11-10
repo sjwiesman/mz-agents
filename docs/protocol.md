@@ -231,6 +231,9 @@ version.
   different args. `hold` (the default) admits neither until an operator chooses.
   `first` admits the version whose `ready_at` is earliest, and the others are
   superseded.
+- An action's `undo`, when set, names the action that reverses its confirmed
+  effects. It must be an action of the same manifest. `ctx.undo()` declares it
+  with `compensates` set (§7.3), from the `undoable:` key (§6.2).
 - Actions and tools are global by name. Two endpoints that declare the same action
   must declare it identically (except `args_schema` descriptions). The runtime
   refuses a manifest that disagrees with the deployed declaration. *Not
@@ -455,6 +458,7 @@ change S5).
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `version:<wf>/<case>` | The assigned code version | No rollout row | runtime only |
+| `undoable:<wf>/<case>` | Array of `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case or by a step or iteration child it still reaches. Compensating effects are not listed | No such effect | `ctx.undo` |
 
 **Body input.** The SDK derives the body's input reads from its manifest, so the
 request carries no separate input field:
@@ -559,6 +563,7 @@ The answer value at `result:<fp>` is
 
 ```
 key       = JCS([args[f] for f in action.key])        -- the business key, as text
+key       = JCS([args[f] for f in action.key] + [compensates])   -- a compensating effect's key
 effect_id = H("effect", {"action": action, "key": key, "args": args, "issue": issue})
 idempotency_key = effect_id
 ```
@@ -568,8 +573,10 @@ idempotency_key = effect_id
   under one key are two versions, and the gate sees a conflict.
 - `issue` is 0, unless the body re-issues a failed or compensated effect
   (`ctx.act(..., reissue=e)`), which declares issue `e.issue + 1`.
-- `compensates`, when set, is the effect ID this effect undoes. It is not part of
-  the identity. When the compensating effect confirms, the runtime writes a
+- `compensates`, when set, is the effect ID this effect undoes. It is the last
+  element of the key, so it is part of the identity: each target gets its own
+  undo, with its own key and ID, even when the undo's args are equal. When the
+  compensating effect confirms, the runtime writes a
   `compensated` outbox row for the target in the same transaction. The target's
   key is then free, its outcome is `compensated` (carrying its original result),
   and its ID never runs again.

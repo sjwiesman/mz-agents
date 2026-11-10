@@ -46,6 +46,7 @@ from mz_agents.protocol.keys import (
     result_key,
     row_id_text,
     row_key,
+    undoable_key,
 )
 from mz_agents.protocol.models import (
     Approval,
@@ -349,6 +350,25 @@ class _Signal(Pending[Any]):
         return val[0]
 
 
+class _Undo(Pending[None]):
+    def __init__(self, ctx: Ctx) -> None:
+        super().__init__(ctx, "ctx.undo")
+
+    def _resolve(self, ctx: Ctx) -> None:
+        val = ctx._get(undoable_key(ctx.workflow.name, ctx.key))
+        for e in [] if val is _ABSENT else val:  # Newest confirmed first.
+            action = ctx._actions.get(e["action"])
+            if action is None or action.undo is None:
+                raise UsageError(f"effect {e['effect_id']} of {e['action']} has an undo, but this endpoint does "
+                                 f"not serve {e['action']} with undo=")
+            args = action.decode_args(e["args"])
+            if action.undo_args is not None:
+                args = action.undo_args(args, from_json(action.result_type, e["result"]))
+            handle = ctx.act(action.undo, args, compensates=e["effect_id"])
+            handle._awaited = True
+            handle._resolve(ctx)  # One at a time: waits here until this undo confirms.
+
+
 class _Child(Pending[Any]):
     def __init__(self, ctx: Ctx, workflow: str, case_id: str, input: Any, output: Any,
                  timeout: timedelta | None) -> None:
@@ -528,8 +548,9 @@ class Ctx:
     """
 
     def __init__(self, workflow: Workflow, request: InvokeRequest, allowed_children: Sequence[str],
-                 views: Collection[View[Any]] = ()) -> None:
+                 views: Collection[View[Any]] = (), actions: Mapping[str, Action[Any, Any]] | None = None) -> None:
         self.workflow = workflow
+        self._actions = dict(actions or {})
         self._views = set(views)
         self.key: str = request.case_id
         self.reason: str = request.reason
@@ -934,6 +955,30 @@ class Ctx:
         self._no_check("sleep")
         return _Sleep(self, name, when, None)
 
+    def undo(self) -> Pending[None]:
+        """Undoes this case's committed work: every confirmed effect, of this
+        body or of a step or iteration it still reaches, whose action declares
+        `undo=`, newest confirmed first. Each undo is declared only once the
+        newer ones have confirmed. Await it: it returns once every one has
+        confirmed, and raises EffectFailedError (or another EffectError) if
+        one does not.
+
+            try:
+                for name, booking in BOOK.items():
+                    refs[name] = await ctx.act(booking, Booking(trip_id=t.trip_id))
+            except EffectFailedError:   # also an undone booking, on a later run
+                await ctx.undo()
+                return None
+
+        An undone effect is `compensated`: awaiting it raises EffectUndoneError,
+        an EffectFailedError, so a saga that undoes on failure reaches
+        `ctx.undo()` again on every later run and finds nothing left to undo.
+        The undo's args are `undo_args(args, result)`, by default the effect's
+        own args. Raises UsageError if the endpoint does not serve the undone
+        action."""
+        self._no_check("undo")
+        return _Undo(self)
+
     def keep_open(self, duration: timedelta | None = None, *, until: datetime | None = None,
                   name: str = "watch") -> None:
         """Keeps the case reactive after the body returns, until `duration` has
@@ -1049,8 +1094,9 @@ class Ctx:
 
         `compensates=` names, by effect ID, an effect this one undoes. When this
         one confirms, that one becomes `compensated` and frees its key, and a
-        body that awaits it gets EffectUndoneError. A compensating effect is
-        never revisited or orphaned itself:
+        body that awaits it gets EffectUndoneError. The target is part of the
+        compensating effect's key and identity, so each effect gets its own
+        undo. A compensating effect is never revisited or orphaned itself:
 
             ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
 
@@ -1065,7 +1111,7 @@ class Ctx:
         missing = [f for f in action.key if f not in args_json]
         if missing:
             raise UsageError(f"{action.name}: args lack key fields {missing}")
-        key = effect_key(action.key, args_json)
+        key = effect_key(action.key, args_json, compensates)
         issue = 0
         if reissue is not None:
             if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):

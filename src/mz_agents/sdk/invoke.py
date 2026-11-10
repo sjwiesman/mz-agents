@@ -99,7 +99,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
     if request.code_version != endpoint.code_version:
         raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
 
-    ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views)
+    ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views, endpoint._actions)
     status, output, error = "done", None, None
     try:
         try:
