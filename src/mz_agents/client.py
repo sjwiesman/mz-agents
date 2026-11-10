@@ -3,23 +3,26 @@ approvals, read results, and pause or unblock effects. All of it is plain SQL
 against the engine schema, so any SQL client can do the same.
 
     with Client("postgresql://materialize@localhost:6875/materialize") as client:
-        client.start("assistant", "conv-1", {"user": "Dana"})
-        client.send("assistant", "conv-1", "message", {"text": "Hi"})
+        conv = client.start("assistant", "conv-1", {"user": "Dana"})
+        conv.send("message", {"text": "Hi"})
         for req in client.approvals("refunds"):
             client.respond(req, "approved", approver="ann", shown=req.show)
-        print(client.result("assistant", "conv-1"))
+        print(conv.result(timedelta(seconds=30)))
 
-Every write is visible to the runtime as soon as Materialize ingests it. None
-of these calls waits for the workflow to react.
+Every write is visible to the runtime as soon as Materialize ingests it. Only
+`CaseHandle.result` waits for the workflow to react.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Literal
+import time
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any, Literal, Protocol
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg import sql
+from psycopg.rows import dict_row, tuple_row
 
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.protocol import wire
@@ -66,6 +69,49 @@ class ApprovalRequest:
     fingerprint: str
     show: Any
     material: Any
+
+
+class _Cases(Protocol):
+    def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None: ...
+
+    def cancel(self, workflow: Workflow | str, case_id: str) -> None: ...
+
+    def _await_result(self, workflow: str, case_id: str, timeout: timedelta | None) -> CaseResult: ...
+
+
+@dataclass(frozen=True)
+class CaseHandle:
+    """One case, from `Client.start`, `Client.case` or `Simulation.start`.
+
+        handle = client.start("assistant", "conv-1", {"user": "Dana"})
+        handle.send("message", {"text": "Hi"})
+        print(handle.result(timedelta(seconds=30)).output)
+
+    A handle is only a name for the case: making one writes nothing, and a
+    handle for a case that does not exist waits until it does.
+    """
+
+    workflow: str
+    case_id: str
+    _cases: _Cases = field(repr=False, compare=False)
+
+    def result(self, timeout: timedelta | None = None) -> CaseResult:
+        """Waits until the case has a result and returns it, or raises TimeoutError
+        after `timeout` of real time (None waits for as long as it takes).
+
+        A "failed" result is returned as soon as the case's latest run fails,
+        and is not final (see CaseResult). Under a Simulation the timeout is not
+        scaled, and the Simulation settles while it waits."""
+        return self._cases._await_result(self.workflow, self.case_id, timeout)
+
+    def send(self, name: str, payload: Any = None) -> None:
+        """Sends an event to the case, as `Client.send`."""
+        self._cases.send(self.workflow, self.case_id, name, payload)
+
+    def cancel(self) -> None:
+        """Cancels the case, as `Client.cancel`. It applies only to a case started
+        with `start`: a case from a relation is cancelled by deleting its row."""
+        self._cases.cancel(self.workflow, self.case_id)
 
 
 APPROVAL_COLUMNS = "workflow, case_id, step, name, queue, fingerprint, show, material"
@@ -115,19 +161,27 @@ class Client:
     def __exit__(self, *exc: Any) -> None:
         self.close()
 
-    def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> None:
+    def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> CaseHandle:
         """Starts the case `case_id` of a workflow whose cases come from code (one
-        without `wf.cases`). `input` (any JSON-able value, or None for no input)
-        is the first step's input. Raises ValueError for an empty case_id.
+        without `wf.cases`) and returns its handle. `input` (any JSON-able value,
+        or None for no input) is the first step's input. Raises ValueError for an
+        empty case_id.
 
         To start a case of a workflow with a case relation, insert a row into
-        that relation instead."""
+        that relation instead, and use `case` for its handle."""
         check_case_id(case_id)
         # None is SQL NULL, so the case has no input key at all, rather than one holding JSON null.
         self.conn.execute("INSERT INTO started (workflow, case_id, input, at) VALUES (%s, %s, %s::jsonb, "
                           "%s::text::mz_timestamp)",
                           [name_of(workflow), case_id, None if input is None else wire.dumps(to_json(input)),
                            self._now()])
+        return CaseHandle(name_of(workflow), case_id, self)
+
+    def case(self, workflow: Workflow | str, case_id: str) -> CaseHandle:
+        """The handle of an existing case, however it was started. Raises ValueError
+        for an empty case_id."""
+        check_case_id(case_id)
+        return CaseHandle(name_of(workflow), case_id, self)
 
     def cancel(self, workflow: Workflow | str, case_id: str) -> None:
         """Cancels a running case started with `start`. A case from a relation is
@@ -159,6 +213,39 @@ class Client:
         row = self.conn.execute("SELECT status, output, error FROM case_results WHERE workflow = %s AND case_id = %s",
                                 [name_of(workflow), case_id]).fetchone()
         return None if row is None else CaseResult(**row)
+
+    def _await_result(self, workflow: str, case_id: str, timeout: timedelta | None) -> CaseResult:
+        """Follows the case's row of `case_results` with one SUBSCRIBE, so waiting
+        costs one dataflow however long it takes. The timeout is real time on
+        this process's clock, independent of the logical time rows carry."""
+        deadline = None if timeout is None else time.monotonic() + timeout.total_seconds()
+        select = sql.SQL("SUBSCRIBE (SELECT status, output, error FROM case_results "
+                         "WHERE workflow = {} AND case_id = {})").format(sql.Literal(workflow), sql.Literal(case_id))
+        counts: dict[str, int] = {}
+        results: dict[str, CaseResult] = {}
+        with self.conn.transaction(), self.conn.cursor(row_factory=tuple_row) as cur:
+            cur.execute(sql.SQL("DECLARE handle_result CURSOR FOR {}").format(select))
+            while True:
+                if deadline is None:
+                    wait = "FETCH 1 handle_result"
+                else:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError(f"case {workflow}/{case_id} has no result after {timeout}")
+                    wait = f"FETCH 1 handle_result WITH (timeout = '{max(1, int(left * 1000))}ms')"
+                # FETCH ALL waits out its whole timeout, so wait for one row, then take what else is there.
+                fetched = cur.execute(wait).fetchall()
+                if fetched:
+                    fetched += cur.execute("FETCH ALL handle_result WITH (timeout = '0s')").fetchall()
+                for _, diff, status, output, error in fetched:
+                    key = wire.dumps([status, output, error])
+                    results[key] = CaseResult(status, output, error)
+                    counts[key] = counts.get(key, 0) + int(diff)
+                # A case has at most one result at a time. A fetch may end between the retraction of a
+                # failed result and the insertion of its done result, so a done result wins.
+                found = sorted((results[k] for k, n in counts.items() if n > 0), key=lambda r: r.status != "done")
+                if found:
+                    return found[0]
 
     def approvals(self, queue: str | None = None) -> list[ApprovalRequest]:
         """The open approval requests, of every queue or of `queue`, in no particular

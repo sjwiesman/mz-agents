@@ -171,6 +171,32 @@ def test_sleep(sim: Simulation) -> None:
     assert sim.result(napper, "n-1") == CaseResult("done", "rested")
 
 
+def test_handle_result_waits(sim: Simulation) -> None:
+    """`result(timeout)` waits for the case to finish, through a Simulation
+    (which settles while it waits) and through a Client."""
+    assert sim.start(napper, "h-1").result(timedelta(seconds=30)) == CaseResult("done", "rested")
+    assert sim.client.start(napper, "h-2").result(timedelta(seconds=30)) == CaseResult("done", "rested")
+    assert sim.client.case(napper, "h-1").result(timedelta(seconds=5)) == CaseResult("done", "rested")
+
+
+def test_handle_result_times_out(sim: Simulation) -> None:
+    for handle in (sim.start(napper, "h-3"), sim.client.start(napper, "h-4")):
+        began = time.monotonic()
+        with pytest.raises(TimeoutError):
+            handle.result(timedelta(milliseconds=300))
+        assert time.monotonic() - began < 5
+
+
+def test_handle_send_and_cancel(sim: Simulation) -> None:
+    handle = sim.start(napper, "h-5")
+    assert (handle.workflow, handle.case_id) == ("napper", "h-5")
+    handle.send("poke", {"n": 1})
+    handle.cancel()
+    sim.advance(timedelta(hours=1))
+    assert sim.result(napper, "h-5") is None
+    assert sim._query("SELECT name, payload FROM events WHERE case_id = 'h-5'") == [("poke", {"n": 1})]
+
+
 def test_sleep_until_moves_with_its_data(sim: Simulation) -> None:
     """A re-run that computes a different time moves the deadline, unlike `sleep`."""
     far = 4_102_444_800_000  # 2100-01-01

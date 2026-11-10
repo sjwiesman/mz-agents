@@ -50,6 +50,7 @@ from mz_agents.client import (
     APPROVAL_COLUMNS,
     Client,
     ApprovalRequest,
+    CaseHandle,
     CaseResult,
     Response,
     check_case_id,
@@ -457,11 +458,26 @@ class Simulation:
             raise ValueError(f"{workflow.name} has no case relation")
         return Table(self, view)
 
-    def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> None:
-        """Starts a case of a workflow whose cases come from code (as Client.start)."""
+    def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> CaseHandle:
+        """Starts a case of a workflow whose cases come from code and returns its
+        handle (as Client.start). The handle's `result(timeout)` settles while
+        it waits.
+
+            assert sim.start(napper, "n-1").result(timedelta(seconds=10)).output == "rested"
+        """
         check_case_id(case_id)
         self._sql("INSERT INTO started VALUES (%s, %s, %s, %s::text::mz_timestamp)",
                   [name_of(workflow), case_id, None if input is None else Jsonb(to_json(input)), str(self._now())])
+        return CaseHandle(name_of(workflow), case_id, self)
+
+    def case(self, workflow: Workflow | str, case_id: str) -> CaseHandle:
+        """The handle of an existing case, however it was started (as Client.case)."""
+        check_case_id(case_id)
+        return CaseHandle(name_of(workflow), case_id, self)
+
+    def cancel(self, workflow: Workflow | str, case_id: str) -> None:
+        """Cancels a case started with `start` (as Client.cancel)."""
+        self._sql("DELETE FROM started WHERE workflow = %s AND case_id = %s", [name_of(workflow), case_id])
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event to a case (as Client.send)."""
@@ -529,6 +545,19 @@ class Simulation:
         rows = self._query("SELECT status, output, error FROM case_results WHERE workflow = %s AND case_id = %s",
                            [name_of(workflow), case_id])
         return CaseResult(*rows[0]) if rows else None
+
+    def _await_result(self, workflow: str, case_id: str, timeout: timedelta | None) -> CaseResult:
+        """Settles, then checks for a result, until there is one. Timers fall due as
+        real time passes, so waiting also gets the case past its sleeps."""
+        deadline = None if timeout is None else time.monotonic() + timeout.total_seconds()
+        while True:
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                raise TimeoutError(f"case {workflow}/{case_id} has no result after {timeout}")
+            self.settle(timedelta(seconds=30) if left is None else timedelta(seconds=left))
+            if (res := self.result(workflow, case_id)) is not None:
+                return res
+            time.sleep(0.02)
 
     def output(self, workflow: Workflow | str, case_id: str, step: str) -> Any:
         """The output of the latest done run of one step of a case, as JSON, or None
