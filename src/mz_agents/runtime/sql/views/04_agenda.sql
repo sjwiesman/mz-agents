@@ -1,13 +1,5 @@
--- What needs a run next: check verdicts, cases ready to seal, and `due`, the
--- runtime's work queue.
-
--- Effects whose hold_while check returned false on current data. Fails closed:
--- an effect whose check has not run, failed, or is being re-evaluated is held.
-CREATE VIEW hold_clear AS
-SELECT l.case_id AS effect_id
-FROM latest l
-WHERE l.workflow LIKE 'hold:%' AND l.status = 'done' AND l.output = 'false'::jsonb
-  AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
+-- What needs a run next: cases ready to seal, and `due`, the runtime's work
+-- queue.
 
 -- Finishing runs that may seal their case: the latest run of a settled case,
 -- done and valid. `scope` is the seal to write: `step` for

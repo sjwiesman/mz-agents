@@ -7,7 +7,10 @@ DELETE FROM intents WHERE run_id IN (SELECT run_id FROM stale_runs);
 DELETE FROM runs    WHERE run_id IN (SELECT run_id FROM stale_runs);
 
 -- Results replaced by a newer result for the same call.
-DELETE FROM results WHERE (fingerprint, at) IN (SELECT fingerprint, at FROM stale_results);
+DELETE FROM results WHERE (fingerprint, at) IN (
+    SELECT r.fingerprint, r.at
+    FROM results r
+    WHERE EXISTS (SELECT FROM results n WHERE n.fingerprint = r.fingerprint AND n.at > r.at));
 
 -- Reads of finished cases' latest runs, and their children once case-sealed,
 -- after every effect they declare has its key claimed. Effect intents stay:

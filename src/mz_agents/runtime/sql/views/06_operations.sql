@@ -1,5 +1,5 @@
 -- Views for operators and maintenance: orphaned and stuck effects, open calls,
--- the approval queue, superseded runs and results, and each case's result.
+-- the approval queue, superseded and retired runs, and each case's result.
 
 -- Effects past the gate that no live case declares or holds anymore. An effect
 -- that compensates another is never an orphan. An orphan whose action declares
@@ -24,21 +24,20 @@ FROM effect_state
 WHERE state IN ('admitted', 'attempting')
   AND mz_now() >= at::timestamptz + INTERVAL '5 minutes';
 
--- The `result:` keys live runs await: read directly, or raced by a timeout
--- that has not resolved.
-CREATE VIEW awaited_results AS
-SELECT DISTINCT key
-FROM live_intents
-WHERE kind = 'read' AND key LIKE 'result:%'
-UNION
-SELECT DISTINCT i.ref
-FROM live_intents i
-WHERE i.kind = 'read' AND i.key LIKE 'race:%' AND i.ref LIKE 'result:%'
-  AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.key);
-
 -- Model and tool requests a live run awaits that have no result, or whose
--- result has expired.
+-- result has expired. `awaited_results` is the `result:` keys live runs await:
+-- read directly, or raced by a timeout that has not resolved.
 CREATE VIEW open_calls AS
+WITH awaited_results AS (
+    SELECT DISTINCT key
+    FROM live_intents
+    WHERE kind = 'read' AND key LIKE 'result:%'
+    UNION
+    SELECT DISTINCT i.ref
+    FROM live_intents i
+    WHERE i.kind = 'read' AND i.key LIKE 'race:%' AND i.ref LIKE 'result:%'
+      AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.key)
+)
 SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text AS request, c.code_version
 FROM requests c
 WHERE c.kind IN ('model', 'tool')
@@ -113,14 +112,6 @@ WHERE EXISTS (SELECT FROM runs n
             AND NOT EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action));
 
 CREATE DEFAULT INDEX ON stale_runs;
-
--- Results with a newer result for the same fingerprint.
-CREATE VIEW stale_results AS
-SELECT r.fingerprint, r.at
-FROM results r
-WHERE EXISTS (SELECT FROM results n WHERE n.fingerprint = r.fingerprint AND n.at > r.at);
-
-CREATE DEFAULT INDEX ON stale_results;
 
 -- Latest runs of finished cases with nothing left to admit: every effect they
 -- declare has its key claimed, or was compensated.

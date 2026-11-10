@@ -364,3 +364,17 @@ A cell is `(workflow, case_id)`. Nothing in the engine is finer than a case.
   deletes them.
 - `Client.start`, `send` and `cancel`, the `Simulation` methods of those names
   and `mz-agents cancel` write them. `describe` reads `cancel` rows.
+
+### D16. Single-use views fold into their reader (done)
+
+A view that one other view reads, and that no runtime, client or test query
+names, is a CTE or subquery of its reader. Nothing it computes changes.
+
+- `over_budget` holds `spend`, `rate_use` and `value_use`, which were
+  `budget_spend`, `budget_rate_use` and `budget_value_use`.
+- `blocked_commits` holds `hold_clear`, `effect_status` holds `compensating`,
+  `open_calls` holds `awaited_results`, `held` counts the wanted keys itself, and
+  the approval arm of `current_base` picks each approver's latest answer itself
+  (`valid_responses`).
+- The maintenance delete of superseded results is its own query, so
+  `stale_results` and its index are gone.

@@ -19,22 +19,22 @@ SELECT DISTINCT action, key
 FROM effect_state s
 WHERE state NOT IN ('released', 'compensated');
 
--- Effects being compensated: a live run declares an effect that compensates
--- them, which has not failed, or one is in flight.
-CREATE VIEW compensating AS
-SELECT DISTINCT i.val ->> 'compensates' AS effect_id
-FROM live_intents i
-WHERE i.kind = 'effect' AND i.val ->> 'compensates' IS NOT NULL
-  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state IN ('failed', 'unknown'))
-UNION
-SELECT compensates
-FROM effect_state
-WHERE compensates IS NOT NULL AND state IN ('admitted', 'attempting');
-
 -- An emitted version that never got its key, because another version holds
--- it, is superseded, unless the holder is being compensated: then it waits for
--- the key. A released effect has no status: it never ran.
+-- it, is superseded, unless the holder is being compensated (`compensating`: a
+-- live run declares an effect that compensates it, which has not failed, or one
+-- is in flight). Then it waits for the key. A released effect has no status: it
+-- never ran.
 CREATE VIEW effect_status AS
+WITH compensating AS (
+    SELECT DISTINCT i.val ->> 'compensates' AS effect_id
+    FROM live_intents i
+    WHERE i.kind = 'effect' AND i.val ->> 'compensates' IS NOT NULL
+      AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state IN ('failed', 'unknown'))
+    UNION
+    SELECT compensates
+    FROM effect_state
+    WHERE compensates IS NOT NULL AND state IN ('admitted', 'attempting')
+)
 SELECT effect_id, state
 FROM effect_state
 WHERE state <> 'released'
@@ -48,14 +48,6 @@ WHERE i.kind = 'effect'
                   JOIN compensating x ON x.effect_id = h.effect_id
                   WHERE h.action = i.val ->> 'action' AND h.key = i.val ->> 'key'
                     AND h.state NOT IN ('released', 'compensated'));
-
--- Each approver's latest answer per request. The fingerprint covers the material
--- fields, so an answer binds to exactly what the reviewer approved, and a request
--- whose material changes is a new request with no answer.
-CREATE VIEW valid_responses AS
-SELECT DISTINCT ON (fingerprint, approver) *
-FROM approval_responses
-ORDER BY fingerprint, approver, at DESC;
 
 -- The newest rollout row of each workflow.
 CREATE VIEW rollouts AS
@@ -132,12 +124,19 @@ UNION ALL SELECT 'result:' || r.fingerprint,
           FROM latest_results r
           LEFT JOIN (SELECT DISTINCT fingerprint, request ->> 'digest' AS digest FROM requests
                      WHERE kind IN ('model', 'tool') AND request ? 'digest') q USING (fingerprint)
+-- An approval's answer: the newest of each approver's latest answers. The
+-- fingerprint covers the material fields, so an answer binds to exactly what
+-- the reviewer approved, and a request whose material changes is a new request
+-- with no answer.
 UNION ALL SELECT 'result:' || r.fingerprint,
                  jsonb_build_object('result', jsonb_build_object('outcome', r.outcome, 'note', r.note,
                                                                  'approver', r.approver, 'edited', r.edited),
                                     'error', NULL),
                  r.at
-          FROM (SELECT DISTINCT ON (fingerprint) * FROM valid_responses ORDER BY fingerprint, at DESC) r
+          FROM (SELECT DISTINCT ON (fingerprint) *
+                FROM (SELECT DISTINCT ON (fingerprint, approver) * FROM approval_responses
+                      ORDER BY fingerprint, approver, at DESC) v
+                ORDER BY fingerprint, at DESC) r
 UNION ALL SELECT DISTINCT i.key, jsonb_build_object('fired_at', i.fire_at), i.fire_at
           FROM live_intents i
           WHERE i.kind = 'read' AND i.key LIKE 'after:%' AND mz_now() >= i.fire_at

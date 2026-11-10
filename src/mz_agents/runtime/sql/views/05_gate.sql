@@ -20,11 +20,6 @@ WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state = 'compensated')
 GROUP BY i.ref, i.val ->> 'action', i.val ->> 'key', i.val -> 'args';
 
-CREATE VIEW wanted AS
-SELECT action, key, count(*) AS versions, sum(emitters) AS emitters
-FROM versions
-GROUP BY action, key;
-
 -- The versions that may take their key, before any gate predicate: the version
 -- an operator chose most recently, when the key has a resolution. Otherwise,
 -- for an action with on_conflict "first", the version whose settle window ends
@@ -44,43 +39,42 @@ WHERE CASE
     ELSE true
 END;
 
--- Budget spend: effects admitted and not released, with when they were first
--- admitted and what they spent. Usage windows are temporal filters, so held
--- effects drain on their own as old spend leaves the window.
-CREATE VIEW budget_spend AS
-SELECT a.effect_id, a.action, a.admitted_at, v.value
-FROM (SELECT effect_id, action, min(at) AS admitted_at FROM outbox WHERE state = 'admitted'
-      GROUP BY effect_id, action) a
-JOIN effect_state s USING (effect_id)
-LEFT JOIN (SELECT ref, max((val ->> 'value')::numeric) AS value FROM intents WHERE kind = 'effect'
-           GROUP BY ref) v ON v.ref = a.effect_id
-WHERE s.state <> 'released';
-
-CREATE VIEW budget_rate_use AS
-SELECT u.action, u.effect_id
-FROM budget_spend u
-JOIN budgets b USING (action)
-WHERE b.rate_count IS NOT NULL
-  AND mz_now() < u.admitted_at::timestamptz + b.rate_ms * INTERVAL '1 millisecond';
-
-CREATE VIEW budget_value_use AS
-SELECT u.action, u.effect_id, coalesce(u.value, 0) AS value
-FROM budget_spend u
-JOIN budgets b USING (action)
-WHERE b.value_limit IS NOT NULL
-  AND mz_now() < u.admitted_at::timestamptz + b.value_ms * INTERVAL '1 millisecond';
-
--- Candidates whose admission would exceed a budget. Usage excludes the effect
--- itself, so the admission recheck (which sees its own reservation) agrees.
+-- Candidates whose admission would exceed a budget. `spend` is the effects
+-- admitted and not released, with when they were first admitted and what they
+-- spent. Usage windows (`rate_use`, `value_use`) are temporal filters, so held
+-- effects drain on their own as old spend leaves the window. Usage excludes the
+-- effect itself, so the admission recheck (which sees its own reservation)
+-- agrees.
 CREATE VIEW over_budget AS
+WITH spend AS (
+    SELECT a.effect_id, a.action, a.admitted_at, v.value
+    FROM (SELECT effect_id, action, min(at) AS admitted_at FROM outbox WHERE state = 'admitted'
+          GROUP BY effect_id, action) a
+    JOIN effect_state s USING (effect_id)
+    LEFT JOIN (SELECT ref, max((val ->> 'value')::numeric) AS value FROM intents WHERE kind = 'effect'
+               GROUP BY ref) v ON v.ref = a.effect_id
+    WHERE s.state <> 'released'
+), rate_use AS (
+    SELECT u.action, u.effect_id
+    FROM spend u
+    JOIN budgets b USING (action)
+    WHERE b.rate_count IS NOT NULL
+      AND mz_now() < u.admitted_at::timestamptz + b.rate_ms * INTERVAL '1 millisecond'
+), value_use AS (
+    SELECT u.action, u.effect_id, coalesce(u.value, 0) AS value
+    FROM spend u
+    JOIN budgets b USING (action)
+    WHERE b.value_limit IS NOT NULL
+      AND mz_now() < u.admitted_at::timestamptz + b.value_ms * INTERVAL '1 millisecond'
+)
 SELECT c.effect_id
 FROM candidates c
 JOIN budgets b ON b.action = c.action
 WHERE (b.rate_count IS NOT NULL
-       AND (SELECT count(*) FROM budget_rate_use u
+       AND (SELECT count(*) FROM rate_use u
             WHERE u.action = c.action AND u.effect_id <> c.effect_id) >= b.rate_count)
    OR (b.value_limit IS NOT NULL
-       AND coalesce((SELECT sum(u.value) FROM budget_value_use u
+       AND coalesce((SELECT sum(u.value) FROM value_use u
                      WHERE u.action = c.action AND u.effect_id <> c.effect_id), 0)
            + coalesce(c.value, 0) > b.value_limit);
 
@@ -98,7 +92,16 @@ WHERE o.kind = 'effect'
 -- Candidates a gate predicate stops from committing, each with why: a conflict
 -- with another candidate of its key, a pause, a hold_while check that has not
 -- cleared it, or a budget it would exceed. An effect may appear once per reason.
+-- `hold_clear` is the effects whose check returned false on current data. It
+-- fails closed: an effect whose check has not run, failed, or is being
+-- re-evaluated is held.
 CREATE VIEW blocked_commits AS
+WITH hold_clear AS (
+    SELECT l.case_id AS effect_id
+    FROM latest l
+    WHERE l.workflow LIKE 'hold:%' AND l.status = 'done' AND l.output = 'false'::jsonb
+      AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
+)
 SELECT c.effect_id, 'conflict' AS why
 FROM candidates c
 WHERE EXISTS (SELECT FROM candidates o WHERE o.action = c.action AND o.key = c.key AND o.effect_id <> c.effect_id)
@@ -145,9 +148,9 @@ FROM candidates c
 JOIN blocked_commits b ON b.effect_id = c.effect_id AND b.why = 'conflict'
 WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = c.action AND k.key = c.key);
 
--- Every unclaimed wanted key with the first reason it is not admitted: no
--- candidate left, a re-deciding owner, then the reasons in `blocked_commits`,
--- else its settle window.
+-- Every unclaimed wanted key (a key some version wants) with the first reason
+-- it is not admitted: no candidate left, a re-deciding owner, then the reasons
+-- in `blocked_commits`, else its settle window.
 CREATE VIEW held AS
 SELECT w.action, w.key, w.versions, w.emitters,
        CASE WHEN NOT EXISTS (SELECT FROM candidates c WHERE c.action = w.action AND c.key = w.key)
@@ -160,5 +163,7 @@ SELECT w.action, w.key, w.versions, w.emitters,
                  WHERE c.action = w.action AND c.key = w.key),
                 'settling')
        END AS why
-FROM wanted w
+FROM (SELECT action, key, count(*) AS versions, sum(emitters) AS emitters
+      FROM versions
+      GROUP BY action, key) w
 WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = w.action AND k.key = w.key);
