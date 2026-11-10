@@ -62,7 +62,7 @@ def idem(args: Args, idempotency_key: str) -> None: ...
 def once(args: Args, idempotency_key: str) -> None: ...
 
 
-@action("t.ping", key=("id",), budget=Budget(rate=Rate(2, per=timedelta(hours=1))))
+@action("t.ping", key=("id",), budget=Budget(rate=Rate(2, per=timedelta(hours=2))))
 def ping(args: Args, idempotency_key: str) -> None: ...
 
 
@@ -310,6 +310,28 @@ def test_tool_transport_faults_are_retried(sim: Simulation) -> None:
     assert output(sim, "tool-503") == "answer for tool-503"
 
 
+def test_tool_error_retries_after_expiry(sim: Simulation) -> None:
+    """A tool's error result expires after error_retry. The call opens again, and
+    the step re-runs on the new answer."""
+    down = {"tool-expiry"}
+
+    def answer(key: str) -> str:
+        if key in down:
+            raise PermanentError("down")
+        return f"answer for {key}"
+
+    sim.tool(lookup).returns(answer)
+    try:
+        start(sim, "tool-expiry", "tool")
+        sim.settle()
+        assert sim.result(wf, "tool-expiry").status == "failed"
+        down.clear()
+        sim.advance(timedelta(minutes=6))
+        assert output(sim, "tool-expiry") == "answer for tool-expiry"
+    finally:
+        sim.tool(lookup).returns(lambda key: f"answer for {key}")
+
+
 def test_rate_and_value_budgets(sim: Simulation) -> None:
     """Over budget, an effect waits until spend leaves the window."""
     for i in range(3):
@@ -320,7 +342,7 @@ def test_rate_and_value_budgets(sim: Simulation) -> None:
         return sum(e["status"] == "confirmed" for e in sim.effects(a))
     assert (admitted(ping), admitted(pay)) == (2, 2)
 
-    sim.advance(timedelta(hours=1))  # The rate window passes. The value window (a day) does not.
+    sim.advance(timedelta(hours=2))  # The rate window passes. The value window (a day) does not.
     assert (admitted(ping), admitted(pay)) == (3, 2)
 
 

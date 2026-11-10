@@ -75,20 +75,18 @@ async def _confirm(conn: psycopg.AsyncConnection, eff: dict, result: Any, owner:
                           "compensated", owner, result=None if original is None else wire.loads(original), at=at)
 
 
-# The longest a runtime waits, after releasing a reservation another runtime contended, before the key can be
-# offered to it again. Random, so two runtimes that keep reserving one key at once stop colliding.
-CONTENTION_JITTER = 0.2
+# After releasing a reservation that another runtime's reservation contended, a runtime waits before its key
+# can be offered to it again. The runtime with the smallest owner among the contenders retries at once. The
+# others wait a random time up to CONTENTION_BACKOFF seconds, doubling with each consecutive contention on the
+# key, capped at CONTENTION_CAP. So two runtimes that reserve one key at once soon stop colliding.
+CONTENTION_BACKOFF = 0.5
+CONTENTION_CAP = 8.0
 
-_RECHECK_SQL = (
-    "SELECT EXISTS (SELECT FROM admissible WHERE effect_id = %(eid)s), "
-    "EXISTS (SELECT FROM key_holders WHERE action = %(action)s AND key = %(key)s "
-    "AND (effect_id <> %(eid)s OR owner IS DISTINCT FROM %(owner)s))"
-)
-
-_ELIGIBLE_SQL = (
-    "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible "
-    "WHERE action = %s AND key = %s ORDER BY effect_id LIMIT 1"
-)
+# Each query is a lookup in one index, which Materialize answers without building a dataflow.
+_ADMISSIBLE_SQL = "SELECT 1 FROM admissible WHERE effect_id = %s"
+_HOLDERS_SQL = "SELECT effect_id, owner, state FROM key_holders WHERE action = %s AND key = %s"
+_ELIGIBLE_SQL = "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE action = %s AND key = %s"
+_ATTEMPTS_SQL = "SELECT at::text FROM outbox WHERE effect_id = %s AND state = 'attempting'"
 
 
 def _effect(row: tuple) -> dict:
@@ -106,6 +104,7 @@ class Effects:
         self.owner = owner
         self._budget_locks: dict[str, asyncio.Lock] = {}
         self._live: set[str] = set()  # Effects a task of this runtime is admitting or executing.
+        self._contended: dict[tuple[str, str], int] = {}  # Consecutive contended reservations per key.
 
     async def handle(self, row: tuple) -> None:
         """Admits and executes the effect `eligible` now offers for the (action, key) of `row`, a row
@@ -118,7 +117,7 @@ class Effects:
         _, action, key, *_ = row
         async with self.pool.connection() as conn:
             cur = await conn.execute(_ELIGIBLE_SQL, [action, key])
-            fresh = await cur.fetchone()
+            fresh = min(await cur.fetchall(), default=None)
             if fresh is None or fresh[0] in self._live:
                 return
             self._live.add(fresh[0])
@@ -135,26 +134,34 @@ class Effects:
         lock = self._budget_locks.setdefault(eff["action"], asyncio.Lock()) if decl.budget else _NO_LOCK
         async with lock:
             await _outbox(conn, eff, "admitted", self.owner)  # Reserve: claims (action, key).
-            admissible, contended = await self._recheck(conn, eff)
-            if not admissible or contended:
+            admissible, others = await self._recheck(conn, eff)
+            if not admissible or others:
                 await _outbox(conn, eff, "released", self.owner)
                 why = "another reservation or holder of its key" if admissible else "invalidated before admission"
                 log.info("effect %s %s released: %s", eff["action"], eff["key"], why)
-        if not admissible or contended:
-            if contended:
-                await asyncio.sleep(random.uniform(0, CONTENTION_JITTER))
+        k = (eff["action"], eff["key"])
+        rivals = [owner or "" for state, owner in others if state == "admitted"]
+        if rivals:
+            n = self._contended[k] = self._contended.get(k, 0) + 1
+            if self.owner > min(rivals):
+                await asyncio.sleep(random.uniform(0, min(CONTENTION_BACKOFF * 2 ** (n - 1), CONTENTION_CAP)))
+            return
+        self._contended.pop(k, None)
+        if not admissible or others:
             return
         log.info("effect %s %s admitted", eff["action"], eff["key"])
         await self.execute(conn, eff)
 
-    async def _recheck(self, conn: psycopg.AsyncConnection, eff: dict) -> tuple[bool, bool]:
-        """Whether `eff` is admissible, and whether anything other than this runtime's reservation of it
-        reserves or holds its key. Read strictly after the reservation, so it sees every invalidation and
-        reservation committed before it."""
-        cur = await conn.execute(_RECHECK_SQL, {"eid": eff["effect_id"], "action": eff["action"],
-                                                "key": eff["key"], "owner": self.owner})
-        admissible, contended = await cur.fetchone()
-        return admissible, contended
+    async def _recheck(self, conn: psycopg.AsyncConnection, eff: dict) -> tuple[bool, set[tuple[str, str | None]]]:
+        """Whether `eff` is admissible, and the (state, owner) of everything other than this runtime's
+        reservation of it that reserves or holds its key. Read strictly after the reservation, so it sees every
+        invalidation and reservation committed before it."""
+        cur = await conn.execute(_ADMISSIBLE_SQL, [eff["effect_id"]])
+        admissible = await cur.fetchone() is not None
+        cur = await conn.execute(_HOLDERS_SQL, [eff["action"], eff["key"]])
+        others = {(state, owner) for effect_id, owner, state in await cur.fetchall()
+                  if (effect_id, owner) != (eff["effect_id"], self.owner)}
+        return admissible, others
 
     async def execute(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
         """Calls the action for an admitted effect until it reaches a final outbox state.
@@ -170,10 +177,9 @@ class Effects:
         resumes the effect like any other `attempting` one."""
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
-        cur = await conn.execute("SELECT min(at)::text, count(*) FROM outbox "
-                                 "WHERE effect_id = %s AND state = 'attempting'", [eff["effect_id"]])
-        first_text, attempt = await cur.fetchone()
-        first = None if first_text is None else int(first_text)
+        cur = await conn.execute(_ATTEMPTS_SQL, [eff["effect_id"]])
+        made = [int(at) for (at,) in await cur.fetchall()]
+        first, attempt = min(made, default=None), len(made)
         uncertain = attempt > 0
         last, error = ("unknown", "runtime restarted mid-attempt") if attempt else (None, None)
         while True:

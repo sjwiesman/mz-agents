@@ -17,17 +17,18 @@ import logging
 
 import psycopg
 
-from mz_agents.runtime.db import Pool
+from mz_agents.runtime.db import Pool, logical_now
 
 log = logging.getLogger("mz_agents.runtime")
 
 
 async def _seal(conn: psycopg.AsyncConnection, workflow: str, case_id: str, run_id: str, output: str | None,
                 input: str | None, state: str, owner: str) -> None:
+    at = await logical_now(conn)
     await conn.execute(
         "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) "
-        "VALUES (%s, %s, '', %s, %s::jsonb, %s::jsonb, %s, %s, now())",
-        [workflow, case_id, run_id, output, input, state, owner])
+        "VALUES (%s, %s, '', %s, %s::jsonb, %s::jsonb, %s, %s, %s::text::mz_timestamp)",
+        [workflow, case_id, run_id, output, input, state, owner, str(at)])
 
 
 class Sealer:

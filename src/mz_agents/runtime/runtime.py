@@ -37,9 +37,10 @@ log = logging.getLogger("mz_agents.runtime")
 @dataclass
 class RuntimeConfig:
     """`concurrency` caps in-flight handlers per work queue. `max_rounds` and `max_hold` (seconds) bound one
-    invocation's read transaction. `maintenance_every` of None
-    disables the maintenance timer. Every `sweep`, effects in `stuck_effects` that no task of this runtime is
-    working on are recovered."""
+    invocation's read transaction, and `max_keys` the distinct keys it may learn. `maintenance_every` of None
+    disables the maintenance timer. Every `sweep`, effects in `stuck_effects` that no task of this runtime
+    is working on are recovered. A model or tool error result expires after `error_retry`, and the call
+    opens again while a run still awaits it."""
 
     url: str
     endpoints: Sequence[EndpointClient]
@@ -50,6 +51,8 @@ class RuntimeConfig:
     max_hold: float = 5.0
     maintenance_every: timedelta | None = timedelta(minutes=5)
     sweep: timedelta = timedelta(seconds=60)
+    error_retry: timedelta = timedelta(minutes=5)
+    max_keys: int = 10_000
     deploy: bool = False  # Deploy the engine from the endpoints' manifests on start.
     extra: dict = field(default_factory=dict)
 
@@ -85,8 +88,8 @@ class Runtime:
         await sealer.recover()
 
         invoker = Invoker(self.db, self.pool, self.registry, self.models, max_rounds=cfg.max_rounds,
-                          max_hold=cfg.max_hold, owner=self.owner)
-        caller = Caller(self.pool, self.registry, self.models)
+                          max_hold=cfg.max_hold, max_keys=cfg.max_keys, owner=self.owner)
+        caller = Caller(self.pool, self.registry, self.models, error_retry=cfg.error_retry)
         due = Watcher(self.db, "due", "SELECT workflow, case_id, step, reason FROM due")
         calls = Watcher(self.db, "open_calls",
                         "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls")

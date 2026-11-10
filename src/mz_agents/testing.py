@@ -371,7 +371,7 @@ class Simulation:
     def _start_runtime(self) -> None:
         self.runtimes = [Runtime(RuntimeConfig(
             url=self.url, maintenance_every=self._maintenance_every, max_rounds=self._max_rounds,
-            sweep=timedelta(minutes=1) * self.time_scale,
+            sweep=timedelta(minutes=1) * self.time_scale, error_retry=timedelta(minutes=5) * self.time_scale,
             endpoints=[EndpointClient("http://sim", transport=self._transport)],
             models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
         )) for _ in range(self._runtime_count)]
@@ -460,13 +460,13 @@ class Simulation:
     def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> None:
         """Starts a case of a workflow whose cases come from code (as Client.start)."""
         check_case_id(case_id)
-        self._sql("INSERT INTO started VALUES (%s, %s, %s, now())",
-                  [name_of(workflow), case_id, None if input is None else Jsonb(to_json(input))])
+        self._sql("INSERT INTO started VALUES (%s, %s, %s, %s::text::mz_timestamp)",
+                  [name_of(workflow), case_id, None if input is None else Jsonb(to_json(input)), str(self._now())])
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event to a case (as Client.send)."""
-        self._sql("INSERT INTO events VALUES (%s, %s, %s, %s, now())",
-                  [name_of(workflow), case_id, name, Jsonb(to_json(payload))])
+        self._sql("INSERT INTO events VALUES (%s, %s, %s, %s, %s::text::mz_timestamp)",
+                  [name_of(workflow), case_id, name, Jsonb(to_json(payload)), str(self._now())])
 
     def tool(self, tool: Tool) -> ToolScript:
         """The script of a served tool."""
@@ -549,8 +549,9 @@ class Simulation:
         """Answers an approval request (as Client.respond, with approver "sim")."""
         check_response(outcome)
         self._sql("INSERT INTO approval_responses (fingerprint, outcome, note, approver, shown, edited, at) "
-                  "VALUES (%s, %s, %s, %s, %s, %s, now())",
-                  [fingerprint_of(approval), outcome, note, approver, Jsonb(to_json(shown)), Jsonb(to_json(edited))])
+                  "VALUES (%s, %s, %s, %s, %s, %s, %s::text::mz_timestamp)",
+                  [fingerprint_of(approval), outcome, note, approver, Jsonb(to_json(shown)), Jsonb(to_json(edited)),
+                   str(self._now())])
 
     def effects(self, action: Action) -> list[dict]:
         """Every effect of `action` ever declared, with its status: emitted (wanted,

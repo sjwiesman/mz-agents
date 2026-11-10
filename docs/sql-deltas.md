@@ -62,12 +62,15 @@ Verified by `test_released_reservation_frees_the_key` (engine views) and
 `test_invalidated_after_eligible_is_released_without_acting` (the runtime's
 `Effects.handle` on the shipped `admissible`).
 
-**Scope.** One runtime at a time (decision 2026-11-05), so no admitter contention.
-For later reference: with several runtimes, the rule "a reservation wins only if it
-is the sole live reservation for its key at recheck" gives at most one winner.
-Ordering by `now()` does not, because `now()` is not commit order; a test showed two
-winners that way. The sole-reservation rule can livelock with zero winners, so it
-needs jitter.
+**Several runtimes.** Every outbox row carries its runtime's `owner`.
+`outbox_heads` keeps each runtime's newest row per effect, and `effect_state`
+prefers a head that is not `released`, so one runtime's release leaves another's
+reservation in force. `key_holders` lists every head of an (action, key) that is
+neither `released` nor of a compensated effect. A reservation stands only when
+`key_holders` shows nothing for its key but itself. Ordering reservations by their
+stamps does not work, because a stamp is not commit order. The later of two
+reservations to commit sees the other, so at most one wins, and both may release.
+A released contender waits a random moment before its key is offered again.
 
 ### D2. Rolled-back runs leave the approvals queue at once — done
 

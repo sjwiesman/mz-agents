@@ -1,11 +1,10 @@
 """The kernel review's counterexamples T1 to T7.
 
-Each test asserts the behavior the kernel should have. One the kernel does not
-have yet is marked `xfail(strict=True)` with the task that fixes it. The review
-describes each one (`docs/reviews/2026-11-09-kernel-and-api/kernel-review.md`).
+Each test asserts the behavior the kernel should have. The review describes
+each one (`docs/reviews/2026-11-09-kernel-and-api/kernel-review.md`).
 
 One Simulation serves the module, and each test uses its own workflows and case
-IDs. T4 leaves its case busy, so it runs last and cancels its case.
+IDs.
 """
 
 from __future__ import annotations
@@ -312,19 +311,10 @@ def test_failed_undo_keeps_original(sim: Simulation) -> None:
         sim.action(recall).succeeds()
 
 
-@pytest.mark.xfail(strict=True, reason="fixed in 11.3")
 def test_t4_cold_chain(sim: Simulation) -> None:
     """A step whose reads form a 30-link chain, none of them cached, completes."""
     for i in range(31):
         sim.table(chain).insert({"id": str(i), "nxt": str(i + 1)})
     sim.start(chain_wf, "c4", {})
-    try:
-        try:
-            sim.settle(timedelta(seconds=20))
-        except TimeoutError:
-            pass  # Asserted below: a livelocked case never records a run.
-        runs = sim._query("SELECT status FROM runs WHERE workflow = 'chain' AND case_id = 'c4'")
-        assert ("done",) in runs, runs
-        assert sim.output(chain_wf, "c4", "walk") == "30"
-    finally:
-        sim.client.cancel(chain_wf, "c4")
+    sim.settle()
+    assert sim.output(chain_wf, "c4", "walk") == "30"

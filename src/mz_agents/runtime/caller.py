@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -17,7 +17,7 @@ import psycopg
 
 from mz_agents.protocol import wire
 from mz_agents.protocol import PROTOCOL_VERSION, ModelCallRequest, Ok, ToolCallRequest, ToolRequest
-from mz_agents.runtime.db import Pool
+from mz_agents.runtime.db import Pool, logical_now
 from mz_agents.runtime.endpoints import Registry
 from mz_agents.runtime.models import Model
 
@@ -27,15 +27,18 @@ log = logging.getLogger("mz_agents.runtime")
 class Caller:
     """Answers one open call per `handle` and records the result in `results`."""
 
-    def __init__(self, pool: Pool, registry: Registry, models: dict[str, Model]) -> None:
+    def __init__(self, pool: Pool, registry: Registry, models: dict[str, Model], *,
+                 error_retry: timedelta = timedelta(minutes=5)) -> None:
         self.pool = pool
         self.registry = registry
         self.models = models
+        self.error_retry_ms = round(error_retry / timedelta(milliseconds=1))
 
     async def handle(self, row: tuple) -> None:
         """Answers an `open_calls` row `(workflow, fingerprint, kind, request, code_version)`.
 
-        A failed model or tool call is recorded as the call's error. Nothing is recorded, and the call stays
+        A failed model or tool call is recorded as the call's error, which expires after `error_retry`, so
+        the call opens again while a run still awaits it. Nothing is recorded, and the call stays
         open, when the call names a model version this runtime does not run (RuntimeError), when the endpoint
         refuses a tool request with a 4xx (EndpointError, which parks the call), and on registry lookup and
         database errors."""
@@ -46,9 +49,12 @@ class Caller:
             result, error, expires = await self._model(ModelCallRequest.model_validate(request))
         else:
             result, error, expires = await self._tool(workflow, fingerprint, ToolCallRequest.model_validate(request))
+        if error is not None:
+            expires = self.error_retry_ms
         async with self.pool.connection() as conn:
             await record_result(conn, fingerprint, result, error, expires)
 
+    # Each answers (result, error, ms until the answer expires or None).
     async def _model(self, req: ModelCallRequest) -> tuple[Any, str | None, int | None]:
         model = self.models.get(req.model)
         if model is None:
@@ -82,8 +88,7 @@ class Caller:
                 error = f"{type(e).__name__}: {e}"
             else:
                 if isinstance(res, Ok):
-                    expires = None if req.fresh_for_ms is None else int(time.time() * 1000) + req.fresh_for_ms
-                    return res.result, None, expires
+                    return res.result, None, req.fresh_for_ms
                 error = f"{res.error.type}: {res.error.message}"
                 if res.error_class == "permanent":
                     return None, error, None
@@ -93,11 +98,13 @@ class Caller:
 
 
 async def record_result(conn: psycopg.AsyncConnection, fingerprint: str, result: Any, error: str | None,
-                        expires_at: int | None) -> None:
-    """Inserts the answer for call `fingerprint`. With an `error`, `result` is ignored and stored as NULL.
-    `expires_at` is epoch ms, or None for an answer that never expires."""
+                        expires_in: int | None) -> None:
+    """Inserts the answer for call `fingerprint`, stamped with the logical time now. With an `error`, `result`
+    is ignored and stored as NULL. The answer expires `expires_in` ms after its stamp, and never when None."""
+    at = await logical_now(conn)
     await conn.execute(
         "INSERT INTO results (fingerprint, result, error, at, expires_at) "
-        "VALUES (%s, %s::jsonb, %s, now(), %s::text::mz_timestamp)",
-        [fingerprint, None if error else wire.dumps(result), error, None if expires_at is None else str(expires_at)],
+        "VALUES (%s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp)",
+        [fingerprint, None if error else wire.dumps(result), error, str(at),
+         None if expires_in is None else str(at + expires_in)],
     )
