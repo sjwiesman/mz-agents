@@ -383,6 +383,19 @@
         "args": {
           "$ref": "#/$defs/JsonValue"
         },
+        "compensates": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compensates"
+        },
         "effect_id": {
           "pattern": "^[0-9a-f]{32}$",
           "title": "Effect Id",

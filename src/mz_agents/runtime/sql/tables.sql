@@ -59,9 +59,10 @@ CREATE TABLE IF NOT EXISTS started (workflow text, case_id text, input jsonb, at
 
 CREATE TABLE IF NOT EXISTS events (workflow text, case_id text, name text, payload jsonb, at mz_timestamp);
 
--- States: admitted | released | attempting | confirmed | failed | unknown.
--- `admitted` is a reservation until the runtime's recheck passes, and `released`
--- withdraws it and frees the key.
+-- States: admitted | released | attempting | confirmed | failed | unknown |
+-- compensated. `admitted` is a reservation until the runtime's recheck passes,
+-- and `released` withdraws it and frees the key. `compensated` is written for an
+-- effect when the effect that `compensates` it confirms, and frees its key too.
 CREATE TABLE IF NOT EXISTS outbox (
     workflow     text,
     effect_id    text,
@@ -70,7 +71,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     args         jsonb,
     state        text,
     error        text,
-    result       jsonb,         -- confirmed: what the action body returned
+    result       jsonb,         -- confirmed and compensated: what the action body returned
+    compensates  text,          -- the effect ID this effect undoes, on every row of a compensating effect
     at           mz_timestamp,
     code_version text
 );

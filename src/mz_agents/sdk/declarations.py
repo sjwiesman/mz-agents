@@ -413,8 +413,8 @@ class CommittedEffect(Generic[A]):
 
 @dataclass(frozen=True)
 class Revisit:
-    """What a `@wf.revisit` handler receives: the step's admitted effects that its
-    latest run no longer declares."""
+    """What a `@wf.revisit` handler receives: the step's admitted effects that no
+    live case declares or holds anymore."""
 
     effects: list[CommittedEffect[Any]]
 
@@ -517,14 +517,16 @@ class Workflow:
         The handler runs once the step's latest run is done (a pending run is
         still deciding) and receives a Revisit listing those effects. It is a
         full step: it can read, call models and declare effects, typically
-        compensating ones, which pass the gate like any other. Returns the
-        handler.
+        compensating ones, which pass the gate like any other. A compensating
+        effect names its target with `compensates=e.effect_id`: once it
+        confirms, the target is `compensated`, leaves the Revisit and frees its
+        key. Returns the handler.
 
             @wf.revisit(decide)
             async def undo(ctx: Ctx, change: Revisit) -> None:
                 for e in change.effects:
                     if e.action == ship.name:
-                        ctx.act(recall, Recall(order_id=e.args.order_id))
+                        ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
         """
         if step.workflow is not self:
             raise UsageError(f"{step!r} is not a step of {self.name}")

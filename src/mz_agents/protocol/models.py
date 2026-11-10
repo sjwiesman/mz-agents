@@ -367,6 +367,7 @@ class Effect(_Model):
     args: JsonValue
     issue: Annotated[int, Field(ge=0)] = 0
     value: float | None = None  # What the effect spends against its action's value budget.
+    compensates: Fingerprint | None = None  # The effect this one undoes. Its confirmation compensates that one.
 
 
 class Child(_Model):

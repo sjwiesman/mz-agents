@@ -248,7 +248,8 @@ def outbox(e: Engine, eff: dict, state: str, at: str = "now()", result: Any = No
 
 def eligible_row(e: Engine, eid: str) -> tuple:
     """The row the runtime's `eligible` subscription would hand to Effects.handle."""
-    (row,) = e.query("SELECT effect_id, action, key, args::text, workflow FROM eligible WHERE effect_id = %s", [eid])
+    (row,) = e.query("SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE effect_id = %s",
+                     [eid])
     return row
 
 

@@ -15,15 +15,29 @@ UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC
           FROM events
           GROUP BY workflow, case_id, name;
 
--- (action, key) pairs held by an effect whose reservation was not released.
--- Only one effect can hold a key, and it keeps it.
+-- (action, key) pairs held by an effect whose reservation was not released and
+-- that was not compensated. Only one effect can hold a key, and it keeps it until
+-- an effect that compensates it confirms.
 CREATE VIEW claims AS
 SELECT DISTINCT action, key
 FROM effect_state s
-WHERE state <> 'released';
+WHERE state NOT IN ('released', 'compensated');
+
+-- Effects being compensated: a live run declares an effect that compensates
+-- them, which has not failed, or one is in flight.
+CREATE VIEW compensating AS
+SELECT DISTINCT i.val ->> 'compensates' AS effect_id
+FROM live_intents i
+WHERE i.kind = 'effect' AND i.val ->> 'compensates' IS NOT NULL
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state IN ('failed', 'unknown'))
+UNION
+SELECT compensates
+FROM effect_state
+WHERE compensates IS NOT NULL AND state IN ('admitted', 'attempting');
 
 -- An emitted version that never got its key, because another version holds
--- it, is superseded. A released effect has no status: it never ran.
+-- it, is superseded, unless the holder is being compensated: then it waits for
+-- the key. A released effect has no status: it never ran.
 CREATE VIEW effect_status AS
 SELECT effect_id, state
 FROM effect_state
@@ -33,7 +47,11 @@ SELECT DISTINCT i.ref, 'superseded'
 FROM live_intents i
 WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state <> 'released')
-  AND EXISTS (SELECT FROM claims c WHERE c.action = i.val ->> 'action' AND c.key = i.val ->> 'key');
+  AND EXISTS (SELECT FROM claims c WHERE c.action = i.val ->> 'action' AND c.key = i.val ->> 'key')
+  AND NOT EXISTS (SELECT FROM effect_state h
+                  JOIN compensating x ON x.effect_id = h.effect_id
+                  WHERE h.action = i.val ->> 'action' AND h.key = i.val ->> 'key'
+                    AND h.state NOT IN ('released', 'compensated'));
 
 -- Each approver's latest answer per request. The fingerprint covers the material
 -- fields, so an answer binds to exactly what the reviewer approved, and a request
@@ -80,7 +98,7 @@ UNION ALL SELECT 'outcome:' || s.effect_id,
                  jsonb_build_object('state', s.state, 'result', es.result, 'error', es.error), es.at
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
-          WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded')
+          WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded', 'compensated')
 -- A step's output: its latest done run, so a re-run that suspends does not make
 -- downstream steps flicker. A step that returned None is present as JSON null.
 UNION ALL SELECT 'output:' || ESC(d.workflow) || '/' || ESC(d.case_id) || '/' || ESC(d.step),

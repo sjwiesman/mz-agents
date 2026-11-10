@@ -63,6 +63,7 @@ from mz_agents.sdk.errors import (
     EffectFailedError,
     EffectSupersededError,
     EffectTimeoutError,
+    EffectUndoneError,
     EffectUnknownError,
     ModelError,
     NeedKeys,
@@ -265,15 +266,16 @@ class _Approval(Pending[Decision]):
 
 
 class EffectHandle(Pending[R]):
-    """One declared effect, as `ctx.act` returns it. `effect_id` and `action` name
-    it. Await it for what the action body returned, or leave it unawaited to
-    fire and forget."""
+    """One declared effect, as `ctx.act` returns it. `effect_id`, `action` and
+    `issue` name it. Await it for what the action body returned, or leave it
+    unawaited to fire and forget."""
 
     _must_await = False
 
-    def __init__(self, ctx: Ctx, effect_id: str, action: str, result_type: Any, timeout: timedelta | None) -> None:
+    def __init__(self, ctx: Ctx, effect_id: str, action: str, issue: int, result_type: Any,
+                 timeout: timedelta | None) -> None:
         super().__init__(ctx, "ctx.act")
-        self.effect_id, self.action = effect_id, action
+        self.effect_id, self.action, self.issue = effect_id, action, issue
         self.result_type, self.timeout = result_type, timeout
 
     def _resolve(self, ctx: Ctx) -> R:
@@ -284,15 +286,19 @@ class EffectHandle(Pending[R]):
         else:
             val = ctx._get_race(confirm_race_name(eid), key, self.timeout)
             if _timed_out(val):
-                raise EffectTimeoutError(eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}")
+                raise EffectTimeoutError(eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}",
+                                         issue=self.issue)
         if val is _ABSENT:
             raise Suspend()
         state = val.get("state")
         if state == "confirmed":
             return from_json(self.result_type, val.get("result"))
+        if state == "compensated":
+            raise EffectUndoneError(eid, state, f"effect {eid} was undone", issue=self.issue,
+                                    result=from_json(self.result_type, val.get("result")))
         cls = {"unknown": EffectUnknownError, "superseded": EffectSupersededError}.get(state, EffectFailedError)
         error = val.get("error")
-        raise cls(eid, state, None if error is None else f"effect {eid} is {state}: {error}")
+        raise cls(eid, state, None if error is None else f"effect {eid} is {state}: {error}", issue=self.issue)
 
 
 class _Sleep(Pending[None]):
@@ -697,7 +703,8 @@ class Ctx:
         return _Sleep(self, name, when, None)
 
     def act(self, action: Action[A, R], args: A | Mapping[str, Any], *,
-            timeout: timedelta | None = None) -> EffectHandle[R]:
+            timeout: timedelta | None = None, reissue: EffectFailedError | None = None,
+            compensates: str | None = None) -> EffectHandle[R]:
         """Declares an effect of `action` and returns its handle. Nothing runs
         here: the effect waits for the gate, which admits it once it has been
         declared continuously for the action's settle window and no pause, check,
@@ -705,9 +712,11 @@ class Ctx:
 
         Await the handle for what the body returned, validated into its return
         annotation. Awaiting raises EffectFailedError, EffectUnknownError or
-        EffectSupersededError if the effect ends in that state instead, and,
-        with `timeout`, EffectTimeoutError if the deadline passes first. All are
-        EffectErrors. A handle left unawaited is fire and forget:
+        EffectSupersededError if the effect ends in that state instead,
+        EffectUndoneError (an EffectFailedError) if an effect that compensates
+        it confirmed, and, with `timeout`, EffectTimeoutError if the deadline
+        passes first. All are EffectErrors. A handle left unawaited is fire and
+        forget:
 
             ctx.act(notify, notice)  # fire and forget
             receipt = await ctx.act(refund, Refund(order_id=o, amount_cents=4000))  # wait for it
@@ -731,8 +740,23 @@ class Ctx:
         after the effect is done. Leave such checks to the target, which sees
         each idempotency key once.
 
+        A failed or undone effect never runs again under its ID. To declare it
+        again, pass the error as `reissue=`, which bumps the effect's issue:
+
+            try:
+                await ctx.act(ship, shipment)
+            except EffectUndoneError as e:
+                await ctx.act(ship, shipment, reissue=e)
+
+        `compensates=` names, by effect ID, an effect this one undoes. When this
+        one confirms, that one becomes `compensated` and frees its key, and a
+        body that awaits it gets EffectUndoneError. A compensating effect is
+        never revisited or orphaned itself:
+
+            ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
+
         Raises UsageError if the args lack a `key=` field or do not serialize to
-        an object."""
+        an object, or if `reissue` is the error of another effect."""
         self._no_check("declare an effect")
         tp = action.args_type
         args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else action.decode_args(to_identity_json(args))
@@ -743,15 +767,21 @@ class Ctx:
         if missing:
             raise UsageError(f"{action.name}: args lack key fields {missing}")
         key = effect_key(action.key, args_json)
-        eid = effect_id(action.name, key, args_json, 0)
+        issue = 0
+        if reissue is not None:
+            if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):
+                raise UsageError(f"{action.name}: reissue= is the error of effect {reissue.effect_id}, "
+                                 f"not of this action and args")
+            issue = reissue.issue + 1
+        eid = effect_id(action.name, key, args_json, issue)
         value = None
         if action.budget is not None and action.budget.value is not None:
             value = float(action.budget.value(args_obj))
             if not math.isfinite(value):
                 raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
         self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json,
-                                             value=value))
-        return EffectHandle(self, eid, action.name, action.result_type, timeout)
+                                             issue=issue, value=value, compensates=compensates))
+        return EffectHandle(self, eid, action.name, issue, action.result_type, timeout)
 
     def finish(self) -> None:
         """Ends the case once this step returns: no more re-runs, timers or

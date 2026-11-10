@@ -130,4 +130,5 @@ async def reverse(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
         if e.action != refund.name or e.state != "confirmed":
             continue
-        await ctx.act(reverse_refund, Reversal(order_id=e.args.order_id, amount_cents=e.args.amount_cents))
+        await ctx.act(reverse_refund, Reversal(order_id=e.args.order_id, amount_cents=e.args.amount_cents),
+                      compensates=e.effect_id)

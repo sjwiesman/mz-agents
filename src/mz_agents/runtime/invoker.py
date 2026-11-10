@@ -196,7 +196,7 @@ class Invoker:
             # The settle window runs from the first of an unbroken series of runs emitting this effect.
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)
             val = wire.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
-                              "value": e.value})
+                              "value": e.value, "compensates": e.compensates})
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at))
         for c in res.children:
             val = wire.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})

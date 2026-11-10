@@ -3,6 +3,7 @@
 
 -- The effect gate. Each distinct (effect_id, action, key, args) wanted by a valid
 -- run is a version of its (action, key). Several emitters of one version share it.
+-- A compensated effect is no version: it never runs again under its ID.
 CREATE VIEW versions AS
 SELECT i.ref AS effect_id,
        i.val ->> 'action' AS action,
@@ -11,9 +12,11 @@ SELECT i.ref AS effect_id,
        min(i.ready_at) AS ready_at,
        min(i.workflow) AS workflow,
        count(*) AS emitters,
-       max((i.val ->> 'value')::numeric) AS value
+       max((i.val ->> 'value')::numeric) AS value,
+       min(i.val ->> 'compensates') AS compensates
 FROM valid_intents i
 WHERE i.kind = 'effect'
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state = 'compensated')
 GROUP BY i.ref, i.val ->> 'action', i.val ->> 'key', i.val -> 'args';
 
 CREATE VIEW wanted AS
@@ -86,7 +89,7 @@ WHERE o.kind = 'effect'
 -- runtime's admission recheck reads this after writing its reservation, so it must
 -- not exclude an effect for its own reservation.
 CREATE VIEW admissible AS
-SELECT c.effect_id, c.action, c.key, c.args, c.workflow
+SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates
 FROM candidates c
 WHERE mz_now() >= c.ready_at
   AND NOT EXISTS (

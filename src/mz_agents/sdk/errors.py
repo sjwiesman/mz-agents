@@ -39,17 +39,31 @@ class ToolError(MzAgentsError):
 
 class EffectError(MzAgentsError):
     """Raised by `await ctx.act(...)` when the effect did not end confirmed.
-    `state` is the state it ended in, and `effect_id` names it. Catch this to
-    handle every subclass."""
+    `state` is the state it ended in, `effect_id` names it and `issue` is its
+    issue. Catch this to handle every subclass."""
 
-    def __init__(self, effect_id: str, state: str, message: str | None = None) -> None:
+    def __init__(self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0) -> None:
         super().__init__(message or f"effect {effect_id} is {state}")
         self.effect_id = effect_id
         self.state = state
+        self.issue = issue
 
 
 class EffectFailedError(EffectError):
-    """The effect failed: its body raised PermanentError, or ran out of retries."""
+    """The effect failed: its body raised PermanentError, or ran out of retries.
+    Pass it as `ctx.act(..., reissue=e)` to declare the effect again under a new
+    issue."""
+
+
+class EffectUndoneError(EffectFailedError):
+    """The effect was confirmed, then an effect that compensates it confirmed.
+    `result` is what the action body returned the first time. Its ID never runs
+    again: `ctx.act(..., reissue=e)` declares it anew."""
+
+    def __init__(self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0,
+                 result: object = None) -> None:
+        super().__init__(effect_id, state, message, issue=issue)
+        self.result = result
 
 
 class EffectUnknownError(EffectError):

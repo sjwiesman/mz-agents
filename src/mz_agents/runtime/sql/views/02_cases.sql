@@ -2,12 +2,13 @@
 -- intents it declared.
 
 -- The newest outbox row per effect. Rows written in the same millisecond are
--- ordered by how far along the lifecycle their state is.
+-- ordered by how far along the lifecycle their state is, `compensated` last.
 CREATE VIEW effect_state AS
 SELECT DISTINCT ON (effect_id) *
 FROM outbox
 ORDER BY effect_id, at DESC,
-         CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2 ELSE 3 END DESC;
+         CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2
+                    WHEN 'compensated' THEN 4 ELSE 3 END DESC;
 
 -- The newest seal row per (case, scope). Rows written in the same millisecond
 -- are ordered by how far along their state is.
@@ -80,7 +81,7 @@ WITH MUTUALLY RECURSIVE
               JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
               JOIN runs r ON r.run_id = i.run_id
               JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step
-              WHERE s.state IN ('admitted', 'attempting', 'confirmed')
+              WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
                 AND NOT EXISTS (SELECT FROM declarations d
                                 JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
                                 WHERE d.kind = 'effect' AND d.ref = s.effect_id)) o

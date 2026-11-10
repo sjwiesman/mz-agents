@@ -1,12 +1,20 @@
 -- Views for operators and maintenance: orphaned and stuck effects, open calls,
 -- the approval queue, superseded runs and results, and each case's result.
 
--- Effects past the gate that no live case declares or holds anymore.
+-- Effects past the gate that no live case declares or holds anymore. An effect
+-- that compensates another is never an orphan.
 CREATE VIEW orphans AS
 SELECT s.*
 FROM effect_state s
-WHERE s.state IN ('admitted', 'attempting', 'confirmed')
+WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
   AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id);
+
+-- Compensating effects that ended failed or unknown. The effect each one
+-- compensates stays confirmed and keeps its key, and nothing retries it.
+CREATE VIEW stuck_compensations AS
+SELECT effect_id, workflow, action, key, compensates, state, error, at
+FROM effect_state
+WHERE compensates IS NOT NULL AND state IN ('failed', 'unknown');
 
 -- Effects whose latest outbox row has been admitted or attempting for five minutes.
 CREATE VIEW stuck_effects AS
@@ -94,7 +102,8 @@ WHERE EXISTS (SELECT FROM results n WHERE n.fingerprint = r.fingerprint AND n.at
 
 CREATE DEFAULT INDEX ON stale_results;
 
--- Latest runs of finished cases with nothing left to admit.
+-- Latest runs of finished cases with nothing left to admit: every effect they
+-- declare has its key claimed, or was compensated.
 CREATE VIEW retired_runs AS
 SELECT l.run_id
 FROM latest l
@@ -102,7 +111,8 @@ JOIN finished f USING (workflow, case_id)
 WHERE NOT EXISTS (
     SELECT FROM intents e
     WHERE e.run_id = l.run_id AND e.kind = 'effect'
-      AND NOT EXISTS (SELECT FROM claims k WHERE k.action = e.val ->> 'action' AND k.key = e.val ->> 'key'));
+      AND NOT EXISTS (SELECT FROM claims k WHERE k.action = e.val ->> 'action' AND k.key = e.val ->> 'key')
+      AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = e.ref AND s.state = 'compensated'));
 
 CREATE DEFAULT INDEX ON retired_runs;
 

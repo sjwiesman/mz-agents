@@ -338,7 +338,7 @@ when its case row or start is removed.
 | `reads` | Every key the step read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
 | `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}` (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2). They become `runs.approvals`. |
-| `effects` | Every effect the step declared this run, admitted or not: `{effect_id, action, key, args, issue}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
+| `effects` | Every effect the step declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
 | `children` | `{workflow, case_id, input}` (§7.4). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. |
 | `error` | `{type, message, traceback}` for `failed`. |
@@ -432,7 +432,7 @@ change S5).
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child` |
 | `after:<wf>/<case>/<step>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
 | `race:<wf>/<case>/<step>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)` |
-| `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed | No final state yet | `await ctx.act` |
+| `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first | No events | `ctx.events` |
 | `version:<wf>/<case>` | The assigned code version | No rollout row | runtime only |
 
@@ -526,7 +526,13 @@ idempotency_key = effect_id
 - An effect ID is **not** scoped to a case. Two cases that emit equal arguments
   under one key emit the same effect (one refund, two emitters). Unequal arguments
   under one key are two versions, and the gate sees a conflict.
-- `issue` is 0.
+- `issue` is 0, unless the step re-issues a failed or compensated effect
+  (`ctx.act(..., reissue=e)`), which declares issue `e.issue + 1`.
+- `compensates`, when set, is the effect ID this effect undoes. It is not part of
+  the identity. When the compensating effect confirms, the runtime writes a
+  `compensated` outbox row for the target in the same transaction. The target's
+  key is then free, its outcome is `compensated` (carrying its original result),
+  and its ID never runs again.
 - `args` is validated against the action's `args_schema` and serialized with
   `model_dump(mode="json")` before hashing.
 

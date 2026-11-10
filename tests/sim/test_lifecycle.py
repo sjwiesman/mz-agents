@@ -72,7 +72,7 @@ async def decide(ctx: Ctx, order: Order) -> dict:
 async def undo(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
         if e.action == ship.name:
-            ctx.act(recall, Recall(order_id=e.args.order_id))
+            ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
 
 
 class Errand(BaseModel):
@@ -125,7 +125,7 @@ async def share(ctx: Ctx, inp: dict) -> str:
 @pool.revisit(share)
 async def unshare(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
-        ctx.act(recall, Recall(order_id=e.args.order_id))
+        ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
 
 
 # A parent that may stop on an approval before it reaches its child, whose

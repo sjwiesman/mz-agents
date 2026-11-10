@@ -16,7 +16,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Action, Ctx, EffectError, Idempotent, Revisit, Workflow, action
+from mz_agents.sdk import Action, Ctx, EffectError, EffectUndoneError, Idempotent, Revisit, Workflow, action
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -51,7 +51,7 @@ def unpay(args: Pay, idempotency_key: str) -> None: ...
 
 async def recall_all(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
-        ctx.act(recall, Shipment(order_id=e.args.order_id))
+        ctx.act(recall, Shipment(order_id=e.args.order_id), compensates=e.effect_id)
 
 
 # T1: a decision flips to ship, away, and back.
@@ -65,7 +65,10 @@ async def decide(ctx: Ctx, inp: dict) -> dict:
     if d is None or not d.ship:
         return {"shipped": False}
     try:
-        await ctx.act(ship, Shipment(order_id=ctx.key))
+        try:
+            await ctx.act(ship, Shipment(order_id=ctx.key))
+        except EffectUndoneError as e:
+            await ctx.act(ship, Shipment(order_id=ctx.key), reissue=e)
     except EffectError as e:
         return {"shipped": False, "error": type(e).__name__}
     return {"shipped": True}
@@ -180,12 +183,27 @@ async def settle(ctx: Ctx, inp: dict) -> dict:
 @amt.revisit(settle)
 async def reverse(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
-        ctx.act(unpay, Pay(order_id=e.args.order_id, amount=e.args.amount))
+        ctx.act(unpay, Pay(order_id=e.args.order_id, amount=e.args.amount), compensates=e.effect_id)
+
+
+# A shipment whose recall fails for good.
+und = Workflow("und")
+und_flags = und.view("k.und", key="id", columns=("ship",))
+
+
+@und.step
+async def und_decide(ctx: Ctx, inp: dict) -> bool:
+    if ctx.read(und_flags, ctx.key).ship:
+        await ctx.act(ship, Shipment(order_id=ctx.key))
+    return True
+
+
+und.revisit(und_decide)(recall_all)
 
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(flip, fin, dl, chain_wf, echo, parent, kid, par, amt,
+    with Simulation(flip, fin, dl, chain_wf, echo, parent, kid, par, amt, und,
                     actions=[ship, recall, pay, unpay]) as sim:
         sim.model.on(str, "answer")
         yield sim
@@ -196,7 +214,6 @@ def applied(sim: Simulation, a: Action, order_id: str) -> list:
     return [args for args, _, ok in sim.action(a).log if args.order_id == order_id and ok]
 
 
-@pytest.mark.xfail(strict=True, reason="fixed in 10.3")
 def test_t1_redeclared_after_recall(sim: Simulation) -> None:
     """Ship, recall, ship again: the second ship happens, or the step learns that
     the first was undone."""
@@ -266,7 +283,6 @@ def test_t6_suspended_parent_holds_child(sim: Simulation) -> None:
     assert (len(applied(sim, ship, "p6")), applied(sim, recall, "p6")) == (1, [])
 
 
-@pytest.mark.xfail(strict=True, reason="fixed in 10.3")
 def test_t7_redecided_amount_replaced(sim: Simulation) -> None:
     """A paid amount that is re-decided is reversed and the new amount paid."""
     sim.table(amounts).insert({"id": "a7", "amount": 300})
@@ -276,6 +292,24 @@ def test_t7_redecided_amount_replaced(sim: Simulation) -> None:
     sim.settle()
     assert [p.amount for p in applied(sim, pay, "a7")] == [300, 250]
     assert [p.amount for p in applied(sim, unpay, "a7")] == [300]
+
+
+def test_failed_undo_keeps_original(sim: Simulation) -> None:
+    """A compensation that fails for good leaves the original confirmed, holding
+    its key, and lists the compensation for an operator. Nothing retries it."""
+    sim.table(und_flags).insert({"id": "u1", "ship": True})
+    sim.start(und, "u1")
+    sim.settle()
+    (ship_eid,) = [e["effect_id"] for e in sim.effects(ship) if e["args"] == {"order_id": "u1"}]
+    sim.action(recall).fails(permanent=True)
+    try:
+        sim.table(und_flags).update("u1", ship=False)
+        sim.settle()
+        assert sim._query("SELECT state FROM effect_state WHERE effect_id = %s", [ship_eid]) == [("confirmed",)]
+        assert sim._query("SELECT action FROM stuck_compensations") == [("wh.recall",)]
+        assert len([a for a in sim.action(recall).calls() if a.order_id == "u1"]) == 1
+    finally:
+        sim.action(recall).succeeds()
 
 
 @pytest.mark.xfail(strict=True, reason="fixed in 11.3")
