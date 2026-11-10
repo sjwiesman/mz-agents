@@ -75,6 +75,23 @@ CREATE TABLE IF NOT EXISTS outbox (
     code_version text
 );
 
+-- Seals. Scope '' is the case seal: `reserved` by the runtime's Sealer, then
+-- `sealed` with the finishing run's output once a strictly later recheck finds
+-- that run still valid, else `released`. A sealed case is over for good. Scope
+-- `timer:<read key>` is a deadline, `sealed` with its `fire_at` when a run first
+-- records the timed read, and again whenever a run records a different one.
+CREATE TABLE IF NOT EXISTS seals (
+    workflow text,
+    case_id  text,
+    scope    text,
+    run_id   text,
+    output   jsonb,
+    state    text,              -- reserved | sealed | released
+    owner    text,              -- the runtime that wrote the row
+    fire_at  mz_timestamp,      -- timer scopes only
+    at       mz_timestamp
+);
+
 CREATE TABLE IF NOT EXISTS pauses (workflow text, action text);
 
 CREATE TABLE IF NOT EXISTS conflict_resolutions (

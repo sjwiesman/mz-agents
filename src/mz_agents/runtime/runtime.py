@@ -1,8 +1,9 @@
-"""The runtime: three subscription loops and a maintenance timer.
+"""The runtime: four subscription loops and a maintenance timer.
 
     due          -> Invoker  (run a step for a case)
     open_calls   -> Caller   (answer a model or tool call)
     eligible     -> Effects  (admit and execute an effect)
+    sealing      -> Sealer   (seal a case whose finishing run still holds)
 
 It decides nothing. Materialize's views decide, and the runtime moves rows between
 them and the endpoints. Only one runtime may run against an engine at a time.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -23,6 +25,7 @@ from mz_agents.runtime.effects import Effects
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.invoker import Invoker
 from mz_agents.runtime.models import Model
+from mz_agents.runtime.sealer import Sealer
 from mz_agents.runtime.sqltext import statements
 from mz_agents.runtime.watch import Watcher, WorkQueue
 
@@ -47,10 +50,12 @@ class RuntimeConfig:
 
 
 class Runtime:
-    """Runs the loops until one of them fails. `started` is set once every watcher has its first snapshot."""
+    """Runs the loops until one of them fails. `started` is set once every watcher has its first snapshot.
+    `owner` is a fresh ID for this runtime, written on the seal rows it writes."""
 
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
+        self.owner = uuid.uuid4().hex
         self.db = Database(config.url, config.schema)
         self.registry = Registry(list(config.endpoints))
         self.models = {m.alias: m for m in config.models}
@@ -60,7 +65,7 @@ class Runtime:
         self.watchers: tuple[Watcher, ...] = ()
 
     async def run(self) -> None:
-        """Loads the manifests, optionally deploys, recovers mid-flight effects, then runs the loops.
+        """Loads the manifests, optionally deploys, recovers mid-flight effects and seals, then runs the loops.
 
         When a loop raises, the others are cancelled, connections are closed and its exception propagates.
         A deploy drops the views the loops subscribe to, so a runtime must be restarted after an external
@@ -71,6 +76,8 @@ class Runtime:
             await self._deploy()
         effects = Effects(self.pool, self.registry)
         await effects.recover()
+        sealer = Sealer(self.pool, self.owner)
+        await sealer.recover()
 
         invoker = Invoker(self.db, self.pool, self.registry, self.models, max_rounds=cfg.max_rounds,
                           max_hold=cfg.max_hold)
@@ -79,12 +86,14 @@ class Runtime:
         calls = Watcher(self.db, "open_calls",
                         "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls")
         eligible = Watcher(self.db, "eligible", "SELECT effect_id, action, key, args::text, workflow FROM eligible")
+        sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output FROM sealing")
         queues = [
             WorkQueue("invoke", due, lambda r: r[:3], invoker.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("call", calls, lambda r: r[1], caller.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("effect", eligible, lambda r: r[0], effects.handle, db=self.db, concurrency=cfg.concurrency),
+            WorkQueue("seal", sealing, lambda r: r[:2], sealer.handle, db=self.db, concurrency=cfg.concurrency),
         ]
-        watchers = (due, calls, eligible)
+        watchers = (due, calls, eligible, sealing)
         self.queues, self.watchers = queues, watchers
         tasks = [asyncio.create_task(w.run(), name=f"watch:{w.name}") for w in watchers]
         tasks += [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in queues]

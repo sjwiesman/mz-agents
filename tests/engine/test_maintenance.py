@@ -65,14 +65,14 @@ def stale_results(e: Engine, ns: str) -> str:
 
 def retired_runs(e: Engine, ns: str) -> str:
     eff = refund(f"{ns}-o", hexid(ns))
-    triage(e, ns, status="done", finished=True, output={}, effects=[eff],
+    triage(e, ns, status="done", finished=True, sealed=True, output={}, effects=[eff],
            reads={row_key("payments.payment_state", f"{ns}-o", "refunded_cents"): 0})
     outbox(e, eff, "confirmed")
     return f"SELECT 1 FROM intents WHERE run_id = '{ns}-t1' AND kind <> 'effect'"
 
 
 def retention(e: Engine, ns: str) -> str:
-    case = triage(e, ns, status="done", finished=True, output={}, at=OLD)
+    case = triage(e, ns, status="done", finished=True, sealed=True, output={}, at=OLD)
     call(e, case, hexid(ns), OLD)
     e.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, at) VALUES (%s, %s, %s, 'triage', 'info', 'x', {OLD})",
               [f"{ns}-t1", WF, case])
@@ -92,11 +92,11 @@ def revisit(e: Engine, ns: str, handled: bool) -> str:
     e.record_run(f"{ns}-n2", case, workflow="price_check", step="notify", version=2, status="done", finished=True,
                  output={})
     e.record_run(f"{ns}-n3", case, workflow="price_check", step="notify", version=3, status="done", finished=True,
-                 output={})
+                 sealed=True, output={})
     assert e.due(case) == {(case, "handle"): "new case"}
     if handled:
         e.record_run(f"{ns}-h1", case, workflow="revisit:price_check:notify", step="handle", status="done",
-                     finished=True, output={})
+                     finished=True, sealed=True, output={})
     return f"SELECT 1 FROM runs WHERE run_id = '{ns}-n2'"
 
 

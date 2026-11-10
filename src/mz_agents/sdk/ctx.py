@@ -734,7 +734,9 @@ class Ctx:
         """Ends the case once this step returns: no more re-runs, timers or
         refreshes. The step's return value becomes the case's result
         (`Client.result`, and what `ctx.child` returns to a parent). A step that
-        suspends or fails after calling it does not end the case."""
+        suspends or fails after calling it does not end the case. Nor does one
+        whose reads change before the runtime seals the case: it re-runs on the
+        new values instead."""
         self._no_check("finish a case")
         self._finished = True
 

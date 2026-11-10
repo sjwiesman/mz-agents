@@ -9,15 +9,34 @@ FROM outbox
 ORDER BY effect_id, at DESC,
          CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2 ELSE 3 END DESC;
 
+-- The newest seal row per (case, scope). Rows written in the same millisecond
+-- are ordered by how far along their state is.
+CREATE VIEW seal_state AS
+SELECT DISTINCT ON (workflow, case_id, scope) *
+FROM seals
+ORDER BY workflow, case_id, scope, at DESC, CASE state WHEN 'reserved' THEN 0 ELSE 1 END DESC;
+
+CREATE INDEX seal_state_case ON seal_state (workflow, case_id);
+
+-- A case is finished once its case seal is sealed. The seal holds the case's
+-- result: the output of the run that finished it.
+CREATE VIEW finished AS
+SELECT workflow, case_id, run_id, output, at
+FROM seal_state
+WHERE scope = '' AND state = 'sealed';
+
 -- A case exists while some relation says it does: a row of a declared case
 -- relation (generated arms), a row of `started`, or a `child` intent of a
 -- latest done-or-pending run of some step of a live case. Check and handler
--- workflows get their cases from effects. `latest_run` is recursive with `found`
--- because a child exists only while its parent does. When several sources name one
--- case, the root (no parent) wins, then the smallest parent and input.
+-- workflows get their cases from effects. A finished case exists whatever its
+-- sources say, so its effects stay owned. `latest_run` is recursive with `found`
+-- because a child exists only while its parent does. When several sources name
+-- one case, a source other than the seal wins, then the root (no parent), then
+-- the smallest parent and input.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
-    found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text) AS (
+    found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
+           by_seal bool) AS (
 /*@CASE_ARMS@*/
 /*@CHECK_ARMS@*/
         -- revisit:<wf>:<step>: a case whose step's latest done run stopped declaring
@@ -27,7 +46,7 @@ WITH MUTUALLY RECURSIVE
                jsonb_build_object('effects', jsonb_agg(
                    jsonb_build_object('effect_id', o.effect_id, 'action', o.action, 'args', o.args,
                                       'state', o.state) ORDER BY o.effect_id)),
-               NULL::text, NULL::text
+               NULL::text, NULL::text, false
         FROM (SELECT DISTINCT r.workflow, r.case_id, r.step, s.effect_id, s.action, s.args, s.state
               FROM effect_state s
               JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
@@ -41,13 +60,16 @@ WITH MUTUALLY RECURSIVE
                                       WHERE j.run_id = l.run_id AND j.kind = 'effect' AND j.ref = s.effect_id)))) o
         GROUP BY o.workflow, o.case_id, o.step
         UNION
-        SELECT workflow, case_id, input, NULL, NULL
+        SELECT workflow, case_id, input, NULL, NULL, false
         FROM started
         UNION
-        SELECT DISTINCT i.val ->> 'workflow', i.val ->> 'case_id', i.val -> 'input', l.workflow, l.case_id
+        SELECT DISTINCT i.val ->> 'workflow', i.val ->> 'case_id', i.val -> 'input', l.workflow, l.case_id, false
         FROM intents i
         JOIN latest_run l USING (run_id)
         WHERE i.kind = 'child'
+        UNION
+        SELECT workflow, case_id, NULL::jsonb, NULL::text, NULL::text, true
+        FROM finished
     ),
     latest_run (run_id text, workflow text, case_id text, step text, status text) AS (
         SELECT DISTINCT ON (r.workflow, r.case_id, r.step) r.run_id, r.workflow, r.case_id, r.step, r.status
@@ -58,7 +80,7 @@ WITH MUTUALLY RECURSIVE
     )
 SELECT DISTINCT ON (workflow, case_id) workflow, case_id, input, parent_workflow, parent_case
 FROM found
-ORDER BY workflow, case_id, parent_workflow NULLS FIRST, parent_case, input;
+ORDER BY workflow, case_id, by_seal, parent_workflow NULLS FIRST, parent_case, input;
 
 CREATE DEFAULT INDEX ON cases;
 
@@ -85,10 +107,6 @@ FROM (
     ORDER BY workflow, case_id, step, version DESC
 ) r
 JOIN cases c USING (workflow, case_id);
-
--- A case is finished when any step's latest run called ctx.finish().
-CREATE VIEW finished AS
-SELECT DISTINCT workflow, case_id FROM latest WHERE finished;
 
 -- Intents of latest runs. Reads count until the case finishes, failed runs
 -- included. Effects and children count for done and pending runs.

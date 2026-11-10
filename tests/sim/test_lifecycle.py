@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 
 import pytest
@@ -23,6 +23,7 @@ from mz_agents.sdk import (
     Workflow,
     action,
 )
+from mz_agents.runtime.sealer import Sealer
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -90,9 +91,25 @@ def run(ctx: Ctx, inp: dict) -> str:
     return "posted"
 
 
+# A step that finishes on the flag it read. `during_run` hooks run inside the step's
+# invocation, after its read and before the runtime records it.
+flagged = Workflow("flagged")
+flags = flagged.view("f.flags", key="id", columns=("n",))
+during_run: list[Callable[[], None]] = []
+
+
+@flagged.step
+def finish_on_flag(ctx: Ctx, inp: dict) -> dict:
+    n = ctx.read(flags, ctx.key).n
+    while during_run:
+        during_run.pop()()
+    ctx.finish()
+    return {"flag": n}
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(app.wf, app.fraud_review, shipping, errand,
+    with Simulation(app.wf, app.fraud_review, shipping, errand, flagged,
                     actions=[app.refund, app.reship, app.send_email, ship, recall, post], tools=[app.track],
                     maintenance_every=timedelta(seconds=0.3)) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
@@ -190,6 +207,43 @@ def test_a_restart_recovers_effects_left_mid_flight(sim: Simulation) -> None:
         ("o-mid", refund_id)]
     assert state(email_id) == "unknown" and not [a for a in sim.action(app.send_email).calls() if a.case_id == "mid"]
     assert state(gone_id) == "released"
+
+
+def test_finish_over_stale_read_reruns(sim: Simulation) -> None:
+    """A finishing run whose read changed before it was recorded does not end the
+    case. The step re-runs on the new value, and that run's output is the result."""
+    sim.table(flags).insert({"id": "s1", "n": 1})
+    during_run.append(lambda: sim.table(flags).update("s1", n=2))
+    sim.start(flagged, "s1")
+    sim.settle()
+    assert during_run == []
+    assert sim.result(flagged, "s1").output == {"flag": 2}
+
+
+def test_seal_recovered_after_restart(sim: Simulation, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A runtime that stops between reserving a seal and rechecking it leaves the
+    reservation. The next runtime rechecks it on start and seals the case."""
+    recheck = Sealer._sealable
+    crashed: list[str] = []
+
+    async def crash_once(self: Sealer, *args: object) -> bool:
+        if not crashed:
+            crashed.append("reserved")
+            raise RuntimeError("stopped after reserving")
+        return await recheck(self, *args)
+
+    monkeypatch.setattr(Sealer, "_sealable", crash_once)
+    sim.table(flags).insert({"id": "s2", "n": 7})
+    sim.start(flagged, "s2")
+    sim.settle()
+    assert crashed and sim.result(flagged, "s2") is None
+    reserved = "SELECT count(*) FROM seal_state WHERE state = 'reserved'"
+    assert sim._query(reserved) == [(1,)]
+
+    sim.restart()
+    sim.settle()
+    assert sim.result(flagged, "s2").output == {"flag": 7}
+    assert sim._query(reserved) == [(0,)]
 
 
 def test_maintenance_runs(sim: Simulation) -> None:

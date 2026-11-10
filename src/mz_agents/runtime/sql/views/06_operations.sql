@@ -94,11 +94,11 @@ WHERE NOT EXISTS (
 
 CREATE DEFAULT INDEX ON retired_runs;
 
--- Each case's final outcome: the output of the run that finished it, or the
--- error of its latest failed run while it is unfinished.
+-- Each case's final outcome: the output its case seal holds, or the error of
+-- its latest failed run while it is unfinished.
 CREATE VIEW case_results AS
 SELECT workflow, case_id, 'done' AS status, output, NULL::text AS error
-FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE finished ORDER BY workflow, case_id, at DESC) f
+FROM finished
 UNION ALL
 SELECT workflow, case_id, 'failed', NULL::jsonb, error
 FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE status = 'failed'

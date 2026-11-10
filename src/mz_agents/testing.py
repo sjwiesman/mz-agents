@@ -106,7 +106,7 @@ class Table:
 
     def delete(self, key: Any) -> None:
         """Deletes the row with this key (the row, for a single-row view). Deleting
-        a case row cancels the case."""
+        the row of a running case cancels it. A finished case stays finished."""
         if self.view.key is None:
             self.sim._sql(f"DELETE FROM {relation(self.view.relation)}")
         else:
@@ -405,7 +405,8 @@ class Simulation:
     def restart(self) -> None:
         """Stops the runtime and starts a new one on the same database, as after a
         crash or a deploy. Work in flight is abandoned, and the new runtime
-        recovers it the way a production runtime would."""
+        recovers it the way a production runtime would: it rechecks reserved
+        effects and seals before it does anything else."""
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
         self._start_runtime()
 
@@ -470,7 +471,7 @@ class Simulation:
 
     def settle(self, timeout: timedelta = timedelta(seconds=30)) -> None:
         """Waits until the runtime has nothing left to do: no step due, no call
-        open, no effect eligible or in flight. Effects still in their settle
+        open, no effect eligible or in flight, no case waiting to be sealed. Effects still in their settle
         window, and timers not yet due, wait for `advance`. Raises TimeoutError
         after `timeout` (real time), and re-raises the runtime's error if it
         crashed.

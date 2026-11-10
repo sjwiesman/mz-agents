@@ -19,15 +19,15 @@ DELETE FROM intents WHERE run_id IN (SELECT run_id FROM retired_runs) AND kind <
 DELETE FROM calls WHERE fingerprint IN (
     SELECT c.fingerprint
     FROM calls c
-    JOIN latest l ON l.workflow = c.workflow AND l.case_id = c.request ->> 'case'
-    WHERE l.finished AND l.at < now() - INTERVAL '7 days');
+    JOIN finished f ON f.workflow = c.workflow AND f.case_id = c.request ->> 'case'
+    WHERE f.at < now() - INTERVAL '7 days');
 
 -- Results of calls deleted above.
 DELETE FROM results r
 WHERE NOT EXISTS (SELECT FROM calls c WHERE c.fingerprint = r.fingerprint);
 
 DELETE FROM logs WHERE (workflow, case_id) IN (
-    SELECT workflow, case_id FROM latest WHERE finished AND at < now() - INTERVAL '7 days');
+    SELECT workflow, case_id FROM finished WHERE at < now() - INTERVAL '7 days');
 
 DELETE FROM events WHERE (workflow, case_id) IN (
-    SELECT workflow, case_id FROM latest WHERE finished AND at < now() - INTERVAL '7 days');
+    SELECT workflow, case_id FROM finished WHERE at < now() - INTERVAL '7 days');

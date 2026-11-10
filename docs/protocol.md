@@ -324,7 +324,13 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 | `done` | The step returned. `output` holds the return value. | A `runs` row with `status = 'done'`. |
 | `failed` | User code raised. `error` is set. | A `runs` row with `status = 'failed'`. Only its reads count, so it re-runs when an input changes (Notion `live_intents`). |
 
-`finished: true` (from `ctx.finish()`) may accompany `done` only.
+`finished: true` (from `ctx.finish()`) may accompany `done` only. It asks the
+runtime to seal the case. The runtime seals it with the run's `output` once a
+recheck, after the run is recorded, finds the run still valid: the latest run of
+its step, with every read still current. A run whose read changed before the seal
+does not finish the case, and the step re-runs. A sealed case is finished for
+good: it no longer runs, its reads stop counting, and it keeps its effects even
+when its case row or start is removed.
 
 | Field | Contents |
 |---|---|
@@ -423,7 +429,7 @@ change S5).
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave | Case not started from code or a parent | First-step input of child/started cases |
 | `output:<wf>/<case>/<step>` | Output of the latest **done** run of that step | No done run | Step input when `after = <step>` |
 | `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
-| `result:case:<wf>/<case>` | The child case's output (open question Q3) | Child not finished | `ctx.child` |
+| `result:case:<wf>/<case>` | The output the child case was sealed with (§5.2) | Child not sealed | `ctx.child` |
 | `after:<wf>/<case>/<step>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
 | `race:<wf>/<case>/<step>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed | No final state yet | `await ctx.act` |
@@ -654,7 +660,8 @@ the ticket appears.
    `confirmed` with the body's result. `outcome:e51 = {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": null}`
    rolls `reply` back, and it re-runs.
 10. **`reply` re-runs.** The awaited effect is a hit, and the step calls
-    `ctx.finish()`. Response: `done`, `finished: true`. The case is finished.
+    `ctx.finish()`. Response: `done`, `finished: true`. The runtime rechecks the run
+    and seals the case, which is then finished.
 
 Fixtures for this trace live in `tests/protocol/blender/`, built by
 `tests/protocol/fixtures.py`. Where an invocation took several rounds, a fixture

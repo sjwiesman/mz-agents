@@ -134,7 +134,7 @@ class EngineSchema:
                 continue
             key = ident(wf.cases.key)
             arms.append(
-                f"        SELECT {lit(wf.name)}, ({key})::text, NULL::jsonb, NULL::text, NULL::text\n"
+                f"        SELECT {lit(wf.name)}, ({key})::text, NULL::jsonb, NULL::text, NULL::text, false\n"
                 f"        FROM {relation(wf.cases.relation)}\n"
                 f"        WHERE {key} IS NOT NULL\n"
                 f"        UNION"
@@ -185,7 +185,8 @@ class EngineSchema:
         if hold := self._checks("hold"):
             arms.append(
                 "        SELECT DISTINCT 'hold:' || (i.val ->> 'action'), i.ref,\n"
-                "               jsonb_build_object('effect_id', i.ref, 'args', i.val -> 'args'), NULL::text, NULL::text\n"
+                "               jsonb_build_object('effect_id', i.ref, 'args', i.val -> 'args'), NULL::text, NULL::text,\n"
+                "               false\n"
                 "        FROM intents i\n"
                 "        JOIN latest_run l USING (run_id)\n"
                 f"        WHERE i.kind = 'effect' AND i.val ->> 'action' IN ({', '.join(lit(a) for a in hold)})\n"

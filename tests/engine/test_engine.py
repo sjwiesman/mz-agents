@@ -146,10 +146,65 @@ def test_finish_ends_every_step(engine: Engine, ns: str) -> None:
     triage_done(engine, case, f"{ns}-t1", output={})
     engine.record_run(f"{ns}-r1", case, step="resolve", status="done", reads={output_key(WF, case, "triage"): {}}, output={})
     engine.record_run(f"{ns}-p1", case, step="reply", status="done", reads={output_key(WF, case, "resolve"): {}},
-                      finished=True, output={"sent": True})
+                      finished=True, sealed=True, output={"sent": True})
     body(engine, case, "never mind")
     assert engine.due(case) == {}
     assert engine.query("SELECT status, output FROM case_results WHERE case_id = %s", [case]) == [("done", {"sent": True})]
+
+
+def test_finished_needs_a_seal(engine: Engine, ns: str) -> None:
+    """A finishing run makes its case sealable. The case finishes only once the seal is written, and stays,
+    with its result, after its source row goes away."""
+    case = f"{ns}-c"
+    ticket(engine, case, f"{ns}-o")
+    engine.record_run(f"{ns}-t1", case, status="done", finished=True, output={"v": 1},
+                      reads={row_key(TICKETS, case, "body"): "broken"})
+    assert engine.query("SELECT * FROM finished WHERE case_id = %s", [case]) == []
+    assert engine.query("SELECT case_id, run_id, output FROM sealing WHERE case_id = %s", [case]) == [
+        (case, f"{ns}-t1", '{"v":1}')]
+    assert engine.due(case) == {}  # Nothing else runs while the seal is pending.
+    assert engine.current(child_result_key(WF, case)) is ABSENT
+
+    engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at) "
+                   "VALUES (%s, %s, '', %s, '{\"v\": 1}', 'reserved', 'o', now())", [WF, case, f"{ns}-t1"])
+    assert engine.query("SELECT * FROM sealing WHERE case_id = %s", [case]) == []
+    assert engine.query("SELECT * FROM finished WHERE case_id = %s", [case]) == []
+    engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at) "
+                   "VALUES (%s, %s, '', %s, '{\"v\": 1}', 'sealed', 'o', now())", [WF, case, f"{ns}-t1"])
+    assert engine.query("SELECT case_id FROM finished WHERE case_id = %s", [case]) == [(case,)]
+    assert engine.current(child_result_key(WF, case)) == {"v": 1}
+
+    engine.execute("DELETE FROM support.open_tickets WHERE case_id = %s", [case])
+    assert engine.query("SELECT case_id FROM cases WHERE case_id = %s", [case]) == [(case,)]
+    assert engine.query("SELECT status, output FROM case_results WHERE case_id = %s", [case]) == [("done", {"v": 1})]
+
+
+def test_a_finish_over_a_stale_read_is_not_sealable(engine: Engine, ns: str) -> None:
+    """A finishing run recorded after the world moved past its read is due again, not sealable."""
+    case = f"{ns}-c"
+    ticket(engine, case, f"{ns}-o")
+    body(engine, case, "changed while the step ran")
+    engine.record_run(f"{ns}-t1", case, status="done", finished=True, output={},
+                      reads={row_key(TICKETS, case, "body"): "broken"})
+    assert engine.query("SELECT * FROM sealing WHERE case_id = %s", [case]) == []
+    assert engine.due(case) == {(case, "triage"): f"read {row_key(TICKETS, case, 'body')}"}
+
+
+def test_a_released_seal_does_not_finish(engine: Engine, ns: str) -> None:
+    case = f"{ns}-c"
+    ticket(engine, case, f"{ns}-o")
+    triage_done(engine, case, f"{ns}-t1", output={})
+    engine.record_run(f"{ns}-r1", case, step="resolve", status="done", reads={output_key(WF, case, "triage"): {}},
+                      finished=True, output={})
+    for state in ("reserved", "released"):
+        engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, state, owner, at) "
+                       "VALUES (%s, %s, '', %s, %s, 'o', now())", [WF, case, f"{ns}-r1", state])
+    assert engine.query("SELECT * FROM finished WHERE case_id = %s", [case]) == []
+    assert engine.query("SELECT run_id FROM sealing WHERE case_id = %s", [case]) == [(f"{ns}-r1",)]
+    # An upstream step being re-decided holds the seal.
+    body(engine, case, "never mind")
+    assert engine.query("SELECT * FROM sealing WHERE case_id = %s", [case]) == []
+    assert engine.due(case) == {(case, "triage"): f"read {row_key(TICKETS, case, 'body')}"}
 
 
 def test_late_commit_is_due_at_once(engine: Engine, ns: str) -> None:
@@ -172,7 +227,7 @@ def test_child_result_comes_from_the_finishing_run(engine: Engine, ns: str) -> N
     assert engine.current(input_key("fraud_review", child)) == {"customer_id": child}
 
     engine.record_run(f"{ns}-a1", child, workflow="fraud_review", step="assess", status="done", finished=True,
-                      reads={input_key("fraud_review", child): {"customer_id": child}}, output={"risk": "low"})
+                      sealed=True, reads={input_key("fraud_review", child): {"customer_id": child}}, output={"risk": "low"})
     assert engine.current(child_result_key("fraud_review", child)) == {"risk": "low"}
     assert engine.due(case) == {(case, "resolve"): f"read {child_result_key('fraud_review', child)}"}
 

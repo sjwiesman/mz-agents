@@ -1,8 +1,8 @@
-"""The kernel review's counterexamples T1 to T7, as expected failures.
+"""The kernel review's counterexamples T1 to T7.
 
-Each test asserts the behavior the kernel should have and is marked
-`xfail(strict=True)` with the task that fixes it. That task removes the marker.
-The review describes each one (`docs/reviews/2026-11-09-kernel-and-api/kernel-review.md`).
+Each test asserts the behavior the kernel should have. One the kernel does not
+have yet is marked `xfail(strict=True)` with the task that fixes it. The review
+describes each one (`docs/reviews/2026-11-09-kernel-and-api/kernel-review.md`).
 
 One Simulation serves the module, and each test uses its own workflows and case
 IDs. T4 leaves its case busy, so it runs last and cancels its case.
@@ -212,7 +212,6 @@ def test_t1_redeclared_after_recall(sim: Simulation) -> None:
     assert len(applied(sim, ship, "o1")) == 2 or out.get("error") == "EffectUndoneError", out
 
 
-@pytest.mark.xfail(strict=True, reason="fixed in 9.1")
 def test_t2_row_delete_after_finish(sim: Simulation) -> None:
     """A finished case keeps its effects when its source row goes away."""
     sim.cases(fin).insert({"order_id": "f1", "sku": "x"})
@@ -253,7 +252,6 @@ def test_t5_child_input_mismatch(sim: Simulation) -> None:
     assert status == "failed" and "ChildInputMismatchError" in (error or ""), (status, error)
 
 
-@pytest.mark.xfail(strict=True, reason="fixed in 10.1")
 def test_t6_suspended_parent_holds_child(sim: Simulation) -> None:
     """A parent re-run that suspends before reaching ctx.child keeps the child, and
     its shipment."""

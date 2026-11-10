@@ -123,12 +123,16 @@ class Client:
                           [name_of(workflow), case_id, None if input is None else wire.dumps(to_json(input))])
 
     def cancel(self, workflow: Workflow | str, case_id: str) -> None:
-        """Cancels a case started with `start`. A case from a relation is cancelled
-        by deleting its row instead.
+        """Cancels a running case started with `start`. A case from a relation is
+        cancelled by deleting its row instead.
 
         Effects not yet admitted are withdrawn. Effects already admitted are not
         undone: a `@wf.revisit` handler of the step that declared them sees them
-        and can compensate."""
+        and can compensate.
+
+        A finished case is sealed, and neither this nor deleting its row changes
+        it: it keeps its result and its effects. There is no operator cancel for a
+        finished case."""
         self.conn.execute("DELETE FROM started WHERE workflow = %s AND case_id = %s", [name_of(workflow), case_id])
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
@@ -140,7 +144,9 @@ class Client:
 
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
         """The case's result (see CaseResult), or None while it has neither
-        finished nor failed. A case that never calls `ctx.finish()` has no "done"
+        finished nor failed. A case finishes when the runtime seals it, shortly
+        after a step that called `ctx.finish()` returns and only if that step's
+        reads still hold. A case that never calls `ctx.finish()` has no "done"
         result."""
         row = self.conn.execute("SELECT status, output, error FROM case_results WHERE workflow = %s AND case_id = %s",
                                 [name_of(workflow), case_id]).fetchone()

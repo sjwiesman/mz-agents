@@ -90,10 +90,9 @@ UNION ALL SELECT 'output:' || ESC(d.workflow) || '/' || ESC(d.case_id) || '/' ||
                 WHERE status = 'done'
                 ORDER BY workflow, case_id, step, version DESC) d
           JOIN cases USING (workflow, case_id)
--- A child's result: the output of the run that finished it.
+-- A child's result: the output its case seal holds.
 UNION ALL SELECT 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id), coalesce(f.output, 'null'::jsonb), f.at
-          FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE finished
-                ORDER BY workflow, case_id, at DESC) f
+          FROM finished f
 UNION ALL SELECT 'version:' || ESC(workflow) || '/' || ESC(case_id), to_jsonb(version), NULL::mz_timestamp
           FROM assigned_version;
 
