@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS results (
 
 CREATE TABLE IF NOT EXISTS started (workflow text, case_id text, input jsonb, at mz_timestamp);
 
+-- Operator cancels. A cancelled case leaves `cases` for good, sealed or not,
+-- so the effects it and the children only it reaches declared are orphans.
+CREATE TABLE IF NOT EXISTS cancels (workflow text, case_id text, at mz_timestamp);
+
 CREATE TABLE IF NOT EXISTS events (workflow text, case_id text, name text, payload jsonb, at mz_timestamp);
 
 -- States: admitted | released | attempting | confirmed | failed | unknown |

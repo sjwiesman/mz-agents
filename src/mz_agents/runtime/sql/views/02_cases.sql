@@ -123,7 +123,8 @@ WHERE i.kind = 'effect';
 -- relation (generated arms), a row of `started`, or a child declaration, held
 -- or not, of a live case. Check, handler and undo workflows get their cases
 -- from effects. A finished case exists whatever its sources say, so its
--- effects stay owned. `found` is recursive
+-- effects stay owned. A cancelled case (a `cancels` row) never exists, sealed
+-- or not, so neither do the children only it declares. `found` is recursive
 -- because a child exists only while its parent does. When several sources
 -- name one case, a source other than the seal wins, then the root (no
 -- parent), then the smallest parent and input. Only a case seal makes a case
@@ -139,8 +140,8 @@ WHERE i.kind = 'effect';
 -- to its workflow's revisit handler, when it has one.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
-    found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
-           by_seal bool) AS (
+    sourced (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
+             by_seal bool) AS (
 /*@CASE_ARMS@*/
 /*@CHECK_ARMS@*/
         -- The handler of <wf>: a case of <wf> that once declared an orphan
@@ -185,6 +186,11 @@ WITH MUTUALLY RECURSIVE
         SELECT workflow, case_id, NULL::jsonb, NULL::text, NULL::text, true
         FROM finished
         WHERE scope = ''
+    ),
+    found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text, by_seal bool) AS (
+        SELECT *
+        FROM sourced s
+        WHERE NOT EXISTS (SELECT FROM cancels x WHERE x.workflow = s.workflow AND x.case_id = s.case_id)
     ),
     orphaned (effect_id text, action text, args jsonb, state text, result jsonb, at mz_timestamp) AS (
         SELECT s.effect_id, s.action, s.args, s.state, s.result, s.at

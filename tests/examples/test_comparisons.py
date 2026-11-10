@@ -297,6 +297,22 @@ def test_s7_a_failed_booking_cancels_the_earlier_ones(sim: Simulation) -> None:
     assert mails(sim, "t7-fail") == ["not-booked"]
 
 
+def test_cancel_unwinds_sealed_saga(sim: Simulation) -> None:
+    """An operator cancel of a booked trip cancels every booking, newest first."""
+    out = sim.start(s7.wf, "t7-cancel", s7.Trip(trip_id="t7-cancel", traveller_id="k7")).result(WAIT).output
+    assert out == {"flight": "FLIGHT-t7-cancel", "hotel": "HOTEL-t7-cancel", "car": "CAR-t7-cancel"}
+    order: list[str] = []
+    for kind, book in s7.BOOK.items():
+        sim.action(book.undo).runs(lambda c, key, kind=kind: order.append(kind) if c.trip_id == "t7-cancel" else None)
+    sim.cancel(s7.wf, "t7-cancel")
+    for _ in range(3):  # Each cancellation waits for the newer one, then for its settle window.
+        sim.advance(SETTLE)
+    assert order == ["car", "hotel", "flight"]
+    refs = {kind: [c.ref for c in sim.action(book.undo).calls() if c.trip_id == "t7-cancel"]
+            for kind, book in s7.BOOK.items()}
+    assert refs == {kind: [f"{kind.upper()}-t7-cancel"] for kind in s7.BOOK}
+
+
 # S8: 1,000 cases in the scenario, fewer here. Each kind of waiting case is
 # represented: gold customers whose refund the new rule lets through, standard
 # customers who still need a person, and cases that refunded before the change.

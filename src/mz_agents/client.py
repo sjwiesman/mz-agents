@@ -109,8 +109,7 @@ class CaseHandle:
         self._cases.send(self.workflow, self.case_id, name, payload)
 
     def cancel(self) -> None:
-        """Cancels the case, as `Client.cancel`. It applies only to a case started
-        with `start`: a case from a relation is cancelled by deleting its row."""
+        """Cancels the case, as `Client.cancel`."""
         self._cases.cancel(self.workflow, self.case_id)
 
 
@@ -184,17 +183,22 @@ class Client:
         return CaseHandle(name_of(workflow), case_id, self)
 
     def cancel(self, workflow: Workflow | str, case_id: str) -> None:
-        """Cancels a running case started with `start`. A case from a relation is
-        cancelled by deleting its row instead.
+        """Cancels a case, however it was started, and whether it is running,
+        kept open or finished. The case ends for good: it never runs again,
+        even if its row or `start` names it again, and nothing waits on it.
 
-        Effects not yet admitted are withdrawn. Effects already admitted are not
-        undone: the workflow's `@wf.revisit` handler sees them
-        and can compensate.
+        Its effects not yet admitted are withdrawn. Its committed effects, and
+        those of the steps, iterations and unsealed children it reaches, are
+        orphans: each one whose action declares `undo=` is undone, newest
+        confirmed first, once it is confirmed. Orphans whose action has no undo
+        go to the workflow's `@wf.revisit` handler, if it has one. A child that
+        finished as its own case is not undone, nor is an effect another live
+        case also declares.
 
-        A finished case is sealed, and neither this nor deleting its row changes
-        it: it keeps its result and its effects. There is no operator cancel for a
-        finished case."""
-        self.conn.execute("DELETE FROM started WHERE workflow = %s AND case_id = %s", [name_of(workflow), case_id])
+        Also `mz-agents cancel <workflow> <case>`."""
+        check_case_id(case_id)
+        self.conn.execute("INSERT INTO cancels (workflow, case_id, at) VALUES (%s, %s, %s::text::mz_timestamp)",
+                          [name_of(workflow), case_id, self._now()])
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event named `name` to a case. `payload` is any JSON-able value.

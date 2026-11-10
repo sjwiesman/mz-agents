@@ -4,6 +4,7 @@
     mz-agents deploy   [--url URL] [--schema agents] MANIFEST...
     mz-agents maintain [--url URL] [--schema agents] MANIFEST...
     mz-agents reset    [--url URL] [--schema agents] --yes
+    mz-agents cancel   [--url URL] [--schema agents] WORKFLOW CASE
     mz-agents serve    module:ENDPOINT [--host H] [--port P]
     mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--model ALIAS@VERSION=module:attr]...
                        [--claude ALIAS[=MODEL[@EFFORT]]]... [--deploy]
@@ -91,6 +92,16 @@ def cmd_reset(args: argparse.Namespace) -> None:
     with _connect(args) as conn:
         reset(conn, args.schema)
     print(f"dropped schema {args.schema}")
+
+
+def cmd_cancel(args: argparse.Namespace) -> None:
+    from mz_agents.client import Client
+
+    if not args.url:
+        sys.exit("error: pass --url or set MZ_URL")
+    with Client(args.url, args.schema) as client:
+        client.cancel(args.workflow, args.case_id)
+    print(f"cancelled {args.workflow}/{args.case_id}")
 
 
 def _endpoint(target: str):
@@ -233,6 +244,12 @@ def main(argv: list[str] | None = None) -> None:
     common(p, manifests=False)
     p.add_argument("--yes", action="store_true", help="confirm dropping all state")
     p.set_defaults(fn=cmd_reset)
+
+    p = sub.add_parser("cancel", help="cancel a case: it ends, and its committed effects are undone")
+    common(p, manifests=False)
+    p.add_argument("workflow", metavar="WORKFLOW")
+    p.add_argument("case_id", metavar="CASE")
+    p.set_defaults(fn=cmd_cancel)
 
     p = sub.add_parser("serve", help="serve an SDK endpoint (secret from $MZ_AGENTS_SECRET)")
     p.add_argument("target", metavar="module:ENDPOINT")

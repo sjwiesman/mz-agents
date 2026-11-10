@@ -108,7 +108,8 @@ class Table:
 
     def delete(self, key: Any) -> None:
         """Deletes the row with this key (the row, for a single-row view). Deleting
-        the row of a running case cancels it. A finished case stays finished."""
+        the row of a running case ends it, as a cancel does. A finished case
+        stays finished."""
         if self.view.key is None:
             self.sim._sql(f"DELETE FROM {relation(self.view.relation)}")
         else:
@@ -463,7 +464,7 @@ class Simulation:
     @property
     def client(self) -> Client:
         """A Client on this Simulation's database, for operations Simulation does
-        not mirror: `pause`, `resume`, `cancel`, `resolve_conflict`, `rollout`."""
+        not mirror: `pause`, `resume`, `resolve_conflict`, `rollout`."""
         if self._client is None:
             self._client = Client(self.url)
         return self._client
@@ -524,7 +525,7 @@ class Simulation:
 
     def cases(self, workflow: Workflow) -> Table:
         """The case relation of `workflow`: inserting a row starts a case, deleting
-        it cancels the case. Raises ValueError if the workflow has none."""
+        it ends the case unless it has finished. Raises ValueError if the workflow has none."""
         view = workflow.case_view()
         if view is None:
             raise ValueError(f"{workflow.name} has no case relation")
@@ -548,8 +549,11 @@ class Simulation:
         return CaseHandle(name_of(workflow), case_id, self)
 
     def cancel(self, workflow: Workflow | str, case_id: str) -> None:
-        """Cancels a case started with `start` (as Client.cancel)."""
-        self._sql("DELETE FROM started WHERE workflow = %s AND case_id = %s", [name_of(workflow), case_id])
+        """Cancels a case, however it was started and whether or not it has
+        finished (as Client.cancel)."""
+        check_case_id(case_id)
+        self._sql("INSERT INTO cancels VALUES (%s, %s, %s::text::mz_timestamp)",
+                  [name_of(workflow), case_id, str(self._now())])
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event to a case (as Client.send)."""

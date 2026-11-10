@@ -242,6 +242,9 @@ Every outbox row carries its runtime's `owner`. A reservation stands only when `
 ### Phase 12: the new surface over child cases, done (2026-11-10)
 A workflow is one `@wf.run` body, and returning seals the case unless it called `ctx.keep_open`. Views are declared once with `view(relation, key=, row=)` and registered on the endpoint. `@wf.step` functions run as derived child workflows `<wf>.<fn>`, fixed once they return, and each `ctx.each` iteration runs as a case of `<wf>.each`. `ctx.until`, `ctx.signal` and tool timeouts, `undo=` with `ctx.undo()`, and the `changes=` lint. A workflow's rollout row also assigns its derived workflows' cases, and `Simulation.deploy` serves a second code version. The examples, the Simulation tests and `comparisons/mz_agents` use the one-body API, S8 is new, and `tests/examples/test_comparisons.py` asserts the outcome of S1 to S8. Re-scored 15 against 20 before (`comparisons/mz_agents/NOTES.md`). Cost against the phase 8 baseline in `docs/reviews/2026-11-09-kernel-and-api/baseline-phase12.json`.
 
+### Phase 13: automatic undo and operator cancel, done (2026-11-10)
+A confirmed orphan whose action declares `undo=` is a case of `undo:<action>`, which declares the undo with `compensates=`, newest confirmed first within a case and the steps under it. Orphans without an undo go to `@wf.revisit`. A step or iteration whose effects an automatic undo compensated is voided, and reaching it again runs a fresh case of it whose undone effects take the next issue. A `cancels` row ends a case for good, sealed or not, so its committed effects are undone. `Client.cancel`, `CaseHandle.cancel`, `Simulation.cancel` and `mz-agents cancel` write it. S2 has no handler, and cancelling a booked S7 trip cancels car, hotel and flight in that order.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

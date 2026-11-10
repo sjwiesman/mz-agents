@@ -261,9 +261,10 @@ Steps and `ctx.each` iterations are cases of workflows the SDK derives.
   compensating effect's key ends with the effect ID it compensates, so undos of
   different targets never conflict and each has its own ID.
 
-### D11. Automatic undo (done)
+### D11. Automatic undo and operator cancel (done)
 
-An orphan whose action declares an undo is undone by the engine.
+An orphan whose action declares an undo is undone by the engine. A cancel
+ends a case for good.
 
 - **One orphan test.** `cases` computes `orphaned` inside its recursion: effects
   admitted, attempting or confirmed that no declaration of a live case names,
@@ -290,5 +291,10 @@ An orphan whose action declares an undo is undone by the engine.
   starts the next run of the step under a new case ID (protocol §4.1). An undo
   by `ctx.undo()` voids nothing, so a saga that undoes a step's booking does not
   book it again.
+- **Cancels.** `cancels (workflow, case_id, at)` is a table. `cases` drops a
+  cancelled case from every arm, its seal included, so its declarations stop
+  owning, and its children exist only through other parents or their own case
+  seal. `Client.cancel`, `CaseHandle.cancel`, `Simulation.cancel` and
+  `mz-agents cancel` write it. Nothing deletes `started` rows.
 - **Retention.** `stale_runs` keeps a run for the revisit arm only when the
   orphan's action has no undo.

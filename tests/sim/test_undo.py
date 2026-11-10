@@ -1,5 +1,5 @@
 """Undo through the real engine and runtime: `undo=` on an action, `ctx.undo()`
-in a body, and the automatic undo of orphans."""
+in a body, the automatic undo of orphans, and operator cancel."""
 
 from __future__ import annotations
 
@@ -207,9 +207,20 @@ async def seater_body(ctx: Ctx, inp: dict) -> str:
     return "asked"
 
 
+# A body that books in order and never fails, for cancels.
+trip = Workflow("trip")
+
+
+@trip.run
+async def trip_body(ctx: Ctx, inp: dict) -> str:
+    flight = await ctx.act(book_flight, Booking(trip=inp["trip"]))
+    hotel = await ctx.act(book_hotel, Booking(trip=inp["trip"]))
+    return f"{flight} {hotel}"
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(saga, shipper, watch, stepper, looper, seater,
+    with Simulation(saga, shipper, watch, stepper, looper, seater, trip,
                     actions=[book_flight, book_hotel, book_car, cancel_flight, cancel_hotel, ship, recall, notify,
                              assign, release],
                     views=[flags, items], time_scale=1800) as s:
@@ -348,3 +359,26 @@ def test_first_winner_undone_hands_the_key_to_the_next(sim: Simulation) -> None:
     assert [a.who for a in sim.action(assign).applied() if a.seat == "12A"] == ["p1", "p2"]
     assert sim._query("SELECT state FROM effect_state WHERE action = 'undo.assign' AND args ->> 'who' = 'p2'") \
         == [("confirmed",)]
+
+
+def test_cancel_undoes_a_kept_open_case(sim: Simulation) -> None:
+    sim.table(flags).insert({"id": "k1", "n": 1})
+    h = sim.start(watch, "k1", {"order": "k1"})
+    sim.settle()
+    assert len(ships(sim, "k1")) == 1
+    h.cancel()
+    sim.settle()
+    assert len(recalls(sim, "k1")) == 1
+    assert sim._query("SELECT 1 FROM cases WHERE workflow = 'watch' AND case_id = 'k1'") == []
+    sim.start(watch, "k1", {"order": "k1"})  # A cancelled case stays cancelled.
+    sim.settle()
+    assert len(ships(sim, "k1")) == 1
+
+
+def test_cancel_unwinds_a_sealed_case_newest_first(sim: Simulation) -> None:
+    assert sim.start(trip, "t9", {"trip": "t9"}).result(WAIT).output == "FL-t9 HO-t9"
+    del cancelled[:]
+    sim.cancel(trip, "t9")
+    sim.settle()
+    assert cancelled == ["hotel HO-t9", "flight FL-t9"]
+    assert sim.result(trip, "t9").output == "FL-t9 HO-t9"  # The seal keeps the result it had.
