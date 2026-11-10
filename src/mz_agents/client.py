@@ -15,7 +15,10 @@ Every write is visible to the runtime as soon as Materialize ingests it. Only
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal, Protocol
@@ -27,6 +30,8 @@ from psycopg.rows import dict_row, tuple_row
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.protocol import wire
 from mz_agents.runtime.db import READ_AT_SQL, exact_json
+from mz_agents.runtime.endpoints import EndpointClient
+from mz_agents.runtime.rollout import RolloutPlan
 from mz_agents.runtime.sqltext import ident
 from mz_agents.sdk.declarations import Workflow
 from mz_agents.sdk.jsonable import to_json
@@ -142,6 +147,7 @@ class Client:
     """
 
     def __init__(self, url: str, schema: str = DEFAULT_SCHEMA) -> None:
+        self.url, self.schema = url, schema
         self.conn = psycopg.connect(url, autocommit=True, row_factory=dict_row)
         exact_json(self.conn)
         self.conn.execute(f"SET search_path = {ident(schema)}")
@@ -279,16 +285,51 @@ class Client:
             [fingerprint_of(approval), outcome, note, approver, wire.dumps(to_json(shown)),
              wire.dumps(to_json(edited)), self._now()])
 
-    def rollout(self, workflow: Workflow | str, live: str, *, canary: str | None = None, canary_percent: int = 0,
-                drain: bool = False) -> None:
-        """Chooses which code version runs the cases of `workflow`. Every case runs
-        `live`, except `canary_percent` percent of cases, picked by case ID, which
-        run `canary`. Moving a case to another version re-runs its body on that
-        version. With `drain`, cases already started keep their current version.
-        Workflows with no rollout run whatever version the runtime serves."""
-        self.conn.execute("INSERT INTO rollout (workflow, live, canary, canary_percent, drain, at) "
-                          "VALUES (%s, %s, %s, %s, %s, %s::text::mz_timestamp)",
-                          [name_of(workflow), live, canary, canary_percent, drain, self._now()])
+    def rollout(self, workflow: Workflow | str, to: str, *, plan: bool = False, canary_percent: int = 0,
+                drain: bool = False, force: bool = False, endpoint: str | EndpointClient | None = None,
+                secret: str | None = None, models: Mapping[str, str] | None = None) -> RolloutPlan | None:
+        """Moves the open cases of `workflow` to code version `to`, which re-runs
+        each moved case, and the steps and iterations under it, on that version.
+        With `canary_percent`, only that percent of cases, picked by case ID,
+        move, and the rest keep the current live version. With `drain`, cases
+        that have already run keep the version they ran.
+
+        `endpoint` is the URL (or client) of the endpoint serving `to`, with its
+        bearer `secret`. With `plan`, returns a RolloutPlan of what moving the
+        cases would change and writes nothing:
+
+            print(client.rollout("refund", "v2", plan=True, endpoint="http://v2:8000"))
+
+        Otherwise plans first and raises RolloutRefused, writing nothing, when
+        the new code would undo or revisit an effect already confirmed, then
+        writes the rollout row and returns the plan. `force` skips the plan and
+        returns None. A rollout that moves no case needs no endpoint.
+
+        Every step and iteration case runs the version of the root case it
+        derives from. `revisit:`, `undo:` and `hold:` cases run the live version
+        of the workflow they act for. `models` maps each model alias to the
+        version the runtime runs, by default the newest recorded per alias.
+
+        Also `mz-agents rollout plan` and `mz-agents rollout apply`."""
+        from mz_agents.runtime.db import Database
+        from mz_agents.runtime.rollout import apply_rollout, plan_rollout
+
+        async def run() -> RolloutPlan | None:
+            client = EndpointClient(endpoint, secret=secret) if isinstance(endpoint, str) else endpoint
+            conn = await Database(self.url, self.schema).connect()
+            try:
+                if plan:
+                    return await plan_rollout(conn, client, name_of(workflow), to, canary_percent=canary_percent,
+                                              drain=drain, models=models)
+                return await apply_rollout(conn, client, name_of(workflow), to, canary_percent=canary_percent,
+                                           drain=drain, force=force, models=models)
+            finally:
+                await conn.close()
+                if isinstance(endpoint, str) and client is not None:
+                    await client.close()
+
+        with ThreadPoolExecutor(1) as pool:  # Callable from inside a running event loop too.
+            return pool.submit(asyncio.run, run()).result()
 
     def pause(self, *, workflow: Workflow | str | None = None, action: str = "*") -> None:
         """Holds matching effects at the gate until `resume`. `workflow=None`

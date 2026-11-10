@@ -64,6 +64,7 @@ from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.db import exact_json
 from mz_agents.runtime.deploy import deploy
 from mz_agents.runtime.endpoints import EndpointClient
+from mz_agents.runtime.rollout import RolloutPlan
 from mz_agents.runtime.models import Model, prompt_text
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import EngineSchema
@@ -430,7 +431,7 @@ class Simulation:
         a rollout moves them:
 
             sim.deploy(v2.wf, code_version="v2", actions=[refund], views=[orders])
-            sim.client.rollout(wf, live="v2")  # Every open case re-runs on v2.
+            sim.rollout(wf, "v2")  # Every open case re-runs on v2.
 
         With `replace`, the new code replaces every version served, as a single
         endpoint redeployed with a new code version. Every open case then
@@ -474,10 +475,43 @@ class Simulation:
     @property
     def client(self) -> Client:
         """A Client on this Simulation's database, for operations Simulation does
-        not mirror: `pause`, `resume`, `resolve_conflict`, `rollout`."""
+        not mirror: `pause`, `resume`, `resolve_conflict`."""
         if self._client is None:
             self._client = Client(self.url)
         return self._client
+
+    def rollout(self, workflow: Workflow | str, to: str, *, plan: bool = False, canary_percent: int = 0,
+                drain: bool = False, force: bool = False) -> RolloutPlan | None:
+        """Moves the open cases of `workflow` to the code version `to` that this
+        Simulation serves, as `Client.rollout` does with its endpoint. Settle
+        afterwards to let the moved cases re-run.
+
+            print(sim.rollout(wf, "v2", plan=True))  # What would change, nothing written
+            sim.rollout(wf, "v2")                    # RolloutRefused if it undoes committed work
+        """
+        from mz_agents.runtime.db import Database
+        from mz_agents.runtime.rollout import apply_rollout, plan_rollout
+
+        hosts = [h for h, e in self._endpoints.items() if e.code_version == to]
+        if not hosts:
+            raise ValueError(f"this Simulation serves no code version {to!r}")
+
+        async def run() -> RolloutPlan | None:
+            with scaled(self._factor):
+                endpoint = EndpointClient(f"http://{hosts[0]}", transport=self._transport)
+                conn = await Database(self.url, "agents").connect()
+                models = {alias: "sim" for alias in self._model_aliases}
+                try:
+                    if plan:
+                        return await plan_rollout(conn, endpoint, name_of(workflow), to,
+                                                  canary_percent=canary_percent, drain=drain, models=models)
+                    return await apply_rollout(conn, endpoint, name_of(workflow), to, canary_percent=canary_percent,
+                                               drain=drain, force=force, models=models)
+                finally:
+                    await conn.close()
+                    await endpoint.close()
+
+        return asyncio.run_coroutine_threadsafe(run(), self._loop).result(timeout=300)
 
     def restart(self) -> None:
         """Stops the runtime and starts a new one on the same database, as after a

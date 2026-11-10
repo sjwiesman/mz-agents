@@ -245,6 +245,9 @@ A workflow is one `@wf.run` body, and returning seals the case unless it called 
 ### Phase 13: automatic undo and operator cancel, done (2026-11-10)
 A confirmed orphan whose action declares `undo=` is a case of `undo:<action>`, which declares the undo with `compensates=`, newest confirmed first within a case and the steps under it. Orphans without an undo go to `@wf.revisit`. A step or iteration whose effects an automatic undo compensated is voided, and reaching it again runs a fresh case of it whose undone effects take the next issue. A `cancels` row ends a case for good, sealed or not, so its committed effects are undone. `Client.cancel`, `CaseHandle.cancel`, `Simulation.cancel` and `mz-agents cancel` write it. S2 has no handler, and cancelling a booked S7 trip cancels car, hotel and flight in that order.
 
+### Phase 14: safe rollout, done (2026-11-10)
+Identity JSON leaves out fields equal to their declared default, at any depth, keeping an action's key fields, so a field added with a default changes no effect or step ID. Every run records its case's `version:` key, and a runtime serving a workflow at one code version pins its rollout row to it, so a single endpoint redeployed with a new code version re-runs every open case. Steps and iterations run the version of their root case, canary included, and `revisit:`, `undo:` and `hold:` cases the live version of the workflow they act for. `Client.rollout(wf, to, plan=True)`, `Simulation.rollout` and `mz-agents rollout plan` dry-run the new code against each moving case and the steps under it and write nothing. `rollout apply` raises `RolloutRefused` when the plan would undo or revisit a confirmed effect, unless forced. S8 is 1, and the sum 13.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

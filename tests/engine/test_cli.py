@@ -1,4 +1,4 @@
-"""`mz-agents deploy`, `maintain`, `cancel` and `dev` against a scratch database."""
+"""`mz-agents deploy`, `maintain`, `cancel`, `rollout` and `dev` against a scratch database."""
 
 from __future__ import annotations
 
@@ -73,6 +73,36 @@ def test_cancel_writes_a_cancel(tmp_path: Path) -> None:
             assert conn.execute("SELECT workflow, case_id FROM agents.cancels").fetchall() == [("w", "c")]
             assert conn.execute("SELECT case_id FROM agents.cases").fetchall() == []
             assert conn.execute("SELECT * FROM agents.due").fetchall() == []
+    finally:
+        with psycopg.connect(MZ_URL, autocommit=True) as admin:
+            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+
+
+def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, capsys) -> None:
+    wf = Workflow("w")
+
+    @wf.run
+    def go(ctx: Ctx, inp: dict) -> str:
+        ctx.keep_open(timedelta(days=1))
+        return "ok"
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
+    db = f"cli_{uuid.uuid4().hex[:10]}"
+    with psycopg.connect(MZ_URL, autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {db}")
+    url = _url_for(MZ_URL, db)
+    try:
+        main(["deploy", "--url", url, str(manifest)])
+        main(["rollout", "apply", "--url", url, "w", "--to", "v1"])  # No open case: nothing to preview.
+        assert "0 open cases move" in capsys.readouterr().out
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute("INSERT INTO agents.started (workflow, case_id, input, at) VALUES ('w', 'c', '{}', now())")
+            with pytest.raises(SystemExit, match="pass the endpoint serving v2"):
+                main(["rollout", "plan", "--url", url, "w", "--to", "v2"])
+            main(["rollout", "apply", "--url", url, "w", "--to", "v2", "--canary", "50", "--force"])
+            assert conn.execute("SELECT live, canary, canary_percent FROM agents.rollouts").fetchall() == \
+                [("v1", "v2", 50)]
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
             admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")

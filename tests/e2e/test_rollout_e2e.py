@@ -39,17 +39,19 @@ def test_rollout_and_canary() -> None:
             def versions() -> dict:
                 return {c: (output(demo, c) or {}).get("version") for c in cases}
 
-            demo.client.rollout("flip", "v1")
+            demo.client.rollout("flip", "v1", endpoint=demo.endpoint("v1"))
             for c in cases:
                 demo.client.start("flip", c, {})
             await demo.until(lambda: set(versions().values()) == {"v1"}, "every case on v1")
 
             # Moving live to v2 re-runs exactly the cases it moves: all of them.
-            demo.client.rollout("flip", "v2")
+            demo.client.rollout("flip", "v2", endpoint=demo.endpoint("v2"))
             await demo.until(lambda: set(versions().values()) == {"v2"}, "every case on v2")
 
             # A 50% canary: each case runs the version assigned_version gives it.
-            demo.client.rollout("flip", "v1", canary="v2", canary_percent=50)
+            demo.client.rollout("flip", "v1", endpoint=demo.endpoint("v1"))
+            await demo.until(lambda: set(versions().values()) == {"v1"}, "every case back on v1")
+            demo.client.rollout("flip", "v2", canary_percent=50, endpoint=demo.endpoint("v2"))
             assigned = dict(demo.query("SELECT case_id, version FROM assigned_version WHERE workflow = 'flip'"))
             assert set(assigned.values()) == {"v1", "v2"}, assigned  # Both arms are exercised.
             await demo.until(lambda: versions() == assigned, "cases to follow the canary split")
@@ -82,12 +84,12 @@ def test_rollout_moves_step_cases() -> None:
             def shown() -> list:
                 return sorted(a.show["version"] for a in demo.client.approvals())
 
-            demo.client.rollout("stepped", "v1")
+            demo.client.rollout("stepped", "v1", endpoint=demo.endpoint("v1"))
             for c in cases:
                 demo.client.start("stepped", c, {})
             await demo.until(lambda: shown() == ["v1"] * 4, "every step asking on v1")
 
-            demo.client.rollout("stepped", "v2")
+            demo.client.rollout("stepped", "v2", endpoint=demo.endpoint("v2"))
             await demo.until(lambda: shown() == ["v2"] * 4, "every step asking on v2")
 
     asyncio.run(scenario())

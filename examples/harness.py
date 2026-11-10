@@ -16,7 +16,7 @@ import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -46,6 +46,11 @@ class Demo:
     conn: psycopg.Connection  # Search path: the engine schema, then public.
     client: Client
     quiet: bool = False
+    apps: dict[str, Endpoint] = field(default_factory=dict)  # By code version.
+
+    def endpoint(self, code_version: str) -> EndpointClient:
+        """A client of the endpoint serving `code_version`, for `Client.rollout`."""
+        return EndpointClient(f"http://{code_version}", transport=httpx.ASGITransport(app=self.apps[code_version].app()))
 
     def say(self, text: str) -> None:
         if not self.quiet:
@@ -113,7 +118,7 @@ async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup
         try:
             await asyncio.wait_for(asyncio.shield(runtime.started.wait()), 30)
             with Client(url) as client:
-                yield Demo(conn, client, quiet)
+                yield Demo(conn, client, quiet, {e.code_version: e for e in endpoints})
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

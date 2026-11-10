@@ -25,11 +25,11 @@ Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does n
 | S5 agent loop with tools | 2 | **1** | 2 | 3 | 2 |
 | S6 200-page accumulation | 2 | **1** | **1** | 3 | 3 |
 | S7 saga across three bookings | 2 | 2 | **1** | 3 | **1** |
-| S8 code change, 1,000 waiting | 4† | 4† | 3† | not scored | 3 |
+| S8 code change, 1,000 waiting | 4† | 4† | 3† | not scored | **1** |
 
 † Estimated from each framework's documentation by the API review (`docs/reviews/2026-11-09-kernel-and-api/api-review.md`). No S8 implementation exists for these frameworks yet.
 
-mz-agents scores S8 at 3 because a rollout reaches only cases whose runs read their assigned version, which happens only while two versions serve the workflow. Cases started on a single endpoint ignore it, so the author must keep the previous version serving beside the live one.
+mz-agents scores S8 at 1: `rollout plan` dry-runs the new code against every waiting case and writes nothing, `rollout apply` refuses a rollout that would undo or revisit committed work unless forced, and every run reads its assigned version, so cases started on a single endpoint move too.
 
 Lines of code, excluding imports and blank lines:
 

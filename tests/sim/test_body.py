@@ -328,7 +328,6 @@ def test_deploy_serves_a_second_version(mz: str) -> None:
     """Cases started while two versions serve their workflow run the version the
     rollout assigns, and move when it changes."""
     with Simulation(versioned("v1"), time_scale=1800) as two:
-        two.client.rollout("versioned", live="sim")
         two.deploy(versioned("v2"), code_version="v2", views=[tiers])
         two.table(tiers).insert({"id": "a", "tier": "gold"})
         two.table(tiers).insert({"id": "b", "tier": "basic"})
@@ -337,7 +336,7 @@ def test_deploy_serves_a_second_version(mz: str) -> None:
         two.settle()
         assert [latest_output(two, "versioned", c) for c in ("a", "b")] == ["v1", "v1"]
 
-        two.client.rollout("versioned", live="v2")
+        two.rollout("versioned", "v2")
         two.settle()
         assert [latest_output(two, "versioned", c) for c in ("a", "b")] == ["v2 gold", "v2 basic"]
         with pytest.raises(ValueError):

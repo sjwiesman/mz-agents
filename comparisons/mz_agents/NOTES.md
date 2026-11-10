@@ -21,8 +21,8 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 | S5 agent loop with tools | 3 | **2** | 49 / 38 | 73 / 53 |
 | S6 200-page accumulation | 3 | 3 | 42 / 31 | 44 / 32 |
 | S7 saga across three bookings | 3 | **1** | 49 / 39 | 79 / 67 |
-| S8 code change, 1,000 waiting | 2 | 3 | 40 / 19 | none |
-| Sum | 20 | 15 | | |
+| S8 code change, 1,000 waiting | 2 | **1** | 44 / 19 | none |
+| Sum | 20 | 13 | | |
 
 "Before" is the reconciled review's score for the step-chain implementation (S2 is 3 there, not the 2 this file once gave, for the three wrong behaviors listed under S2 below). Both line counts are taken the same way, from the files as they are and as they were. S1 holds what S2 to S8 share, so its count grew while theirs shrank.
 
@@ -79,12 +79,12 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 ## S8. The code changes while 1,000 cases wait
 
-- **Difficulty:** 3
-- **How it works:** Version 2 of S1 doubles the auto-approve limit for gold customers. Only `choose` changes. The author serves `s8_rollout:ENDPOINT` (code version `comparisons-2`) beside version 1, deploys the engine from both, and calls `client.rollout("s1_refund", live="comparisons-2")`. Each waiting case and its `choose` step re-run on version 2 against what they recorded. The model is not asked again, because the prompt is unchanged. A gold customer's request leaves the queue and the body refunds. A request still over the limit keeps its fingerprint, so any answer and the deadline are kept. A finished `choose` is fixed, so no refund already made is re-decided. No replay rule and no version branch.
+- **Difficulty:** 1
+- **How it works:** Version 2 of S1 doubles the auto-approve limit for gold customers. Only `choose` changes. The author serves `s8_rollout:ENDPOINT` (code version `comparisons-2`) beside version 1, deploys the engine from both, and runs `mz-agents rollout plan s1_refund --to comparisons-2` (`client.rollout(..., plan=True)`). The plan invokes version 2 for each waiting case and its `choose` step with the reads they recorded and writes nothing. For the scenario it reports 612 unchanged and 388 whose approval is withdrawn and whose refund is declared, no model asked again and no committed effect undone (`test_plan_counts`, scaled to 20 cases). `rollout apply` then moves the cases. Each re-runs on version 2 against what it recorded. The model is not asked again, because the prompt is unchanged. A gold customer's request leaves the queue and the body refunds. A request still over the limit keeps its fingerprint, so any answer and the deadline are kept. A finished `choose` is fixed, so no refund already made is re-decided. No replay rule and no version branch.
+- **Guards:** `apply` refuses, writing nothing, when the plan shows a confirmed effect that the new code would orphan, whether its undo would run or the revisit handler would receive it, unless `--force`. Every run records its assigned version, so cases started while one endpoint served the workflow move too, and a single endpoint redeployed with a new code version re-runs every open case on it. A field added with a default to an action's args leaves effect IDs unchanged. A canary moves a case together with its steps.
 - **Gaps and workarounds:**
-  - A run reads its case's assigned version only while two versions serve the workflow. Cases whose latest run was recorded while version 1 alone was served ignore the rollout until something else they read changes. The workaround is operational: keep the previous version's endpoint serving beside the live one, so every run reads its version. `test_s8_rollout_moves_cases_started_on_one_version` pins this as an expected failure.
-  - Nothing previews a rollout. A reworded prompt would re-ask the model for every waiting case, and a changed decision on a case whose refund is committed would orphan it.
-  - Adding a field with a default to an action's args changes every effect ID that action declares from then on.
+  - The plan dry-runs the next run of each case, with the results of the steps it would finish. Work a case does only after a person or a model answers is not previewed.
+  - A single endpoint redeployed with a new code version moves its cases without a plan. Serve the new version beside the old one to preview it.
 
 ## Strengths
 

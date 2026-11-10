@@ -104,6 +104,25 @@ def cmd_cancel(args: argparse.Namespace) -> None:
     print(f"cancelled {args.workflow}/{args.case_id}")
 
 
+def cmd_rollout(args: argparse.Namespace) -> None:
+    from mz_agents.client import Client
+    from mz_agents.runtime.rollout import RolloutRefused
+
+    if not args.url:
+        sys.exit("error: pass --url or set MZ_URL")
+    with Client(args.url, args.schema) as client:
+        try:
+            plan = client.rollout(args.workflow, args.to, plan=args.action == "plan", canary_percent=args.canary,
+                                  drain=args.drain, force=getattr(args, "force", False), endpoint=args.endpoint,
+                                  secret=os.environ.get("MZ_AGENTS_SECRET"))
+        except (RolloutRefused, ValueError) as e:
+            sys.exit(f"error: {e}")
+    if plan is not None:
+        print(plan)
+    if args.action == "apply":
+        print(f"rolled {args.workflow} out to {args.to}" + (f" for {args.canary}% of cases" if args.canary else ""))
+
+
 def _endpoint(target: str):
     """Imports `module:ENDPOINT`, with the working directory on sys.path."""
     import importlib
@@ -250,6 +269,22 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("workflow", metavar="WORKFLOW")
     p.add_argument("case_id", metavar="CASE")
     p.set_defaults(fn=cmd_cancel)
+
+    p = sub.add_parser("rollout", help="preview or apply moving a workflow's open cases to another code version")
+    rollout = p.add_subparsers(dest="action", required=True)
+    for action, help_ in (("plan", "show what moving the open cases would change, writing nothing"),
+                          ("apply", "move the open cases, refusing when that undoes committed effects")):
+        q = rollout.add_parser(action, help=help_)
+        common(q, manifests=False)
+        q.add_argument("workflow", metavar="WORKFLOW")
+        q.add_argument("--to", required=True, metavar="VERSION", help="the code version to move to")
+        q.add_argument("--endpoint", help="URL of the endpoint serving VERSION (secret from $MZ_AGENTS_SECRET)")
+        q.add_argument("--canary", type=int, default=0, metavar="PERCENT",
+                       help="move only this percent of cases, picked by case ID")
+        q.add_argument("--drain", action="store_true", help="cases that have run keep their version")
+        if action == "apply":
+            q.add_argument("--force", action="store_true", help="apply without planning, even if it undoes work")
+        q.set_defaults(fn=cmd_rollout)
 
     p = sub.add_parser("serve", help="serve an SDK endpoint (secret from $MZ_AGENTS_SECRET)")
     p.add_argument("target", metavar="module:ENDPOINT")

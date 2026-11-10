@@ -298,3 +298,24 @@ ends a case for good.
   `mz-agents cancel` write it. Nothing deletes `started` rows.
 - **Retention.** `stale_runs` keeps a run for the revisit arm only when the
   orphan's action has no undo.
+
+### D12. Rollout assignment (done)
+
+Every case a rollout touches has one defined code version, and every run reads it.
+
+- **`rollouts`** is the newest `rollout` row per workflow.
+- **`assigned_version`** has four arms. A case of a workflow that is not derived
+  and has a rollout row gets `canary`, `live`, or with `drain` its newest run's
+  version. A step or iteration case takes the version of the nearest case of the
+  workflow it derives from, through `ancestors`, so canary hashing and drain
+  never split a case from its steps. A `revisit:<wf>` case takes `live` of
+  `<wf>`. An `undo:` or `hold:` case, keyed by effect ID, takes `live` of the
+  smallest `effect_declarers.root` of its effect.
+- **Always read.** The runtime records `version:<wf>/<case>` on every run, so a
+  changed assignment rolls the run back even when one endpoint serves the
+  workflow. On start it writes a rollout row for each workflow it serves at one
+  code version whose newest row names another.
+- **Plans read, never write.** `rollout plan` reads `cases`, `assigned_version`,
+  `latest`, `intents`, `owned`, `seal_state`, `voided`, `requests`,
+  `key_holders`, `ancestors`, `effect_state`, `undo_actions`,
+  `revisit_handlers` and `current`.

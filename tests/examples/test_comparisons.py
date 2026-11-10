@@ -319,11 +319,12 @@ def test_cancel_unwinds_sealed_saga(sim: Simulation) -> None:
 GOLD, STANDARD, DONE = 4, 4, 2
 
 
-def waiting_cases(sim: Simulation) -> dict[str, list[str]]:
+def waiting_cases(sim: Simulation, gold: int = GOLD, standard: int = STANDARD,
+                  done: int = DONE) -> dict[str, list[str]]:
     sim.table(s1.policy).insert({"auto_limit_cents": LIMIT})
     sim.model.on(Remedy, remedy)
     cases: dict[str, list[str]] = {"gold": [], "standard": [], "done": []}
-    for kind, n, amount in (("gold", GOLD, 300), ("standard", STANDARD, 300), ("done", DONE, 40)):
+    for kind, n, amount in (("gold", gold, 300), ("standard", standard, 300), ("done", done, 40)):
         for i in range(n):
             case = f"{kind}-{i}"
             order(sim, case, f"k-{case}")
@@ -343,7 +344,10 @@ def rolled_out(sim: Simulation, cases: dict[str, list[str]]) -> None:
     """Rolls S1 out to S8's code and checks the scenario's outcome."""
     before = {c: asked(sim, c)[0].fingerprint for c in cases["standard"]}
     model = len(sim.model.calls())
-    sim.client.rollout(s1.wf, live="v2")
+    plan = sim.rollout(s1.wf, "v2", plan=True)
+    assert (plan.open_cases, plan.unchanged, plan.requests_withdrawn) == (GOLD + STANDARD, STANDARD, GOLD)
+    assert (plan.model_calls_reasked, plan.committed_effects_undone, plan.failed) == (0, 0, 0)
+    sim.rollout(s1.wf, "v2")
     sim.settle()
     for case in cases["gold"]:  # Under the doubled limit: the request is withdrawn and the refund made.
         assert asked(sim, case) == []
@@ -374,7 +378,6 @@ def test_s8_rollout_moves_cases_started_beside_the_new_version() -> None:
     """Cases whose runs were recorded while both versions were served, as when the
     previous version's endpoint keeps running beside the live one."""
     with s8_sim() as sim:
-        sim.client.rollout(s1.wf, live="sim")
         deploy_v2(sim)
         rolled_out(sim, waiting_cases(sim))
 
@@ -382,6 +385,23 @@ def test_s8_rollout_moves_cases_started_beside_the_new_version() -> None:
 def test_s8_rollout_moves_cases_started_on_one_version() -> None:
     with s8_sim() as sim:
         cases = waiting_cases(sim)
-        sim.client.rollout(s1.wf, live="sim")
         deploy_v2(sim)
         rolled_out(sim, cases)
+
+
+def test_plan_counts() -> None:
+    """The scenario's plan, scaled from 1,000 cases to 20: 612 unchanged and 388
+    whose approval is withdrawn and whose refund is declared. The plan writes
+    nothing."""
+    with s8_sim() as sim:
+        cases = waiting_cases(sim, gold=8, standard=12, done=0)
+        deploy_v2(sim)
+        assert len(sim.approvals()) == 20  # None has timed out.
+        runs = sim._query("SELECT count(*) FROM runs")
+        plan = sim.rollout(s1.wf, "v2", plan=True)
+        assert (plan.open_cases, plan.unchanged, plan.requests_withdrawn, plan.effects_declared) == (20, 12, 8, 8)
+        assert (plan.requests_asked, plan.model_calls_reasked, plan.committed_effects_undone, plan.conflicts,
+                plan.failed) == (0, 0, 0, 0, 0)
+        assert sorted(d.case_id for d in plan.cases if d.changed) == sorted(cases["gold"])
+        assert sim._query("SELECT count(*) FROM runs") == runs
+        assert len(sim.approvals()) == 20 and sim._query("SELECT live FROM rollouts") == [("sim",)]

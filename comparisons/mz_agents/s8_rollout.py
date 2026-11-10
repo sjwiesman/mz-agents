@@ -8,9 +8,14 @@ the engine from both, and move the cases:
     mz-agents serve comparisons.mz_agents.s8_rollout:ENDPOINT --port 8766   # comparisons-2
     mz-agents run --endpoint http://127.0.0.1:8765 --endpoint http://127.0.0.1:8766 --deploy
 
-    client.rollout("s1_refund", live="comparisons-2")
+    mz-agents rollout plan s1_refund --to comparisons-2 --endpoint http://127.0.0.1:8766
+    mz-agents rollout apply s1_refund --to comparisons-2 --endpoint http://127.0.0.1:8766
 
-The rollout re-runs every waiting case's body and its `choose` step on version
+The plan dry-runs version 2 against each waiting case's recorded reads and
+writes nothing: it lists the gold cases whose request is withdrawn and whose
+refund is declared, and the standard cases that stay unchanged. Apply refuses
+a rollout that would undo or revisit a confirmed effect unless forced. It
+re-runs every waiting case's body and its `choose` step on version
 2, against what they recorded. No replay rule applies and no version branch is
 written:
 
@@ -21,9 +26,8 @@ written:
   unchanged, so the request, any answer given and its deadline are kept.
 - A finished `choose` is fixed, so no refund already made is re-decided.
 
-A run reads its case's assigned version only while two versions serve the
-workflow. Cases whose latest run was recorded while version 1 alone was served
-do not re-run on a rollout until something else they read changes.
+Every run records its assigned version, so cases started while version 1 was
+served alone move too.
 """
 
 from __future__ import annotations
