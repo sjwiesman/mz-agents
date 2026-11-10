@@ -11,7 +11,7 @@ from datetime import timedelta
 
 import psycopg
 import pytest
-from hypothesis import HealthCheck, Phase, given, settings
+from hypothesis import HealthCheck, Phase, example, given, settings
 from hypothesis import strategies as st
 from pydantic import BaseModel
 
@@ -110,6 +110,8 @@ _examples = itertools.count()
 @settings(max_examples=8, deadline=None, phases=(Phase.explicit, Phase.reuse, Phase.generate),
           suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(ops=OPS)
+@example(ops=[("restart", "", 0), ("flip", "c0", 1), ("flip", "c0", 2), ("flip", "c0", 1), ("restart", "", 0),
+              ("restart", "", 0)])
 def test_no_compensation_while_owned(sim: tuple[Simulation, Watch], ops: list[tuple[str, str, object]]) -> None:
     s, watch = sim
     k = next(_examples)
@@ -129,6 +131,15 @@ def test_no_compensation_while_owned(sim: tuple[Simulation, Watch], ops: list[tu
                     s.respond(a, arg)  # type: ignore[arg-type]
         else:
             s.restart()
+        s.settle()
+    # A body suspended on an approval holds the shipments it omits, so the
+    # approvals left open are declined to let every body return.
+    for _ in range(4):
+        asks = [a for a in s.approvals() if a.case_id.split("/")[0] in case.values()]
+        if not asks:
+            break
+        for a in asks:
+            s.respond(a, "rejected")
         s.settle()
     assert watch.violations == []
     # Every shipment of an order the case no longer wants has been undone.

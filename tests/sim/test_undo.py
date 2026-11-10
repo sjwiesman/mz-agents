@@ -207,6 +207,32 @@ async def seater_body(ctx: Ctx, inp: dict) -> str:
     return "asked"
 
 
+# Flag 1: a shipment in a step, after an approval. Flag 2: a shipment of
+# another order in the body. The property test's workflow.
+asker = Workflow("asker")
+
+
+@asker.step
+async def approved_ship(ctx: Ctx, order: str) -> str:
+    d = await ctx.approval("go", show={"order": order}, material=("order",))
+    if d.outcome != "approved":
+        return "declined"
+    await ctx.act(ship, Ship(order=order))
+    return "shipped"
+
+
+@asker.run
+async def asker_body(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(timedelta(days=1))
+    n = ctx.get(flags, ctx.key).n
+    if n == 1:
+        return await ctx.step(approved_ship, f"{ctx.key}-a")
+    if n == 2:
+        await ctx.act(ship, Ship(order=f"{ctx.key}-b"))
+        return "shipped b"
+    return "off"
+
+
 # A body that books in order and never fails, for cancels.
 trip = Workflow("trip")
 
@@ -220,7 +246,7 @@ async def trip_body(ctx: Ctx, inp: dict) -> str:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(saga, shipper, watch, stepper, looper, seater, trip,
+    with Simulation(saga, shipper, watch, stepper, looper, seater, trip, asker,
                     actions=[book_flight, book_hotel, book_car, cancel_flight, cancel_hotel, ship, recall, notify,
                              assign, release],
                     views=[flags, items], time_scale=1800) as s:
@@ -382,3 +408,29 @@ def test_cancel_unwinds_a_sealed_case_newest_first(sim: Simulation) -> None:
     sim.settle()
     assert cancelled == ["hotel HO-t9", "flight FL-t9"]
     assert sim.result(trip, "t9").output == "FL-t9 HO-t9"  # The seal keeps the result it had.
+
+
+def test_suspended_run_holds_its_omitted_effect_until_it_returns(sim: Simulation) -> None:
+    """A run that changed its mind and is suspended, here on an approval, holds
+    the committed effect it omits: no undo until the body returns. Answering
+    the approval lets it return, and the omitted shipment is undone."""
+    sim.table(flags).insert({"id": "q1", "n": 0})
+    sim.start(asker, "q1")
+    sim.settle()
+    sim.restart()
+    for n in (1, 2, 1):
+        sim.table(flags).update("q1", n=n)
+        sim.settle()
+    sim.restart()
+    sim.settle()
+    sim.restart()
+    sim.settle()
+    assert len(ships(sim, "q1-b")) == 1 and recalls(sim, "q1-b") == []
+    assert sim._query("SELECT status FROM latest WHERE workflow = 'asker' AND case_id = 'q1'") == [("pending",)]
+    assert sim._query("SELECT held FROM owned WHERE kind = 'effect' AND workflow = 'asker' AND case_id = 'q1'") \
+        == [(True,)]
+
+    (ask,) = [a for a in sim.approvals() if a.case_id.startswith("q1/")]
+    sim.respond(ask, "rejected")
+    sim.settle()
+    assert deciding(sim, "asker", "q1") == "declined" and len(recalls(sim, "q1-b")) == 1
