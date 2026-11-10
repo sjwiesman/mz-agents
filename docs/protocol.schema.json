@@ -410,10 +410,13 @@
     },
     "DerivedDecl": {
       "additionalProperties": false,
-      "description": "Marks a workflow the SDK derives from `workflow`'s steps. Its cases are\nchildren of `workflow`'s cases, and returning seals a case with a step seal,\nwhich holds only while some case declares it.",
+      "description": "Marks a workflow the SDK derives from `workflow`: one per step (`step`,\nnamed `<workflow>.<step>`), and one for the iterations of its `ctx.each`\nloops (`each`, named `<workflow>.each`). Its cases are children of\n`workflow`'s cases, and returning seals a case with a step seal, which holds\nonly while some case declares it.",
       "properties": {
         "kind": {
-          "const": "step",
+          "enum": [
+            "step",
+            "each"
+          ],
           "title": "Kind",
           "type": "string"
         },

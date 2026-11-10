@@ -95,11 +95,13 @@ class RevisitDecl(_Model):
 
 
 class DerivedDecl(_Model):
-    """Marks a workflow the SDK derives from `workflow`'s steps. Its cases are
-    children of `workflow`'s cases, and returning seals a case with a step seal,
-    which holds only while some case declares it."""
+    """Marks a workflow the SDK derives from `workflow`: one per step (`step`,
+    named `<workflow>.<step>`), and one for the iterations of its `ctx.each`
+    loops (`each`, named `<workflow>.each`). Its cases are children of
+    `workflow`'s cases, and returning seals a case with a step seal, which holds
+    only while some case declares it."""
 
-    kind: Literal["step"]
+    kind: Literal["step", "each"]
     workflow: Name
 
 

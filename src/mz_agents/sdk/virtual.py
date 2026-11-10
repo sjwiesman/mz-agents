@@ -3,8 +3,9 @@ merged relations it reads.
 
 A check (`@action.hold_while`) runs as a workflow named `hold:<action>` whose
 cases are effects. A revisit handler (`@wf.revisit`) runs as `revisit:<wf>`. A
-step (`@wf.step`) runs as `<wf>.<step>`, whose cases are children of `wf`'s
-cases. Each has a body wrapping the user's function.
+step (`@wf.step`) runs as `<wf>.<step>`, and every iteration of a `ctx.each`
+loop as a case of `<wf>.each`. Their cases are children of `wf`'s cases. Each
+has a body wrapping the user's function.
 """
 
 from __future__ import annotations
@@ -120,3 +121,22 @@ def step_workflows(wf: Workflow) -> list[Workflow]:
         d.run(_step_body(step))
         out.append(d)
     return out
+
+
+def each_workflow(wf: Workflow) -> Workflow:
+    """The derived workflow `<wf>.each`, whose cases are the iterations of `wf`'s
+    `ctx.each` loops. Its input is `{"input", "item", "state", "index", "name"}`,
+    and its body runs `wf`'s body on `input` in scope mode: it records only what
+    the iteration `index` of the loop `name` does, and returns the state that
+    iteration leaves."""
+    d = Workflow(f"{wf.name}.each", children=wf._children)
+    d._derived = DerivedDecl(kind="each", workflow=wf.name)
+    d._origin = wf
+
+    @d.run
+    async def iterate(ctx: Any, inp: Any) -> Any:
+        ctx._begin_scope(inp)
+        body_input = None if inp["input"] is None else from_json(wf.input_type, inp["input"])
+        return await _maybe_await(wf.body(ctx, body_input))
+
+    return d

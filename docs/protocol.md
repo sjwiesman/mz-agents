@@ -210,8 +210,14 @@ version.
   `derived: {kind: "step", workflow: <wf>}` and no case relation. Its cases are
   children of `<wf>`'s cases, named `<case>/<fn>/<key>`, or
   `<case>/<fn>/<step_args_hash(args)>` without a key (§7.4), with input
-  `{"args": [...]}`. `<wf>` and its derived workflows may start each other's
-  derived workflows as children. A derived case's seal is a step seal (§5.2).
+  `{"args": [...]}`. Every workflow `<wf>` with a body also has `<wf>.each`, with
+  `derived: {kind: "each", workflow: <wf>}`, whose cases are the iterations of
+  its `ctx.each` loops: `<case>/<name>/<index>`, with input `{"input": <the
+  case's body input>, "item", "state", "index", "name"}`. Its body runs
+  `<wf>`'s body on `input` and reports only the reads and declarations of that
+  one iteration of the loop `name`, and its output is the state the iteration
+  leaves. `<wf>` and its derived workflows may start each other's derived
+  workflows as children. A derived case's seal is a step seal (§5.2).
 
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
   or from application code (`client.start`).

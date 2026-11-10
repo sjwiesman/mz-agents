@@ -33,8 +33,22 @@ class Mark(BaseModel):
     id: str
 
 
+class Order(BaseModel):
+    total: int
+
+
+class Mail(BaseModel):
+    id: str
+    body: str
+
+
 flags = view("body.flags", key="id", row=Flag)
 gates = view("body.gates", key="id", row=Gate)
+orders = view("body.orders", key="id", row=Order)
+
+
+@action("body.mail", key=("id",))
+async def mail(args: Mail, idempotency_key: str) -> None: ...
 
 
 @action("body.mark", key=("id",))
@@ -107,12 +121,29 @@ async def shipper_body(ctx: Ctx, inp: dict) -> str:
     return out
 
 
-WORKFLOWS = [sealer, fixed, stepper, shipper]
+# One iteration per message: it reads the order, asks a model and mails the
+# answer. The body then waits for its gate, so the case stays live.
+chat = Workflow("chat")
+
+
+@chat.run
+async def chat_body(ctx: Ctx, inp: dict) -> int:
+    turns = ctx.each("turns", ctx.events("message"), init=0)
+    async for it in turns:
+        order = ctx.get(orders, it.item["order"])
+        reply = await ctx.model(f"answer {it.item['text']} for a total of {order.total}")
+        ctx.act(mail, Mail(id=ctx.key, body=reply))
+        it.state = it.state + 1
+    ctx.get(gates, inp["gate"])
+    return turns.state
+
+
+WORKFLOWS = [sealer, fixed, stepper, shipper, chat]
 
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(*WORKFLOWS, actions=[mark], views=[flags, gates], time_scale=1800) as s:
+    with Simulation(*WORKFLOWS, actions=[mark, mail], views=[flags, gates, orders], time_scale=1800) as s:
         s.model.on(str, lambda req: "verdict")
         yield s
 
@@ -211,3 +242,28 @@ def test_two_runtimes_agree_on_each_latest_run(mz: str) -> None:
         assert two._query("SELECT workflow, case_id FROM latest GROUP BY workflow, case_id "
                           "HAVING count(*) > 1") == []
         assert two._query("SELECT count(*) FROM finished WHERE workflow = 'stepper.pick'") == [(3,)]
+
+
+def test_each_settles_iterations(sim: Simulation) -> None:
+    sim.table(orders).insert({"id": "e1", "total": 10})
+    sim.start(chat, "e1", {"gate": "e1"})
+    sim.send(chat, "e1", "message", {"text": "hi", "order": "e1"})
+    sim.settle()
+
+    def asked(text: str) -> int:
+        return len([r for r in sim.model.calls() if f"answer {text}" in str(r.messages)])
+
+    assert asked("hi") == 1 and sim.output("chat.each", "e1/turns/0") == 1
+    sim.table(orders).update("e1", total=20)  # Read by turn 0, which is settled.
+    sim.send(chat, "e1", "message", {"text": "bye", "order": "e1"})
+    sim.settle()
+    assert asked("hi") == 1 and asked("bye") == 1
+    sim.table(gates).insert({"id": "e1", "open": True})
+    assert sim.case(chat, "e1").result(WAIT).output == 2
+    sim.settle()
+    assert sorted(m.id for m in sim.action(mail).applied()) == ["e1/turns/0", "e1/turns/1"]
+
+    # An iteration records only what its loop body read: not the events the loop runs over.
+    reads = sim._query("SELECT i.key FROM intents i JOIN runs r USING (run_id) "
+                       "WHERE r.workflow = 'chat.each' AND r.case_id LIKE 'e1/%%' AND i.kind = 'read'")
+    assert reads and not [k for (k,) in reads if k.startswith("events:")]

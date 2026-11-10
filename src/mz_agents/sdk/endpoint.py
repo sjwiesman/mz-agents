@@ -37,7 +37,7 @@ from mz_agents.protocol.models import (
 )
 from mz_agents.sdk.declarations import Action, Tool, View, Workflow
 from mz_agents.sdk.errors import UsageError
-from mz_agents.sdk.virtual import check_workflows, handler_workflows, step_workflows, world_views
+from mz_agents.sdk.virtual import check_workflows, each_workflow, handler_workflows, step_workflows, world_views
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 from mz_agents.sdk.timescale import scale
 
@@ -76,7 +76,7 @@ class Endpoint:
         self._tools = {t.name: t for t in reversed(self.tools)}
         self.check_workflows = [c for a in self.actions for c in check_workflows(a)]
         self.check_workflows += [h for w in self.workflows for h in handler_workflows(w, self._actions)]
-        self.derived_workflows = [d for w in self.workflows for d in step_workflows(w)]
+        self.derived_workflows = [d for w in self.workflows for d in [*step_workflows(w), each_workflow(w)]]
         served = [*self.workflows, *self.check_workflows, *self.derived_workflows]
         self._workflows = {w.name: w for w in reversed(served)}
         clash = sorted({w.name for w in served if sum(v.name == w.name for v in served) > 1})

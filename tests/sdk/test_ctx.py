@@ -699,3 +699,80 @@ def test_keyed_model_call_is_identified_by_its_key() -> None:
     assert invoke(build(root_for("one")), values={result_key(fp): answer}).output == "s1"
     changed = invoke(build(root_for("two")), values={result_key(fp): answer})
     assert changed.status == "failed" and changed.error.type == "StepInputChangedError"
+
+
+# --- ctx.each ------------------------------------------------------------------------------
+
+
+def _looping(root: Any) -> Endpoint:
+    wf = Workflow("w")
+    wf.run(root)
+    return Endpoint([wf], views=[THINGS], code_version=CODE)
+
+
+def test_each_empty() -> None:
+    seen: list = []
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        loop = ctx.each("turns", [], init=7)
+        async for it in loop:
+            seen.append(it)
+        return loop.state
+
+    res = invoke(_looping(root))
+    assert (res.status, res.output, res.children, seen) == ("done", 7, [], [])
+
+
+def test_each_declares_iterations_in_order() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        loop = ctx.each("turns", ["a", "b"], init=0)
+        async for _ in loop:
+            raise AssertionError("the parent never runs the loop body")
+        return loop.state
+
+    ep = _looping(root)
+    k0, k1 = child_result_key("w.each", "c1/turns/0"), child_result_key("w.each", "c1/turns/1")
+    in0 = {"input": {"x": 1}, "item": "a", "state": 0, "index": 0, "name": "turns"}
+    res = invoke(ep, absent=[k0])
+    assert res.status == "pending" and res.children == [Child(workflow="w.each", case_id="c1/turns/0", input=in0)]
+    done0 = {"status": "done", "output": 5, "error": None, "input": in0}
+    res = invoke(ep, values={k0: done0}, absent=[k1])
+    in1 = {**in0, "item": "b", "state": 5, "index": 1}
+    assert [c.input for c in res.children] == [in0, in1]
+    done1 = {"status": "done", "output": 9, "error": None, "input": in1}
+    assert invoke(ep, values={k0: done0, k1: done1}).output == 9
+
+
+def test_each_iteration_records_only_its_loop_body() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.read(THINGS, "outer")
+        loop = ctx.each("turns", ctx.events("msg"), init=0)
+        async for it in loop:
+            assert ctx.key == "c1/turns/1"
+            it.state = it.state + ctx.read(THINGS, it.item, fields=("a",)).a
+            ctx.log("turn", n=it.index)
+        ctx.log("after the loop")
+        return -1
+
+    ep = _looping(root)
+    case = "c1/turns/1"
+    inp = {"input": {"x": 1}, "item": "k2", "state": 3, "index": 1, "name": "turns"}
+    values = {input_key("w.each", case): inp, row_key("s.things", "outer", "a"): 0,
+              row_key("s.things", "outer", "b"): 0, events_key("w", "c1", "msg"): ["k1", "k2"],
+              row_key("s.things", "k2", "a"): 4}
+    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.each",
+                        case_id=case, step="run", reason="t", read_at=T0, snapshot=Snapshot(values=values), models={})
+    res = handle_invoke(ep, req)
+    assert (res.status, res.output, res.finished) == ("done", 7, True)
+    assert keys(res) == [input_key("w.each", case), row_key("s.things", "k2", "a")]
+    assert [e.msg for e in res.logs] == ["turn"]
+    assert verify_invoke(ep.manifest(), req, res) == []
+
+
+def test_each_name_reached_twice_fails() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        for _ in range(2):
+            async for _ in ctx.each("turns", [], init=0):
+                pass
+
+    assert invoke(_looping(root)).error.type == "UsageError"

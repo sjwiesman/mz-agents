@@ -60,6 +60,7 @@ from mz_agents.protocol.models import (
     ToolCallRequest,
 )
 from mz_agents.sdk.errors import (
+    Interrupt,
     ChildFailedError,
     ChildInputMismatchError,
     ChildTimeoutError,
@@ -75,7 +76,7 @@ from mz_agents.sdk.errors import (
     ToolError,
     UsageError,
 )
-from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, to_identity_json, to_json
+from mz_agents.sdk.jsonable import fields_of, from_json, json_schema, normalize_world, to_identity_json, to_json
 from mz_agents.sdk.timescale import ms
 
 if TYPE_CHECKING:
@@ -166,6 +167,7 @@ class Pending(Generic[T]):
         # Where user code created it, for the "never awaited" error.
         frame = sys._getframe(3)  # Pending <- subclass <- the Ctx method <- user code
         self._where = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
+        self._recorded = ctx._recording
         ctx._pending.append(self)
 
     def _resolve(self, ctx: Ctx) -> T:
@@ -209,8 +211,9 @@ class _Call(Pending[Any]):
         val = ctx._get(result_key(fp))
         if val is _ABSENT:
             # Only an unanswered call is emitted: an answered one is already in the ledger.
-            ctx._calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request,
-                                           key=self.key, digest=None if self.key is None else digest))
+            if ctx._recording:
+                ctx._calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request,
+                                               key=self.key, digest=None if self.key is None else digest))
             raise Suspend()
         if self.key is not None and val.get("digest") != digest:
             raise StepInputChangedError(f"model call with key {self.key!r}", digest, val.get("digest"))
@@ -233,8 +236,9 @@ class _Approval(Pending[Decision]):
         if prior is not None and prior.fingerprint != fp:
             raise UsageError(f"approval {self.name!r} asked twice in one run with different material; "
                              f"use distinct names")
-        ctx._approvals[self.name] = Approval(fingerprint=fp, name=self.name, queue=self.queue, show=show,
-                                             material=material)
+        if ctx._recording:
+            ctx._approvals[self.name] = Approval(fingerprint=fp, name=self.name, queue=self.queue, show=show,
+                                                 material=material)
         if self.timeout is None:
             val = ctx._get(result_key(fp))
         else:
@@ -392,6 +396,76 @@ class _All(Pending[tuple[Any, ...]]):
         return tuple(values)
 
 
+S = TypeVar("S")
+
+
+@dataclass
+class Iteration(Generic[T, S]):
+    """One iteration of `ctx.each`: the `item`, its `index`, and the `state` the
+    previous iteration left (`init` for the first). Set `state` to what the next
+    iteration should see."""
+
+    item: T
+    index: int
+    state: S
+
+
+class _ScopeDone(Interrupt):
+    """The target iteration of a scope-mode run ended: the run is done, and its
+    output is the iteration's state."""
+
+    def __init__(self, state: Any) -> None:
+        super().__init__("iteration done")
+        self.state = state
+
+
+def _decode_like(example: Any, value: Any) -> Any:
+    """`value` validated into the type of `example` when that is a model or
+    dataclass, else as JSON."""
+    tp = type(example)
+    return from_json(tp, value) if fields_of(tp) is not None else value
+
+
+class Each(Generic[T, S]):
+    """The loop `ctx.each` returns. Iterate it with `async for`, and read the final
+    state from `.state` after the loop."""
+
+    def __init__(self, ctx: Ctx, name: str, items: Sequence[T], init: S) -> None:
+        self._ctx, self._name, self._items, self._init = ctx, name, list(items), init
+        self.state: S = init
+
+    def __aiter__(self) -> Each[T, S]:
+        return self
+
+    async def __anext__(self) -> Iteration[T, S]:
+        ctx = self._ctx
+        scope = ctx._scope
+        if scope is not None and scope["name"] == self._name:
+            if ctx._entered is not None:
+                raise _ScopeDone(ctx._entered.state)
+            return ctx._enter_iteration(self._items, self._init)
+        self.state = self._resolve()
+        raise StopAsyncIteration
+
+    def _resolve(self) -> S:
+        """Declares each iteration's child in order and returns the state the last
+        one left. Suspends at the first one without a result."""
+        ctx = self._ctx
+        workflow = f"{ctx.workflow.name}.each"
+        state = self._init
+        for i, item in enumerate(self._items):
+            inp = {"input": ctx._input_json, "item": to_json(item), "state": to_json(state), "index": i,
+                   "name": self._name}
+            case_id = f"{ctx.key}/{self._name}/{i}"
+            val = ctx._await_child(workflow, case_id, inp, None)
+            if val.get("input") != inp:
+                raise StepInputChangedError(f"iteration {i} of {self._name!r}", inp, val.get("input"))
+            if val.get("status") == "failed":
+                raise ChildFailedError(workflow, case_id, val.get("error"))
+            state = _decode_like(self._init, val.get("output"))
+        return state
+
+
 class Ctx:
     """What a body can do. The runtime passes one to every body: `async def body(ctx, input)`.
 
@@ -428,6 +502,14 @@ class Ctx:
         self._children: dict[tuple[str, str], Child] = {}
         self._logs: list[LogEntry] = []
         self._pending: list[Pending[Any]] = []
+        # What a run records. In scope mode (an iteration of ctx.each run as its
+        # own case), only what the target iteration does is recorded.
+        self._recording = True
+        self._scope: dict[str, Any] | None = None
+        self._iteration: tuple[Workflow, str] | None = None
+        self._entered: Iteration[Any, Any] | None = None
+        self._each_names: set[str] = set()
+        self._input_json: Any = None
 
     def _probe(self, keys: Sequence[str]) -> list[Any]:
         """Values of `keys` (or _ABSENT), recording each read. Raises NeedKeys
@@ -436,14 +518,41 @@ class Ctx:
         if unknown:
             raise NeedKeys(unknown)
         for k in keys:
-            self._reads.setdefault(k, Read(key=k))
+            if self._recording:
+                self._reads.setdefault(k, Read(key=k))
         return [self._values[k] if k in self._values else _ABSENT for k in keys]
 
     def _get(self, key: str, *, fire_at: int | None = None, ref: str | None = None) -> Any:
         if key not in self._values and key not in self._absent:
             raise NeedKeys([key])
-        self._reads.setdefault(key, Read(key=key, fire_at=fire_at, ref=ref))
+        if self._recording:
+            self._reads.setdefault(key, Read(key=key, fire_at=fire_at, ref=ref))
         return self._values.get(key, _ABSENT)
+
+    def _begin_scope(self, inp: dict[str, Any]) -> None:
+        """Runs the rest of the invocation in scope mode, for the iteration `inp`
+        names: the body runs as its workflow, and records nothing until it
+        reaches that iteration."""
+        origin = self.workflow.origin
+        suffix = f"/{inp['name']}/{inp['index']}"
+        if not self.key.endswith(suffix):
+            raise UsageError(f"{self.workflow.name}/{self.key} is not iteration {inp['index']} of {inp['name']!r}")
+        self._iteration = (self.workflow, self.key)
+        self._scope = inp
+        self._input_json = inp["input"]
+        self.workflow, self.key = origin, self.key[:-len(suffix)]
+        self._recording = False
+
+    def _enter_iteration(self, items: Sequence[Any], init: Any) -> Iteration[Any, Any]:
+        """Switches to the target iteration's own identity and starts recording."""
+        assert self._scope is not None and self._iteration is not None
+        scope = self._scope
+        i = scope["index"]
+        item = items[i] if i < len(items) and to_json(items[i]) == scope["item"] else scope["item"]
+        self.workflow, self.key = self._iteration
+        self._recording = True
+        self._entered = Iteration(item=item, index=i, state=_decode_like(init, scope["state"]))
+        return self._entered
 
     def _await_child(self, workflow: str, case_id: str, inp: Any, timeout: timedelta | None) -> Any:
         """Declares the child (workflow, case_id) with `inp` and returns its
@@ -452,7 +561,8 @@ class Ctx:
         prior = self._children.get((workflow, case_id))
         if prior is not None and prior.input != inp:
             raise UsageError(f"child {workflow}/{case_id} started twice with different input")
-        self._children[(workflow, case_id)] = Child(workflow=workflow, case_id=case_id, input=inp)
+        if self._recording:
+            self._children[(workflow, case_id)] = Child(workflow=workflow, case_id=case_id, input=inp)
         key = child_result_key(workflow, case_id)
         if timeout is None:
             val = self._get(key)
@@ -470,7 +580,7 @@ class Ctx:
         return self._get(key, fire_at=fire_at, ref=ref)
 
     def _unawaited(self) -> list[Pending[Any]]:
-        return [p for p in self._pending if p._must_await and not p._awaited]
+        return [p for p in self._pending if p._must_await and not p._awaited and p._recorded]
 
     def read(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T | None:
         """Reads one row of `view` as of `ctx.now`, as an instance of the view's row
@@ -657,6 +767,41 @@ class Ctx:
         name = workflow if isinstance(workflow, str) else workflow.name
         return _Child(self, name, row_id_text(key), input, output, timeout)
 
+    def each(self, name: str, items: Sequence[T], *, init: S) -> Each[T, S]:
+        """Loops over `items`, each iteration a settled child case: live while it
+        runs, re-running when what it read changes, and fixed once it ends.
+        Iteration i sees the state iteration i - 1 left, starting from `init`.
+        Read the final state from the loop's `.state` once the loop ends.
+
+            turns = ctx.each("turns", ctx.events("message"), init=Conversation())
+            async for it in turns:
+                reply = await ctx.model(prompt(it.state, it.item))
+                ctx.act(send, Message(id=f"{ctx.key}", text=reply))
+                it.state = it.state.with_turn(it.item, reply)
+            return turns.state
+
+        The loop body runs once per iteration, as the iteration's own case: it
+        runs this body again from the top, and records only what the loop body
+        does in that iteration. Code outside the loop may read freely, but what
+        it reads does not re-run an iteration. Inside an iteration, `ctx.key` is
+        the iteration's case ID, `<case>/<name>/<index>`. An iteration whose item
+        or incoming state differs from the one it ran on raises
+        StepInputChangedError, so feed it append-only items such as events.
+
+        The loop ends when `items` is exhausted, and an empty `items` never
+        enters it. Iterations run one at a time: the body waits at the first
+        without a result. Raises UsageError when a body reaches one name twice,
+        or calls `ctx.each` inside a step, an iteration, a check or a handler.
+        `items` and every state must be JSON-able, and a state that is a model or
+        dataclass is validated back into the type of `init`."""
+        if self.workflow is not self.workflow.origin or self.workflow.is_check or not self.workflow.seals:
+            raise UsageError("ctx.each runs only in a workflow body, not in a step, an iteration, a check "
+                             "or a handler")
+        if name in self._each_names:
+            raise UsageError(f"ctx.each({name!r}) reached twice in one run; give each loop its own name")
+        self._each_names.add(name)
+        return Each(self, name, items, init)
+
     def step(self, step: StepFn[T], *args: Any, key: Any = None, timeout: timedelta | None = None) -> Pending[T]:
         """Runs `step` (a `@wf.step` of this workflow) on `args`. Await it for
         what the step returns, validated into its return annotation.
@@ -806,11 +951,14 @@ class Ctx:
             value = float(action.budget.value(args_obj))
             if not math.isfinite(value):
                 raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
-        self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json,
-                                             issue=issue, value=value, compensates=compensates))
+        if self._recording:
+            self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json,
+                                                 issue=issue, value=value, compensates=compensates))
         return EffectHandle(self, eid, action.name, issue, action.result_type, timeout)
 
     def log(self, msg: str, *, level: LogLevel = "info", **fields: Any) -> None:
         """Records a log line with structured `fields`. It is kept once per recorded
         run, not once per round or replay, so it is safe to log from replayed code."""
-        self._logs.append(LogEntry(level=level, msg=msg, fields=to_json(fields)))
+        entry = LogEntry(level=level, msg=msg, fields=to_json(fields))
+        if self._recording:
+            self._logs.append(entry)

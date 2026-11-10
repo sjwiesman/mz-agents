@@ -29,7 +29,7 @@ from mz_agents.protocol.models import (
     ToolFailure,
     ToolRequest,
 )
-from mz_agents.sdk.ctx import _ABSENT, Ctx
+from mz_agents.sdk.ctx import _ABSENT, Ctx, _ScopeDone
 from mz_agents.sdk.declarations import Idempotent, Workflow
 from mz_agents.sdk.errors import NeedKeys, PermanentError, RetryableError, UsageError, Suspend, OutcomeUnknownError
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
@@ -72,7 +72,10 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
         val = {c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals)}
     else:
         (val,) = ctx._probe([input_key(wf.name, ctx.key)])
-    return None if val is _ABSENT else from_json(wf.input_type, val)
+    if val is _ABSENT:
+        return None
+    ctx._input_json = val
+    return from_json(wf.input_type, val)
 
 
 def _error(e: BaseException) -> ErrorInfo:
@@ -96,9 +99,18 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
     ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views)
     status, output, error = "done", None, None
     try:
-        result = wf.body(ctx, _input(ctx, wf))
-        if inspect.iscoroutine(result):
-            result = _drive(result)
+        try:
+            result = wf.body(ctx, _input(ctx, wf))
+            if inspect.iscoroutine(result):
+                result = _drive(result)
+        except _ScopeDone as done:
+            result = done.state
+        else:
+            if ctx._scope is not None:
+                # A body that leaves the loop early, or never reaches it, in an iteration's run.
+                if ctx._entered is None:
+                    raise UsageError(f"the body did not reach ctx.each({ctx._scope['name']!r}) in this run")
+                result = ctx._entered.state
         if unawaited := ctx._unawaited():
             raise UsageError("never awaited, so it did nothing: "
                              + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited))
