@@ -13,16 +13,16 @@ the parent does after it (a refund after an approval leaves) is counted too. Not
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import psycopg
 
-from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke, wire
+from mz_agents.protocol import InvokeResponse, verify_invoke, wire
 from mz_agents.protocol.keys import child_result_key, input_key, version_key
-from mz_agents.protocol.models import RUN_STEP, Manifest
+from mz_agents.protocol.models import Manifest
+from mz_agents.protocol.rounds import invoke_rounds
 from mz_agents.runtime.db import READ_AT_SQL, logical_now
 from mz_agents.runtime.endpoints import EndpointClient
 
@@ -229,25 +229,14 @@ class _Planner:
     async def invoke(self, wf: str, case_id: str, values: dict[str, Any], absent: set[str], read_at: int,
                      timers: dict[str, int]) -> InvokeResponse:
         """One dry invocation, fetching from `current` the keys the new code asks for that `values` lacks."""
-        values, absent = dict(values), set(absent)
-        invocation = str(uuid.uuid4())
-        for rnd in range(1, MAX_ROUNDS + 1):
-            req = InvokeRequest(protocol=PROTOCOL_VERSION, invocation_id=invocation, round=rnd,
-                                code_version=self.to, workflow=wf, case_id=case_id, step=RUN_STEP,
-                                reason="rollout plan", read_at=read_at,
-                                snapshot=Snapshot(values=values, absent=sorted(absent)), timers=timers,
-                                models=self.models or {})
-            res = await self.endpoint.invoke(req)
-            if res.status != "needs":
-                problems = verify_invoke(self.manifest, req, res)
-                if problems:
-                    raise ValueError(f"{wf}/{case_id}: the {self.to} endpoint answered wrongly: {problems}")
-                return res
-            missing = [k for k in res.missing if k not in values and k not in absent]
-            found = await self.current(missing)
-            values.update(found)
-            absent.update(k for k in missing if k not in found)
-        raise RuntimeError(f"{wf}/{case_id}: read more than {MAX_ROUNDS} rounds of keys")
+        req, res = await invoke_rounds(self.endpoint.invoke, self.current, workflow=wf, case_id=case_id,
+                                       code_version=self.to, reason="rollout plan", read_at=read_at,
+                                       values=values, absent=absent, timers=timers, models=self.models or {},
+                                       max_rounds=MAX_ROUNDS)
+        problems = verify_invoke(self.manifest, req, res)
+        if problems:
+            raise ValueError(f"{wf}/{case_id}: the {self.to} endpoint answered wrongly: {problems}")
+        return res
 
     async def diff(self, wf: str, case_id: str, inp: Any, d: CaseDiff, depth: int = 0) -> InvokeResponse | None:
         """Dry-runs one case and the steps and iterations it declares, adding what changes to `d`. `inp` is

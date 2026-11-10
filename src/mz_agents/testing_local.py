@@ -1,0 +1,666 @@
+"""Running workflow code in memory, with no engine: `run_step` and `check_stable`.
+
+`run_step` runs a step or a whole body once against rows and answers you give it, and reports what it
+declares and what it waits on. Steps, iterations and children it reaches run in memory too.
+
+    run = run_step(choose, evidence,
+                   rows={payments: {"o-1": Payment(open_chargeback=False)},
+                         policy: Policy(auto_limit_cents=2500, fraud_review_over_cents=100000)},
+                   answers={"Pick a remedy": Remedy(kind="refund", amount_cents=4000, rationale="damaged")})
+    assert run.status == "pending" and [r.name for r in run.requests] == ["refund"]
+
+`check_stable` runs a body until it stops declaring new effects, letting each effect happen in between,
+and fails when an effect that happened changes what the body declares:
+
+    check_stable(wf, ticket, world={...}, answers={...}, endpoint=ENDPOINT,
+                 apply={refund: lambda world, r: world.table(payments).update(r.order_id, refunded_cents=r.amount_cents)})
+
+A body runs here exactly as the endpoint runs it (`handle_invoke`), with keys answered from memory instead
+of from the engine. What is not modelled: timers fire only when their deadline is at or before `now`, so
+durations never pass, there is no gate (an effect happens as soon as it is declared), and nothing is
+written anywhere.
+"""
+
+from __future__ import annotations
+
+import inspect
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+from mz_agents.protocol.keys import SINGLE_ROW_ID, parse_key, result_key, row_id_text
+from mz_agents.protocol.models import Call, InvokeResponse, LogEntry, ModelCallRequest
+from mz_agents.protocol.rounds import invoke_rounds, run_sync
+from mz_agents.runtime.models import prompt_text
+from mz_agents.sdk.ctx import Decision, ms_of, step_case_id
+from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
+from mz_agents.sdk.endpoint import Endpoint
+from mz_agents.sdk.errors import UsageError
+from mz_agents.sdk.invoke import handle_invoke
+from mz_agents.sdk.jsonable import from_json, to_json
+
+ROOT_CASE = "case"  # The case ID a run gets unless `case_id=` names one.
+MAX_ROUNDS = 64  # `needs` rounds of one invocation.
+MAX_ANSWERS = 256  # Invocations of one case in one pass, each after answering what the previous one asked.
+MAX_PASSES = 32  # check_stable passes, each after the effects the previous one declared happened.
+MAX_DEPTH = 16  # Nesting of steps, iterations and children.
+_ABSENT = object()
+_NONE = object()
+
+Rows = Mapping[View[Any], Any]
+
+
+class LocalTable:
+    """One relation of a LocalWorld, from `world.table(view)`: read and change its rows. Keys are Python
+    values, matched by their row-ID text. Values are stored as JSON."""
+
+    def __init__(self, world: LocalWorld, view: View[Any]) -> None:
+        self.world, self.view = world, view
+        self._rows = world._rows.setdefault(view.relation, {})
+
+    def _id(self, key: Any) -> str:
+        return SINGLE_ROW_ID if self.view.key is None else row_id_text(key)
+
+    def get(self, key: Any = None) -> Any:
+        """The row with this key (the row, for a single-row view) as the view's row model, or None."""
+        data = self._rows.get(self._id(key))
+        if data is None:
+            return None
+        return from_json(self.view.row, {c: data.get(c) for c in self.view.columns})
+
+    def insert(self, row: Any, key: Any = None) -> None:
+        """Adds or replaces a row, given as a mapping, pydantic model or dataclass. Its key is `key`, else
+        the row's key column. A single-row view takes no key."""
+        data = to_json(row)
+        if self.view.key is not None and key is None:
+            if not isinstance(data, dict) or self.view.key not in data:
+                raise ValueError(f"{self.view.relation}: pass key= or a row with its key column {self.view.key!r}")
+            key = data[self.view.key]
+        self._rows[self._id(key)] = dict(data)
+
+    def update(self, key: Any = None, **fields: Any) -> None:
+        """Sets `fields` on the row with this key. Raises KeyError when there is no such row."""
+        rid = self._id(key)
+        if rid not in self._rows:
+            raise KeyError(f"{self.view.relation} has no row {rid!r}")
+        self._rows[rid].update({c: to_json(v) for c, v in fields.items()})
+
+    def delete(self, key: Any = None) -> None:
+        """Removes the row with this key, if there is one."""
+        self._rows.pop(self._id(key), None)
+
+
+class LocalWorld:
+    """The rows a body reads in memory, by relation. Built from `rows=` or `world=`, which map each view
+    to its rows: a mapping from key to row, or a sequence of rows that carry the view's key column. A
+    single-row view (`key=None`) maps to its one row. A row is a mapping, pydantic model or dataclass.
+
+        LocalWorld({orders: {"o-1": Order(total_cents=4000, tracking_no=None)}, policy: Policy(...)})
+    """
+
+    def __init__(self, rows: Rows = {}) -> None:
+        self._rows: dict[str, dict[str, dict[str, Any]]] = {}
+        self.views: list[View[Any]] = []
+        for view, spec in rows.items():
+            self.add(view, spec)
+
+    def add(self, view: View[Any], spec: Any) -> None:
+        """Adds the rows `spec` of `view`, in any form the constructor takes."""
+        if view not in self.views:
+            self.views.append(view)
+        table = self.table(view)
+        if view.key is None:
+            items = list(spec) if isinstance(spec, (list, tuple)) else [spec]
+            if len(items) > 1:
+                raise ValueError(f"{view.relation} is a single-row view: give it one row, not {len(items)}")
+            for row in items:
+                table.insert(row)
+        elif isinstance(spec, Mapping):
+            for key, row in spec.items():
+                table.insert(row, key=key)
+        else:
+            for row in spec:
+                table.insert(row)
+
+    def table(self, view: View[Any]) -> LocalTable:
+        """The rows of `view`'s relation, to read and change."""
+        return LocalTable(self, view)
+
+    def value(self, relation: str, row_id: str, column: str) -> Any:
+        row = self._rows.get(relation, {}).get(row_id)
+        if row is None or column not in row:
+            return _ABSENT
+        return row[column]
+
+
+@dataclass(frozen=True)
+class LocalEffect:
+    """An effect a run declared: its `action`, its `args` decoded into the action's args type when the
+    endpoint serves the action (else JSON), and the case that declared it."""
+
+    action: str
+    args: Any
+    effect_id: str
+    key: str
+    workflow: str
+    case_id: str
+    issue: int = 0
+    compensates: str | None = None
+
+
+@dataclass(frozen=True)
+class LocalRequest:
+    """Something a run waits on that `answers` did not answer. `kind` is "person" for an approval,
+    "model" or "tool" for a call. `name` is the approval's name, the tool's name, or the model prompt's
+    text. `detail` is what the approval shows, the tool's args, or the model request."""
+
+    kind: Literal["person", "model", "tool"]
+    name: str
+    workflow: str
+    case_id: str
+    detail: Any = None
+
+
+@dataclass
+class StepRun:
+    """What one in-memory run did. `status` is "done", "pending" (it waits on something no answer
+    covers) or "failed". `output` is what a done run returned, and `error` why a failed one failed.
+    `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the
+    keys the run itself read, in the engine's key grammar (docs/keys.abnf)."""
+
+    status: Literal["done", "pending", "failed"]
+    output: Any = None
+    error: str | None = None
+    effects: list[LocalEffect] = field(default_factory=list)
+    requests: list[LocalRequest] = field(default_factory=list)
+    reads: list[str] = field(default_factory=list)
+    logs: list[LogEntry] = field(default_factory=list)
+    finished: bool = False
+
+    def effects_of(self, action: Action[Any, Any] | str) -> list[Any]:
+        """The args of the declared effects of `action`."""
+        name = action if isinstance(action, str) else action.name
+        return [e.args for e in self.effects if e.action == name]
+
+
+def _name(key: Any) -> Any:
+    return key.name if isinstance(key, (Action, Tool, Workflow, StepFn)) else key
+
+
+def _is_answer_fn(value: Any) -> bool:
+    return callable(value) and not isinstance(value, (type, BaseModel, Exception))
+
+
+def _endpoint_for(wf: Workflow, views: Sequence[View[Any]], keys: Sequence[Any]) -> Endpoint:
+    """The endpoint to run `wf` on when none is given: the one Endpoint defined at module level in the
+    module of `wf`'s body that serves `wf`, else one serving `wf` and the views, actions, tools and
+    workflows defined at module level there, the `views`, the declarations used as `keys`, and the undo
+    of every action."""
+    module = sys.modules.get(getattr(wf.body, "__module__", ""))
+    found = list(vars(module).values()) if module is not None else []
+    served = [e for e in found if isinstance(e, Endpoint) and e.workflow(wf.name) is wf]
+    if len(served) == 1:
+        return served[0]
+    decls = [*found, *keys]
+    workflows = list(dict.fromkeys([wf, *(d for d in decls if isinstance(d, Workflow) and d._derived is None
+                                          and d.name != wf.name)]))
+    actions: list[Action[Any, Any]] = []
+    todo = [d for d in decls if isinstance(d, Action)]
+    while todo:
+        a = todo.pop(0)
+        if a not in actions:
+            actions.append(a)
+            if a.undo is not None:
+                todo.append(a.undo)
+    tools = list(dict.fromkeys(d for d in decls if isinstance(d, Tool)))
+    cases = [w.cases for w in workflows if w.cases is not None]
+    all_views = list(dict.fromkeys([*views, *(d for d in decls if isinstance(d, View)), *cases]))
+    try:
+        return Endpoint(workflows, actions=actions, tools=tools, views=all_views, code_version="local")
+    except UsageError:
+        # Declarations elsewhere in the module that cannot share an endpoint: serve only what the run names.
+        named = [k for k in keys if isinstance(k, Action)]
+        return Endpoint([wf], actions=[*named, *(a.undo for a in named if a.undo is not None)],
+                        tools=[k for k in keys if isinstance(k, Tool)],
+                        views=list(dict.fromkeys([*views, *cases[:1]])), code_version="local")
+
+
+class _Memory:
+    """The keys of one in-memory case tree, answered from a LocalWorld and `answers`, and the cases of it
+    that ran."""
+
+    def __init__(self, endpoint: Endpoint, world: LocalWorld, answers: Mapping[Any, Any],
+                 events: Mapping[str, Sequence[Any]], now: int, models: Sequence[str],
+                 root: tuple[str, str], effects_answered: bool) -> None:
+        self.endpoint, self.world, self.now = endpoint, world, now
+        self.answers = {_name(k): v for k, v in answers.items()}
+        self.events = {n: to_json(list(v)) for n, v in events.items()}
+        self.models = {alias: "local" for alias in models}
+        self.root = root
+        self.effects_answered = effects_answered
+        self.inputs: dict[tuple[str, str], Any] = {}
+        self.results: dict[str, Any] = {}  # result:<fp> values of answered calls and approvals.
+        self.outcomes: dict[str, dict[str, Any]] = {}  # effect ID -> outcome: value.
+        self.confirmed: list[str] = []  # Effect IDs, oldest confirmed first.
+        self.sealed: dict[tuple[str, str], dict[str, Any]] = {}  # Children that finished: result:case: values.
+        self.failed: dict[tuple[str, str], dict[str, Any]] = {}  # Children whose run failed this pass.
+        self.timers: dict[str, int] = {}
+        self.races: dict[str, str] = {}
+        self.calls: dict[str, Call] = {}
+        self.warm: dict[tuple[str, str], list[str]] = {}
+        self.ran: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case this pass.
+        self.last: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case in any pass.
+        self.read_values: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def new_pass(self) -> None:
+        self.ran, self.read_values, self.failed = {}, {}, {}
+
+    def value(self, key: str) -> Any:
+        p = parse_key(key)
+        c = p.components
+        if p.prefix == "row:":
+            return self.world.value(c[0], c[1], c[2])
+        if p.prefix == "input:":
+            return self.inputs.get((c[0], c[1]), _ABSENT)
+        if p.prefix == "result:":
+            return self.results.get(key, _ABSENT)
+        if p.prefix == "result:case:":
+            case = (c[0], c[1])
+            return self.sealed.get(case, self.failed.get(case, _ABSENT))
+        if p.prefix == "outcome:":
+            return self.outcomes.get(c[0], _ABSENT)
+        if p.prefix == "after:":
+            fire = self.timers.get(key)
+            return {"fired_at": fire} if fire is not None and fire <= self.now else _ABSENT
+        if p.prefix == "race:":
+            ref = self.races.get(key)
+            won = _ABSENT if ref is None else self.value(ref)
+            if won is not _ABSENT:
+                return won
+            fire = self.timers.get(key)
+            return {"timed_out": True} if fire is not None and fire <= self.now else _ABSENT
+        if p.prefix == "events:":
+            if (c[0], c[1]) == self.root and self.events.get(c[2]):
+                return self.events[c[2]]
+            return _ABSENT
+        if p.prefix == "undoable:":
+            return self.undoable(c[0], c[1])
+        return _ABSENT
+
+    def undoable(self, workflow: str, case_id: str) -> Any:
+        """The confirmed effects with an undo that the case, or a step or iteration it reaches,
+        declares, newest confirmed first."""
+        mine = {e.effect_id: e for (w, c), res in self.reached((workflow, case_id))
+                if (w, c) == (workflow, case_id) or c.startswith(case_id + "/") for e in res.effects}
+        out = []
+        for eid in reversed(self.confirmed):
+            e = mine.get(eid)
+            a = None if e is None else self.endpoint.action(e.action)
+            if e is None or a is None or a.undo is None or e.compensates is not None:
+                continue
+            if self.outcomes[eid]["state"] != "confirmed":
+                continue
+            out.append({"effect_id": eid, "action": e.action, "args": e.args, "result": self.outcomes[eid]["result"]})
+        return out or _ABSENT
+
+    def fetch(self, keys: list[str]) -> dict[str, Any]:
+        found = {}
+        for k in keys:
+            v = self.value(k)
+            if v is not _ABSENT:
+                found[k] = v
+        return found
+
+    def run(self, workflow: str, case_id: str, depth: int = 0) -> InvokeResponse:
+        """Runs a case until it is done or failed, or waits on something no answer covers. Children it
+        waits on run first, once per pass each."""
+        if depth > MAX_DEPTH:
+            raise RuntimeError(f"{workflow}/{case_id}: steps and children nested more than {MAX_DEPTH} deep")
+        case = (workflow, case_id)
+        res: InvokeResponse | None = None
+        for _ in range(MAX_ANSWERS):
+            warm = self.warm.get(case, [])
+            known = self.fetch(warm)
+            _, res = run_sync(invoke_rounds(
+                lambda req: handle_invoke(self.endpoint, req), self.fetch, workflow=workflow, case_id=case_id,
+                code_version=self.endpoint.code_version, reason="local", read_at=self.now, values=known,
+                absent=[k for k in warm if k not in known], models=self.models, max_rounds=MAX_ROUNDS))
+            for r in res.reads:
+                if r.fire_at is not None:
+                    self.timers.setdefault(r.key, r.fire_at)
+                if r.ref is not None:
+                    self.races[r.key] = r.ref
+            self.warm[case] = [r.key for r in res.reads]
+            for c in res.calls:
+                self.calls.setdefault(c.fingerprint, c)
+            if res.status == "failed" or not self.answer(case, res, depth):
+                break
+        assert res is not None
+        self.ran.pop(case, None)
+        self.ran[case] = res
+        self.last[case] = res
+        self.read_values[case] = {r.key: self.value(r.key) for r in res.reads}
+        return res
+
+    def answer(self, case: tuple[str, str], res: InvokeResponse, depth: int) -> bool:
+        """Answers what `res` waits on that `answers` or an in-memory run covers. Returns whether anything
+        was answered, so the case should run again."""
+        progressed = False
+        for c in res.calls:
+            ans = self.call_answer(c)
+            if ans is not _NONE:
+                self.results[result_key(c.fingerprint)] = ans
+                progressed = True
+        for a in res.approvals:
+            key = result_key(a.fingerprint)
+            if key not in self.results and a.name in self.answers:
+                self.results[key] = {"result": self.decision(self.answers[a.name]), "error": None}
+                progressed = True
+        for child in res.children:
+            ref = (child.workflow, child.case_id)
+            if ref in self.sealed or ref in self.ran:
+                continue
+            self.inputs[ref] = child.input
+            wf = self.endpoint.workflow(child.workflow)
+            if wf is not None and wf._derived is None and child.workflow in self.answers:
+                self.sealed[ref] = {"status": "done", "output": to_json(self.answers[child.workflow]),
+                                    "error": None, "input": child.input}
+                progressed = True
+                continue
+            if wf is None:
+                continue
+            out = self.run(child.workflow, child.case_id, depth + 1)
+            if out.status == "done" and out.finished:
+                self.sealed[ref] = {"status": "done", "output": out.output, "error": None, "input": child.input}
+                progressed = True
+            elif out.status == "failed":
+                err = out.error
+                self.failed[ref] = {"status": "failed", "output": None, "input": child.input,
+                                    "error": None if err is None else f"{err.type}: {err.message}"}
+                progressed = True
+        if self.effects_answered:
+            declared = {e.effect_id: e for e in res.effects}
+            for r in res.reads:
+                if r.key.startswith("outcome:") and r.key not in self.results:
+                    eid = r.key.removeprefix("outcome:")
+                    e = declared.get(eid)
+                    if e is not None and eid not in self.outcomes and e.action in self.answers:
+                        self.settle_effect(e.action, eid, e.compensates, self.answers[e.action], applied=False)
+                        progressed = True
+        return progressed
+
+    def call_answer(self, c: Call) -> Any:
+        req = c.request
+        if isinstance(req, ModelCallRequest):
+            text = prompt_text(req)
+            keys = sorted((k for k in self.answers if isinstance(k, str) and k in text), key=len, reverse=True)
+            if not keys:
+                return _NONE
+            ans = self.answers[keys[0]]
+            if _is_answer_fn(ans):
+                ans = ans(text)
+        else:
+            if req.tool not in self.answers:
+                return _NONE
+            ans = self.answers[req.tool]
+            if _is_answer_fn(ans):
+                ans = ans(*(req.args if isinstance(req.args, list) else [req.args]))
+        val: dict[str, Any] = ({"result": None, "error": str(ans)} if isinstance(ans, Exception)
+                               else {"result": to_json(ans), "error": None})
+        if c.key is not None:
+            val["digest"] = c.digest
+        return val
+
+    @staticmethod
+    def decision(ans: Any) -> dict[str, Any]:
+        if isinstance(ans, Decision):
+            return {"outcome": ans.outcome, "note": ans.note, "approver": ans.approver, "edited": to_json(ans.edited)}
+        if ans not in ("approved", "rejected", "edited"):
+            raise ValueError(f"an approval's answer is a Decision or 'approved', 'rejected' or 'edited', not {ans!r}")
+        return {"outcome": ans, "note": None, "approver": "local", "edited": None}
+
+    def settle_effect(self, action: str, eid: str, compensates: str | None, result: Any, *, applied: bool) -> None:
+        """Records the effect's outcome: failed when `result` is an exception, else confirmed with it.
+        A confirmed effect that compensates another marks that one compensated."""
+        if isinstance(result, Exception):
+            self.outcomes[eid] = {"state": "failed", "result": None, "error": str(result)}
+            return
+        self.outcomes[eid] = {"state": "confirmed", "result": to_json(result), "error": None}
+        self.confirmed.append(eid)
+        if compensates is not None and compensates in self.outcomes:
+            self.outcomes[compensates] = {**self.outcomes[compensates], "state": "compensated"}
+
+    def reached(self, root: tuple[str, str]) -> list[tuple[tuple[str, str], InvokeResponse]]:
+        """`root` and the cases its last run declares, and theirs, each by its last run, children first."""
+        out: list[tuple[tuple[str, str], InvokeResponse]] = []
+        seen: set[tuple[str, str]] = set()
+
+        def visit(case: tuple[str, str]) -> None:
+            res = self.last.get(case)
+            if case in seen or res is None:
+                return
+            seen.add(case)
+            for c in res.children:
+                visit((c.workflow, c.case_id))
+            out.append((case, res))
+
+        visit(root)
+        return out
+
+    def effects(self, root: tuple[str, str]) -> list[LocalEffect]:
+        out, seen = [], set()
+        for (wf, case), res in self.reached(root):
+            for e in res.effects:
+                if e.effect_id in seen:
+                    continue
+                seen.add(e.effect_id)
+                a = self.endpoint.action(e.action)
+                out.append(LocalEffect(action=e.action, args=e.args if a is None else a.decode_args(e.args),
+                                       effect_id=e.effect_id, key=e.key, workflow=wf, case_id=case,
+                                       issue=e.issue, compensates=e.compensates))
+        return out
+
+    def requests(self, root: tuple[str, str]) -> list[LocalRequest]:
+        out = []
+        for (wf, case), res in self.reached(root):
+            for c in res.calls:
+                req = c.request
+                if isinstance(req, ModelCallRequest):
+                    out.append(LocalRequest("model", prompt_text(req), wf, case, req))
+                else:
+                    out.append(LocalRequest("tool", req.tool, wf, case, req.args))
+            for a in res.approvals:
+                if result_key(a.fingerprint) not in self.results:
+                    out.append(LocalRequest("person", a.name, wf, case, a.show))
+        return out
+
+    def step_run(self, case: tuple[str, str]) -> StepRun:
+        res = self.ran[case]
+        err = res.error
+        return StepRun(status=res.status, output=res.output,  # type: ignore[arg-type]
+                       error=None if err is None else f"{err.type}: {err.message}",
+                       effects=self.effects(case), requests=self.requests(case), reads=[r.key for r in res.reads],
+                       logs=list(res.logs), finished=res.finished)
+
+
+def _setup(fn: Workflow | StepFn[Any], args: tuple[Any, ...], *, rows: Rows, answers: Mapping[Any, Any],
+           events: Mapping[str, Sequence[Any]], now: datetime | None, endpoint: Endpoint | None,
+           case_id: str, model_aliases: Sequence[str], apply_keys: Sequence[Any] = (),
+           effects_answered: bool) -> tuple[_Memory, tuple[str, str]]:
+    if isinstance(fn, Workflow):
+        wf = fn
+        if len(args) != 1:
+            raise TypeError(f"run {wf.name}'s body with exactly one input, not {len(args)} args")
+    elif isinstance(fn, StepFn):
+        wf = fn.workflow
+    else:
+        raise TypeError(f"pass a Workflow (to run its body) or a @wf.step function, not {fn!r}")
+    world = rows if isinstance(rows, LocalWorld) else LocalWorld(rows)
+    if endpoint is None:
+        endpoint = _endpoint_for(wf.origin, world.views, [*answers, *apply_keys])
+    t = ms_of(now if now is not None else datetime.now(UTC))
+    root_wf = wf.origin
+    mem = _Memory(endpoint, world, answers, events, t, model_aliases, (root_wf.name, case_id), effects_answered)
+    if isinstance(fn, StepFn):
+        case = (fn.derived_name, step_case_id(case_id, fn, args))
+        mem.inputs[case] = {"args": [to_json(a) for a in args]}
+    else:
+        case = (wf.name, case_id)
+        if wf.cases is not None:
+            world.table(wf.cases).insert(args[0], key=case_id)
+        else:
+            mem.inputs[case] = to_json(args[0])
+    return mem, case
+
+
+def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows = {}, answers: Mapping[Any, Any] = {},
+             now: datetime | None = None, events: Mapping[str, Sequence[Any]] = {},
+             endpoint: Endpoint | None = None, case_id: str = ROOT_CASE,
+             model_aliases: Sequence[str] = ("default",)) -> StepRun:
+    """Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in memory.
+
+        run = run_step(triage, ticket, rows={orders: {"o-1": order}},
+                       answers={"Classify": Intent(kind="damaged", claims=[]), track: Tracking(status="lost")})
+        assert run.output.intent.kind == "damaged" and run.effects == []
+
+    `rows` maps views to their rows (see LocalWorld). A view with no entry has no rows. A workflow with
+    a case relation reads its input as the row `case_id` of that relation.
+
+    `answers` answers what the code waits on, by key:
+
+    - a model call: any string key that occurs in the prompt's text, the longest such key winning.
+    - a tool call: the tool or its name.
+    - an approval: its name, with a Decision or "approved", "rejected" or "edited".
+    - an effect the code awaits: the action or its name, with the action's result.
+    - a `ctx.child`: the workflow or its name, with the child's output. Without an answer, a child the
+      endpoint serves runs in memory.
+
+    An answer that is an exception is an error result: the model or tool call raises, the effect fails.
+    A callable answer is called with the prompt text (a model) or the args (a tool) for the answer.
+    Steps and iterations always run in memory, on the same rows and answers. What no answer covers
+    stays unanswered, and the run is "pending" there. `events` maps an event name to its payloads, for
+    `ctx.events` and `ctx.signal`. `now` is `ctx.now` (default: the wall clock). Timers and timeouts fire
+    only when their deadline is at or before `now`.
+
+    `endpoint` serves the code as in production: its views, its actions' `changes=` lint and `undo=`, and
+    its workflows for `ctx.child`. By default it is the Endpoint defined at module level in the body's
+    module that serves the workflow. Without one, the run serves the workflow with the views, actions,
+    tools and workflows defined at module level there, the views in `rows`, and the declarations used
+    as keys of `answers`.
+
+    Raises TypeError for something other than a Workflow or a step, and RuntimeError when the code reads
+    more than MAX_ROUNDS rounds of keys or nests more than MAX_DEPTH steps."""
+    mem, case = _setup(fn, args, rows=rows, answers=answers, events=events, now=now, endpoint=endpoint,
+                       case_id=case_id, model_aliases=model_aliases, effects_answered=True)
+    mem.run(*case)
+    return mem.step_run(case)
+
+
+def _describe(mem: _Memory, decl: tuple[str, str], effects: Mapping[str, LocalEffect]) -> str:
+    kind, ident = decl
+    if kind == "effect":
+        e = effects[ident]
+        return f"effect {e.action} {to_json(e.args)}"
+    if kind == "approval":
+        return f"approval {ident.split(':', 1)[0]!r}"
+    if kind == "call":
+        c = mem.calls.get(ident)
+        if c is None:
+            return f"call {ident}"
+        if isinstance(c.request, ModelCallRequest):
+            return f"model call {prompt_text(c.request)[:80]!r}"
+        return f"tool call {c.request.tool}{tuple(c.request.args) if isinstance(c.request.args, list) else ''}"
+    return f"child {ident}"
+
+
+def _declarations(mem: _Memory, res: InvokeResponse) -> dict[tuple[str, str], None]:
+    """What a run declares and awaits, in order: effects, approvals, awaited model and tool calls, and
+    children."""
+    out: dict[tuple[str, str], None] = {}
+    for e in res.effects:
+        out[("effect", e.effect_id)] = None
+    for a in res.approvals:
+        out[("approval", f"{a.name}:{a.fingerprint}")] = None
+    for r in res.reads:
+        for k in (r.key, r.ref):
+            if k is not None and k.startswith("result:") and not k.startswith("result:case:"):
+                fp = k.removeprefix("result:")
+                if fp in mem.calls:
+                    out[("call", fp)] = None
+    for c in res.children:
+        out[("child", f"{c.workflow}/{c.case_id}")] = None
+    return out
+
+
+def check_stable(wf: Workflow, input: Any, world: Rows, answers: Mapping[Any, Any] = {},
+                 apply: Mapping[Action[Any, Any] | str, Callable[[LocalWorld, Any], Any]] = {}, *,
+                 events: Mapping[str, Sequence[Any]] = {}, endpoint: Endpoint | None = None,
+                 case_id: str = ROOT_CASE, now: datetime | None = None,
+                 model_aliases: Sequence[str] = ("default",)) -> StepRun:
+    """Checks that the effects a workflow's body declares do not change its mind once they happen.
+
+    Runs the body on `input` against `world` as `run_step` does, then lets every effect it declared
+    happen: `apply[action](world, args)` changes the world as the action would (an action without an
+    entry changes nothing), and the effect is confirmed with what `apply` returned. Then it runs the body
+    again, and repeats until a run declares no new effect. A step or iteration that finished keeps its
+    result, as in the engine, so a decision made inside a step is stable.
+
+        check_stable(wf, ticket, world={orders: {...}, payments: {...}}, answers={...},
+                     apply={refund: lambda w, r: w.table(payments).update(r.order_id, refunded_cents=r.amount_cents)},
+                     endpoint=ENDPOINT)
+
+    Raises AssertionError naming the first declaration (an effect, an approval, an awaited model or tool
+    call, a step or child) that a run no longer makes after effects happened, with the reads that changed,
+    and when the body fails. An effect whose answer in `answers` is an exception fails instead of
+    happening. Returns the last run. The other arguments are those of `run_step`."""
+    mem, case = _setup(wf, (input,), rows=world, answers=answers, events=events, now=now, endpoint=endpoint,
+                       case_id=case_id, model_aliases=model_aliases, apply_keys=list(apply),
+                       effects_answered=False)
+    applies = {_name(k): v for k, v in apply.items()}
+    before: dict[tuple[str, str], dict[tuple[str, str], None]] = {}
+    values: dict[tuple[str, str], dict[str, Any]] = {}
+    happened: list[str] = []
+    known: dict[str, LocalEffect] = {}
+    for _ in range(MAX_PASSES):
+        mem.new_pass()
+        mem.run(*case)
+        known.update({e.effect_id: e for e in mem.effects(case)})
+        for cell, res in mem.ran.items():
+            label = f"{cell[0]}/{cell[1]}"
+            if res.status == "failed" and (cell == case or cell in before):
+                err = res.error
+                after = f" once {', '.join(happened)} happened" if happened else ""
+                raise AssertionError(f"check_stable: {label} fails{after}: "
+                                     f"{'' if err is None else f'{err.type}: {err.message}'}")
+            now_decl = _declarations(mem, res)
+            for d in before.get(cell, {}):
+                if d not in now_decl:
+                    changed = [k for k, v in mem.read_values[cell].items()
+                               if k in values.get(cell, {}) and values[cell][k] != v]
+                    world_keys = [k for k in changed if k.startswith(("row:", "events:"))]
+                    raise AssertionError(
+                        f"check_stable: once {', '.join(happened)} happened, {label} no longer declares "
+                        f"{_describe(mem, d, known)}. It read {world_keys or changed or 'nothing'} "
+                        f"that changed. Decide it inside a step, which is fixed once it returns, or base it only "
+                        f"on facts the effect leaves unchanged")
+            before[cell] = now_decl
+            values[cell] = mem.read_values[cell]
+        new = [e for e in mem.effects(case) if e.effect_id not in mem.outcomes]
+        if not new:
+            return mem.step_run(case)
+        for e in new:
+            ans = mem.answers.get(e.action, _NONE)
+            if isinstance(ans, Exception):
+                mem.settle_effect(e.action, e.effect_id, e.compensates, ans, applied=False)
+                continue
+            fn = applies.get(e.action)
+            result = fn(mem.world, e.args) if fn is not None else (None if ans is _NONE else ans)
+            if inspect.isawaitable(result):
+                raise TypeError(f"apply for {e.action} must be sync, not return an awaitable")
+            mem.settle_effect(e.action, e.effect_id, e.compensates, result, applied=True)
+            happened.append(f"{e.action} {to_json(e.args)}")
+    raise AssertionError(f"check_stable: {wf.name}/{case_id} still declared new effects after {MAX_PASSES} passes")

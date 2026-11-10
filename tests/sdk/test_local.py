@@ -1,0 +1,217 @@
+"""run_step and check_stable: workflow code run in memory, with no engine."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from pydantic import BaseModel
+
+from mz_agents.protocol.keys import input_key
+from mz_agents.sdk import Ctx, Decision, EffectFailedError, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk.ctx import step_case_id
+from mz_agents.testing import check_stable, run_step
+
+NOW = datetime(2026, 11, 10, 12, tzinfo=UTC)
+
+
+class Ticket(BaseModel):
+    order_id: str
+
+
+class Order(BaseModel):
+    total_cents: int
+
+
+class Payment(BaseModel):
+    refunded_cents: int
+
+
+class Refund(BaseModel):
+    order_id: str
+    amount_cents: int
+
+
+class Note(BaseModel):
+    case_id: str
+    text: str
+
+
+class Tracking(BaseModel):
+    status: str
+
+
+tickets = view("t.tickets", key="case_id", row=Ticket)
+orders = view("t.orders", key="order_id", row=Order)
+payments = view("t.payments", key="order_id", row=Payment)
+
+
+@action("pay.refund", key=("order_id",), settle=timedelta(seconds=1), idempotency=Idempotent(ttl=timedelta(hours=1)))
+async def refund(args: Refund, idempotency_key: str) -> str:
+    return "rf-1"
+
+
+@action("mail.send", key=("case_id",), settle=timedelta(seconds=1), idempotency=Idempotent(ttl=timedelta(hours=1)))
+async def send(args: Note, idempotency_key: str) -> None:
+    return None
+
+
+@tool("carrier.track")
+async def track(order_id: str) -> Tracking:
+    return Tracking(status="lost")
+
+
+def refunded(world, r: Refund) -> str:
+    row = world.table(payments).get(r.order_id)
+    world.table(payments).update(r.order_id, refunded_cents=row.refunded_cents + r.amount_cents)
+    return f"rf-{r.order_id}"
+
+
+WORLD = {orders: {"o-1": Order(total_cents=4000)}, payments: {"o-1": Payment(refunded_cents=0)}}
+
+# Reads refunded_cents in the body: the refund it declares changes the amount it decides on.
+unstable = Workflow("unstable", cases=tickets)
+
+
+@unstable.run
+async def unstable_body(ctx: Ctx, t: Ticket) -> str:
+    order = ctx.get(orders, t.order_id)
+    paid = ctx.get(payments, t.order_id)
+    owed = order.total_cents - paid.refunded_cents
+    if owed > 0:
+        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=owed))
+    return "refunded"
+
+
+# The same decision inside a step, which is fixed once it returns.
+stable = Workflow("stable", cases=tickets)
+
+
+@stable.step
+async def owed(ctx: Ctx, order_id: str) -> int:
+    return ctx.get(orders, order_id).total_cents - ctx.get(payments, order_id).refunded_cents
+
+
+@stable.run
+async def stable_body(ctx: Ctx, t: Ticket) -> str:
+    amount = await ctx.step(owed, t.order_id)
+    if amount > 0:
+        receipt = await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=amount))
+        ctx.act(send, Note(case_id=ctx.key, text=f"refunded {amount}, receipt {receipt}"))
+    return "refunded"
+
+
+def test_run_step_returns_effects() -> None:
+    run = run_step(stable, Ticket(order_id="o-1"), rows=WORLD, now=NOW)
+    assert run.status == "pending"  # It awaits the refund, which has not happened.
+    assert run.effects_of(refund) == [Refund(order_id="o-1", amount_cents=4000)]
+    assert "row:t.payments/o-1/refunded_cents" not in run.reads  # Read inside the step, not by the body.
+    assert any(k.startswith("result:case:stable.owed/") for k in run.reads)
+
+    done = run_step(stable, Ticket(order_id="o-1"), rows=WORLD, answers={refund: "rf-9"}, now=NOW)
+    assert done.status == "done" and done.output == "refunded"
+    (note,) = done.effects_of(send)
+    assert note.text == "refunded 4000, receipt rf-9"
+
+
+def test_run_step_runs_one_step() -> None:
+    run = run_step(owed, "o-1", rows=WORLD)
+    assert (run.status, run.output) == ("done", 4000)
+    assert set(run.reads) == {input_key("stable.owed", step_case_id("case", owed, ["o-1"])),
+                              "row:t.orders/o-1/total_cents", "row:t.payments/o-1/refunded_cents"}
+
+
+def test_check_stable_catches_own_write() -> None:
+    with pytest.raises(AssertionError, match=r"no longer declares effect pay.refund .*row:t.payments/o-1/refunded_cents"):
+        check_stable(unstable, Ticket(order_id="o-1"), WORLD, apply={refund: refunded})
+    final = check_stable(stable, Ticket(order_id="o-1"), WORLD, apply={refund: refunded})
+    assert final.status == "done"
+    assert [e.action for e in final.effects] == ["pay.refund", "mail.send"]
+    assert final.effects_of(send)[0].text == "refunded 4000, receipt rf-o-1"
+
+
+class Remedy(BaseModel):
+    kind: str
+    amount_cents: int = 0
+
+
+chat = Workflow("chat")
+
+
+@chat.run
+async def chat_body(ctx: Ctx, t: Ticket) -> str:
+    tracking, remedy = await ctx.all(ctx.tool(track, t.order_id),
+                                     ctx.model(f"Pick a remedy for {t.order_id}", output=Remedy))
+    if remedy.kind != "refund":
+        return remedy.kind
+    decision = await ctx.approval("refund", show=remedy, queue="refunds")
+    if decision.outcome != "approved":
+        return "declined"
+    try:
+        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents))
+    except EffectFailedError:
+        return "failed"
+    return f"refunded, parcel {tracking.status}"
+
+
+def test_answers_by_prompt_tool_and_approval() -> None:
+    ticket = Ticket(order_id="o-2")
+    asked = run_step(chat, ticket, answers={"Pick a remedy": Remedy(kind="refund", amount_cents=500)})
+    assert asked.status == "pending"
+    assert [(r.kind, r.name) for r in asked.requests] == [("tool", "carrier.track")]
+
+    waiting = run_step(chat, ticket, answers={"Pick a remedy": Remedy(kind="refund", amount_cents=500),
+                                              track: Tracking(status="lost")})
+    assert [(r.kind, r.name) for r in waiting.requests] == [("person", "refund")]
+
+    answers = {"Pick a remedy": Remedy(kind="refund", amount_cents=500), track: Tracking(status="lost"),
+               "refund": Decision(outcome="approved", approver="ann")}
+    assert run_step(chat, ticket, answers={**answers, refund: "rf"}).output == "refunded, parcel lost"
+    assert run_step(chat, ticket, answers={**answers, refund: RuntimeError("declined")}).output == "failed"
+    assert run_step(chat, ticket, answers={**answers, "refund": "rejected"}).output == "declined"
+
+
+def test_endpoint_lints_changes() -> None:
+    from mz_agents.sdk import Changes
+
+    @action("pay.refund2", key=("order_id",), settle=timedelta(seconds=1),
+            idempotency=Idempotent(ttl=timedelta(hours=1)), changes=[Changes(payments, "order_id", "refunded_cents")])
+    async def refund2(args: Refund, idempotency_key: str) -> None:
+        return None
+
+    linted = Workflow("linted", cases=tickets)
+
+    @linted.run
+    async def body(ctx: Ctx, t: Ticket) -> None:
+        if ctx.get(payments, t.order_id).refunded_cents == 0:
+            ctx.act(refund2, Refund(order_id=t.order_id, amount_cents=1))
+
+    endpoint = Endpoint([linted], actions=[refund2], views=[tickets, payments], code_version="t")
+    run = run_step(linted, Ticket(order_id="o-1"), rows=WORLD, endpoint=endpoint)
+    assert run.status == "failed" and "decide inside a step" in run.error
+
+
+reviewer = Workflow("reviewer")
+
+
+@reviewer.run
+async def review(ctx: Ctx, t: Ticket) -> str:
+    return "known" if ctx.read(orders, t.order_id) is not None else "unknown"
+
+
+parent = Workflow("parent")
+
+
+@parent.run
+async def parent_body(ctx: Ctx, t: Ticket) -> str:
+    ctx.keep_open(timedelta(days=1))
+    return await ctx.child(reviewer, t.order_id, t, output=str)
+
+
+def test_children_run_in_memory_or_from_answers() -> None:
+    run = run_step(parent, Ticket(order_id="o-1"), rows=WORLD)
+    assert (run.status, run.output, run.finished) == ("done", "known", False)  # Kept open for a day.
+    assert run_step(parent, Ticket(order_id="o-9"), rows=WORLD).output == "unknown"
+    assert run_step(parent, Ticket(order_id="o-1"), answers={reviewer: "answered"}).output == "answered"
+    later = run_step(parent, Ticket(order_id="o-1"), rows=WORLD, now=NOW + timedelta(days=2))
+    assert later.finished is False  # Durations never pass in memory: the deadline is a day after `now`.

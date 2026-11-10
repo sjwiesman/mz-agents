@@ -56,3 +56,52 @@ SELECT * FROM agents.case_results;
 To use Claude instead of the fake model, replace `--model ...` with
 `--claude default` and set `ANTHROPIC_API_KEY`. The examples' prompts were
 written for the fake models, so expect different decisions.
+
+## Testing without the engine
+
+`run_step` and `check_stable` (from `mz_agents.testing`) run workflow code in
+memory, exactly as the endpoint runs it, with no Materialize. Rows come from a
+mapping of views to rows, and models, tools, approvals and awaited effects from
+`answers`: a model call by any key that occurs in its prompt, the others by
+their name or object. Steps, iterations and children run in memory too.
+
+```python
+from examples.refunds.app import Evidence, Intent, Payment, Policy, Remedy, choose, payments, policy
+from mz_agents.testing import run_step
+
+ev = Evidence(order_id="o-1", customer_id="cust-1", total_cents=60000,
+              intent=Intent(kind="damaged", claims=[]), tracking=None)
+run = run_step(choose, ev,
+               rows={payments: {"o-1": Payment(open_chargeback=False)},
+                     policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000)},
+               answers={"Pick a remedy": Remedy(kind="refund", amount_cents=50000, rationale="damaged")})
+assert run.status == "pending"                         # it waits for a person
+assert [r.name for r in run.requests] == ["refund"]
+```
+
+Pass a whole workflow to run its body on one input: `run_step(wf, ticket, ...)`.
+The run reports `status`, `output`, `effects` (with decoded args), the
+`requests` nothing answered, and the keys it `reads`.
+
+`check_stable` checks the rule a body must keep: an effect that happens must not
+change what the body declares. It runs the body, lets every declared effect
+happen through `apply` (which changes the in-memory world as the action would),
+runs again, and fails naming the first declaration that went away and the reads
+that changed. A decision that reads a field its own effect changes belongs in a
+step, which is fixed once it returns.
+
+```python
+from mz_agents.testing import check_stable
+
+def refunded(world, r):
+    world.table(payments).update(r.order_id, refunded_cents=r.amount_cents)
+
+check_stable(wf, ticket, world={orders: {...}, payments: {...}, policy: ...},
+             answers={"Classify": ..., "Pick a remedy": ..., "refund": "approved", "Write a short reply": "..."},
+             apply={refund: refunded})
+```
+
+`tests/examples/test_stable.py` runs it on every example. It also shows a real
+instability: the rebooking body offers only sailings with free space, so when
+its own rebooking takes the last slot, the next run no longer offers that
+sailing and withdraws the rebooking it already made.

@@ -1,4 +1,5 @@
-"""Simulation: test workflows with real engine semantics.
+"""Simulation: test workflows with real engine semantics. `run_step` and
+`check_stable` (from mz_agents.testing_local) run workflow code in memory instead.
 
     with Simulation(wf, fraud_review, actions=[refund, send_email], tools=[track], views=[orders]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 40000, "tracking_no": "T-1"})
@@ -74,6 +75,10 @@ from mz_agents.protocol.keys import row_id_text
 from mz_agents.sdk.jsonable import json_schema, to_json
 from mz_agents.sdk.ctx import step_case_id
 from mz_agents.sdk.timescale import scaled
+from mz_agents.testing_local import LocalEffect, LocalRequest, LocalTable, LocalWorld, StepRun, check_stable, run_step
+
+__all__ = ["Simulation", "Table", "ModelScript", "ToolScript", "ActionScript", "DEFAULT_URL",
+           "run_step", "check_stable", "StepRun", "LocalWorld", "LocalTable", "LocalEffect", "LocalRequest"]
 
 
 
