@@ -24,6 +24,7 @@ from mz_agents.protocol.models import (
     BudgetDecl,
     CasesDecl,
     CheckDecl,
+    DerivedDecl,
     RevisitDecl,
     RetryPolicy,
     ToolDecl,
@@ -429,6 +430,37 @@ class Revisit:
 Body = Callable[..., Any]
 
 
+class StepFn(Generic[R]):
+    """A step of a workflow, as `@wf.step` returns it. The body runs it with
+    `await ctx.step(fn, *args)`, as a child case of the workflow `<wf>.<name>`.
+    Calling it runs it directly, for tests: `await choose(ctx, ticket)`."""
+
+    def __init__(self, workflow: Workflow, fn: Callable[..., Any]) -> None:
+        functools.update_wrapper(self, fn)
+        self._fn = fn
+        self.workflow = workflow
+        self.name: str = fn.__name__
+
+    def __call__(self, ctx: Ctx, *args: Any) -> Any:
+        return self._fn(ctx, *args)
+
+    @property
+    def derived_name(self) -> str:
+        """The name of the workflow whose cases run this step."""
+        return f"{self.workflow.name}.{self.name}"
+
+    @functools.cached_property
+    def param_types(self) -> list[Any]:
+        return _param_types(self._fn)[1:]
+
+    @functools.cached_property
+    def result_type(self) -> Any:
+        return _hints(self._fn).get("return", _UNTYPED)
+
+    def __repr__(self) -> str:
+        return f"<step {self.derived_name}>"
+
+
 class Workflow:
     """A named workflow: one body, run for each of its cases.
 
@@ -457,13 +489,21 @@ class Workflow:
         self.cases = cases
         self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
         self._bodies: list[Body] = []
-        # Set only on the virtual workflows the SDK derives (checks and handlers).
+        self.steps: dict[str, StepFn[Any]] = {}
+        # Set only on the virtual workflows the SDK derives (checks, handlers, steps and iterations).
         self._check: CheckDecl | None = None
         self._revisit_of: RevisitDecl | None = None
+        self._derived: DerivedDecl | None = None
+        self._origin: Workflow | None = None
         self._revisit: Callable[..., Any] | None = None
 
     def __repr__(self) -> str:
         return f"<workflow {self.name}>"
+
+    @property
+    def origin(self) -> Workflow:
+        """The user workflow this one is derived from, or itself."""
+        return self._origin or self
 
     @property
     def is_check(self) -> bool:
@@ -500,6 +540,24 @@ class Workflow:
             return types[1]
         return self.cases.row if self.cases is not None else _UNTYPED
 
+    def step(self, fn: Callable[..., Any]) -> StepFn[Any]:
+        """`@wf.step`: declares a step, `async def fn(ctx, *args) -> T`, which the
+        body runs with `await ctx.step(fn, *args)`. A step is a child case: live
+        while it runs, re-running when what it read changes, and fixed once it
+        returns. Its args and return value must be JSON-able, and its parameter
+        annotations are the types its args are validated into.
+
+            @wf.step
+            async def choose(ctx: Ctx, t: Ticket) -> Remedy:
+                return await ctx.model(prompt(t), output=Remedy)
+
+        Raises UsageError if a step of this name is already declared."""
+        if fn.__name__ in self.steps:
+            raise UsageError(f"{self.name}: step {fn.__name__} declared twice")
+        s: StepFn[Any] = StepFn(self, fn)
+        self.steps[s.name] = s
+        return s
+
     def revisit(self, fn: Callable[[Ctx, Revisit], Any]) -> Callable[[Ctx, Revisit], Any]:
         """`@wf.revisit`: handles effects this workflow stopped declaring after they
         were already admitted, too late to withdraw. This happens when a re-run
@@ -534,19 +592,20 @@ class Workflow:
         return [w.name for w in served if w is not self]
 
     def decl(self, *, actions: Sequence[Action[Any, Any]], tools: Sequence[Tool[..., Any]],
-             served: Sequence[Workflow]) -> WorkflowDecl:
+             children: Sequence[str]) -> WorkflowDecl:
         _ = self.body
         cv = self.cases
         if self.is_check:
-            actions, tools, served = (), (), [self]
+            actions, tools, children = (), (), ()
         return WorkflowDecl(
             name=self.name,
             cases=None if cv is None else CasesDecl(relation=cv.relation, key=cv.key, columns=list(cv.columns)),
             check=self._check,
             revisit=self._revisit_of,
+            derived=self._derived,
             uses=WorkflowUses(
                 actions=[a.name for a in actions],
                 tools=[t.name for t in tools],
-                children=self.children(served),
+                children=list(children),
             ),
         )

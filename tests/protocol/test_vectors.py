@@ -8,7 +8,14 @@ import json
 import pytest
 
 from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
-from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
+from mz_agents.protocol.identity import (
+    approval_fingerprint,
+    call_fingerprint,
+    effect_id,
+    effect_key,
+    keyed_call_fingerprint,
+    step_args_hash,
+)
 from mz_agents.protocol.keys import InvalidKey, escape, parse_key, unescape
 from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
 from mz_agents.protocol.keys import row_id_text
@@ -53,6 +60,16 @@ def test_call_fingerprints(v: dict) -> None:
 def test_fresh_for_is_not_identity() -> None:
     tools = V["tool_call_fingerprint"]
     assert tools[0]["fingerprint"] == tools[1]["fingerprint"] != tools[2]["fingerprint"]
+
+
+@pytest.mark.parametrize("v", V["keyed_call_fingerprint"], ids=lambda v: v["fingerprint"])
+def test_keyed_call_fingerprints(v: dict) -> None:
+    assert keyed_call_fingerprint(v["workflow"], v["case"], v["key"]) == v["fingerprint"]
+
+
+@pytest.mark.parametrize("v", V["step_args_hash"], ids=lambda v: v["hash"])
+def test_step_args_hashes(v: dict) -> None:
+    assert step_args_hash(v["args"]) == v["hash"]
 
 
 @pytest.mark.parametrize("v", V["approval_fingerprint"], ids=lambda v: v["fingerprint"])

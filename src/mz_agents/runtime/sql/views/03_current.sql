@@ -83,8 +83,14 @@ LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_versio
 CREATE VIEW current_base AS
           SELECT w.key, w.val, NULL::mz_timestamp AS since
           FROM world w
-UNION ALL SELECT 'result:' || fingerprint, jsonb_build_object('result', result, 'error', error), at
-          FROM latest_results
+-- A keyed call's answer also carries its request's digest.
+UNION ALL SELECT 'result:' || r.fingerprint,
+                 jsonb_build_object('result', r.result, 'error', r.error)
+                     || CASE WHEN q.digest IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('digest', q.digest) END,
+                 r.at
+          FROM latest_results r
+          LEFT JOIN (SELECT DISTINCT fingerprint, request ->> 'digest' AS digest FROM requests
+                     WHERE kind IN ('model', 'tool') AND request ? 'digest') q USING (fingerprint)
 UNION ALL SELECT 'result:' || r.fingerprint,
                  jsonb_build_object('result', jsonb_build_object('outcome', r.outcome, 'note', r.note,
                                                                  'approver', r.approver, 'edited', r.edited),
@@ -160,14 +166,14 @@ WHERE l.status <> 'done' OR EXISTS (SELECT FROM rollback r WHERE r.run_id = l.ru
 -- their case does not seal. A cell is unsettled when it is in `blocked_steps`,
 -- or when its case is a child no settled owner declares. A child is settled by
 -- a declaration that is not held, of a run that is not rolled back, in a cell
--- of a settled case that is not blocked. Root cases and sealed cases are
--- settled.
+-- of a settled case that is not blocked. Root cases and case-sealed cases are
+-- settled. A step-sealed child is settled like any other child.
 CREATE VIEW unsettled AS
 WITH MUTUALLY RECURSIVE
     settled (workflow text, case_id text) AS (
         SELECT workflow, case_id FROM cases WHERE parent_case IS NULL
         UNION
-        SELECT workflow, case_id FROM finished
+        SELECT workflow, case_id FROM finished WHERE scope = ''
         UNION
         SELECT o.val ->> 'workflow', o.val ->> 'case_id'
         FROM owned o

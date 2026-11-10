@@ -16,9 +16,15 @@ CREATE VIEW checked_actions AS
 /*@CHECKED_ACTIONS@*/;
 
 -- Workflows with a revisit handler, and the handler workflow (generated):
--- (workflow, handler).
+-- (workflow, handler). A workflow derived from one with a handler maps to that
+-- handler too.
 CREATE VIEW revisit_handlers AS
 /*@REVISIT_HANDLERS@*/;
+
+-- Workflows the SDK derives from another workflow's steps (generated):
+-- (workflow, kind, parent). Returning seals their cases with a step seal.
+CREATE VIEW derived_workflows AS
+/*@DERIVED_WORKFLOWS@*/;
 
 -- Budgets per action (generated): (action, rate_count, rate_ms, value_limit, value_ms).
 CREATE VIEW budgets AS

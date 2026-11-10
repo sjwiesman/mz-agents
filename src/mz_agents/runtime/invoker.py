@@ -111,7 +111,7 @@ class Invoker:
                 read_at = await self.db.now(conn)
                 cur = await conn.execute(
                     "SELECT run_id, version FROM runs WHERE workflow = %s AND case_id = %s AND step = %s "
-                    "ORDER BY version DESC LIMIT 1", [workflow, case_id, step])
+                    "ORDER BY version DESC, run_id DESC LIMIT 1", [workflow, case_id, step])
                 prev = await cur.fetchone()
                 prev_reads: list[str] = []
                 prev_ready: dict[str, int] = {}
@@ -216,7 +216,8 @@ class Invoker:
         new_requests: list[tuple[str, str, Any]] = []
         for c in res.calls:
             if c.fingerprint not in existing:
-                new_requests.append((c.fingerprint, c.kind, {"case": req.case_id, **c.request.model_dump()}))
+                keyed = {} if c.key is None else {"key": c.key, "digest": c.digest}
+                new_requests.append((c.fingerprint, c.kind, {"case": req.case_id, **c.request.model_dump(), **keyed}))
         for a in res.approvals:
             request = {"case": req.case_id, "step": req.step, "name": a.name, "queue": a.queue, "show": a.show,
                        "material": a.material}

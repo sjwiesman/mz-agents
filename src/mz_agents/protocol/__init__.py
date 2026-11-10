@@ -4,6 +4,8 @@ from mz_agents.protocol.canonical import PROTOCOL_VERSION, CanonicalizationError
 from mz_agents.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
+    keyed_call_fingerprint,
+    step_args_hash,
     effect_id,
     effect_key,
     material_of,
@@ -24,6 +26,7 @@ from mz_agents.protocol.models import (
     CasesDecl,
     CheckDecl,
     Child,
+    DerivedDecl,
     Effect,
     ErrorInfo,
     HttpError,

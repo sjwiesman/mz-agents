@@ -263,11 +263,38 @@
     },
     "Call": {
       "additionalProperties": false,
+      "description": "A model or tool call. A keyed call (`key` set) is identified by its key,\nnot its request, and `digest` is the fingerprint the request alone would\nhave, which its answer carries so a later run can tell the request changed.",
       "properties": {
+        "digest": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest"
+        },
         "fingerprint": {
           "pattern": "^[0-9a-f]{32}$",
           "title": "Fingerprint",
           "type": "string"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
         },
         "kind": {
           "enum": [
@@ -379,6 +406,28 @@
         "case_id"
       ],
       "title": "Child",
+      "type": "object"
+    },
+    "DerivedDecl": {
+      "additionalProperties": false,
+      "description": "Marks a workflow the SDK derives from `workflow`'s steps. Its cases are\nchildren of `workflow`'s cases, and returning seals a case with a step seal,\nwhich holds only while some case declares it.",
+      "properties": {
+        "kind": {
+          "const": "step",
+          "title": "Kind",
+          "type": "string"
+        },
+        "workflow": {
+          "minLength": 1,
+          "title": "Workflow",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "workflow"
+      ],
+      "title": "DerivedDecl",
       "type": "object"
     },
     "Effect": {
@@ -1298,7 +1347,7 @@
     },
     "WorkflowDecl": {
       "additionalProperties": false,
-      "description": "One workflow: a body invoked as step `run`. A virtual workflow carries\n`check` or `revisit`.",
+      "description": "One workflow: a body invoked as step `run`. A virtual workflow carries\n`check`, `revisit` or `derived`.",
       "properties": {
         "cases": {
           "anyOf": [
@@ -1315,6 +1364,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/CheckDecl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "derived": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DerivedDecl"
             },
             {
               "type": "null"

@@ -205,7 +205,13 @@ version.
   ctx call fails the run.
 - **Handler workflows.** `revisit:<wf>` (with `revisit: {workflow}`) is a virtual
   workflow whose body is `<wf>`'s revisit handler, a full body (docs/sql-deltas.md
-  D8).
+  D8). It also handles the orphans of `<wf>`'s derived workflows.
+- **Derived workflows.** Each step `fn` of `<wf>` is a workflow `<wf>.<fn>` with
+  `derived: {kind: "step", workflow: <wf>}` and no case relation. Its cases are
+  children of `<wf>`'s cases, named `<case>/<fn>/<key>`, or
+  `<case>/<fn>/<step_args_hash(args)>` without a key (§7.4), with input
+  `{"args": [...]}`. `<wf>` and its derived workflows may start each other's
+  derived workflows as children. A derived case's seal is a step seal (§5.2).
 
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
   or from application code (`client.start`).
@@ -334,15 +340,18 @@ workflow that is not a check or handler: returning ends the case. It asks the
 runtime to seal the case. The runtime seals it with the run's `output` once a
 recheck, after the run is recorded, finds the run still valid: the latest run of
 its case, with every read still current. A run whose read changed before the seal
-does not finish the case, and the body re-runs. A sealed case is finished for
-good: it no longer runs, its reads stop counting, and it keeps its effects even
-when its case row or start is removed.
+does not finish the case, and the body re-runs. A sealed case no longer runs and
+its reads stop counting. A case seal is permanent: the case keeps its result and
+its effects even when its case row or start is removed. A derived workflow's case
+gets a step seal instead, which holds only while some run of a live case declares
+the child, held declarations included. Once a completed run of the parent omits
+it, the child is no longer a case, and its effects are orphans.
 
 | Field | Contents |
 |---|---|
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
 | `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
-| `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}` (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
+| `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}`, plus `key` and `digest` for a keyed call (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2). They become `requests` rows of kind `person`, `{case, step, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
 | `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
 | `children` | `{workflow, case_id, input}` (§7.4). |
@@ -433,8 +442,8 @@ change S5).
 |---|---|---|---|
 | `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.get`; the body input of a case from a relation |
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave | Case not started from code or a parent | The body input of child and started cases |
-| `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
-| `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child` |
+| `result:<fp>` | `{"result": ..., "error": ...}`, plus `"digest"` for a keyed call (§7.1) | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
+| `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child`, `ctx.step` |
 | `after:<wf>/<case>/run/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
 | `race:<wf>/<case>/run/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
@@ -494,6 +503,17 @@ fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request
 
 - Calls are scoped to a case, as in the Notion design, so cleanup can retire them
   with the case: two runs of one case making the same request share one answer.
+- A **keyed call** (`ctx.model(..., key=k)`) carries `key` and `digest`, and is
+  identified by its key instead of its request:
+
+  ```
+  fingerprint = H("keyed_call", {"workflow": wf, "case": case_id, "key": k})
+  digest      = the unkeyed fingerprint above, of the same request
+  ```
+
+  The runtime stores `key` and `digest` in `requests.request`, and the call's
+  `result:<fp>` value carries `digest`. A run whose request has another digest
+  sees that the recorded answer is for another request (`StepInputChangedError`).
 - `fresh_for_ms` is outside the fingerprint and stored on the call. It is shown
   here for completeness: it only determines `results.expires_at`.
 - The runtime stores `{case: case_id, ...request}` as `requests.request` (the Notion
@@ -545,6 +565,9 @@ same (workflow, case_id) must pass equal `input`. If they don't, the `cases` vie
 keeps one input deterministically. A parent whose input differs from the one in
 `result:case:` raises `ChildInputMismatchError`, so a sealed child never hands its
 result to a parent that asked about other input.
+
+A step child's `case_id` is `<case>/<fn>/<key>` with `key=`, else
+`<case>/<fn>/<h>` where `h = H("step", args)[:16]` over the JSON list of its args.
 
 A child exists while some live case declares it. A pending or failed parent run
 that stops declaring it holds it: the child keeps running but commits nothing

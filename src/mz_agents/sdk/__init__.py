@@ -16,6 +16,7 @@ from mz_agents.sdk.declarations import (
     Rate,
     Retry,
     Revisit,
+    StepFn,
     Tool,
     View,
     Workflow,
@@ -39,13 +40,14 @@ from mz_agents.sdk.errors import (
     OutcomeUnknownError,
     PermanentError,
     RetryableError,
+    StepInputChangedError,
     ToolError,
     UsageError,
 )
 
 __all__ = [
     # Declaring
-    "Workflow", "View", "view", "action", "Action", "tool", "Tool",
+    "Workflow", "StepFn", "View", "view", "action", "Action", "tool", "Tool",
     "Retry", "Idempotent", "NotIdempotent", "Budget", "Rate",
     # Inside a body
     "Ctx", "Pending", "Decision", "ApprovalOutcome", "LogLevel", "EffectHandle",
@@ -56,6 +58,6 @@ __all__ = [
     "MzAgentsError", "UsageError", "ModelError", "ToolError",
     "EffectError", "EffectFailedError", "EffectUnknownError", "EffectSupersededError", "EffectTimeoutError",
     "EffectUndoneError",
-    "ChildFailedError", "ChildInputMismatchError", "ChildTimeoutError",
+    "ChildFailedError", "ChildInputMismatchError", "ChildTimeoutError", "StepInputChangedError",
     "RetryableError", "PermanentError", "OutcomeUnknownError",
 ]

@@ -360,6 +360,43 @@
       "fingerprint": "47be4a993147a22542f58eef52fbc5ba"
     }
   ],
+  "keyed_call_fingerprint": [
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "key": "summary",
+      "fingerprint": "60cf937f39f7bc92c2e9f484ef93c5b9"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3/choose/k",
+      "key": "summary",
+      "fingerprint": "50bc9938a2c16f1324e0238a71395b28"
+    }
+  ],
+  "step_args_hash": [
+    {
+      "args": [],
+      "hash": "fbabee69eb7dd35d"
+    },
+    {
+      "args": [
+        {
+          "order_id": "o-3",
+          "body": "My blender arrived broken"
+        }
+      ],
+      "hash": "e1476587c646319d"
+    },
+    {
+      "args": [
+        1,
+        "two",
+        null
+      ],
+      "hash": "5d07e8deaec2f287"
+    }
+  ],
   "approval_fingerprint": [
     {
       "workflow": "order_exception",

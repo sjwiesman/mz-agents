@@ -81,6 +81,7 @@ class Engine:
         status: str = "pending",
         finished: bool = False,
         sealed: bool = False,
+        seal_scope: str = "",
         input: Any = None,
         output: Any = None,
         reads: dict[str, Any] | None = None,
@@ -98,7 +99,7 @@ class Engine:
         children:{workflow, case_id, input}
         at:      a SQL expression for runs.at.
         sealed:  also seal the case with this run's output and `input`, as the runtime's Sealer does once the
-                 run passes its recheck.
+                 run passes its recheck, with a seal of `seal_scope` ('' for a case seal, `step` for a step seal).
         """
         with self.conn.transaction():
             cur = self.conn.cursor()
@@ -132,8 +133,8 @@ class Engine:
             if sealed:
                 cur.execute(
                     "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at)"
-                    f" VALUES (%s, %s, '', %s, %s, %s, 'sealed', 'test', {at})",
-                    [workflow, case_id, run_id, None if output is None else Jsonb(output),
+                    f" VALUES (%s, %s, %s, %s, %s, %s, 'sealed', 'test', {at})",
+                    [workflow, case_id, seal_scope, run_id, None if output is None else Jsonb(output),
                      None if input is None else Jsonb(input)],
                 )
 
@@ -192,8 +193,8 @@ _SMS = {"name": "sms.send", "key": ["case_id"], "idempotency": {"kind": "not_ide
 
 
 def manifest(extra: bool = False) -> Manifest:
-    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a revisit
-    handler, and a budgeted action. `extra` adds a column and a workflow."""
+    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a step and a
+    revisit handler, and a budgeted action. `extra` adds a column and a workflow."""
     doc = json.loads((FIXTURES / "00-manifest.json").read_text())["response"]
     doc["actions"].append(_SMS)
     wf = doc["workflows"][0]
@@ -201,7 +202,9 @@ def manifest(extra: bool = False) -> Manifest:
     wf["uses"]["actions"].append("sms.send")
     doc["workflows"] += [
         {"name": "fraud_review"},
-        {"name": "price_check", "uses": {"actions": ["email.send"]}},
+        {"name": "price_check", "uses": {"actions": ["email.send"], "children": ["price_check.pick"]}},
+        {"name": "price_check.pick", "derived": {"kind": "step", "workflow": "price_check"},
+         "uses": {"actions": ["email.send"]}},
         {"name": "revisit:price_check", "revisit": {"workflow": "price_check"}},
     ]
     if extra:

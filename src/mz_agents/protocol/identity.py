@@ -24,6 +24,20 @@ def call_fingerprint(workflow: str, case_id: str, request: ModelCallRequest | To
     return identity_hash("call", {"workflow": workflow, "case": case_id, "request": doc})
 
 
+def keyed_call_fingerprint(workflow: str, case_id: str, key: str) -> str:
+    """Fingerprint of a call made with `key=`: (workflow, case, key) only, so a
+    changed request keeps the identity and its recorded answer. The call also
+    carries its request's call_fingerprint as `digest`, which tells the SDK the
+    request changed."""
+    return identity_hash("keyed_call", {"workflow": workflow, "case": case_id, "key": key})
+
+
+def step_args_hash(args: Any) -> str:
+    """The case ID component of a step called without `key=`: the first 16 hex
+    characters of H("step", args), where `args` is the JSON list of its args."""
+    return identity_hash("step", args)[:16]
+
+
 def approval_fingerprint(workflow: str, case_id: str, step: str, name: str, material: Any) -> str:
     """Fingerprint of an approval request: (workflow, case, step, name) plus `material` only.
 

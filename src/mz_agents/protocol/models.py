@@ -94,14 +94,24 @@ class RevisitDecl(_Model):
     workflow: Name
 
 
+class DerivedDecl(_Model):
+    """Marks a workflow the SDK derives from `workflow`'s steps. Its cases are
+    children of `workflow`'s cases, and returning seals a case with a step seal,
+    which holds only while some case declares it."""
+
+    kind: Literal["step"]
+    workflow: Name
+
+
 class WorkflowDecl(_Model):
     """One workflow: a body invoked as step `run`. A virtual workflow carries
-    `check` or `revisit`."""
+    `check`, `revisit` or `derived`."""
 
     name: Name
     cases: CasesDecl | None = None
     check: CheckDecl | None = None
     revisit: RevisitDecl | None = None
+    derived: DerivedDecl | None = None
     uses: WorkflowUses = WorkflowUses()
 
     @model_validator(mode="after")
@@ -110,6 +120,10 @@ class WorkflowDecl(_Model):
             want = f"revisit:{self.revisit.workflow}"
             if self.name != want or self.cases is not None:
                 raise ValueError(f"handler workflow must be named {want}, with no case relation")
+        if self.derived is not None:
+            if self.cases is not None or not self.name.startswith(self.derived.workflow + "."):
+                raise ValueError(f"derived workflow {self.name}: no case relation, and a name that starts with "
+                                 f"{self.derived.workflow}.")
         if self.check is not None:
             if self.cases is not None:
                 raise ValueError(f"check workflow {self.name}: no case relation")
@@ -321,14 +335,22 @@ CallRequest = Annotated[Union[ModelCallRequest, ToolCallRequest], Field(discrimi
 
 
 class Call(_Model):
+    """A model or tool call. A keyed call (`key` set) is identified by its key,
+    not its request, and `digest` is the fingerprint the request alone would
+    have, which its answer carries so a later run can tell the request changed."""
+
     fingerprint: Fingerprint
     kind: Literal["model", "tool"]
     request: CallRequest
+    key: Name | None = None
+    digest: Fingerprint | None = None
 
     @model_validator(mode="after")
     def _kind_matches(self) -> Call:
         if self.kind != self.request.kind:
             raise ValueError(f"call kind {self.kind} does not match request kind {self.request.kind}")
+        if (self.key is None) != (self.digest is None):
+            raise ValueError("key and digest go together")
         return self
 
 

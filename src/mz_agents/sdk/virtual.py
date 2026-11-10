@@ -2,8 +2,9 @@
 merged relations it reads.
 
 A check (`@action.hold_while`) runs as a workflow named `hold:<action>` whose
-cases are effects. A revisit handler (`@wf.revisit`) runs as `revisit:<wf>`.
-Each has a body wrapping the user's function.
+cases are effects. A revisit handler (`@wf.revisit`) runs as `revisit:<wf>`. A
+step (`@wf.step`) runs as `<wf>.<step>`, whose cases are children of `wf`'s
+cases. Each has a body wrapping the user's function.
 """
 
 from __future__ import annotations
@@ -12,15 +13,17 @@ import inspect
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from mz_agents.protocol.models import CheckDecl, RevisitDecl, ViewDecl
+from mz_agents.protocol.models import CheckDecl, DerivedDecl, RevisitDecl, ViewDecl
 from mz_agents.sdk.declarations import (
     Action,
     CommittedEffect,
     Revisit,
+    StepFn,
     View,
     Workflow,
 )
 from mz_agents.sdk.errors import UsageError
+from mz_agents.sdk.jsonable import from_json
 
 
 async def _maybe_await(result: Any) -> Any:
@@ -93,3 +96,27 @@ def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> 
         return await _maybe_await(fn(ctx, Revisit(effects=[committed(e) for e in inp["effects"]])))
 
     return [h]
+
+
+def _step_body(step: StepFn[Any]) -> Any:
+    async def body(ctx: Any, inp: Any) -> Any:
+        args = inp["args"]
+        if len(args) != len(step.param_types):
+            raise UsageError(f"{step!r} takes {len(step.param_types)} args, not {len(args)}")
+        return await _maybe_await(step._fn(ctx, *(from_json(t, a) for t, a in zip(step.param_types, args))))
+
+    return body
+
+
+def step_workflows(wf: Workflow) -> list[Workflow]:
+    """The derived workflow `<wf>.<step>` of each of `wf`'s steps. Its input is
+    `{"args": [...]}`, decoded into the step's parameter types, and its body
+    returns what the step returns. It may start what `wf` may."""
+    out = []
+    for step in wf.steps.values():
+        d = Workflow(step.derived_name, children=wf._children)
+        d._derived = DerivedDecl(kind="step", workflow=wf.name)
+        d._origin = wf
+        d.run(_step_body(step))
+        out.append(d)
+    return out

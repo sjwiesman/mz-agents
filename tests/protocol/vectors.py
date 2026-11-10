@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from mz_agents.protocol.canonical import canonical, identity_hash
-from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
+from mz_agents.protocol.identity import (
+    approval_fingerprint,
+    call_fingerprint,
+    effect_id,
+    effect_key,
+    keyed_call_fingerprint,
+    step_args_hash,
+)
 from mz_agents.protocol.keys import (
     after_key,
     child_result_key,
@@ -86,6 +93,17 @@ APPROVALS = [
     ("w", "c", "s", "n", None),
 ]
 
+KEYED_CALLS = [
+    ("order_exception", "case-3", "summary"),
+    ("order_exception", "case-3/choose/k", "summary"),
+]
+
+STEP_ARGS = [
+    [],
+    [{"order_id": "o-3", "body": "My blender arrived broken"}],
+    [1, "two", None],
+]
+
 EFFECTS = [
     ("payments.refund", ["order_id"], {"order_id": "o-3", "amount_cents": 30000}, 0),
     ("payments.refund", ["order_id"], {"amount_cents": 30000, "order_id": "o-3"}, 0),  # same
@@ -150,6 +168,10 @@ def build() -> dict[str, Any]:
                          ).model_dump(mode="json"),
              "fingerprint": call_fingerprint(w, c, req)}
             for w, c, t, v, a, f in TOOL_CALLS],
+        "keyed_call_fingerprint": [
+            {"workflow": w, "case": c, "key": k, "fingerprint": keyed_call_fingerprint(w, c, k)}
+            for w, c, k in KEYED_CALLS],
+        "step_args_hash": [{"args": a, "hash": step_args_hash(a)} for a in STEP_ARGS],
         "approval_fingerprint": [
             {"workflow": w, "case": c, "step": s, "name": n, "material": m,
              "fingerprint": approval_fingerprint(w, c, s, n, m)}

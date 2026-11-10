@@ -6,7 +6,13 @@ is a protocol error: the runtime records nothing for the invocation and alerts.
 
 from __future__ import annotations
 
-from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
+from mz_agents.protocol.identity import (
+    approval_fingerprint,
+    call_fingerprint,
+    effect_id,
+    effect_key,
+    keyed_call_fingerprint,
+)
 from mz_agents.protocol.models import RUN_STEP, InvokeRequest, InvokeResponse, Manifest, ModelCallRequest
 
 
@@ -51,6 +57,10 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
             if tool is not None and tool.version != c.request.version:
                 problems.append(f"call {c.fingerprint}: tool version {c.request.version!r} != {tool.version!r}")
         fp = call_fingerprint(request.workflow, request.case_id, c.request)
+        if c.key is not None:
+            if c.digest != fp:
+                problems.append(f"call digest {c.digest} != recomputed {fp}")
+            fp = keyed_call_fingerprint(request.workflow, request.case_id, c.key)
         if fp != c.fingerprint:
             problems.append(f"call fingerprint {c.fingerprint} != recomputed {fp}")
 

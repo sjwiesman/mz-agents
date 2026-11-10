@@ -68,9 +68,10 @@ from mz_agents.runtime.models import Model, prompt_text
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import ident, relation
-from mz_agents.sdk import Action, Endpoint, OutcomeUnknownError, PermanentError, RetryableError, Tool, View, Workflow
+from mz_agents.sdk import Action, Endpoint, StepFn, OutcomeUnknownError, PermanentError, RetryableError, Tool, View, Workflow
 from mz_agents.protocol.keys import row_id_text
 from mz_agents.sdk.jsonable import json_schema, to_json
+from mz_agents.sdk.ctx import step_case_id
 from mz_agents.sdk.timescale import scaled
 
 
@@ -572,9 +573,16 @@ class Simulation:
                 return res
             time.sleep(0.02)
 
-    def output(self, workflow: Workflow | str, case_id: str) -> Any:
-        """What the case's body returned, as JSON, once the case is sealed, else
-        None."""
+    def output(self, workflow: Workflow | str, case_id: str, step: StepFn[Any] | None = None, *args: Any,
+               key: Any = None) -> Any:
+        """What a case returned, as JSON, once it is sealed, else None. With
+        `step`, the case is the step child that `ctx.step(step, *args, key=key)`
+        starts from the case `case_id` of `workflow`:
+
+            assert sim.output(wf, "c1", choose, ticket) == {"kind": "refund", ...}
+        """
+        if step is not None:
+            workflow, case_id = step.derived_name, step_case_id(case_id, step, args, key)
         rows = self._query("SELECT output FROM finished WHERE workflow = %s AND case_id = %s",
                            [name_of(workflow), case_id])
         return rows[0][0] if rows else None

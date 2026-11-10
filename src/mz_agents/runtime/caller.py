@@ -44,7 +44,8 @@ class Caller:
         database errors."""
         workflow, fingerprint, kind, request_text, _code_version = row
         request = wire.loads(request_text)
-        request.pop("case", None)
+        for field in ("case", "key", "digest"):
+            request.pop(field, None)
         if kind == "model":
             result, error, expires = await self._model(ModelCallRequest.model_validate(request))
         else:

@@ -11,8 +11,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import ActRequest, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
-from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
+from mz_agents.protocol import ActRequest, Child, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
+from mz_agents.protocol.identity import (
+    approval_fingerprint,
+    call_fingerprint,
+    effect_id,
+    effect_key,
+    keyed_call_fingerprint,
+)
 from mz_agents.protocol.keys import (
     after_key,
     child_result_key,
@@ -38,7 +44,7 @@ from mz_agents.sdk import (
     tool,
     view,
 )
-from mz_agents.sdk.ctx import model_request
+from mz_agents.sdk.ctx import model_request, step_case_id
 from mz_agents.sdk.invoke import handle_invoke, run_act
 
 T0 = 1_793_905_200_000
@@ -623,3 +629,73 @@ def test_effect_errors_share_a_base() -> None:
 def test_a_value_budget_is_validated_when_declared() -> None:
     with pytest.raises(UsageError, match="value= and value_limit="):
         Budget(value=lambda a: 1)
+
+
+# --- steps and keyed calls ------------------------------------------------------------
+
+
+def _stepped(root: Any) -> tuple[Endpoint, Any]:
+    wf = Workflow("w")
+
+    @wf.step
+    async def double(ctx: Ctx, n: int) -> int:
+        return 2 * n
+
+    wf.run(root)
+    return Endpoint([wf], code_version=CODE), double
+
+
+def test_step_is_a_derived_child_case() -> None:
+    holder: dict = {}
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.step(holder["double"], 3)
+
+    ep, holder["double"] = _stepped(root)
+    case = step_case_id("c1", holder["double"], (3,))
+    assert case.startswith("c1/double/") and len(case) == len("c1/double/") + 16
+    key = child_result_key("w.double", case)
+    res = invoke(ep, absent=[key])
+    assert res.status == "pending" and res.children == [Child(workflow="w.double", case_id=case, input={"args": [3]})]
+    done_val = {"status": "done", "output": 6, "error": None, "input": {"args": [3]}}
+    assert invoke(ep, values={key: done_val}).output == 6
+    assert {w.name: w.derived for w in ep.manifest().workflows}["w.double"].workflow == "w"
+
+
+def test_derived_step_body_runs_the_step() -> None:
+    ep, double = _stepped(lambda ctx, inp: None)
+    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.double",
+                        case_id="c1/double/x", step="run", reason="t", read_at=T0, models={},
+                        snapshot=Snapshot(values={input_key("w.double", "c1/double/x"): {"args": [4]}}))
+    res = handle_invoke(ep, req)
+    assert (res.status, res.output, res.finished) == ("done", 8, True)
+
+
+def test_keyed_step_with_new_args_raises() -> None:
+    holder: dict = {}
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.step(holder["double"], 5, key="k")
+
+    ep, holder["double"] = _stepped(root)
+    key = child_result_key("w.double", "c1/double/k")
+    old = {"status": "done", "output": 6, "error": None, "input": {"args": [3]}}
+    res = invoke(ep, values={key: old})
+    assert res.status == "failed" and res.error.type == "StepInputChangedError"
+
+
+def test_keyed_model_call_is_identified_by_its_key() -> None:
+    def root_for(prompt: str) -> Any:
+        async def root(ctx: Ctx, inp: Any) -> Any:
+            return await ctx.model(prompt, key="summary")
+        return root
+
+    fp = keyed_call_fingerprint("w", "c1", "summary")
+    res = invoke(build(root_for("one")), absent=[result_key(fp)])
+    (call,) = res.calls
+    assert call.fingerprint == fp and call.key == "summary"
+    assert call.digest == call_fingerprint("w", "c1", model_request("one", model_version="m1"))
+    answer = {"result": "s1", "error": None, "digest": call.digest}
+    assert invoke(build(root_for("one")), values={result_key(fp): answer}).output == "s1"
+    changed = invoke(build(root_for("two")), values={result_key(fp): answer})
+    assert changed.status == "failed" and changed.error.type == "StepInputChangedError"

@@ -34,7 +34,8 @@ CREATE INDEX key_holders_action_key ON key_holders (action, key);
 
 -- The newest seal row per (case, scope). A `sealed` row is final: no later
 -- row of any runtime replaces it. Other rows written at the same time are
--- ordered by how far along their state is.
+-- ordered by how far along their state is. Scope '' is a case seal, `step`
+-- the seal of a case of a derived workflow, `timer:<key>` a deadline.
 CREATE VIEW seal_state AS
 SELECT DISTINCT ON (workflow, case_id, scope) *
 FROM seals
@@ -42,19 +43,26 @@ ORDER BY workflow, case_id, scope, state = 'sealed' DESC, at DESC, CASE state WH
 
 CREATE INDEX seal_state_case ON seal_state (workflow, case_id);
 
--- A case is finished once its case seal is sealed. The seal holds the case's
--- result, the output of the run that finished it, and the input it ran on.
+-- A case is finished once its case or step seal is sealed: it never runs
+-- again, and its reads stop counting. The seal holds the case's result, the
+-- output of the run that finished it, and the input it ran on. A case seal
+-- (scope '') is permanent: the case exists whatever its sources say. A step
+-- seal (scope `step`) holds only while some live case declares the child,
+-- held declarations included. Once none does, the child leaves `cases`, and
+-- its effects are orphans.
 CREATE VIEW finished AS
-SELECT workflow, case_id, run_id, output, input, at
+SELECT workflow, case_id, scope, run_id, output, input, at
 FROM seal_state
-WHERE scope = '' AND state = 'sealed';
+WHERE scope IN ('', 'step') AND state = 'sealed';
 
--- The newest done run of each (case, step), cases alive or not.
+-- The newest done run of each (case, step), cases alive or not. Two runtimes
+-- can record one version twice. The larger run_id is the newer, here and
+-- everywhere a newest run is chosen.
 CREATE VIEW latest_done AS
 SELECT DISTINCT ON (workflow, case_id, step) *
 FROM runs
 WHERE status = 'done'
-ORDER BY workflow, case_id, step, version DESC;
+ORDER BY workflow, case_id, step, version DESC, run_id DESC;
 
 -- What each (case, step) declares, effects and children, cases alive or not.
 -- A done newest run declares exactly its own intents: it withdraws what it
@@ -69,14 +77,14 @@ FROM (
            NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held, r.version
     FROM (SELECT DISTINCT ON (workflow, case_id, step) workflow, case_id, step, run_id, status, version
           FROM runs
-          ORDER BY workflow, case_id, step, version DESC) n
+          ORDER BY workflow, case_id, step, version DESC, run_id DESC) n
     JOIN runs r ON r.workflow = n.workflow AND r.case_id = n.case_id AND r.step = n.step
     JOIN intents i ON i.run_id = r.run_id AND i.kind IN ('effect', 'child')
     LEFT JOIN latest_done d ON d.workflow = n.workflow AND d.case_id = n.case_id AND d.step = n.step
     WHERE r.run_id = n.run_id
        OR (n.status <> 'done' AND r.version >= coalesce(d.version, 0))
 ) x
-ORDER BY workflow, case_id, step, kind, key, held, version DESC;
+ORDER BY workflow, case_id, step, kind, key, held, version DESC, run_id DESC;
 
 -- A case exists while some relation says it does: a row of a declared case
 -- relation (generated arms), a row of `started`, or a child declaration, held
@@ -85,6 +93,8 @@ ORDER BY workflow, case_id, step, kind, key, held, version DESC;
 -- stay owned. `found` is recursive because a child exists only while its
 -- parent does. When several sources name one case, a source other than the
 -- seal wins, then the root (no parent), then the smallest parent and input.
+-- Only a case seal makes a case exist: a step-sealed child exists while it is
+-- declared.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
@@ -120,6 +130,7 @@ WITH MUTUALLY RECURSIVE
         UNION
         SELECT workflow, case_id, NULL::jsonb, NULL::text, NULL::text, true
         FROM finished
+        WHERE scope = ''
     )
 SELECT DISTINCT ON (workflow, case_id) workflow, case_id, input, parent_workflow, parent_case
 FROM found
@@ -147,7 +158,7 @@ SELECT r.*
 FROM (
     SELECT DISTINCT ON (workflow, case_id, step) *
     FROM runs
-    ORDER BY workflow, case_id, step, version DESC
+    ORDER BY workflow, case_id, step, version DESC, run_id DESC
 ) r
 JOIN cases c USING (workflow, case_id);
 

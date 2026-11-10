@@ -279,3 +279,49 @@ def test_no_predicted_write_views(engine: Engine) -> None:
         [engine.schema])}
     assert "rollback" in views
     assert not views & {"overlay", "unobserved", "own_admitted", "tentative", "visible", "depends"}
+
+
+def test_a_step_seal_holds_only_while_declared(engine: Engine, ns: str) -> None:
+    """A step-sealed child stays, fixed, while some run of its parent declares it, held declarations
+    included. Once a done run of the parent omits it, the child leaves `cases` and its effect is an
+    orphan."""
+    case, step = f"{ns}-p", "price_check.pick"
+    child = f"{case}/pick/k"
+    engine.execute("INSERT INTO started VALUES ('price_check', %s, '{}', now())", [case])
+    declare = {"workflow": step, "case_id": child, "input": {"args": []}}
+    engine.record_run(f"{ns}-p1", case, workflow="price_check", children=[declare],
+                      reads={child_result_key(step, child): ABSENT})
+    assert engine.due(child) == {(child, "run"): "new case"}
+
+    eff = {"effect_id": hexid(ns), "action": "email.send", "key": f'["{child}","x"]', "args": {"case_id": child},
+           "ready_at": 0}
+    engine.record_run(f"{ns}-c1", child, workflow=step, status="done", finished=True, output="picked",
+                      effects=[eff], reads={row_key(TICKETS, f"{ns}-t", "body"): ABSENT})
+    assert engine.query("SELECT scope FROM sealable WHERE case_id = %s", [child]) == [("step",)]
+    engine.record_run(f"{ns}-c1s", child, workflow=step, version=2, status="done", finished=True, output="picked",
+                      effects=[eff], sealed=True, seal_scope="step", input={"args": []})
+    outbox(engine, eff, "confirmed")
+    ticket(engine, f"{ns}-t", f"{ns}-o")  # The child's read changed, but its seal fixes it.
+    assert engine.due(child) == {}
+    assert engine.current(child_result_key(step, child))["output"] == "picked"
+
+    # A pending parent run that omits the child holds it.
+    engine.record_run(f"{ns}-p2", case, workflow="price_check", version=2, reads={result_key(hexid(ns, "x")): ABSENT})
+    assert engine.query("SELECT workflow FROM cases WHERE case_id = %s", [child]) == [(step,)]
+    assert engine.query("SELECT effect_id FROM orphans WHERE effect_id = %s", [eff["effect_id"]]) == []
+
+    # A done parent run that omits it voids the seal.
+    engine.record_run(f"{ns}-p3", case, workflow="price_check", version=3, status="done", output="x")
+    # The workflow's revisit handler gets the orphan, in a case named for the child.
+    assert engine.query("SELECT workflow FROM cases WHERE case_id = %s", [child]) == [("revisit:price_check",)]
+    assert engine.query("SELECT effect_id FROM orphans WHERE effect_id = %s", [eff["effect_id"]]) == [
+        (eff["effect_id"],)]
+
+
+def test_one_version_recorded_twice_resolves_to_the_larger_run_id(engine: Engine, ns: str) -> None:
+    case = f"{ns}-c"
+    ticket(engine, case, f"{ns}-o")
+    engine.record_run(f"{ns}-b", case, status="done", output={"by": "b"}, reads={row_key(TICKETS, case, "body"): "broken"})
+    engine.record_run(f"{ns}-a", case, status="pending", reads={row_key(TICKETS, case, "body"): "broken"})
+    assert engine.query("SELECT run_id FROM latest WHERE case_id = %s", [case]) == [(f"{ns}-b",)]
+    assert engine.query("SELECT run_id FROM latest_done WHERE case_id = %s", [case]) == [(f"{ns}-b",)]

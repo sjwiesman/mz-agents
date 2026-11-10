@@ -7,7 +7,9 @@ Every exception workflow code can see derives from `MzAgentsError`:
 - `EffectError` and its subclasses: `await ctx.act(...)` did not end in
   `confirmed`.
 - `ChildFailedError`, `ChildInputMismatchError`, `ChildTimeoutError`: `await
-  ctx.child(...)` did not return the child's output.
+  ctx.child(...)` or `await ctx.step(...)` did not return the child's output.
+- `StepInputChangedError`: a keyed step or model call was asked again with
+  other input.
 - `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* tool
   and action bodies to classify their own failures.
 
@@ -80,7 +82,8 @@ class EffectTimeoutError(EffectError, TimeoutError):
 
 
 class ChildFailedError(MzAgentsError):
-    """Raised by `await ctx.child(...)` when the child case's latest run failed.
+    """Raised by `await ctx.child(...)` and `await ctx.step(...)` when the child
+    case's latest run failed.
     `error` is that run's error. The parent re-runs when the child does."""
 
     def __init__(self, workflow: str, case_id: str, error: str | None) -> None:
@@ -100,12 +103,26 @@ class ChildInputMismatchError(MzAgentsError):
 
 
 class ChildTimeoutError(MzAgentsError, TimeoutError):
-    """`await ctx.child(..., timeout=)` passed its deadline before the child
-    sealed or failed. The child keeps running while the parent declares it."""
+    """`await ctx.child(..., timeout=)` or `await ctx.step(..., timeout=)` passed
+    its deadline before the child sealed or failed. The child keeps running
+    while the parent declares it."""
 
     def __init__(self, workflow: str, case_id: str, timeout: object) -> None:
         super().__init__(f"child {workflow}/{case_id} did not finish in {timeout}")
         self.workflow, self.case_id = workflow, case_id
+
+
+class StepInputChangedError(MzAgentsError):
+    """Raised by `await ctx.step(fn, ..., key=k)` when the step keyed `k` already
+    ran on other args, and by `await ctx.model(..., key=k)` when the call keyed
+    `k` was asked with another prompt. `expected` is what this run passes, `got`
+    what the recorded one ran on. A keyed step or call is fixed once it ran:
+    use a new key to ask again, or no key to make the args part of its
+    identity."""
+
+    def __init__(self, what: str, expected: object, got: object) -> None:
+        super().__init__(f"{what} ran on {got!r}, not {expected!r}")
+        self.what, self.expected, self.got = what, expected, got
 
 
 class RetryableError(MzAgentsError):
@@ -133,7 +150,7 @@ class Interrupt(BaseException):
 
 
 class NeedKeys(Interrupt):
-    """The step touched keys missing from the snapshot (status `needs`)."""
+    """The body touched keys missing from the snapshot (status `needs`)."""
 
     def __init__(self, keys: list[str]) -> None:
         super().__init__(f"needs {keys}")
@@ -141,4 +158,4 @@ class NeedKeys(Interrupt):
 
 
 class Suspend(Interrupt):
-    """The step awaits a key known to be absent (status `pending`)."""
+    """The body awaits a key known to be absent (status `pending`)."""

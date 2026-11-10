@@ -31,7 +31,9 @@ from mz_agents.protocol.identity import (
     call_fingerprint,
     effect_id,
     effect_key,
+    keyed_call_fingerprint,
     material_of,
+    step_args_hash,
 )
 from mz_agents.protocol.keys import (
     after_key,
@@ -68,6 +70,7 @@ from mz_agents.sdk.errors import (
     EffectUnknownError,
     ModelError,
     NeedKeys,
+    StepInputChangedError,
     Suspend,
     ToolError,
     UsageError,
@@ -76,7 +79,7 @@ from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, to_i
 from mz_agents.sdk.timescale import ms
 
 if TYPE_CHECKING:
-    from mz_agents.sdk.declarations import Action, Tool, View, Workflow
+    from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
 
 A = TypeVar("A")
 R = TypeVar("R")
@@ -192,19 +195,25 @@ def _timed_out(val: Any) -> bool:
 
 class _Call(Pending[Any]):
     def __init__(self, ctx: Ctx, what: str, request: ModelCallRequest | ToolCallRequest, output: Any,
-                 error: type[Exception]) -> None:
+                 error: type[Exception], key: str | None = None) -> None:
         super().__init__(ctx, what)
         self.request = request
         self.output = output
         self.error = error
+        self.key = key
 
     def _resolve(self, ctx: Ctx) -> Any:
-        fp = call_fingerprint(ctx.workflow.name, ctx.key, self.request)
+        fp = digest = call_fingerprint(ctx.workflow.name, ctx.key, self.request)
+        if self.key is not None:
+            fp = keyed_call_fingerprint(ctx.workflow.name, ctx.key, self.key)
         val = ctx._get(result_key(fp))
         if val is _ABSENT:
             # Only an unanswered call is emitted: an answered one is already in the ledger.
-            ctx._calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request))
+            ctx._calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request,
+                                           key=self.key, digest=None if self.key is None else digest))
             raise Suspend()
+        if self.key is not None and val.get("digest") != digest:
+            raise StepInputChangedError(f"model call with key {self.key!r}", digest, val.get("digest"))
         if val.get("error") is not None:
             raise self.error(val["error"])
         return from_json(self.output, val.get("result"))
@@ -302,24 +311,45 @@ class _Child(Pending[Any]):
         if self.workflow not in ctx._allowed_children:
             raise UsageError(f"{ctx.workflow.name} may not start {self.workflow}; add it to Workflow(children=...)")
         inp = to_json(self.input)
-        prior = ctx._children.get((self.workflow, self.case_id))
-        if prior is not None and prior.input != inp:
-            raise UsageError(f"child {self.workflow}/{self.case_id} started twice with different input")
-        ctx._children[(self.workflow, self.case_id)] = Child(workflow=self.workflow, case_id=self.case_id, input=inp)
-        key = child_result_key(self.workflow, self.case_id)
-        if self.timeout is None:
-            val = ctx._get(key)
-        else:
-            val = ctx._get_race(child_race_name(self.workflow, self.case_id), key, self.timeout)
-            if _timed_out(val):
-                raise ChildTimeoutError(self.workflow, self.case_id, self.timeout)
-        if val is _ABSENT:
-            raise Suspend()
+        val = ctx._await_child(self.workflow, self.case_id, inp, self.timeout)
         if val.get("input") != inp:
             raise ChildInputMismatchError(self.workflow, self.case_id, inp, val.get("input"))
         if val.get("status") == "failed":
             raise ChildFailedError(self.workflow, self.case_id, val.get("error"))
         return from_json(self.output, val.get("output"))
+
+
+def step_case_id(case_id: str, step: StepFn[Any], args: Sequence[Any], key: Any = None) -> str:
+    """The case ID of the step child `ctx.step(step, *args, key=key)` starts from
+    the case `case_id`: `<case>/<step>/<key>`, or with no key
+    `<case>/<step>/<hash of args>`."""
+    label = step_args_hash(to_identity_json(list(args))) if key is None else row_id_text(key)
+    return f"{case_id}/{step.name}/{label}"
+
+
+class _Step(Pending[Any]):
+    def __init__(self, ctx: Ctx, step: StepFn[Any], args: tuple[Any, ...], key: Any,
+                 timeout: timedelta | None) -> None:
+        super().__init__(ctx, "ctx.step")
+        self.step, self.args, self.key, self.timeout = step, args, key, timeout
+
+    def _resolve(self, ctx: Ctx) -> Any:
+        fn = self.step
+        if fn.workflow is not ctx.workflow.origin:
+            raise UsageError(f"{fn!r} is a step of {fn.workflow.name}, not of {ctx.workflow.origin.name}")
+        args = [to_json(a) for a in self.args]
+        workflow, case_id = fn.derived_name, step_case_id(ctx.key, fn, self.args, self.key)
+        inp = {"args": args}
+        val = ctx._await_child(workflow, case_id, inp, self.timeout)
+        if val.get("input") != inp:
+            if self.key is None:
+                raise ChildInputMismatchError(workflow, case_id, inp, val.get("input"))
+            got = val.get("input")
+            raise StepInputChangedError(f"step {fn.name} with key {self.key!r}", args,
+                                        got.get("args") if isinstance(got, dict) else got)
+        if val.get("status") == "failed":
+            raise ChildFailedError(workflow, case_id, val.get("error"))
+        return from_json(fn.result_type, val.get("output"))
 
 
 class _All(Pending[tuple[Any, ...]]):
@@ -415,6 +445,25 @@ class Ctx:
         self._reads.setdefault(key, Read(key=key, fire_at=fire_at, ref=ref))
         return self._values.get(key, _ABSENT)
 
+    def _await_child(self, workflow: str, case_id: str, inp: Any, timeout: timedelta | None) -> Any:
+        """Declares the child (workflow, case_id) with `inp` and returns its
+        `result:case:` value. Suspends while it is absent, and raises
+        ChildTimeoutError once `timeout` passes first."""
+        prior = self._children.get((workflow, case_id))
+        if prior is not None and prior.input != inp:
+            raise UsageError(f"child {workflow}/{case_id} started twice with different input")
+        self._children[(workflow, case_id)] = Child(workflow=workflow, case_id=case_id, input=inp)
+        key = child_result_key(workflow, case_id)
+        if timeout is None:
+            val = self._get(key)
+        else:
+            val = self._get_race(child_race_name(workflow, case_id), key, timeout)
+            if _timed_out(val):
+                raise ChildTimeoutError(workflow, case_id, timeout)
+        if val is _ABSENT:
+            raise Suspend()
+        return val
+
     def _get_race(self, name: str, ref: str, timeout: timedelta) -> Any:
         key = race_key(self.workflow.name, self.key, RUN_STEP, name)
         fire_at = self._timers.get(key, self._read_at + ms(timeout))
@@ -487,16 +536,17 @@ class Ctx:
 
     @overload
     def model(self, prompt: str | list[Any], *, output: None = None, model: str = "default",
-              params: dict[str, Any] | None = None, salt: str | None = None) -> Pending[str]: ...
+              params: dict[str, Any] | None = None, salt: str | None = None, key: str | None = None) -> Pending[str]: ...
     @overload
     def model(self, prompt: str | list[Any], *, output: type[T], model: str = "default",
-              params: dict[str, Any] | None = None, salt: str | None = None) -> Pending[T]: ...
+              params: dict[str, Any] | None = None, salt: str | None = None, key: str | None = None) -> Pending[T]: ...
     @overload
     def model(self, prompt: str | list[Any], *, output: Any, model: str = "default",
-              params: dict[str, Any] | None = None, salt: str | None = None) -> Pending[Any]: ...
+              params: dict[str, Any] | None = None, salt: str | None = None, key: str | None = None) -> Pending[Any]: ...
 
     def model(self, prompt: str | list[Any], *, output: Any = None, model: str = "default",
-              params: dict[str, Any] | None = None, salt: str | None = None) -> Pending[Any]:
+              params: dict[str, Any] | None = None, salt: str | None = None,
+              key: str | None = None) -> Pending[Any]:
         """Asks a model. Await it for the answer: text, or with `output=Type` the
         answer validated into Type (the runtime checks it against Type's JSON
         schema).
@@ -511,6 +561,14 @@ class Ctx:
 
             votes = await ctx.all(*(ctx.model(p, output=Vote, salt=f"vote-{i}") for i in range(3)))
 
+        With `key`, the call is identified by its key within the case instead
+        of by its content: it is asked once, and its answer is fixed even when a
+        later run builds a different prompt. Awaiting a keyed call whose
+        recorded request differs from this one raises StepInputChangedError, so
+        a changed prompt is never silently answered by the old one.
+
+            summary = await ctx.model(summary_prompt(history), key="summary")
+
         Awaiting raises ModelError if the recorded answer is an error (for
         example, it did not match the schema). Raises UsageError if the alias is
         not configured on the runtime."""
@@ -519,7 +577,7 @@ class Ctx:
         if version is None:
             raise UsageError(f"model alias {model!r} is not configured on the runtime (have {sorted(self._models)})")
         req = model_request(prompt, output=output, model=model, model_version=version, params=params, salt=salt)
-        return _Call(self, "ctx.model", req, output, ModelError)
+        return _Call(self, "ctx.model", req, output, ModelError, key)
 
     def tool(self, tool: Tool[..., T], *args: Any, fresh_for: timedelta | None = None) -> Pending[T]:
         """Calls a declared tool with positional `args`. Await it for the result,
@@ -598,6 +656,30 @@ class Ctx:
         self._no_check("start a child")
         name = workflow if isinstance(workflow, str) else workflow.name
         return _Child(self, name, row_id_text(key), input, output, timeout)
+
+    def step(self, step: StepFn[T], *args: Any, key: Any = None, timeout: timedelta | None = None) -> Pending[T]:
+        """Runs `step` (a `@wf.step` of this workflow) on `args`. Await it for
+        what the step returns, validated into its return annotation.
+
+        A step runs as a child case: live while it runs, re-running when what it
+        read changes, and fixed once it returns. A later run of this body that
+        calls it again gets the same result without running it, whatever the
+        step's reads now say. Its identity within the case is the step plus
+        `key` when given, else the hash of `args`:
+
+        - without `key`, other args are another step instance. One no
+          completed run of this body calls any more is unreached: its effects
+          are orphaned.
+        - with `key`, other args raise StepInputChangedError.
+
+            remedy = await ctx.step(choose, ticket)
+            summary = await ctx.step(summarize, history, key="summary")
+
+        Awaiting raises ChildFailedError when the step's latest run failed, and,
+        with `timeout`, ChildTimeoutError once the deadline passes first. Raises
+        UsageError if `step` belongs to another workflow."""
+        self._no_check("run a step")
+        return _Step(self, step, args, key, timeout)
 
     @overload
     def all(self, a: Pending[T1], /) -> Pending[tuple[T1]]: ...

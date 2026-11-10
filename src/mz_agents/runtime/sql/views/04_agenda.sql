@@ -10,11 +10,14 @@ WHERE l.workflow LIKE 'hold:%' AND l.status = 'done' AND l.output = 'false'::jso
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
 
 -- Finishing runs that may seal their case: the latest run of their step, done,
--- valid, and not in an unsettled cell.
+-- valid, and not in an unsettled cell. `scope` is the seal to write: `step` for
+-- a case of a derived workflow, else '' for a case seal.
 -- Nothing else of the case is due while one exists. The Sealer's recheck reads
 -- this view after writing its reservation.
 CREATE VIEW sealable AS
-SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at
+SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at,
+       CASE WHEN EXISTS (SELECT FROM derived_workflows d WHERE d.workflow = l.workflow) THEN 'step' ELSE '' END
+           AS scope
 FROM latest l
 JOIN cases c ON c.workflow = l.workflow AND c.case_id = l.case_id
 WHERE l.status = 'done' AND l.finished
@@ -29,10 +32,11 @@ CREATE INDEX sealable_run_id ON sealable (run_id);
 -- newest, while the case has no reservation.
 CREATE VIEW sealing AS
 SELECT DISTINCT ON (s.workflow, s.case_id) s.workflow, s.case_id, s.run_id, s.output::text AS output,
-       s.input::text AS input
+       s.input::text AS input, s.scope
 FROM sealable s
 WHERE NOT EXISTS (SELECT FROM seal_state x
-                  WHERE x.workflow = s.workflow AND x.case_id = s.case_id AND x.scope = '' AND x.state = 'reserved')
+                  WHERE x.workflow = s.workflow AND x.case_id = s.case_id AND x.scope = s.scope
+                    AND x.state = 'reserved')
 ORDER BY s.workflow, s.case_id, s.at DESC, s.run_id;
 
 -- One row per (case, step) that needs a run, with one reason. A cell of an
