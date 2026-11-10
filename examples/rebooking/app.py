@@ -11,8 +11,10 @@ Two design choices carry the example:
   being true the moment the rebooking lands, which would cancel the case before
   it tells the customer. An alert row outlives the problem it was raised for.
 - The model's prompt holds only facts the rebooking does not change: which
-  sailings have space, not how much. Otherwise the re-run after the rebooking
-  would ask the model a new question instead of replaying the answer it acted on.
+  sailings have space for this container, not how much, and the sailing the
+  container is already on has space for it. Otherwise the re-run after the
+  rebooking would ask the model a new question instead of replaying the answer
+  it acted on, and taking a sailing's last slot would withdraw the rebooking.
 """
 
 from __future__ import annotations
@@ -47,10 +49,11 @@ class Rebook(BaseModel):
 
 
 # Rows the body reads. A read returns the view's row model, parsed (Materialize
-# timestamps become datetimes), and only its fields are premises. A container's
-# sailing_id is not one: the rebooking changes it.
+# timestamps become datetimes), and only its fields are premises. The carrier
+# moves a container's sailing_id and takes the slot in one transaction.
 class Container(BaseModel):
     customer_id: str
+    sailing_id: str
     reefer: bool
     deliver_by: datetime
 
@@ -138,7 +141,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
         if sid == alert.sailing_id:
             continue
         s = need(ctx.read(sailings, sid, fields=("eta", "free_teu")), f"sailing {sid}")
-        if s.free_teu > 0 and s.eta <= deliver_by:
+        if (s.free_teu > 0 or sid == box.sailing_id) and s.eta <= deliver_by:
             options.append([sid, s.eta.date().isoformat()])
 
     plan = await ctx.model(plan_prompt(box.reefer, deliver_by, late_eta, options), output=Plan)

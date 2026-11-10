@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-import pytest
-
 from examples.assistant import app as assistant
 from examples.rebooking import app as rebooking
 from examples.refunds import app as refunds
@@ -36,7 +34,7 @@ def test_refunds_stable() -> None:
 def rebooking_world(free_teu: int) -> dict:
     b = rebooking
     return {
-        b.containers: {"C-7": b.Container(customer_id="cust-1", reefer=True,
+        b.containers: {"C-7": b.Container(customer_id="cust-1", sailing_id="S-1", reefer=True,
                                           deliver_by=datetime(2026, 11, 17, tzinfo=UTC))},
         b.sailings: {"S-1": b.Sailing(route="R", eta=datetime(2026, 11, 21, tzinfo=UTC), free_teu=0),
                      "S-2": b.Sailing(route="R", eta=datetime(2026, 11, 15, tzinfo=UTC), free_teu=free_teu),
@@ -47,7 +45,8 @@ def rebooking_world(free_teu: int) -> dict:
 
 
 def rebooked(world, args: rebooking.Rebook) -> None:
-    """The carrier takes one slot of the sailing the container moves to."""
+    """The carrier moves the container and takes one slot of the sailing it moves to."""
+    world.table(rebooking.containers).update(args.container_id, sailing_id=args.to)
     s = world.table(rebooking.sailings)
     s.update(args.to, free_teu=s.get(args.to).free_teu - 1)
 
@@ -65,11 +64,10 @@ def test_rebooking_stable() -> None:
     assert [e.action for e in final.effects] == ["carrier.rebook", "email.notify"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="the body offers only sailings with free_teu > 0, so taking the last slot drops it")
 def test_rebooking_last_slot_stable() -> None:
-    check_stable(rebooking.wf, rebooking.Alert(container_id="C-7", sailing_id="S-1"), rebooking_world(1),
-                 REBOOK_ANSWERS, apply={rebooking.rebook: rebooked})
+    final = check_stable(rebooking.wf, rebooking.Alert(container_id="C-7", sailing_id="S-1"), rebooking_world(1),
+                         REBOOK_ANSWERS, apply={rebooking.rebook: rebooked})
+    assert final.output == {"rebooked_to": "S-2", "cost_cents": 90000}
 
 
 def test_assistant_stable() -> None:
