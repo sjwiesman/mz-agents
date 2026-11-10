@@ -207,11 +207,12 @@ def test_handle_send_and_cancel(sim: Simulation) -> None:
 
 def test_time_scale_parameter() -> None:
     """A one-hour sleep at time_scale=1800 takes about two seconds. Logical time
-    trails the wall clock by about half a second, and settling adds a few."""
+    trails the wall clock by about half a second, and settling adds a few, more
+    under suite load. The bound only has to tell the scale apart from real time."""
     with Simulation(napper, time_scale=1800) as sim:
         began = time.monotonic()
         assert sim.start(napper, "fast").result(timedelta(seconds=10)) == CaseResult("done", "rested")
-        assert 1 < time.monotonic() - began < 6
+        assert 1 < time.monotonic() - began < 9
 
 
 def test_sleep_until_moves_with_its_data(sim: Simulation) -> None:
