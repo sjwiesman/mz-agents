@@ -1,0 +1,151 @@
+"""Shared domain types and service stubs for the comparison scenarios.
+
+The functions are stubs: their bodies are irrelevant to the comparison. Their
+signatures and contracts are what every implementation programs against.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+
+@dataclass
+class Ticket:
+    ticket_id: str
+    order_id: str
+    customer_id: str
+    body: str
+
+
+@dataclass
+class Order:
+    order_id: str
+    customer_id: str
+    total_cents: int
+    tracking_no: str | None
+
+
+@dataclass
+class PaymentState:
+    order_id: str
+    refunded_cents: int
+    open_chargeback: bool
+
+
+@dataclass
+class Remedy:
+    kind: Literal["refund", "reply_only"]
+    amount_cents: int = 0
+
+
+@dataclass
+class Invoice:
+    invoice_id: str
+    currency: str
+    total_cents: int
+
+
+@dataclass
+class InvoicePage:
+    invoices: list[Invoice]
+    next_cursor: str | None
+
+
+@dataclass
+class ChatMessage:
+    role: Literal["user", "assistant", "tool"]
+    content: str
+
+
+@dataclass
+class ModelTurn:
+    """The model either answers or asks for one tool call."""
+
+    answer: str | None = None
+    tool: Literal["lookup_order", "track_shipment"] | None = None
+    tool_arg: str | None = None
+
+
+class PermanentFailure(Exception):
+    """The service refused the request. Retrying will not help."""
+
+
+class db:
+    """Reads of the Postgres tables other teams own. Not available to mz-agents,
+    which reads the same tables as Materialize views ingested by CDC."""
+
+    @staticmethod
+    async def order(order_id: str) -> Order | None: ...
+
+    @staticmethod
+    async def payment_state(order_id: str) -> PaymentState | None: ...
+
+    @staticmethod
+    async def shipment_status(tracking_no: str) -> Literal["in_transit", "delivered", "lost"] | None: ...
+
+    @staticmethod
+    async def auto_limit_cents() -> int: ...
+
+
+class llm:
+    @staticmethod
+    async def remedy(ticket: Ticket, order: Order, payment: PaymentState) -> Remedy:
+        """One model call. Not deterministic: two calls may disagree."""
+
+    @staticmethod
+    async def fraud_review(customer_id: str) -> Literal["low", "high"]:
+        """One model call over the customer's history."""
+
+    @staticmethod
+    async def chat(history: list[ChatMessage]) -> ModelTurn: ...
+
+
+class payments:
+    @staticmethod
+    async def refund(order_id: str, amount_cents: int, idempotency_key: str) -> None:
+        """Deduplicates by idempotency_key for 24 hours. Raises PermanentFailure on refusal."""
+
+    @staticmethod
+    async def reverse_refund(order_id: str, amount_cents: int, idempotency_key: str) -> None: ...
+
+
+class mail:
+    @staticmethod
+    async def send(to_customer_id: str, subject: str, body: str) -> None:
+        """Not idempotent: two calls send two emails."""
+
+
+class carrier:
+    @staticmethod
+    async def reship(order_id: str, idempotency_key: str) -> str:
+        """Returns the new tracking number."""
+
+    @staticmethod
+    async def track(tracking_no: str) -> str: ...
+
+
+class invoices:
+    @staticmethod
+    async def list_page(customer_id: str, cursor: str | None) -> InvoicePage: ...
+
+
+class travel:
+    @staticmethod
+    async def book_flight(trip_id: str, idempotency_key: str) -> str:
+        """Returns a booking reference. Raises PermanentFailure if sold out."""
+
+    @staticmethod
+    async def book_hotel(trip_id: str, idempotency_key: str) -> str: ...
+
+    @staticmethod
+    async def book_car(trip_id: str, idempotency_key: str) -> str: ...
+
+    @staticmethod
+    async def cancel_flight(ref: str, idempotency_key: str) -> None: ...
+
+    @staticmethod
+    async def cancel_hotel(ref: str, idempotency_key: str) -> None: ...
+
+    @staticmethod
+    async def cancel_car(ref: str, idempotency_key: str) -> None: ...

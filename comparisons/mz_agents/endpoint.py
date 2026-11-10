@@ -1,0 +1,49 @@
+"""One endpoint serving every scenario.
+
+    uv run mz-agents serve comparisons.mz_agents.endpoint:ENDPOINT --port 8765
+
+The runtime deploys from `ENDPOINT.manifest()`. Change `code_version` whenever
+workflow behavior changes, then move cases with `Client.rollout`.
+"""
+
+from __future__ import annotations
+
+from comparisons.mz_agents import (
+    s1_refund,
+    s2_chargeback,
+    s3_delivery_wait,
+    s4_shared_work,
+    s5_agent_loop,
+    s6_statement,
+    s7_trip_saga,
+)
+from mz_agents.sdk import Endpoint
+
+ENDPOINT = Endpoint(
+    [
+        s1_refund.wf,
+        s2_chargeback.wf,
+        s3_delivery_wait.wf,
+        s4_shared_work.wf,
+        s4_shared_work.fraud_review,
+        s5_agent_loop.chat,
+        s5_agent_loop.turn,
+        s6_statement.wf,
+        s7_trip_saga.wf,
+    ],
+    actions=[
+        s1_refund.refund,
+        s1_refund.send_mail,
+        s2_chargeback.reverse_refund,
+        s3_delivery_wait.reship,
+        *s7_trip_saga.BOOK.values(),
+        *s7_trip_saga.CANCEL.values(),
+    ],
+    tools=[
+        s3_delivery_wait.reship_tracking,
+        s5_agent_loop.track_shipment,
+        s6_statement.list_page,
+        s7_trip_saga.booking_ref,
+    ],
+    code_version="comparisons-1",
+)

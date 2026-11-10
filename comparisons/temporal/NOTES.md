@@ -1,0 +1,69 @@
+# Temporal (Python SDK) notes
+
+Built against `temporalio` 1.35.0. Shared wiring is `activities.py` (activities used by several scenarios, retry presets, task queue) and `worker.py` (one worker hosting every workflow and activity). Line counts exclude imports and blank lines but include docstrings and comments. Shared files add 61 (`activities.py`) and 31 (`worker.py`).
+
+Setup outside the code: a Temporal cluster (self-hosted or Cloud), a worker process, and one custom search attribute (`AwaitingApproval`, Bool) registered on the namespace.
+
+All seven were smoke-tested with stubbed services: S1, S2 and S4 on the local dev server (`WorkflowEnvironment.start_local`), the rest on the time-skipping test server.
+
+## S1. Refund with approval
+
+- **LOC:** 96
+- **Difficulty:** 2
+- **How it works:** One workflow per ticket (`ticket:{ticket_id}`). The DB reads, the model call, the refund and the email are activities, so their results are recorded in history and replay reuses them. The reviewer answers through an update `decide` whose validator rejects clicks when the case is not waiting. `workflow.wait_condition(..., timeout=4h)` turns no answer into a decline.
+- **Gaps and workarounds:** The refund is exactly once because the idempotency key is `refund:{workflow_id}`, which is stable across retries. The email is not: `mail.send` has no key, and activities run at least once, so a worker crash between `send` returning and the completion reaching the server sends two emails. No framework feature closes that window. The reviewer's queue is a visibility query on a custom search attribute, which is eventually consistent (usually under a second).
+- **Mid-flight change cost:** High in care, low in operations. Code that runs before a waiting point must replay identically for the 1,000 waiting cases. Changing the limit rule outright would make a waiting case replay to "refund now" where history says "timer started", and the worker would fail those workflow tasks with a nondeterminism error. The author wraps the change in `workflow.patched("limit-counts-prior-refunds")` (shown in the file). Waiting cases keep the old branch and new cases take the new one. Once no old cases remain, the author switches to `workflow.deprecate_patch` and later deletes the old branch. If the business wants the waiting cases themselves re-evaluated under the new rule, `patched` does not do it, because they already passed that line. The author adds a signal or update that re-checks the rule, or resets the workflows to an earlier event in bulk. The limit value itself is read by an activity, so changing the number in the table needs no code change and is picked up by new cases only. Replay tests against exported histories (`Replayer`) are the standard guard and worth adding to CI.
+
+## S2. React to a chargeback
+
+- **LOC:** 165
+- **Difficulty:** 4
+- **How it works:** Next to the main flow, the workflow runs a watcher loop that executes a heartbeating activity. The activity polls `payment_state` every 10 s and returns when `open_chargeback` differs from the value the workflow last saw, or after a 1 h budget so it can be restarted cleanly. The main flow waits on conditions that include the flag. An open chargeback before the refund withdraws the approval (clears the search attribute, validator starts rejecting) and holds the case. If it clears, the case resumes with a fresh approval request. A chargeback in the 60 days after the refund triggers `reverse_refund`.
+- **Gaps and workarounds:** Temporal cannot observe a database, and the payments team cannot signal. The choice is polling, with latency up to the 10 s interval plus a workflow task, and one long-lived activity slot and one DB query per 10 s per open case. The alternative is a CDC consumer that turns row changes into signals, which is a separate service Temporal does not provide. The refund activity re-reads the flag right before paying to shrink the race, and the post-refund watch catches what slips through. The reversal window must be bounded (60 days here), and each watch cycle adds a few history events, about 4,000 over 60 days. The spec's "reply that a chargeback is in progress" and "flip back to false, carry on" conflict slightly. This implementation sends the chargeback notice once, holds up to 7 days, and resumes if the flag clears.
+
+## S3. Wait for a data condition
+
+- **LOC:** 58
+- **Difficulty:** 3
+- **How it works:** Reship (idempotency key from the workflow id), then one activity `check_delivered` that raises while the status is not `delivered`. Its retry policy has a fixed 15 minute interval and its schedule-to-close timeout is the 7 day deadline. Success sends the survey, timeout sends the apology.
+- **Gaps and workarounds:** Again polling, because the carrier integration cannot signal. This is Temporal's recommended pattern for infrequent polls: retries are not written to history, so a waiting case costs one scheduled activity in history, about 670 short activity tasks and DB reads over 7 days, and no worker memory between attempts. Latency is up to 15 minutes. A shorter interval multiplies DB reads across all waiting cases. The deadline can surface as a timeout or as the last `NotDelivered` failure, depending on whether the next retry would land after it, so the code checks both.
+
+## S4. Shared child work and deduplicated effects
+
+- **LOC:** 126
+- **Difficulty:** 4
+- **How it works:** The fraud review is a standalone workflow with id `fraud-review:{customer_id}`. A ticket that needs it runs an activity that calls `execute_update_with_start_workflow` with `WorkflowIDConflictPolicy.USE_EXISTING`: the first ticket starts the review, the rest attach, and the `verdict` update returns once the model has answered. The review stays open for 24 h to serve tickets opened later. Refunds use the key `refund:{order_id}:{amount_cents}` so two tickets deciding the same refund present the same key to the provider.
+- **Gaps and workarounds:** A child workflow is the obvious tool and does not fit. Starting a child with a running id fails, child starts accept no conflict policy, a ticket cannot await the result of a workflow it did not start, and the child would die with the starting ticket unless `ParentClosePolicy.ABANDON` is set. Workflow code also cannot call signal-with-start or update-with-start, so the get-or-create has to happen in an activity that holds a `Client`. That works, but it is a layer of indirection a reader must know the reason for. Refund dedupe across tickets is not a Temporal guarantee at all. It rests on the provider's 24 h idempotency window and on both tickets deriving the same key. Two tickets more than 24 h apart, or deciding different amounts, refund twice. A Temporal-level guard (a refund workflow per `(order, amount)` with `REJECT_DUPLICATE`) would last only as long as namespace retention and needs the same activity trick.
+
+## S5. An agent loop with tools
+
+- **LOC:** 92
+- **Difficulty:** 2
+- **How it works:** One workflow per conversation, created on the first message by signal-with-start. The `user_message` signal appends to a queue (deduped by message id), and the run loop answers one message at a time with up to 8 model turns. Each model call and tool call is an activity, so a crash replays completed calls from history. `@workflow.init` gives signal handlers the state before `run` starts.
+- **Gaps and workarounds:** Each model call writes the full chat history as activity input, so history grows quadratically. The workflow continues-as-new when the server suggests it and the queue is empty, carrying history, queue and recent message ids. The carried state is itself one payload, bounded by the 2 MB payload limit, so a very long conversation needs summarization or external storage for the transcript. Email is at least once, as in S1.
+
+## S6. Paginated accumulation
+
+- **LOC:** 58
+- **Difficulty:** 2
+- **How it works:** One activity per page, returning per-currency sums and the next cursor rather than the invoices. A crash on page 150 replays pages 1 to 149 from history and refetches only page 150. The run continues-as-new every 50 pages with the cursor and totals, then emails once at the end.
+- **Gaps and workarounds:** None of substance. Returning sums instead of invoices is a deliberate choice to keep history small, and 200 pages would fit in one run anyway. Once-per-month is enforced by the workflow id `statement:{customer}:{month}` with `REJECT_DUPLICATE`, which lasts as long as namespace retention.
+
+## S7. Saga across three bookings
+
+- **LOC:** 65
+- **Difficulty:** 2
+- **How it works:** Book in order with keys `{workflow_id}:book:{step}`, pushing each reference onto a list. `PermanentFailure` is listed in `non_retryable_error_types`, so a refusal surfaces at once as an `ActivityError`. The handler cancels the booked steps in reverse with retries that never give up, then emails the traveller.
+- **Gaps and workarounds:** A booking that hits its 15 minute overall deadline has an unknown outcome and no reference, so it cannot be compensated automatically. The idempotency key is what support uses to find it. Plain Python control flow is the whole saga, with no framework helper needed.
+
+## Strengths
+
+1. **Ordinary code is the durable state.** Loops, `try/except`, local lists and `asyncio` tasks survive crashes because the event history replays them. S5, S6 and S7 read like non-durable code with activity calls swapped in.
+2. **A rich message vocabulary.** Signals, queries, updates with validators, search attributes and signal/update-with-start covered every human and event interaction here. The update validator in S1 and S2 gives the reviewer a synchronous "this request was withdrawn" with no extra state.
+3. **Timers, timeouts and retries are first class.** `wait_condition(timeout=...)`, schedule-to-close deadlines and declarative retry policies expressed the 4 hour approval, the 7 day delivery deadline, and S3's poll with no hand-written scheduling.
+
+## Pains
+
+1. **Blind to data.** Temporal reacts only to calls made to it. S2 and S3 had to poll the database from activities, paying in latency, DB load and worker slots per waiting case, or would need a separate CDC-to-signal service.
+2. **Determinism is the author's burden.** Every change to code that sits before a waiting point needs `workflow.patched` and replay testing, and waiting cases cannot adopt new logic without extra signals or resets. The sandbox and the pass-through imports are further rules to learn.
+3. **Cross-workflow coordination is awkward and dedupe is not built in.** S4 needed an activity holding a `Client` to get-or-create a shared workflow, because child workflows cannot attach to an existing id. Effects shared across workflows are deduplicated only by the downstream service's idempotency key, and non-idempotent effects like email stay at least once everywhere.
