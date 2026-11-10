@@ -70,6 +70,18 @@ WHERE (b.rate_count IS NOT NULL
                      WHERE u.action = c.action AND u.effect_id <> c.effect_id), 0)
            + coalesce(c.value, 0) > b.value_limit);
 
+-- Effects every owner of which holds them: each declaration of the effect is
+-- held, or is in an unsettled cell.
+CREATE VIEW held_effects AS
+SELECT DISTINCT o.ref AS effect_id
+FROM owned o
+WHERE o.kind = 'effect'
+  AND NOT EXISTS (
+      SELECT FROM owned p
+      WHERE p.kind = 'effect' AND p.ref = o.ref AND NOT p.held
+        AND NOT EXISTS (SELECT FROM unsettled u
+                        WHERE u.workflow = p.workflow AND u.case_id = p.case_id AND u.step = p.step));
+
 -- May this effect run now, ignoring whether its key is already claimed? The
 -- runtime's admission recheck reads this after writing its reservation, so it must
 -- not exclude an effect for its own reservation.
@@ -83,10 +95,7 @@ WHERE mz_now() >= c.ready_at
         ON (p.action = c.action OR p.action = '*')
        AND (p.workflow IS NULL OR p.workflow = i.workflow)
       WHERE i.kind = 'effect' AND i.ref = c.effect_id)
-  AND NOT EXISTS (
-      SELECT FROM valid_intents i
-      JOIN step_blocked b ON b.workflow = i.workflow AND b.case_id = i.case_id AND b.step = i.step
-      WHERE i.kind = 'effect' AND i.ref = c.effect_id)
+  AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = c.effect_id)
   AND NOT EXISTS (
       SELECT FROM checked_actions k
       WHERE k.action = c.action AND k.kind = 'hold'
@@ -120,11 +129,9 @@ SELECT w.action, w.key, w.versions, w.emitters,
                 THEN 'conflict'
             WHEN NOT EXISTS (SELECT FROM candidates c WHERE c.action = w.action AND c.key = w.key)
                 THEN 'chosen version no longer wanted'
-            WHEN EXISTS (SELECT FROM candidates c
-                         JOIN valid_intents i ON i.ref = c.effect_id AND i.kind = 'effect'
-                         JOIN step_blocked b ON b.workflow = i.workflow AND b.case_id = i.case_id AND b.step = i.step
+            WHEN EXISTS (SELECT FROM candidates c JOIN held_effects h USING (effect_id)
                          WHERE c.action = w.action AND c.key = w.key)
-                THEN 'waiting on an upstream step'
+                THEN 'held by a re-deciding owner'
             WHEN EXISTS (SELECT FROM candidates c
                          JOIN checked_actions k ON k.action = c.action AND k.kind = 'hold'
                          WHERE c.action = w.action AND c.key = w.key

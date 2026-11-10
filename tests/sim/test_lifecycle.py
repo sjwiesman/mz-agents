@@ -107,9 +107,53 @@ def finish_on_flag(ctx: Ctx, inp: dict) -> dict:
     return {"flag": n}
 
 
+# Two cases that ship one shared order: equal args, so one effect with two owners.
+pool = Workflow("pool")
+pool_wants = pool.view("pool.wants", key="case_id", columns=("ship",))
+
+
+@pool.step
+async def share(ctx: Ctx, inp: dict) -> str:
+    w = ctx.read(pool_wants, ctx.key)
+    if w is None or not w.ship:
+        return "kept back"
+    await ctx.act(ship, Shipment(order_id="o9", sku="shared"))
+    return "shipped"
+
+
+@pool.revisit(share)
+async def unshare(ctx: Ctx, change: Revisit) -> None:
+    for e in change.effects:
+        ctx.act(recall, Recall(order_id=e.args.order_id))
+
+
+# A parent that may stop on an approval before it reaches its child, whose
+# effect waits out a settle window.
+courier = Workflow("courier")
+
+
+@courier.step
+async def deliver(ctx: Ctx, inp: dict) -> str:
+    await ctx.act(post, Errand(id=ctx.key))
+    ctx.finish()
+    return "delivered"
+
+
+dispatch = Workflow("dispatch", children=[courier])
+dispatch_flags = dispatch.view("d.flags", key="id", columns=("n",))
+
+
+@dispatch.step
+async def send(ctx: Ctx, inp: dict) -> str:
+    f = ctx.read(dispatch_flags, ctx.key)
+    if f is not None and f.n > 0:
+        await ctx.approval("go", show={"n": f.n})
+    return await ctx.child(courier, ctx.key, {})
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(app.wf, app.fraud_review, shipping, errand, flagged,
+    with Simulation(app.wf, app.fraud_review, shipping, errand, flagged, pool, courier, dispatch,
                     actions=[app.refund, app.reship, app.send_email, ship, recall, post], tools=[app.track],
                     maintenance_every=timedelta(seconds=0.3)) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
@@ -144,12 +188,57 @@ def test_revisit_compensates_an_effect_the_step_no_longer_wants(sim: Simulation)
     assert sim.output(shipping, "s-1", "decide") == {"shipped": False}
 
 
+def test_shared_effect_not_orphaned_while_another_case_declares_it(sim: Simulation) -> None:
+    """A case that stops declaring an effect another case still declares leaves it
+    alone. Once no case declares it, it is revisited."""
+    sim.table(pool_wants).insert({"case_id": "c1", "ship": True})
+    sim.table(pool_wants).insert({"case_id": "c2", "ship": True})
+    sim.start(pool, "c1")
+    sim.start(pool, "c2")
+    sim.settle()
+    assert len(shipped(sim, ship, "o9")) == 1
+
+    sim.table(pool_wants).update("c1", ship=False)
+    sim.settle()
+    assert sim.output(pool, "c1", "share") == "kept back"
+    assert shipped(sim, recall, "o9") == []
+
+    sim.table(pool_wants).update("c2", ship=False)
+    sim.settle()
+    assert len(shipped(sim, recall, "o9")) == 1
+
+
+def test_child_effect_held_while_parent_redecides(sim: Simulation) -> None:
+    """A parent re-run that suspends before reaching its child keeps the child, but
+    the child's effect may not pass the gate until the parent reaches it again."""
+    def posted() -> list:
+        return [a for a in sim.action(post).calls() if a.id == "p15"]
+
+    sim.table(dispatch_flags).insert({"id": "p15", "n": 0})
+    sim.start(dispatch, "p15")
+    sim.settle()
+    assert [e["status"] for e in sim.effects(post) if e["args"] == {"id": "p15"}] == ["emitted"]
+
+    sim.table(dispatch_flags).update("p15", n=1)
+    sim.settle()
+    assert sim._query("SELECT step FROM unsettled WHERE workflow = 'courier' AND case_id = 'p15'") == [("deliver",)]
+    sim.advance(timedelta(hours=2))
+    assert posted() == []
+    assert ("held by a re-deciding owner",) in sim._query("SELECT why FROM held WHERE action = 'errand.post'")
+
+    (request,) = [a for a in sim.approvals() if a.case_id == "p15"]
+    sim.respond(request, "approved")
+    sim.settle()
+    assert len(posted()) == 1
+    assert sim.output(dispatch, "p15", "send") == "delivered"
+
+
 def test_cancel_withdraws_an_effect_before_admission(sim: Simulation) -> None:
     sim.start(errand, "e-1")
     sim.settle()
     sim.client.cancel(errand, "e-1")
     sim.advance(timedelta(hours=1))
-    assert sim.action(post).calls() == []
+    assert [a for a in sim.action(post).calls() if a.id == "e-1"] == []
 
 
 def test_a_failed_step_reruns_when_its_input_appears(sim: Simulation) -> None:

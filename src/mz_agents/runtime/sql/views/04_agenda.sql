@@ -1,14 +1,5 @@
--- What needs a run next: steps blocked on an upstream re-decision, check
--- verdicts, cases ready to seal, and `due`, the runtime's work queue.
-
--- Steps whose upstream step is being re-decided: its latest run is pending,
--- failed or rolled back. They are not due, their effects are held at the gate
--- and their approvals leave the queue, until the upstream step is done again.
-CREATE VIEW step_blocked AS
-SELECT DISTINCT l.workflow, l.case_id, sa.step
-FROM latest l
-JOIN step_ancestors sa ON sa.workflow = l.workflow AND sa.anc_step = l.step
-WHERE l.status <> 'done' OR EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
+-- What needs a run next: check verdicts, cases ready to seal, and `due`, the
+-- runtime's work queue.
 
 -- Effects whose hold_while check returned false on current data. Fails closed:
 -- an effect whose check has not run, failed, or is being re-evaluated is held.
@@ -19,7 +10,7 @@ WHERE l.workflow LIKE 'hold:%' AND l.status = 'done' AND l.output = 'false'::jso
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
 
 -- Finishing runs that may seal their case: the latest run of their step, done,
--- valid, and neither an upstream step nor an ancestor case being re-decided.
+-- valid, and not in an unsettled cell.
 -- Nothing else of the case is due while one exists. The Sealer's recheck reads
 -- this view after writing its reservation.
 CREATE VIEW sealable AS
@@ -28,9 +19,8 @@ FROM latest l
 WHERE l.status = 'done' AND l.finished
   AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
-  AND NOT EXISTS (SELECT FROM step_blocked b
-                  WHERE b.workflow = l.workflow AND b.case_id = l.case_id AND b.step = l.step)
-  AND NOT EXISTS (SELECT FROM waiting_on_ancestor w WHERE w.workflow = l.workflow AND w.case_id = l.case_id);
+  AND NOT EXISTS (SELECT FROM unsettled u
+                  WHERE u.workflow = l.workflow AND u.case_id = l.case_id AND u.step = l.step);
 
 CREATE INDEX sealable_run_id ON sealable (run_id);
 
@@ -43,7 +33,9 @@ WHERE NOT EXISTS (SELECT FROM seal_state x
                   WHERE x.workflow = s.workflow AND x.case_id = s.case_id AND x.scope = '' AND x.state = 'reserved')
 ORDER BY s.workflow, s.case_id, s.at DESC, s.run_id;
 
--- One row per (case, step) that needs a run, with one reason.
+-- One row per (case, step) that needs a run, with one reason. A cell of an
+-- unsettled child case may run: it commits nothing until its owner settles, and
+-- its owner may be waiting on its result.
 CREATE VIEW due AS
 SELECT d.*
 FROM (
@@ -76,8 +68,7 @@ FROM (
 ) d
 WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = d.workflow AND f.case_id = d.case_id)
   AND NOT EXISTS (SELECT FROM sealable s WHERE s.workflow = d.workflow AND s.case_id = d.case_id)
-  AND NOT EXISTS (SELECT FROM waiting_on_ancestor w WHERE w.workflow = d.workflow AND w.case_id = d.case_id)
-  AND NOT EXISTS (SELECT FROM step_blocked b
+  AND NOT EXISTS (SELECT FROM blocked_steps b
                   WHERE b.workflow = d.workflow AND b.case_id = d.case_id AND b.step = d.step);
 
 CREATE DEFAULT INDEX ON due;

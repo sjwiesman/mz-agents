@@ -179,17 +179,17 @@ class EngineSchema:
                 ") AS t(action, rate_count, rate_ms, value_limit, value_ms)")
 
     def _check_arms(self) -> str:
-        """Cases of hold check workflows, keyed by effect ID with input {effect_id, args}: an effect a latest
-        run declares that has no outbox row past a reservation."""
+        """Cases of hold check workflows, keyed by effect ID with input {effect_id, args}: an effect a live
+        case declares, not held, that has no outbox row past a reservation."""
         arms = []
         if hold := self._checks("hold"):
             arms.append(
                 "        SELECT DISTINCT 'hold:' || (i.val ->> 'action'), i.ref,\n"
                 "               jsonb_build_object('effect_id', i.ref, 'args', i.val -> 'args'), NULL::text, NULL::text,\n"
                 "               false\n"
-                "        FROM intents i\n"
-                "        JOIN latest_run l USING (run_id)\n"
-                f"        WHERE i.kind = 'effect' AND i.val ->> 'action' IN ({', '.join(lit(a) for a in hold)})\n"
+                "        FROM declarations i\n"
+                "        JOIN found c ON c.workflow = i.workflow AND c.case_id = i.case_id\n"
+                f"        WHERE i.kind = 'effect' AND NOT i.held AND i.val ->> 'action' IN ({', '.join(lit(a) for a in hold)})\n"
                 # The case outlives the reservation, so admission's recheck can see the
                 # check's verdict. It ends once the effect is past the gate.
                 "          AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref\n"

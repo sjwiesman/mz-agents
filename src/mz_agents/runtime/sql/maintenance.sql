@@ -9,10 +9,14 @@ DELETE FROM runs    WHERE run_id IN (SELECT run_id FROM stale_runs);
 -- Results replaced by a newer result for the same call.
 DELETE FROM results WHERE (fingerprint, at) IN (SELECT fingerprint, at FROM stale_results);
 
--- Reads and children of finished cases' latest runs, once every effect they declare
--- has its key claimed. Effect intents stay: `orphans` tells an effect the case
--- still declares from one nothing declares by them.
-DELETE FROM intents WHERE run_id IN (SELECT run_id FROM retired_runs) AND kind <> 'effect';
+-- Reads of finished cases' latest runs, and their children once sealed, after
+-- every effect they declare has its key claimed. Effect intents stay: `orphans`
+-- tells an effect the case still declares from one nothing declares by them. A
+-- child not yet sealed is owned by the finished case and runs to its end.
+DELETE FROM intents
+WHERE run_id IN (SELECT run_id FROM retired_runs)
+  AND (kind = 'read'
+       OR (kind = 'child' AND (val ->> 'workflow', val ->> 'case_id') IN (SELECT workflow, case_id FROM finished)));
 
 -- Retention: the ledger, logs and events of cases finished over 7 days ago. Logs
 -- of superseded runs are kept until then: they are the audit trail.

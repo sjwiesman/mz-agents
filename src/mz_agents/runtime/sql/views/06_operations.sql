@@ -1,12 +1,12 @@
 -- Views for operators and maintenance: orphaned and stuck effects, open calls,
 -- the approval queue, superseded runs and results, and each case's result.
 
--- Effects past the gate that no live run declares anymore.
+-- Effects past the gate that no live case declares or holds anymore.
 CREATE VIEW orphans AS
 SELECT s.*
 FROM effect_state s
 WHERE s.state IN ('admitted', 'attempting', 'confirmed')
-  AND NOT EXISTS (SELECT FROM live_intents i WHERE i.kind = 'effect' AND i.ref = s.effect_id);
+  AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id);
 
 -- Effects whose latest outbox row has been admitted or attempting for five minutes.
 CREATE VIEW stuck_effects AS
@@ -34,7 +34,7 @@ WHERE r.expires_at IS NOT NULL
               WHERE i.kind = 'read' AND i.key = 'result:' || c.fingerprint);
 
 -- The reviewers' queue. A request leaves it the moment its run is rolled back
--- or an upstream step is being re-decided, not when the re-run lands.
+-- or its cell becomes unsettled, not when the re-run lands.
 CREATE VIEW approvals AS
 SELECT l.workflow, l.case_id, l.step,
        a.elem ->> 'name' AS name,
@@ -46,15 +46,17 @@ FROM latest l
 CROSS JOIN jsonb_array_elements(coalesce(l.approvals, '[]')) AS a(elem)
 WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
-  AND NOT EXISTS (SELECT FROM step_blocked b
-                  WHERE b.workflow = l.workflow AND b.case_id = l.case_id AND b.step = l.step)
+  AND NOT EXISTS (SELECT FROM unsettled u
+                  WHERE u.workflow = l.workflow AND u.case_id = l.case_id AND u.step = l.step)
   AND NOT EXISTS (SELECT FROM current c WHERE c.key = 'result:' || (a.elem ->> 'fingerprint'));
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
 -- (case, step), and the latest done run, which supplies the step's output. It
--- also keeps a run that declared an effect now past the gate, for a step with a
--- revisit handler: the revisit case is found through that run's intents, so
--- deleting them would cancel the revisit.
+-- keeps a run newer than the latest done run that declares an effect or child
+-- no newer run declares: `declarations` holds it. It also keeps a run that
+-- declared an effect now past the gate, for a step with a revisit handler: the
+-- revisit case is found through that run's intents, so deleting them would
+-- cancel the revisit.
 CREATE VIEW stale_runs AS
 SELECT r.run_id
 FROM runs r
@@ -65,6 +67,16 @@ WHERE EXISTS (SELECT FROM runs n
           SELECT FROM runs n
           WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
             AND n.version > r.version AND n.status = 'done'))
+  AND (EXISTS (SELECT FROM runs n
+               WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
+                 AND n.version > r.version AND n.status = 'done')
+       OR NOT EXISTS (
+          SELECT FROM intents i
+          WHERE i.run_id = r.run_id AND i.kind IN ('effect', 'child')
+            AND NOT EXISTS (SELECT FROM runs n
+                            JOIN intents j ON j.run_id = n.run_id
+                            WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
+                              AND n.version > r.version AND j.kind = i.kind AND j.key = i.key)))
   AND NOT EXISTS (
           SELECT FROM intents i
           JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step

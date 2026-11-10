@@ -25,23 +25,51 @@ SELECT workflow, case_id, run_id, output, at
 FROM seal_state
 WHERE scope = '' AND state = 'sealed';
 
+-- The newest done run of each (case, step), cases alive or not.
+CREATE VIEW latest_done AS
+SELECT DISTINCT ON (workflow, case_id, step) *
+FROM runs
+WHERE status = 'done'
+ORDER BY workflow, case_id, step, version DESC;
+
+-- What each (case, step) declares, effects and children, cases alive or not.
+-- A done newest run declares exactly its own intents: it withdraws what it
+-- omits. A pending newest run declares its own intents, and holds (`held`) the
+-- intents of every run since the newest done run, that one included, that it
+-- omits. A failed newest run holds all of them, its own included. A held
+-- declaration keeps its effect owned and its child alive, but may not commit.
+CREATE VIEW declarations AS
+SELECT DISTINCT ON (workflow, case_id, step, kind, key) workflow, case_id, step, run_id, kind, key, ref, val, held
+FROM (
+    SELECT n.workflow, n.case_id, n.step, i.run_id, i.kind, i.key, i.ref, i.val,
+           NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held, r.version
+    FROM (SELECT DISTINCT ON (workflow, case_id, step) workflow, case_id, step, run_id, status, version
+          FROM runs
+          ORDER BY workflow, case_id, step, version DESC) n
+    JOIN runs r ON r.workflow = n.workflow AND r.case_id = n.case_id AND r.step = n.step
+    JOIN intents i ON i.run_id = r.run_id AND i.kind IN ('effect', 'child')
+    LEFT JOIN latest_done d ON d.workflow = n.workflow AND d.case_id = n.case_id AND d.step = n.step
+    WHERE r.run_id = n.run_id
+       OR (n.status <> 'done' AND r.version >= coalesce(d.version, 0))
+) x
+ORDER BY workflow, case_id, step, kind, key, held, version DESC;
+
 -- A case exists while some relation says it does: a row of a declared case
--- relation (generated arms), a row of `started`, or a `child` intent of a
--- latest done-or-pending run of some step of a live case. Check and handler
--- workflows get their cases from effects. A finished case exists whatever its
--- sources say, so its effects stay owned. `latest_run` is recursive with `found`
--- because a child exists only while its parent does. When several sources name
--- one case, a source other than the seal wins, then the root (no parent), then
--- the smallest parent and input.
+-- relation (generated arms), a row of `started`, or a child declaration, held
+-- or not, of a live case. Check and handler workflows get their cases from
+-- effects. A finished case exists whatever its sources say, so its effects
+-- stay owned. `found` is recursive because a child exists only while its
+-- parent does. When several sources name one case, a source other than the
+-- seal wins, then the root (no parent), then the smallest parent and input.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
            by_seal bool) AS (
 /*@CASE_ARMS@*/
 /*@CHECK_ARMS@*/
-        -- revisit:<wf>:<step>: a case whose step's latest done run stopped declaring
-        -- effects that were already admitted (or whose case is gone). A pending run
-        -- is still deciding, so it does not count as having stopped.
+        -- revisit:<wf>:<step>: a case whose step once declared an effect that is
+        -- past the gate, when no live case declares or holds that effect anymore.
+        -- A compensating effect is never revisited.
         SELECT 'revisit:' || o.workflow || ':' || o.step, o.case_id,
                jsonb_build_object('effects', jsonb_agg(
                    jsonb_build_object('effect_id', o.effect_id, 'action', o.action, 'args', o.args,
@@ -53,30 +81,21 @@ WITH MUTUALLY RECURSIVE
               JOIN runs r ON r.run_id = i.run_id
               JOIN revisit_handlers h ON h.workflow = r.workflow AND h.step = r.step
               WHERE s.state IN ('admitted', 'attempting', 'confirmed')
-                AND NOT EXISTS (SELECT FROM latest_run l
-                                WHERE l.workflow = r.workflow AND l.case_id = r.case_id AND l.step = r.step
-                                  AND (l.status <> 'done' OR EXISTS (
-                                      SELECT FROM intents j
-                                      WHERE j.run_id = l.run_id AND j.kind = 'effect' AND j.ref = s.effect_id)))) o
+                AND NOT EXISTS (SELECT FROM declarations d
+                                JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
+                                WHERE d.kind = 'effect' AND d.ref = s.effect_id)) o
         GROUP BY o.workflow, o.case_id, o.step
         UNION
         SELECT workflow, case_id, input, NULL, NULL, false
         FROM started
         UNION
-        SELECT DISTINCT i.val ->> 'workflow', i.val ->> 'case_id', i.val -> 'input', l.workflow, l.case_id, false
-        FROM intents i
-        JOIN latest_run l USING (run_id)
-        WHERE i.kind = 'child'
+        SELECT DISTINCT d.val ->> 'workflow', d.val ->> 'case_id', d.val -> 'input', d.workflow, d.case_id, false
+        FROM declarations d
+        JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
+        WHERE d.kind = 'child'
         UNION
         SELECT workflow, case_id, NULL::jsonb, NULL::text, NULL::text, true
         FROM finished
-    ),
-    latest_run (run_id text, workflow text, case_id text, step text, status text) AS (
-        SELECT DISTINCT ON (r.workflow, r.case_id, r.step) r.run_id, r.workflow, r.case_id, r.step, r.status
-        FROM runs r
-        JOIN found c USING (workflow, case_id)
-        WHERE r.status IN ('done', 'pending')
-        ORDER BY r.workflow, r.case_id, r.step, r.version DESC
     )
 SELECT DISTINCT ON (workflow, case_id) workflow, case_id, input, parent_workflow, parent_case
 FROM found
@@ -94,7 +113,7 @@ WITH MUTUALLY RECURSIVE
         SELECT a.workflow, a.case_id, c.parent_workflow, c.parent_case, a.depth + 1
         FROM anc a
         JOIN cases c ON c.workflow = a.anc_workflow AND c.case_id = a.anc_case
-        WHERE c.parent_case IS NOT NULL
+        WHERE c.parent_case IS NOT NULL AND a.depth < 64
     )
 SELECT * FROM anc;
 
@@ -107,6 +126,12 @@ FROM (
     ORDER BY workflow, case_id, step, version DESC
 ) r
 JOIN cases c USING (workflow, case_id);
+
+-- The declarations of live cases: what each live (case, step) owns.
+CREATE VIEW owned AS
+SELECT d.*
+FROM declarations d
+JOIN cases c ON c.workflow = d.workflow AND c.case_id = d.case_id;
 
 -- Intents of latest runs. Reads count until the case finishes, failed runs
 -- included. Effects and children count for done and pending runs.
