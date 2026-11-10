@@ -7,7 +7,8 @@ four-hour timeout takes eight seconds.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import timedelta
+import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import BaseModel
@@ -28,6 +29,18 @@ async def nap(ctx: Ctx, inp: dict) -> str:
     await ctx.sleep(timedelta(hours=1), name="nap")
     ctx.finish()
     return "rested"
+
+
+alarm = Workflow("alarm")
+alarm_times = alarm.view("alarm.times", key="id", columns=("at_ms",))
+
+
+@alarm.step
+async def ring(ctx: Ctx, inp: dict) -> str:
+    when = datetime.fromtimestamp(ctx.read(alarm_times, ctx.key).at_ms / 1000, tz=UTC)
+    await ctx.sleep_until(when, name="ring")
+    ctx.finish()
+    return "rang"
 
 
 @tool("carrier.status")
@@ -70,7 +83,7 @@ def unavailable(request: object) -> Verdict:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(app.wf, app.fraud_review, napper, watch, asker,
+    with Simulation(app.wf, app.fraud_review, napper, alarm, watch, asker,
                     actions=[app.refund, app.reship, app.send_email], tools=[app.track, status],
                     time_scale=1 / 1800) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
@@ -156,6 +169,23 @@ def test_sleep(sim: Simulation) -> None:
     assert sim.result(napper, "n-1") is None
     sim.advance(timedelta(hours=1))
     assert sim.result(napper, "n-1") == CaseResult("done", "rested")
+
+
+def test_sleep_until_moves_with_its_data(sim: Simulation) -> None:
+    """A re-run that computes a different time moves the deadline, unlike `sleep`."""
+    far = 4_102_444_800_000  # 2100-01-01
+    sim.table(alarm_times).insert({"id": "r-1", "at_ms": far})
+    sim.start(alarm, "r-1")
+    sim.settle()
+    timer = "SELECT fire_at::text::bigint FROM seal_state WHERE case_id = 'r-1' AND scope LIKE 'timer:%%'"
+    assert sim._query(timer) == [(far,)]
+
+    soon = int(time.time() * 1000) + 1000
+    sim.table(alarm_times).update("r-1", at_ms=soon)
+    sim.settle()
+    assert sim._query(timer) == [(soon,)]
+    sim.advance(timedelta(seconds=2) / sim.time_scale)
+    assert sim.result(alarm, "r-1") == CaseResult("done", "rang")
 
 
 def test_fresh_for_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation) -> None:

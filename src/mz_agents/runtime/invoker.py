@@ -18,13 +18,15 @@ import psycopg
 
 from mz_agents.protocol import wire
 from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
-from mz_agents.protocol.keys import input_key, is_timed, output_key, row_key, version_key
+from mz_agents.protocol.keys import input_key, output_key, row_key, version_key
 from mz_agents.protocol.models import WorkflowDecl
 from mz_agents.runtime.db import Database, Pool
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.models import Model
 
 log = logging.getLogger("mz_agents.runtime")
+
+TIMER = "timer:"  # The seal scope prefix of a deadline, followed by its timed read key.
 
 
 class ProtocolViolation(Exception):
@@ -60,11 +62,13 @@ class Invoker:
     """Runs due steps against their endpoints and records the runs.
 
     `max_rounds` bounds the `needs` rounds of one read transaction, and `max_hold` (seconds) bounds how long
-    one is held open. Hitting either restarts at a fresh `read_at`, keeping every key learned so far."""
+    one is held open. Hitting either restarts at a fresh `read_at`, keeping every key learned so far. `owner`
+    names this runtime on the timer seals it writes."""
 
     def __init__(self, db: Database, pool: Pool, registry: Registry, models: dict[str, Model], *,
-                 max_rounds: int = 8, max_hold: float = 5.0) -> None:
+                 max_rounds: int = 8, max_hold: float = 5.0, owner: str = "") -> None:
         self.db = db
+        self.owner = owner
         self.pool = pool
         self.registry = registry
         self.models = models
@@ -95,8 +99,9 @@ class Invoker:
         """Runs one step of one case to a recorded run.
 
         The warm snapshot holds the step's input keys, every key the previous run of this (case, step) read
-        and, when several endpoints serve the workflow, the case's `version:` key. Deadlines of the previous
-        run's timed reads are passed back as `timers`, so a re-run cannot move them. Raises
+        and, when several endpoints serve the workflow, the case's `version:` key. The case's timer seals are
+        passed as `timers`, so a re-run cannot move a deadline an earlier run fixed, even after a run that
+        never reached it. Raises
         ProtocolViolation when the response fails verification, RuntimeError when the round loop does not
         settle in three attempts, and lets endpoint and database errors propagate. Nothing is recorded
         in any of those cases."""
@@ -110,18 +115,19 @@ class Invoker:
                     "ORDER BY version DESC LIMIT 1", [workflow, case_id, step])
                 prev = await cur.fetchone()
                 prev_reads: list[str] = []
-                timers: dict[str, int] = {}
                 prev_ready: dict[str, int] = {}
                 if prev is not None:
                     cur = await conn.execute(
-                        "SELECT kind, key, ref, fire_at::text, ready_at::text FROM intents WHERE run_id = %s", [prev[0]])
-                    for kind, key, ref, fire_at, ready_at in await cur.fetchall():
+                        "SELECT kind, key, ref, ready_at::text FROM intents WHERE run_id = %s", [prev[0]])
+                    for kind, key, ref, ready_at in await cur.fetchall():
                         if kind == "read":
                             prev_reads.append(key)
-                            if fire_at is not None and is_timed(key):
-                                timers[key] = int(fire_at)
                         elif kind == "effect" and ready_at is not None:
                             prev_ready[ref] = int(ready_at)
+                cur = await conn.execute(
+                    "SELECT scope, fire_at::text FROM seal_state "
+                    "WHERE workflow = %s AND case_id = %s AND scope LIKE 'timer:%%'", [workflow, case_id])
+                timers = {scope.removeprefix(TIMER): int(fire_at) for scope, fire_at in await cur.fetchall()}
                 version = (prev[1] if prev else 0) + 1
 
                 snap = _Snapshot()
@@ -165,7 +171,7 @@ class Invoker:
             if problems:
                 raise ProtocolViolation(f"{workflow}/{case_id}/{step}: {problems}")
             extra_reads = [version_key(workflow, case_id)] if multi else []
-            await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, extra_reads)
+            await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, extra_reads)
             for entry in res.logs:
                 log.log(logging.getLevelName(entry.level.upper()), "%s/%s/%s: %s %s", workflow, case_id, step,
                         entry.msg, entry.fields)
@@ -174,7 +180,7 @@ class Invoker:
 
     async def _record(self, conn: psycopg.AsyncConnection, endpoint: EndpointClient, req: InvokeRequest,
                       res: InvokeResponse, snap: _Snapshot, version: int, prev_ready: dict[str, int],
-                      existing_calls: set[str], extra_reads: list[str] = ()) -> None:
+                      existing_calls: set[str], timers: dict[str, int], extra_reads: list[str] = ()) -> None:
         manifest = endpoint.manifest
         run_id = uuid.uuid4().hex
         rows: list[tuple] = []
@@ -223,6 +229,16 @@ class Invoker:
                     params += [run_id, req.workflow, req.case_id, req.step, entry.level, entry.msg,
                                wire.dumps(entry.fields)]
                 await conn.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, fields, at) "
+                                   f"VALUES {values}", params)
+            # A deadline is fixed when a run first records it. `sleep_until` computes its own, so a run that
+            # records a different one replaces it.
+            moved = [r for r in res.reads if r.fire_at is not None and timers.get(r.key) != r.fire_at]
+            if moved:
+                values = ", ".join(["(%s, %s, %s, %s, 'sealed', %s, %s::text::mz_timestamp, now())"] * len(moved))
+                params = []
+                for r in moved:
+                    params += [req.workflow, req.case_id, TIMER + r.key, run_id, self.owner, str(r.fire_at)]
+                await conn.execute(f"INSERT INTO seals (workflow, case_id, scope, run_id, state, owner, fire_at, at) "
                                    f"VALUES {values}", params)
             new_calls = [c for c in res.calls if c.fingerprint not in existing_calls]
             if new_calls:

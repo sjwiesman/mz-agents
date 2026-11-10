@@ -227,6 +227,9 @@ Predicted writes, leases, `before:` and `orphans:` keys, `confirm_when`, `on_eff
 ### Phase 8: effect results and pinned counterexamples, done (2026-11-09)
 `await ctx.act(...)` returns the action's recorded result, `ctx.confirmed` deleted, `@action(permanent=...)`. The kernel review's T1 to T7 are strict expected failures in `tests/sim/test_counterexamples.py`. Cost baseline in `docs/reviews/2026-11-09-kernel-and-api/baseline.json` (`scripts/baseline.py`).
 
+### Phase 9: validated seals at case grain, fixed deadlines, done (2026-11-09)
+A `seals` table. A case finishes when the runtime's Sealer reserves its seal and a later recheck finds the finishing run still valid. A sealed case keeps its result and effects whatever its source says. Deadlines are timer seals, read by every run of the case. T2, T3 and T6 pass.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

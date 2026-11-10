@@ -222,7 +222,6 @@ def test_t2_row_delete_after_finish(sim: Simulation) -> None:
     assert applied(sim, recall, "f1") == []
 
 
-@pytest.mark.xfail(strict=True, reason="fixed in 9.3")
 def test_t3_deadline_fixed(sim: Simulation) -> None:
     """Every run that reads a sleep's timer reads the same deadline, even when a
     run in between suspended before reaching the sleep."""

@@ -278,7 +278,7 @@ until the step returns, raises, waits, or touches a key it was not given.
 | `reason` | Why the step is running, from `due.reason`. Exposed to user code as `ctx.reason`. |
 | `read_at` | The logical time of every value in `snapshot`. Becomes `ctx.now`. |
 | `snapshot` | What this case can see at `read_at`: values from `current`. |
-| `timers` | Deadlines this (case, step) already fixed in an earlier run, keyed by their timer, deadline or race key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
+| `timers` | Deadlines this case already fixed in an earlier run, keyed by their timer, deadline or race key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
 | `models` | Model alias → resolved model version, from the runtime's backend config. Included in model-call fingerprints, so changing the model version misses the ledger. |
 
 **Warm start.** On round 1 the runtime fills `snapshot` with every key the latest
@@ -454,10 +454,12 @@ with exactly those fields.
 `ctx.sleep(duration, name=n)` reads `after:<wf>/<case>/<step>/<n>`:
 
 - If the key is in `request.timers`, the SDK uses that `fire_at`. Otherwise
-  `fire_at = read_at + duration_ms`. The runtime stores it in `intents.fire_at` and
-  passes it back in `timers` on every later run of this (case, step) while the
-  timer stays live. So a re-run cannot push its own deadline back.
-- `ctx.sleep_until(t)` uses `t` and ignores `timers`.
+  `fire_at = read_at + duration_ms`. The first run that records the read fixes the
+  deadline as a timer seal, and the runtime passes it in `timers` on every later
+  run of the case, including runs after one that never reached the sleep. So a
+  re-run cannot push its own deadline back.
+- `ctx.sleep_until(t)` uses `t` and ignores `timers`. A run that records a
+  different `t` replaces the timer seal, so the deadline moves with the data.
 
 `ctx.approval(..., timeout=)` and `await ctx.act(..., timeout=)` work the same way.
 They read **only** `race:<wf>/<case>/<step>/<name>`, with `ref` set to the awaited

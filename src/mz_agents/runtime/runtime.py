@@ -80,7 +80,7 @@ class Runtime:
         await sealer.recover()
 
         invoker = Invoker(self.db, self.pool, self.registry, self.models, max_rounds=cfg.max_rounds,
-                          max_hold=cfg.max_hold)
+                          max_hold=cfg.max_hold, owner=self.owner)
         caller = Caller(self.pool, self.registry, self.models)
         due = Watcher(self.db, "due", "SELECT workflow, case_id, step, reason FROM due")
         calls = Watcher(self.db, "open_calls",
