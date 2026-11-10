@@ -14,8 +14,9 @@ WHERE l.workflow LIKE 'hold:%' AND l.status = 'done' AND l.output = 'false'::jso
 -- Nothing else of the case is due while one exists. The Sealer's recheck reads
 -- this view after writing its reservation.
 CREATE VIEW sealable AS
-SELECT l.workflow, l.case_id, l.run_id, l.output, l.at
+SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at
 FROM latest l
+JOIN cases c ON c.workflow = l.workflow AND c.case_id = l.case_id
 WHERE l.status = 'done' AND l.finished
   AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
@@ -27,7 +28,8 @@ CREATE INDEX sealable_run_id ON sealable (run_id);
 -- What the runtime's Sealer may try to seal: one sealable run per case, the
 -- newest, while the case has no reservation.
 CREATE VIEW sealing AS
-SELECT DISTINCT ON (s.workflow, s.case_id) s.workflow, s.case_id, s.run_id, s.output::text AS output
+SELECT DISTINCT ON (s.workflow, s.case_id) s.workflow, s.case_id, s.run_id, s.output::text AS output,
+       s.input::text AS input
 FROM sealable s
 WHERE NOT EXISTS (SELECT FROM seal_state x
                   WHERE x.workflow = s.workflow AND x.case_id = s.case_id AND x.scope = '' AND x.state = 'reserved')

@@ -35,6 +35,7 @@ from mz_agents.protocol.identity import (
 )
 from mz_agents.protocol.keys import (
     after_key,
+    child_race_name,
     child_result_key,
     confirm_race_name,
     events_key,
@@ -56,6 +57,9 @@ from mz_agents.protocol.models import (
     ToolCallRequest,
 )
 from mz_agents.sdk.errors import (
+    ChildFailedError,
+    ChildInputMismatchError,
+    ChildTimeoutError,
     EffectFailedError,
     EffectSupersededError,
     EffectTimeoutError,
@@ -308,9 +312,11 @@ class _Sleep(Pending[None]):
 
 
 class _Child(Pending[Any]):
-    def __init__(self, ctx: Ctx, workflow: str, case_id: str, input: Any, output: Any) -> None:
+    def __init__(self, ctx: Ctx, workflow: str, case_id: str, input: Any, output: Any,
+                 timeout: timedelta | None) -> None:
         super().__init__(ctx, "ctx.child")
         self.workflow, self.case_id, self.input, self.output = workflow, case_id, input, output
+        self.timeout = timeout
 
     def _resolve(self, ctx: Ctx) -> Any:
         if self.workflow not in ctx._allowed_children:
@@ -320,10 +326,20 @@ class _Child(Pending[Any]):
         if prior is not None and prior.input != inp:
             raise UsageError(f"child {self.workflow}/{self.case_id} started twice with different input")
         ctx._children[(self.workflow, self.case_id)] = Child(workflow=self.workflow, case_id=self.case_id, input=inp)
-        val = ctx._get(child_result_key(self.workflow, self.case_id))
+        key = child_result_key(self.workflow, self.case_id)
+        if self.timeout is None:
+            val = ctx._get(key)
+        else:
+            val = ctx._get_race(child_race_name(self.workflow, self.case_id), key, self.timeout)
+            if _timed_out(val):
+                raise ChildTimeoutError(self.workflow, self.case_id, self.timeout)
         if val is _ABSENT:
             raise Suspend()
-        return from_json(self.output, val)
+        if val.get("input") != inp:
+            raise ChildInputMismatchError(self.workflow, self.case_id, inp, val.get("input"))
+        if val.get("status") == "failed":
+            raise ChildFailedError(self.workflow, self.case_id, val.get("error"))
+        return from_json(self.output, val.get("output"))
 
 
 class _All(Pending[tuple[Any, ...]]):
@@ -600,22 +616,29 @@ class Ctx:
         return _Approval(self, name, show, material, queue, timeout)
 
     @overload
-    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: None = None) -> Pending[Any]: ...
+    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: None = None,
+              timeout: timedelta | None = None) -> Pending[Any]: ...
     @overload
-    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: type[T]) -> Pending[T]: ...
+    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: type[T],
+              timeout: timedelta | None = None) -> Pending[T]: ...
 
-    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: Any = None) -> Pending[Any]:
+    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: Any = None,
+              timeout: timedelta | None = None) -> Pending[Any]:
         """Starts, or joins, the case `key` of another workflow. Await it for the
         child's result: the output of the step that called `ctx.finish()`,
         validated into `output`.
 
         The child case is shared: every parent that starts the same (workflow,
         key) waits on one case, so key children by what makes them the same work.
-        Parents must pass equal `input`. A child that fails or never finishes
-        keeps the parent waiting.
+        Awaiting raises ChildInputMismatchError when the child ran on an input
+        other than this parent's, and ChildFailedError when the child's latest
+        run failed. With `timeout`, it raises ChildTimeoutError if the child has
+        neither finished nor failed by then. The deadline is fixed when the step
+        first awaits the child. A child the parent stops waiting for keeps
+        running while the parent declares it, and after the parent's case ends.
 
             verdict = await ctx.child(fraud_review, ev.customer_id, FraudInput(customer_id=ev.customer_id),
-                                      output=FraudVerdict)
+                                      output=FraudVerdict, timeout=timedelta(hours=1))
 
         The child must be allowed by `Workflow(children=...)` (default: every
         other workflow of the endpoint), or awaiting raises UsageError. It also
@@ -623,7 +646,7 @@ class Ctx:
         input."""
         self._no_check("start a child")
         name = workflow if isinstance(workflow, str) else workflow.name
-        return _Child(self, name, row_id_text(key), input, output)
+        return _Child(self, name, row_id_text(key), input, output, timeout)
 
     @overload
     def all(self, a: Pending[T1], /) -> Pending[tuple[T1]]: ...

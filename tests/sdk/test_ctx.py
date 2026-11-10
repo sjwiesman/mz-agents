@@ -376,7 +376,8 @@ def test_child_is_emitted_and_awaited() -> None:
     k = child_result_key("kid", "k9")
     res = invoke(ep, absent=[k])
     assert res.status == "pending" and res.children[0].input == {"q": 1}
-    assert invoke(ep, values={k: {"verdict": "ok"}}).output == {"verdict": "ok"}
+    done = {"status": "done", "output": {"verdict": "ok"}, "error": None, "input": {"q": 1}}
+    assert invoke(ep, values={k: done}).output == {"verdict": "ok"}
 
 
 def test_undeclared_child_fails() -> None:

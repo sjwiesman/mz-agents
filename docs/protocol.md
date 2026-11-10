@@ -429,9 +429,9 @@ change S5).
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave | Case not started from code or a parent | First-step input of child/started cases |
 | `output:<wf>/<case>/<step>` | Output of the latest **done** run of that step | No done run | Step input when `after = <step>` |
 | `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
-| `result:case:<wf>/<case>` | The output the child case was sealed with (§5.2) | Child not sealed | `ctx.child` |
+| `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child` |
 | `after:<wf>/<case>/<step>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
-| `race:<wf>/<case>/<step>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)` |
+| `race:<wf>/<case>/<step>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first | No events | `ctx.events` |
 | `version:<wf>/<case>` | The assigned code version | No rollout row | runtime only |
@@ -534,8 +534,15 @@ idempotency_key = effect_id
 
 `{workflow, case_id, input}`. `input` is canonical JSON. Two parents that start the
 same (workflow, case_id) must pass equal `input`. If they don't, the `cases` view
-keeps one input deterministically, and the runtime raises an alert. That is
-open question Q4.
+keeps one input deterministically. A parent whose input differs from the one in
+`result:case:` raises `ChildInputMismatchError`, so a sealed child never hands its
+result to a parent that asked about other input.
+
+A child exists while some live case declares it. A pending or failed parent run
+that stops declaring it holds it: the child keeps running but commits nothing
+(no admission, no approval in the queue, no seal) until the parent declares it
+again or a done run of the parent withdraws it. A sealed parent owns its
+unsealed children until they end.
 
 ## 8. Tools and actions
 

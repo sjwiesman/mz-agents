@@ -172,7 +172,8 @@ def test_finished_needs_a_seal(engine: Engine, ns: str) -> None:
     engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at) "
                    "VALUES (%s, %s, '', %s, '{\"v\": 1}', 'sealed', 'o', now())", [WF, case, f"{ns}-t1"])
     assert engine.query("SELECT case_id FROM finished WHERE case_id = %s", [case]) == [(case,)]
-    assert engine.current(child_result_key(WF, case)) == {"v": 1}
+    assert engine.current(child_result_key(WF, case)) == {"status": "done", "output": {"v": 1}, "error": None,
+                                                          "input": None}
 
     engine.execute("DELETE FROM support.open_tickets WHERE case_id = %s", [case])
     assert engine.query("SELECT case_id FROM cases WHERE case_id = %s", [case]) == [(case,)]
@@ -227,8 +228,10 @@ def test_child_result_comes_from_the_finishing_run(engine: Engine, ns: str) -> N
     assert engine.current(input_key("fraud_review", child)) == {"customer_id": child}
 
     engine.record_run(f"{ns}-a1", child, workflow="fraud_review", step="assess", status="done", finished=True,
-                      sealed=True, reads={input_key("fraud_review", child): {"customer_id": child}}, output={"risk": "low"})
-    assert engine.current(child_result_key("fraud_review", child)) == {"risk": "low"}
+                      sealed=True, input={"customer_id": child},
+                      reads={input_key("fraud_review", child): {"customer_id": child}}, output={"risk": "low"})
+    assert engine.current(child_result_key("fraud_review", child)) == {
+        "status": "done", "output": {"risk": "low"}, "error": None, "input": {"customer_id": child}}
     assert engine.due(case) == {(case, "resolve"): f"read {child_result_key('fraud_review', child)}"}
 
 

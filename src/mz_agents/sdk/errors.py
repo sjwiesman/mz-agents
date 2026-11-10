@@ -6,6 +6,8 @@ Every exception workflow code can see derives from `MzAgentsError`:
 - `ModelError`, `ToolError`: a model or tool call's recorded answer is an error.
 - `EffectError` and its subclasses: `await ctx.act(...)` did not end in
   `confirmed`.
+- `ChildFailedError`, `ChildInputMismatchError`, `ChildTimeoutError`: `await
+  ctx.child(...)` did not return the child's output.
 - `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* tool
   and action bodies to classify their own failures.
 
@@ -61,6 +63,35 @@ class EffectSupersededError(EffectError):
 
 class EffectTimeoutError(EffectError, TimeoutError):
     """`await ctx.act(..., timeout=)` passed its deadline before the effect settled."""
+
+
+class ChildFailedError(MzAgentsError):
+    """Raised by `await ctx.child(...)` when the child case's latest run failed.
+    `error` is that run's error. The parent re-runs when the child does."""
+
+    def __init__(self, workflow: str, case_id: str, error: str | None) -> None:
+        super().__init__(f"child {workflow}/{case_id} failed: {error}")
+        self.workflow, self.case_id, self.error = workflow, case_id, error
+
+
+class ChildInputMismatchError(MzAgentsError):
+    """Raised by `await ctx.child(...)` when the child case ran on an input other
+    than the one this parent passes: `expected` is this parent's, `got` the
+    child's. A sealed child never runs again, so pass equal input, or key the
+    child by what makes its input differ."""
+
+    def __init__(self, workflow: str, case_id: str, expected: object, got: object) -> None:
+        super().__init__(f"child {workflow}/{case_id} ran on input {got!r}, not {expected!r}")
+        self.workflow, self.case_id, self.expected, self.got = workflow, case_id, expected, got
+
+
+class ChildTimeoutError(MzAgentsError, TimeoutError):
+    """`await ctx.child(..., timeout=)` passed its deadline before the child
+    sealed or failed. The child keeps running while the parent declares it."""
+
+    def __init__(self, workflow: str, case_id: str, timeout: object) -> None:
+        super().__init__(f"child {workflow}/{case_id} did not finish in {timeout}")
+        self.workflow, self.case_id = workflow, case_id
 
 
 class RetryableError(MzAgentsError):

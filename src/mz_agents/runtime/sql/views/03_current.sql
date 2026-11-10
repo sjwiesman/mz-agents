@@ -90,9 +90,17 @@ UNION ALL SELECT 'output:' || ESC(d.workflow) || '/' || ESC(d.case_id) || '/' ||
                 WHERE status = 'done'
                 ORDER BY workflow, case_id, step, version DESC) d
           JOIN cases USING (workflow, case_id)
--- A child's result: the output its case seal holds.
-UNION ALL SELECT 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id), coalesce(f.output, 'null'::jsonb), f.at
+-- A child's result: `done` with the output and input its case seal holds, or
+-- `failed` with the error of a latest run that failed and the case's input.
+UNION ALL SELECT 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id),
+                 jsonb_build_object('status', 'done', 'output', f.output, 'error', NULL, 'input', f.input), f.at
           FROM finished f
+UNION ALL SELECT 'result:case:' || ESC(x.workflow) || '/' || ESC(x.case_id),
+                 jsonb_build_object('status', 'failed', 'output', NULL, 'error', x.error, 'input', c.input), x.at
+          FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE status = 'failed'
+                ORDER BY workflow, case_id, at DESC) x
+          JOIN cases c ON c.workflow = x.workflow AND c.case_id = x.case_id
+          WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = x.workflow AND f.case_id = x.case_id)
 UNION ALL SELECT 'version:' || ESC(workflow) || '/' || ESC(case_id), to_jsonb(version), NULL::mz_timestamp
           FROM assigned_version;
 

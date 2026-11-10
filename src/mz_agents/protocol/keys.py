@@ -119,6 +119,11 @@ def confirm_race_name(effect_id: str) -> str:
     return f"confirm:{effect_id}"
 
 
+def child_race_name(workflow: str, case_id: str) -> str:
+    """The race name `await ctx.child(..., timeout=)` uses for its `race:` key."""
+    return f"child:{escape(workflow)}/{escape(case_id)}"
+
+
 def outcome_key(effect_id: str) -> str:
     return _build("outcome:", effect_id)
 

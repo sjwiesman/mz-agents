@@ -22,11 +22,11 @@ log = logging.getLogger("mz_agents.runtime")
 
 
 async def _seal(conn: psycopg.AsyncConnection, workflow: str, case_id: str, run_id: str, output: str | None,
-                state: str, owner: str) -> None:
+                input: str | None, state: str, owner: str) -> None:
     await conn.execute(
-        "INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at) "
-        "VALUES (%s, %s, '', %s, %s::jsonb, %s, %s, now())",
-        [workflow, case_id, run_id, output, state, owner])
+        "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) "
+        "VALUES (%s, %s, '', %s, %s::jsonb, %s::jsonb, %s, %s, now())",
+        [workflow, case_id, run_id, output, input, state, owner])
 
 
 class Sealer:
@@ -38,23 +38,23 @@ class Sealer:
         self.owner = owner
 
     async def handle(self, row: tuple) -> None:
-        """Seals or releases one `sealing` row `(workflow, case_id, run_id, output)`, where `output` is the
-        run's output as JSON text.
+        """Seals or releases one `sealing` row `(workflow, case_id, run_id, output, input)`, where `output` is
+        the run's output and `input` the case's input, as JSON text.
 
         Raises when the database fails. A reservation left behind keeps the case out of `sealing` until
         `recover` rechecks it on the next start."""
-        workflow, case_id, run_id, output = row
+        workflow, case_id, run_id, output, input = row
         async with self.pool.connection() as conn:
-            await _seal(conn, workflow, case_id, run_id, output, "reserved", self.owner)
-            await self._settle(conn, workflow, case_id, run_id, output)
+            await _seal(conn, workflow, case_id, run_id, output, input, "reserved", self.owner)
+            await self._settle(conn, workflow, case_id, run_id, output, input)
 
     async def _settle(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, run_id: str,
-                      output: str | None) -> None:
+                      output: str | None, input: str | None) -> None:
         if await self._sealable(conn, workflow, case_id, run_id):
-            await _seal(conn, workflow, case_id, run_id, output, "sealed", self.owner)
+            await _seal(conn, workflow, case_id, run_id, output, input, "sealed", self.owner)
             log.info("%s/%s sealed by run %s", workflow, case_id, run_id)
         else:
-            await _seal(conn, workflow, case_id, run_id, None, "released", self.owner)
+            await _seal(conn, workflow, case_id, run_id, None, None, "released", self.owner)
             log.info("%s/%s seal released: run %s no longer holds", workflow, case_id, run_id)
 
     async def _sealable(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, run_id: str) -> bool:
@@ -67,11 +67,11 @@ class Sealer:
         """Rechecks every reserved case seal, whichever runtime reserved it, and seals or releases it. Call
         once at start, before sealing. A failure on one case is logged and does not stop the others."""
         async with self.pool.connection() as conn:
-            cur = await conn.execute("SELECT workflow, case_id, run_id, output::text FROM seal_state "
+            cur = await conn.execute("SELECT workflow, case_id, run_id, output::text, input::text FROM seal_state "
                                      "WHERE scope = '' AND state = 'reserved'")
             rows = await cur.fetchall()
-            for workflow, case_id, run_id, output in rows:
+            for workflow, case_id, run_id, output, input in rows:
                 try:
-                    await self._settle(conn, workflow, case_id, run_id, output)
+                    await self._settle(conn, workflow, case_id, run_id, output, input)
                 except Exception:  # noqa: BLE001 - one case must not stop the runtime starting
                     log.exception("could not recover the seal of %s/%s", workflow, case_id)

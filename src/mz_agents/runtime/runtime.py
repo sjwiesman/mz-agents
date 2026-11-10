@@ -86,7 +86,7 @@ class Runtime:
         calls = Watcher(self.db, "open_calls",
                         "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls")
         eligible = Watcher(self.db, "eligible", "SELECT effect_id, action, key, args::text, workflow FROM eligible")
-        sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output FROM sealing")
+        sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output, input FROM sealing")
         queues = [
             WorkQueue("invoke", due, lambda r: r[:3], invoker.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("call", calls, lambda r: r[1], caller.handle, db=self.db, concurrency=cfg.concurrency),

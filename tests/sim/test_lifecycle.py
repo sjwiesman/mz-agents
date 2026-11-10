@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from examples.refunds import app
 from mz_agents.sdk import (
+    ChildTimeoutError,
     Ctx,
     EffectError,
     Idempotent,
@@ -151,9 +152,53 @@ async def send(ctx: Ctx, inp: dict) -> str:
     return await ctx.child(courier, ctx.key, {})
 
 
+# A child that always fails, and a parent that does not catch it.
+brittle = Workflow("brittle")
+
+
+@brittle.step
+async def crack(ctx: Ctx, inp: dict) -> str:
+    raise RuntimeError("cracked")
+
+
+careful = Workflow("careful", children=[brittle])
+
+
+@careful.step
+async def lean(ctx: Ctx, inp: dict) -> str:
+    return await ctx.child(brittle, ctx.key, {})
+
+
+# A child that waits for a person, and a parent that stops waiting for it and
+# finishes.
+slow = Workflow("slow")
+
+
+@slow.step
+async def wait_for_ok(ctx: Ctx, inp: dict) -> str:
+    await ctx.approval("ok", show={"case": ctx.key})
+    await ctx.act(ship, Shipment(order_id=ctx.key, sku="late"))
+    ctx.finish()
+    return "shipped late"
+
+
+impatient = Workflow("impatient", children=[slow])
+
+
+@impatient.step
+async def ask_slow(ctx: Ctx, inp: dict) -> str:
+    try:
+        out = await ctx.child(slow, ctx.key, {}, timeout=timedelta(hours=1))
+    except ChildTimeoutError:
+        out = "timed out"
+    ctx.finish()
+    return out
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(app.wf, app.fraud_review, shipping, errand, flagged, pool, courier, dispatch,
+    with Simulation(app.wf, app.fraud_review, shipping, errand, flagged, pool, courier, dispatch, brittle, careful,
+                    slow, impatient,
                     actions=[app.refund, app.reship, app.send_email, ship, recall, post], tools=[app.track],
                     maintenance_every=timedelta(seconds=0.3)) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
@@ -231,6 +276,34 @@ def test_child_effect_held_while_parent_redecides(sim: Simulation) -> None:
     sim.settle()
     assert len(posted()) == 1
     assert sim.output(dispatch, "p15", "send") == "delivered"
+
+
+def test_child_failure_raises(sim: Simulation) -> None:
+    sim.start(careful, "p2")
+    sim.settle()
+    assert sim.result(careful, "p2").error.startswith("ChildFailedError")
+
+
+def test_child_timeout_and_a_sealed_parent_keeps_its_child(sim: Simulation) -> None:
+    """A parent that stops waiting for its child and finishes still owns the
+    child, which runs to its end, maintenance notwithstanding."""
+    sim.start(impatient, "p3")
+    sim.settle()
+    sim.advance(timedelta(hours=2))
+    assert sim.result(impatient, "p3").output == "timed out"
+
+    deadline = time.monotonic() + 10
+    while sim._query("SELECT count(*) FROM retired_runs r JOIN runs USING (run_id) "
+                     "WHERE runs.workflow = 'impatient' AND runs.case_id = 'p3'") == [(0,)]:
+        assert time.monotonic() < deadline, "the parent's run never retired"
+        time.sleep(0.1)
+    time.sleep(1)  # Maintenance runs every 0.3 s.
+    sim.settle()
+    (request,) = [a for a in sim.approvals() if a.case_id == "p3"]
+    sim.respond(request, "approved")
+    sim.settle()
+    assert len(shipped(sim, ship, "p3")) == 1
+    assert sim.result(slow, "p3").output == "shipped late"
 
 
 def test_cancel_withdraws_an_effect_before_admission(sim: Simulation) -> None:

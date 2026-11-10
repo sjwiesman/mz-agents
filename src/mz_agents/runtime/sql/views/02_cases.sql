@@ -19,9 +19,9 @@ ORDER BY workflow, case_id, scope, at DESC, CASE state WHEN 'reserved' THEN 0 EL
 CREATE INDEX seal_state_case ON seal_state (workflow, case_id);
 
 -- A case is finished once its case seal is sealed. The seal holds the case's
--- result: the output of the run that finished it.
+-- result, the output of the run that finished it, and the input it ran on.
 CREATE VIEW finished AS
-SELECT workflow, case_id, run_id, output, at
+SELECT workflow, case_id, run_id, output, input, at
 FROM seal_state
 WHERE scope = '' AND state = 'sealed';
 

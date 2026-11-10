@@ -237,7 +237,6 @@ def test_t3_deadline_fixed(sim: Simulation) -> None:
     assert len({fire_at for _, fire_at in rows}) == 1, rows
 
 
-@pytest.mark.xfail(strict=True, reason="fixed in 10.2")
 def test_t5_child_input_mismatch(sim: Simulation) -> None:
     """A parent that passes a finished child different input fails, rather than
     receiving the result for the old input."""

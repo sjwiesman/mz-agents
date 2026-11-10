@@ -81,6 +81,7 @@ class Engine:
         status: str = "pending",
         finished: bool = False,
         sealed: bool = False,
+        input: Any = None,
         output: Any = None,
         reads: dict[str, Any] | None = None,
         timed: dict[str, tuple] | None = None,
@@ -96,8 +97,8 @@ class Engine:
         effects: {effect_id, action, key, args, ready_at}
         children:{workflow, case_id, input}
         at:      a SQL expression for runs.at.
-        sealed:  also seal the case with this run's output, as the runtime's Sealer does once the run passes
-                 its recheck.
+        sealed:  also seal the case with this run's output and `input`, as the runtime's Sealer does once the
+                 run passes its recheck.
         """
         with self.conn.transaction():
             cur = self.conn.cursor()
@@ -125,9 +126,10 @@ class Engine:
                 )
             if sealed:
                 cur.execute(
-                    "INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at)"
-                    f" VALUES (%s, %s, '', %s, %s, 'sealed', 'test', {at})",
-                    [workflow, case_id, run_id, None if output is None else Jsonb(output)],
+                    "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at)"
+                    f" VALUES (%s, %s, '', %s, %s, %s, 'sealed', 'test', {at})",
+                    [workflow, case_id, run_id, None if output is None else Jsonb(output),
+                     None if input is None else Jsonb(input)],
                 )
 
     def current(self, key: str) -> Any:

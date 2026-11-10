@@ -25,6 +25,9 @@ from mz_agents.sdk.declarations import (
 )
 from mz_agents.sdk.endpoint import Endpoint, serve
 from mz_agents.sdk.errors import (
+    ChildFailedError,
+    ChildInputMismatchError,
+    ChildTimeoutError,
     EffectError,
     EffectFailedError,
     EffectSupersededError,
@@ -51,5 +54,6 @@ __all__ = [
     # Errors
     "MzAgentsError", "UsageError", "ModelError", "ToolError",
     "EffectError", "EffectFailedError", "EffectUnknownError", "EffectSupersededError", "EffectTimeoutError",
+    "ChildFailedError", "ChildInputMismatchError", "ChildTimeoutError",
     "RetryableError", "PermanentError", "OutcomeUnknownError",
 ]
