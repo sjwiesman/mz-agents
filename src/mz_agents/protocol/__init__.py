@@ -27,6 +27,7 @@ from mz_agents.protocol.models import (
     CheckDecl,
     Child,
     DerivedDecl,
+    UndoDecl,
     Effect,
     ErrorInfo,
     HttpError,

@@ -1,5 +1,5 @@
-"""Declared undo through the real engine and runtime: `undo=` on an action and
-`ctx.undo()` in a body."""
+"""Undo through the real engine and runtime: `undo=` on an action, `ctx.undo()`
+in a body, and the automatic undo of orphans."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectFailedError, EffectUndoneError, Workflow, action, view
+from mz_agents.sdk import Ctx, EffectFailedError, EffectUndoneError, Revisit, Workflow, action, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -107,11 +107,112 @@ async def shipper_body(ctx: Ctx, inp: dict) -> str:
     return "recalled"
 
 
+class Note(BaseModel):
+    order: str
+    text: str
+
+
+class Items(BaseModel):
+    names: list[str]
+
+
+class Seat(BaseModel):
+    seat: str
+    who: str
+
+
+items = view("undo.items", key="id", row=Items)
+
+
+@action("undo.notify", key=("order", "text"))
+async def notify(args: Note, idempotency_key: str) -> None: ...
+
+
+@action("undo.release", key=("seat", "who"))
+async def release(args: Seat, idempotency_key: str) -> None: ...
+
+
+@action("undo.assign", key=("seat",), on_conflict="first", undo=release)
+async def assign(args: Seat, idempotency_key: str) -> None: ...
+
+
+# S2's shape with no handler: ships while the flag is 1, and returns "held"
+# once it is 2. The shipment declares its undo, the note does not.
+watch = Workflow("watch")
+revisited: list[str] = []
+
+
+@watch.run
+async def watch_body(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(timedelta(days=1))
+    order = inp["order"]
+    if ctx.get(flags, order).n == 2:
+        return "held"
+    ctx.act(notify, Note(order=order, text="shipping"))
+    try:
+        await ctx.act(ship, Ship(order=order))
+    except EffectUndoneError:
+        return "recalled"
+    return "shipped"
+
+
+@watch.revisit
+async def watch_revisit(ctx: Ctx, change: Revisit) -> None:
+    revisited.extend(f"{e.action} {e.args.order}" for e in change.effects)
+
+
+# Ships and notifies in a step while the flag is 1.
+stepper = Workflow("stepper")
+
+
+@stepper.step
+async def send(ctx: Ctx, order: str) -> str:
+    ctx.act(notify, Note(order=order, text="sent"))
+    await ctx.act(ship, Ship(order=order))
+    return f"sent {order}"
+
+
+@stepper.run
+async def stepper_body(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(timedelta(days=1))
+    if ctx.get(flags, inp["order"]).n != 1:
+        return "idle"
+    return await ctx.step(send, inp["order"])
+
+
+# Ships one order per item.
+looper = Workflow("looper")
+
+
+@looper.run
+async def looper_body(ctx: Ctx, inp: dict) -> int:
+    ctx.keep_open(timedelta(days=1))
+    loop = ctx.each("ship", ctx.get(items, inp["list"]).names, init=0)
+    async for it in loop:
+        await ctx.act(ship, Ship(order=it.item))
+        it.state += 1
+    return loop.state
+
+
+# Assigns a seat while the flag is 1. The first version declared wins the seat.
+seater = Workflow("seater")
+
+
+@seater.run
+async def seater_body(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(timedelta(days=1))
+    if ctx.get(flags, ctx.key).n != 1:
+        return "gave up"
+    ctx.act(assign, Seat(seat=inp["seat"], who=ctx.key))
+    return "asked"
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(saga, shipper, actions=[book_flight, book_hotel, book_car, cancel_flight, cancel_hotel, ship,
-                                            recall],
-                    views=[flags], time_scale=1800) as s:
+    with Simulation(saga, shipper, watch, stepper, looper, seater,
+                    actions=[book_flight, book_hotel, book_car, cancel_flight, cancel_hotel, ship, recall, notify,
+                             assign, release],
+                    views=[flags, items], time_scale=1800) as s:
         s.action(book_flight).runs(lambda b, key: f"FL-{b.trip}")
         s.action(book_hotel).runs(lambda b, key: f"HO-{b.trip}")
         s.action(book_car).fails()
@@ -142,3 +243,108 @@ def test_each_target_gets_its_own_undo(sim: Simulation) -> None:
     assert len(shipped) == 2 and len(set(recalls)) == 2
     assert sim._query("SELECT count(*) FROM effect_state WHERE action = 'undo.ship' AND state = 'compensated'") \
         == [(2,)]
+
+
+def ships(sim: Simulation, order: str) -> list[str]:
+    """The idempotency keys of the shipments of `order` that went through."""
+    return [key for args, key, ok in sim.action(ship).log if ok and args.order == order]
+
+
+def recalls(sim: Simulation, order: str) -> list[str]:
+    return [key for args, key, ok in sim.action(recall).log if ok and args.order == order]
+
+
+def deciding(sim: Simulation, workflow: str, case_id: str) -> object:
+    rows = sim._query("SELECT output FROM latest WHERE workflow = %s AND case_id = %s AND status = 'done'",
+                      [workflow, case_id])
+    return rows[0][0] if rows else None
+
+
+def undo_cases(sim: Simulation) -> list[tuple[str, str]]:
+    return sim._query("SELECT workflow, case_id FROM cases WHERE workflow LIKE 'undo:%%' ORDER BY 1, 2")
+
+
+def test_s2_reversal_without_handler(sim: Simulation) -> None:
+    """A completed run that omits a committed effect whose action declares an
+    undo gets it undone, with no handler code. The note, whose action has no
+    undo, stays an orphan and goes to the revisit handler."""
+    sim.table(flags).insert({"id": "w1", "n": 1})
+    sim.start(watch, "w1", {"order": "w1"})
+    sim.settle()
+    assert deciding(sim, "watch", "w1") == "shipped" and len(ships(sim, "w1")) == 1
+
+    sim.table(flags).update("w1", n=2)
+    sim.settle()
+    assert deciding(sim, "watch", "w1") == "held"
+    assert len(recalls(sim, "w1")) == 1 and len(ships(sim, "w1")) == 1
+    assert sim._query("SELECT action FROM orphans WHERE args ->> 'order' = 'w1'") == [("undo.notify",)]
+    assert revisited == ["undo.notify w1"]
+    assert undo_cases(sim) == []  # The undo case ends once its effect is compensated.
+
+    sim.table(flags).update("w1", n=1)  # Cleared after the recall: the body sees the undone shipment.
+    sim.settle()
+    assert deciding(sim, "watch", "w1") == "recalled" and len(ships(sim, "w1")) == 1
+
+
+def test_reached_again_after_undo_runs_the_step_fresh(sim: Simulation) -> None:
+    """A step that is unreached and undone is voided: reaching it again runs it
+    afresh, which ships again under a new issue. The note, never undone, keeps
+    its identity and is not sent again."""
+    sim.table(flags).insert({"id": "s1", "n": 1})
+    sim.start(stepper, "s1", {"order": "s1"})
+    sim.settle()
+    assert deciding(sim, "stepper", "s1") == "sent s1" and len(ships(sim, "s1")) == 1
+
+    sim.table(flags).update("s1", n=0)
+    sim.settle()
+    assert deciding(sim, "stepper", "s1") == "idle" and len(recalls(sim, "s1")) == 1
+    assert sim._query("SELECT count(*) FROM voided WHERE workflow = 'stepper.send' AND case_id LIKE 's1/%%'") \
+        == [(1,)]
+
+    sim.table(flags).update("s1", n=1)
+    sim.settle()
+    assert deciding(sim, "stepper", "s1") == "sent s1"
+    first, second = ships(sim, "s1")
+    assert first != second  # A new effect, so a new idempotency key.
+    assert [a.text for a in sim.action(notify).calls() if a.order == "s1"] == ["sent"]
+    assert sorted(c for (c,) in sim._query("SELECT case_id FROM cases WHERE workflow = 'stepper.send' "
+                                            "AND case_id LIKE 's1/%%'"))[0].startswith("s1/send~1/")
+    assert sim._query("SELECT state FROM orphans WHERE args ->> 'order' = 's1'") == []
+
+
+def test_each_shrink_undoes(sim: Simulation) -> None:
+    """A completed run whose items drop an iteration undoes its effects. The
+    iteration reached again runs afresh."""
+    sim.table(items).insert({"id": "l1", "names": ["a1", "b1", "c1"]})
+    sim.start(looper, "l1", {"list": "l1"})
+    sim.settle()
+    assert deciding(sim, "looper", "l1") == 3
+
+    sim.table(items).update("l1", names=["a1", "b1"])
+    sim.settle()
+    assert deciding(sim, "looper", "l1") == 2
+    assert [len(recalls(sim, o)) for o in ("a1", "b1", "c1")] == [0, 0, 1]
+
+    sim.table(items).update("l1", names=["a1", "b1", "c1"])
+    sim.settle()
+    assert deciding(sim, "looper", "l1") == 3
+    assert [len(ships(sim, o)) for o in ("a1", "b1", "c1")] == [1, 1, 2]
+
+
+def test_first_winner_undone_hands_the_key_to_the_next(sim: Simulation) -> None:
+    """With on_conflict "first", a winner that is later orphaned and undone
+    frees the key, and the next version declared, still wanted, takes it."""
+    sim.table(flags).insert({"id": "p1", "n": 1})
+    sim.table(flags).insert({"id": "p2", "n": 1})
+    sim.start(seater, "p1", {"seat": "12A"})
+    sim.settle()
+    sim.start(seater, "p2", {"seat": "12A"})
+    sim.settle()
+    assert [a.who for a in sim.action(assign).applied() if a.seat == "12A"] == ["p1"]
+
+    sim.table(flags).update("p1", n=0)
+    sim.settle()
+    assert [a.who for a in sim.action(release).applied() if a.seat == "12A"] == ["p1"]
+    assert [a.who for a in sim.action(assign).applied() if a.seat == "12A"] == ["p1", "p2"]
+    assert sim._query("SELECT state FROM effect_state WHERE action = 'undo.assign' AND args ->> 'who' = 'p2'") \
+        == [("confirmed",)]

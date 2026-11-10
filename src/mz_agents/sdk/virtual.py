@@ -2,7 +2,9 @@
 merged relations it reads.
 
 A check (`@action.hold_while`) runs as a workflow named `hold:<action>` whose
-cases are effects. A revisit handler (`@wf.revisit`) runs as `revisit:<wf>`. A
+cases are effects. The undo of an action (`undo=`) runs as `undo:<action>`,
+whose cases are orphaned effects. A revisit handler (`@wf.revisit`) runs as
+`revisit:<wf>`. A
 step (`@wf.step`) runs as `<wf>.<step>`, and every iteration of a `ctx.each`
 loop as a case of `<wf>.each`. Their cases are children of `wf`'s cases. Each
 has a body wrapping the user's function.
@@ -14,7 +16,7 @@ import inspect
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from mz_agents.protocol.models import CheckDecl, DerivedDecl, RevisitDecl, ViewDecl
+from mz_agents.protocol.models import CheckDecl, DerivedDecl, RevisitDecl, UndoDecl, ViewDecl
 from mz_agents.sdk.declarations import (
     Action,
     CommittedEffect,
@@ -76,6 +78,31 @@ def check_workflows(action: Action[Any, Any]) -> list[Workflow]:
     return [wf]
 
 
+def undo_workflows(actions: Sequence[Action[Any, Any]]) -> list[Workflow]:
+    """The virtual workflow `undo:<action>` of each action with an undo. Its
+    cases are the action's confirmed effects that no case declares anymore,
+    keyed by effect ID, with input {effect_id, args, result}. Its body declares
+    the undo with `compensates=` set, and returns once it confirms. The case
+    ends once its effect is compensated."""
+    out = []
+    for a in dict.fromkeys(actions):
+        if a.undo is None:
+            continue
+        wf = Workflow(f"undo:{a.name}", children=())
+        wf._undo_of = UndoDecl(action=a.name)
+
+        def body(a: Action[Any, Any]) -> Any:
+            async def undo(ctx: Any, inp: Any) -> None:
+                assert a.undo is not None
+                await ctx.act(a.undo, a.undo_of(inp["args"], inp["result"]), compensates=inp["effect_id"])
+
+            return undo
+
+        wf.run(body(a))
+        out.append(wf)
+    return out
+
+
 def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> list[Workflow]:
     """The virtual workflow `revisit:<wf>` for `wf`'s revisit handler. It may
     start `wf`'s children. `actions` are the served actions, by name, for
@@ -101,6 +128,7 @@ def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> 
 
 def _step_body(step: StepFn[Any]) -> Any:
     async def body(ctx: Any, inp: Any) -> Any:
+        ctx._generation = inp.get("generation", 0)
         args = inp["args"]
         if len(args) != len(step.param_types):
             raise UsageError(f"{step!r} takes {len(step.param_types)} args, not {len(args)}")

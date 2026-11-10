@@ -100,8 +100,12 @@ class Registry:
 
     def endpoint_for(self, workflow: str, assigned_version: str | None) -> EndpointClient:
         """The endpoint for a case: the one serving its assigned code version, or the only endpoint serving
-        the workflow when no rollout assigns one. Raises LookupError otherwise."""
+        the workflow when no rollout assigns one. An undo workflow's case, which no rollout assigns, runs on
+        the first endpoint serving it. Raises LookupError otherwise."""
         candidates = self.serving(workflow)
+        if assigned_version is None and candidates and workflow.startswith("undo:") and \
+                all(c.manifest.workflow(workflow).undo is not None for c in candidates):
+            return candidates[0]
         if assigned_version is not None:
             for c in candidates:
                 if c.manifest.code_version == assigned_version:

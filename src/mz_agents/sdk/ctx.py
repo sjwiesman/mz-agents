@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import math
 import os
+import re
 import sys
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from dataclasses import dataclass
@@ -361,10 +362,7 @@ class _Undo(Pending[None]):
             if action is None or action.undo is None:
                 raise UsageError(f"effect {e['effect_id']} of {e['action']} has an undo, but this endpoint does "
                                  f"not serve {e['action']} with undo=")
-            args = action.decode_args(e["args"])
-            if action.undo_args is not None:
-                args = action.undo_args(args, from_json(action.result_type, e["result"]))
-            handle = ctx.act(action.undo, args, compensates=e["effect_id"])
+            handle = ctx.act(action.undo, action.undo_of(e["args"], e["result"]), compensates=e["effect_id"])
             handle._awaited = True
             handle._resolve(ctx)  # One at a time: waits here until this undo confirms.
 
@@ -388,12 +386,19 @@ class _Child(Pending[Any]):
         return from_json(self.output, val.get("output"))
 
 
-def step_case_id(case_id: str, step: StepFn[Any], args: Sequence[Any], key: Any = None) -> str:
+def step_case_id(case_id: str, step: StepFn[Any], args: Sequence[Any], key: Any = None, run: int = 0) -> str:
     """The case ID of the step child `ctx.step(step, *args, key=key)` starts from
     the case `case_id`: `<case>/<step>/<key>`, or with no key
-    `<case>/<step>/<hash of args>`."""
+    `<case>/<step>/<hash of args>`. A step reached again after an automatic
+    undo voided its seal `run` times is `<case>/<step>~<run>/<label>`."""
     label = step_args_hash(to_identity_json(list(args))) if key is None else row_id_text(key)
-    return f"{case_id}/{step.name}/{label}"
+    return f"{case_id}/{step.name}{'' if run == 0 else f'~{run}'}/{label}"
+
+
+def _fresh_input(inp: dict[str, Any], generation: int) -> dict[str, Any]:
+    """A step or iteration input, with the `generation` it runs at when that is
+    not 0."""
+    return inp if generation == 0 else {**inp, "generation": generation}
 
 
 class _Step(Pending[Any]):
@@ -407,9 +412,14 @@ class _Step(Pending[Any]):
         if fn.workflow is not ctx.workflow.origin:
             raise UsageError(f"{fn!r} is a step of {fn.workflow.name}, not of {ctx.workflow.origin.name}")
         args = [to_json(a) for a in self.args]
-        workflow, case_id = fn.derived_name, step_case_id(ctx.key, fn, self.args, self.key)
-        inp = {"args": args}
-        val = ctx._await_child(workflow, case_id, inp, self.timeout)
+        workflow, run = fn.derived_name, 0
+        while True:  # Past every run of the step an automatic undo voided.
+            case_id = step_case_id(ctx.key, fn, self.args, self.key, run)
+            inp = _fresh_input({"args": args}, ctx._generation + run)
+            val = ctx._await_child(workflow, case_id, inp, self.timeout)
+            if val.get("status") != "voided":
+                break
+            run += 1
         if val.get("input") != inp:
             if self.key is None:
                 raise ChildInputMismatchError(workflow, case_id, inp, val.get("input"))
@@ -519,10 +529,15 @@ class Each(Generic[T, S]):
         workflow = f"{ctx.workflow.name}.each"
         state = self._init
         for i, item in enumerate(self._items):
-            inp = {"input": ctx._input_json, "item": to_json(item), "state": to_json(state), "index": i,
-                   "name": self._name}
-            case_id = f"{ctx.key}/{self._name}/{i}"
-            val = ctx._await_child(workflow, case_id, inp, None)
+            run = 0
+            while True:  # Past every run of the iteration an automatic undo voided.
+                inp = _fresh_input({"input": ctx._input_json, "item": to_json(item), "state": to_json(state),
+                                    "index": i, "name": self._name}, ctx._generation + run)
+                case_id = f"{ctx.key}/{self._name}/{i}{'' if run == 0 else f'~{run}'}"
+                val = ctx._await_child(workflow, case_id, inp, None)
+                if val.get("status") != "voided":
+                    break
+                run += 1
             if val.get("input") != inp:
                 raise StepInputChangedError(f"iteration {i} of {self._name!r}", inp, val.get("input"))
             if val.get("status") == "failed":
@@ -582,6 +597,11 @@ class Ctx:
         # Whether a `keep_open` timer has not fired: a done run then does not
         # finish its case.
         self._open = False
+        # How many times an automatic undo voided this step or iteration, or one
+        # it runs under. Effects it declares may take up to this many issues past
+        # their compensated ones.
+        self._generation = 0
+        self._iteration_generation = 0
 
     def _probe(self, keys: Sequence[str]) -> list[Any]:
         """Values of `keys` (or _ABSENT), recording each read. Raises NeedKeys
@@ -605,13 +625,16 @@ class Ctx:
         names: the body runs as its workflow, and records nothing until it
         reaches that iteration."""
         origin = self.workflow.origin
-        suffix = f"/{inp['name']}/{inp['index']}"
-        if not self.key.endswith(suffix):
+        m = re.fullmatch(rf"(.*)/{re.escape(inp['name'])}/{inp['index']}(?:~(\d+))?", self.key, re.DOTALL)
+        if m is None:
             raise UsageError(f"{self.workflow.name}/{self.key} is not iteration {inp['index']} of {inp['name']!r}")
         self._iteration = (self.workflow, self.key)
         self._scope = inp
         self._input_json = inp["input"]
-        self.workflow, self.key = origin, self.key[:-len(suffix)]
+        # Code outside the loop runs at the parent's generation, the iteration at its own.
+        self._iteration_generation = inp.get("generation", 0)
+        self._generation = self._iteration_generation - int(m.group(2) or 0)
+        self.workflow, self.key = origin, m.group(1)
         self._recording = False
 
     def _enter_iteration(self, items: Sequence[Any], init: Any) -> Iteration[Any, Any]:
@@ -622,6 +645,7 @@ class Ctx:
         item = items[i] if i < len(items) and to_json(items[i]) == scope["item"] else scope["item"]
         self.workflow, self.key = self._iteration
         self._recording = True
+        self._generation = self._iteration_generation
         self._entered = Iteration(item=item, index=i, state=_decode_like(init, scope["state"]))
         return self._entered
 
@@ -643,7 +667,13 @@ class Ctx:
                 raise ChildTimeoutError(workflow, case_id, timeout)
         if val is _ABSENT:
             raise Suspend()
+        if val.get("status") == "voided" and self._recording:
+            del self._children[(workflow, case_id)]  # A voided child is never declared again.
         return val
+
+    def _compensated(self, eid: str) -> bool:
+        val = self._get(outcome_key(eid))
+        return val is not _ABSENT and val.get("state") == "compensated"
 
     def _get_race(self, name: str, ref: str, timeout: timedelta) -> Any:
         key = race_key(self.workflow.name, self.key, RUN_STEP, name)
@@ -869,6 +899,11 @@ class Ctx:
         or incoming state differs from the one it ran on raises
         StepInputChangedError, so feed it append-only items such as events.
 
+        A completed run whose `items` no longer reach an iteration drops it: its
+        effects are orphaned, and those whose action declares `undo=` are
+        undone. An iteration reached again after that runs afresh, as a step
+        does.
+
         The loop ends when `items` is exhausted, and an empty `items` never
         enters it. Iterations run one at a time: the body waits at the first
         without a result. Raises UsageError when a body reaches one name twice,
@@ -895,8 +930,13 @@ class Ctx:
 
         - without `key`, other args are another step instance. One no
           completed run of this body calls any more is unreached: its effects
-          are orphaned.
+          are orphaned, and those whose action declares `undo=` are undone.
         - with `key`, other args raise StepInputChangedError.
+
+        A step whose effects were undone that way is no longer fixed. Calling
+        it again runs it afresh, and each undone effect it declares again is
+        declared under its next issue, so it happens again. Effects that were
+        not undone keep their identity, and are not repeated.
 
             remedy = await ctx.step(choose, ticket)
             summary = await ctx.step(summarize, history, key="summary")
@@ -1084,7 +1124,8 @@ class Ctx:
         after the effect is done. Leave such checks to the target, which sees
         each idempotency key once.
 
-        A failed or undone effect never runs again under its ID. To declare it
+        A failed or undone effect never runs again under its ID, except in a
+        step run afresh after an automatic undo (see `step`). To declare it
         again, pass the error as `reissue=`, which bumps the effect's issue:
 
             try:
@@ -1119,6 +1160,11 @@ class Ctx:
                                  f"not of this action and args")
             issue = reissue.issue + 1
         eid = effect_id(action.name, key, args_json, issue)
+        if reissue is None and compensates is None and self._recording:
+            # A step run again after an automatic undo redoes what was undone.
+            while issue < self._generation and self._compensated(eid):
+                issue += 1
+                eid = effect_id(action.name, key, args_json, issue)
         value = None
         if action.budget is not None and action.budget.value is not None:
             value = float(action.budget.value(args_obj))

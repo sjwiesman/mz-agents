@@ -197,7 +197,7 @@ version.
 - **One body.** A workflow is one body. Every invocation names the step `run`,
   which is also the step component of the workflow's timer and race keys and of
   its approval fingerprints. A `done` run is `finished` (§5.2), except in a
-  check or handler workflow, whose cases re-run for as long as they exist.
+  check, handler or undo workflow, whose cases re-run for as long as they exist.
 - **Check workflows.** For every action with a `hold_while` check, the manifest
   carries a virtual workflow named `hold:<action>`, with `check: {kind, action}`
   and no case relation. Its cases are effects (docs/sql-deltas.md D7), its input
@@ -205,7 +205,14 @@ version.
   ctx call fails the run.
 - **Handler workflows.** `revisit:<wf>` (with `revisit: {workflow}`) is a virtual
   workflow whose body is `<wf>`'s revisit handler, a full body (docs/sql-deltas.md
-  D8). It also handles the orphans of `<wf>`'s derived workflows.
+  D8). It also handles the orphans of `<wf>`'s derived workflows. It sees only
+  orphans whose action declares no `undo`.
+- **Undo workflows.** For every action with an `undo`, the manifest carries a
+  virtual workflow named `undo:<action>`, with `undo: {action}` and no case
+  relation. Its cases are the action's confirmed orphans, keyed by effect ID
+  (docs/sql-deltas.md D11), its input is `{effect_id, args, result}`, and its
+  body declares the undo action with `compensates` set to `effect_id`. A
+  runtime serving it from several endpoints uses the first.
 - **Derived workflows.** Each step `fn` of `<wf>` is a workflow `<wf>.<fn>` with
   `derived: {kind: "step", workflow: <wf>}` and no case relation. Its cases are
   children of `<wf>`'s cases, named `<case>/<fn>/<key>`, or
@@ -218,6 +225,14 @@ version.
   one iteration of the loop `name`, and its output is the state the iteration
   leaves. `<wf>` and its derived workflows may start each other's derived
   workflows as children. A derived case's seal is a step seal (§5.2).
+- **Fresh runs after an undo.** A step or iteration whose seal an automatic
+  undo voided has the result status `voided`. A parent that reaches it again
+  starts the next run of it instead, `<case>/<fn>~<n>/<label>` for a step and
+  `<case>/<name>/<index>~<n>` for an iteration, where `n` counts the voided
+  runs, and adds `"generation"` to the input: `n` plus the generation of the
+  case that starts it, when that is not 0. In a case of generation `g`, an
+  effect declared without `reissue` or `compensates` whose outcome at issue
+  `i < g` is `compensated` is declared at issue `i + 1`.
 
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
   or from application code (`client.start`).
@@ -453,7 +468,7 @@ change S5).
 | `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.get`; the body input of a case from a relation |
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave | Case not started from code or a parent | The body input of child and started cases |
 | `result:<fp>` | `{"result": ..., "error": ...}`, plus `"digest"` for a keyed call (§7.1) | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
-| `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child`, `ctx.step` |
+| `result:case:<wf>/<case>` | `{"status": "done" \| "voided" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `voided`: the same, for a step seal an automatic undo voided. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child`, `ctx.step` |
 | `after:<wf>/<case>/run/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.keep_open`, `ctx.until(timeout=)` |
 | `race:<wf>/<case>/run/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |

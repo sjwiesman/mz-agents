@@ -105,15 +105,24 @@ class DerivedDecl(_Model):
     workflow: Name
 
 
+class UndoDecl(_Model):
+    """Marks `undo:<action>`: one case per orphaned, confirmed effect of
+    `action`, keyed by its effect ID, with input `{effect_id, args, result}`.
+    Its body declares the action's undo, compensating that effect."""
+
+    action: Name
+
+
 class WorkflowDecl(_Model):
     """One workflow: a body invoked as step `run`. A virtual workflow carries
-    `check`, `revisit` or `derived`."""
+    `check`, `revisit`, `derived` or `undo`."""
 
     name: Name
     cases: CasesDecl | None = None
     check: CheckDecl | None = None
     revisit: RevisitDecl | None = None
     derived: DerivedDecl | None = None
+    undo: UndoDecl | None = None
     uses: WorkflowUses = WorkflowUses()
 
     @model_validator(mode="after")
@@ -126,6 +135,9 @@ class WorkflowDecl(_Model):
             if self.cases is not None or not self.name.startswith(self.derived.workflow + "."):
                 raise ValueError(f"derived workflow {self.name}: no case relation, and a name that starts with "
                                  f"{self.derived.workflow}.")
+        if self.undo is not None:
+            if self.name != f"undo:{self.undo.action}" or self.cases is not None:
+                raise ValueError(f"undo workflow must be named undo:{self.undo.action}, with no case relation")
         if self.check is not None:
             if self.cases is not None:
                 raise ValueError(f"check workflow {self.name}: no case relation")

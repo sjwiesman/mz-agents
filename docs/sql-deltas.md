@@ -260,3 +260,35 @@ Steps and `ctx.each` iterations are cases of workflows the SDK derives.
   through `derived_workflows`, with the child's case ID under the case's). A
   compensating effect's key ends with the effect ID it compensates, so undos of
   different targets never conflict and each has its own ID.
+
+### D11. Automatic undo (done)
+
+An orphan whose action declares an undo is undone by the engine.
+
+- **One orphan test.** `cases` computes `orphaned` inside its recursion: effects
+  admitted, attempting or confirmed that no declaration of a live case names,
+  held ones included. Compensating effects are never orphaned. The revisit arm
+  reads it, for orphans whose action is not in `undo_actions`.
+- **Undo cases.** A confirmed orphan whose action is in `undo_actions` is a case
+  of `undo:<action>`, keyed by its effect ID, with input `{effect_id, args,
+  result}`. Its body declares the undo with `compensates`, which passes the
+  gate like any effect. The case exists only while the effect is an orphan, so
+  it ends when the undo confirms, and it vanishes, withdrawing an undo not yet
+  admitted, if a case owns the effect again. The admission recheck sees the
+  undo only while its case exists, so no undo is admitted while a case owns or
+  holds its target.
+- **Undo order.** `effect_declarers (effect_id, root, workflow, case_id)` names
+  the cases whose runs declared each effect, with the user workflow a step or
+  iteration case belongs to. An orphan waits for its undo case while a related
+  orphan with an undo is admitted or attempting, or confirmed later and not yet
+  compensated. Two orphans are related when a case of one root declared each
+  and one case ID is the other or under it. Sibling steps unwind independently.
+- **Voided step seals.** `voided` lists step seals whose case, or a step or
+  iteration case it declares, declared an effect compensated by an effect of an
+  `undo:` or `revisit:` case. Such a case stays in `finished`, so it never runs
+  or seals again, and its `result:case:` value has status `voided`. The SDK
+  starts the next run of the step under a new case ID (protocol §4.1). An undo
+  by `ctx.undo()` voids nothing, so a saga that undoes a step's booking does not
+  book it again.
+- **Retention.** `stale_runs` keeps a run for the revisit arm only when the
+  orphan's action has no undo.

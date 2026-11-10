@@ -9,7 +9,8 @@ reactive for the chargeback window, then seals.
   reaches `choose`: the step's approval leaves the reviewers' queue, and the
   refund is withdrawn inside its settle window.
 - After the refund is admitted, the run that returns "chargeback" no longer
-  declares it. The refund is orphaned, and `reverse` reverses it.
+  declares it. The refund is orphaned, and once it is confirmed the engine
+  declares its undo, `reverse_refund`.
 - If the flag clears before the refund, the body reaches `choose` again, which
   kept its model answer and any reviewer's answer.
 - If the flag clears after the reversal, awaiting the refund raises
@@ -27,10 +28,9 @@ from comparisons.mz_agents.s1_refund import (
     outcome_mail,
     payment_state,
     refund,
-    reverse_refund,
     send_mail,
 )
-from mz_agents.sdk import Ctx, EffectFailedError, EffectUndoneError, Revisit, Workflow
+from mz_agents.sdk import Ctx, EffectFailedError, EffectUndoneError, Workflow
 
 WINDOW = timedelta(days=120)
 
@@ -59,12 +59,3 @@ async def ticket(ctx: Ctx, t: Ticket) -> str:
     ctx.act(send_mail, outcome_mail(t, "refunded", choice.amount_cents))
     return "refunded"
 
-
-@wf.revisit
-async def reverse(ctx: Ctx, change: Revisit) -> None:
-    """Reverses an orphaned refund once it went through. A refund still executing
-    is listed as admitted or attempting, and the handler re-runs when its state
-    changes. Orphaned mails need nothing."""
-    for e in change.effects:
-        if e.action == refund.name and e.state == "confirmed":
-            ctx.act(reverse_refund, e.args, compensates=e.effect_id)

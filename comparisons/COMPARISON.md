@@ -36,7 +36,7 @@ Lines of code, excluding imports and blank lines:
 | Scenario | Temporal* | Restate | DBOS | mz-agents | mz-agents, one body |
 |---|---|---|---|---|---|
 | S1 | 96 | 82 | 74 | 96 | 82 |
-| S2 | 165 | 144 | 127 | 64 | **28** |
+| S2 | 165 | 144 | 127 | 64 | **23** |
 | S3 | 58 | 36 | 39 | 40 | **25** |
 | S4 | 126 | 72 | 56 | 48 | **29** |
 | S5 | 92 | **34** | 42 | 53 | 38 |

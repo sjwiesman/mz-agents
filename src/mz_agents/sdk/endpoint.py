@@ -37,7 +37,14 @@ from mz_agents.protocol.models import (
 )
 from mz_agents.sdk.declarations import Action, Tool, View, Workflow
 from mz_agents.sdk.errors import UsageError
-from mz_agents.sdk.virtual import check_workflows, each_workflow, handler_workflows, step_workflows, world_views
+from mz_agents.sdk.virtual import (
+    check_workflows,
+    each_workflow,
+    handler_workflows,
+    step_workflows,
+    undo_workflows,
+    world_views,
+)
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 from mz_agents.sdk.timescale import scale
 
@@ -80,6 +87,7 @@ class Endpoint:
         if unserved:
             raise UsageError(f"undo actions are not served: {unserved}; pass them in actions=")
         self.check_workflows = [c for a in self.actions for c in check_workflows(a)]
+        self.check_workflows += undo_workflows([self._actions[n] for n in dict.fromkeys(a.name for a in self.actions)])
         self.check_workflows += [h for w in self.workflows for h in handler_workflows(w, self._actions)]
         self.derived_workflows = [d for w in self.workflows for d in [*step_workflows(w), each_workflow(w)]]
         served = [*self.workflows, *self.check_workflows, *self.derived_workflows]
@@ -109,7 +117,7 @@ class Endpoint:
         and the derived workflows of its user workflow's steps."""
         root = wf.origin
         derived = [d.name for d in self.derived_workflows if d.origin is root]
-        if wf.is_check:
+        if wf.is_check or wf._undo_of is not None:
             return []
         return [*root.children(self.workflows), *derived]
 

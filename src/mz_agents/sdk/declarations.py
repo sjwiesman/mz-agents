@@ -28,6 +28,7 @@ from mz_agents.protocol.models import (
     RevisitDecl,
     RetryPolicy,
     ToolDecl,
+    UndoDecl,
     ViewDecl,
     WorkflowDecl,
     WorkflowUses,
@@ -261,6 +262,17 @@ class Action(Generic[A, R]):
         """JSON args -> the action's args type."""
         return from_json(self.args_type, args)
 
+    def undo_of(self, args: Any, result: Any) -> Any:
+        """The args of the undo of a confirmed effect of this action, from its
+        JSON `args` and `result`: `undo_args(args, result)`, by default the
+        effect's own args. Raises UsageError when the action has no undo."""
+        if self.undo is None:
+            raise UsageError(f"action {self.name} declares no undo")
+        decoded = self.decode_args(args)
+        if self.undo_args is None:
+            return decoded
+        return self.undo_args(decoded, from_json(self.result_type, result))
+
     def with_body(self, fn: Callable[[A, str], Any]) -> Action[A, R]:
         """A copy of this action whose body is `fn`, for scripting it in tests. The
         copy keeps this action's args and result types, whatever `fn` is annotated
@@ -351,8 +363,10 @@ def action(
     on_conflict  "hold" (the default): a conflict waits for an operator to choose
                  one version. "first": the version first declared, the one whose
                  settle window ends first, runs and the others are superseded.
-    undo         the action that reverses a confirmed effect of this one, which
-                 `ctx.undo()` declares. The endpoint must serve it too.
+    undo         the action that reverses a confirmed effect of this one. The
+                 endpoint must serve it too. `ctx.undo()` declares it, and so
+                 does the engine, for a confirmed effect that no case declares
+                 anymore: a completed run that dropped it, or a cancelled case.
     undo_args    `(args, result) -> undo args`, from the effect's args and what
                  its body returned. Default: the effect's own args.
     changes      the view fields this action's effects change, as Changes.
@@ -466,7 +480,7 @@ class CommittedEffect(Generic[A]):
 @dataclass(frozen=True)
 class Revisit:
     """What a `@wf.revisit` handler receives: the case's admitted effects that no
-    live case declares or holds anymore."""
+    live case declares or holds anymore, and whose action declares no undo."""
 
     effects: list[CommittedEffect[Any]]
 
@@ -538,6 +552,7 @@ class Workflow:
         self._check: CheckDecl | None = None
         self._revisit_of: RevisitDecl | None = None
         self._derived: DerivedDecl | None = None
+        self._undo_of: UndoDecl | None = None
         self._origin: Workflow | None = None
         self._revisit: Callable[..., Any] | None = None
 
@@ -555,9 +570,9 @@ class Workflow:
 
     @property
     def seals(self) -> bool:
-        """Whether returning ends a case. A check or handler case re-runs for as
-        long as it exists."""
-        return self._check is None and self._revisit_of is None
+        """Whether returning ends a case. A check, handler or undo case re-runs
+        for as long as it exists."""
+        return self._check is None and self._revisit_of is None and self._undo_of is None
 
     def run(self, fn: Callable[[Ctx, Any], Any]) -> Callable[[Ctx, Any], Any]:
         """`@wf.run`: declares the body, `async def body(ctx, input) -> output`.
@@ -604,8 +619,9 @@ class Workflow:
 
     def revisit(self, fn: Callable[[Ctx, Revisit], Any]) -> Callable[[Ctx, Revisit], Any]:
         """`@wf.revisit`: handles effects this workflow stopped declaring after they
-        were already admitted, too late to withdraw. This happens when a re-run
-        decides differently, or the case is cancelled.
+        were already admitted, too late to withdraw, whose action declares no
+        `undo=`. This happens when a re-run decides differently, or the case is
+        cancelled. An effect whose action declares an undo is undone instead.
 
         The handler runs once the declaring case's latest run is done (a pending
         run is still deciding) and receives a Revisit listing those effects. It
@@ -647,6 +663,7 @@ class Workflow:
             check=self._check,
             revisit=self._revisit_of,
             derived=self._derived,
+            undo=self._undo_of,
             uses=WorkflowUses(
                 actions=[a.name for a in actions],
                 tools=[t.name for t in tools],

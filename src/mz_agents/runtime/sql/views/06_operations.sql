@@ -2,7 +2,8 @@
 -- the approval queue, superseded runs and results, and each case's result.
 
 -- Effects past the gate that no live case declares or holds anymore. An effect
--- that compensates another is never an orphan.
+-- that compensates another is never an orphan. An orphan whose action declares
+-- an undo leaves once its undo confirms.
 CREATE VIEW orphans AS
 SELECT s.*
 FROM effect_state s
@@ -81,9 +82,9 @@ WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
 -- (case, step), and the latest done run, which supplies the step's output. It
 -- keeps a run newer than the latest done run that declares an effect or child
 -- no newer run declares: `declarations` holds it. It also keeps a run that
--- declared an effect now past the gate, for a workflow with a revisit handler: the
--- revisit case is found through that run's intents, so deleting them would
--- cancel the revisit.
+-- declared an effect now past the gate whose action has no undo, for a
+-- workflow with a revisit handler: the revisit case is found through that
+-- run's intents, so deleting them would cancel the revisit.
 CREATE VIEW stale_runs AS
 SELECT r.run_id
 FROM runs r
@@ -109,7 +110,8 @@ WHERE EXISTS (SELECT FROM runs n
           JOIN revisit_handlers h ON h.workflow = r.workflow
           JOIN effect_state s ON s.effect_id = i.ref
           WHERE i.run_id = r.run_id AND i.kind = 'effect'
-            AND s.state IN ('admitted', 'attempting', 'confirmed'));
+            AND s.state IN ('admitted', 'attempting', 'confirmed')
+            AND NOT EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action));
 
 CREATE DEFAULT INDEX ON stale_runs;
 

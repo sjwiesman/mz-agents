@@ -86,39 +86,93 @@ FROM (
 ) x
 ORDER BY workflow, case_id, step, kind, key, held, version DESC, run_id DESC;
 
+-- Step seals an automatic undo voided: the step or iteration, or a step or
+-- iteration under it, declared an effect that an `undo:` or `revisit:` case
+-- compensated. A voided case stays finished, so it never runs again, and its
+-- `result:case:` key says `voided`: a parent that reaches the step again runs
+-- a fresh case of it. An effect undone by `ctx.undo()` voids nothing.
+CREATE VIEW voided AS
+WITH MUTUALLY RECURSIVE
+    void (workflow text, case_id text) AS (
+        SELECT f.workflow, f.case_id
+        FROM finished f
+        JOIN declarations d ON d.workflow = f.workflow AND d.case_id = f.case_id AND d.kind = 'effect'
+        JOIN effect_state s ON s.effect_id = d.ref AND s.state = 'compensated'
+        JOIN effect_state u ON u.compensates = s.effect_id AND u.state = 'confirmed'
+        WHERE f.scope = 'step' AND (u.workflow LIKE 'undo:%' OR u.workflow LIKE 'revisit:%')
+        UNION
+        SELECT f.workflow, f.case_id
+        FROM finished f
+        JOIN declarations d ON d.workflow = f.workflow AND d.case_id = f.case_id AND d.kind = 'child'
+        JOIN void v ON v.workflow = d.val ->> 'workflow' AND v.case_id = d.val ->> 'case_id'
+        WHERE f.scope = 'step'
+    )
+SELECT * FROM void;
+
+-- The cases that declared each effect, with the user workflow each belongs to:
+-- a step or iteration case belongs to the workflow it is derived from. Undo
+-- order reads it.
+CREATE VIEW effect_declarers AS
+SELECT DISTINCT i.ref AS effect_id, coalesce(d.parent, r.workflow) AS root, r.workflow, r.case_id
+FROM intents i
+JOIN runs r ON r.run_id = i.run_id
+LEFT JOIN derived_workflows d ON d.workflow = r.workflow
+WHERE i.kind = 'effect';
+
 -- A case exists while some relation says it does: a row of a declared case
 -- relation (generated arms), a row of `started`, or a child declaration, held
--- or not, of a live case. Check and handler workflows get their cases from
--- effects. A finished case exists whatever its sources say, so its effects
--- stay owned. `found` is recursive because a child exists only while its
--- parent does. When several sources name one case, a source other than the
--- seal wins, then the root (no parent), then the smallest parent and input.
--- Only a case seal makes a case exist: a step-sealed child exists while it is
--- declared.
+-- or not, of a live case. Check, handler and undo workflows get their cases
+-- from effects. A finished case exists whatever its sources say, so its
+-- effects stay owned. `found` is recursive
+-- because a child exists only while its parent does. When several sources
+-- name one case, a source other than the seal wins, then the root (no
+-- parent), then the smallest parent and input. Only a case seal makes a case
+-- exist: a step-sealed child exists while it is declared.
+--
+-- `orphaned` holds the effects past the gate that no live case declares or
+-- holds. An effect that compensates another is never orphaned. An orphan
+-- whose action declares an undo gets a case of `undo:<action>`, keyed by its
+-- effect ID, once it is confirmed: the case declares the undo. Orphans of one
+-- case, or of a case and the steps and iterations under it, are undone newest
+-- confirmed first: an orphan waits while a related orphan with an undo is in
+-- flight, or confirmed later and not yet compensated. Every other orphan goes
+-- to its workflow's revisit handler, when it has one.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
            by_seal bool) AS (
 /*@CASE_ARMS@*/
 /*@CHECK_ARMS@*/
-        -- The handler of <wf>: a case of <wf> that once declared an effect that is
-        -- past the gate, when no live case declares or holds that effect anymore.
-        -- A compensating effect is never revisited.
+        -- The handler of <wf>: a case of <wf> that once declared an orphan
+        -- whose action has no undo.
         SELECT o.handler, o.case_id,
                jsonb_build_object('effects', jsonb_agg(
                    jsonb_build_object('effect_id', o.effect_id, 'action', o.action, 'args', o.args,
                                       'state', o.state) ORDER BY o.effect_id)),
                NULL::text, NULL::text, false
-        FROM (SELECT DISTINCT h.handler, r.case_id, s.effect_id, s.action, s.args, s.state
-              FROM effect_state s
-              JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
-              JOIN runs r ON r.run_id = i.run_id
-              JOIN revisit_handlers h ON h.workflow = r.workflow
-              WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
-                AND NOT EXISTS (SELECT FROM declarations d
-                                JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
-                                WHERE d.kind = 'effect' AND d.ref = s.effect_id)) o
+        FROM (SELECT DISTINCT h.handler, x.case_id, s.effect_id, s.action, s.args, s.state
+              FROM orphaned s
+              JOIN effect_declarers x ON x.effect_id = s.effect_id
+              JOIN revisit_handlers h ON h.workflow = x.workflow
+              WHERE NOT EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action)) o
         GROUP BY o.handler, o.case_id
+        UNION
+        SELECT 'undo:' || o.action, o.effect_id,
+               jsonb_build_object('effect_id', o.effect_id, 'args', o.args, 'result', o.result),
+               NULL::text, NULL::text, false
+        FROM orphaned o
+        WHERE o.state = 'confirmed'
+          AND EXISTS (SELECT FROM undo_actions u WHERE u.action = o.action)
+          AND NOT EXISTS (
+              SELECT FROM orphaned n
+              JOIN effect_declarers dn ON dn.effect_id = n.effect_id
+              JOIN effect_declarers de ON de.effect_id = o.effect_id AND de.root = dn.root
+              WHERE n.effect_id <> o.effect_id
+                AND EXISTS (SELECT FROM undo_actions u WHERE u.action = n.action)
+                AND (n.state <> 'confirmed' OR n.at > o.at OR (n.at = o.at AND n.effect_id > o.effect_id))
+                AND (dn.case_id = de.case_id
+                     OR substr(dn.case_id, 1, length(de.case_id) + 1) = de.case_id || '/'
+                     OR substr(de.case_id, 1, length(dn.case_id) + 1) = dn.case_id || '/'))
         UNION
         SELECT workflow, case_id, input, NULL, NULL, false
         FROM started
@@ -131,6 +185,14 @@ WITH MUTUALLY RECURSIVE
         SELECT workflow, case_id, NULL::jsonb, NULL::text, NULL::text, true
         FROM finished
         WHERE scope = ''
+    ),
+    orphaned (effect_id text, action text, args jsonb, state text, result jsonb, at mz_timestamp) AS (
+        SELECT s.effect_id, s.action, s.args, s.state, s.result, s.at
+        FROM effect_state s
+        WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
+          AND NOT EXISTS (SELECT FROM declarations d
+                          JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
+                          WHERE d.kind = 'effect' AND d.ref = s.effect_id)
     )
 SELECT DISTINCT ON (workflow, case_id) workflow, case_id, input, parent_workflow, parent_case
 FROM found
