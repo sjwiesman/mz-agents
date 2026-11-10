@@ -23,7 +23,9 @@
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
   Claude-Session: https://claude.ai/code/session_01WFfCoUwoBv3DWXCci1ynes
   ```
-- Never commit `.codex/`.
+- Never commit `.codex/` or the unrelated deletion of `sql/reference/durable-workflows.sql`. Stage files explicitly.
+- When protocol models, keys or identity change, regenerate all three artifacts: `uv run python -m tests.protocol.fixtures`, `uv run python -m tests.protocol.vectors` (writes `docs/conformance/vectors.json`), and `uv run python -m mz_agents.protocol > docs/protocol.schema.json`. Keep `docs/protocol.md` and `docs/keys.abnf` in step.
+- `Effect.issue` stays in the identity (0 unless re-issued). Task 10.3's `reissue=` bumps it. `keys.confirm_race_name` stays: the awaitable effect's `timeout=` races on it.
 - Mark a phase done in `PLAN.md` (one line with the date) in its last task's commit.
 
 ## Decisions this plan fixes
