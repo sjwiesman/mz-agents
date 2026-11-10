@@ -98,7 +98,8 @@ class Invoker:
         """Runs one step of one case to a recorded run.
 
         The warm snapshot holds the step's input keys, every key the previous run of this (case, step) read
-        and, when several endpoints serve the workflow, the case's `version:` key. The case's timer seals are
+        and the case's `version:` key, which picks the endpoint and is recorded as a read, so a rollout that
+        assigns the case another version rolls the run back. The case's timer seals are
         passed as `timers`, so a re-run cannot move a deadline an earlier run fixed, even after a run that
         never reached it. A transaction that runs out of rounds or time restarts at a fresh `read_at` with
         every key learned so far. Raises ProtocolViolation when the response fails verification,
@@ -130,13 +131,9 @@ class Invoker:
                 version = (prev[1] if prev else 0) + 1
 
                 snap = _Snapshot()
-                warm = [*input_keys(wf, case_id), *prev_reads, *learned]
-                multi = len(self.registry.serving(workflow)) > 1
-                if multi:
-                    warm.append(version_key(workflow, case_id))
-                await self._fetch(conn, snap, warm)
-                assigned = wire.loads(snap.text[version_key(workflow, case_id)]) if multi and \
-                    version_key(workflow, case_id) in snap.text else None
+                vkey = version_key(workflow, case_id)
+                await self._fetch(conn, snap, [*input_keys(wf, case_id), *prev_reads, *learned, vkey])
+                assigned = wire.loads(snap.text[vkey]) if vkey in snap.text else None
                 endpoint = self.registry.endpoint_for(workflow, assigned)
 
                 invocation_id = str(uuid.uuid4())
@@ -178,8 +175,7 @@ class Invoker:
             problems = verify_invoke(endpoint.manifest, req, res)
             if problems:
                 raise ProtocolViolation(f"{workflow}/{case_id}/{step}: {problems}")
-            extra_reads = [version_key(workflow, case_id)] if multi else []
-            await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, extra_reads)
+            await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, [vkey])
             for entry in res.logs:
                 log.log(logging.getLevelName(entry.level.upper()), "%s/%s/%s: %s %s", workflow, case_id, step,
                         entry.msg, entry.fields)

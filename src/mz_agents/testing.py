@@ -418,24 +418,34 @@ class Simulation:
         return endpoint
 
     def deploy(self, *workflows: Workflow, code_version: str, actions: Sequence[Action] = (),
-               tools: Sequence[Tool] = (), views: Sequence[View] = ()) -> None:
+               tools: Sequence[Tool] = (), views: Sequence[View] = (), replace: bool = False) -> None:
         """Serves `workflows` at `code_version` beside the code already served, as
         a second endpoint process would, then redeploys the engine and restarts
         the runtime. Its actions and tools share the scripts of those already
         served under the same name. The first code version is "sim".
 
-        While two versions serve a workflow, its cases run only once a rollout
-        assigns them one, so pin the current version before deploying:
+        While two versions serve a workflow, its cases run the version its
+        rollout row assigns. The runtime keeps a workflow served by one version
+        pinned to it, so deploying v2 beside it leaves every case on "sim" until
+        a rollout moves them:
 
-            sim.client.rollout(wf, live="sim")
             sim.deploy(v2.wf, code_version="v2", actions=[refund], views=[orders])
-            sim.client.rollout(wf, live="v2")  # Every case re-runs on v2.
+            sim.client.rollout(wf, live="v2")  # Every open case re-runs on v2.
+
+        With `replace`, the new code replaces every version served, as a single
+        endpoint redeployed with a new code version. Every open case then
+        re-runs on it.
 
         Raises ValueError for a code version already served."""
         if any(e.code_version == code_version for e in self._endpoints.values()):
             raise ValueError(f"code version {code_version!r} is already served")
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
+        if replace:
+            self._endpoints.clear()
+            self._transport.inners.clear()
         endpoint = self._serve(workflows, actions, tools, views, code_version)
+        if replace:
+            self.endpoint = endpoint
         with scaled(self._factor):
             manifests = [e.manifest() for e in self._endpoints.values()]
         with self._lock:

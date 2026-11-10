@@ -57,24 +57,59 @@ SELECT DISTINCT ON (fingerprint, approver) *
 FROM approval_responses
 ORDER BY fingerprint, approver, at DESC;
 
--- The code version each case of a workflow with a rollout row runs. The cases of
--- a derived workflow (its steps and iterations) follow the rollout row of the
--- workflow they derive from. A draining rollout keeps a case on the version of
--- its newest run. Otherwise canary_percent of cases, chosen by a hash of the case
--- ID, run the canary.
+-- The newest rollout row of each workflow.
+CREATE VIEW rollouts AS
+SELECT DISTINCT ON (workflow) *
+FROM rollout
+ORDER BY workflow, at DESC;
+
+-- The code version each case runs, for cases whose workflow has a rollout row
+-- or belongs to one that does. A root case (a case of a workflow that is not
+-- derived) of a draining rollout keeps the version of its newest run.
+-- Otherwise canary_percent of root cases, chosen by a hash of the case ID, run
+-- the canary, and the rest run live. A step or iteration case runs the version
+-- of the nearest root case it derives from, so a case and its steps never
+-- split across versions. A `revisit:<wf>` case runs the live version of <wf>,
+-- and an `undo:<action>` or `hold:<action>` case the live version of the
+-- workflow whose case declared the effect (the first by name when several
+-- did). Canary and drain do not apply to them.
 CREATE VIEW assigned_version AS
-SELECT c.workflow, c.case_id,
-       CASE WHEN r.drain AND l.code_version IS NOT NULL THEN l.code_version
-            WHEN r.canary IS NOT NULL AND crc32(c.case_id) % 100 < r.canary_percent THEN r.canary
-            ELSE r.live
-       END AS version
+WITH root_version AS (
+    SELECT c.workflow, c.case_id,
+           CASE WHEN r.drain AND l.code_version IS NOT NULL THEN l.code_version
+                WHEN r.canary IS NOT NULL AND crc32(c.case_id) % 100 < r.canary_percent THEN r.canary
+                ELSE r.live
+           END AS version
+    FROM cases c
+    JOIN rollouts r ON r.workflow = c.workflow
+    LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_version
+               FROM latest
+               ORDER BY workflow, case_id, at DESC) l ON l.workflow = c.workflow AND l.case_id = c.case_id
+    WHERE NOT EXISTS (SELECT FROM derived_workflows d WHERE d.workflow = c.workflow)
+)
+SELECT workflow, case_id, version FROM root_version
+UNION ALL
+SELECT workflow, case_id, version
+FROM (SELECT DISTINCT ON (a.workflow, a.case_id) a.workflow, a.case_id, rv.version
+      FROM ancestors a
+      JOIN derived_workflows d ON d.workflow = a.workflow AND d.parent = a.anc_workflow
+      JOIN root_version rv ON rv.workflow = a.anc_workflow AND rv.case_id = a.anc_case
+      WHERE substr(a.case_id, 1, length(a.anc_case) + 1) = a.anc_case || '/'
+      ORDER BY a.workflow, a.case_id, a.depth) x
+UNION ALL
+SELECT c.workflow, c.case_id, r.live
 FROM cases c
-LEFT JOIN derived_workflows d ON d.workflow = c.workflow
-JOIN (SELECT DISTINCT ON (workflow) * FROM rollout ORDER BY workflow, at DESC) r
-  ON r.workflow = coalesce(d.parent, c.workflow)
-LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_version
-           FROM latest
-           ORDER BY workflow, case_id, at DESC) l ON l.workflow = c.workflow AND l.case_id = c.case_id;
+JOIN revisit_handlers h ON h.handler = c.workflow
+JOIN rollouts r ON r.workflow = h.workflow
+WHERE NOT EXISTS (SELECT FROM derived_workflows d WHERE d.workflow = h.workflow)
+UNION ALL
+SELECT workflow, case_id, version
+FROM (SELECT DISTINCT ON (c.workflow, c.case_id) c.workflow, c.case_id, r.live AS version
+      FROM cases c
+      JOIN effect_declarers e ON e.effect_id = c.case_id
+      JOIN rollouts r ON r.workflow = e.root
+      WHERE c.workflow LIKE 'undo:%' OR c.workflow LIKE 'hold:%'
+      ORDER BY c.workflow, c.case_id, e.root) y;
 
 -- Every key's committed value, except race: keys. `since` is when the value
 -- appeared, and is NULL for values with no such time. An `events:` key appeared

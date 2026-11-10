@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from mz_agents.runtime.caller import Caller
-from mz_agents.runtime.db import Database, Pool
+from mz_agents.runtime.db import Database, Pool, logical_now
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.runtime.effects import Effects
 from mz_agents.runtime.endpoints import EndpointClient, Registry
@@ -82,6 +82,7 @@ class Runtime:
         await self.registry.load()
         if cfg.deploy:
             await self._deploy()
+        await self._pin_single_versions()
         effects = Effects(self.pool, self.registry, self.owner)
         await effects.recover()
         sealer = Sealer(self.pool, self.owner)
@@ -141,6 +142,30 @@ class Runtime:
             await asyncio.to_thread(deploy, conn, engine, self.config.schema)
         finally:
             conn.close()
+
+    async def _pin_single_versions(self) -> None:
+        """Moves the rollout row of each workflow this runtime serves at exactly one code version to that
+        version, when its newest row names another. A single endpoint redeployed with a new code version
+        therefore re-runs every open case on it, as a rollout would."""
+        single = self.registry.single_versions()
+        if not single:
+            return
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT DISTINCT ON (workflow) workflow, live, canary FROM rollout WHERE workflow = ANY(%s::text[]) "
+                "ORDER BY workflow, at DESC", [list(single)])
+            rows = {w: (live, canary) for w, live, canary in await cur.fetchall()}
+            stale = [w for w, v in sorted(single.items()) if rows.get(w) != (v, None)]
+            if not stale:
+                return
+            at = str(await logical_now(conn))
+            values = ", ".join(["(%s, %s, NULL, 0, false, %s::text::mz_timestamp)"] * len(stale))
+            params: list = []
+            for w in stale:
+                params += [w, single[w], at]
+            await conn.execute(f"INSERT INTO rollout (workflow, live, canary, canary_percent, drain, at) "
+                               f"VALUES {values}", params)
+            log.info("rollout moved to the one version served: %s", {w: single[w] for w in stale})
 
     async def _sweep(self, effects: Effects) -> None:
         while True:

@@ -11,7 +11,7 @@ import dataclasses
 import inspect
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from functools import lru_cache
 from typing import Any
@@ -43,13 +43,44 @@ def to_json(value: Any, *, allow_sets: bool = False) -> Any:
     return _value(value)
 
 
-def to_identity_json(value: Any) -> Any:
+def to_identity_json(value: Any, *, keep: Sequence[str] = ()) -> Any:
     """Python value -> JSON, for documents hashed into an identity: tool args,
-    model messages and params, approval material, action args. A Decimal
-    becomes a string, since canonical JSON (JCS) can only hash numbers as
-    doubles, which would lose digits."""
+    model messages and params, approval material, action args, step args. A
+    Decimal becomes a string, since canonical JSON (JCS) can only hash numbers
+    as doubles, which would lose digits.
+
+    A pydantic model or dataclass field equal to its declared default is left
+    out, at any depth, so adding a field with a default to a model leaves the
+    identities of values that do not set it unchanged. The top-level fields
+    named in `keep` stay even at their default: an action's key fields, which
+    its key is read from."""
     _reject_sets(value)
-    return to_jsonable_python(value)
+    out = to_jsonable_python(_without_defaults(value))
+    if keep and isinstance(out, dict):
+        full = to_jsonable_python(value)
+        if isinstance(full, dict):
+            out.update({k: full[k] for k in keep if k in full and k not in out})
+    return out
+
+
+def _without_defaults(v: Any) -> Any:
+    if isinstance(v, BaseModel):
+        return _without_defaults(v.model_dump(mode="python", by_alias=True, exclude_defaults=True))
+    if dataclasses.is_dataclass(v) and not isinstance(v, type):
+        out = {}
+        for f in dataclasses.fields(v):
+            x = getattr(v, f.name)
+            if f.default is not dataclasses.MISSING and x == f.default:
+                continue
+            if f.default_factory is not dataclasses.MISSING and x == f.default_factory():
+                continue
+            out[f.name] = _without_defaults(x)
+        return out
+    if isinstance(v, Mapping):
+        return {k: _without_defaults(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_without_defaults(x) for x in v]
+    return v
 
 
 def _value(v: Any) -> Any:

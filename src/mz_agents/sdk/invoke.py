@@ -87,11 +87,12 @@ def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
         return
     for e in ctx._effects.values():
         a = endpoint.action(e.action)
-        if a is None or not isinstance(e.args, dict):
+        if a is None or not a.changes or not isinstance(e.args, dict):
             continue
+        args = to_json(a.decode_args(e.args))  # Fields at their default are not in e.args.
         for c in a.changes:
-            if c.key_arg in e.args and \
-                    row_key(c.view.relation, row_id_text(e.args[c.key_arg]), c.field) in ctx._reads:
+            if isinstance(args, dict) and c.key_arg in args and \
+                    row_key(c.view.relation, row_id_text(args[c.key_arg]), c.field) in ctx._reads:
                 raise UsageError(f"reads {c.field} that {a.name} changes: decide inside a step")
 
 

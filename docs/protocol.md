@@ -269,10 +269,32 @@ The runtime compares the manifest with what is deployed:
 ### 4.3 Code versions
 
 Each case is assigned a code version by the `version:<wf>/<case>` key (the
-`assigned_version` view). The cases of a step or iteration workflow follow the
-rollout of the workflow it derives from. The runtime invokes the endpoint that serves that
-version. Every `/invoke` carries `code_version`. An endpoint serving a different
-version answers `409`, which guards against misrouting.
+`assigned_version` view), read from the newest `rollout` row of its workflow.
+Every run reads the key, whatever number of endpoints serve the workflow, and
+records it, so a rollout that assigns the case another version rolls the run
+back and the case re-runs on that version. The runtime invokes the endpoint
+that serves the assigned version. Every `/invoke` carries `code_version`. An
+endpoint serving a different version answers `409`, which guards against
+misrouting.
+
+| Case | Version |
+|---|---|
+| A case of a workflow with a rollout row | `canary` for `canary_percent` of cases by `crc32(case_id) % 100`, else `live`. With `drain`, a case that has run keeps the version of its newest run |
+| A step or iteration case (`<wf>.<fn>`, `<wf>.each`) | The version of the nearest case of `<wf>` it derives from, so a case and its steps never run different versions |
+| A `revisit:<wf>` case | The `live` version of `<wf>` |
+| An `undo:<action>` or `hold:<action>` case | The `live` version of the workflow whose case declared the effect, the first by name when several did |
+
+Canary and drain apply to root cases only. A `revisit:`, `undo:` or `hold:` case
+whose assigned version does not serve it, or that has no assignment, runs on the
+first endpoint that serves it, since it acts on effects any version may have
+declared. Any other case with no assignment runs on the one endpoint serving its
+workflow, and waits while several do.
+
+On start, a runtime that serves a workflow at exactly one code version writes a
+rollout row moving it to that version when the newest row names another. So a
+single endpoint redeployed with a new `code_version` re-runs every open case on
+it. Serve the new version beside the old one and use `rollout plan` and
+`rollout apply` (`Client.rollout`) to preview the move first.
 
 ## 5. `POST /invoke`
 
@@ -474,7 +496,7 @@ change S5).
 | `race:<wf>/<case>/run/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
-| `version:<wf>/<case>` | The assigned code version | No rollout row | runtime only |
+| `version:<wf>/<case>` | The assigned code version (§4.3) | No rollout row assigns the case | runtime only |
 | `undoable:<wf>/<case>` | Array of `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case or by a step or iteration child it still reaches. Compensating effects are not listed | No such effect | `ctx.undo` |
 
 **Body input.** The SDK derives the body's input reads from its manifest, so the
@@ -597,8 +619,12 @@ idempotency_key = effect_id
   `compensated` outbox row for the target in the same transaction. The target's
   key is then free, its outcome is `compensated` (carrying its original result),
   and its ID never runs again.
-- `args` is validated against the action's `args_schema` and serialized with
-  `model_dump(mode="json")` before hashing.
+- `args` is validated against the action's `args_schema` and serialized as
+  JSON before hashing, with every field equal to its declared default left
+  out, at any depth. Adding a field with a default to an args model therefore
+  keeps the ID of every effect that does not set it. The action's key fields are
+  kept even at their default, since the key is read from them. The runtime
+  hashes `args` as sent, so the omission is the SDK's.
 
 ### 7.4 Children
 
@@ -609,7 +635,10 @@ keeps one input deterministically. A parent whose input differs from the one in
 result to a parent that asked about other input.
 
 A step child's `case_id` is `<case>/<fn>/<key>` with `key=`, else
-`<case>/<fn>/<h>` where `h = H("step", args)[:16]` over the JSON list of its args.
+`<case>/<fn>/<h>` where `h = H("step", args)[:16]` over the JSON list of its args,
+with fields at their default left out as for effect args. Its input is
+`{"args": [...]}`, with `"generation"` only when it is not 0 (§4, fresh runs
+after an undo), so steps that were never undone keep their input.
 
 A child exists while some live case declares it. A pending or failed parent run
 that stops declaring it holds it: the child keeps running but commits nothing

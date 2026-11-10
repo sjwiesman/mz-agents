@@ -379,8 +379,6 @@ def test_s8_rollout_moves_cases_started_beside_the_new_version() -> None:
         rolled_out(sim, waiting_cases(sim))
 
 
-@pytest.mark.xfail(strict=True, reason="A run reads its case's version only while two versions serve the "
-                                       "workflow, so cases started on one endpoint ignore the rollout")
 def test_s8_rollout_moves_cases_started_on_one_version() -> None:
     with s8_sim() as sim:
         cases = waiting_cases(sim)

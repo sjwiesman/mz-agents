@@ -988,3 +988,77 @@ def test_changes_lint() -> None:
                         snapshot=Snapshot(values={input_key("w.decide", case): {"args": ["o1"]}, paid: 0}),
                         models={})
     assert handle_invoke(ep, req).status == "done"  # The same read inside a step passes.
+
+
+# --- default-free identity ---------------------------------------------------------------
+
+
+class Address(BaseModel):
+    city: str
+    unit: str = ""
+
+
+class ShipV1(BaseModel):
+    order_id: str
+    to: Address
+
+
+class ShipV2(BaseModel):
+    order_id: str
+    to: Address
+    note: str = ""
+    express: bool = False
+
+
+@action("act.ship", key=("order_id",))
+async def ship_v1(a: ShipV1, idempotency_key: str) -> None: ...
+
+
+@action("act.ship", key=("order_id",))
+async def ship_v2(a: ShipV2, idempotency_key: str) -> None: ...
+
+
+@action("act.ship", key=("order_id", "express"))
+async def ship_express(a: ShipV2, idempotency_key: str) -> None: ...
+
+
+def _ship_effect(ship: Any, args: BaseModel) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.act(ship, args)
+        return "ok"
+
+    wf = Workflow("w")
+    wf.run(root)
+    res = invoke(Endpoint([wf], actions=[ship], code_version=CODE))
+    assert res.status == "done", res.error
+    return res.effects[0]
+
+
+def test_identity_ignores_defaults() -> None:
+    """Adding a field with a default to an args model, at any depth, leaves the
+    effect ID of args that do not set it unchanged. A field set to a value other
+    than its default is part of the identity."""
+    v1 = _ship_effect(ship_v1, ShipV1(order_id="o1", to=Address(city="Oslo")))
+    v2 = _ship_effect(ship_v2, ShipV2(order_id="o1", to=Address(city="Oslo")))
+    assert v2.effect_id == v1.effect_id and v2.args == {"order_id": "o1", "to": {"city": "Oslo"}}
+    noted = _ship_effect(ship_v2, ShipV2(order_id="o1", to=Address(city="Oslo"), note="fragile"))
+    assert noted.effect_id != v1.effect_id and noted.args["note"] == "fragile"
+
+
+def test_key_fields_are_kept_at_their_default() -> None:
+    """An action's key fields stay in its args even when they equal their
+    default, since the key is computed from them."""
+    eff = _ship_effect(ship_express, ShipV2(order_id="o1", to=Address(city="Oslo")))
+    assert eff.args == {"order_id": "o1", "to": {"city": "Oslo"}, "express": False}
+
+
+def test_step_identity_ignores_defaults() -> None:
+    """A step's case ID hashes its args the same way."""
+    wf = Workflow("w")
+
+    @wf.step
+    async def ship(ctx: Ctx, s: Any) -> str:
+        return "ok"
+
+    assert step_case_id("c1", ship, [ShipV1(order_id="o1", to=Address(city="Oslo"))]) == \
+        step_case_id("c1", ship, [ShipV2(order_id="o1", to=Address(city="Oslo"))])

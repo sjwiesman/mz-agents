@@ -1146,7 +1146,7 @@ class Ctx:
         self._no_check("declare an effect")
         tp = action.args_type
         args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else action.decode_args(to_identity_json(args))
-        args_json = to_identity_json(args_obj)
+        args_json = to_identity_json(args_obj, keep=action.key)
         if not isinstance(args_json, dict):
             raise UsageError(f"{action.name}: args must serialize to an object")
         missing = [f for f in action.key if f not in args_json]

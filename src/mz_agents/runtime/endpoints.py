@@ -100,20 +100,38 @@ class Registry:
 
     def endpoint_for(self, workflow: str, assigned_version: str | None) -> EndpointClient:
         """The endpoint for a case: the one serving its assigned code version, or the only endpoint serving
-        the workflow when no rollout assigns one. An undo workflow's case, which no rollout assigns, runs on
-        the first endpoint serving it. Raises LookupError otherwise."""
+        the workflow when no rollout assigns one. A case of a check, revisit or undo workflow whose assigned
+        version does not serve it, or that no rollout assigns while several versions serve it, runs on the
+        first endpoint serving it, since it acts on effects any version may have declared. Raises LookupError
+        otherwise."""
         candidates = self.serving(workflow)
-        if assigned_version is None and candidates and workflow.startswith("undo:") and \
-                all(c.manifest.workflow(workflow).undo is not None for c in candidates):
-            return candidates[0]
         if assigned_version is not None:
             for c in candidates:
                 if c.manifest.code_version == assigned_version:
                     return c
+        if candidates and self._serves_effects(candidates[0].manifest.workflow(workflow)):
+            return candidates[0]
+        if assigned_version is not None:
             raise LookupError(f"no endpoint serves {workflow} at version {assigned_version}")
         if len(candidates) != 1:
             raise LookupError(f"{len(candidates)} endpoints serve {workflow}; add a rollout row to choose one")
         return candidates[0]
+
+    @staticmethod
+    def _serves_effects(wf: WorkflowDecl) -> bool:
+        return wf.check is not None or wf.revisit is not None or wf.undo is not None
+
+    def single_versions(self) -> dict[str, str]:
+        """Each workflow a user declared (not derived, check, revisit or undo) that exactly one endpoint
+        serves, with that endpoint's code version."""
+        served: dict[str, list[str]] = {}
+        for c in self.clients:
+            if c.manifest is None:
+                continue
+            for w in c.manifest.workflows:
+                if w.derived is None and not self._serves_effects(w):
+                    served.setdefault(w.name, []).append(c.manifest.code_version)
+        return {w: vs[0] for w, vs in served.items() if len(vs) == 1}
 
     def workflow(self, name: str) -> WorkflowDecl:
         """The declaration from the first manifest that has the workflow. Assumes every code version declares
