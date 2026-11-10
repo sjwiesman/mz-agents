@@ -57,9 +57,11 @@ SELECT DISTINCT ON (fingerprint, approver) *
 FROM approval_responses
 ORDER BY fingerprint, approver, at DESC;
 
--- The code version each case of a workflow with a rollout row runs. A draining
--- rollout keeps a case on the version of its newest run. Otherwise canary_percent
--- of cases, chosen by a hash of the case ID, run the canary.
+-- The code version each case of a workflow with a rollout row runs. The cases of
+-- a derived workflow (its steps and iterations) follow the rollout row of the
+-- workflow they derive from. A draining rollout keeps a case on the version of
+-- its newest run. Otherwise canary_percent of cases, chosen by a hash of the case
+-- ID, run the canary.
 CREATE VIEW assigned_version AS
 SELECT c.workflow, c.case_id,
        CASE WHEN r.drain AND l.code_version IS NOT NULL THEN l.code_version
@@ -67,10 +69,12 @@ SELECT c.workflow, c.case_id,
             ELSE r.live
        END AS version
 FROM cases c
-JOIN (SELECT DISTINCT ON (workflow) * FROM rollout ORDER BY workflow, at DESC) r USING (workflow)
+LEFT JOIN derived_workflows d ON d.workflow = c.workflow
+JOIN (SELECT DISTINCT ON (workflow) * FROM rollout ORDER BY workflow, at DESC) r
+  ON r.workflow = coalesce(d.parent, c.workflow)
 LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_version
            FROM latest
-           ORDER BY workflow, case_id, at DESC) l USING (workflow, case_id);
+           ORDER BY workflow, case_id, at DESC) l ON l.workflow = c.workflow AND l.case_id = c.case_id;
 
 -- Every key's committed value, except race: keys. `since` is when the value
 -- appeared, and is NULL for values with no such time. An `events:` key appeared

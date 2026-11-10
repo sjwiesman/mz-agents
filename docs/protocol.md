@@ -254,7 +254,8 @@ The runtime compares the manifest with what is deployed:
 ### 4.3 Code versions
 
 Each case is assigned a code version by the `version:<wf>/<case>` key (the
-`assigned_version` view). The runtime invokes the endpoint that serves that
+`assigned_version` view). The cases of a step or iteration workflow follow the
+rollout of the workflow it derives from. The runtime invokes the endpoint that serves that
 version. Every `/invoke` carries `code_version`. An endpoint serving a different
 version answers `409`, which guards against misrouting.
 

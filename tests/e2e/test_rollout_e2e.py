@@ -55,3 +55,39 @@ def test_rollout_and_canary() -> None:
             await demo.until(lambda: versions() == assigned, "cases to follow the canary split")
 
     asyncio.run(scenario())
+
+
+def stepped(version: str) -> Endpoint:
+    """A body whose step waits on an approval that shows the version running it."""
+    wf = Workflow("stepped")
+
+    @wf.step
+    async def ask(ctx: Ctx, n: int) -> str:
+        await ctx.approval("go", show={"version": version})
+        return version
+
+    @wf.run
+    async def run(ctx: Ctx, inp: dict) -> str:
+        return await ctx.step(ask, 1)
+
+    return Endpoint([wf], code_version=version)
+
+
+def test_rollout_moves_step_cases() -> None:
+    """A rollout row of a workflow also assigns the cases of its steps."""
+    cases = [f"s-{i}" for i in range(4)]
+
+    async def scenario() -> None:
+        async with running_demo("rollout_steps", [stepped("v1"), stepped("v2")], "", [], quiet=True) as demo:
+            def shown() -> list:
+                return sorted(a.show["version"] for a in demo.client.approvals())
+
+            demo.client.rollout("stepped", "v1")
+            for c in cases:
+                demo.client.start("stepped", c, {})
+            await demo.until(lambda: shown() == ["v1"] * 4, "every step asking on v1")
+
+            demo.client.rollout("stepped", "v2")
+            await demo.until(lambda: shown() == ["v2"] * 4, "every step asking on v2")
+
+    asyncio.run(scenario())
