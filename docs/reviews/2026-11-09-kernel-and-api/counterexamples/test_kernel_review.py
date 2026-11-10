@@ -1,4 +1,4 @@
-"""Scratch counterexample tests for the kernel review. Not part of the repo."""
+"""Scratch counterexample tests T1 to T5 for the kernel review, as run for it. The maintained versions, with assertions, are in tests/sim/test_counterexamples.py."""
 from __future__ import annotations
 
 from collections.abc import Iterator
