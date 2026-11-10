@@ -7,6 +7,7 @@ action bodies look up per-ID behavior in OUTCOMES.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 from decimal import Decimal
@@ -113,7 +114,12 @@ async def resend(ctx: Ctx, inp: dict) -> str:
     return tracking
 
 
-ACTIONS = {a.name.removeprefix("t."): a for a in (idem, once, ping, pay, payout, claim, slow, debit)}
+@action("t.window", key=("id",), idempotency=Idempotent(ttl=timedelta(minutes=10)),
+        retry=Retry(max_attempts=50, backoff=timedelta(minutes=1)))
+def window(args: Args, idempotency_key: str) -> None: ...
+
+
+ACTIONS = {a.name.removeprefix("t."): a for a in (idem, once, ping, pay, payout, claim, slow, debit, window)}
 SEEN: list[Decimal] = []
 
 
@@ -156,7 +162,7 @@ def scripted(args: Args, idempotency_key: str) -> None:
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(wf, reships, actions=[*ACTIONS.values(), reship], tools=[lookup]) as sim:
-        for a in (idem, once):
+        for a in (idem, once, window):
             sim.action(a).runs(scripted)
         sim.action(reship).runs(lambda args, key: "TRK-1")
         sim.tool(lookup).returns(lambda key: f"answer for {key}")
@@ -247,6 +253,53 @@ def test_endpoint_refusals_park_until_restart(sim: Simulation, path: str, mode: 
     sim.restart()
     sim.settle()
     assert output(sim, case) in ("confirmed", f"answer for {case}")
+
+
+def attempts(sim: Simulation, case: str) -> list[int]:
+    """The logical times of the `attempting` rows of the effect of `case`."""
+    return [int(r[0]) for r in sim._query(
+        "SELECT at::text FROM outbox WHERE state = 'attempting' AND args ->> 'id' = %s ORDER BY at", [case])]
+
+
+def test_restart_does_not_extend_window(sim: Simulation) -> None:
+    """The idempotency window runs from the effect's first attempt in the outbox,
+    so a runtime that resumes the effect after a restart sends nothing outside
+    it."""
+    OUTCOMES["window-1"] = ["unknown"]
+    start(sim, "window-1", "window")
+    deadline = time.monotonic() + 30
+    while not attempts(sim, "window-1"):
+        assert time.monotonic() < deadline, "the effect was never attempted"
+        time.sleep(0.05)
+    time.sleep(timedelta(minutes=6) * sim.time_scale / timedelta(seconds=1))
+    sim.restart()
+    sim.settle()
+    ttl_ms = timedelta(minutes=10) * sim.time_scale / timedelta(milliseconds=1)
+    made = attempts(sim, "window-1")
+    assert output(sim, "window-1") == "unknown"
+    assert [t for t in made if t - made[0] >= ttl_ms] == []
+
+
+def test_sweep_recovers_stuck_effects_without_a_restart(sim: Simulation) -> None:
+    """An effect left `admitted` or `attempting` for longer than stuck_effects
+    allows is recovered by the running runtime's sweep."""
+    old = str(sim._now() - 10 * 60 * 1000)
+
+    def plant(effect_id: str, action: object, case: str, state: str) -> None:
+        sim._sql("INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) "
+                 "VALUES ('jobs', %s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp)",
+                 [effect_id, action.name, f'["{case}"]', f'{{"id": "{case}", "amount": 0}}', state, old])
+
+    def state(effect_id: str) -> str:
+        return sim._query("SELECT state FROM effect_state WHERE effect_id = %s", [effect_id])[0][0]
+
+    plant("d" * 32, once, "swept-once", "attempting")
+    plant("e" * 32, idem, "swept-gone", "admitted")
+    deadline = time.monotonic() + 30
+    while (state("d" * 32), state("e" * 32)) != ("unknown", "released"):
+        assert time.monotonic() < deadline, (state("d" * 32), state("e" * 32))
+        time.sleep(0.1)
+    assert calls(sim, once, "swept-once") == []
 
 
 def test_tool_transport_faults_are_retried(sim: Simulation) -> None:

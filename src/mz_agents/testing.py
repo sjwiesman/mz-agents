@@ -371,6 +371,7 @@ class Simulation:
     def _start_runtime(self) -> None:
         self.runtimes = [Runtime(RuntimeConfig(
             url=self.url, maintenance_every=self._maintenance_every, max_rounds=self._max_rounds,
+            sweep=timedelta(minutes=1) * self.time_scale,
             endpoints=[EndpointClient("http://sim", transport=self._transport)],
             models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
         )) for _ in range(self._runtime_count)]

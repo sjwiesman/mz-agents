@@ -1,4 +1,4 @@
-"""The runtime: four subscription loops and a maintenance timer.
+"""The runtime: four subscription loops, an effect sweep and a maintenance timer.
 
     due          -> Invoker  (run a step for a case)
     open_calls   -> Caller   (answer a model or tool call)
@@ -37,7 +37,9 @@ log = logging.getLogger("mz_agents.runtime")
 @dataclass
 class RuntimeConfig:
     """`concurrency` caps in-flight handlers per work queue. `max_rounds` and `max_hold` (seconds) bound one
-    invocation's read transaction. `maintenance_every` of None disables the maintenance timer."""
+    invocation's read transaction. `maintenance_every` of None
+    disables the maintenance timer. Every `sweep`, effects in `stuck_effects` that no task of this runtime is
+    working on are recovered."""
 
     url: str
     endpoints: Sequence[EndpointClient]
@@ -47,6 +49,7 @@ class RuntimeConfig:
     max_rounds: int = 8
     max_hold: float = 5.0
     maintenance_every: timedelta | None = timedelta(minutes=5)
+    sweep: timedelta = timedelta(seconds=60)
     deploy: bool = False  # Deploy the engine from the endpoints' manifests on start.
     extra: dict = field(default_factory=dict)
 
@@ -102,6 +105,7 @@ class Runtime:
         self.queues, self.watchers = queues, watchers
         tasks = [asyncio.create_task(w.run(), name=f"watch:{w.name}") for w in watchers]
         tasks += [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in queues]
+        tasks.append(asyncio.create_task(self._sweep(effects), name="sweep"))
         if cfg.maintenance_every is not None:
             tasks.append(asyncio.create_task(self._maintain(), name="maintenance"))
         await asyncio.gather(*(w.ready.wait() for w in watchers))
@@ -134,6 +138,14 @@ class Runtime:
             await asyncio.to_thread(deploy, conn, engine, self.config.schema)
         finally:
             conn.close()
+
+    async def _sweep(self, effects: Effects) -> None:
+        while True:
+            await asyncio.sleep(self.config.sweep.total_seconds())
+            try:
+                await effects.sweep()
+            except Exception:  # noqa: BLE001 - the next sweep tries again
+                log.exception("effect sweep failed")
 
     async def _maintain(self) -> None:
         from mz_agents.runtime.schema import EngineSchema

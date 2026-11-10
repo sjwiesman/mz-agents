@@ -24,6 +24,15 @@ def exact_json(conn: psycopg.Connection | psycopg.AsyncConnection) -> None:
 READ_AT_SQL = "SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true"
 
 
+async def logical_now(conn: psycopg.AsyncConnection) -> int:
+    """A logical time at or after every write committed before the call (strict serializable reads). The
+    runtime stamps the rows it writes with it, so every time a view compares is on Materialize's clock.
+    `conn` must not be inside a write transaction."""
+    cur = await conn.execute(READ_AT_SQL)
+    (ts,) = await cur.fetchone()
+    return int(ts)
+
+
 class Database:
     def __init__(self, url: str, schema: str) -> None:
         self.url = url
@@ -41,9 +50,7 @@ class Database:
     async def now(self, conn: psycopg.AsyncConnection) -> int:
         """A logical time at or after every write this process has committed
         (strict serializable reads)."""
-        cur = await conn.execute(READ_AT_SQL)
-        (ts,) = await cur.fetchone()
-        return int(ts)
+        return await logical_now(conn)
 
 
 class Pool:

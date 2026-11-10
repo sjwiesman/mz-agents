@@ -359,8 +359,8 @@ def test_a_restart_recovers_effects_left_mid_flight(sim: Simulation) -> None:
     def plant(effect_id: str, action: str, key: str, args: dict, *states: str) -> None:
         for state in states:
             sim.conn.execute("INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) "
-                             "VALUES ('order_exception', %s, %s, %s, %s::jsonb, %s, now())",
-                             [effect_id, action, key, json.dumps(args), state])
+                             "VALUES ('order_exception', %s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp)",
+                             [effect_id, action, key, json.dumps(args), state, str(sim._now())])
 
     def state(effect_id: str) -> str:
         return sim.conn.execute("SELECT state FROM effect_state WHERE effect_id = %s", [effect_id]).fetchone()[0]

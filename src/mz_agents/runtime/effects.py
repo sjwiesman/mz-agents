@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-import time
 from typing import Any
 
 import httpx
@@ -27,7 +26,7 @@ from mz_agents.protocol import wire
 from mz_agents.protocol import ActRequest, Ok
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.models import Idempotent
-from mz_agents.runtime.db import Pool
+from mz_agents.runtime.db import Pool, logical_now
 from mz_agents.runtime.endpoints import Registry
 
 log = logging.getLogger("mz_agents.runtime")
@@ -42,14 +41,19 @@ class _NoLock:
 _NO_LOCK = _NoLock()
 
 
-async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, owner: str, error: str | None = None,
-                  result: Any = None) -> None:
+async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, owner: str | None, *,
+                  error: str | None = None, result: Any = None, at: int | None = None) -> int:
+    """Writes one outbox row stamped `at`, by default the logical time now, and returns the stamp. Pass `at`
+    inside a write transaction, which cannot read the time."""
+    if at is None:
+        at = await logical_now(conn)
     await conn.execute(
         "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, result, compensates, owner, at) "
-        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, now())",
+        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::text::mz_timestamp)",
         [eff["workflow"], eff["effect_id"], eff["action"], eff["key"], wire.dumps(eff["args"]), state, error,
-         None if result is None else wire.dumps(result), eff.get("compensates"), owner],
+         None if result is None else wire.dumps(result), eff.get("compensates"), owner, str(at)],
     )
+    return at
 
 
 async def _confirm(conn: psycopg.AsyncConnection, eff: dict, result: Any, owner: str) -> None:
@@ -61,13 +65,14 @@ async def _confirm(conn: psycopg.AsyncConnection, eff: dict, result: Any, owner:
             "SELECT workflow, effect_id, action, key, args::text, result::text FROM effect_state "
             "WHERE effect_id = %s AND state NOT IN ('released', 'compensated')", [eff["compensates"]])
         target = await cur.fetchone()
+    at = await logical_now(conn)
     async with conn.transaction():
-        await _outbox(conn, eff, "confirmed", owner, result=result)
+        await _outbox(conn, eff, "confirmed", owner, result=result, at=at)
         if target is not None:
             workflow, effect_id, action, key, args, original = target
             await _outbox(conn, {"workflow": workflow, "effect_id": effect_id, "action": action, "key": key,
                                  "args": wire.loads(args)},
-                          "compensated", owner, result=None if original is None else wire.loads(original))
+                          "compensated", owner, result=None if original is None else wire.loads(original), at=at)
 
 
 # The longest a runtime waits, after releasing a reservation another runtime contended, before the key can be
@@ -100,6 +105,7 @@ class Effects:
         self.registry = registry
         self.owner = owner
         self._budget_locks: dict[str, asyncio.Lock] = {}
+        self._live: set[str] = set()  # Effects a task of this runtime is admitting or executing.
 
     async def handle(self, row: tuple) -> None:
         """Admits and executes the effect `eligible` now offers for the (action, key) of `row`, a row
@@ -113,9 +119,13 @@ class Effects:
         async with self.pool.connection() as conn:
             cur = await conn.execute(_ELIGIBLE_SQL, [action, key])
             fresh = await cur.fetchone()
-            if fresh is None:
+            if fresh is None or fresh[0] in self._live:
                 return
-            await self._admit(conn, _effect(fresh))
+            self._live.add(fresh[0])
+            try:
+                await self._admit(conn, _effect(fresh))
+            finally:
+                self._live.discard(fresh[0])
 
     async def _admit(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
         """Reserves `eff`, rechecks it, and executes it or releases the reservation."""
@@ -150,19 +160,35 @@ class Effects:
         """Calls the action for an admitted effect until it reaches a final outbox state.
 
         `ok` becomes `confirmed`, recording the body's result, and marks the effect it compensates, if any,
-        `compensated`. `retryable` is retried
-        up to `retry.max_attempts`, then `failed`. `permanent` is `failed` at once. An endpoint refusal (4xx)
-        records nothing past `attempting` and raises EndpointError: the body did not run, and a restart
-        recovers the effect like any other `attempting` one.
-        `unknown` and transport errors are retried only for an idempotent action, within `ttl_ms` of this
-        call's first attempt and `max_attempts`, and are otherwise final `unknown`."""
+        `compensated`. `retryable` is retried, `permanent` is not. An outcome that is `unknown`, a transport
+        error, or an `attempting` row already in the outbox, means the body may have run: from then on the
+        effect is sent again only when the action is idempotent and the logical time is within `ttl_ms` of
+        the effect's first `attempting` row. Attempts count every `attempting` row of the effect, so neither
+        the window nor `retry.max_attempts` restarts when another runtime or a restart resumes the effect.
+        The final state is `unknown` once the body may have run, else `failed`. An endpoint refusal (4xx)
+        records nothing past `attempting` and raises EndpointError: the body did not run, and recovery
+        resumes the effect like any other `attempting` one."""
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
-        first = time.monotonic()
-        attempt = 0
+        cur = await conn.execute("SELECT min(at)::text, count(*) FROM outbox "
+                                 "WHERE effect_id = %s AND state = 'attempting'", [eff["effect_id"]])
+        first_text, attempt = await cur.fetchone()
+        first = None if first_text is None else int(first_text)
+        uncertain = attempt > 0
+        last, error = ("unknown", "runtime restarted mid-attempt") if attempt else (None, None)
         while True:
+            if last is not None:
+                retry = last != "permanent" and attempt < decl.retry.max_attempts
+                if retry and uncertain:
+                    retry = idempotent and await logical_now(conn) - first < decl.idempotency.ttl_ms
+                if not retry:
+                    final = "unknown" if uncertain else "failed"
+                    await _outbox(conn, eff, final, self.owner, error=error)
+                    log.warning("effect %s %s %s: %s", eff["action"], eff["key"], final, error)
+                    return
             attempt += 1
-            await _outbox(conn, eff, "attempting", self.owner)
+            at = await _outbox(conn, eff, "attempting", self.owner)
+            first = at if first is None else first
             try:
                 res = await client.act(ActRequest(protocol=PROTOCOL_VERSION, workflow=eff["workflow"],
                                                   action=eff["action"], effect_id=eff["effect_id"],
@@ -172,45 +198,50 @@ class Effects:
                     await _confirm(conn, eff, res.result, self.owner)
                     log.info("effect %s %s confirmed", eff["action"], eff["key"])
                     return
-                cls, error = res.error_class, f"{res.error.type}: {res.error.message}"
+                last, error = res.error_class, f"{res.error.type}: {res.error.message}"
             except httpx.HTTPError as e:
-                cls, error = "unknown", f"{type(e).__name__}: {e}"  # Sent or not: we cannot tell.
-
-            retry = attempt < decl.retry.max_attempts
-            if cls == "unknown":
-                within_ttl = idempotent and time.monotonic() - first < decl.idempotency.ttl_ms / 1000
-                retry = retry and within_ttl
-            elif cls == "permanent":
-                retry = False
-            if not retry:
-                final = "unknown" if cls == "unknown" else "failed"
-                await _outbox(conn, eff, final, self.owner, error)
-                log.warning("effect %s %s %s: %s", eff["action"], eff["key"], final, error)
-                return
-            await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
+                last, error = "unknown", f"{type(e).__name__}: {e}"  # Sent or not: we cannot tell.
+            uncertain = uncertain or last == "unknown"
+            if last != "permanent" and attempt < decl.retry.max_attempts:
+                await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
 
     async def recover(self) -> None:
         """Finishes effects a previous runtime left mid-flight. Call once at start, before admitting.
 
         Every `admitted` or `attempting` effect is adopted, whichever runtime wrote it: a starting runtime
-        assumes the runtimes before it have stopped. An `admitted` reservation is released in its owner's
-        name and the effect reserved and rechecked afresh. An `attempting` effect may have run: an idempotent
-        one is retried with the same idempotency key, any other goes to `unknown` for an operator. A failure
-        on one effect is logged and does not stop the others."""
+        assumes the runtimes before it have stopped. A failure on one effect is logged and does not stop the
+        others."""
+        await self._adopt("SELECT effect_id, action, key, args::text, workflow, compensates, state, owner "
+                          "FROM effect_state WHERE state IN ('admitted', 'attempting')")
+
+    async def sweep(self) -> None:
+        """Adopts the effects in `stuck_effects` that no task of this runtime is working on, as `recover`
+        does. Call it periodically: it finishes an effect whose task failed after reserving or attempting,
+        and one whose runtime stopped, without waiting for a restart."""
+        await self._adopt("SELECT effect_id, action, key, args::text, workflow, compensates, state, owner "
+                          "FROM effect_state WHERE effect_id IN (SELECT effect_id FROM stuck_effects)")
+
+    async def _adopt(self, query: str) -> None:
         async with self.pool.connection() as conn:
-            cur = await conn.execute(
-                "SELECT effect_id, action, key, args::text, workflow, compensates, state, owner FROM effect_state "
-                "WHERE state IN ('admitted', 'attempting')")
+            cur = await conn.execute(query)
             rows = await cur.fetchall()
             for *row, state, owner in rows:
                 eff = _effect(tuple(row))
+                if eff["effect_id"] in self._live:
+                    continue
+                self._live.add(eff["effect_id"])
                 try:
                     await self._recover_one(conn, eff, state, owner)
-                except Exception:  # noqa: BLE001 - one effect must not stop the runtime starting
+                except Exception:  # noqa: BLE001 - one effect must not stop the others
                     log.exception("could not recover effect %s %s; stuck_effects will show it",
                                   eff["action"], eff["key"])
+                finally:
+                    self._live.discard(eff["effect_id"])
 
     async def _recover_one(self, conn: psycopg.AsyncConnection, eff: dict, state: str, owner: str | None) -> None:
+        """An `admitted` reservation is released in its owner's name and the effect reserved and rechecked
+        afresh. An `attempting` effect may have run: an idempotent one is resumed with the same idempotency
+        key, within its window, and any other goes to `unknown` for an operator."""
         action, key = eff["action"], eff["key"]
         if state == "admitted":
             await _outbox(conn, eff, "released", owner)
@@ -221,5 +252,5 @@ class Effects:
             log.info("recovering %s %s: retrying with the same idempotency key", action, key)
             await self.execute(conn, eff)
         else:
-            await _outbox(conn, eff, "unknown", self.owner, "runtime restarted mid-attempt")
+            await _outbox(conn, eff, "unknown", self.owner, error="runtime restarted mid-attempt")
             log.warning("effect %s %s unknown: runtime restarted mid-attempt", action, key)
