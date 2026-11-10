@@ -17,7 +17,7 @@ from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
-from mz_agents.protocol.keys import input_key, row_key
+from mz_agents.protocol.keys import input_key, row_id_text, row_key
 from mz_agents.protocol.models import (
     ActFailure,
     ActRequest,
@@ -78,6 +78,23 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
     return from_json(wf.input_type, val)
 
 
+def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
+    """Raises UsageError when a workflow body read a field that an effect it
+    declares changes for the same row (`@action(changes=...)`). The body would
+    see its own effect and decide again, so such a decision belongs in a step,
+    which is fixed once it returns. Steps and iterations are not checked."""
+    if wf._derived is not None or not wf.seals:
+        return
+    for e in ctx._effects.values():
+        a = endpoint.action(e.action)
+        if a is None or not isinstance(e.args, dict):
+            continue
+        for c in a.changes:
+            if c.key_arg in e.args and \
+                    row_key(c.view.relation, row_id_text(e.args[c.key_arg]), c.field) in ctx._reads:
+                raise UsageError(f"reads {c.field} that {a.name} changes: decide inside a step")
+
+
 def _error(e: BaseException) -> ErrorInfo:
     return ErrorInfo(type=type(e).__name__, message=str(e),
                      traceback="".join(traceback.format_exception(e)))
@@ -128,6 +145,11 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         status = "pending"
     except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run, re-run when a read changes
         status, error = "failed", _error(e)
+    if status != "failed":
+        try:
+            _lint_changes(endpoint, wf, ctx)
+        except UsageError as e:
+            status, error, output = "failed", _error(e), None
 
     if ctx._scope is not None and ctx._entered is None:
         # The run ended in code outside the loop, so only those reads can wake it.

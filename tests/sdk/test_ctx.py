@@ -31,6 +31,7 @@ from mz_agents.protocol.keys import (
 )
 from mz_agents.sdk import (
     Budget,
+    Changes,
     Ctx,
     EffectError,
     EffectFailedError,
@@ -935,3 +936,55 @@ def test_undo_must_be_served() -> None:
         Endpoint([wf], actions=[book], code_version=CODE)
     with pytest.raises(UsageError, match="undo_args= needs undo="):
         action("act.x", key=("id",), undo_args=lambda a, r: a)(do._fn)
+
+
+# --- changes= lint -----------------------------------------------------------------
+
+
+class Payment(BaseModel):
+    refunded_cents: int
+
+
+PAYMENTS = view("s.payments", key="order_id", row=Payment)
+
+
+class RefundArgs(BaseModel):
+    order_id: str
+    cents: int
+
+
+@action("act.refund", key=("order_id",), changes=[Changes(PAYMENTS, "order_id", "refunded_cents")])
+async def refund_changes(args: RefundArgs, idempotency_key: str) -> None: ...
+
+
+def test_changes_lint() -> None:
+    wf = Workflow("w")
+
+    @wf.step
+    async def decide(ctx: Ctx, order: str) -> int:
+        ctx.act(refund_changes, RefundArgs(order_id=order, cents=300))
+        return ctx.get(PAYMENTS, order).refunded_cents
+
+    @wf.run
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        if inp["in_step"]:
+            return await ctx.step(decide, "o1")
+        if ctx.get(PAYMENTS, inp["order"]).refunded_cents == 0:
+            ctx.act(refund_changes, RefundArgs(order_id="o1", cents=300))
+        return "ok"
+
+    ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
+    paid = row_key("s.payments", "o1", "refunded_cents")
+    res = invoke(ep, values={input_key("w", "c1"): {"in_step": False, "order": "o1"}, paid: 0})
+    assert res.status == "failed" and res.error.message == "reads refunded_cents that act.refund changes: " \
+                                                           "decide inside a step"
+    other = invoke(ep, values={input_key("w", "c1"): {"in_step": False, "order": "o2"},
+                               row_key("s.payments", "o2", "refunded_cents"): 0})
+    assert other.status == "done"  # Another row: no lint.
+
+    case = step_case_id("c1", decide, ["o1"])
+    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE,
+                        workflow="w.decide", case_id=case, step="run", reason="t", read_at=T0,
+                        snapshot=Snapshot(values={input_key("w.decide", case): {"args": ["o1"]}, paid: 0}),
+                        models={})
+    assert handle_invoke(ep, req).status == "done"  # The same read inside a step passes.

@@ -9,6 +9,7 @@ from mz_agents.sdk.ctx import ApprovalOutcome, Ctx, Decision, Each, EffectHandle
 from mz_agents.sdk.declarations import (
     Action,
     Budget,
+    Changes,
     CommittedEffect,
     EffectState,
     Idempotent,
@@ -50,7 +51,7 @@ from mz_agents.sdk.errors import (
 __all__ = [
     # Declaring
     "Workflow", "StepFn", "View", "view", "action", "Action", "tool", "Tool",
-    "Retry", "Idempotent", "NotIdempotent", "Budget", "Rate",
+    "Changes", "Retry", "Idempotent", "NotIdempotent", "Budget", "Rate",
     # Inside a body
     "Ctx", "Pending", "Decision", "Each", "Iteration", "ApprovalOutcome", "LogLevel", "EffectHandle",
     "Revisit", "CommittedEffect", "EffectState",

@@ -188,6 +188,24 @@ def view(relation: str, *, key: str | None, row: type[T]) -> View[T]:
     return View(relation, key, row)
 
 
+@dataclass(frozen=True)
+class Changes:
+    """What an action changes: the `field` of the row of `view` whose key is
+    the action's arg `key_arg`. Declared with `@action(changes=[...])`.
+
+        Changes(payments, "order_id", "refunded_cents")
+    """
+
+    view: View[Any]
+    key_arg: str
+    field: str
+
+    def __post_init__(self) -> None:
+        if self.field not in self.view.columns:
+            raise UsageError(f"Changes: {self.field!r} is not a field of {self.view.relation} "
+                             f"{list(self.view.columns)}")
+
+
 class Action(Generic[A, R]):
     """A side effect, declared with `@action(...)`. Steps declare effects of it with
     `ctx.act`, and the body runs only after the gate admits one. `A` is the args
@@ -199,7 +217,7 @@ class Action(Generic[A, R]):
                  retry: Retry, budget: Budget | None = None,
                  permanent: tuple[type[BaseException], ...] = (),
                  on_conflict: Literal["hold", "first"] = "hold", undo: Action[Any, Any] | None = None,
-                 undo_args: Callable[[A, R], Any] | None = None) -> None:
+                 undo_args: Callable[[A, R], Any] | None = None, changes: Sequence[Changes] = ()) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self._args = args
@@ -219,6 +237,10 @@ class Action(Generic[A, R]):
             raise UsageError(f"action {name}: undo= must be an action, not {undo!r}")
         self.undo = undo
         self.undo_args = undo_args
+        self.changes = tuple(changes)
+        for c in self.changes:
+            if not isinstance(c, Changes):
+                raise UsageError(f"action {name}: changes= takes Changes(view, key_arg, field), not {c!r}")
         self._hold_while: Callable[..., Any] | None = None
 
     def __call__(self, args: A, idempotency_key: str) -> Any:
@@ -300,6 +322,7 @@ def action(
     on_conflict: Literal["hold", "first"] = "hold",
     undo: Action[Any, Any] | None = None,
     undo_args: Callable[[Any, Any], Any] | None = None,
+    changes: Sequence[Changes] = (),
 ) -> _ActionDecorator:
     """Declares an action: a side effect steps request with `ctx.act`.
 
@@ -332,11 +355,16 @@ def action(
                  `ctx.undo()` declares. The endpoint must serve it too.
     undo_args    `(args, result) -> undo args`, from the effect's args and what
                  its body returned. Default: the effect's own args.
+    changes      the view fields this action's effects change, as Changes.
+                 Metadata only, nothing is predicted: a workflow body that reads
+                 one of them outside a step or iteration, in a run that declares
+                 an effect changing it for the same row, fails with UsageError.
 
         @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
                 idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
                 permanent=(CardDeclined,), undo=reverse,
-                undo_args=lambda r, receipt: Reversal(order_id=r.order_id, receipt=receipt.id))
+                undo_args=lambda r, receipt: Reversal(order_id=r.order_id, receipt=receipt.id),
+                changes=[Changes(payments, "order_id", "refunded_cents")])
         async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
             return await payments.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
     """
@@ -344,7 +372,7 @@ def action(
     def wrap(fn: Callable[[Any, str], Any]) -> Action[Any, Any]:
         return Action(fn, name, key=key, args=args, settle=settle, idempotency=idempotency, retry=retry,
                       budget=budget, permanent=permanent, on_conflict=on_conflict, undo=undo,
-                      undo_args=undo_args)
+                      undo_args=undo_args, changes=changes)
 
     return wrap  # type: ignore[return-value]
 

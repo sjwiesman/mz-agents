@@ -79,7 +79,7 @@ A request disappears the moment its premises break, not when the re-run lands.
 If the re-run asks again with the same material fields (same fingerprint, §7.2),
 the request reappears, and an answer already given still counts.
 
-### D3. Steps — superseded by D10
+### D3. Steps (superseded by D10)
 
 A workflow now has one body, step `run`. What follows describes the step chain D10 replaced.
 
@@ -218,7 +218,7 @@ action's `value=` function), and it travels in the effect intent.
   would each count the other's reservation, both release, and retry without end
   (the livelock seen in Phase 1).
 
-### D10. One body, with steps and iterations as derived children — done
+### D10. One body, with steps and iterations as derived children (done)
 
 A workflow has one body, invoked as step `run`, and returning seals the case.
 Steps and `ctx.each` iterations are cases of workflows the SDK derives.
