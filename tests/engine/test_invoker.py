@@ -16,7 +16,8 @@ from tests.engine.harness import Engine, manifest
 
 def test_a_response_that_fails_verification_records_nothing(engine: Engine, ns: str) -> None:
     case = f"{ns}-bad"
-    engine.execute("INSERT INTO started (workflow, case_id, input, at) VALUES ('price_check', %s, '{}', now())", [case])
+    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+                   [case])
     served = manifest().model_dump(mode="json", by_alias=True)
 
     def endpoint(req: httpx.Request) -> httpx.Response:

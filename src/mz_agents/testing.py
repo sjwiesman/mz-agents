@@ -589,7 +589,8 @@ class Simulation:
             assert sim.start(napper, "n-1").result(timedelta(seconds=10)).output == "rested"
         """
         check_case_id(case_id)
-        self._sql("INSERT INTO started VALUES (%s, %s, %s, %s::text::mz_timestamp)",
+        self._sql("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', %s, "
+                  "%s::text::mz_timestamp)",
                   [name_of(workflow), case_id, None if input is None else Jsonb(to_json(input)), str(self._now())])
         return CaseHandle(name_of(workflow), case_id, self)
 
@@ -602,7 +603,7 @@ class Simulation:
         """Cancels a case, however it was started and whether or not it has
         finished (as Client.cancel)."""
         check_case_id(case_id)
-        self._sql("INSERT INTO cancels VALUES (%s, %s, %s::text::mz_timestamp)",
+        self._sql("INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'cancel', %s::text::mz_timestamp)",
                   [name_of(workflow), case_id, str(self._now())])
 
     def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
@@ -612,7 +613,8 @@ class Simulation:
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event to a case (as Client.send)."""
-        self._sql("INSERT INTO events VALUES (%s, %s, %s, %s, %s::text::mz_timestamp)",
+        self._sql("INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', %s, %s, "
+                  "%s::text::mz_timestamp)",
                   [name_of(workflow), case_id, name, Jsonb(to_json(payload)), str(self._now())])
 
     def tool(self, tool: Tool) -> ToolScript:

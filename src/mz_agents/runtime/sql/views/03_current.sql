@@ -121,7 +121,8 @@ CREATE VIEW current_base AS
           FROM world w
 UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC(name),
                  jsonb_agg(payload ORDER BY at), min(at)
-          FROM events
+          FROM facts
+          WHERE kind = 'event'
           GROUP BY workflow, case_id, name
 -- A keyed call's answer also carries its request's digest.
 UNION ALL SELECT 'result:' || r.fingerprint,

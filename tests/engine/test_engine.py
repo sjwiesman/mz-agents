@@ -11,6 +11,7 @@ from mz_agents.client import Client
 from mz_agents.protocol.keys import (
     after_key,
     child_result_key,
+    events_key,
     input_key,
     outcome_key,
     race_key,
@@ -67,6 +68,29 @@ def test_started_case_input_key(engine: Engine, ns: str, value: object) -> None:
         client.start("price_check", case, value)
     assert engine.current(input_key("price_check", case)) == value  # No input is present JSON null.
     assert engine.due(case) == {case: "new case"}
+
+
+def test_start_and_send_write_facts(engine: Engine, ns: str) -> None:
+    """Start, send and cancel are rows of one `facts` table, stamped with logical times in write order. A
+    case's events are its `events:` key, and a cancel removes the case whatever else names it."""
+    case = f"{ns}-p"
+    with Client(engine.url, engine.schema) as client:
+        client.start("price_check", case, {"sku": "A1"})
+        client.send("price_check", case, "poke", {"n": 1})
+        client.send("price_check", case, "poke", {"n": 2})
+        assert engine.current(events_key("price_check", case, "poke")) == [{"n": 1}, {"n": 2}]
+        client.cancel("price_check", case)
+    rows = engine.query("SELECT kind, name, payload, at::text::bigint FROM facts WHERE case_id = %s ORDER BY at, kind",
+                        [case])
+    assert [r[:3] for r in rows] == [("start", None, {"sku": "A1"}), ("event", "poke", {"n": 1}),
+                                     ("event", "poke", {"n": 2}), ("cancel", None, None)]
+    assert [r[3] for r in rows] == sorted(r[3] for r in rows)
+    assert engine.query("SELECT 1 FROM cases WHERE case_id = %s", [case]) == []
+    tables = {n for (n,) in engine.query(
+        "SELECT t.name FROM mz_tables t JOIN mz_schemas s ON s.id = t.schema_id "
+        "JOIN mz_databases d ON d.id = s.database_id WHERE s.name = %s AND d.name = current_database()",
+        [engine.schema])}
+    assert "facts" in tables and not tables & {"started", "events", "cancels"}
 
 
 def test_a_new_case_is_due_once(engine: Engine, ns: str) -> None:
@@ -267,7 +291,8 @@ def test_redeploy_with_a_changed_manifest_keeps_state(engine: Engine, ns: str) -
     assert engine.query("SELECT run_id FROM latest WHERE case_id = %s", [case]) == [(f"{ns}-t1",)]
     assert engine.due(case) == {}
     assert engine.current(row_key(ORDERS, order, "shipping_address")) == "1 Main St"
-    engine.execute("INSERT INTO started VALUES ('audit_log', %s, '{}', now())", [case])
+    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('audit_log', %s, 'start', '{}', now())",
+                   [case])
     assert engine.query("SELECT reason FROM due WHERE workflow = 'audit_log' AND case_id = %s", [case]) == [
         ("new case",)]
 
@@ -298,7 +323,8 @@ def test_a_step_seal_holds_only_while_declared(engine: Engine, ns: str) -> None:
     orphan."""
     case, step = f"{ns}-p", "price_check.pick"
     child = f"{case}/pick/k"
-    engine.execute("INSERT INTO started VALUES ('price_check', %s, '{}', now())", [case])
+    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+                   [case])
     declare = {"workflow": step, "case_id": child, "input": {"args": []}}
     engine.record_run(f"{ns}-p1", case, workflow="price_check", children=[declare],
                       reads={child_result_key(step, child): ABSENT})

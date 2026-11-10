@@ -202,7 +202,7 @@ def test_handle_send_and_cancel(sim: Simulation) -> None:
     handle.cancel()
     sim.advance(timedelta(hours=1))
     assert sim.result(napper, "h-5") is None
-    assert sim._query("SELECT name, payload FROM events WHERE case_id = 'h-5'") == [("poke", {"n": 1})]
+    assert sim._query("SELECT name, payload FROM facts WHERE case_id = 'h-5' AND kind = 'event'") == [("poke", {"n": 1})]
 
 
 def test_time_scale_parameter() -> None:

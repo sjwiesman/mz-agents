@@ -290,11 +290,11 @@ ends a case for good.
   starts the next run of the step under a new case ID (protocol §4.1). An undo
   by `ctx.undo()` voids nothing, so a saga that undoes a step's booking does not
   book it again.
-- **Cancels.** `cancels (workflow, case_id, at)` is a table. `cases` drops a
+- **Cancels.** A cancel is a row (a `cancel` fact since D15). `cases` drops a
   cancelled case from every arm, its seal included, so its declarations stop
   owning, and its children exist only through other parents or their own case
   seal. `Client.cancel`, `CaseHandle.cancel`, `Simulation.cancel` and
-  `mz-agents cancel` write it. Nothing deletes `started` rows.
+  `mz-agents cancel` write it. Nothing deletes start facts.
 - **Retention.** `stale_runs` keeps a run for the revisit arm only when the
   orphan's action has no undo.
 
@@ -349,3 +349,18 @@ A cell is `(workflow, case_id)`. Nothing in the engine is finer than a case.
 - **What a run waits on.** `runs.suspended_on` is the JSON array of the
   response's `suspended_on` keys, set on pending runs only. `describe` reads it
   instead of guessing from the run's absent reads.
+
+### D15. Client writes are facts (done)
+
+`facts (workflow, case_id, kind, name, payload, at)` replaces `started`,
+`events` and `cancels`. Every row is stamped with a logical time.
+
+- **`start`** rows feed `cases`, with `payload` as the input. Nothing deletes
+  them.
+- **`event`** rows are the `events:<wf>/<case>/<name>` arm of `current_base`,
+  the payloads in `at` order with `since = min(at)`. Maintenance deletes them
+  seven days after their case finished.
+- **`cancel`** rows remove a case from `cases` for good, sealed or not. Nothing
+  deletes them.
+- `Client.start`, `send` and `cancel`, the `Simulation` methods of those names
+  and `mz-agents cancel` write them. `describe` reads `cancel` rows.

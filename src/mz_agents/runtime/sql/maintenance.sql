@@ -21,7 +21,7 @@ WHERE run_id IN (SELECT run_id FROM retired_runs)
        OR (kind = 'child' AND (val ->> 'workflow', val ->> 'case_id') IN (SELECT workflow, case_id FROM finished
                                                                          WHERE scope = '')));
 
--- Retention: the requests and results, logs and events of cases finished over 7 days ago. Logs
+-- Retention: the requests and results, logs and event facts of cases finished over 7 days ago. Logs
 -- of superseded runs are kept until then: they are the audit trail.
 DELETE FROM requests WHERE fingerprint IN (
     SELECT c.fingerprint
@@ -36,5 +36,5 @@ WHERE NOT EXISTS (SELECT FROM requests c WHERE c.fingerprint = r.fingerprint);
 DELETE FROM logs WHERE (workflow, case_id) IN (
     SELECT workflow, case_id FROM finished WHERE at < now() - INTERVAL '7 days');
 
-DELETE FROM events WHERE (workflow, case_id) IN (
+DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
     SELECT workflow, case_id FROM finished WHERE at < now() - INTERVAL '7 days');

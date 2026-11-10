@@ -43,7 +43,7 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
         main(["deploy", "--url", url, str(manifest)])
         main(["deploy", "--url", url, str(manifest)])  # Deploying again is a no-op for state.
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("INSERT INTO agents.started (workflow, case_id, input, at) VALUES ('w', 'c', '{}', now())")
+            conn.execute("INSERT INTO agents.facts (workflow, case_id, kind, payload, at) VALUES ('w', 'c', 'start', '{}', now())")
             assert conn.execute("SELECT workflow, case_id FROM agents.due").fetchall() == [("w", "c")]
         main(["maintain", "--url", url, str(manifest)])
     finally:
@@ -67,10 +67,10 @@ def test_cancel_writes_a_cancel(tmp_path: Path) -> None:
     try:
         main(["deploy", "--url", url, str(manifest)])
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("INSERT INTO agents.started (workflow, case_id, input, at) VALUES ('w', 'c', '{}', now())")
+            conn.execute("INSERT INTO agents.facts (workflow, case_id, kind, payload, at) VALUES ('w', 'c', 'start', '{}', now())")
             assert conn.execute("SELECT case_id FROM agents.cases").fetchall() == [("c",)]
             main(["cancel", "--url", url, "w", "c"])
-            assert conn.execute("SELECT workflow, case_id FROM agents.cancels").fetchall() == [("w", "c")]
+            assert conn.execute("SELECT workflow, case_id FROM agents.facts WHERE kind = 'cancel'").fetchall() == [("w", "c")]
             assert conn.execute("SELECT case_id FROM agents.cases").fetchall() == []
             assert conn.execute("SELECT * FROM agents.due").fetchall() == []
     finally:
@@ -97,7 +97,7 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
         main(["rollout", "apply", "--url", url, "w", "--to", "v1"])  # No open case: nothing to preview.
         assert "0 open cases move" in capsys.readouterr().out
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("INSERT INTO agents.started (workflow, case_id, input, at) VALUES ('w', 'c', '{}', now())")
+            conn.execute("INSERT INTO agents.facts (workflow, case_id, kind, payload, at) VALUES ('w', 'c', 'start', '{}', now())")
             with pytest.raises(SystemExit, match="pass the endpoint serving v2"):
                 main(["rollout", "plan", "--url", url, "w", "--to", "v2"])
             main(["rollout", "apply", "--url", url, "w", "--to", "v2", "--canary", "50", "--force"])

@@ -76,15 +76,16 @@ def retention(e: Engine, ns: str) -> str:
     call(e, case, hexid(ns), OLD)
     e.execute(f"INSERT INTO logs (run_id, workflow, case_id, level, msg, at) VALUES (%s, %s, %s, 'info', 'x', {OLD})",
               [f"{ns}-t1", WF, case])
-    e.execute(f"INSERT INTO events (workflow, case_id, name, payload, at) VALUES (%s, %s, 'note', '{{}}', {OLD})", [WF, case])
+    e.execute(f"INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', 'note', '{{}}', {OLD})",
+              [WF, case])
     return (f"SELECT 1 FROM requests WHERE fingerprint = '{hexid(ns)}' UNION ALL SELECT 1 FROM results WHERE fingerprint = '{hexid(ns)}'"
-            f" UNION ALL SELECT 1 FROM logs WHERE case_id = '{case}' UNION ALL SELECT 1 FROM events WHERE case_id = '{case}'")
+            f" UNION ALL SELECT 1 FROM logs WHERE case_id = '{case}' UNION ALL SELECT 1 FROM facts WHERE case_id = '{case}' AND kind = 'event'")
 
 
 def revisit(e: Engine, ns: str, handled: bool) -> str:
     """The body dropped its admitted email and the case finished. The revisit handler has run when `handled`."""
     case = f"{ns}-p"
-    e.execute("INSERT INTO started VALUES ('price_check', %s, '{}', now())", [case])
+    e.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())", [case])
     eff = {"effect_id": hexid(ns), "action": "email.send", "key": json.dumps([case, "x"]), "args": {"case_id": case},
            "ready_at": 0}
     e.record_run(f"{ns}-n1", case, workflow="price_check", status="done", output={}, effects=[eff])

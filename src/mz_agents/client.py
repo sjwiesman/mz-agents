@@ -108,8 +108,10 @@ class CaseDescription:
     - "failed": its newest run failed with `error`. It re-runs when something it read changes.
     - "cancelled": an operator cancelled it. `undos` shows its committed effects being undone.
 
-    `waiting_on` lists the keys (docs/keys.abnf) the newest run read as absent and that are still
-    absent: what has to appear for it to run again. `notes` says what each one is, such as an approval
+    `waiting_on` lists the keys (docs/keys.abnf) the newest run waits on, as it reported them
+    (`suspended_on`), that are still absent: what has to appear for it to run again. A raced key is
+    listed as the key it races, and a row a `ctx.until` waits on is listed while present. An open case
+    waits on its timers. `notes` says what each one is, such as an approval
     or a step. `due` is why the runtime is about to run it again, if it is. `pending_requests` names the
     open approvals of the case and of every step, iteration and child under it.
 
@@ -286,8 +288,8 @@ class Client:
         that relation instead, and use `case` for its handle."""
         check_case_id(case_id)
         # None is SQL NULL. The case's `input:` key then holds JSON null.
-        self.conn.execute("INSERT INTO started (workflow, case_id, input, at) VALUES (%s, %s, %s::jsonb, "
-                          "%s::text::mz_timestamp)",
+        self.conn.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', "
+                          "%s::jsonb, %s::text::mz_timestamp)",
                           [name_of(workflow), case_id, None if input is None else wire.dumps(to_json(input)),
                            self._now()])
         return CaseHandle(name_of(workflow), case_id, self)
@@ -313,7 +315,8 @@ class Client:
 
         Also `mz-agents cancel <workflow> <case>`."""
         check_case_id(case_id)
-        self.conn.execute("INSERT INTO cancels (workflow, case_id, at) VALUES (%s, %s, %s::text::mz_timestamp)",
+        self.conn.execute("INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'cancel', "
+                          "%s::text::mz_timestamp)",
                           [name_of(workflow), case_id, self._now()])
 
     def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
@@ -327,8 +330,8 @@ class Client:
         """Sends an event named `name` to a case. `payload` is any JSON-able value.
         Bodies read it with `ctx.events(name)`, and a body that reads events of
         that name re-runs."""
-        self.conn.execute("INSERT INTO events (workflow, case_id, name, payload, at) VALUES (%s, %s, %s, %s::jsonb, "
-                          "%s::text::mz_timestamp)",
+        self.conn.execute("INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', "
+                          "%s, %s::jsonb, %s::text::mz_timestamp)",
                           [name_of(workflow), case_id, name, wire.dumps(to_json(payload)), self._now()])
 
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
@@ -502,7 +505,8 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
     exists = {(r[0], r[1]) for r in mine(rows(f"SELECT workflow, case_id FROM cases WHERE {family}", [ws, cs]))}
     sealed = {(r[0], r[1]): r[2] for r in mine(rows(
         f"SELECT workflow, case_id, output FROM finished WHERE {family}", [ws, cs]))}
-    cancelled = bool(rows("SELECT 1 FROM cancels WHERE workflow = %s AND case_id = %s", [workflow, case_id]))
+    cancelled = bool(rows("SELECT 1 FROM facts WHERE kind = 'cancel' AND workflow = %s AND case_id = %s",
+                          [workflow, case_id]))
     due = {(r[0], r[1]): r[2] for r in mine(rows(f"SELECT workflow, case_id, reason FROM due WHERE {family}",
                                                  [ws, cs]))}
     by_run = {r.run_id: cell for cell, r in runs.items()}

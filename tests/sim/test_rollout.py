@@ -68,8 +68,8 @@ def test_single_endpoint_redeploy_reruns() -> None:
     waiting case on it. The defaulted field changes no effect ID, so nothing is
     notified twice and no approval is asked again."""
     with Simulation(waiter("v1"), actions=[notify], time_scale=600) as sim:
-        sim._sql("INSERT INTO started SELECT 'waiter', 'c-' || g::text, NULL::jsonb, %s::text::mz_timestamp "
-                 "FROM generate_series(1, %s) g", [str(sim._now()), WAITING])
+        sim._sql("INSERT INTO facts (workflow, case_id, kind, payload, at) SELECT 'waiter', 'c-' || g::text, "
+                 "'start', NULL::jsonb, %s::text::mz_timestamp FROM generate_series(1, %s) g", [str(sim._now()), WAITING])
         until(sim, lambda: len(sim.approvals()) == WAITING, "every case to ask")
         effects = {e["effect_id"] for e in sim.effects(notify)}
         asked = {a.fingerprint for a in sim.approvals()}

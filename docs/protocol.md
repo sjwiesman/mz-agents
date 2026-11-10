@@ -392,7 +392,7 @@ its effects even when its case row or start is removed. A derived workflow's cas
 gets a step seal instead, which holds only while some run of a live case declares
 the child, held declarations included. Once a completed run of the parent omits
 it, the child is no longer a case, and its effects are orphans. An operator
-cancel (a `cancels` row) ends a case whether it is sealed or not.
+cancel (a `cancel` fact) ends a case whether it is sealed or not.
 
 | Field | Contents |
 |---|---|

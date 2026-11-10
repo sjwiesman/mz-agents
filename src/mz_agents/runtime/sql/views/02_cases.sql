@@ -120,10 +120,10 @@ LEFT JOIN derived_workflows d ON d.workflow = r.workflow
 WHERE i.kind = 'effect';
 
 -- A case exists while some relation says it does: a row of a declared case
--- relation (generated arms), a row of `started`, or a child declaration, held
+-- relation (generated arms), a `start` fact, or a child declaration, held
 -- or not, of a live case. Check, handler and undo workflows get their cases
 -- from effects. A finished case exists whatever its sources say, so its
--- effects stay owned. A cancelled case (a `cancels` row) never exists, sealed
+-- effects stay owned. A cancelled case (a `cancel` fact) never exists, sealed
 -- or not, so neither do the children only it declares. `found` is recursive
 -- because a child exists only while its parent does. When several sources
 -- name one case, a source other than the seal wins, then the root (no
@@ -175,8 +175,9 @@ WITH MUTUALLY RECURSIVE
                      OR substr(dn.case_id, 1, length(de.case_id) + 1) = de.case_id || '/'
                      OR substr(de.case_id, 1, length(dn.case_id) + 1) = dn.case_id || '/'))
         UNION
-        SELECT workflow, case_id, input, NULL, NULL, false
-        FROM started
+        SELECT workflow, case_id, payload, NULL, NULL, false
+        FROM facts
+        WHERE kind = 'start'
         UNION
         SELECT DISTINCT d.val ->> 'workflow', d.val ->> 'case_id', d.val -> 'input', d.workflow, d.case_id, false
         FROM declarations d
@@ -190,7 +191,8 @@ WITH MUTUALLY RECURSIVE
     found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text, by_seal bool) AS (
         SELECT *
         FROM sourced s
-        WHERE NOT EXISTS (SELECT FROM cancels x WHERE x.workflow = s.workflow AND x.case_id = s.case_id)
+        WHERE NOT EXISTS (SELECT FROM facts x
+                          WHERE x.kind = 'cancel' AND x.workflow = s.workflow AND x.case_id = s.case_id)
     ),
     orphaned (effect_id text, action text, args jsonb, state text, result jsonb, at mz_timestamp) AS (
         SELECT s.effect_id, s.action, s.args, s.state, s.result, s.at
