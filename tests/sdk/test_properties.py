@@ -35,10 +35,10 @@ from mz_agents.sdk import (
     EffectError,
     Endpoint,
     Idempotent,
-    View,
     Workflow,
     action,
     tool,
+    view,
 )
 from mz_agents.sdk.invoke import handle_invoke
 from mz_agents.sdk.errors import UsageError
@@ -46,7 +46,12 @@ from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.timescale import ms
 from tests.protocol.abnf import matches
 
-THINGS = View("s.t", "id", ("a", "b"))
+class Thing(BaseModel):
+    a: Any = None
+    b: Any = None
+
+
+THINGS = view("s.t", key="id", row=Thing)
 T0 = 1_793_905_200_000
 
 
@@ -69,7 +74,6 @@ async def look(q: str) -> int:
 
 
 wf = Workflow("prop")
-wf.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
 kid = Workflow("kid")
 
 
@@ -86,7 +90,7 @@ async def run(ctx: Ctx, inp: dict) -> list:
         k = op["op"]
         if k == "read":
             row = ctx.read(THINGS, op["id"], fields=op["fields"])
-            out.append(None if row is None else dict(row))
+            out.append(None if row is None else {f: getattr(row, f) for f in op["fields"]})
         elif k == "model":
             out.append(to_json(await ctx.model(op["prompt"], output=Kind if op["typed"] else None)))
         elif k == "tool":
@@ -122,7 +126,7 @@ async def run(ctx: Ctx, inp: dict) -> list:
     return out
 
 
-ENDPOINT = Endpoint([wf, kid], actions=[do], tools=[look], code_version="prop")
+ENDPOINT = Endpoint([wf, kid], actions=[do], tools=[look], views=[THINGS], code_version="prop")
 MANIFEST = ENDPOINT.manifest()
 
 # --- strategies ------------------------------------------------------------------
@@ -227,13 +231,12 @@ def test_key_builders_only_build_grammatical_keys(a: str, b: str, c: str) -> Non
 
 def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
     w = Workflow("empty")
-    w.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
 
     @w.step
     def read_empty(ctx: Ctx, inp: Any) -> Any:
         return ctx.read(THINGS, "", fields=("a",))
 
-    ep = Endpoint([w], code_version="v")
+    ep = Endpoint([w], views=[THINGS], code_version="v")
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.UUID(int=0)), round=1, code_version="v", workflow="empty",
                         case_id="c", step="read_empty", reason="t", read_at=T0, models={},
                         snapshot=Snapshot(values={input_key("empty", "c"): {}}))

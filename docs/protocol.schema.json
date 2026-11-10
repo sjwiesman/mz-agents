@@ -836,6 +836,15 @@
           "title": "Tools",
           "type": "array"
         },
+        "views": {
+          "default": [],
+          "description": "Every relation the workflows read, one entry per relation with the union of the columns read, case relations included",
+          "items": {
+            "$ref": "#/$defs/ViewDecl"
+          },
+          "title": "Views",
+          "type": "array"
+        },
         "workflows": {
           "items": {
             "$ref": "#/$defs/WorkflowDecl"
@@ -1377,14 +1386,6 @@
             "children": [],
             "tools": []
           }
-        },
-        "views": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/ViewDecl"
-          },
-          "title": "Views",
-          "type": "array"
         }
       },
       "required": [

@@ -23,10 +23,10 @@ from mz_agents.sdk import (
     PermanentError,
     RetryableError,
     OutcomeUnknownError,
-    View,
     Workflow,
     action,
     tool,
+    view,
 )
 from tests.protocol.fixtures import OUT
 from tests.sdk import blender_app
@@ -245,14 +245,16 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     """A numeric read from Materialize reaches user code as a Decimal. The output
     goes back as an exact JSON number, and effect args built from it keep every
     digit."""
-    ledger = View("s.ledger", "id", ("balance",))
+    class Ledger(BaseModel):
+        balance: Decimal
+
+    ledger = view("s.ledger", key="id", row=Ledger)
 
     @action("ledger.debit", key=("id",))
     def debit(args: Debit, idempotency_key: str) -> None: ...
 
     seen: list = []
     wf = Workflow("w")
-    wf.view(ledger.relation, key=ledger.key, columns=ledger.columns)
 
     @wf.step
     def go(ctx, inp) -> object:
@@ -261,7 +263,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
         ctx.act(debit, {"id": "acct", "amount": row.balance - Decimal("0.10")})
         return {"balance": row.balance}
 
-    c = TestClient(Endpoint([wf], actions=[debit], code_version="v").app())
+    c = TestClient(Endpoint([wf], actions=[debit], views=[ledger], code_version="v").app())
     balance = row_key("s.ledger", "acct", "balance")
     # 12345678901234567.01 has more digits than a double carries.
     raw = ('{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '

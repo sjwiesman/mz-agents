@@ -208,7 +208,7 @@ def manifest(extra: bool = False) -> Manifest:
          "steps": [{"name": "handle"}]},
     ]
     if extra:
-        wf["views"][0]["columns"].append("shipping_address")
+        doc["views"][0]["columns"].append("shipping_address")
         doc["workflows"].append({"name": "audit_log", "steps": [{"name": "write"}]})
     return Manifest.model_validate(doc)
 

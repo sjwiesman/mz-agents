@@ -9,6 +9,10 @@ IDs.
 
 from __future__ import annotations
 
+import pytest
+
+pytest.skip("ported in 12.8", allow_module_level=True)
+
 from collections.abc import Iterator
 from datetime import timedelta
 

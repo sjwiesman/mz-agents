@@ -21,7 +21,7 @@ import inspect
 import math
 import os
 import sys
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
@@ -124,7 +124,7 @@ def model_request(
 
 
 class Row(Mapping[str, Any]):
-    """A read-only projection of one row, as `ctx.read` and `ctx.case` return it.
+    """A read-only projection of one row, as `ctx.case` returns it.
 
     It holds exactly the fields that were read, by attribute (`row.total_cents`)
     or by key (`row["total_cents"]`). A field that was not read raises
@@ -209,6 +209,17 @@ class Pending(Generic[T]):
         self._awaited = True
         return self._resolve(self._ctx)
         yield  # pragma: no cover - makes this a generator, though nothing ever yields
+
+
+def _partial(model: Any, data: dict[str, Any]) -> Any:
+    """An instance of `model` holding only the fields in `data`, each validated
+    against its annotation. Every other field raises AttributeError."""
+    vals = {f: from_json(model.model_fields[f].annotation, v) for f, v in data.items()}
+    inst = model.model_construct(_fields_set=set(vals), **vals)
+    for f in model.model_fields:
+        if f not in vals:
+            inst.__dict__.pop(f, None)
+    return inst
 
 
 def _timed_out(val: Any) -> bool:
@@ -404,8 +415,10 @@ class Ctx:
     check (`@action.hold_while`) may only read: anything else raises UsageError.
     """
 
-    def __init__(self, workflow: Workflow, step: Step, request: InvokeRequest, allowed_children: Sequence[str]) -> None:
+    def __init__(self, workflow: Workflow, step: Step, request: InvokeRequest, allowed_children: Sequence[str],
+                 views: Collection[View[Any]] = ()) -> None:
         self.workflow = workflow
+        self._views = set(views)
         self.step = step
         self.key: str = request.case_id
         self.reason: str = request.reason
@@ -448,6 +461,7 @@ class Ctx:
 
     def _row(self, relation: str, row_id: str | None, columns: Sequence[str], fields: Sequence[str] | None,
              into: Any) -> Any:
+        """The case row as a Row of `fields`, or with `into` a model of its fields."""
         if into is not None:
             if fields is not None:
                 raise UsageError("pass fields= or into=, not both")
@@ -467,35 +481,24 @@ class Ctx:
     def _unawaited(self) -> list[Pending[Any]]:
         return [p for p in self._pending if p._must_await and not p._awaited]
 
-    @overload
-    def read(self, view: View, key: Any = None, *, fields: Sequence[str] | None = None) -> Row | None: ...
-    @overload
-    def read(self, view: View, key: Any = None, *, into: type[T]) -> T | None: ...
+    def read(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T | None:
+        """Reads one row of `view` as of `ctx.now`, as an instance of the view's row
+        model. Returns None if there is no such row.
 
-    def read(self, view: View, key: Any = None, *, fields: Sequence[str] | None = None, into: Any = None) -> Any:
-        """Reads one row of `view` as of `ctx.now`. Returns None if there is no such row.
+        Pass the row's key, or no key for a single-row view (`key=None`). Only the
+        fields read are premises: a change to another column of the row does not
+        re-run the body. With `fields`, only those are read, and the instance
+        holds only them: reading another raises AttributeError.
 
-        Pass the row's key, or no key for a single-row view (`key=None`). The
-        result is a Row of `fields` (default: the view's columns), or, with
-        `into=Model` (a pydantic model or dataclass), a Model holding exactly
-        Model's fields. Only the fields read are premises: a change to another
-        column of the row does not re-run the step.
-
-            order = ctx.read(orders, ticket.order_id, into=Order)
+            order = ctx.read(orders, ticket.order_id)
             policy = ctx.read(refund_policy, fields=("auto_limit_cents",))
 
-        Raises UsageError if the view is not declared by this workflow, a field is
-        not a declared column, the key is missing or superfluous, or both
-        `fields` and `into` are given.
-
-        Access is checked by relation and column, not by View object: a check or
-        handler reads through views merged from several workflows (merge_views),
-        so the caller's View may name fewer columns than the declaration."""
-        declared = self.workflow.view_of(view.relation)
-        if declared is None:
-            raise UsageError(f"{view.relation} is not a view of {self.workflow.name}")
-        if view.key != declared.key:
-            raise UsageError(f"{view.relation} is keyed by {declared.key!r} in {self.workflow.name}, not {view.key!r}")
+        Raises UsageError if the view is not registered on the endpoint
+        (`Endpoint(views=...)`), a field is not a field of its row model, or the
+        key is missing or superfluous."""
+        if view not in self._views:
+            raise UsageError(f"view {view.relation} ({view.row.__name__}) is not registered on the endpoint; "
+                             f"pass it to Endpoint(views=...)")
         if view.key is None:
             if key is not None:
                 raise UsageError(f"{view.relation} is a single-row view; read it without a key")
@@ -504,9 +507,29 @@ class Ctx:
             if key is None:
                 raise UsageError(f"{view.relation} is keyed by {view.key}; pass a key")
             row_id = row_id_text(key)
-        if fields is None and into is None:
-            fields = view.columns
-        return self._row(view.relation, row_id, declared.columns, fields, into)
+        columns = view.columns
+        fields = columns if fields is None else tuple(fields)
+        undeclared = [f for f in fields if f not in columns]
+        if undeclared:
+            raise UsageError(f"{view.relation}: {undeclared} are not fields of {view.row.__name__} {list(columns)}")
+        vals = self._probe([row_key(view.relation, row_id, f) for f in fields])
+        if all(v is _ABSENT for v in vals):
+            return None
+        data = {f: (None if v is _ABSENT else normalize_world(v)) for f, v in zip(fields, vals)}
+        if set(fields) == set(columns):
+            return from_json(view.row, data)
+        return _partial(view.row, data)
+
+    def get(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T:
+        """Reads like `read`, but waits while the row is absent: the run is
+        recorded as pending, and the body re-runs once the row appears.
+
+            order = ctx.get(orders, ticket.order_id)
+        """
+        row = self.read(view, key, fields=fields)
+        if row is None:
+            raise Suspend()
+        return row
 
     @overload
     def case(self, *, fields: Sequence[str] | None = None) -> Row | None: ...
@@ -514,7 +537,7 @@ class Ctx:
     def case(self, *, into: type[T]) -> T | None: ...
 
     def case(self, *, fields: Sequence[str] | None = None, into: Any = None) -> Any:
-        """The case row, read like `ctx.read` (`fields=` or `into=`), or None if
+        """The case row, as a Row of `fields` or a model with `into=`, or None if
         there is no such row.
 
         The first step receives the case row as its input. Later steps receive the

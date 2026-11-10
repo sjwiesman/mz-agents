@@ -167,14 +167,16 @@ version.
         {"name": "resolve", "after": "triage"},
         {"name": "reply",   "after": "resolve"}
       ],
-      "views": [
-        {"relation": "support.orders",        "key": "order_id", "columns": ["total_cents", "tracking_no"]},
-        {"relation": "payments.payment_state", "key": "order_id", "columns": ["refunded_cents", "open_chargeback"]},
-        {"relation": "support.refund_policy", "key": null,       "columns": ["auto_limit_cents"]}
-      ],
       "uses": {"actions": ["payments.refund", "email.send"], "tools": ["carrier.track"],
                "children": ["fraud_review"]}
     }
+  ],
+  "views": [
+    {"relation": "support.orders",        "key": "order_id", "columns": ["total_cents", "tracking_no"]},
+    {"relation": "payments.payment_state", "key": "order_id", "columns": ["refunded_cents", "open_chargeback"]},
+    {"relation": "support.refund_policy", "key": null,       "columns": ["auto_limit_cents"]},
+    {"relation": "support.open_tickets",  "key": "case_id",
+     "columns": ["order_id", "customer_id", "channel", "body", "opened_at"]}
   ],
   "actions": [
     {
@@ -210,9 +212,12 @@ version.
   a workflow.
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
   or from application code (`client.start`).
+- `views` has one entry per relation the endpoint reads, with the union of the
+  columns any of its views reads. Every workflow's case relation is among them.
+  A relation has one key.
 - A view's `key: null` binds a single-row relation. Its row ID in keys is `_` (§6).
-- `columns` is the full projection a workflow may read. Reading any other field is
-  an SDK error raised in user code, not a protocol error.
+- `columns` is the full projection the endpoint may read. Reading any other field
+  is an SDK error raised in user code, not a protocol error.
 - An action's `on_conflict` settles two versions of one (action, key) with
   different args. `hold` (the default) admits neither until an operator chooses.
   `first` admits the version whose `ready_at` is earliest, and the others are

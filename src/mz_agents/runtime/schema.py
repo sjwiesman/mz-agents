@@ -50,7 +50,7 @@ def _views_template() -> str:
 
 @dataclass
 class Relation:
-    """A user relation the engine reads, with every column any workflow imports."""
+    """A user relation the engine reads, with every column any manifest declares."""
 
     name: str
     key: str | None
@@ -98,11 +98,10 @@ class EngineSchema:
                         raise SchemaError(f"workflow {wf.name}: code versions declare different steps")
                     if prior.cases != wf.cases:
                         raise SchemaError(f"workflow {wf.name}: code versions declare different case sources")
-                by = f"{wf.name}@{m.code_version}"
-                for v in wf.views:
-                    add_relation(v.relation, v.key, v.columns, by)
                 if wf.cases is not None:
-                    add_relation(wf.cases.relation, wf.cases.key, wf.cases.columns, by)
+                    add_relation(wf.cases.relation, wf.cases.key, wf.cases.columns, f"{wf.name}@{m.code_version}")
+            for v in m.views:
+                add_relation(v.relation, v.key, v.columns, f"views@{m.code_version}")
         return cls(workflows, relations, tuple(manifests))
 
     def _steps(self) -> str:

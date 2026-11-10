@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, Protocol, TypeVar, overload
 
+from pydantic import BaseModel
+
 from mz_agents.protocol.models import (
     ActionDecl,
     BudgetDecl,
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
     from mz_agents.sdk.ctx import Ctx
 
 A = TypeVar("A")
+T = TypeVar("T", bound=BaseModel)
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -147,16 +150,41 @@ class Budget:
 
 
 @dataclass(frozen=True)
-class View:
-    """A relation bound for point reads by key, as `Workflow.view` returns it.
-    `key=None` binds a single-row relation."""
+class View(Generic[T]):
+    """A relation bound for point reads by key, as `view` declares it. `row` is
+    the pydantic model a read returns, and its field names are the columns the
+    view reads. `key=None` binds a single-row relation."""
 
     relation: str
     key: str | None
-    columns: tuple[str, ...]
+    row: type[T]
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return tuple(self.row.model_fields)
 
     def decl(self) -> ViewDecl:
         return ViewDecl(relation=self.relation, key=self.key, columns=list(self.columns))
+
+
+def view(relation: str, *, key: str | None, row: type[T]) -> View[T]:
+    """Declares a relation that workflows read with `ctx.read` and `ctx.get`, keyed
+    by the column `key`, or with `key=None` a relation of one row. `row` is a
+    pydantic model whose field names are the columns read. Declare views once, at
+    module level, and register them with `Endpoint(..., views=[...])`.
+
+        class Order(BaseModel):
+            total_cents: int
+            tracking_no: str | None
+
+        orders = view("support.orders", key="order_id", row=Order)
+
+    Several views may read one relation with different models, but a relation
+    has one key. Raises UsageError if `row` is not a pydantic model with at
+    least one field."""
+    if not (isinstance(row, type) and issubclass(row, BaseModel) and row.model_fields):
+        raise UsageError(f"view {relation}: row= must be a pydantic model with at least one field, not {row!r}")
+    return View(relation, key, row)
 
 
 @dataclass(frozen=True)
@@ -433,7 +461,6 @@ class Workflow:
 
         wf = Workflow("order_exception")
         wf.cases("support.open_tickets", key="case_id")
-        orders = wf.view("support.orders", key="order_id", columns=("total_cents", "tracking_no"))
 
         @wf.step
         async def triage(ctx: Ctx, ticket: Ticket) -> Evidence: ...
@@ -450,7 +477,6 @@ class Workflow:
 
     def __init__(self, name: str, *, children: Sequence[str | Workflow] | None = None) -> None:
         self.name = name
-        self.views: list[View] = []
         self.case_source: CaseSource | None = None
         self.steps: list[Step] = []
         self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
@@ -465,20 +491,6 @@ class Workflow:
     @property
     def is_check(self) -> bool:
         return self._check is not None
-
-    def view(self, relation: str, *, key: str | None, columns: Sequence[str]) -> View:
-        """Binds a relation for `ctx.read`, keyed by the column `key`, or with
-        `key=None` a relation of one row. Only `columns` can ever be read, and a
-        relation may be bound once per workflow. Returns the View to pass to
-        `ctx.read`. Every workflow of an endpoint must give a relation the same key."""
-        if any(v.relation == relation for v in self.views):
-            raise UsageError(f"{self.name}: view {relation} declared twice")
-        v = View(relation, key, tuple(columns))
-        self.views.append(v)
-        return v
-
-    def view_of(self, relation: str) -> View | None:
-        return next((v for v in self.views if v.relation == relation), None)
 
     def cases(self, relation: str, *, key: str, columns: Sequence[str] | None = None) -> None:
         """Names the relation cases come from: a row appearing starts a case keyed by
@@ -564,10 +576,10 @@ class Workflow:
             raise UsageError(f"{self.name}: pass columns= to wf.cases, or annotate the first step's input type")
         return fields
 
-    def case_view(self) -> View | None:
-        """The case relation as a view, with the columns cases carry."""
+    def case_view(self) -> ViewDecl | None:
+        """The case relation as a view declaration, with the columns cases carry."""
         src = self.case_source
-        return None if src is None else View(src.relation, src.key, self.case_columns())
+        return None if src is None else ViewDecl(relation=src.relation, key=src.key, columns=list(self.case_columns()))
 
     def children(self, served: Sequence[Workflow]) -> list[str]:
         if self._children is not None:
@@ -587,7 +599,6 @@ class Workflow:
             check=self._check,
             revisit=self._revisit_of,
             steps=[StepDecl(name=s.name, after=s.after.name if s.after else None) for s in self.steps],
-            views=[v.decl() for v in self.views],
             uses=WorkflowUses(
                 actions=[a.name for a in actions],
                 tools=[t.name for t in tools],

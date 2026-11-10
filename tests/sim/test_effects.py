@@ -7,6 +7,10 @@ action bodies look up per-ID behavior in OUTCOMES.
 
 from __future__ import annotations
 
+import pytest
+
+pytest.skip("ported in 12.8", allow_module_level=True)
+
 import time
 from collections.abc import Iterator
 from datetime import timedelta

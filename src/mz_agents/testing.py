@@ -24,7 +24,7 @@ windows) is divided by `time_scale` (default 600: ten minutes take one second).
 `advance(by)` waits for the scaled duration, then settles. Absolute times are
 not scaled: `ctx.sleep_until` waits for the real wall-clock time.
 
-World relations are created from the workflows' declarations: the key column as
+World relations are created from the views and case relations: the key column as
 text, every other column as jsonb.
 """
 
@@ -60,6 +60,7 @@ from mz_agents.client import (
 )
 from mz_agents.dev import DEFAULT_URL
 from mz_agents.protocol import ModelCallRequest
+from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.db import exact_json
 from mz_agents.runtime.deploy import deploy
 from mz_agents.runtime.endpoints import EndpointClient
@@ -69,7 +70,6 @@ from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import Action, Endpoint, OutcomeUnknownError, PermanentError, RetryableError, Tool, View, Workflow
 from mz_agents.protocol.keys import row_id_text
-from mz_agents.sdk.virtual import world_views
 from mz_agents.sdk.jsonable import json_schema, to_json
 from mz_agents.sdk.timescale import scaled
 
@@ -84,7 +84,7 @@ class Table:
     insert, update and delete its rows. Keys are given as Python values and
     stored as their row-ID text. Every other value is stored as jsonb."""
 
-    def __init__(self, sim: Simulation, view: View) -> None:
+    def __init__(self, sim: Simulation, view: ViewDecl) -> None:
         self.sim, self.view = sim, view
 
     def insert(self, row: Any) -> None:
@@ -309,8 +309,8 @@ class Simulation:
     """Runs workflows on the real engine and runtime, for tests. See the module
     docstring for an example.
 
-    Serves `workflows` with `actions` and `tools`, whose bodies are replaced by
-    scripts (`sim.action`, `sim.tool`). Every model alias in `model_aliases` is
+    Serves `workflows` with `actions`, `tools` and `views`, as an Endpoint does.
+    Action and tool bodies are replaced by scripts (`sim.action`, `sim.tool`). Every model alias in `model_aliases` is
     answered by `sim.model`. `url` is the Materialize to use (default: $MZ_URL,
     else a local one). The Simulation creates a scratch database there with
     the world relations and the engine, and drops it on `close`. Use it as a
@@ -336,7 +336,7 @@ class Simulation:
     """
 
     def __init__(self, *workflows: Workflow, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
-                 url: str | None = None, time_scale: float = 600.0, model_aliases: Sequence[str] = ("default",),
+                 views: Sequence[View] = (), url: str | None = None, time_scale: float = 600.0, model_aliases: Sequence[str] = ("default",),
                  maintenance_every: timedelta | None = None, max_rounds: int = 8, runtimes: int = 1) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
@@ -355,7 +355,8 @@ class Simulation:
         tool_copies = [t.with_body(self._tools[t.name]._run) for t in tools]
         action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
         with scaled(self._factor):
-            self.endpoint = Endpoint(list(workflows), actions=action_copies, tools=tool_copies, code_version="sim")
+            self.endpoint = Endpoint(list(workflows), actions=action_copies, tools=tool_copies, views=views,
+                                     code_version="sim")
             manifest = self.endpoint.manifest()
 
         base = url or os.environ.get("MZ_URL", DEFAULT_URL)
@@ -366,12 +367,12 @@ class Simulation:
         self.url = _url_for(base, self.db)
         self.conn = psycopg.connect(self.url, autocommit=True)
         exact_json(self.conn)
-        self._create_world(workflows)
+        self._create_world(manifest.views)
         deploy(self.conn, EngineSchema.from_manifests([manifest]))
         self.conn.execute("SET search_path = agents, public")
 
-        # One table per relation, with every column any workflow declares on it.
-        self._views = {v.relation: v for v in world_views(workflows)}
+        # One table per relation, with every column any view declares on it.
+        self._views = {v.relation: v for v in manifest.views}
         self._workflows = {w.name: w for w in workflows}
 
         self._client: Client | None = None
@@ -442,8 +443,8 @@ class Simulation:
         with self._transport._lock:
             self._transport.faults.append(_Fault(path, status, timeout, after_running, times))
 
-    def _create_world(self, workflows: Sequence[Workflow]) -> None:
-        for v in world_views(workflows):
+    def _create_world(self, views: Sequence[ViewDecl]) -> None:
+        for v in views:
             if "." in v.relation:
                 self.conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(v.relation.split('.')[0])}")
             cols = [c for c in v.columns if c != v.key]

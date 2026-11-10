@@ -21,6 +21,7 @@ from mz_agents.sdk import (
     Workflow,
     action,
     tool,
+    view,
 )
 
 CODE_VERSION = "2026-11-05.1"
@@ -66,11 +67,25 @@ class Tracking(BaseModel):
     status: str
 
 
+class Order(BaseModel):
+    total_cents: int
+    tracking_no: str | None
+
+
+class Payment(BaseModel):
+    refunded_cents: int
+    open_chargeback: bool
+
+
+class Policy(BaseModel):
+    auto_limit_cents: int
+
+
 wf = Workflow("order_exception")
 wf.cases("support.open_tickets", key="case_id", columns=("order_id", "customer_id", "channel", "body"))
-orders = wf.view("support.orders", key="order_id", columns=("total_cents", "tracking_no"))
-payments = wf.view("payments.payment_state", key="order_id", columns=("refunded_cents", "open_chargeback"))
-policy = wf.view("support.refund_policy", key=None, columns=("auto_limit_cents",))
+orders = view("support.orders", key="order_id", row=Order)
+payments = view("payments.payment_state", key="order_id", row=Payment)
+policy = view("support.refund_policy", key=None, row=Policy)
 
 # What the fake providers received, for endpoint tests.
 SENT: list[tuple[str, dict, str]] = []
@@ -155,4 +170,5 @@ async def reply(ctx: Ctx, remedy: Remedy) -> None:
     ctx.finish()
 
 
-ENDPOINT = Endpoint([wf], actions=[refund, send_email], tools=[track], code_version=CODE_VERSION)
+ENDPOINT = Endpoint([wf], actions=[refund, send_email], tools=[track], views=[orders, payments, policy],
+                    code_version=CODE_VERSION)

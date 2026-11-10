@@ -90,7 +90,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
     if request.code_version != endpoint.code_version:
         raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
 
-    ctx = Ctx(wf, step, request, wf.children(endpoint.workflows))
+    ctx = Ctx(wf, step, request, wf.children(endpoint.workflows), endpoint.views)
     status, output, error = "done", None, None
     try:
         result = step(ctx, _step_input(ctx, step))

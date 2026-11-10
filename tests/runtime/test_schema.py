@@ -25,7 +25,7 @@ def manifest(doc: dict | None = None) -> Manifest:
 def test_versions_merge_columns() -> None:
     b = blender()
     b["code_version"] = "v2"
-    b["workflows"][0]["views"][0]["columns"] = ["total_cents", "currency"]
+    b["views"][0]["columns"] = ["total_cents", "currency"]
     schema = EngineSchema.from_manifests([manifest(), manifest(b)])
     assert schema.relations["support.orders"].columns == ["total_cents", "tracking_no", "currency"]
 
@@ -36,7 +36,7 @@ def test_versions_must_agree_on_steps_and_keys() -> None:
     with pytest.raises(SchemaError, match="steps"):
         EngineSchema.from_manifests([manifest(), manifest(b)])
     c = blender()
-    c["workflows"][0]["views"][0]["key"] = "id"
+    c["views"][0]["key"] = "id"
     with pytest.raises(SchemaError, match="key"):
         EngineSchema.from_manifests([manifest(), manifest(c)])
 

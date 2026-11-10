@@ -106,7 +106,6 @@ class WorkflowDecl(_Model):
     check: CheckDecl | None = None
     revisit: RevisitDecl | None = None
     steps: Annotated[list[StepDecl], Field(min_length=1)]
-    views: list[ViewDecl] = []
     uses: WorkflowUses = WorkflowUses()
 
     @model_validator(mode="after")
@@ -131,7 +130,6 @@ class WorkflowDecl(_Model):
             frontier.extend(children.get(n, []))
         if reached != set(names):
             raise ValueError(f"workflow {self.name}: steps {sorted(set(names) - reached)} form a cycle")
-        _unique([v.relation for v in self.views], "view relation")
         if self.revisit is not None:
             want = f"revisit:{self.revisit.workflow}:{self.revisit.step}"
             if self.name != want or self.cases is not None or [s.name for s in self.steps] != [HANDLER_STEP]:
@@ -145,9 +143,6 @@ class WorkflowDecl(_Model):
 
     def step(self, name: str) -> StepDecl | None:
         return next((s for s in self.steps if s.name == name), None)
-
-    def view(self, relation: str) -> ViewDecl | None:
-        return next((v for v in self.views if v.relation == relation), None)
 
 
 class Idempotent(_Model):
@@ -224,12 +219,15 @@ class Manifest(_Model):
     sdk: SdkInfo
     code_version: Name
     workflows: list[WorkflowDecl]
+    views: list[ViewDecl] = Field(default=[], description="Every relation the workflows read, one entry per "
+                                  "relation with the union of the columns read, case relations included")
     actions: list[ActionDecl] = []
     tools: list[ToolDecl] = []
 
     @model_validator(mode="after")
     def _references_resolve(self) -> Manifest:
         _unique([w.name for w in self.workflows], "workflow")
+        _unique([v.relation for v in self.views], "view relation")
         _unique([a.name for a in self.actions], "action")
         _unique([t.name for t in self.tools], "tool")
         actions = {a.name for a in self.actions}
@@ -242,6 +240,11 @@ class Manifest(_Model):
                 if t not in tools:
                     raise ValueError(f"workflow {w.name} uses undeclared tool {t!r}")
         for w in self.workflows:
+            if w.cases is not None:
+                v = self.view(w.cases.relation)
+                if v is None or v.key != w.cases.key or not set(w.cases.columns) <= set(v.columns):
+                    raise ValueError(f"workflow {w.name}: case relation {w.cases.relation} is not in views "
+                                     f"with key {w.cases.key!r} and its columns")
             if w.check is not None and w.check.action not in actions:
                 raise ValueError(f"check workflow {w.name} names undeclared action {w.check.action!r}")
         return self
@@ -251,6 +254,9 @@ class Manifest(_Model):
 
     def action(self, name: str) -> ActionDecl | None:
         return next((a for a in self.actions if a.name == name), None)
+
+    def view(self, relation: str) -> ViewDecl | None:
+        return next((v for v in self.views if v.relation == relation), None)
 
     def tool(self, name: str) -> ToolDecl | None:
         return next((t for t in self.tools if t.name == name), None)

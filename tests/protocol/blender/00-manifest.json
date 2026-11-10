@@ -34,31 +34,6 @@
             "after": "resolve"
           }
         ],
-        "views": [
-          {
-            "relation": "support.orders",
-            "key": "order_id",
-            "columns": [
-              "total_cents",
-              "tracking_no"
-            ]
-          },
-          {
-            "relation": "payments.payment_state",
-            "key": "order_id",
-            "columns": [
-              "refunded_cents",
-              "open_chargeback"
-            ]
-          },
-          {
-            "relation": "support.refund_policy",
-            "key": null,
-            "columns": [
-              "auto_limit_cents"
-            ]
-          }
-        ],
         "uses": {
           "actions": [
             "payments.refund",
@@ -68,6 +43,41 @@
             "carrier.track"
           ]
         }
+      }
+    ],
+    "views": [
+      {
+        "relation": "support.orders",
+        "key": "order_id",
+        "columns": [
+          "total_cents",
+          "tracking_no"
+        ]
+      },
+      {
+        "relation": "payments.payment_state",
+        "key": "order_id",
+        "columns": [
+          "refunded_cents",
+          "open_chargeback"
+        ]
+      },
+      {
+        "relation": "support.refund_policy",
+        "key": null,
+        "columns": [
+          "auto_limit_cents"
+        ]
+      },
+      {
+        "relation": "support.open_tickets",
+        "key": "case_id",
+        "columns": [
+          "order_id",
+          "customer_id",
+          "channel",
+          "body"
+        ]
       }
     ],
     "actions": [

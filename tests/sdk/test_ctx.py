@@ -33,10 +33,10 @@ from mz_agents.sdk import (
     Endpoint,
     Idempotent,
     UsageError,
-    View,
     Workflow,
     action,
     tool,
+    view,
 )
 from mz_agents.sdk.ctx import model_request
 from mz_agents.sdk.invoke import handle_invoke, run_act
@@ -50,8 +50,17 @@ class Args(BaseModel):
     n: int
 
 
-THINGS = View("s.things", "id", ("a", "b"))
-FLAGS = View("s.flags", "on", ("note",))
+class Thing(BaseModel):
+    a: Any = None
+    b: Any = None
+
+
+class Flag(BaseModel):
+    note: Any = None
+
+
+THINGS = view("s.things", key="id", row=Thing)
+FLAGS = view("s.flags", key="on", row=Flag)
 
 
 @action("act.do", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
@@ -75,8 +84,6 @@ def build(root: Any) -> Endpoint:
     """An endpoint serving workflow `w` (started cases, two views, `root` as its
     only step) and child-only workflow `kid`."""
     wf = Workflow("w")
-    wf.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
-    wf.view(FLAGS.relation, key=FLAGS.key, columns=FLAGS.columns)
     wf.step(root)
 
     kid = Workflow("kid")
@@ -85,7 +92,7 @@ def build(root: Any) -> Endpoint:
     async def only(ctx: Ctx, inp: Any) -> Any:
         return inp
 
-    return Endpoint([wf, kid], actions=[do, done], tools=[look], code_version=CODE)
+    return Endpoint([wf, kid], actions=[do, done], tools=[look], views=[THINGS, FLAGS], code_version=CODE)
 
 
 def invoke(endpoint: Endpoint, step: str = "root", *, values: dict | None = None, absent: list[str] = (),
@@ -181,7 +188,7 @@ def test_read_projection_and_absence() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         row = ctx.read(THINGS, "k1", fields=("a",))
         seen["a"] = row.a
-        with pytest.raises(AttributeError, match="was not read"):
+        with pytest.raises(AttributeError):
             row.b  # noqa: B018
         seen["missing"] = ctx.read(THINGS, "k2", fields=("a",))
         return None
@@ -478,8 +485,16 @@ class Ship(BaseModel):
     id: str
 
 
-SHIP_A = View("s.ship", "id", ("carrier_ref",))
-SHIP_B = View("s.ship", "id", ("eta",))
+class ShipRef(BaseModel):
+    carrier_ref: str | None = None
+
+
+class ShipEta(BaseModel):
+    eta: str | None = None
+
+
+SHIP_A = view("s.ship", key="id", row=ShipRef)
+SHIP_B = view("s.ship", key="id", row=ShipEta)
 
 
 def _shared_relation_endpoint() -> Endpoint:
@@ -492,11 +507,9 @@ def _shared_relation_endpoint() -> Endpoint:
         return row is None or row.carrier_ref is None
 
     w1, w2 = Workflow("w1"), Workflow("w2")
-    w1.view(SHIP_A.relation, key=SHIP_A.key, columns=SHIP_A.columns)
-    w2.view(SHIP_B.relation, key=SHIP_B.key, columns=SHIP_B.columns)
     for w in (w1, w2):
         w.step(lambda ctx, inp: None)
-    return Endpoint([w1, w2], actions=[send], code_version=CODE)
+    return Endpoint([w1, w2], actions=[send], views=[SHIP_A, SHIP_B], code_version=CODE)
 
 
 def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
@@ -519,44 +532,54 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
     assert run({}, absent=[ref]).output is True
 
 
-def test_a_read_must_match_the_declared_key_and_columns() -> None:
-    wf = Workflow("w")
-    wf.view(THINGS.relation, key=THINGS.key, columns=THINGS.columns)
-    for bad, message in ((View("s.things", "other", ("a",)), "keyed by"), (View("s.things", "id", ("zzz",)), "not declared")):
-        def make(bad: View = bad) -> Any:
-            async def root(ctx: Ctx, inp: Any) -> Any:
-                return ctx.read(bad, "k1")
-            return root
-        res = invoke(build(make()))
-        assert res.status == "failed" and message in res.error.message
+def test_unregistered_view_raises() -> None:
+    stranger = view("s.things", key="id", row=Flag)
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return ctx.read(stranger, "k1")
+
+    res = invoke(build(root))
+    assert res.status == "failed" and res.error.type == "UsageError" and "not registered" in res.error.message
 
 
-def test_a_relation_has_one_key_across_workflows() -> None:
-    w1, w2 = Workflow("w1"), Workflow("w2")
-    w1.view("s.t", key="a", columns=("x",))
-    w2.view("s.t", key="b", columns=("x",))
+def test_a_relation_has_one_key_across_views() -> None:
+    w = Workflow("w")
+    w.step(lambda ctx, inp: None)
     with pytest.raises(UsageError, match="one key"):
-        Endpoint([w1, w2], code_version=CODE)
+        Endpoint([w], views=[view("s.t", key="a", row=Thing), view("s.t", key="b", row=Flag)], code_version=CODE)
+
+
+def test_view_row_must_be_a_model() -> None:
+    with pytest.raises(UsageError, match="pydantic model"):
+        view("s.t", key="a", row=dict)  # type: ignore[type-var]
 
 
 # --- the Python API ------------------------------------------------------------------
 
 
-class Thing(BaseModel):
-    a: int
-    b: str | None = None
-
-
-def test_read_into_a_model_and_rows_are_mappings() -> None:
+def test_read_returns_model() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        thing = ctx.read(THINGS, "k1", into=Thing)
-        row = ctx.read(THINGS, "k1")
-        assert isinstance(thing, Thing) and dict(row) == {"a": 7, "b": None} and row["a"] == row.a == 7
+        thing = ctx.read(THINGS, "k1")
+        part = ctx.read(THINGS, "k1", fields=("a",))
+        assert isinstance(thing, Thing) and (thing.a, thing.b) == (7, None)
+        assert isinstance(part, Thing) and part.a == 7
+        with pytest.raises(AttributeError):
+            part.b  # noqa: B018
         return thing.a
 
     a, b = row_key("s.things", "k1", "a"), row_key("s.things", "k1", "b")
     res = invoke(build(root), values={a: 7}, absent=[b])
     assert res.status == "done" and res.output == 7 and {a, b} <= set(keys(res))
+
+
+def test_get_suspends_when_absent() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return ctx.get(THINGS, "k1", fields=("a",)).a
+
+    a = row_key("s.things", "k1", "a")
+    res = invoke(build(root), absent=[a])
+    assert res.status == "pending" and a in keys(res)
+    assert invoke(build(root), values={a: 3}).output == 3
 
 
 def test_a_pending_that_is_never_awaited_fails_the_run() -> None:

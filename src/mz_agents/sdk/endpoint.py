@@ -1,6 +1,6 @@
 """The SDK endpoint: an HTTP service hosting workflow code.
 
-    endpoint = Endpoint([wf], actions=[refund], tools=[track], code_version="v1")
+    endpoint = Endpoint([wf], actions=[refund], tools=[track], views=[orders], code_version="v1")
     serve(endpoint, port=8765)
 
 It never connects to Materialize: the runtime calls it. `GET /manifest` returns
@@ -35,7 +35,7 @@ from mz_agents.protocol.models import (
     SdkInfo,
     ToolRequest,
 )
-from mz_agents.sdk.declarations import Action, Tool, Workflow
+from mz_agents.sdk.declarations import Action, Tool, View, Workflow
 from mz_agents.sdk.virtual import check_workflows, handler_workflows, world_views
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 from mz_agents.sdk.timescale import scale
@@ -49,9 +49,9 @@ def _sdk_version() -> str:
 
 
 class Endpoint:
-    """The workflows, actions and tools one code version serves.
+    """The workflows, actions, tools and views one code version serves.
 
-    Every action and tool a workflow uses must be listed here. `code_version`
+    Every action, tool and view a workflow uses must be listed here. `code_version`
     names this build of the code: the runtime records it on every run, and the
     endpoint refuses invocations for any other version. Change it whenever
     workflow behavior changes. With `secret`, requests must carry `Authorization: Bearer
@@ -63,16 +63,17 @@ class Endpoint:
     """
 
     def __init__(self, workflows: Sequence[Workflow], *, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
-                 code_version: str, secret: str | None = None) -> None:
+                 views: Sequence[View] = (), code_version: str, secret: str | None = None) -> None:
         self.workflows = list(workflows)
         self.actions = list(actions)
-        # Raises at startup, not in a check, if two workflows key a relation differently.
-        views = world_views(self.workflows)
+        self.views = list(dict.fromkeys(views))
+        # Raises at startup, not on the first read, if two views key a relation differently.
+        self.relations = world_views(self.views, self.workflows)
         self.tools = list(tools)
         # By name. The first declaration of a name wins.
         self._actions = {a.name: a for a in reversed(self.actions)}
         self._tools = {t.name: t for t in reversed(self.tools)}
-        self.check_workflows = [c for a in self.actions for c in check_workflows(a, views)]
+        self.check_workflows = [c for a in self.actions for c in check_workflows(a)]
         self.check_workflows += [h for w in self.workflows for h in handler_workflows(w, self._actions)]
         self._workflows = {w.name: w for w in reversed([*self.workflows, *self.check_workflows])}
         self.code_version = code_version
@@ -108,6 +109,7 @@ class Endpoint:
                 code_version=self.code_version,
                 workflows=[w.decl(actions=self.actions, tools=self.tools, served=self.workflows)
                            for w in [*self.workflows, *self.check_workflows]],
+                views=self.relations,
                 actions=[a.decl() for a in self.actions],
                 tools=[t.decl() for t in self.tools],
             )
