@@ -120,3 +120,25 @@ def test_pauses_match_by_workflow_and_action(engine: Engine, ns: str) -> None:
             assert not admissible(engine, eid)
     finally:
         engine.execute("DELETE FROM pauses")
+
+
+def test_stale_version_releases_when_another_effect_holds_the_key(engine: Engine, ns: str) -> None:
+    """A task holding a stale row for a version whose key another effect already
+    holds reserves, finds the holder on recheck, and releases without acting."""
+    case, order, first = refund_case(engine, ns)
+    decide(engine, case, order, first)
+    assert len(admit(engine, eligible_row(engine, first["effect_id"]))) == 1
+    second = refund(order, hexid(case, "second"), amount=3000)
+    decide(engine, case, order, second, version=2)
+    stale = (second["effect_id"], second["action"], second["key"], json.dumps(second["args"]), WF, None)
+    assert admit(engine, stale) == []
+    assert outbox_states(engine, second["effect_id"]) == ["admitted", "released"]
+
+
+def test_two_runtimes_reserving_one_effect_act_once(engine: Engine, ns: str) -> None:
+    """Two runtimes reserve the same effect at once. At most one goes on to act."""
+    for name in ("a", "b", "c", "d"):
+        case, order, eff = refund_case(engine, ns, name)
+        decide(engine, case, order, eff)
+        row = eligible_row(engine, eff["effect_id"])
+        assert len(admit(engine, row, row, owners=("one", "two"))) <= 1

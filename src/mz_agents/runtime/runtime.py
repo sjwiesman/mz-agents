@@ -6,7 +6,9 @@
     sealing      -> Sealer   (seal a case whose finishing run still holds)
 
 It decides nothing. Materialize's views decide, and the runtime moves rows between
-them and the endpoints. Only one runtime may run against an engine at a time.
+them and the endpoints. Several runtimes may run against one engine: each has
+its own `owner`, and effects and seals are reserved and rechecked so that each
+is admitted or sealed once.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ class RuntimeConfig:
 
 class Runtime:
     """Runs the loops until one of them fails. `started` is set once every watcher has its first snapshot.
-    `owner` is a fresh ID for this runtime, written on the seal rows it writes."""
+    `owner` is a fresh ID for this runtime, written on the outbox and seal rows it writes."""
 
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
@@ -74,7 +76,7 @@ class Runtime:
         await self.registry.load()
         if cfg.deploy:
             await self._deploy()
-        effects = Effects(self.pool, self.registry)
+        effects = Effects(self.pool, self.registry, self.owner)
         await effects.recover()
         sealer = Sealer(self.pool, self.owner)
         await sealer.recover()
@@ -91,7 +93,9 @@ class Runtime:
         queues = [
             WorkQueue("invoke", due, lambda r: r[:3], invoker.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("call", calls, lambda r: r[1], caller.handle, db=self.db, concurrency=cfg.concurrency),
-            WorkQueue("effect", eligible, lambda r: r[0], effects.handle, db=self.db, concurrency=cfg.concurrency),
+            # One task per (action, key): versions of one key are never admitted concurrently.
+            WorkQueue("effect", eligible, lambda r: (r[1], r[2]), effects.handle, db=self.db,
+                      concurrency=cfg.concurrency),
             WorkQueue("seal", sealing, lambda r: r[:2], sealer.handle, db=self.db, concurrency=cfg.concurrency),
         ]
         watchers = (due, calls, eligible, sealing)

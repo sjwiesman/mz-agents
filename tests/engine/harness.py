@@ -24,7 +24,7 @@ from mz_agents.protocol import Manifest, wire
 from mz_agents.protocol.keys import row_key
 from mz_agents.runtime.db import Database, Pool
 from mz_agents.runtime.deploy import deploy
-from mz_agents.runtime.effects import Effects
+from mz_agents.runtime.effects import Effects, _effect
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import statements
@@ -258,9 +258,10 @@ def eligible_row(e: Engine, eid: str) -> tuple:
     return row
 
 
-def admit(e: Engine, *rows: tuple) -> list[dict]:
-    """Runs Effects.handle on `rows` concurrently against an endpoint that answers every /act with ok.
-    Returns the /act requests it received."""
+def admit(e: Engine, *rows: tuple, owners: tuple[str, ...] = ()) -> list[dict]:
+    """Reserves, rechecks and executes `rows` concurrently, as given, against an endpoint that answers
+    every /act with ok. Row i is admitted by the runtime `owners[i]`, default one runtime for all. Returns
+    the /act requests it received."""
     acts: list[dict] = []
     served = manifest().model_dump(mode="json", by_alias=True)
 
@@ -275,8 +276,14 @@ def admit(e: Engine, *rows: tuple) -> list[dict]:
         pool = Pool(Database(e.url, e.schema), size=len(rows))
         try:
             await registry.load()
-            effects = Effects(pool, registry)
-            await asyncio.gather(*(effects.handle(r) for r in rows))
+            names = owners or ("harness",) * len(rows)
+            runtimes = {o: Effects(pool, registry, o) for o in names}
+
+            async def one(owner: str, row: tuple) -> None:
+                async with pool.connection() as conn:
+                    await runtimes[owner]._admit(conn, _effect(row))
+
+            await asyncio.gather(*(one(o, r) for o, r in zip(names, rows)))
         finally:
             await pool.close()
             await registry.close()

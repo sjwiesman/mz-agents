@@ -7,7 +7,8 @@ serializability sees every invalidation committed before the reservation. If the
 run of its step and still valid, write `sealed` with its output, which finishes the case. Otherwise write
 `released`, and the case runs on.
 
-This assumes one runtime per engine schema. Concurrent sealers could both win a recheck.
+Several runtimes may try to seal one case at once. A `sealed` row is final: a later `released` from another
+runtime does not reopen the case.
 """
 
 from __future__ import annotations

@@ -1,21 +1,44 @@
 -- Which cases exist, their ancestry, and each (case, step)'s latest run and the
 -- intents it declared.
 
--- The newest outbox row per effect. Rows written in the same millisecond are
--- ordered by how far along the lifecycle their state is, `compensated` last.
-CREATE VIEW effect_state AS
-SELECT DISTINCT ON (effect_id) *
+-- The newest outbox row per (effect, owner): what each runtime last wrote about
+-- an effect. Rows written at the same time are ordered by how far along the
+-- lifecycle their state is, `compensated` last.
+CREATE VIEW outbox_heads AS
+SELECT DISTINCT ON (effect_id, owner) *
 FROM outbox
-ORDER BY effect_id, at DESC,
+ORDER BY effect_id, owner, at DESC,
          CASE state WHEN 'admitted' THEN 0 WHEN 'released' THEN 1 WHEN 'attempting' THEN 2
                     WHEN 'compensated' THEN 4 ELSE 3 END DESC;
 
--- The newest seal row per (case, scope). Rows written in the same millisecond
--- are ordered by how far along their state is.
+-- Each effect's state: the newest head that is not `released`, else the newest
+-- head. One runtime releasing its reservation leaves another runtime's
+-- reservation or attempt in force.
+CREATE VIEW effect_state AS
+SELECT DISTINCT ON (effect_id) *
+FROM outbox_heads
+ORDER BY effect_id, state = 'released', at DESC,
+         CASE state WHEN 'admitted' THEN 0 WHEN 'attempting' THEN 2 WHEN 'compensated' THEN 4 ELSE 3 END DESC;
+
+-- Every runtime that reserves or holds each (action, key): its head for an
+-- effect, unless that head is `released` or the effect was compensated. The
+-- admission recheck reads it: a reservation stands only when no other effect,
+-- and no other runtime, appears here for its key.
+CREATE VIEW key_holders AS
+SELECT h.action, h.key, h.effect_id, h.owner, h.state, h.at
+FROM outbox_heads h
+WHERE h.state NOT IN ('released', 'compensated')
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = h.effect_id AND s.state = 'compensated');
+
+CREATE INDEX key_holders_action_key ON key_holders (action, key);
+
+-- The newest seal row per (case, scope). A `sealed` row is final: no later
+-- row of any runtime replaces it. Other rows written at the same time are
+-- ordered by how far along their state is.
 CREATE VIEW seal_state AS
 SELECT DISTINCT ON (workflow, case_id, scope) *
 FROM seals
-ORDER BY workflow, case_id, scope, at DESC, CASE state WHEN 'reserved' THEN 0 ELSE 1 END DESC;
+ORDER BY workflow, case_id, scope, state = 'sealed' DESC, at DESC, CASE state WHEN 'reserved' THEN 0 ELSE 1 END DESC;
 
 CREATE INDEX seal_state_case ON seal_state (workflow, case_id);
 

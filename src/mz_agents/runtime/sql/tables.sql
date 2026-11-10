@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS events (workflow text, case_id text, name text, paylo
 -- compensated. `admitted` is a reservation until the runtime's recheck passes,
 -- and `released` withdraws it and frees the key. `compensated` is written for an
 -- effect when the effect that `compensates` it confirms, and frees its key too.
+-- `owner` is the runtime that wrote the row. A `released` row ends only the
+-- reservation of its own owner.
 CREATE TABLE IF NOT EXISTS outbox (
     workflow     text,
     effect_id    text,
@@ -76,6 +78,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     error        text,
     result       jsonb,         -- confirmed and compensated: what the action body returned
     compensates  text,          -- the effect ID this effect undoes, on every row of a compensating effect
+    owner        text,
     at           mz_timestamp,
     code_version text
 );

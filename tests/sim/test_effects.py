@@ -325,3 +325,29 @@ def test_numerics_keep_every_digit(sim: Simulation) -> None:
     assert set(SEEN) == {Decimal("12345678901234567.01")} and all(isinstance(b, Decimal) for b in SEEN)
     assert sim.client.conn.execute("SELECT val FROM current WHERE key = 'row:s.ledger/acct/balance'"
                                    ).fetchone()["val"] == Decimal("12345678901234567.01")
+
+
+twin = Workflow("twin")
+
+
+@action("t.twin", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
+def twin_act(args: Args, idempotency_key: str) -> None: ...
+
+
+@twin.step
+async def twin_go(ctx: Ctx, inp: dict) -> str:
+    await ctx.act(twin_act, Args(id=ctx.key))
+    ctx.finish()
+    return "ok"
+
+
+def test_two_runtimes_admit_once(mz: str) -> None:
+    """Two runtimes on one engine each see every effect eligible. Each effect is
+    executed once."""
+    with Simulation(twin, actions=[twin_act], runtimes=2) as sim:
+        for i in range(8):
+            sim.start(twin, f"t{i}", {})
+        sim.settle(timedelta(seconds=90))  # Eight subscriptions on a loaded emulator.
+        ids = [a.id for a in sim.action(twin_act).calls()]
+        assert sorted(ids) == [f"t{i}" for i in range(8)]
+        assert all(sim.result(twin, f"t{i}").output == "ok" for i in range(8))

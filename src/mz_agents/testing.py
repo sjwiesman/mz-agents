@@ -320,16 +320,19 @@ class Simulation:
 
     `maintenance_every` runs the engine's maintenance deletes on that schedule
     (real time, not scaled). By default maintenance does not run. `max_rounds`
-    bounds the rounds of one invocation, as in RuntimeConfig.
+    bounds the rounds of one invocation, as in RuntimeConfig. `runtimes` runs
+    that many runtimes against the one engine, each with its own owner, as
+    during a rolling deploy.
     """
 
     def __init__(self, *workflows: Workflow, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
                  url: str | None = None, time_scale: float = 1 / 600, model_aliases: Sequence[str] = ("default",),
-                 maintenance_every: timedelta | None = None, max_rounds: int = 8) -> None:
+                 maintenance_every: timedelta | None = None, max_rounds: int = 8, runtimes: int = 1) -> None:
         self.time_scale = time_scale
         self._model_aliases = tuple(model_aliases)
         self._maintenance_every = maintenance_every
         self._max_rounds = max_rounds
+        self._runtime_count = runtimes
         self._lock = threading.Lock()
         self.model = ModelScript()
         self._tools = {t.name: ToolScript(t) for t in tools}
@@ -366,33 +369,36 @@ class Simulation:
         self._start_runtime()
 
     def _start_runtime(self) -> None:
-        self.runtime = Runtime(RuntimeConfig(
+        self.runtimes = [Runtime(RuntimeConfig(
             url=self.url, maintenance_every=self._maintenance_every, max_rounds=self._max_rounds,
             endpoints=[EndpointClient("http://sim", transport=self._transport)],
             models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
-        ))
-        self._task: asyncio.Task = asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result()
+        )) for _ in range(self._runtime_count)]
+        self.runtime = self.runtimes[0]
+        self._tasks: list[asyncio.Task] = asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result()
         deadline = time.monotonic() + 30
-        while not self.runtime.started.is_set():
+        while not all(r.started.is_set() for r in self.runtimes):
             self._raise_if_dead()
             if time.monotonic() > deadline:
                 raise TimeoutError("the runtime did not start")
             time.sleep(0.05)
 
-    async def _spawn(self) -> asyncio.Task:
-        return asyncio.create_task(self._run_scaled())
+    async def _spawn(self) -> list[asyncio.Task]:
+        return [asyncio.create_task(self._run_scaled(r)) for r in self.runtimes]
 
     def _raise_if_dead(self) -> None:
-        if self._task.done() and not self._task.cancelled() and (e := self._task.exception()) is not None:
-            raise e
+        for task in self._tasks:
+            if task.done() and not task.cancelled() and (e := task.exception()) is not None:
+                raise e
 
     async def _stop(self) -> None:
-        self._task.cancel()
-        await asyncio.gather(self._task, return_exceptions=True)
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    async def _run_scaled(self) -> None:
+    async def _run_scaled(self, runtime: Runtime) -> None:
         with scaled(self.time_scale):
-            await self.runtime.run()
+            await runtime.run()
 
     @property
     def client(self) -> Client:
@@ -501,10 +507,10 @@ class Simulation:
             "SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true")[0][0])
 
     async def _caught_up(self, t: int) -> bool:
-        return all(w.frontier > t for w in self.runtime.watchers)
+        return all(w.frontier > t for r in self.runtimes for w in r.watchers)
 
     async def _busy(self) -> bool:
-        return self.runtime.busy()
+        return any(r.busy() for r in self.runtimes)
 
     def advance(self, by: timedelta) -> None:
         """Lets `by` pass, scaled by `time_scale`, then settles. Use it to get past
