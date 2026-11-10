@@ -21,7 +21,7 @@ import inspect
 import math
 import os
 import sys
-from collections.abc import Collection, Generator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
@@ -71,9 +71,11 @@ from mz_agents.sdk.errors import (
     EffectUnknownError,
     ModelError,
     NeedKeys,
+    SignalTimeoutError,
     StepInputChangedError,
     Suspend,
     ToolError,
+    ToolTimeoutError,
     UsageError,
 )
 from mz_agents.sdk.jsonable import fields_of, from_json, json_schema, normalize_world, to_identity_json, to_json
@@ -197,18 +199,24 @@ def _timed_out(val: Any) -> bool:
 
 class _Call(Pending[Any]):
     def __init__(self, ctx: Ctx, what: str, request: ModelCallRequest | ToolCallRequest, output: Any,
-                 error: type[Exception], key: str | None = None) -> None:
+                 error: type[Exception], key: str | None = None, timeout: timedelta | None = None) -> None:
         super().__init__(ctx, what)
         self.request = request
         self.output = output
         self.error = error
         self.key = key
+        self.timeout = timeout
 
     def _resolve(self, ctx: Ctx) -> Any:
         fp = digest = call_fingerprint(ctx.workflow.name, ctx.key, self.request)
         if self.key is not None:
             fp = keyed_call_fingerprint(ctx.workflow.name, ctx.key, self.key)
-        val = ctx._get(result_key(fp))
+        if self.timeout is None:
+            val = ctx._get(result_key(fp))
+        else:
+            val = ctx._get_race(f"call:{fp}", result_key(fp), self.timeout)
+            if _timed_out(val):
+                raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
         if val is _ABSENT:
             # Only an unanswered call is emitted: an answered one is already in the ledger.
             if ctx._recording:
@@ -302,6 +310,43 @@ class _Sleep(Pending[None]):
             fire_at = ctx._timers.get(key, ctx._read_at + ms(self.duration))
         if ctx._get(key, fire_at=fire_at) is _ABSENT:
             raise Suspend()
+
+
+class _Until(Pending[Any]):
+    def __init__(self, ctx: Ctx, view: View[Any], key: Any, predicate: Any, timeout: timedelta | None,
+                 name: str | None) -> None:
+        super().__init__(ctx, "ctx.until")
+        self.view, self.key, self.predicate, self.timeout = view, key, predicate, timeout
+        self.name = name if name is not None else f"{view.relation}:{row_id_text(key)}"
+
+    def _resolve(self, ctx: Ctx) -> Any:
+        row = ctx.read(self.view, self.key)
+        if row is not None and self.predicate(row):
+            return row
+        if self.timeout is None:
+            raise Suspend()
+        key = after_key(ctx.workflow.name, ctx.key, RUN_STEP, f"until:{self.name}")
+        if ctx._get(key, fire_at=ctx._timers.get(key, ctx._read_at + ms(self.timeout))) is _ABSENT:
+            raise Suspend()
+        return None
+
+
+class _Signal(Pending[Any]):
+    def __init__(self, ctx: Ctx, name: str, timeout: timedelta | None) -> None:
+        super().__init__(ctx, "ctx.signal")
+        self.name, self.timeout = name, timeout
+
+    def _resolve(self, ctx: Ctx) -> Any:
+        key = events_key(ctx.workflow.name, ctx.key, self.name)
+        if self.timeout is None:
+            val = ctx._get(key)
+        else:
+            val = ctx._get_race(f"signal:{self.name}", key, self.timeout)
+            if _timed_out(val):
+                raise SignalTimeoutError(self.name, self.timeout)
+        if val is _ABSENT:
+            raise Suspend()
+        return val[0]
 
 
 class _Child(Pending[Any]):
@@ -510,6 +555,12 @@ class Ctx:
         self._entered: Iteration[Any, Any] | None = None
         self._each_names: set[str] = set()
         self._input_json: Any = None
+        # Reads made while not recording, in scope mode before the target
+        # iteration. Recorded when the run ends without reaching it.
+        self._outer_reads: dict[str, Read] = {}
+        # Whether a `keep_open` timer has not fired: a done run then does not
+        # finish its case.
+        self._open = False
 
     def _probe(self, keys: Sequence[str]) -> list[Any]:
         """Values of `keys` (or _ABSENT), recording each read. Raises NeedKeys
@@ -518,15 +569,14 @@ class Ctx:
         if unknown:
             raise NeedKeys(unknown)
         for k in keys:
-            if self._recording:
-                self._reads.setdefault(k, Read(key=k))
+            (self._reads if self._recording else self._outer_reads).setdefault(k, Read(key=k))
         return [self._values[k] if k in self._values else _ABSENT for k in keys]
 
     def _get(self, key: str, *, fire_at: int | None = None, ref: str | None = None) -> Any:
         if key not in self._values and key not in self._absent:
             raise NeedKeys([key])
-        if self._recording:
-            self._reads.setdefault(key, Read(key=key, fire_at=fire_at, ref=ref))
+        (self._reads if self._recording else self._outer_reads).setdefault(
+            key, Read(key=key, fire_at=fire_at, ref=ref))
         return self._values.get(key, _ABSENT)
 
     def _begin_scope(self, inp: dict[str, Any]) -> None:
@@ -689,7 +739,8 @@ class Ctx:
         req = model_request(prompt, output=output, model=model, model_version=version, params=params, salt=salt)
         return _Call(self, "ctx.model", req, output, ModelError, key)
 
-    def tool(self, tool: Tool[..., T], *args: Any, fresh_for: timedelta | None = None) -> Pending[T]:
+    def tool(self, tool: Tool[..., T], *args: Any, fresh_for: timedelta | None = None,
+             timeout: timedelta | None = None) -> Pending[T]:
         """Calls a declared tool with positional `args`. Await it for the result,
         validated into the tool's return annotation.
 
@@ -702,11 +753,14 @@ class Ctx:
             tracking = await ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10))
 
         Awaiting raises ToolError if the recorded answer is an error (the body
-        raised PermanentError, or failed on every retry)."""
+        raised PermanentError, or failed on every retry). With `timeout`, it
+        raises ToolTimeoutError (a ToolError) if no answer is recorded by then.
+        The deadline is fixed when the body first awaits the call, and an
+        answer recorded after it is ignored."""
         self._no_check("call a tool")
         req = ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=[to_identity_json(a) for a in args],
                               fresh_for_ms=None if fresh_for is None else ms(fresh_for))
-        return _Call(self, "ctx.tool", req, tool.result_type, ToolError)
+        return _Call(self, f"ctx.tool({tool.name})", req, tool.result_type, ToolError, timeout=timeout)
 
     def approval(self, name: str, *, show: Any, material: Sequence[str] | None = None, queue: str = "default",
                  timeout: timedelta | None = None) -> Pending[Decision]:
@@ -783,7 +837,13 @@ class Ctx:
         The loop body runs once per iteration, as the iteration's own case: it
         runs this body again from the top, and records only what the loop body
         does in that iteration. Code outside the loop may read freely, but what
-        it reads does not re-run an iteration. Inside an iteration, `ctx.key` is
+        it reads does not re-run an iteration, and an iteration's run fetches
+        those reads again every time it runs. So keep code before the loop cheap
+        and deterministic, reaching the loop with the same items on every run,
+        and make decisions inside the loop. An iteration's run that waits or
+        fails before reaching the loop records what that code read, and runs
+        again when it changes. One that returns before reaching the loop fails
+        with UsageError. Inside an iteration, `ctx.key` is
         the iteration's case ID, `<case>/<name>/<index>`. An iteration whose item
         or incoming state differs from the one it ran on raises
         StepInputChangedError, so feed it append-only items such as events.
@@ -873,6 +933,73 @@ class Ctx:
         deadline. Raises UsageError for a naive datetime."""
         self._no_check("sleep")
         return _Sleep(self, name, when, None)
+
+    def keep_open(self, duration: timedelta | None = None, *, until: datetime | None = None,
+                  name: str = "watch") -> None:
+        """Keeps the case reactive after the body returns, until `duration` has
+        passed since the first run that called this, or until the aware datetime
+        `until`. Returning then does not end the case: the returned value is
+        what the case currently decides, and a change to anything the body read
+        re-runs it. The deadline is a timer named `name`. Once it fires, the
+        body runs once more, and returning ends the case.
+
+            ctx.keep_open(timedelta(days=120))
+            if ctx.get(payments, t.order_id).open_chargeback:
+                return "chargeback"   # a refund an earlier run made is now unwanted
+
+        Each run that returns withdraws what it no longer declares, so a body
+        that changes its mind should return rather than wait: a run that is
+        waiting or failed holds everything earlier runs declared. Re-runs do not
+        move a `duration` deadline. An `until` deadline moves with the data it
+        is computed from, as `sleep_until` does.
+
+        Raises UsageError with neither or both of `duration` and `until`, with a
+        naive `until`, or when called in a step, an iteration, a check or a
+        handler."""
+        if (duration is None) == (until is None):
+            raise UsageError("keep_open takes a duration or until=, exactly one of them")
+        if not self._recording:
+            return  # Code outside the loop, in an iteration's own run.
+        if self.workflow is not self.workflow.origin or not self.workflow.seals:
+            raise UsageError("ctx.keep_open runs only in a workflow body, not in a step, an iteration, a check "
+                             "or a handler")
+        key = after_key(self.workflow.name, self.key, RUN_STEP, f"keep_open:{name}")
+        fire_at = ms_of(until) if until is not None else self._timers.get(key, self._read_at + ms(duration))
+        if self._get(key, fire_at=fire_at) is _ABSENT:
+            self._open = True
+
+    def until(self, view: View[T], key: Any, predicate: Callable[[T], bool], *,
+              timeout: timedelta | None = None, name: str | None = None) -> Pending[T | None]:
+        """Waits until the row `key` of `view` exists and `predicate(row)` holds.
+        Await it for the row. With `timeout`, it returns None once the
+        deadline passes first. The deadline is fixed when the body first waits,
+        as with `sleep`, and is named `name`, by default after the view and key.
+
+            shipped = await ctx.until(orders, o.order_id, lambda r: r.tracking_no is not None,
+                                      timeout=timedelta(days=2))
+            if shipped is None:
+                return "late"
+
+        The row is read on every run, so a later run returns the row as soon as
+        the predicate holds, even after a timeout returned None."""
+        self._no_check("wait")
+        return _Until(self, view, key, predicate, timeout, name)
+
+    def signal(self, name: str, *, timeout: timedelta | None = None) -> Pending[Any]:
+        """Waits for the first event `name` sent to the case (`Client.send`), and
+        returns its payload. With `timeout`, it raises SignalTimeoutError if no
+        such event arrived by then. The deadline is fixed when the body first
+        waits, and an event sent after it is ignored, so a timed-out signal stays
+        timed out.
+
+            try:
+                answer = await ctx.signal("customer_reply", timeout=timedelta(days=3))
+            except SignalTimeoutError:
+                return "closed without reply"
+
+        Use `events` to see every event of a name."""
+        self._no_check("wait")
+        return _Signal(self, name, timeout)
 
     def act(self, action: Action[A, R], args: A | Mapping[str, Any], *,
             timeout: timedelta | None = None, reissue: EffectFailedError | None = None,

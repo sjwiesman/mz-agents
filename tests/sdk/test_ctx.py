@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import ActRequest, Child, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
+from mz_agents.protocol import ActRequest, Child, InvokeRequest, InvokeResponse, Snapshot, ToolCallRequest, verify_invoke
 from mz_agents.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
@@ -776,3 +776,121 @@ def test_each_name_reached_twice_fails() -> None:
                 pass
 
     assert invoke(_looping(root)).error.type == "UsageError"
+
+
+# --- keep_open, until, signal and timeouts -----------------------------------------
+
+
+def test_keep_open_holds_finish_until_its_timer_fires() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.keep_open(timedelta(days=1))
+        return "decided"
+
+    ep = build(root)
+    k = after_key("w", "c1", "run", "keep_open:watch")
+    open_ = invoke(ep, absent=[k])
+    assert (open_.status, open_.output, open_.finished) == ("done", "decided", False)
+    assert open_.reads[-1].fire_at == T0 + 86_400_000
+    assert invoke(ep, absent=[k], timers={k: T0 + 5}).reads[-1].fire_at == T0 + 5
+    fired = invoke(ep, values={k: {"fired_at": T0 + 5}})
+    assert (fired.status, fired.finished) == ("done", True)
+
+
+def test_keep_open_needs_one_deadline() -> None:
+    async def neither(ctx: Ctx, inp: Any) -> Any:
+        ctx.keep_open()
+
+    async def both(ctx: Ctx, inp: Any) -> Any:
+        ctx.keep_open(timedelta(days=1), until=datetime.now(UTC))
+
+    assert invoke(build(neither)).error.type == "UsageError"
+    assert invoke(build(both)).error.type == "UsageError"
+
+
+def test_until_returns_the_row_or_none_at_the_deadline() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        row = await ctx.until(THINGS, "k1", lambda r: r.a > 5, timeout=timedelta(hours=1))
+        return None if row is None else row.a
+
+    ep = build(root)
+    a, b = row_key("s.things", "k1", "a"), row_key("s.things", "k1", "b")
+    k = after_key("w", "c1", "run", "until:s.things:k1")
+    waiting = invoke(ep, values={a: 1, b: 0}, absent=[k])
+    assert waiting.status == "pending" and waiting.reads[-1].fire_at == T0 + 3_600_000
+    assert invoke(ep, values={a: 7, b: 0}).output == 7  # The deadline is not read once the predicate holds.
+    assert invoke(ep, values={a: 1, b: 0, k: {"fired_at": T0}}).status == "done"
+    assert invoke(ep, absent=[a, b, k]).status == "pending"
+
+
+def test_signal_returns_the_first_payload_or_times_out() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.signal("go", timeout=timedelta(hours=1))
+
+    ep = build(root)
+    race = race_key("w", "c1", "run", "signal:go")
+    pending = invoke(ep, absent=[race])
+    assert pending.status == "pending" and pending.reads[-1].ref == events_key("w", "c1", "go")
+    assert invoke(ep, values={race: ["a", "b"]}).output == "a"
+    assert invoke(ep, values={race: {"timed_out": True}}).error.type == "SignalTimeoutError"
+
+    async def untimed(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.signal("go")
+
+    k = events_key("w", "c1", "go")
+    assert invoke(build(untimed), absent=[k]).status == "pending"
+    assert invoke(build(untimed), values={k: [3]}).output == 3
+
+
+def test_tool_timeout_races_its_answer() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.tool(look, "abc", timeout=timedelta(minutes=5))
+
+    ep = build(root)
+    req = ToolCallRequest(kind="tool", tool="t.look", version="3", args=["abc"])
+    fp = call_fingerprint("w", "c1", req)
+    race = race_key("w", "c1", "run", f"call:{fp}")
+    pending = invoke(ep, absent=[race])
+    assert pending.status == "pending" and [c.fingerprint for c in pending.calls] == [fp]
+    assert pending.reads[-1].ref == result_key(fp)
+    assert invoke(ep, values={race: {"result": 3, "error": None}}).output == 3
+    assert invoke(ep, values={race: {"timed_out": True}}).error.type == "ToolTimeoutError"
+
+
+def _each_request(ep: Endpoint, values: dict, absent: list[str] = ()) -> InvokeResponse:
+    case = "c1/turns/0"
+    inp = {"input": {"x": 1}, "item": "k1", "state": 0, "index": 0, "name": "turns"}
+    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.each",
+                        case_id=case, step="run", reason="t", read_at=T0,
+                        snapshot=Snapshot(values={input_key("w.each", case): inp, **values}, absent=list(absent)),
+                        models={})
+    res = handle_invoke(ep, req)
+    assert verify_invoke(ep.manifest(), req, res) == []
+    return res
+
+
+def test_iteration_waiting_outside_the_loop_records_what_it_read() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.get(THINGS, "gate")
+        async for it in ctx.each("turns", ["k1"], init=0):
+            it.state = 1
+        return 0
+
+    ep = _looping(root)
+    a, b = row_key("s.things", "gate", "a"), row_key("s.things", "gate", "b")
+    res = _each_request(ep, {}, absent=[a, b])
+    assert res.status == "pending" and {a, b} <= set(keys(res))
+    assert _each_request(ep, {a: 1, b: 1}).output == 1
+
+
+def test_iteration_that_never_reaches_its_loop_says_what_to_do() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        if ctx.read(THINGS, "gate") is not None:
+            return "skipped"
+        async for it in ctx.each("turns", ["k1"], init=0):
+            it.state = 1
+        return 0
+
+    a, b = row_key("s.things", "gate", "a"), row_key("s.things", "gate", "b")
+    res = _each_request(_looping(root), {a: 1, b: 1})
+    assert res.status == "failed" and res.error.type == "UsageError"
+    assert "must reach it on every run" in res.error.message and {a, b} <= set(keys(res))

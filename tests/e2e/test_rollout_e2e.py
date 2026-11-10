@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 
 from examples.harness import Demo, running_demo
 from mz_agents.sdk import Ctx, Endpoint, Workflow
 
-pytestmark = [pytest.mark.usefixtures("mz"), pytest.mark.skip(reason="ported in 12.8")]
+pytestmark = pytest.mark.usefixtures("mz")
 
 
 def flip(version: str) -> Endpoint:
+    """Each case returns the version that ran it, and stays open, so a rollout
+    re-runs it on the version it is assigned."""
     wf = Workflow("flip")
 
-    @wf.step
+    @wf.run
     def run(ctx: Ctx, inp: dict) -> dict:
+        ctx.keep_open(timedelta(days=1))
         return {"version": version}
 
     return Endpoint([wf], code_version=version)

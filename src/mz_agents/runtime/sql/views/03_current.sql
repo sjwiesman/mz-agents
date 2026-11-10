@@ -2,18 +2,14 @@
 -- every key's current value, and the runs whose reads no longer match it
 -- (rollback).
 
--- User relations and engine inputs as `row:`, `input:` and `events:` keys. The
--- generated arms read one column of one relation each, and a SQL NULL column is
--- present as JSON null.
+-- User relations and case inputs as `row:` and `input:` keys. The generated
+-- arms read one column of one relation each, and a SQL NULL column is present
+-- as JSON null.
 CREATE VIEW world AS
 /*@WORLD_ARMS@*/
           SELECT 'input:' || ESC(workflow) || '/' || ESC(case_id) AS key, input AS val
           FROM cases
-          WHERE input IS NOT NULL
-UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC(name),
-                 jsonb_agg(payload ORDER BY at)
-          FROM events
-          GROUP BY workflow, case_id, name;
+          WHERE input IS NOT NULL;
 
 -- (action, key) pairs held by an effect whose reservation was not released and
 -- that was not compensated. Only one effect can hold a key, and it keeps it until
@@ -77,12 +73,17 @@ LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_versio
            ORDER BY workflow, case_id, at DESC) l USING (workflow, case_id);
 
 -- Every key's committed value, except race: keys. `since` is when the value
--- appeared, and is NULL for values with no such time. Only a value with a `since`
+-- appeared, and is NULL for values with no such time. An `events:` key appeared
+-- with its first event, so a race on it is won by the first event alone. Only a value with a `since`
 -- before the deadline can win a race in `current`. The after: arm is a temporal
 -- filter on the read's fire_at.
 CREATE VIEW current_base AS
           SELECT w.key, w.val, NULL::mz_timestamp AS since
           FROM world w
+UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC(name),
+                 jsonb_agg(payload ORDER BY at), min(at)
+          FROM events
+          GROUP BY workflow, case_id, name
 -- A keyed call's answer also carries its request's digest.
 UNION ALL SELECT 'result:' || r.fingerprint,
                  jsonb_build_object('result', r.result, 'error', r.error)

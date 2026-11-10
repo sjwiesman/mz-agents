@@ -40,8 +40,10 @@ from mz_agents.sdk.errors import (
     OutcomeUnknownError,
     PermanentError,
     RetryableError,
+    SignalTimeoutError,
     StepInputChangedError,
     ToolError,
+    ToolTimeoutError,
     UsageError,
 )
 
@@ -59,5 +61,6 @@ __all__ = [
     "EffectError", "EffectFailedError", "EffectUnknownError", "EffectSupersededError", "EffectTimeoutError",
     "EffectUndoneError",
     "ChildFailedError", "ChildInputMismatchError", "ChildTimeoutError", "StepInputChangedError",
+    "SignalTimeoutError", "ToolTimeoutError",
     "RetryableError", "PermanentError", "OutcomeUnknownError",
 ]

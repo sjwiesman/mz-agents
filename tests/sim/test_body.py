@@ -138,7 +138,23 @@ async def chat_body(ctx: Ctx, inp: dict) -> int:
     return turns.state
 
 
-WORKFLOWS = [sealer, fixed, stepper, shipper, chat]
+# Waits on a row before its loop, which the test deletes while the iteration is
+# still live.
+outer = Workflow("outer")
+
+
+@outer.run
+async def outer_body(ctx: Ctx, inp: dict) -> str:
+    ctx.get(gates, inp["outer"])
+    turns = ctx.each("turns", ["a"], init="")
+    async for it in turns:
+        n = ctx.get(flags, inp["flag"]).n
+        ctx.get(gates, inp["gate"])
+        it.state = f"{it.item}{n}"
+    return turns.state
+
+
+WORKFLOWS = [sealer, fixed, stepper, shipper, chat, outer]
 
 
 @pytest.fixture(scope="module")
@@ -267,3 +283,20 @@ def test_each_settles_iterations(sim: Simulation) -> None:
     reads = sim._query("SELECT i.key FROM intents i JOIN runs r USING (run_id) "
                        "WHERE r.workflow = 'chat.each' AND r.case_id LIKE 'e1/%%' AND i.kind = 'read'")
     assert reads and not [k for (k,) in reads if k.startswith("events:")]
+
+
+def test_iteration_waiting_outside_its_loop_wakes(sim: Simulation) -> None:
+    sim.table(gates).insert({"id": "w-outer", "open": True})
+    sim.table(flags).insert({"id": "w1", "n": 1})
+    h = sim.start(outer, "w1", {"outer": "w-outer", "flag": "w1", "gate": "w-gate"})
+    sim.settle()
+    assert sim.result(outer, "w1") is None  # The iteration waits on its gate.
+
+    # The iteration re-runs and now waits on the row before its loop.
+    sim.table(gates).delete("w-outer")
+    sim.table(flags).update("w1", n=2)
+    sim.settle()
+    sim.table(gates).insert({"id": "w-outer", "open": True})
+    sim.settle()
+    sim.table(gates).insert({"id": "w-gate", "open": True})
+    assert h.result(WAIT).output == "a2"

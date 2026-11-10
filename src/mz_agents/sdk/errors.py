@@ -8,6 +8,7 @@ Every exception workflow code can see derives from `MzAgentsError`:
   `confirmed`.
 - `ChildFailedError`, `ChildInputMismatchError`, `ChildTimeoutError`: `await
   ctx.child(...)` or `await ctx.step(...)` did not return the child's output.
+- `SignalTimeoutError`, `ToolTimeoutError`: a wait's `timeout=` passed first.
 - `StepInputChangedError`: a keyed step or model call was asked again with
   other input.
 - `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* tool
@@ -37,6 +38,11 @@ class ModelError(MzAgentsError):
 class ToolError(MzAgentsError):
     """Raised by `await ctx.tool(...)` when the recorded answer is an error: the
     body raised PermanentError, or failed on every retry."""
+
+
+class ToolTimeoutError(ToolError, TimeoutError):
+    """`await ctx.tool(..., timeout=)` passed its deadline before the tool
+    answered. An answer arriving after the deadline is ignored."""
 
 
 class EffectError(MzAgentsError):
@@ -123,6 +129,16 @@ class StepInputChangedError(MzAgentsError):
     def __init__(self, what: str, expected: object, got: object) -> None:
         super().__init__(f"{what} ran on {got!r}, not {expected!r}")
         self.what, self.expected, self.got = what, expected, got
+
+
+class SignalTimeoutError(MzAgentsError, TimeoutError):
+    """`await ctx.signal(name, timeout=)` passed its deadline before the first
+    event of that name arrived. An event arriving after the deadline is
+    ignored."""
+
+    def __init__(self, name: str, timeout: object) -> None:
+        super().__init__(f"no {name!r} event in {timeout}")
+        self.name = name
 
 
 class RetryableError(MzAgentsError):

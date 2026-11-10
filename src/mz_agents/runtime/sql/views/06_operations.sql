@@ -23,6 +23,18 @@ FROM effect_state
 WHERE state IN ('admitted', 'attempting')
   AND mz_now() >= at::timestamptz + INTERVAL '5 minutes';
 
+-- The `result:` keys live runs await: read directly, or raced by a timeout
+-- that has not resolved.
+CREATE VIEW awaited_results AS
+SELECT DISTINCT key
+FROM live_intents
+WHERE kind = 'read' AND key LIKE 'result:%'
+UNION
+SELECT DISTINCT i.ref
+FROM live_intents i
+WHERE i.kind = 'read' AND i.key LIKE 'race:%' AND i.ref LIKE 'result:%'
+  AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.key);
+
 -- Model and tool requests a live run awaits that have no result, or whose
 -- result has expired.
 CREATE VIEW open_calls AS
@@ -30,8 +42,7 @@ SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text AS request, c
 FROM requests c
 WHERE c.kind IN ('model', 'tool')
   AND NOT EXISTS (SELECT FROM results r WHERE r.fingerprint = c.fingerprint)
-  AND EXISTS (SELECT FROM live_intents i
-              WHERE i.kind = 'read' AND i.key = 'result:' || c.fingerprint)
+  AND EXISTS (SELECT FROM awaited_results a WHERE a.key = 'result:' || c.fingerprint)
 UNION
 SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text, c.code_version
 FROM requests c
@@ -39,8 +50,7 @@ JOIN latest_results r USING (fingerprint)
 WHERE c.kind IN ('model', 'tool')
   AND r.expires_at IS NOT NULL
   AND mz_now() >= r.expires_at
-  AND EXISTS (SELECT FROM live_intents i
-              WHERE i.kind = 'read' AND i.key = 'result:' || c.fingerprint);
+  AND EXISTS (SELECT FROM awaited_results a WHERE a.key = 'result:' || c.fingerprint);
 
 -- The reviewers' queue: requests to a person that a live run awaits, directly
 -- or through a timeout race that has not resolved, with no answer. A request

@@ -450,10 +450,10 @@ change S5).
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave | Case not started from code or a parent | The body input of child and started cases |
 | `result:<fp>` | `{"result": ..., "error": ...}`, plus `"digest"` for a keyed call (§7.1) | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child`, `ctx.step` |
-| `after:<wf>/<case>/run/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
-| `race:<wf>/<case>/run/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)` |
+| `after:<wf>/<case>/run/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.keep_open`, `ctx.until(timeout=)` |
+| `race:<wf>/<case>/run/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
-| `events:<wf>/<case>/<name>` | Array of payloads, oldest first | No events | `ctx.events` |
+| `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `version:<wf>/<case>` | The assigned code version | No rollout row | runtime only |
 
 **Body input.** The SDK derives the body's input reads from its manifest, so the
@@ -479,11 +479,23 @@ model holding exactly those fields.
 - `ctx.sleep_until(t)` uses `t` and ignores `timers`. A run that records a
   different `t` replaces the timer seal, so the deadline moves with the data.
 
-`ctx.approval(..., timeout=)` and `await ctx.act(..., timeout=)` work the same way.
-They read **only** `race:<wf>/<case>/run/<name>`, with `ref` set to the awaited
-key, and take `fire_at` from `timers` or from `read_at + timeout`. They do not read
-the awaited key itself, so a late answer cannot re-run a body that already timed out. For `ctx.act` the
-name is `confirm:<effect_id>`.
+`ctx.keep_open(duration, name=n)` reads `after:<wf>/<case>/run/keep_open:<n>` the
+same way, and `ctx.keep_open(until=t)` like `sleep_until`. While that key is
+absent, a `done` response has `finished = false`, so the case stays live. The
+first `done` response after it fires has `finished = true`.
+
+`ctx.until(view, id, predicate, timeout=, name=n)` reads the row, and only when
+the predicate does not hold, `after:<wf>/<case>/run/until:<n>`. `n` defaults to
+`<relation>:<id>`.
+
+`ctx.approval(..., timeout=)`, `await ctx.act(..., timeout=)`, `await
+ctx.child(..., timeout=)`, `await ctx.tool(..., timeout=)` and `await
+ctx.signal(..., timeout=)` work the same way. They read **only**
+`race:<wf>/<case>/run/<name>`, with `ref` set to the awaited key, and take
+`fire_at` from `timers` or from `read_at + timeout`. They do not read the awaited
+key itself, so a late answer cannot re-run a body that already timed out. The
+names are the approval's name, `confirm:<effect_id>`, `child:<wf>/<case>` (each
+component escaped), `call:<fingerprint>` and `signal:<event name>`.
 
 ## 7. Identities
 

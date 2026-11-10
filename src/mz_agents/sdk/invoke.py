@@ -87,7 +87,10 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
     """Runs one round of a workflow's body. Raises NotFound or VersionMismatch
     for a request this endpoint cannot serve. A failed run reports only its
     reads, and a `needs` response reports only the missing keys. A `done` run
-    is `finished`, so its case seals, unless the workflow is a check or handler."""
+    is `finished`, so its case seals, unless the workflow is a check or handler
+    or the body called `ctx.keep_open` and its timer has not fired. An
+    iteration's run that ends before reaching its loop records the reads the
+    code outside the loop made, so a change to them wakes it."""
     wf = endpoint.workflow(request.workflow)
     if wf is None:
         raise NotFound(f"unknown workflow {request.workflow!r}")
@@ -109,7 +112,11 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
             if ctx._scope is not None:
                 # A body that leaves the loop early, or never reaches it, in an iteration's run.
                 if ctx._entered is None:
-                    raise UsageError(f"the body did not reach ctx.each({ctx._scope['name']!r}) in this run")
+                    name, index = ctx._scope["name"], ctx._scope["index"]
+                    raise UsageError(
+                        f"iteration {index} of ctx.each({name!r}) re-ran the body, which returned without reaching "
+                        f"the loop. Code before a ctx.each loop must reach it on every run: move decisions that can "
+                        f"change into the loop body, or into a step")
                 result = ctx._entered.state
         if unawaited := ctx._unawaited():
             raise UsageError("never awaited, so it did nothing: "
@@ -122,6 +129,10 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
     except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run, re-run when a read changes
         status, error = "failed", _error(e)
 
+    if ctx._scope is not None and ctx._entered is None:
+        # The run ended in code outside the loop, so only those reads can wake it.
+        for k, r in ctx._outer_reads.items():
+            ctx._reads.setdefault(k, r)
     reads = list(ctx._reads.values())
     if status == "failed":
         return InvokeResponse(protocol=PROTOCOL_VERSION, status="failed", reads=reads, error=error, logs=ctx._logs)
@@ -134,7 +145,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         effects=list(ctx._effects.values()),
         children=list(ctx._children.values()),
         output=output,
-        finished=status == "done" and wf.seals,
+        finished=status == "done" and wf.seals and not ctx._open,
         logs=ctx._logs,
     )
 

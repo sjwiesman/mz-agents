@@ -79,7 +79,9 @@ A request disappears the moment its premises break, not when the re-run lands.
 If the re-run asks again with the same material fields (same fingerprint, §7.2),
 the request reappears, and an answer already given still counts.
 
-### D3. Steps — done
+### D3. Steps — superseded by D10
+
+A workflow now has one body, step `run`. What follows describes the step chain D10 replaced.
 
 From `PLAN.md` ("SQL changes for steps"):
 
@@ -215,3 +217,39 @@ action's `value=` function), and it travels in the effect intent.
 - The runtime serializes admissions of one budgeted action. Concurrent rechecks
   would each count the other's reservation, both release, and retry without end
   (the livelock seen in Phase 1).
+
+### D10. One body, with steps and iterations as derived children — done
+
+A workflow has one body, invoked as step `run`, and returning seals the case.
+Steps and `ctx.each` iterations are cases of workflows the SDK derives.
+
+- **One step per workflow.** The generated `steps` view has one row per
+  workflow, `(workflow, 'run', NULL)`, and `step_ancestors` is empty. The `after`
+  arm of `due` and the `output:` keys are gone. `blocked_steps` is always empty.
+- **Derived workflows.** A generated `derived_workflows (workflow, kind, parent)`
+  lists `<wf>.<step>` (kind `step`) and `<wf>.each` (kind `each`). Their cases
+  are children of the parent's cases. `sealable` gives their runs the seal scope
+  `step`, every other workflow scope `''`, and `sealing` reserves per scope.
+- **Step seals.** `finished` includes scope `step`. A step seal ends the child's
+  reads and fixes its result, but unlike a case seal it does not make the case
+  exist: only `finished WHERE scope = ''` feeds `cases` and `settled`. A step child
+  exists while some live case declares it, held declarations included. Once a
+  completed parent run omits it, it leaves `cases`, and its effects appear in
+  `orphans` and in the parent's revisit handler. Maintenance keeps a finished
+  case's child intents until the child is case-sealed.
+- **Revisit per workflow.** `revisit_handlers` is `(workflow, handler)`, and a
+  derived workflow maps to its parent's handler, so a step's orphaned effects
+  reach the parent's `@wf.revisit`.
+- **Newest run.** Every newest-run choice orders by `version DESC, run_id DESC`,
+  since two runtimes may record one version of a case twice.
+- **Keyed calls.** A `result:` value carries `digest`, the request's own
+  fingerprint, when the call was made with `key=`. It comes from the request row.
+- **Events have a `since`.** The `events:` arm moved from `world` to
+  `current_base` with `since = min(at)`. A race on it (`ctx.signal(timeout=)`) is
+  decided by the first event, and a later event cannot turn a won race into a
+  timeout. `ctx.keep_open` and `ctx.until(timeout=)` are `after:` reads and need
+  no engine change: a done run that is not `finished` stays live, and its timer
+  firing rolls it back.
+- **Raced calls are asked.** `awaited_results` lists the `result:` keys live runs
+  read directly or race through a timeout that has not resolved. `open_calls`
+  reads it, so `ctx.tool(timeout=)` makes its call.
