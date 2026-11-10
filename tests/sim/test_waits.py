@@ -85,7 +85,7 @@ def unavailable(request: object) -> Verdict:
 def sim() -> Iterator[Simulation]:
     with Simulation(app.wf, app.fraud_review, napper, alarm, watch, asker,
                     actions=[app.refund, app.reship, app.send_email], tools=[app.track, status],
-                    time_scale=1 / 1800) as sim:
+                    time_scale=1800) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
         sim.model.on(app.Intent, app.Intent(kind="damaged", claims=["broken"]))
         sim.model.on(str, "Thanks for writing in.")
@@ -197,6 +197,14 @@ def test_handle_send_and_cancel(sim: Simulation) -> None:
     assert sim._query("SELECT name, payload FROM events WHERE case_id = 'h-5'") == [("poke", {"n": 1})]
 
 
+def test_time_scale_parameter() -> None:
+    """A one-hour sleep at time_scale=3600 takes about a second."""
+    with Simulation(napper, time_scale=3600) as sim:
+        began = time.monotonic()
+        assert sim.start(napper, "fast").result(timedelta(seconds=5)) == CaseResult("done", "rested")
+        assert time.monotonic() - began < 5
+
+
 def test_sleep_until_moves_with_its_data(sim: Simulation) -> None:
     """A re-run that computes a different time moves the deadline, unlike `sleep`."""
     far = 4_102_444_800_000  # 2100-01-01
@@ -210,7 +218,7 @@ def test_sleep_until_moves_with_its_data(sim: Simulation) -> None:
     sim.table(alarm_times).update("r-1", at_ms=soon)
     sim.settle()
     assert sim._query(timer) == [(soon,)]
-    sim.advance(timedelta(seconds=2) / sim.time_scale)
+    sim.advance(timedelta(seconds=2) * sim.time_scale)
     assert sim.result(alarm, "r-1") == CaseResult("done", "rang")
 
 

@@ -236,6 +236,9 @@ A done run withdraws what it omits. A pending or failed run holds the declaratio
 ### Phase 11: gate hardening and liveness, done (2026-11-10)
 Every outbox row carries its runtime's `owner`. A reservation stands only when `key_holders` shows no other effect and no other runtime on its key, so two runtimes on one engine admit each effect once, and a released contender backs off. Effect work is queued per (action, key) and re-read from `eligible` before it runs. The idempotency window and the attempt count come from the outbox, and a periodic sweep recovers `stuck_effects`. Discovery restarts at a fresh `read_at` while it learns new keys, up to `max_keys`. Model and tool errors expire after `error_retry`. Every row the runtime and client write is stamped with Materialize's logical time. Gate predicates are rows of `blocked_commits`, and `on_conflict="first"` admits the earliest version. T4 passes, and no counterexample is marked.
 
+### Phase D1: developer loop, first half, done (2026-11-10)
+`Client.start`, `Client.case` and `Simulation.start` return a `CaseHandle` with `result(timeout)`, `send` and `cancel`. A Client waits on one SUBSCRIBE, and a Simulation settles while it waits. `Simulation(time_scale=)` is a speed-up factor (default 600), reliable up to 3600 for `tests/sim/test_waits.py`. `mz-agents dev module:ENDPOINT` deploys, serves the endpoint on a free port and runs the runtime against it in one process, and names the `docker run` command when Materialize is unreachable.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

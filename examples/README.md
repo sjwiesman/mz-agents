@@ -36,6 +36,14 @@ uv run mz-agents run --endpoint http://127.0.0.1:8765 \
     --model 'default@fake-1=examples.refunds.fake:backend' --deploy
 ```
 
+For development, `mz-agents dev` does the same in one process: it deploys the
+engine, serves the endpoint on a free port, runs the runtime against it, and
+prints the endpoint URL. The endpoint and the runtime still talk over HTTP.
+
+```
+uv run mz-agents dev examples.refunds.app:ENDPOINT --model 'default@fake-1=examples.refunds.fake:backend'
+```
+
 Then add a ticket from any SQL client and watch it resolve:
 
 ```sql

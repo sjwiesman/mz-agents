@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
 import uuid
+import urllib.request
+from datetime import timedelta
 from pathlib import Path
 
 import psycopg
 import pytest
 
 from mz_agents.cli import main
+from mz_agents.client import CaseResult, Client
 from mz_agents.sdk import Ctx, Endpoint, Workflow
 from mz_agents.testing import _url_for
 from tests.conftest import MZ_URL
@@ -40,3 +49,46 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
             admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+
+
+def test_dev_starts() -> None:
+    """`mz-agents dev` deploys, serves the endpoint, runs the runtime and prints the endpoint URL."""
+    db = f"cli_{uuid.uuid4().hex[:10]}"
+    with psycopg.connect(MZ_URL, autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {db}")
+    url = _url_for(MZ_URL, db)
+    proc = subprocess.Popen([sys.executable, "-m", "mz_agents.cli", "dev", "tests.engine.dev_app:ENDPOINT", "--url", url],
+                            cwd=Path(__file__).parents[2], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    lines: queue.Queue[str] = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
+    try:
+        deadline, seen = time.monotonic() + 60, []
+        endpoint = None
+        while endpoint is None:
+            assert time.monotonic() < deadline and proc.poll() is None, f"dev did not start: {seen}"
+            try:
+                seen.append(lines.get(timeout=0.5))
+            except queue.Empty:
+                continue
+            endpoint = next((w.rstrip(",") for w in seen[-1].split() if w.startswith("http://")), None)
+        with urllib.request.urlopen(endpoint + "/healthz", timeout=5) as resp:
+            assert resp.status == 200
+        with Client(url) as client:
+            assert client.start("dev_echo", "c-1", {"n": 1}).result(timedelta(seconds=30)) == CaseResult("done", {"n": 1})
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        with psycopg.connect(MZ_URL, autocommit=True) as admin:
+            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+
+
+def test_dev_names_the_docker_command_when_materialize_is_unreachable() -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(["dev", "tests.engine.dev_app:ENDPOINT", "--url", "postgresql://materialize@127.0.0.1:1/materialize"])
+    message = str(raised.value.code)
+    assert "docker run" in message and "materialize/materialized" in message and "\n" not in message

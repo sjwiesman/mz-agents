@@ -276,10 +276,10 @@ def test_restart_does_not_extend_window(sim: Simulation) -> None:
     while not attempts(sim, "window-1"):
         assert time.monotonic() < deadline, "the effect was never attempted"
         time.sleep(0.05)
-    time.sleep(timedelta(minutes=6) * sim.time_scale / timedelta(seconds=1))
+    time.sleep(timedelta(minutes=6) / sim.time_scale / timedelta(seconds=1))
     sim.restart()
     sim.settle()
-    ttl_ms = timedelta(minutes=10) * sim.time_scale / timedelta(milliseconds=1)
+    ttl_ms = timedelta(minutes=10) / sim.time_scale / timedelta(milliseconds=1)
     made = attempts(sim, "window-1")
     assert output(sim, "window-1") == "unknown"
     assert [t for t in made if t - made[0] >= ttl_ms] == []

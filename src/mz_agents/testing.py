@@ -20,9 +20,9 @@ cannot drift from production semantics.
 
 Time is compressed instead of faked: Materialize's clock cannot be stopped, so
 every duration the SDK uses (settle windows, sleeps, timeouts, fresh_for, budget
-windows) is multiplied by `time_scale` (default 1/600: ten minutes take one
-second). `advance(by)` waits for the scaled duration, then settles. Absolute
-times are not scaled: `ctx.sleep_until` waits for the real wall-clock time.
+windows) is divided by `time_scale` (default 600: ten minutes take one second).
+`advance(by)` waits for the scaled duration, then settles. Absolute times are
+not scaled: `ctx.sleep_until` waits for the real wall-clock time.
 
 World relations are created from the workflows' declarations: the key column as
 text, every other column as jsonb.
@@ -58,6 +58,7 @@ from mz_agents.client import (
     fingerprint_of,
     name_of,
 )
+from mz_agents.dev import DEFAULT_URL
 from mz_agents.protocol import ModelCallRequest
 from mz_agents.runtime.db import exact_json
 from mz_agents.runtime.deploy import deploy
@@ -72,7 +73,6 @@ from mz_agents.sdk.virtual import world_views
 from mz_agents.sdk.jsonable import json_schema, to_json
 from mz_agents.sdk.timescale import scaled
 
-DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
 
 
 def _url_for(url: str, db: str) -> str:
@@ -319,6 +319,15 @@ class Simulation:
     Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call
     `settle` or `advance` before asserting on what the workflows did.
 
+    `time_scale` is how many times faster than real time the workflows' durations
+    pass: at 3600 a one-hour `ctx.sleep` takes one second. Deadlines are
+    compared on Materialize's logical time, which trails the wall clock by about
+    half a second, and the runtime reacts to them through its subscriptions. So
+    a deadline fires up to about a second of real time late, and a scale that
+    makes the durations a test cares about shorter than a second makes it flaky.
+    `tests/sim/test_waits.py` passes reliably at 3600 (its one-hour sleep takes
+    one second) and fails at 7200.
+
     `maintenance_every` runs the engine's maintenance deletes on that schedule
     (real time, not scaled). By default maintenance does not run. `max_rounds`
     bounds the rounds of one invocation, as in RuntimeConfig. `runtimes` runs
@@ -327,9 +336,12 @@ class Simulation:
     """
 
     def __init__(self, *workflows: Workflow, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
-                 url: str | None = None, time_scale: float = 1 / 600, model_aliases: Sequence[str] = ("default",),
+                 url: str | None = None, time_scale: float = 600.0, model_aliases: Sequence[str] = ("default",),
                  maintenance_every: timedelta | None = None, max_rounds: int = 8, runtimes: int = 1) -> None:
+        if time_scale <= 0:
+            raise ValueError(f"time_scale must be positive, not {time_scale}")
         self.time_scale = time_scale
+        self._factor = 1 / time_scale
         self._model_aliases = tuple(model_aliases)
         self._maintenance_every = maintenance_every
         self._max_rounds = max_rounds
@@ -342,7 +354,7 @@ class Simulation:
         # Serve copies of the tools and actions whose bodies are the scripts.
         tool_copies = [t.with_body(self._tools[t.name]._run) for t in tools]
         action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
-        with scaled(time_scale):
+        with scaled(self._factor):
             self.endpoint = Endpoint(list(workflows), actions=action_copies, tools=tool_copies, code_version="sim")
             manifest = self.endpoint.manifest()
 
@@ -372,7 +384,7 @@ class Simulation:
     def _start_runtime(self) -> None:
         self.runtimes = [Runtime(RuntimeConfig(
             url=self.url, maintenance_every=self._maintenance_every, max_rounds=self._max_rounds,
-            sweep=timedelta(minutes=1) * self.time_scale, error_retry=timedelta(minutes=5) * self.time_scale,
+            sweep=timedelta(minutes=1) / self.time_scale, error_retry=timedelta(minutes=5) / self.time_scale,
             endpoints=[EndpointClient("http://sim", transport=self._transport)],
             models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
         )) for _ in range(self._runtime_count)]
@@ -399,7 +411,7 @@ class Simulation:
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
     async def _run_scaled(self, runtime: Runtime) -> None:
-        with scaled(self.time_scale):
+        with scaled(self._factor):
             await runtime.run()
 
     @property
@@ -535,7 +547,7 @@ class Simulation:
 
             sim.advance(timedelta(minutes=10))  # one second at the default scale
         """
-        target = time.time() + by.total_seconds() * self.time_scale
+        target = time.time() + by.total_seconds() / self.time_scale
         while self._now() < target * 1000:
             time.sleep(0.05)
         self.settle()

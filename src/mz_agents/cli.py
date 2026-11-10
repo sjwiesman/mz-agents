@@ -7,9 +7,11 @@
     mz-agents serve    module:ENDPOINT [--host H] [--port P]
     mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--model ALIAS@VERSION=module:attr]...
                        [--claude ALIAS[=MODEL[@EFFORT]]]... [--deploy]
+    mz-agents dev      module:ENDPOINT [--url URL] [--schema agents] [--port P] [--model ...]... [--claude ...]...
 
 A MANIFEST is a JSON file or an SDK endpoint URL (its /manifest is fetched).
---url defaults to $MZ_URL.
+--url defaults to $MZ_URL. For `dev` it falls back to a local Materialize on
+port 16875.
 """
 
 from __future__ import annotations
@@ -91,18 +93,26 @@ def cmd_reset(args: argparse.Namespace) -> None:
     print(f"dropped schema {args.schema}")
 
 
-def cmd_serve(args: argparse.Namespace) -> None:
+def _endpoint(target: str):
+    """Imports `module:ENDPOINT`, with the working directory on sys.path."""
     import importlib
 
-    from mz_agents.sdk import Endpoint, serve
+    from mz_agents.sdk import Endpoint
 
-    module, _, attr = args.target.partition(":")
+    module, _, attr = target.partition(":")
     if not attr:
-        sys.exit("error: serve takes module:ENDPOINT, for example examples.refunds:ENDPOINT")
+        sys.exit("error: pass module:ENDPOINT, for example examples.refunds.app:ENDPOINT")
     sys.path.insert(0, os.getcwd())
     endpoint = getattr(importlib.import_module(module), attr)
     if not isinstance(endpoint, Endpoint):
-        sys.exit(f"error: {args.target} is a {type(endpoint).__name__}, not an Endpoint")
+        sys.exit(f"error: {target} is a {type(endpoint).__name__}, not an Endpoint")
+    return endpoint
+
+
+def cmd_serve(args: argparse.Namespace) -> None:
+    from mz_agents.sdk import serve
+
+    endpoint = _endpoint(args.target)
     if secret := os.environ.get("MZ_AGENTS_SECRET"):
         endpoint.secret = secret
     print(f"serving {[w.name for w in endpoint.workflows]} at {endpoint.code_version} on http://{args.host}:{args.port}")
@@ -162,6 +172,33 @@ def cmd_run(args: argparse.Namespace) -> None:
         pass
 
 
+def cmd_dev(args: argparse.Namespace) -> None:
+    import asyncio
+    import logging
+
+    from mz_agents.dev import DEFAULT_URL, Unreachable, check_reachable, run_dev
+
+    url = args.url or DEFAULT_URL
+    try:
+        check_reachable(url)
+    except Unreachable as e:
+        sys.exit(f"error: {e}")
+    endpoint = _endpoint(args.target)
+    logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    models = [_model(m) for m in args.model] + [_claude(c) for c in args.claude]
+
+    def ready(endpoint_url: str) -> None:
+        print(f"serving {[w.name for w in endpoint.workflows]} at {endpoint_url}, engine in schema {args.schema} "
+              f"of {url}", flush=True)
+
+    try:
+        asyncio.run(run_dev(endpoint, url=url, schema=args.schema, models=models, port=args.port,
+                            secret=os.environ.get("MZ_AGENTS_SECRET"), ready=ready))
+    except KeyboardInterrupt:
+        pass
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mz-agents", description="Durable workflows on Materialize")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -172,6 +209,12 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--schema", default=DEFAULT_SCHEMA, help=f"engine schema (default: {DEFAULT_SCHEMA})")
         if manifests:
             p.add_argument("manifests", nargs="+", metavar="MANIFEST", help="manifest JSON file or SDK endpoint URL")
+
+    def models(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--model", action="append", default=[], metavar="ALIAS@VERSION=module:attr",
+                       help="a model backend: an object with async complete(request), or a factory for one")
+        p.add_argument("--claude", action="append", default=[], metavar="ALIAS[=MODEL[@EFFORT]]",
+                       help="a Claude backend, e.g. default=claude-opus-5-5@medium (credentials from the environment)")
 
     p = sub.add_parser("sql", help="print the engine SQL for the given manifests")
     p.add_argument("--part", choices=["tables", "views", "maintenance", "all"], default="all")
@@ -200,14 +243,19 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("run", help="run the runtime against SDK endpoints")
     common(p, manifests=False)
     p.add_argument("--endpoint", action="append", required=True, help="SDK endpoint URL (repeatable)")
-    p.add_argument("--model", action="append", default=[], metavar="ALIAS@VERSION=module:attr",
-                   help="a model backend: an object with async complete(request), or a factory for one")
-    p.add_argument("--claude", action="append", default=[], metavar="ALIAS[=MODEL[@EFFORT]]",
-                   help="a Claude backend, e.g. default=claude-opus-5-5@medium (credentials from the environment)")
+    models(p)
     p.add_argument("--deploy", action="store_true", help="deploy the engine from the endpoints' manifests first")
     p.add_argument("--concurrency", type=int, default=16)
     p.add_argument("--log-level", default="info")
     p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("dev", help="deploy, serve an SDK endpoint and run the runtime in one process")
+    common(p, manifests=False)
+    p.add_argument("target", metavar="module:ENDPOINT")
+    p.add_argument("--port", type=int, default=0, help="endpoint port (default: a free one)")
+    models(p)
+    p.add_argument("--log-level", default="warning")
+    p.set_defaults(fn=cmd_dev)
 
     args = parser.parse_args(argv)
     args.fn(args)
