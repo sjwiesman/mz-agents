@@ -224,6 +224,9 @@ Committed one feature at a time:
 ### Phase 7: clean slate, done (2026-11-09)
 Predicted writes, leases, `before:` and `orphans:` keys, `confirm_when`, `on_effect_failed` and `supersedes=` deleted. Wire protocol 1 only (docs/plans/2026-11-09-kernel-and-api-implementation.md).
 
+### Phase 8: effect results and pinned counterexamples, done (2026-11-09)
+`await ctx.act(...)` returns the action's recorded result, `ctx.confirmed` deleted, `@action(permanent=...)`. The kernel review's T1 to T7 are strict expected failures in `tests/sim/test_counterexamples.py`. Cost baseline in `docs/reviews/2026-11-09-kernel-and-api/baseline.json` (`scripts/baseline.py`).
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes
