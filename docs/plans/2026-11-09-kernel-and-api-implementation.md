@@ -934,3 +934,33 @@ Spec: decisions 13 and 14, section 8.
 - [ ] **Step 1:** Grep check: `rg -n "ctx.finish|ctx.confirmed|after=|Writes|on_effect_failed|confirm_when|admitted_writes|finishes|wants" docs README.md examples` returns nothing outside `docs/reviews` and dated plans.
 - [ ] **Step 2:** Check that the docs contain no em-dashes: `rg -n "—" docs/papers README.md comparisons/COMPARISON.md` returns nothing.
 - [ ] **Step 3:** Commit: `Describe the built kernel and position on the narrow claim`.
+
+---
+
+## Phase 19. Lint and format with ruff
+
+Runs last, after every other phase has landed, so the reformat touches each file once and no later diff fights it.
+
+### Task 19.1: Configure ruff and pass it
+
+**Files:**
+- Modify: `pyproject.toml`: a `[tool.ruff]` section that pins the settings, so results do not drift with the ruff version.
+  - `line-length = 120`. 1,284 lines of Python are over 100 characters and 56 are over 120, so 120 matches how the code is written.
+  - `target-version` from `requires-python`.
+  - `[tool.ruff.lint] select` lists the rule families explicitly, at least `E`, `F`, `W`, `I`, `B`, `UP`, `SIM`, `RUF`. Any per-file ignore names the rule and gives the reason in a comment.
+- Modify: every Python file that `ruff check` or `ruff format` flags, under `src/`, `tests/`, `examples/`, `comparisons/` and `scripts/`.
+- Modify: `PLAN.md`: mark phase 19 done.
+
+- [ ] **Step 1:** Add the config. Record the starting counts. Before this phase, with no config, ruff 0.17.4 reported 160 lint errors and would reformat 133 files.
+- [ ] **Step 2:** Run `uv run ruff check . --fix`, then fix the remaining errors by hand.
+  - Apply an unsafe fix only after reading it.
+  - Fix `B006` and `B008` (mutable or call defaults) by changing the signature, not by suppressing them. A default that is part of a public signature, such as `run_step(rows={})`, becomes `None` plus a fallback.
+- [ ] **Step 3:** Run `uv run ruff format .`.
+- [ ] **Step 4:** Check:
+  - `uv run ruff check .` and `uv run ruff format --check .` both report nothing.
+  - The protocol artifacts are unchanged: `uv run python -m tests.protocol.vectors` and `uv run python -m tests.protocol.fixtures` produce no diff, and `uv run python -m mz_agents.protocol | diff - docs/protocol.schema.json` is empty.
+- [ ] **Step 5:** Run `MZ_REQUIRED=1 uv run pytest -q`. Expected: PASS with the same count as before the phase.
+- [ ] **Step 6:** Commit in two parts, so a reviewer can skip the mechanical diff:
+  - `Configure ruff and fix its lints`: the config and the hand fixes.
+  - `Format with ruff`: the formatter output only.
+- [ ] **Step 7:** Mark phase 19 done in `PLAN.md`.
