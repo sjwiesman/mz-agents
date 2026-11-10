@@ -52,7 +52,7 @@ def world_views(workflows: Sequence[Workflow]) -> list[View]:
                        + [cv for w in workflows if (cv := w.case_view()) is not None])
 
 
-def check_workflows(action: Action[Any], views: Sequence[View]) -> list[Workflow]:
+def check_workflows(action: Action[Any, Any], views: Sequence[View]) -> list[Workflow]:
     """The virtual workflows that evaluate an action's check. Their cases are
     effects, their input is {effect_id, args}, and their one step returns a
     bool. They read `views`, the endpoint's world_views, since a check may read
@@ -87,7 +87,7 @@ def _handler(wf: Workflow, name: str, fn: Callable[..., Any], make_input: Callab
     return h
 
 
-def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any]]) -> list[Workflow]:
+def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> list[Workflow]:
     """The virtual workflows for `wf`'s revisit handlers. They
     read `wf`'s views and may start `wf`'s children. `actions` are the served
     actions, by name, for decoding effect args."""

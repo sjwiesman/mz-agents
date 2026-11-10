@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     args         jsonb,
     state        text,
     error        text,
+    result       jsonb,         -- confirmed: what the action body returned
     at           mz_timestamp,
     code_version text
 );

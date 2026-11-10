@@ -60,7 +60,7 @@ async def decide(ctx: Ctx, order: Order) -> dict:
     if d is None or not d.ship:
         return {"shipped": False}
     try:
-        await ctx.confirmed(ctx.act(ship, Shipment(order_id=ctx.key, sku=order.sku)))
+        await ctx.act(ship, Shipment(order_id=ctx.key, sku=order.sku))
     except EffectError:
         return {"shipped": False, "failed": True}
     return {"shipped": True}

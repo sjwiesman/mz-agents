@@ -219,7 +219,11 @@ class ActionScript:
 
     def runs(self, body: Callable[[Any, str], Any]) -> ActionScript:
         """Each call runs `body(args, idempotency_key)`, sync or async. What it
-        raises is classified like a real action body's exception."""
+        returns is the action's result, and what it raises is classified like a
+        real action body's exception.
+
+            sim.action(reship).runs(lambda args, key: f"TRK-{args.order_id}")
+        """
         self._body = body
         return self
 
@@ -236,15 +240,16 @@ class ActionScript:
                 seen.setdefault(key, args)
         return list(seen.values())
 
-    async def _run(self, args: Any, idempotency_key: str) -> None:
+    async def _run(self, args: Any, idempotency_key: str) -> Any:
         try:
             result = self._body(args, idempotency_key)
             if inspect.isawaitable(result):
-                await result
+                result = await result
         except BaseException:
             self.log.append((args, idempotency_key, False))
             raise
         self.log.append((args, idempotency_key, True))
+        return result
 
 
 def _succeed(apply: Callable[[Any], Any] | None) -> Callable[[Any, str], Any]:

@@ -253,9 +253,11 @@ def test_released_reservation_frees_the_key(engine: Engine, ns: str) -> None:
     assert admissible(engine, eff["effect_id"])
     assert engine.current(outcome_key(eff["effect_id"])) is ABSENT
 
-    for state in ("admitted", "attempting", "confirmed"):
+    for state in ("admitted", "attempting"):
         outbox(engine, eff, state)
-    assert engine.current(outcome_key(eff["effect_id"])) == "confirmed"
+    outbox(engine, eff, "confirmed", result={"refund_id": "re-1"})
+    assert engine.current(outcome_key(eff["effect_id"])) == {"state": "confirmed", "result": {"refund_id": "re-1"},
+                                                             "error": None}
     assert engine.due(case) == {(case, "triage"): f"read {outcome_key(eff['effect_id'])}"}
 
 
@@ -264,7 +266,7 @@ def test_same_millisecond_states_order_by_lifecycle(engine: Engine, ns: str) -> 
     with engine.conn.transaction():
         for state in ("admitted", "attempting", "confirmed"):
             outbox(engine, eff, state, at="'2026-11-05 12:00:00+00'")
-    assert engine.current(outcome_key(eff["effect_id"])) == "confirmed"
+    assert engine.current(outcome_key(eff["effect_id"]))["state"] == "confirmed"
 
 
 def test_redeploy_with_a_changed_manifest_keeps_state(engine: Engine, ns: str) -> None:

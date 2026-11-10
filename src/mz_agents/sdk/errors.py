@@ -4,7 +4,7 @@ Every exception workflow code can see derives from `MzAgentsError`:
 
 - `UsageError`: the SDK was used wrongly (an undeclared column, a set in a value).
 - `ModelError`, `ToolError`: a model or tool call's recorded answer is an error.
-- `EffectError` and its subclasses: `await ctx.confirmed(...)` did not end in
+- `EffectError` and its subclasses: `await ctx.act(...)` did not end in
   `confirmed`.
 - `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* tool
   and action bodies to classify their own failures.
@@ -36,7 +36,7 @@ class ToolError(MzAgentsError):
 
 
 class EffectError(MzAgentsError):
-    """Raised by `await ctx.confirmed(...)` when the effect did not end confirmed.
+    """Raised by `await ctx.act(...)` when the effect did not end confirmed.
     `state` is the state it ended in, and `effect_id` names it. Catch this to
     handle every subclass."""
 
@@ -60,7 +60,7 @@ class EffectSupersededError(EffectError):
 
 
 class EffectTimeoutError(EffectError, TimeoutError):
-    """`ctx.confirmed(..., timeout=)` passed its deadline before the effect settled."""
+    """`await ctx.act(..., timeout=)` passed its deadline before the effect settled."""
 
 
 class RetryableError(MzAgentsError):
@@ -70,8 +70,9 @@ class RetryableError(MzAgentsError):
 
 
 class PermanentError(MzAgentsError):
-    """Raised by a tool or action body for a failure retrying cannot fix. The
-    runtime records it at once: a tool call's answer becomes a ToolError, and an
+    """Raised by a tool or action body for a failure retrying cannot fix. An
+    action may also list its own exception types in `@action(permanent=...)`.
+    The runtime records it at once: a tool call's answer becomes a ToolError, and an
     effect becomes `failed`."""
 
 

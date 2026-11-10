@@ -425,8 +425,8 @@ change S5).
 | `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | The child case's output (open question Q3) | Child not finished | `ctx.child` |
 | `after:<wf>/<case>/<step>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep` |
-| `race:<wf>/<case>/<step>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `ctx.confirmed(timeout=)` |
-| `outcome:<effect_id>` | `"confirmed"`, `"failed"`, `"unknown"` or `"superseded"` | No final state yet | `ctx.confirmed` |
+| `race:<wf>/<case>/<step>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)` |
+| `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first | No events | `ctx.events` |
 | `version:<wf>/<case>` | The assigned code version | No rollout row | runtime only |
 
@@ -453,10 +453,10 @@ with exactly those fields.
   timer stays live. So a re-run cannot push its own deadline back.
 - `ctx.sleep_until(t)` uses `t` and ignores `timers`.
 
-`ctx.approval(..., timeout=)` and `ctx.confirmed(..., timeout=)` work the same way.
+`ctx.approval(..., timeout=)` and `await ctx.act(..., timeout=)` work the same way.
 They read **only** `race:<wf>/<case>/<step>/<name>`, with `ref` set to the awaited
 key, and take `fire_at` from `timers` or from `read_at + timeout`. They do not read
-the awaited key itself, so a late answer cannot re-run a step that already timed out. For `ctx.confirmed` the
+the awaited key itself, so a late answer cannot re-run a step that already timed out. For `ctx.act` the
 name is `confirm:<effect_id>`.
 
 ## 7. Identities
@@ -562,8 +562,12 @@ The response is one of:
 {"status": "error", "class": "unknown", "error": {"type": "ConnectionReset", "message": "..."}}
 ```
 
+On `ok` the runtime records `result` with the `confirmed` outbox row, and
+`outcome:<effect_id>` carries it to the step that awaits the effect.
+
 Action bodies classify their failures by raising `RetryableError`,
-`PermanentError` or `OutcomeUnknownError`. Any other exception is classified by the
+`PermanentError` or `OutcomeUnknownError`, or an exception type the action lists
+in `permanent=`, which is `permanent`. Any other exception is classified by the
 action's idempotency: `retryable` for `idempotent`, `unknown` for
 `not_idempotent`.
 
@@ -642,13 +646,14 @@ the ticket appears.
    ledger hit.
 8. **`reply` becomes due.** It calls the model for the email body, then
    `ctx.act(send_email, {case_id: "case-3", purpose: "resolution", …})` and
-   `await ctx.confirmed(effect)`. Response: `pending` with
+   `await`s it. Response: `pending` with
    `effects = [{effect_id: e51, action: "email.send", key: "[\"case-3\",\"resolution\"]", …}]`
    and a read of `outcome:e51`. The runtime sets `ready_at = read_at + 2 s`.
 9. **The gate.** After the settle window, `e51` is in `eligible`. The runtime
    admits it and writes `attempting`, then `POST /act` returns `ok` and it writes
-   `confirmed`. `outcome:e51 = "confirmed"` rolls `reply` back, and it re-runs.
-10. **`reply` re-runs.** `ctx.confirmed` is a hit, and the step calls
+   `confirmed` with the body's result. `outcome:e51 = {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": null}`
+   rolls `reply` back, and it re-runs.
+10. **`reply` re-runs.** The awaited effect is a hit, and the step calls
     `ctx.finish()`. Response: `done`, `finished: true`. The case is finished.
 
 Fixtures for this trace live in `tests/protocol/blender/`, built by

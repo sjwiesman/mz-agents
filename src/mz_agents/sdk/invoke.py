@@ -3,7 +3,8 @@
 `handle_invoke` is a pure function of (workflow code, invocation): the same
 request always produces the same response. `run_tool` and `run_act` run user
 bodies and classify their failures as retryable, permanent or unknown, which
-decides whether the runtime retries.
+decides whether the runtime retries. `run_act` returns the body's return value
+as `Ok.result`, which the runtime records with the confirmed effect.
 """
 
 from __future__ import annotations
@@ -169,6 +170,8 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         return ActFailure(status="error", error_class="permanent", error=_error(e))
     try:
         result = await _call(action._fn, args, request.idempotency_key)
+    except action.permanent as e:
+        cls, err = "permanent", e
     except RetryableError as e:
         cls, err = "retryable", e
     except PermanentError as e:

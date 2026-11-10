@@ -484,6 +484,10 @@ class ActRequest(_Model):
 
 
 class Ok(_Model):
+    """A tool or action body succeeded. `result` is what it returned. The runtime
+    records it: a tool's as the call's answer, an action's with the confirmed
+    effect, where `outcome:<effect_id>` carries it."""
+
     status: Literal["ok"]
     result: JsonValue = None
 

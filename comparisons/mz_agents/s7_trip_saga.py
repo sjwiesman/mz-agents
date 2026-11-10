@@ -31,7 +31,6 @@ from mz_agents.sdk import (
     Retry,
     Workflow,
     action,
-    tool,
 )
 
 Kind = Literal["flight", "hotel", "car"]
@@ -103,31 +102,18 @@ async def cancel_car(args: Cancellation, idempotency_key: str) -> None:
     await travel.cancel_car(args.ref, idempotency_key)
 
 
-BOOK: dict[Kind, Action[Booking]] = {"flight": book_flight, "hotel": book_hotel, "car": book_car}
-CANCEL: dict[Kind, Action[Cancellation]] = {"flight": cancel_flight, "hotel": cancel_hotel, "car": cancel_car}
-
-
-# Missing feature: the runtime discards an action's return value, so the booking
-# reference a cancellation needs never reaches the step. It is recovered by
-# replaying the booking with the effect's idempotency key, which the provider
-# answers from its deduplication record (assumed to last 24 hours). Its answer is
-# kept for the life of the case.
-@tool("travel.booking_ref", version="1", retry=Retry(max_attempts=3, backoff=timedelta(seconds=1)))
-async def booking_ref(kind: Kind, trip_id: str, idempotency_key: str) -> str:
-    book = {"flight": travel.book_flight, "hotel": travel.book_hotel, "car": travel.book_car}[kind]
-    return await book(trip_id, idempotency_key)
+BOOK: dict[Kind, Action[Booking, str]] = {"flight": book_flight, "hotel": book_hotel, "car": book_car}
+CANCEL: dict[Kind, Action[Cancellation, None]] = {"flight": cancel_flight, "hotel": cancel_hotel, "car": cancel_car}
 
 
 @wf.step
 async def book(ctx: Ctx, trip: Trip) -> Booked:
     refs: dict[str, str] = {}
     for kind in ORDER:
-        handle = ctx.act(BOOK[kind], Booking(trip_id=trip.trip_id))
         try:
-            await ctx.confirmed(handle)
+            refs[kind] = await ctx.act(BOOK[kind], Booking(trip_id=trip.trip_id))  # The booking reference.
         except EffectFailedError:
             return Booked(trip_id=trip.trip_id, traveller_id=trip.traveller_id, refs=refs, failed=kind)
-        refs[kind] = await ctx.tool(booking_ref, kind, trip.trip_id, handle.effect_id)
     return Booked(trip_id=trip.trip_id, traveller_id=trip.traveller_id, refs=refs)
 
 
@@ -141,7 +127,7 @@ async def settle_trip(ctx: Ctx, b: Booked) -> str:
         for kind in reversed([k for k in ORDER if k in b.refs]):
             # One at a time, newest first. A cancellation that fails fails the run,
             # which leaves the case for an operator.
-            await ctx.confirmed(ctx.act(CANCEL[kind], Cancellation(trip_id=b.trip_id, ref=b.refs[kind])))
+            await ctx.act(CANCEL[kind], Cancellation(trip_id=b.trip_id, ref=b.refs[kind]))
         mail = Email(ref=b.trip_id, purpose="not-booked", customer_id=b.traveller_id,
                      subject="We could not book your trip", body=f"The {b.failed} could not be booked.")
     ctx.act(send_mail, mail)

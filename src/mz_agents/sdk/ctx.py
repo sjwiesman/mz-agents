@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from mz_agents.sdk.declarations import Action, Step, Tool, View, Workflow
 
 A = TypeVar("A")
+R = TypeVar("R")
 T = TypeVar("T")
 T1 = TypeVar("T1")
 T2 = TypeVar("T2")
@@ -173,24 +174,19 @@ class Decision:
     edited: Any = None
 
 
-@dataclass(frozen=True)
-class EffectHandle:
-    """One declared effect, as `ctx.act` returns it. Pass it to `ctx.confirmed` to
-    wait for the effect."""
-
-    effect_id: str
-    action: str
-
-
 class Pending(Generic[T]):
     """Something a step awaits, as `ctx.model`, `ctx.tool`, `ctx.approval`,
-    `ctx.child`, `ctx.sleep` and `ctx.confirmed` return it. Creating one does
-    nothing. Awaiting it records its emission and looks its key up: it returns
-    the value, or ends the round.
+    `ctx.child`, `ctx.sleep` and `ctx.act` return it. Creating one does
+    nothing, except for `ctx.act`, which declares its effect at once. Awaiting it
+    records its emission and looks its key up: it returns the value, or ends the
+    round.
 
     A step must await every Pending it creates, directly or through `ctx.all`.
     One that is never awaited would silently do nothing, so the run fails with
-    UsageError naming where it was created."""
+    UsageError naming where it was created. The exception is an EffectHandle:
+    left unawaited, its effect is fire and forget."""
+
+    _must_await = True
 
     def __init__(self, ctx: Ctx, what: str) -> None:
         self._ctx = ctx
@@ -264,13 +260,20 @@ class _Approval(Pending[Decision]):
         return Decision(outcome=outcome, note=r.get("note"), approver=r.get("approver"), edited=r.get("edited"))
 
 
-class _Confirm(Pending[EffectHandle]):
-    def __init__(self, ctx: Ctx, handle: EffectHandle, timeout: timedelta | None) -> None:
-        super().__init__(ctx, "ctx.confirmed")
-        self.handle, self.timeout = handle, timeout
+class EffectHandle(Pending[R]):
+    """One declared effect, as `ctx.act` returns it. `effect_id` and `action` name
+    it. Await it for what the action body returned, or leave it unawaited to
+    fire and forget."""
 
-    def _resolve(self, ctx: Ctx) -> EffectHandle:
-        eid = self.handle.effect_id
+    _must_await = False
+
+    def __init__(self, ctx: Ctx, effect_id: str, action: str, result_type: Any, timeout: timedelta | None) -> None:
+        super().__init__(ctx, "ctx.act")
+        self.effect_id, self.action = effect_id, action
+        self.result_type, self.timeout = result_type, timeout
+
+    def _resolve(self, ctx: Ctx) -> R:
+        eid = self.effect_id
         key = outcome_key(eid)
         if self.timeout is None:
             val = ctx._get(key)
@@ -280,10 +283,12 @@ class _Confirm(Pending[EffectHandle]):
                 raise EffectTimeoutError(eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}")
         if val is _ABSENT:
             raise Suspend()
-        if val == "confirmed":
-            return self.handle
-        cls = {"unknown": EffectUnknownError, "superseded": EffectSupersededError}.get(val, EffectFailedError)
-        raise cls(eid, val)
+        state = val.get("state")
+        if state == "confirmed":
+            return from_json(self.result_type, val.get("result"))
+        cls = {"unknown": EffectUnknownError, "superseded": EffectSupersededError}.get(state, EffectFailedError)
+        error = val.get("error")
+        raise cls(eid, state, None if error is None else f"effect {eid} is {state}: {error}")
 
 
 class _Sleep(Pending[None]):
@@ -371,10 +376,10 @@ class Ctx:
               For logs only. A step must not branch on it.
     workflow  the Workflow, and `step` the Step, being run.
 
-    Reads (`read`, `case`, `events`) return at once. Calls, approvals, children,
-    sleeps and confirmations return a Pending to await. `act` declares an effect
-    without waiting. A check (`@action.hold_while`) may only read: anything else
-    raises UsageError.
+    Reads (`read`, `case`, `events`) return at once. Calls, approvals, children
+    and sleeps return a Pending to await. `act` declares an effect at once and
+    returns a handle to await for its result, or to leave as fire and forget. A
+    check (`@action.hold_while`) may only read: anything else raises UsageError.
     """
 
     def __init__(self, workflow: Workflow, step: Step, request: InvokeRequest, allowed_children: Sequence[str]) -> None:
@@ -438,7 +443,7 @@ class Ctx:
         return Row(row) if into is None else from_json(into, row)
 
     def _unawaited(self) -> list[Pending[Any]]:
-        return [p for p in self._pending if not p._awaited]
+        return [p for p in self._pending if p._must_await and not p._awaited]
 
     @overload
     def read(self, view: View, key: Any = None, *, fields: Sequence[str] | None = None) -> Row | None: ...
@@ -668,11 +673,25 @@ class Ctx:
         self._no_check("sleep")
         return _Sleep(self, name, when, None)
 
-    def act(self, action: Action[A], args: A | Mapping[str, Any]) -> EffectHandle:
-        """Declares an effect of `action` and returns its handle at once. Nothing
-        runs here: the effect waits for the gate, which admits it once it has been
+    def act(self, action: Action[A, R], args: A | Mapping[str, Any], *,
+            timeout: timedelta | None = None) -> EffectHandle[R]:
+        """Declares an effect of `action` and returns its handle. Nothing runs
+        here: the effect waits for the gate, which admits it once it has been
         declared continuously for the action's settle window and no pause, check,
         budget or conflict holds it. Only then does the action body run.
+
+        Await the handle for what the body returned, validated into its return
+        annotation. Awaiting raises EffectFailedError, EffectUnknownError or
+        EffectSupersededError if the effect ends in that state instead, and,
+        with `timeout`, EffectTimeoutError if the deadline passes first. All are
+        EffectErrors. A handle left unawaited is fire and forget:
+
+            ctx.act(notify, notice)  # fire and forget
+            receipt = await ctx.act(refund, Refund(order_id=o, amount_cents=4000))  # wait for it
+            try:
+                ref = await ctx.act(rebook, args, timeout=timedelta(hours=1))
+            except EffectError as e:
+                return {"action": "rebook_failed", "state": e.state}
 
         `args` is the action's args type, or a mapping validated into it. Its
         identity is (action, args): re-declaring the same effect on a replay is a
@@ -680,9 +699,6 @@ class Ctx:
         args under one key share one effect. A step that stops declaring an
         effect before admission withdraws it. Different args under the same
         `key=` fields are a conflict, held for an operator.
-
-            ctx.act(notify, notice)  # fire and forget
-            await ctx.confirmed(ctx.act(refund, Refund(order_id=o, amount_cents=4000)))  # wait for it
 
         The step sees its own effects. Once an effect has happened the step runs
         again, and its reads show the world as the effect left it, as soon as the
@@ -712,23 +728,7 @@ class Ctx:
                 raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
         self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json,
                                              value=value))
-        return EffectHandle(effect_id=eid, action=action.name)
-
-    def confirmed(self, effect: EffectHandle, *, timeout: timedelta | None = None) -> Pending[EffectHandle]:
-        """Waits until the effect is confirmed, which is once its body succeeds, and
-        returns its handle.
-
-        Awaiting raises EffectFailedError, EffectUnknownError or
-        EffectSupersededError if the effect ends in that state instead, and, with
-        `timeout`, EffectTimeoutError if the deadline passes first. All are
-        EffectErrors:
-
-            try:
-                await ctx.confirmed(ctx.act(rebook, args))
-            except EffectError as e:
-                return {"action": "rebook_failed", "state": e.state}
-        """
-        return _Confirm(self, effect, timeout)
+        return EffectHandle(self, eid, action.name, action.result_type, timeout)
 
     def finish(self) -> None:
         """Ends the case once this step returns: no more re-runs, timers or

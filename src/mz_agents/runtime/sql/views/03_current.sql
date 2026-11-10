@@ -76,7 +76,8 @@ UNION ALL SELECT 'result:' || r.fingerprint,
 UNION ALL SELECT DISTINCT i.key, jsonb_build_object('fired_at', i.fire_at), i.fire_at
           FROM live_intents i
           WHERE i.kind = 'read' AND i.key LIKE 'after:%' AND mz_now() >= i.fire_at
-UNION ALL SELECT 'outcome:' || s.effect_id, to_jsonb(s.state), es.at
+UNION ALL SELECT 'outcome:' || s.effect_id,
+                 jsonb_build_object('state', s.state, 'result', es.result, 'error', es.error), es.at
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
           WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded')

@@ -94,10 +94,11 @@ async def run(ctx: Ctx, inp: dict) -> list:
         elif k == "all":
             out.append([to_json(x) for x in await ctx.all(*(ctx.model(p) for p in op["prompts"]))])
         elif k == "act":
-            handle = ctx.act(do, {"id": op["id"], "n": op["n"]})
+            handle = ctx.act(do, {"id": op["id"], "n": op["n"]},
+                             timeout=timedelta(minutes=5) if op["timeout"] else None)
             if op["wait"]:
                 try:
-                    await ctx.confirmed(handle, timeout=timedelta(minutes=5) if op["timeout"] else None)
+                    await handle
                     out.append("confirmed")
                 except EffectError as e:
                     out.append(type(e).__name__)
@@ -152,6 +153,8 @@ ANSWERS = [
     *({"result": {"outcome": o, "note": None, "approver": "a", "edited": e}, "error": None}
       for o, e in (("approved", None), ("rejected", None), ("edited", {"amount": 2, "note": "y"}))),
 ]
+OUTCOMES = [{"state": s, "result": None, "error": None if s == "confirmed" else "boom"}
+            for s in ("confirmed", "failed", "unknown", "superseded")]
 
 
 def value_for(key: str, data: st.DataObject) -> Any:
@@ -160,8 +163,8 @@ def value_for(key: str, data: st.DataObject) -> Any:
     pick = {
         "row:": st.one_of(st.none(), st.integers(-5, 5)),
         "result:": st.sampled_from(ANSWERS),
-        "race:": st.sampled_from([{"timed_out": True}, *ANSWERS, "confirmed", "failed"]),
-        "outcome:": st.sampled_from(["confirmed", "failed", "unknown", "superseded"]),
+        "race:": st.sampled_from([{"timed_out": True}, *ANSWERS, *OUTCOMES]),
+        "outcome:": st.sampled_from(OUTCOMES),
         "after:": st.just({"fired_at": 1}),
         "events:": st.lists(st.integers(0, 3), max_size=3),
         "result:case:": st.just({"verdict": "ok"}),

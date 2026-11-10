@@ -228,9 +228,11 @@ def admissible(e: Engine, *eids: str, view: str = "eligible") -> set[str]:
     return {r[0] for r in rows}
 
 
-def outbox(e: Engine, eff: dict, state: str, at: str = "now()") -> None:
-    e.execute(f"INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) VALUES (%s, %s, %s, %s, %s, %s, {at})",
-              [WF, eff["effect_id"], eff["action"], eff["key"], Jsonb(eff["args"]), state])
+def outbox(e: Engine, eff: dict, state: str, at: str = "now()", result: Any = None) -> None:
+    e.execute("INSERT INTO outbox (workflow, effect_id, action, key, args, state, result, at) "
+              f"VALUES (%s, %s, %s, %s, %s, %s, %s, {at})",
+              [WF, eff["effect_id"], eff["action"], eff["key"], Jsonb(eff["args"]), state,
+               None if result is None else Jsonb(result)])
 
 
 def eligible_row(e: Engine, eid: str) -> tuple:

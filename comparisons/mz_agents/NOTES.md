@@ -14,7 +14,7 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 - **LOC:** 119 / 96 (includes the pieces S2 to S7 share)
 - **Difficulty:** 2
-- **How it works:** `decide` reads the order and the chargeback flag as view rows, asks `ctx.model(..., output=Remedy)`, and above `refund_policy.auto_limit_cents` awaits `ctx.approval(..., timeout=4h)`, whose `timed_out` outcome counts as declined. It then declares the refund with `ctx.act` and awaits `ctx.confirmed`. The idempotency key is the effect's content-derived ID, so a retry after a crash or a lost response reuses it. `notify` declares the mail and calls `ctx.finish()`.
+- **How it works:** `decide` reads the order and the chargeback flag as view rows, asks `ctx.model(..., output=Remedy)`, and above `refund_policy.auto_limit_cents` awaits `ctx.approval(..., timeout=4h)`, whose `timed_out` outcome counts as declined. It then declares the refund and awaits it, `await ctx.act(refund, ...)`. The idempotency key is the effect's content-derived ID, so a retry after a crash or a lost response reuses it. `notify` declares the mail and calls `ctx.finish()`.
 - **Gaps and workarounds:**
   - The model never sees `refunded_cents`, although `llm.remedy` takes the whole `PaymentState`. The refund changes that field. After the refund `decide` must run again to read its outcome, and it would then build a different prompt, miss the memo, possibly get a different remedy and stop declaring the refund, which the engine treats as unwanted. The documented rule today is that a decision must rest only on facts its own effects leave unchanged. Nothing enforces it. The planned own-writes freezing (`docs/plans/2026-11-06-own-writes.md`, option C) would let the step read the field.
   - A reviewer's "edited" answer is treated as a decline. Accepting it is a few more lines (`Remedy.model_validate(decision.edited)`).
@@ -24,7 +24,7 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 - **LOC:** 93 / 64
 - **Difficulty:** 2
-- **How it works:** `decide` reads `open_chargeback` first. Every read is a recorded premise, so when the CDC'd row changes the engine marks the run stale and invokes the step again. Before the refund is admitted, the re-run returns `chargeback` and no longer asks for approval or declares the refund: the approval leaves the queue as soon as the run is marked stale, and the refund is withdrawn inside its 30 second settle window. After the refund is admitted, the refund the step stopped declaring goes to the `@wf.revisit(decide)` handler, which waits for the refund's outcome (it may still be executing) and calls `reverse_refund`. If the flag clears first, the re-run asks for the same approval: same material, same request, and an answer already given still counts. The remedy is not re-asked because the flag is checked in code and kept out of the prompt.
+- **How it works:** `decide` reads `open_chargeback` first. Every read is a recorded premise, so when the CDC'd row changes the engine marks the run stale and invokes the step again. Before the refund is admitted, the re-run returns `chargeback` and no longer asks for approval or declares the refund: the approval leaves the queue as soon as the run is marked stale, and the refund is withdrawn inside its 30 second settle window. After the refund is admitted, the refund the step stopped declaring goes to the `@wf.revisit(decide)` handler, which calls `reverse_refund` once the refund's listed state is `confirmed`. A refund still executing is listed as admitted or attempting, and the handler re-runs when the state changes. A failed refund leaves the list. If the flag clears first, the re-run asks for the same approval: same material, same request, and an answer already given still counts. The remedy is not re-asked because the flag is checked in code and kept out of the prompt.
 - **How the change arrives:** Postgres to Materialize by CDC, then through the engine's incrementally maintained views to the runtime's `SUBSCRIBE`, then one invocation. Latency is the CDC lag plus a view update plus one step run, on the order of a second. I did not measure it against a real Postgres source. Nothing polls and a waiting case costs nothing while the row is unchanged. The payments system is not touched.
 - **Gaps and workarounds:**
   - The case must stay open for the chargeback window, because a finished case's reads stop counting. `notify` sleeps 120 days. During that window every premise of `decide` stays live, not just the flag. If `refund_policy` is lowered, `decide` re-runs and asks a reviewer to approve a refund that was already made, and a decline or timeout then reverses it through the revisit handler. There is no way to read a view row once and pin it. The workaround the SDK allows is to read the policy through a `@tool` without `fresh_for`, whose answer is kept for the life of the case, but that means not reading the table as a view.
@@ -34,11 +34,11 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 ## S3. Wait for a data condition
 
-- **LOC:** 55 / 40
-- **Difficulty:** 2 (the wait itself is 1. The reship's tracking number is the hard part.)
+- **LOC:** 50 / 35
+- **Difficulty:** 1
 - **How it works:** `follow_up` reads the shipment row and, unless it is delivered, awaits `ctx.sleep(7 days)`. The pending run has two premises: the row and the timer. Whichever changes first re-runs the step. It checks the row before the timer, so a delivery and the deadline arriving together resolve deterministically, and `ctx.finish()` stops any later re-run.
 - **What a waiting case costs:** No process, poll or endpoint memory. A pending run row and a few intent rows in the engine's tables, plus their share of the indexed engine views in Materialize. The timer is a temporal filter (`mz_now() >= fire_at`), not a scheduler. A carrier update for an unrelated tracking number does not wake the case. I did not measure bytes per case.
-- **Gaps and workarounds:** The runtime discards an action's return value. The outbox has no result column, and a step only learns that an effect was confirmed, although the `@action` docstring says the return value "is recorded". So the tracking number `carrier.reship` returns never reaches the step. The workaround is a `@tool` that replays `carrier.reship` with the reship effect's idempotency key, assuming the carrier answers a duplicate key with the original result within its dedup window. If the carrier treats it as a new request, the customer gets a second parcel. Alternatively the step could wait for the new number to appear in `support.orders`, but the step that reshipped must not decide on a field its own action changes.
+- **The tracking number:** `ship` awaits the reship, `await ctx.act(reship, ...)`, which returns what `carrier.reship` returned. The runtime records the result with the confirmed effect, so a re-run reads it from the outbox and never calls the carrier again. A lost `/act` response is retried under the same idempotency key, and the retry's result is recorded.
 
 ## S4. Shared child work and deduplicated effects
 
@@ -67,11 +67,10 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 ## S7. Saga across three bookings
 
-- **LOC:** 90 / 73
+- **LOC:** 83 / 66
 - **Difficulty:** 3
-- **How it works:** `book` declares one booking, awaits its confirmation, recovers its reference, and only then declares the next. Each await ends the run and the next run replays the confirmed ones. On `EffectFailedError` it returns the references made so far and which booking failed. `settle_trip` cancels them newest first, awaiting each cancellation before the next, then declares the failure or itinerary mail.
+- **How it works:** `book` declares one booking, awaits it for its reference (`await ctx.act(...)` returns what the booking returned), and only then declares the next. Each await ends the run and the next run replays the confirmed ones. On `EffectFailedError` it returns the references made so far and which booking failed. `settle_trip` cancels them newest first, awaiting each cancellation before the next, then declares the failure or itinerary mail.
 - **Gaps and workarounds:**
-  - Action results are discarded (see S3), so the booking references `cancel_*` and the itinerary need are recovered with a `@tool` that replays the booking under the effect's idempotency key, assuming the provider answers with the original reference for 24 hours.
   - The framework's compensation hooks do not fit. A revisit handler fires when a step stops declaring an admitted effect, but a later failure does not make the step stop declaring the earlier bookings, and the handler receives the effects unordered. Compensation is plain step code.
   - Step outputs are stored as jsonb, which sorts object keys, so the booking order in a returned dict is lost. The reverse order comes from a constant.
   - A cancellation that fails, or a booking whose outcome is `unknown`, fails the run, and the case waits for an operator.
@@ -86,5 +85,4 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 ## Pains
 
 1. **Every read is a premise until the case finishes, and you must reason about fixed points.** The model cannot see `refunded_cents` (S1). A policy change during S2's 120-day chargeback window re-asks approval for a refund already made and can reverse it. A live tool view forced S5 into a child case per message. None of this is checked: the rules are documentation (own-writes) or discovered by tracing re-runs. There is no read-once for facts that should be pinned at decision time.
-2. **Action return values are discarded.** S3 and S7 need what the target returned (a tracking number, booking references). The workaround, replaying the call through a tool under the same idempotency key, depends on the provider's dedup behavior and contradicts the `@action` docstring.
-3. **Sequential and long-running control flow is awkward.** Replay from the top makes S6 quadratic in pages. Sagas get no help from the compensation hooks (S7). There is no timeout on `ctx.child` and no race primitive other than a timer paired with a premise (S4).
+2. **Sequential and long-running control flow is awkward.** Replay from the top makes S6 quadratic in pages. Sagas get no help from the compensation hooks (S7). There is no timeout on `ctx.child` and no race primitive other than a timer paired with a premise (S4).

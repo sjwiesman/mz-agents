@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
+from mz_agents.protocol import ActRequest, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
 from mz_agents.protocol.identity import approval_fingerprint, call_fingerprint, effect_id, effect_key
 from mz_agents.protocol.keys import (
     after_key,
@@ -39,7 +39,7 @@ from mz_agents.sdk import (
     tool,
 )
 from mz_agents.sdk.ctx import model_request
-from mz_agents.sdk.invoke import handle_invoke
+from mz_agents.sdk.invoke import handle_invoke, run_act
 
 T0 = 1_793_905_200_000
 CODE = "test"
@@ -56,6 +56,14 @@ FLAGS = View("s.flags", "on", ("note",))
 
 @action("act.do", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
 async def do(args: Args, idempotency_key: str) -> None: ...
+
+
+class Ref(BaseModel):
+    ref: str
+
+
+@action("act.done", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
+async def done(args: Args, idempotency_key: str) -> Ref: ...
 
 
 @tool("t.look", version="3")
@@ -77,7 +85,7 @@ def build(root: Any) -> Endpoint:
     async def only(ctx: Ctx, inp: Any) -> Any:
         return inp
 
-    return Endpoint([wf, kid], actions=[do], tools=[look], code_version=CODE)
+    return Endpoint([wf, kid], actions=[do, done], tools=[look], code_version=CODE)
 
 
 def invoke(endpoint: Endpoint, step: str = "root", *, values: dict | None = None, absent: list[str] = (),
@@ -292,29 +300,41 @@ def test_act_emits_one_effect_per_identity() -> None:
     assert res.status == "done" and len(res.effects) == 1 and res.output == res.effects[0].effect_id
 
 
-def test_confirmed_outcomes() -> None:
+def outcome(state: str, result: Any = None, error: str | None = None) -> dict:
+    return {"state": state, "result": result, "error": error}
+
+
+def test_awaiting_an_effect_returns_its_result() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        h = ctx.act(do, {"id": "k1", "n": 1})
         try:
-            await ctx.confirmed(h)
-            return "confirmed"
+            return await ctx.act(done, {"id": "k1", "n": 1})
         except EffectError as e:
             return e.state
 
     ep = build(root)
     base = row_key("s.things", "k1", "a")
     args = {"id": "k1", "n": 1}
-    k = outcome_key(effect_id("act.do", effect_key(["id"], args), args))
+    k = outcome_key(effect_id("act.done", effect_key(["id"], args), args))
     assert invoke(ep, values={base: 0}).missing == [k]
     assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
-    for state in ("confirmed", "failed", "unknown", "superseded"):
-        assert invoke(ep, values={base: 0, k: state}).output == state
+    assert invoke(ep, values={base: 0, k: outcome("confirmed", {"ref": "r-1"})}).output == {"ref": "r-1"}
+    for state in ("failed", "unknown", "superseded"):
+        assert invoke(ep, values={base: 0, k: outcome(state, error="boom")}).output == state
 
 
-def test_confirmed_timeout_raises_when_the_race_times_out() -> None:
+def test_an_unawaited_effect_is_fire_and_forget() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.act(do, {"id": "k1", "n": 1})
+        return "sent"
+
+    res = invoke(build(root))
+    assert res.status == "done" and res.output == "sent" and len(res.effects) == 1
+
+
+def test_act_timeout_raises_when_the_race_times_out() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         try:
-            await ctx.confirmed(ctx.act(do, {"id": "k1", "n": 1}), timeout=timedelta(minutes=5))
+            await ctx.act(do, {"id": "k1", "n": 1}, timeout=timedelta(minutes=5))
             return "confirmed"
         except EffectTimeoutError as e:
             return e.state
@@ -325,7 +345,24 @@ def test_confirmed_timeout_raises_when_the_race_times_out() -> None:
     assert race.startswith("race:")
     assert invoke(ep, values={base: 0}, absent=[race]).reads[-1].fire_at == T0 + 300_000
     assert invoke(ep, values={base: 0, race: {"timed_out": True}}).output == "timed_out"
-    assert invoke(ep, values={base: 0, race: "confirmed"}).output == "confirmed"
+    assert invoke(ep, values={base: 0, race: outcome("confirmed")}).output == "confirmed"
+
+
+class SoldOut(Exception):
+    pass
+
+
+def test_permanent_exception_types() -> None:
+    @action("act.sell", key=("id",), permanent=(SoldOut,), idempotency=Idempotent(ttl=timedelta(hours=1)))
+    async def sell(args: Args, idempotency_key: str) -> None:
+        raise SoldOut("none left")
+
+    ep = Endpoint([], actions=[sell], code_version=CODE)
+    args = {"id": "k1", "n": 1}
+    eid = effect_id("act.sell", effect_key(["id"], args), args)
+    req = ActRequest(protocol=1, workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args,
+                     attempt=1)
+    assert asyncio.run(run_act(ep, req)).error_class == "permanent"
 
 
 # --- children and models -----------------------------------------------------------------------

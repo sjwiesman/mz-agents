@@ -91,7 +91,7 @@ async def decide(ctx: Ctx, t: Ticket) -> Outcome:
     # Same order and amount as another ticket's refund: the same effect, so this
     # waits on (or immediately sees) that one refund.
     try:
-        await ctx.confirmed(ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents)))
+        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents))
     except EffectFailedError:
         return out("refund_failed", remedy.amount_cents)
     return out("refunded", remedy.amount_cents)

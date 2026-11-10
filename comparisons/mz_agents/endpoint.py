@@ -40,10 +40,8 @@ ENDPOINT = Endpoint(
         *s7_trip_saga.CANCEL.values(),
     ],
     tools=[
-        s3_delivery_wait.reship_tracking,
         s5_agent_loop.track_shipment,
         s6_statement.list_page,
-        s7_trip_saga.booking_ref,
     ],
     code_version="comparisons-1",
 )

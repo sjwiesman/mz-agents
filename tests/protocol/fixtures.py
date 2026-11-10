@@ -276,10 +276,12 @@ def build() -> dict[str, dict]:
     }
     add(_invoke(
         "09-reply-finished.json",
-        "outcome:<email> = confirmed broke the read. ctx.confirmed is a hit; the step finishes the case. "
+        "outcome:<email> = confirmed broke the read. The awaited email is a hit, carrying the action's result; "
+        "the step finishes the case. "
         "The email is still emitted: an admitted effect the latest run stops emitting would be an orphan.",
         invocation="reply-3", round=1, step="reply", reason=f"read {outcome_key(EMAIL_ID)}", read_at=T0 + 66000,
-        values={**reply_values, outcome_key(EMAIL_ID): "confirmed"},
+        values={**reply_values,
+                outcome_key(EMAIL_ID): {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": None}},
         response=InvokeResponse(
             protocol=1, status="done", reads=reply_reads, finished=True,
             effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],

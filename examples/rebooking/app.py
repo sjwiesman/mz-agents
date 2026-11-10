@@ -165,7 +165,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
             return {"action": "declined"}
 
     try:
-        await ctx.confirmed(ctx.act(rebook, Rebook(container_id=alert.container_id, to=to)))
+        await ctx.act(rebook, Rebook(container_id=alert.container_id, to=to))
     except EffectError as e:
         ctx.finish()
         return {"action": "rebook_failed", "state": e.state}

@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from comparisons.common.services import carrier
 from comparisons.mz_agents.s1_refund import Email, send_mail
-from mz_agents.sdk import Ctx, Idempotent, Retry, Workflow, action, tool
+from mz_agents.sdk import Ctx, Idempotent, Retry, Workflow, action
 
 DELIVERY_DEADLINE = timedelta(days=7)
 
@@ -51,22 +51,11 @@ async def reship(args: Reship, idempotency_key: str) -> str:
     return await carrier.reship(args.order_id, idempotency_key)
 
 
-# Missing feature: the runtime discards an action's return value, and a step only
-# learns that the effect was confirmed. The tracking number is recovered by
-# replaying the reship with the same idempotency key, which the carrier answers
-# from its deduplication record. That holds only within the carrier's dedup
-# window (assumed 24 hours, like payments). The tool's answer is then kept for
-# the life of the case.
-@tool("carrier.reship_tracking", version="1", retry=Retry(max_attempts=3, backoff=timedelta(seconds=1)))
-async def reship_tracking(order_id: str, idempotency_key: str) -> str:
-    return await carrier.reship(order_id, idempotency_key)
-
-
 @wf.step
 async def ship(ctx: Ctx, c: ReshipCase) -> Shipped:
-    handle = ctx.act(reship, Reship(order_id=c.order_id))
-    await ctx.confirmed(handle)  # A failed or unknown reship fails the run, for an operator.
-    tracking_no = await ctx.tool(reship_tracking, c.order_id, handle.effect_id)
+    # The reship's result is its tracking number. A failed or unknown reship fails
+    # the run, for an operator.
+    tracking_no = await ctx.act(reship, Reship(order_id=c.order_id))
     return Shipped(ticket_id=c.ticket_id, customer_id=c.customer_id, tracking_no=tracking_no)
 
 

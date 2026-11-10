@@ -95,6 +95,24 @@ def debit(args: Args, idempotency_key: str) -> None: ...
 def lookup(key: str) -> str: ...
 
 
+class Reship(BaseModel):
+    order_id: str
+
+
+@action("t.reship", key=("order_id",), idempotency=Idempotent(ttl=timedelta(hours=1)), retry=RETRY)
+def reship(args: Reship, idempotency_key: str) -> str: ...
+
+
+reships = Workflow("reships")
+
+
+@reships.step
+async def resend(ctx: Ctx, inp: dict) -> str:
+    tracking = await ctx.act(reship, Reship(order_id=ctx.key))
+    ctx.finish()
+    return tracking
+
+
 ACTIONS = {a.name.removeprefix("t."): a for a in (idem, once, ping, pay, payout, claim, slow, debit)}
 SEEN: list[Decimal] = []
 
@@ -113,7 +131,7 @@ async def go(ctx: Ctx, job: Job) -> object:
         SEEN.append(row.balance)
     key = "shared" if job.mode == "claim" else ctx.key
     try:
-        await ctx.confirmed(ctx.act(ACTIONS[job.mode], Args(id=key, amount=job.amount)))
+        await ctx.act(ACTIONS[job.mode], Args(id=key, amount=job.amount))
     except EffectError as e:
         ctx.finish()
         return e.state
@@ -137,9 +155,10 @@ def scripted(args: Args, idempotency_key: str) -> None:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(wf, actions=list(ACTIONS.values()), tools=[lookup]) as sim:
+    with Simulation(wf, reships, actions=[*ACTIONS.values(), reship], tools=[lookup]) as sim:
         for a in (idem, once):
             sim.action(a).runs(scripted)
+        sim.action(reship).runs(lambda args, key: "TRK-1")
         sim.tool(lookup).returns(lambda key: f"answer for {key}")
         yield sim
 
@@ -196,6 +215,22 @@ def test_act_transport_faults_are_unknown(sim: Simulation, case: str, mode: str,
     sim.settle()
     assert len(calls(sim, ACTIONS[mode], case)) == calls_made
     assert output(sim, case) == final
+
+
+def test_act_returns_result(sim: Simulation) -> None:
+    """`await ctx.act(...)` returns what the action body returned."""
+    sim.start(reships, "c1", {})
+    sim.settle()
+    assert sim.result(reships, "c1").output == "TRK-1"
+
+
+def test_result_survives_lost_act_response(sim: Simulation) -> None:
+    """The body ran but its answer was lost: the retry's result is recorded."""
+    sim.fail_requests("/act", status=503, after_running=True)
+    sim.start(reships, "c2", {})
+    sim.settle()
+    assert sim.result(reships, "c2").output == "TRK-1"
+    assert len([a for a in sim.action(reship).calls() if a.order_id == "c2"]) == 2
 
 
 @pytest.mark.parametrize("path, mode", [("/invoke", "tool"), ("/tool", "tool"), ("/act", "idem")])

@@ -38,7 +38,6 @@ from comparisons.mz_agents.s1_refund import (
 from mz_agents.sdk import (
     Ctx,
     EffectFailedError,
-    EffectHandle,
     Idempotent,
     Retry,
     Revisit,
@@ -104,7 +103,7 @@ async def decide(ctx: Ctx, t: Ticket) -> Outcome:
         if decision.outcome != "approved":
             return out("declined", remedy.amount_cents)
     try:
-        await ctx.confirmed(ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents)))
+        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents))
     except EffectFailedError:
         return out("refund_failed", remedy.amount_cents)
     return out("refunded", remedy.amount_cents)
@@ -125,14 +124,10 @@ async def notify(ctx: Ctx, o: Outcome) -> Outcome:
 @wf.revisit(decide)
 async def reverse(ctx: Ctx, change: Revisit) -> None:
     """Runs once `decide` has re-run and no longer declares a refund it had already
-    admitted. Waits for that refund's outcome, since it may still be executing,
-    and reverses it only if it went through."""
+    admitted. Reverses it only once it went through: a refund still executing is
+    listed as admitted or attempting, and the handler re-runs when its state
+    changes. One that fails leaves the list, so there is nothing to reverse."""
     for e in change.effects:
-        if e.action != refund.name:
+        if e.action != refund.name or e.state != "confirmed":
             continue
-        try:
-            await ctx.confirmed(EffectHandle(effect_id=e.effect_id, action=e.action))
-        except EffectFailedError:
-            continue  # Never happened, nothing to reverse.
-        await ctx.confirmed(ctx.act(reverse_refund, Reversal(order_id=e.args.order_id,
-                                                             amount_cents=e.args.amount_cents)))
+        await ctx.act(reverse_refund, Reversal(order_id=e.args.order_id, amount_cents=e.args.amount_cents))

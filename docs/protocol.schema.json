@@ -918,6 +918,7 @@
     },
     "Ok": {
       "additionalProperties": false,
+      "description": "A tool or action body succeeded. `result` is what it returned. The runtime\nrecords it: a tool's as the call's answer, an action's with the confirmed\neffect, where `outcome:<effect_id>` carries it.",
       "properties": {
         "result": {
           "$ref": "#/$defs/JsonValue",

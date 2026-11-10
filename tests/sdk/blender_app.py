@@ -142,7 +142,7 @@ async def resolve(ctx: Ctx, ev: Triaged) -> Remedy:
             remedy = Remedy(kind="reply_only", amount_cents=0, rationale=decision.note or "not approved")
 
     if remedy.kind == "refund":
-        await ctx.confirmed(ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents)))
+        await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
     return remedy
 
 
@@ -151,7 +151,7 @@ async def reply(ctx: Ctx, remedy: Remedy) -> None:
     who = ctx.case(fields=("channel", "customer_id"))
     body = await ctx.model(reply_prompt(who.channel, remedy.rationale))
     email = Email(case_id=ctx.key, purpose="resolution", customer_id=who.customer_id, body=body)
-    await ctx.confirmed(ctx.act(send_email, email))
+    await ctx.act(send_email, email)
     ctx.finish()
 
 

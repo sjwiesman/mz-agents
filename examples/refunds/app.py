@@ -245,11 +245,11 @@ async def resolve(ctx: Ctx, ev: Evidence) -> Remedy:
 
     if remedy.kind == "refund":
         try:
-            await ctx.confirmed(ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents)))
+            await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
         except EffectFailedError as e:
             remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
     elif remedy.kind == "reship":
-        await ctx.confirmed(ctx.act(reship, Reship(order_id=ev.order_id)))
+        await ctx.act(reship, Reship(order_id=ev.order_id))
     return remedy
 
 
@@ -257,8 +257,8 @@ async def resolve(ctx: Ctx, ev: Evidence) -> Remedy:
 async def reply(ctx: Ctx, remedy: Remedy) -> Remedy:
     who = need(ctx.case(into=Contact), "ticket")
     body = await ctx.model(f"Write a short reply. channel={who.channel} remedy={remedy.kind} why={remedy.rationale}")
-    await ctx.confirmed(ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution",
-                                                  customer_id=who.customer_id, body=body)))
+    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=who.customer_id,
+                                    body=body))
     ctx.finish()
     return remedy
 

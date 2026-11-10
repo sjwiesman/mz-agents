@@ -166,14 +166,16 @@ class CaseSource:
     columns: tuple[str, ...]
 
 
-class Action(Generic[A]):
+class Action(Generic[A, R]):
     """A side effect, declared with `@action(...)`. Steps declare effects of it with
-    `ctx.act`, and the body runs only after the gate admits one. Calling the
-    action runs its body directly, for tests."""
+    `ctx.act`, and the body runs only after the gate admits one. `A` is the args
+    type and `R` what the body returns. Calling the action runs its body
+    directly, for tests."""
 
     def __init__(self, fn: Callable[[A, str], Any], name: str, *, key: Sequence[str], args: Any,
                  settle: timedelta, idempotency: Idempotent | NotIdempotent,
-                 retry: Retry, budget: Budget | None = None) -> None:
+                 retry: Retry, budget: Budget | None = None,
+                 permanent: tuple[type[BaseException], ...] = ()) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self._args = args
@@ -183,6 +185,7 @@ class Action(Generic[A]):
         self.idempotency = idempotency
         self.retry = retry
         self.budget = budget
+        self.permanent = tuple(permanent)
         self._hold_while: Callable[..., Any] | None = None
 
     def __call__(self, args: A, idempotency_key: str) -> Any:
@@ -195,14 +198,19 @@ class Action(Generic[A]):
         types = _param_types(self._fn)
         return types[0] if types else _UNTYPED
 
+    @functools.cached_property
+    def result_type(self) -> Any:
+        return _hints(self._fn).get("return", _UNTYPED)
+
     def decode_args(self, args: Any) -> A:
         """JSON args -> the action's args type."""
         return from_json(self.args_type, args)
 
-    def with_body(self, fn: Callable[[A, str], Any]) -> Action[A]:
+    def with_body(self, fn: Callable[[A, str], Any]) -> Action[A, R]:
         """A copy of this action whose body is `fn`, for scripting it in tests. The
-        copy keeps this action's args type, whatever `fn` is annotated with."""
-        _ = self.args_type  # Resolve from the original body before the copy swaps it.
+        copy keeps this action's args and result types, whatever `fn` is annotated
+        with."""
+        _ = self.args_type, self.result_type  # Resolve from the original body before the copy swaps it.
         c = copy.copy(self)
         c._fn = fn
         return c
@@ -238,7 +246,10 @@ class Action(Generic[A]):
 
 
 class _ActionDecorator(Protocol):
-    def __call__(self, fn: Callable[[A, str], Any], /) -> Action[A]: ...
+    @overload
+    def __call__(self, fn: Callable[[A, str], Awaitable[R]], /) -> Action[A, R]: ...
+    @overload
+    def __call__(self, fn: Callable[[A, str], R], /) -> Action[A, R]: ...
 
 
 def action(
@@ -250,14 +261,18 @@ def action(
     idempotency: Idempotent | NotIdempotent = NotIdempotent(),
     retry: Retry = Retry(),
     budget: Budget | None = None,
+    permanent: tuple[type[BaseException], ...] = (),
 ) -> _ActionDecorator:
     """Declares an action: a side effect steps request with `ctx.act`.
 
     The decorated body is `fn(args, idempotency_key)`, sync or async, and runs in
     the endpoint once the gate admits an effect. Pass `idempotency_key` to the
     target so it can deduplicate retries. The body classifies its own failures
-    by raising RetryableError, PermanentError or OutcomeUnknownError. Any other
-    exception is classified by `idempotency`. Its return value is recorded.
+    by raising RetryableError, PermanentError or OutcomeUnknownError, or an
+    exception type listed in `permanent`. Any other exception is classified by
+    `idempotency`. Its return value is recorded with the confirmed effect, and
+    `await ctx.act(...)` returns it, validated into the body's return
+    annotation. It must be JSON-able.
 
     name         a stable name, unique within the endpoint.
     key          the args fields that name the business object the effect acts
@@ -270,16 +285,19 @@ def action(
     idempotency  Idempotent(ttl=...) or NotIdempotent() (the default).
     retry        Retry policy for attempts.
     budget       a Budget shared by every effect of the action.
+    permanent    exception types the body may raise for a failure retrying cannot
+                 fix, like PermanentError: the effect fails at once.
 
         @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
-                idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5))
-        async def refund(args: Refund, idempotency_key: str) -> None:
-            await payments.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
+                idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
+                permanent=(CardDeclined,))
+        async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
+            return await payments.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
     """
 
-    def wrap(fn: Callable[[Any, str], Any]) -> Action[Any]:
+    def wrap(fn: Callable[[Any, str], Any]) -> Action[Any, Any]:
         return Action(fn, name, key=key, args=args, settle=settle, idempotency=idempotency, retry=retry,
-                      budget=budget)
+                      budget=budget, permanent=permanent)
 
     return wrap  # type: ignore[return-value]
 
@@ -545,7 +563,7 @@ class Workflow:
             return list(self._children)
         return [w.name for w in served if w is not self]
 
-    def decl(self, *, actions: Sequence[Action[Any]], tools: Sequence[Tool[..., Any]],
+    def decl(self, *, actions: Sequence[Action[Any, Any]], tools: Sequence[Tool[..., Any]],
              served: Sequence[Workflow]) -> WorkflowDecl:
         if not self.steps:
             raise UsageError(f"workflow {self.name} has no steps")

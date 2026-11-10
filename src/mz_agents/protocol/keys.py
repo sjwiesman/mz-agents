@@ -115,7 +115,7 @@ def race_key(workflow: str, case_id: str, step: str, name: str) -> str:
 
 
 def confirm_race_name(effect_id: str) -> str:
-    """The race name `ctx.confirmed(..., timeout=)` uses for its `race:` key."""
+    """The race name `await ctx.act(..., timeout=)` uses for its `race:` key."""
     return f"confirm:{effect_id}"
 
 

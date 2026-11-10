@@ -149,7 +149,7 @@ async def decide(ctx: Ctx, t: Ticket) -> Outcome:
         if decision.outcome != "approved":  # rejected, timed_out, or an edit we do not accept
             return out("declined", remedy.amount_cents)
     try:
-        await ctx.confirmed(ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents)))
+        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents))
     except EffectFailedError:
         return out("refund_failed", remedy.amount_cents)
     # EffectUnknownError propagates: the run fails and the case waits for an operator.

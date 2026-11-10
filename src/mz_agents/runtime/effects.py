@@ -39,11 +39,13 @@ class _NoLock:
 _NO_LOCK = _NoLock()
 
 
-async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, error: str | None = None) -> None:
+async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, error: str | None = None,
+                  result: Any = None) -> None:
     await conn.execute(
-        "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, at) "
-        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, now())",
-        [eff["workflow"], eff["effect_id"], eff["action"], eff["key"], wire.dumps(eff["args"]), state, error],
+        "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, result, at) "
+        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, now())",
+        [eff["workflow"], eff["effect_id"], eff["action"], eff["key"], wire.dumps(eff["args"]), state, error,
+         None if result is None else wire.dumps(result)],
     )
 
 
@@ -86,7 +88,7 @@ class Effects:
     async def execute(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
         """Calls the action for an admitted effect until it reaches a final outbox state.
 
-        `ok` becomes `confirmed`. `retryable` is retried
+        `ok` becomes `confirmed`, recording the body's result. `retryable` is retried
         up to `retry.max_attempts`, then `failed`. `permanent` is `failed` at once. An endpoint refusal (4xx)
         records nothing past `attempting` and raises EndpointError: the body did not run, and a restart
         recovers the effect like any other `attempting` one.
@@ -105,7 +107,7 @@ class Effects:
                                                   idempotency_key=eff["effect_id"], args=eff["args"],
                                                   attempt=attempt))
                 if isinstance(res, Ok):
-                    await _outbox(conn, eff, "confirmed")
+                    await _outbox(conn, eff, "confirmed", result=res.result)
                     log.info("effect %s %s confirmed", eff["action"], eff["key"])
                     return
                 cls, error = res.error_class, f"{res.error.type}: {res.error.message}"

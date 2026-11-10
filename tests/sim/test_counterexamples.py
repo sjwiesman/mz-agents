@@ -65,7 +65,7 @@ async def decide(ctx: Ctx, inp: dict) -> dict:
     if d is None or not d.ship:
         return {"shipped": False}
     try:
-        await ctx.confirmed(ctx.act(ship, Shipment(order_id=ctx.key)))
+        await ctx.act(ship, Shipment(order_id=ctx.key))
     except EffectError as e:
         return {"shipped": False, "error": type(e).__name__}
     return {"shipped": True}
@@ -81,7 +81,7 @@ fin.cases("k.fin_cases", key="order_id", columns=("sku",))
 
 @fin.step
 async def fulfil(ctx: Ctx, row: dict) -> str:
-    await ctx.confirmed(ctx.act(ship, Shipment(order_id=ctx.key)))
+    await ctx.act(ship, Shipment(order_id=ctx.key))
     ctx.finish()
     return "shipped"
 
@@ -143,7 +143,7 @@ kid = Workflow("kid")
 
 @kid.step
 async def work(ctx: Ctx, inp: dict) -> str:
-    await ctx.confirmed(ctx.act(ship, Shipment(order_id=ctx.key)))
+    await ctx.act(ship, Shipment(order_id=ctx.key))
     ctx.finish()
     return "ok"
 
@@ -171,7 +171,7 @@ amounts = amt.view("k.amounts", key="id", columns=("amount",))
 async def settle(ctx: Ctx, inp: dict) -> dict:
     a = ctx.read(amounts, ctx.key).amount
     try:
-        await ctx.confirmed(ctx.act(pay, Pay(order_id=ctx.key, amount=a)))
+        await ctx.act(pay, Pay(order_id=ctx.key, amount=a))
     except EffectError as e:
         return {"paid": None, "error": type(e).__name__}
     return {"paid": a}
