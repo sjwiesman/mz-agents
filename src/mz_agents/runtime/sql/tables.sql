@@ -7,18 +7,18 @@
 -- Write discipline: rows are only ever inserted, never updated. Views read the
 -- newest row per identity. The maintenance deletes in maintenance.sql rely on that.
 
--- One row per run of one step for one case.
+-- One row per run of a case.
 CREATE TABLE IF NOT EXISTS runs (
     run_id       text,
     workflow     text,
     case_id      text,
-    step         text,
-    version      int,           -- 1, 2, 3, ... per (workflow, case, step)
+    version      int,           -- 1, 2, 3, ... per (workflow, case)
     status       text,          -- done | pending | failed
-    finished     bool,          -- the step called ctx.finish(): the case is over
-    output       jsonb,         -- the step's return value (done only)
+    finished     bool,          -- done, and the case may seal
+    output       jsonb,         -- the body's return value (done only)
     error        text,
     reason       text,          -- why this run happened, from due.reason
+    suspended_on jsonb,         -- pending only: the keys the body waits on, as a JSON array
     read_at      mz_timestamp,
     at           mz_timestamp,
     code_version text
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS requests (
     fingerprint  text,
     kind         text,          -- model | tool | person
     request      jsonb,         -- model, tool: {case, ...the call request}
-                                -- person: {case, step, name, queue, show, material}
+                                -- person: {case, name, queue, show, material}
     at           mz_timestamp,
     code_version text
 );
@@ -139,7 +139,6 @@ CREATE TABLE IF NOT EXISTS logs (
     run_id   text,
     workflow text,
     case_id  text,
-    step     text,
     level    text,
     msg      text,
     fields   jsonb,

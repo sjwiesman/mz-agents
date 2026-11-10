@@ -83,10 +83,6 @@ class CheckDecl(_Model):
     action: Name
 
 
-# The step every invocation names: a workflow is one body.
-RUN_STEP = "run"
-
-
 class RevisitDecl(_Model):
     """Marks `revisit:<workflow>`: one case per case of `workflow` that stopped
     declaring effects that were already admitted."""
@@ -114,7 +110,7 @@ class UndoDecl(_Model):
 
 
 class WorkflowDecl(_Model):
-    """One workflow: a body invoked as step `run`. A virtual workflow carries
+    """One workflow: one body, invoked once per run of a case. A virtual workflow carries
     `check`, `revisit`, `derived` or `undo`."""
 
     name: Name
@@ -266,7 +262,7 @@ class Manifest(_Model):
 
 class Snapshot(_Model):
     """What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.
-    A key in neither is unknown, and a step that touches it answers `needs`."""
+    A key in neither is unknown, and a body that touches it answers `needs`."""
 
     values: dict[str, JsonValue] = {}
     absent: list[str] = []
@@ -292,7 +288,6 @@ class InvokeRequest(_Model):
     code_version: Name
     workflow: Name
     case_id: Name
-    step: Name
     reason: str
     read_at: Ms
     snapshot: Snapshot
@@ -308,7 +303,7 @@ class InvokeRequest(_Model):
 
 
 class Read(_Model):
-    """A key the step read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)
+    """A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)
     exactly on race: keys."""
 
     key: Name
@@ -409,12 +404,15 @@ Status = Literal["needs", "pending", "done", "failed"]
 
 
 class InvokeResponse(_Model):
-    """The result of one round of one step.
+    """The result of one round of one invocation.
 
     `needs` carries only `missing`, the keys to fetch at the same `read_at` before the next round. `pending`,
     `done` and `failed` are recorded as a run. `output` and `finished` go with `done` only, `error` with
     `failed` only, and a failed run records only its reads and logs. Every emitted call or approval must
-    be awaited through a `result:<fingerprint>` read or race ref."""
+    be awaited through a `result:<fingerprint>` read or race ref. `suspended_on` goes with `pending` only
+    and names at least one key: the keys read whose values made the body wait, each of them read. Most
+    are absent keys whose appearance resumes it. A `row:` key there may be present, when the body waits
+    for a row to change (`ctx.until`)."""
 
     protocol: Version
     status: Status
@@ -428,6 +426,7 @@ class InvokeResponse(_Model):
     finished: bool = False
     error: ErrorInfo | None = None
     logs: list[LogEntry] = []
+    suspended_on: list[str] = []
 
     @model_validator(mode="after")
     def _shape_matches_status(self) -> InvokeResponse:
@@ -443,6 +442,8 @@ class InvokeResponse(_Model):
             for k in self.missing:
                 _check_key(k)
             set_fields = [n for n, v in emissions.items() if v]
+            if self.suspended_on:
+                set_fields.append("suspended_on")
             if set_fields or self.output is not None or self.finished or self.error is not None:
                 raise ValueError(f"needs: only missing may be set, found {set_fields or 'output/finished/error'}")
             return self
@@ -454,6 +455,8 @@ class InvokeResponse(_Model):
             raise ValueError("error is required with failed and forbidden otherwise")
         if self.output is not None and s != "done":
             raise ValueError(f"{s}: output is only allowed with done")
+        if (s == "pending") != bool(self.suspended_on):
+            raise ValueError("suspended_on is required with pending and forbidden otherwise")
         if s == "failed":
             extra = [n for n in ("calls", "approvals", "effects", "children") if emissions[n]]
             if extra:
@@ -462,6 +465,10 @@ class InvokeResponse(_Model):
         read_keys = [r.key for r in self.reads]
         _unique(read_keys, "read")
         awaited = set(read_keys) | {r.ref for r in self.reads if r.ref}
+        _unique(self.suspended_on, "suspended_on key")
+        unread = [k for k in self.suspended_on if k not in read_keys]
+        if unread:
+            raise ValueError(f"suspended_on names keys that are not read: {unread}")
         _unique([c.fingerprint for c in self.calls], "call fingerprint")
         _unique([a.fingerprint for a in self.approvals], "approval fingerprint")
         _unique([(a.name) for a in self.approvals], "approval name")

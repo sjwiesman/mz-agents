@@ -33,11 +33,11 @@ def test_a_response_that_fails_verification_records_nothing(engine: Engine, ns: 
         try:
             await registry.load()
             with pytest.raises(ProtocolViolation, match="not in the snapshot"):
-                await Invoker(db, pool, registry, {}).handle(("price_check", case, "run", "new case"))
+                await Invoker(db, pool, registry, {}).handle(("price_check", case, "new case"))
         finally:
             await pool.close()
             await registry.close()
 
     asyncio.run(run())
     assert engine.query("SELECT count(*) FROM runs WHERE case_id = %s", [case]) == [(0,)]
-    assert ("price_check", case, "run") in {r[:3] for r in engine.query("SELECT * FROM due")}  # Still due.
+    assert ("price_check", case) in {r[:2] for r in engine.query("SELECT * FROM due")}  # Still due.

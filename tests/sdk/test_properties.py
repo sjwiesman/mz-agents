@@ -175,7 +175,7 @@ def value_for(key: str, data: st.DataObject) -> Any:
 
 def request(values: dict, absent: list, rnd: int, invocation: str) -> InvokeRequest:
     return InvokeRequest(protocol=1, invocation_id=invocation, round=rnd, code_version="prop", workflow="prop",
-                         case_id="c-1", step="run", reason="property", read_at=T0,
+                         case_id="c-1", reason="property", read_at=T0,
                          snapshot=Snapshot(values=values, absent=absent), models={"default": "m1"})
 
 
@@ -217,7 +217,7 @@ def test_random_programs_are_deterministic_verified_and_convergent(program: list
 @given(st.text(max_size=3), st.text(max_size=3), st.text(max_size=3))
 def test_key_builders_only_build_grammatical_keys(a: str, b: str, c: str) -> None:
     """Review issue 3: a builder refuses what docs/keys.abnf forbids."""
-    for build, args in ((row_key, (a, b, c)), (after_key, (a, b, c, a))):
+    for build, args in ((row_key, (a, b, c)), (after_key, (a, b, c))):
         try:
             key = build(*args)
         except InvalidKey:
@@ -235,7 +235,7 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
 
     ep = Endpoint([w], views=[THINGS], code_version="v")
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.UUID(int=0)), round=1, code_version="v", workflow="empty",
-                        case_id="c", step="run", reason="t", read_at=T0, models={},
+                        case_id="c", reason="t", read_at=T0, models={},
                         snapshot=Snapshot(values={input_key("empty", "c"): {}}))
     assert handle_invoke(ep, req).status == "failed"
 
@@ -258,7 +258,7 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
     ep = Endpoint([w], actions=[bump], code_version="v")
     base = {input_key("flags", "c"): {}}
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.UUID(int=0)), round=1, code_version="v", workflow="flags",
-                        case_id="c", step="run", reason="t", read_at=T0, models={}, snapshot=Snapshot(values=base))
+                        case_id="c", reason="t", read_at=T0, models={}, snapshot=Snapshot(values=base))
     res = handle_invoke(ep, req)
     assert res.status == "done"
     assert verify_invoke(ep.manifest(), req, res) == []

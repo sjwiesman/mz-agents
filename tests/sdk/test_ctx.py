@@ -107,7 +107,7 @@ def invoke(endpoint: Endpoint, *, values: dict | None = None, absent: list[str] 
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
     req = InvokeRequest(
         protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
-        step="run", reason="test", read_at=read_at, snapshot=Snapshot(values=values, absent=list(absent)),
+        reason="test", read_at=read_at, snapshot=Snapshot(values=values, absent=list(absent)),
         timers=timers or {}, models={"default": "m1"} if models is None else models)
     res = handle_invoke(endpoint, req)
     assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
@@ -182,7 +182,7 @@ def test_absent_input_suspends_without_running_the_body() -> None:
     ep = build(root)
     req = InvokeRequest(
         protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
-        step="run", reason="test", read_at=T0, snapshot=Snapshot(absent=[input_key("w", "c1")]), timers={},
+        reason="test", read_at=T0, snapshot=Snapshot(absent=[input_key("w", "c1")]), timers={},
         models={"default": "m1"})
     res = handle_invoke(ep, req)
     assert verify_invoke(ep.manifest(), req, res) == []
@@ -270,7 +270,7 @@ def test_sleep_deadline_is_carried_forward() -> None:
         await ctx.sleep(timedelta(days=2), name="nudge")
 
     ep = build(root)
-    k = after_key("w", "c1", "run", "nudge")
+    k = after_key("w", "c1", "nudge")
     first = invoke(ep, absent=[k])
     assert first.status == "pending" and first.reads[-1].fire_at == T0 + 2 * 86_400_000
     later = invoke(ep, absent=[k], timers={k: T0 + 5}, read_at=T0 + 3_600_000)
@@ -284,7 +284,7 @@ def test_sleep_until_takes_its_deadline_from_the_datetime_not_timers() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         await ctx.sleep_until(when, name="later")
 
-    k = after_key("w", "c1", "run", "later")
+    k = after_key("w", "c1", "later")
     assert invoke(build(root), absent=[k], timers={k: T0 + 5}).reads[-1].fire_at == T0 + 86_400_000
 
 
@@ -304,7 +304,7 @@ def test_approval_identity_is_material_only() -> None:
         res = invoke(ep, absent=missing)
         assert res.approvals[0].show == {"amount": 3, "why": why}
         fps.add(res.approvals[0].fingerprint)
-    assert fps == {approval_fingerprint("w", "c1", "run", "refund", {"amount": 3})}
+    assert fps == {approval_fingerprint("w", "c1", "refund", {"amount": 3})}
 
 
 def test_approval_timeout_and_answer() -> None:
@@ -313,13 +313,36 @@ def test_approval_timeout_and_answer() -> None:
         return d.outcome
 
     ep = build(root)
-    race = race_key("w", "c1", "run", "ok")
+    race = race_key("w", "c1", "ok")
     assert invoke(ep).missing == [race]
     pending = invoke(ep, absent=[race])
     assert pending.reads[-1].fire_at == T0 + 4 * 3_600_000
     assert invoke(ep, values={race: {"timed_out": True}}).output == "timed_out"
     answer = {"result": {"outcome": "approved", "note": None, "approver": "ann", "edited": None}, "error": None}
     assert invoke(ep, values={race: answer}).output == "approved"
+
+
+def test_suspended_on_names_what_the_body_waits_for() -> None:
+    """A pending run reports the keys whose values made it wait: every awaited answer of a gather, the race
+    key of a timed wait, and the row of a `get`, never the keys it merely read."""
+    async def gathered(ctx: Ctx, inp: Any) -> Any:
+        ctx.read(THINGS, "k1")
+        return await ctx.all(ctx.tool(look, "a"), ctx.approval("ok", show={"n": 1}, timeout=timedelta(hours=1)))
+
+    ep = build(gathered)
+    absent: list[str] = []
+    while (res := invoke(ep, absent=absent)).status == "needs":
+        absent += res.missing
+    (call,) = res.calls
+    assert res.status == "pending"
+    assert res.suspended_on == [result_key(call.fingerprint), race_key("w", "c1", "ok")]
+
+    async def getter(ctx: Ctx, inp: Any) -> Any:
+        return ctx.get(THINGS, "k1", fields=("a",))
+
+    ep = build(getter)
+    res = invoke(ep, absent=[row_key("s.things", "k1", "a")])
+    assert res.suspended_on == [row_key("s.things", "k1", "a")]
 
 
 # --- effects --------------------------------------------------------------------------------
@@ -548,7 +571,7 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
     def run(values: dict, absent: list[str] = ()) -> InvokeResponse:
         req = InvokeRequest(
             protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="hold:ship.send",
-            case_id=eid, step="run", reason="test", read_at=T0,
+            case_id=eid, reason="test", read_at=T0,
             snapshot=Snapshot(values={input_key("hold:ship.send", eid): {"effect_id": eid, "args": {"id": "s-1"}},
                                       **values}, absent=list(absent)), models={})
         res = handle_invoke(ep, req)
@@ -695,7 +718,7 @@ def test_step_is_a_derived_child_case() -> None:
 def test_derived_step_body_runs_the_step() -> None:
     ep, double = _stepped(lambda ctx, inp: None)
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.double",
-                        case_id="c1/double/x", step="run", reason="t", read_at=T0, models={},
+                        case_id="c1/double/x", reason="t", read_at=T0, models={},
                         snapshot=Snapshot(values={input_key("w.double", "c1/double/x"): {"args": [4]}}))
     res = handle_invoke(ep, req)
     assert (res.status, res.output, res.finished) == ("done", 8, True)
@@ -791,7 +814,7 @@ def test_each_iteration_records_only_its_loop_body() -> None:
               row_key("s.things", "outer", "b"): 0, events_key("w", "c1", "msg"): ["k1", "k2"],
               row_key("s.things", "k2", "a"): 4}
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.each",
-                        case_id=case, step="run", reason="t", read_at=T0, snapshot=Snapshot(values=values), models={})
+                        case_id=case, reason="t", read_at=T0, snapshot=Snapshot(values=values), models={})
     res = handle_invoke(ep, req)
     assert (res.status, res.output, res.finished) == ("done", 7, True)
     assert keys(res) == [input_key("w.each", case), row_key("s.things", "k2", "a")]
@@ -817,7 +840,7 @@ def test_keep_open_holds_finish_until_its_timer_fires() -> None:
         return "decided"
 
     ep = build(root)
-    k = after_key("w", "c1", "run", "keep_open:watch")
+    k = after_key("w", "c1", "keep_open:watch")
     open_ = invoke(ep, absent=[k])
     assert (open_.status, open_.output, open_.finished) == ("done", "decided", False)
     assert open_.reads[-1].fire_at == T0 + 86_400_000
@@ -844,7 +867,7 @@ def test_until_returns_the_row_or_none_at_the_deadline() -> None:
 
     ep = build(root)
     a, b = row_key("s.things", "k1", "a"), row_key("s.things", "k1", "b")
-    k = after_key("w", "c1", "run", "until:s.things:k1")
+    k = after_key("w", "c1", "until:s.things:k1")
     waiting = invoke(ep, values={a: 1, b: 0}, absent=[k])
     assert waiting.status == "pending" and waiting.reads[-1].fire_at == T0 + 3_600_000
     assert invoke(ep, values={a: 7, b: 0}).output == 7  # The deadline is not read once the predicate holds.
@@ -857,7 +880,7 @@ def test_signal_returns_the_first_payload_or_times_out() -> None:
         return await ctx.signal("go", timeout=timedelta(hours=1))
 
     ep = build(root)
-    race = race_key("w", "c1", "run", "signal:go")
+    race = race_key("w", "c1", "signal:go")
     pending = invoke(ep, absent=[race])
     assert pending.status == "pending" and pending.reads[-1].ref == events_key("w", "c1", "go")
     assert invoke(ep, values={race: ["a", "b"]}).output == "a"
@@ -878,7 +901,7 @@ def test_tool_timeout_races_its_answer() -> None:
     ep = build(root)
     req = ToolCallRequest(kind="tool", tool="t.look", version="3", args=["abc"])
     fp = call_fingerprint("w", "c1", req)
-    race = race_key("w", "c1", "run", f"call:{fp}")
+    race = race_key("w", "c1", f"call:{fp}")
     pending = invoke(ep, absent=[race])
     assert pending.status == "pending" and [c.fingerprint for c in pending.calls] == [fp]
     assert pending.reads[-1].ref == result_key(fp)
@@ -890,7 +913,7 @@ def _each_request(ep: Endpoint, values: dict, absent: list[str] = ()) -> InvokeR
     case = "c1/turns/0"
     inp = {"input": {"x": 1}, "item": "k1", "state": 0, "index": 0, "name": "turns"}
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.each",
-                        case_id=case, step="run", reason="t", read_at=T0,
+                        case_id=case, reason="t", read_at=T0,
                         snapshot=Snapshot(values={input_key("w.each", case): inp, **values}, absent=list(absent)),
                         models={})
     res = handle_invoke(ep, req)
@@ -1013,7 +1036,7 @@ def test_changes_lint() -> None:
 
     case = step_case_id("c1", decide, ["o1"])
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE,
-                        workflow="w.decide", case_id=case, step="run", reason="t", read_at=T0,
+                        workflow="w.decide", case_id=case, reason="t", read_at=T0,
                         snapshot=Snapshot(values={input_key("w.decide", case): {"args": ["o1"]}, paid: 0}),
                         models={})
     assert handle_invoke(ep, req).status == "done"  # The same read inside a step passes.

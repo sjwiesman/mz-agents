@@ -26,7 +26,6 @@ from mz_agents.protocol import (
     InvokeResponse,
     LogEntry,
     Ok,
-    RUN_STEP,
     Read,
     Snapshot,
     ToolCallRequest,
@@ -96,8 +95,8 @@ DECIDE_FP = call_fingerprint(WF, CASE, DECIDE)
 REMEDY = {"kind": "refund", "amount_cents": 30000, "rationale": "damaged on arrival"}
 
 MATERIAL = {"kind": "refund", "amount_cents": 30000}
-APPROVAL_FP = approval_fingerprint(WF, CASE, RUN_STEP, "refund", MATERIAL)
-APPROVAL_RACE = race_key(WF, CASE, RUN_STEP, "refund")
+APPROVAL_FP = approval_fingerprint(WF, CASE, "refund", MATERIAL)
+APPROVAL_RACE = race_key(WF, CASE, "refund")
 
 REPLY_REMEDY = {"kind": "reply_only", "amount_cents": 0, "rationale": "a chargeback is in progress"}
 
@@ -133,7 +132,6 @@ def _invoke(
         code_version=CODE_VERSION,
         workflow=WF,
         case_id=case_id,
-        step=RUN_STEP,
         reason=reason,
         read_at=read_at,
         snapshot=Snapshot(values=values, absent=absent or []),
@@ -180,6 +178,7 @@ def build() -> dict[str, dict]:
             status="pending",
             reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
             calls=[Call(fingerprint=CLASSIFY_FP, kind="model", request=CLASSIFY)],
+            suspended_on=[result_key(CLASSIFY_FP)],
         ),
     ))
 
@@ -199,6 +198,7 @@ def build() -> dict[str, dict]:
             reads=_reads(*before_decide, result_key(DECIDE_FP)),
             calls=[Call(fingerprint=DECIDE_FP, kind="model", request=DECIDE)],
             logs=[TRIAGED],
+            suspended_on=[result_key(DECIDE_FP)],
         ),
     ))
 
@@ -219,6 +219,7 @@ def build() -> dict[str, dict]:
             ],
             approvals=[Approval(fingerprint=APPROVAL_FP, name="refund", queue="refunds", show=REMEDY, material=MATERIAL)],
             logs=[TRIAGED, LogEntry(msg="awaiting approval", fields={"amount_cents": 30000})],
+            suspended_on=[APPROVAL_RACE],
         ),
     ))
     chargeback = {**decided, PAY_CHARGEBACK: True}
@@ -236,6 +237,7 @@ def build() -> dict[str, dict]:
             reads=_reads(*before_decide, result_key(DECIDE_FP), result_key(BODY_FP)),
             calls=[Call(fingerprint=BODY_FP, kind="model", request=BODY)],
             logs=[TRIAGED],
+            suspended_on=[result_key(BODY_FP)],
         ),
     ))
 
@@ -253,6 +255,7 @@ def build() -> dict[str, dict]:
             reads=reply_reads,
             effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],
             logs=[TRIAGED],
+            suspended_on=[outcome_key(EMAIL_ID)],
         ),
     ))
     fixtures["08-act-email-ok.json"] = {
@@ -331,6 +334,7 @@ def build() -> dict[str, dict]:
             reads=_reads(*small_values, outcome_key(refund_id)),
             effects=[Effect(effect_id=refund_id, action="payments.refund", key=refund_key, args=refund_args)],
             logs=[TRIAGED],
+            suspended_on=[outcome_key(refund_id)],
         ),
     ))
     return fixtures

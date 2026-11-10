@@ -1,15 +1,10 @@
--- Relations generated from the manifests: each workflow's step, which actions
+-- Relations generated from the manifests: the workflows, which actions
 -- have checks, which workflows have revisit handlers, budgets, and conflict
 -- policies.
 
--- (workflow, step, after): one row per workflow, its body as step `run`, after NULL.
-CREATE VIEW steps AS
-/*@STEPS@*/;
-
--- (workflow, step, anc_step, depth): every step with each of its upstream steps.
--- Empty, since a workflow has one step.
-CREATE VIEW step_ancestors AS
-/*@STEP_ANCESTORS@*/;
+-- (workflow): every workflow some manifest declares. Only their cases are due.
+CREATE VIEW workflows AS
+/*@WORKFLOWS@*/;
 
 -- Actions with checks (generated): (action, kind), kind hold.
 CREATE VIEW checked_actions AS

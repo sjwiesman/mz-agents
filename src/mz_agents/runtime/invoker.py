@@ -1,4 +1,4 @@
-"""Running a due (case, step): the round loop against the endpoint, then recording the run.
+"""Running a due case: the round loop against the endpoint, then recording the run.
 
 One invocation holds one read transaction for all its rounds, so every value it sends was read at one
 `read_at`. Materialize does not let reads and writes share a transaction, so the run is recorded afterwards
@@ -56,7 +56,7 @@ def input_keys(wf: WorkflowDecl, case_id: str) -> list[str]:
 
 
 class Invoker:
-    """Runs due steps against their endpoints and records the runs.
+    """Runs due cases against their endpoints and records the runs.
 
     `max_rounds` bounds the `needs` rounds of one read transaction, and `max_hold` (seconds) bounds how long
     one is held open. Hitting either restarts at a fresh `read_at`, keeping every key learned so far, for as
@@ -75,9 +75,9 @@ class Invoker:
         self.max_keys = max_keys
 
     async def handle(self, row: tuple) -> None:
-        workflow, case_id, step, reason = row
+        workflow, case_id, reason = row
         async with self.pool.connection() as conn:
-            await self.invoke(conn, workflow, case_id, step, reason)
+            await self.invoke(conn, workflow, case_id, reason)
 
     async def _fetch(self, conn: psycopg.AsyncConnection, snap: _Snapshot, keys: list[str]) -> None:
         """Adds the keys `snap` does not know yet, as present or absent."""
@@ -94,10 +94,10 @@ class Invoker:
             else:
                 snap.absent.add(k)
 
-    async def invoke(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, step: str, reason: str) -> None:
-        """Runs one step of one case to a recorded run.
+    async def invoke(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str) -> None:
+        """Runs one case to a recorded run.
 
-        The warm snapshot holds the step's input keys, every key the previous run of this (case, step) read
+        The warm snapshot holds the case's input keys, every key the previous run of the case read
         and the case's `version:` key, which picks the endpoint and is recorded as a read, so a rollout that
         assigns the case another version rolls the run back. The case's timer seals are
         passed as `timers`, so a re-run cannot move a deadline an earlier run fixed, even after a run that
@@ -111,8 +111,8 @@ class Invoker:
             async with conn.transaction():
                 read_at = await self.db.now(conn)
                 cur = await conn.execute(
-                    "SELECT run_id, version FROM runs WHERE workflow = %s AND case_id = %s AND step = %s "
-                    "ORDER BY version DESC, run_id DESC LIMIT 1", [workflow, case_id, step])
+                    "SELECT run_id, version FROM runs WHERE workflow = %s AND case_id = %s "
+                    "ORDER BY version DESC, run_id DESC LIMIT 1", [workflow, case_id])
                 prev = await cur.fetchone()
                 prev_reads: list[str] = []
                 prev_ready: dict[str, int] = {}
@@ -143,7 +143,7 @@ class Invoker:
                 for rnd in range(1, self.max_rounds + 1):
                     req = InvokeRequest(
                         protocol=PROTOCOL_VERSION, invocation_id=invocation_id, round=rnd,
-                        code_version=endpoint.manifest.code_version, workflow=workflow, case_id=case_id, step=step,
+                        code_version=endpoint.manifest.code_version, workflow=workflow, case_id=case_id,
                         reason=reason, read_at=read_at, snapshot=snap.wire(), timers=timers,
                         models={m.alias: m.version for m in self.models.values()},
                     )
@@ -154,14 +154,14 @@ class Invoker:
                     learned.update(dict.fromkeys(fresh))
                     progressed = progressed or bool(fresh)
                     if len(learned) > self.max_keys:
-                        raise RuntimeError(f"{workflow}/{case_id}/{step}: read more than {self.max_keys} keys")
+                        raise RuntimeError(f"{workflow}/{case_id}: read more than {self.max_keys} keys")
                     if time.monotonic() - started > self.max_hold:
                         break
                     await self._fetch(conn, snap, res.missing)
                 if res is None or res.status == "needs":
                     if not progressed:
-                        raise RuntimeError(f"{workflow}/{case_id}/{step}: a read transaction learned no new key")
-                    log.info("%s/%s/%s: restarting at a fresh read_at after %d rounds", workflow, case_id, step, rnd)
+                        raise RuntimeError(f"{workflow}/{case_id}: a read transaction learned no new key")
+                    log.info("%s/%s: restarting at a fresh read_at after %d rounds", workflow, case_id, rnd)
                     continue
 
                 existing: dict[str, Any] = {}
@@ -174,10 +174,10 @@ class Invoker:
 
             problems = verify_invoke(endpoint.manifest, req, res)
             if problems:
-                raise ProtocolViolation(f"{workflow}/{case_id}/{step}: {problems}")
+                raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
             await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, [vkey])
             for entry in res.logs:
-                log.log(logging.getLevelName(entry.level.upper()), "%s/%s/%s: %s %s", workflow, case_id, step,
+                log.log(logging.getLevelName(entry.level.upper()), "%s/%s: %s %s", workflow, case_id,
                         entry.msg, entry.fields)
             return
 
@@ -215,19 +215,20 @@ class Invoker:
                 keyed = {} if c.key is None else {"key": c.key, "digest": c.digest}
                 new_requests.append((c.fingerprint, c.kind, {"case": req.case_id, **c.request.model_dump(), **keyed}))
         for a in res.approvals:
-            request = {"case": req.case_id, "step": req.step, "name": a.name, "queue": a.queue, "show": a.show,
+            request = {"case": req.case_id, "name": a.name, "queue": a.queue, "show": a.show,
                        "material": a.material}
             if existing.get(a.fingerprint) != request:
                 new_requests.append((a.fingerprint, "person", request))
         at = str(await logical_now(conn))
         async with conn.transaction():
             await conn.execute(
-                "INSERT INTO runs (run_id, workflow, case_id, step, version, status, finished, output, error, reason,"
-                " read_at, at, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,"
-                " %s::text::mz_timestamp, %s::text::mz_timestamp, %s)",
-                [run_id, req.workflow, req.case_id, req.step, version, res.status, res.finished,
+                "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, error, reason,"
+                " suspended_on, read_at, at, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,"
+                " %s::jsonb, %s::text::mz_timestamp, %s::text::mz_timestamp, %s)",
+                [run_id, req.workflow, req.case_id, version, res.status, res.finished,
                  None if res.status != "done" else wire.dumps(res.output),
                  None if res.error is None else f"{res.error.type}: {res.error.message}", req.reason,
+                 wire.dumps(res.suspended_on) if res.suspended_on else None,
                  str(req.read_at), at, req.code_version],
             )
             if rows:
@@ -240,12 +241,12 @@ class Invoker:
                 await conn.execute(f"INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at) VALUES {values}",
                                    params)
             if res.logs:
-                values = ", ".join(["(%s, %s, %s, %s, %s, %s, %s::jsonb, %s::text::mz_timestamp)"] * len(res.logs))
+                values = ", ".join(["(%s, %s, %s, %s, %s, %s::jsonb, %s::text::mz_timestamp)"] * len(res.logs))
                 params = []
                 for entry in res.logs:
-                    params += [run_id, req.workflow, req.case_id, req.step, entry.level, entry.msg,
+                    params += [run_id, req.workflow, req.case_id, entry.level, entry.msg,
                                wire.dumps(entry.fields), at]
-                await conn.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, fields, at) "
+                await conn.execute(f"INSERT INTO logs (run_id, workflow, case_id, level, msg, fields, at) "
                                    f"VALUES {values}", params)
             # A deadline is fixed when a run first records it. `sleep_until` computes its own, so a run that
             # records a different one replaces it.
@@ -265,4 +266,4 @@ class Invoker:
                     params += [req.workflow, fp, kind, wire.dumps(request), at, req.code_version]
                 await conn.execute(f"INSERT INTO requests (workflow, fingerprint, kind, request, at, code_version) "
                                    f"VALUES {values}", params)
-        log.debug("%s/%s/%s v%d: %s", req.workflow, req.case_id, req.step, version, res.status)
+        log.debug("%s/%s v%d: %s", req.workflow, req.case_id, version, res.status)

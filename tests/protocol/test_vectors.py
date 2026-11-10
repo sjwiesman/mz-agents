@@ -74,7 +74,7 @@ def test_step_args_hashes(v: dict) -> None:
 
 @pytest.mark.parametrize("v", V["approval_fingerprint"], ids=lambda v: v["fingerprint"])
 def test_approval_fingerprints(v: dict) -> None:
-    got = approval_fingerprint(v["workflow"], v["case"], v["step"], v["name"], v["material"])
+    got = approval_fingerprint(v["workflow"], v["case"], v["name"], v["material"])
     assert got == v["fingerprint"]
 
 

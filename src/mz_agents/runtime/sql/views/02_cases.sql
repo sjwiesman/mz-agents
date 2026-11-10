@@ -1,5 +1,5 @@
--- Which cases exist, their ancestry, and each (case, step)'s latest run and the
--- intents it declared.
+-- Which cases exist, their ancestry, and each case's latest run and the intents
+-- it declared.
 
 -- The newest outbox row per (effect, owner): what each runtime last wrote about
 -- an effect. Rows written at the same time are ordered by how far along the
@@ -55,36 +55,36 @@ SELECT workflow, case_id, scope, run_id, output, input, at
 FROM seal_state
 WHERE scope IN ('', 'step') AND state = 'sealed';
 
--- The newest done run of each (case, step), cases alive or not. Two runtimes
--- can record one version twice. The larger run_id is the newer, here and
--- everywhere a newest run is chosen.
+-- The newest done run of each case, alive or not. Two runtimes can record one
+-- version twice. The larger run_id is the newer, here and everywhere a newest
+-- run is chosen.
 CREATE VIEW latest_done AS
-SELECT DISTINCT ON (workflow, case_id, step) *
+SELECT DISTINCT ON (workflow, case_id) *
 FROM runs
 WHERE status = 'done'
-ORDER BY workflow, case_id, step, version DESC, run_id DESC;
+ORDER BY workflow, case_id, version DESC, run_id DESC;
 
--- What each (case, step) declares, effects and children, cases alive or not.
+-- What each case declares, effects and children, alive or not.
 -- A done newest run declares exactly its own intents: it withdraws what it
 -- omits. A pending newest run declares its own intents, and holds (`held`) the
 -- intents of every run since the newest done run, that one included, that it
 -- omits. A failed newest run holds all of them, its own included. A held
 -- declaration keeps its effect owned and its child alive, but may not commit.
 CREATE VIEW declarations AS
-SELECT DISTINCT ON (workflow, case_id, step, kind, key) workflow, case_id, step, run_id, kind, key, ref, val, held
+SELECT DISTINCT ON (workflow, case_id, kind, key) workflow, case_id, run_id, kind, key, ref, val, held
 FROM (
-    SELECT n.workflow, n.case_id, n.step, i.run_id, i.kind, i.key, i.ref, i.val,
+    SELECT n.workflow, n.case_id, i.run_id, i.kind, i.key, i.ref, i.val,
            NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held, r.version
-    FROM (SELECT DISTINCT ON (workflow, case_id, step) workflow, case_id, step, run_id, status, version
+    FROM (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, status, version
           FROM runs
-          ORDER BY workflow, case_id, step, version DESC, run_id DESC) n
-    JOIN runs r ON r.workflow = n.workflow AND r.case_id = n.case_id AND r.step = n.step
+          ORDER BY workflow, case_id, version DESC, run_id DESC) n
+    JOIN runs r ON r.workflow = n.workflow AND r.case_id = n.case_id
     JOIN intents i ON i.run_id = r.run_id AND i.kind IN ('effect', 'child')
-    LEFT JOIN latest_done d ON d.workflow = n.workflow AND d.case_id = n.case_id AND d.step = n.step
+    LEFT JOIN latest_done d ON d.workflow = n.workflow AND d.case_id = n.case_id
     WHERE r.run_id = n.run_id
        OR (n.status <> 'done' AND r.version >= coalesce(d.version, 0))
 ) x
-ORDER BY workflow, case_id, step, kind, key, held, version DESC, run_id DESC;
+ORDER BY workflow, case_id, kind, key, held, version DESC, run_id DESC;
 
 -- Step seals an automatic undo voided: the step or iteration, or a step or
 -- iteration under it, declared an effect that an `undo:` or `revisit:` case
@@ -220,17 +220,17 @@ WITH MUTUALLY RECURSIVE
     )
 SELECT * FROM anc;
 
--- The newest run of each (case, step) of a live case, whatever its status.
+-- The newest run of each live case, whatever its status.
 CREATE VIEW latest AS
 SELECT r.*
 FROM (
-    SELECT DISTINCT ON (workflow, case_id, step) *
+    SELECT DISTINCT ON (workflow, case_id) *
     FROM runs
-    ORDER BY workflow, case_id, step, version DESC, run_id DESC
+    ORDER BY workflow, case_id, version DESC, run_id DESC
 ) r
 JOIN cases c USING (workflow, case_id);
 
--- The declarations of live cases: what each live (case, step) owns.
+-- The declarations of live cases: what each live case owns.
 CREATE VIEW owned AS
 SELECT d.*
 FROM declarations d
@@ -239,7 +239,7 @@ JOIN cases c ON c.workflow = d.workflow AND c.case_id = d.case_id;
 -- Intents of latest runs. Reads count until the case finishes, failed runs
 -- included. Effects and children count for done and pending runs.
 CREATE VIEW live_intents AS
-SELECT i.*, l.workflow, l.case_id, l.step, l.version
+SELECT i.*, l.workflow, l.case_id, l.version
 FROM intents i
 JOIN latest l USING (run_id)
 WHERE (i.kind = 'read'

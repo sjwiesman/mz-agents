@@ -18,7 +18,7 @@ from collections.abc import Callable, Coroutine, Iterable, Mapping
 from typing import Any
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
-from mz_agents.protocol.models import RUN_STEP, InvokeRequest, InvokeResponse, Snapshot
+from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Snapshot
 
 
 async def _maybe(value: Any) -> Any:
@@ -39,8 +39,8 @@ async def invoke_rounds(invoke: Callable[[InvokeRequest], Any], fetch: Callable[
     invocation = str(uuid.uuid4())
     for rnd in range(1, max_rounds + 1):
         req = InvokeRequest(protocol=PROTOCOL_VERSION, invocation_id=invocation, round=rnd,
-                            code_version=code_version, workflow=workflow, case_id=case_id, step=RUN_STEP,
-                            reason=reason, read_at=read_at, snapshot=Snapshot(values=known, absent=sorted(gone)),
+                            code_version=code_version, workflow=workflow, case_id=case_id, reason=reason,
+                            read_at=read_at, snapshot=Snapshot(values=known, absent=sorted(gone)),
                             timers=dict(timers), models=dict(models))
         res: InvokeResponse = await _maybe(invoke(req))
         if res.status != "needs":

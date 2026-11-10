@@ -17,8 +17,8 @@ def call_fingerprint(workflow: str, case_id: str, request: ModelCallRequest | To
     """Fingerprint of a model or tool call, which is also its `result:` key component.
 
     Hashes the request with every field present (defaults included), minus `fresh_for_ms`, which only sets
-    the answer's expiry. Calls are scoped to a case but not to a step: two steps of one case making the same
-    request share one answer."""
+    the answer's expiry. Calls are scoped to a case: two runs of one case making the same request share one
+    answer."""
     doc = request.model_dump(mode="json")
     doc.pop("fresh_for_ms", None)
     return identity_hash("call", {"workflow": workflow, "case": case_id, "request": doc})
@@ -38,14 +38,14 @@ def step_args_hash(args: Any) -> str:
     return identity_hash("step", args)[:16]
 
 
-def approval_fingerprint(workflow: str, case_id: str, step: str, name: str, material: Any) -> str:
-    """Fingerprint of an approval request: (workflow, case, step, name) plus `material` only.
+def approval_fingerprint(workflow: str, case_id: str, name: str, material: Any) -> str:
+    """Fingerprint of an approval request: (workflow, case, name) plus `material` only.
 
     `material` comes from material_of. The rest of `show` is not part of the identity, so a re-run that only
     rewords it keeps the fingerprint and any answer already given still counts."""
     return identity_hash(
         "approval",
-        {"workflow": workflow, "case": case_id, "step": step, "name": name, "material": material},
+        {"workflow": workflow, "case": case_id, "name": name, "material": material},
     )
 
 

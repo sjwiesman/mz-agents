@@ -123,7 +123,7 @@ def test_describe_open_held_and_cancelled(sim: Simulation) -> None:
     sim.advance(timedelta(minutes=2))
     d = h.describe()
     assert (d.status, d.sealed) == ("open", False)
-    assert d.waiting_on == [after_key("why_holder", "h1", "run", "keep_open:watch")]
+    assert d.waiting_on == [after_key("why_holder", "h1", "keep_open:watch")]
     assert d.notes[d.waiting_on[0]].startswith("timer keep_open:watch at ")
 
     sim.table(flags).update("h1", n=2)

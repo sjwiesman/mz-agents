@@ -9,8 +9,8 @@ FROM latest l
 WHERE l.workflow LIKE 'hold:%' AND l.status = 'done' AND l.output = 'false'::jsonb
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
 
--- Finishing runs that may seal their case: the latest run of their step, done,
--- valid, and not in an unsettled cell. `scope` is the seal to write: `step` for
+-- Finishing runs that may seal their case: the latest run of a settled case,
+-- done and valid. `scope` is the seal to write: `step` for
 -- a case of a derived workflow, else '' for a case seal.
 -- Nothing else of the case is due while one exists. The Sealer's recheck reads
 -- this view after writing its reservation.
@@ -23,8 +23,7 @@ JOIN cases c ON c.workflow = l.workflow AND c.case_id = l.case_id
 WHERE l.status = 'done' AND l.finished
   AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
-  AND NOT EXISTS (SELECT FROM unsettled u
-                  WHERE u.workflow = l.workflow AND u.case_id = l.case_id AND u.step = l.step);
+  AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = l.workflow AND u.case_id = l.case_id);
 
 CREATE INDEX sealable_run_id ON sealable (run_id);
 
@@ -39,34 +38,31 @@ WHERE NOT EXISTS (SELECT FROM seal_state x
                     AND x.state = 'reserved')
 ORDER BY s.workflow, s.case_id, s.at DESC, s.run_id;
 
--- One row per (case, step) that needs a run, with one reason. A cell of an
--- unsettled child case may run: it commits nothing until its owner settles, and
--- its owner may be waiting on its result.
+-- One row per case that needs a run, with one reason. An unsettled child case
+-- may run: it commits nothing until its owner settles, and its owner may be
+-- waiting on its result.
 CREATE VIEW due AS
 SELECT d.*
 FROM (
-    SELECT DISTINCT ON (workflow, case_id, step) workflow, case_id, step, reason
+    SELECT DISTINCT ON (workflow, case_id) workflow, case_id, reason
     FROM (
-        -- A case's step, when it has never run.
-        SELECT c.workflow, c.case_id, s.step, 'new case' AS reason
+        -- A case of a declared workflow that has never run.
+        SELECT c.workflow, c.case_id, 'new case' AS reason
         FROM cases c
-        JOIN steps s ON s.workflow = c.workflow AND s.after IS NULL
-        WHERE NOT EXISTS (SELECT FROM runs r
-                          WHERE r.workflow = c.workflow AND r.case_id = c.case_id AND r.step = s.step)
+        JOIN workflows w ON w.workflow = c.workflow
+        WHERE NOT EXISTS (SELECT FROM runs r WHERE r.workflow = c.workflow AND r.case_id = c.case_id)
         UNION ALL
-        -- A step whose latest run was rolled back, naming a read that changed.
-        SELECT l.workflow, l.case_id, l.step, 'read ' || rd.key
+        -- A case whose latest run was rolled back, naming a read that changed.
+        SELECT l.workflow, l.case_id, 'read ' || rd.key
         FROM rollback rb
         JOIN latest l USING (run_id)
         JOIN intents rd ON rd.run_id = rb.run_id AND rd.kind = 'read'
         LEFT JOIN current cur ON cur.key = rd.key
         WHERE cur.val IS DISTINCT FROM rd.val
     ) arms
-    ORDER BY workflow, case_id, step, reason
+    ORDER BY workflow, case_id, reason
 ) d
 WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = d.workflow AND f.case_id = d.case_id)
-  AND NOT EXISTS (SELECT FROM sealable s WHERE s.workflow = d.workflow AND s.case_id = d.case_id)
-  AND NOT EXISTS (SELECT FROM blocked_steps b
-                  WHERE b.workflow = d.workflow AND b.case_id = d.case_id AND b.step = d.step);
+  AND NOT EXISTS (SELECT FROM sealable s WHERE s.workflow = d.workflow AND s.case_id = d.case_id);
 
 CREATE DEFAULT INDEX ON due;

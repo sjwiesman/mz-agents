@@ -24,7 +24,7 @@ def observed(e: Engine, ns: str) -> list[list[tuple]]:
     like = f"%{ns}-%"
     views = [
         "SELECT key, val::text FROM current WHERE key LIKE %s AND key NOT LIKE 'events:%%'",
-        "SELECT workflow, case_id, step, reason FROM due WHERE case_id LIKE %s",
+        "SELECT workflow, case_id, reason FROM due WHERE case_id LIKE %s",
         "SELECT workflow, case_id, fingerprint FROM approvals WHERE case_id LIKE %s",
         "SELECT workflow, case_id, status, output::text FROM case_results WHERE case_id LIKE %s",
         "SELECT workflow, case_id FROM cases WHERE case_id LIKE %s",
@@ -74,7 +74,7 @@ def retired_runs(e: Engine, ns: str) -> str:
 def retention(e: Engine, ns: str) -> str:
     case = triage(e, ns, status="done", finished=True, sealed=True, output={}, at=OLD)
     call(e, case, hexid(ns), OLD)
-    e.execute(f"INSERT INTO logs (run_id, workflow, case_id, step, level, msg, at) VALUES (%s, %s, %s, 'run', 'info', 'x', {OLD})",
+    e.execute(f"INSERT INTO logs (run_id, workflow, case_id, level, msg, at) VALUES (%s, %s, %s, 'info', 'x', {OLD})",
               [f"{ns}-t1", WF, case])
     e.execute(f"INSERT INTO events (workflow, case_id, name, payload, at) VALUES (%s, %s, 'note', '{{}}', {OLD})", [WF, case])
     return (f"SELECT 1 FROM requests WHERE fingerprint = '{hexid(ns)}' UNION ALL SELECT 1 FROM results WHERE fingerprint = '{hexid(ns)}'"
@@ -93,7 +93,7 @@ def revisit(e: Engine, ns: str, handled: bool) -> str:
                  output={})
     e.record_run(f"{ns}-n3", case, workflow="price_check", version=3, status="done", finished=True,
                  sealed=True, output={})
-    assert e.due(case) == {(case, "run"): "new case"}
+    assert e.due(case) == {case: "new case"}
     if handled:
         e.record_run(f"{ns}-h1", case, workflow="revisit:price_check", status="done", output={})
     return f"SELECT 1 FROM runs WHERE run_id = '{ns}-n2'"

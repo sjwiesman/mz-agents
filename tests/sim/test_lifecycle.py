@@ -291,7 +291,7 @@ def test_child_effect_held_while_parent_redecides(sim: Simulation) -> None:
 
     sim.table(dispatch_flags).update("p15", n=1)
     sim.settle()
-    assert sim._query("SELECT step FROM unsettled WHERE workflow = 'courier' AND case_id = 'p15'") == [("run",)]
+    assert sim._query("SELECT case_id FROM unsettled WHERE workflow = 'courier' AND case_id = 'p15'") == [("p15",)]
     sim.advance(timedelta(hours=2))
     assert posted() == []
     assert ("held by a re-deciding owner",) in sim._query("SELECT why FROM held WHERE action = 'errand.post'")
@@ -337,7 +337,7 @@ def test_approval_is_a_request(sim: Simulation) -> None:
     sim.settle()
     (req,) = [a for a in sim.approvals() if a.case_id == "p16"]
     assert sim._query("SELECT kind FROM requests WHERE fingerprint = %s", [req.fingerprint]) == [("person",)]
-    assert (req.step, req.name, req.show) == ("run", "go", {"n": 1})
+    assert (req.name, req.show) == ("go", {"n": 1})
 
 
 def test_cancel_withdraws_an_effect_before_admission(sim: Simulation) -> None:

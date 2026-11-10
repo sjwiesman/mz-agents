@@ -87,11 +87,11 @@ TOOL_CALLS = [
 ]
 
 APPROVALS = [
-    ("order_exception", "case-3", "resolve", "refund", {"kind": "refund", "amount_cents": 30000}),
-    ("order_exception", "case-3", "resolve", "refund", {"amount_cents": 30000, "kind": "refund"}),  # same
-    ("order_exception", "case-3", "resolve", "refund", {"kind": "refund", "amount_cents": 30001}),
-    ("order_exception", "case-3", "reply", "refund", {"kind": "refund", "amount_cents": 30000}),
-    ("w", "c", "s", "n", None),
+    ("order_exception", "case-3", "refund", {"kind": "refund", "amount_cents": 30000}),
+    ("order_exception", "case-3", "refund", {"amount_cents": 30000, "kind": "refund"}),  # same
+    ("order_exception", "case-3", "refund", {"kind": "refund", "amount_cents": 30001}),
+    ("order_exception", "case-3", "reship", {"kind": "refund", "amount_cents": 30000}),
+    ("w", "c", "n", None),
 ]
 
 KEYED_CALLS = [
@@ -123,8 +123,8 @@ KEYS = [
     ("input", ["confirm:bank.pay", FP]),
     ("result", [FP]),
     ("child_result", ["fraud_review", "cust-7"]),
-    ("after", ["order_exception", "case-3", "run", "follow_up"]),
-    ("race", ["order_exception", "case-3", "run", f"confirm:{FP}"]),
+    ("after", ["order_exception", "case-3", "follow_up"]),
+    ("race", ["order_exception", "case-3", f"confirm:{FP}"]),
     ("outcome", [FP]),
     ("events", ["assistant", "conv-1", "message"]),
     ("version", ["order_exception", "case-3"]),
@@ -139,7 +139,7 @@ BUILDERS = {
 INVALID_KEYS = [
     "", "row:", "row:a/b", "row:a//c", "row:a/b/c/d", "row:a/b|c/d", "row:a/%zz/c", "row:a/%2f/c",
     "ROW:a/b/c", "nope:a", "result:", "result:XYZ", f"result:{FP.upper()}", f"result:{FP}0",
-    "output:w/c", "after:w/c/s/", "result:case:w", "before:w/c/s/n", "orphans:w/c",
+    "output:w/c", "after:w/c/", "after:w/c/s/n", "result:case:w", "before:w/c/n", "orphans:w/c",
 ]
 
 # SQL ::text renderings of key column values, the row-id component of a row key.
@@ -176,9 +176,9 @@ def build() -> dict[str, Any]:
             for w, c, k in KEYED_CALLS],
         "step_args_hash": [{"args": a, "hash": step_args_hash(a)} for a in STEP_ARGS],
         "approval_fingerprint": [
-            {"workflow": w, "case": c, "step": s, "name": n, "material": m,
-             "fingerprint": approval_fingerprint(w, c, s, n, m)}
-            for w, c, s, n, m in APPROVALS],
+            {"workflow": w, "case": c, "name": n, "material": m,
+             "fingerprint": approval_fingerprint(w, c, n, m)}
+            for w, c, n, m in APPROVALS],
         "effect": [
             {"action": a, "key_fields": k, "args": args, "issue": i, "compensates": comp,
              "key": (key := effect_key(k, args, comp)), "effect_id": effect_id(a, key, args, i)}

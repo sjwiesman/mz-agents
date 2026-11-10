@@ -24,7 +24,6 @@ from mz_agents.protocol.models import (
     ErrorInfo,
     InvokeRequest,
     InvokeResponse,
-    RUN_STEP,
     Ok,
     ToolFailure,
     ToolRequest,
@@ -41,7 +40,7 @@ log = logging.getLogger(__name__)
 
 
 class NotFound(LookupError):
-    """Unknown workflow, step, tool or action: HTTP 404."""
+    """Unknown workflow, tool or action: HTTP 404."""
 
 
 class VersionMismatch(Exception):
@@ -69,14 +68,16 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
     nothing. The probe records the read, so the key appearing re-runs it."""
     if wf.cases is not None:
         cols = wf.cases.columns
-        vals = ctx._probe([row_key(wf.cases.relation, ctx.key, c) for c in cols])
+        keys = [row_key(wf.cases.relation, ctx.key, c) for c in cols]
+        vals = ctx._probe(keys)
         if all(v is _ABSENT for v in vals):
-            raise Suspend()
+            raise Suspend(keys)
         val = {c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals)}
     else:
-        (val,) = ctx._probe([input_key(wf.name, ctx.key)])
+        key = input_key(wf.name, ctx.key)
+        (val,) = ctx._probe([key])
         if val is _ABSENT:
-            raise Suspend()
+            raise Suspend([key])
         if val is None:
             return None
     ctx._input_json = val
@@ -117,13 +118,12 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
     wf = endpoint.workflow(request.workflow)
     if wf is None:
         raise NotFound(f"unknown workflow {request.workflow!r}")
-    if request.step != RUN_STEP:
-        raise NotFound(f"unknown step {request.workflow}.{request.step}")
     if request.code_version != endpoint.code_version:
         raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
 
     ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views, endpoint._actions)
     status, output, error = "done", None, None
+    waits: list[str] = []
     try:
         try:
             result = wf.body(ctx, _input(ctx, wf))
@@ -147,8 +147,8 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         output = to_json(result)
     except NeedKeys as e:
         return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(e.keys)))
-    except Suspend:
-        status = "pending"
+    except Suspend as e:
+        status, waits = "pending", e.keys
     except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run, re-run when a read changes
         status, error = "failed", _error(e)
     if status != "failed":
@@ -162,6 +162,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         for k, r in ctx._outer_reads.items():
             ctx._reads.setdefault(k, r)
     reads = list(ctx._reads.values())
+    suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
     if status == "failed":
         return InvokeResponse(protocol=PROTOCOL_VERSION, status="failed", reads=reads, error=error, logs=ctx._logs)
     return InvokeResponse(
@@ -175,6 +176,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         output=output,
         finished=status == "done" and wf.seals and not ctx._open,
         logs=ctx._logs,
+        suspended_on=suspended_on if status == "pending" else [],
     )
 
 

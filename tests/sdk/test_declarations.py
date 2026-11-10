@@ -72,7 +72,7 @@ def test_a_check_may_only_read() -> None:
     w.run(lambda ctx, inp: None)
     ep = Endpoint([w], actions=[do], code_version="v")
     req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version="v", workflow="hold:x.do",
-                        case_id="e1", step="run", reason="t", read_at=0, models={"default": "m"},
+                        case_id="e1", reason="t", read_at=0, models={"default": "m"},
                         snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}))
     res = handle_invoke(ep, req)
     assert res.status == "failed" and "may only read" in res.error.message
@@ -97,7 +97,7 @@ def test_two_bodies_rejected() -> None:
 def test_returning_finishes_the_case() -> None:
     def invoke(ep: Endpoint, workflow: str) -> InvokeResponse:
         req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version="v",
-                            workflow=workflow, case_id="c", step="run", reason="t", read_at=0, models={},
+                            workflow=workflow, case_id="c", reason="t", read_at=0, models={},
                             snapshot=Snapshot(values={input_key(workflow, "c"): {"effect_id": "e", "args": {"id": "c"}},
                                                       "outcome:" + "0" * 32: None}))
         return handle_invoke(ep, req)

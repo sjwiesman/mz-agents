@@ -76,7 +76,6 @@ class Engine:
         case_id: str,
         *,
         workflow: str = "order_exception",
-        step: str = "run",
         version: int = 1,
         status: str = "pending",
         finished: bool = False,
@@ -104,13 +103,13 @@ class Engine:
         with self.conn.transaction():
             cur = self.conn.cursor()
             cur.execute(
-                "INSERT INTO runs (run_id, workflow, case_id, step, version, status, finished, output, reason,"
-                f" read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at})",
-                [run_id, workflow, case_id, step, version, status, finished,
+                "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, reason,"
+                f" read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at})",
+                [run_id, workflow, case_id, version, status, finished,
                  None if output is None else Jsonb(output)],
             )
             for a in approvals or []:
-                request = {"case": case_id, "step": step, "name": a["name"], "queue": a["queue"], "show": a["show"],
+                request = {"case": case_id, "name": a["name"], "queue": a["queue"], "show": a["show"],
                            "material": a["material"]}
                 cur.execute("INSERT INTO requests (workflow, fingerprint, kind, request, at)"
                             f" VALUES (%s, %s, 'person', %s, {at})", [workflow, a["fingerprint"], Jsonb(request)])
@@ -143,10 +142,10 @@ class Engine:
         assert len(rows) <= 1, f"{key} has {len(rows)} values in current"
         return rows[0][0] if rows else ABSENT
 
-    def due(self, *case_ids: str) -> dict[tuple[str, str], str]:
-        """(case, step) -> reason for every due step of `case_ids`."""
-        rows = self.query("SELECT case_id, step, reason FROM due WHERE case_id = ANY(%s::text[])", [list(case_ids)])
-        return {(c, st): r for c, st, r in rows}
+    def due(self, *case_ids: str) -> dict[str, str]:
+        """case -> reason for every due case of `case_ids`."""
+        rows = self.query("SELECT case_id, reason FROM due WHERE case_id = ANY(%s::text[])", [list(case_ids)])
+        return dict(rows)
 
     def wait_for(self, check: Callable[[], Any], timeout: float = 20.0) -> Any:
         """Polls until check() is truthy, for temporal filters that need mz_now() to pass an instant."""

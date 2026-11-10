@@ -214,22 +214,12 @@ SELECT i.*
 FROM live_intents i
 WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id);
 
--- Cells (case, step) downstream of a step of their case that is being
--- re-decided: its latest run is not done, or is rolled back. They wait for it
--- and are not due.
-CREATE VIEW blocked_steps AS
-SELECT DISTINCT l.workflow, l.case_id, sa.step
-FROM latest l
-JOIN step_ancestors sa ON sa.workflow = l.workflow AND sa.anc_step = l.step
-WHERE l.status <> 'done' OR EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id);
-
--- Cells (case, step) whose producer is not settled. They may run, but may not
--- commit: their effects are not admitted, their approvals leave the queue and
--- their case does not seal. A cell is unsettled when it is in `blocked_steps`,
--- or when its case is a child no settled owner declares. A child is settled by
--- a declaration that is not held, of a run that is not rolled back, in a cell
--- of a settled case that is not blocked. Root cases and case-sealed cases are
--- settled. A step-sealed child is settled like any other child.
+-- Cases whose producer is not settled: children no settled owner declares.
+-- They may run, but may not commit: their effects are not admitted, their
+-- approvals leave the queue and they do not seal. A child is settled by a
+-- declaration that is not held, of a run that is not rolled back, of a settled
+-- case. Root cases and case-sealed cases are settled. A step-sealed child is
+-- settled like any other child.
 CREATE VIEW unsettled AS
 WITH MUTUALLY RECURSIVE
     settled (workflow text, case_id text) AS (
@@ -242,14 +232,9 @@ WITH MUTUALLY RECURSIVE
         JOIN settled s ON s.workflow = o.workflow AND s.case_id = o.case_id
         WHERE o.kind = 'child' AND NOT o.held
           AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = o.run_id)
-          AND NOT EXISTS (SELECT FROM blocked_steps b
-                          WHERE b.workflow = o.workflow AND b.case_id = o.case_id AND b.step = o.step)
     )
-SELECT workflow, case_id, step FROM blocked_steps
-UNION
-SELECT c.workflow, c.case_id, s.step
+SELECT c.workflow, c.case_id
 FROM cases c
-JOIN steps s ON s.workflow = c.workflow
 WHERE NOT EXISTS (SELECT FROM settled x WHERE x.workflow = c.workflow AND x.case_id = c.case_id);
 
 CREATE DEFAULT INDEX ON unsettled;

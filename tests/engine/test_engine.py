@@ -66,13 +66,13 @@ def test_started_case_input_key(engine: Engine, ns: str, value: object) -> None:
     with Client(engine.url, engine.schema) as client:
         client.start("price_check", case, value)
     assert engine.current(input_key("price_check", case)) == value  # No input is present JSON null.
-    assert engine.due(case) == {(case, "run"): "new case"}
+    assert engine.due(case) == {case: "new case"}
 
 
 def test_a_new_case_is_due_once(engine: Engine, ns: str) -> None:
     case = f"{ns}-c"
     ticket(engine, case, f"{ns}-o")
-    assert engine.due(case) == {(case, "run"): "new case"}
+    assert engine.due(case) == {case: "new case"}
     engine.record_run(f"{ns}-t1", case, reads={row_key(TICKETS, case, "body"): "broken", result_key("f" * 32): ABSENT})
     assert engine.due(case) == {}
 
@@ -122,7 +122,7 @@ def test_a_finish_over_a_stale_read_is_not_sealable(engine: Engine, ns: str) -> 
     engine.record_run(f"{ns}-t1", case, status="done", finished=True, output={},
                       reads={row_key(TICKETS, case, "body"): "broken"})
     assert engine.query("SELECT * FROM sealing WHERE case_id = %s", [case]) == []
-    assert engine.due(case) == {(case, "run"): f"read {row_key(TICKETS, case, 'body')}"}
+    assert engine.due(case) == {case: f"read {row_key(TICKETS, case, 'body')}"}
 
 
 def test_a_released_seal_does_not_finish(engine: Engine, ns: str) -> None:
@@ -137,7 +137,7 @@ def test_a_released_seal_does_not_finish(engine: Engine, ns: str) -> None:
     # A changed read invalidates the finishing run, which can no longer seal.
     body(engine, case, "never mind")
     assert engine.query("SELECT * FROM sealing WHERE case_id = %s", [case]) == []
-    assert engine.due(case) == {(case, "run"): f"read {row_key(TICKETS, case, 'body')}"}
+    assert engine.due(case) == {case: f"read {row_key(TICKETS, case, 'body')}"}
 
 
 def test_late_commit_is_due_at_once(engine: Engine, ns: str) -> None:
@@ -146,7 +146,7 @@ def test_late_commit_is_due_at_once(engine: Engine, ns: str) -> None:
     ticket(engine, case, f"{ns}-o")
     body(engine, case, "changed while the step ran")
     run_done(engine, case, f"{ns}-t1", body="broken", output={})
-    assert engine.due(case) == {(case, "run"): f"read {row_key(TICKETS, case, 'body')}"}
+    assert engine.due(case) == {case: f"read {row_key(TICKETS, case, 'body')}"}
 
 
 def test_child_result_comes_from_the_finishing_run(engine: Engine, ns: str) -> None:
@@ -154,7 +154,7 @@ def test_child_result_comes_from_the_finishing_run(engine: Engine, ns: str) -> N
     ticket(engine, case, f"{ns}-o")
     engine.record_run(f"{ns}-r1", case, reads={child_result_key("fraud_review", child): ABSENT},
                       children=[{"workflow": "fraud_review", "case_id": child, "input": {"customer_id": child}}])
-    assert engine.due(child) == {(child, "run"): "new case"}
+    assert engine.due(child) == {child: "new case"}
     assert engine.current(input_key("fraud_review", child)) == {"customer_id": child}
 
     engine.record_run(f"{ns}-a1", child, workflow="fraud_review", status="done", finished=True,
@@ -162,25 +162,25 @@ def test_child_result_comes_from_the_finishing_run(engine: Engine, ns: str) -> N
                       reads={input_key("fraud_review", child): {"customer_id": child}}, output={"risk": "low"})
     assert engine.current(child_result_key("fraud_review", child)) == {
         "status": "done", "output": {"risk": "low"}, "error": None, "input": {"customer_id": child}}
-    assert engine.due(case) == {(case, "run"): f"read {child_result_key('fraud_review', child)}"}
+    assert engine.due(case) == {case: f"read {child_result_key('fraud_review', child)}"}
 
 
-def test_timer_key_names_the_run_step(engine: Engine, ns: str) -> None:
+def test_timer_key_names_the_case(engine: Engine, ns: str) -> None:
     case = f"{ns}-c"
     ticket(engine, case, f"{ns}-o")
-    key = after_key(WF, case, "run", "follow_up")
+    key = after_key(WF, case, "follow_up")
     engine.record_run(f"{ns}-t1", case, reads={row_key(TICKETS, case, "body"): "broken"},
                       timed={key: (engine.now() + 1200, None)})
-    assert engine.wait_for(lambda: engine.due(case)) == {(case, "run"): f"read {key}"}
+    assert engine.wait_for(lambda: engine.due(case)) == {case: f"read {key}"}
 
 
 def test_late_answer_cannot_reverse_a_timeout(engine: Engine, ns: str) -> None:
     case, fp = f"{ns}-c", hexid(ns)
     ticket(engine, case, f"{ns}-o")
-    race = race_key(WF, case, "run", "refund")
+    race = race_key(WF, case, "refund")
     deadline = engine.now() + 1500
     engine.record_run(f"{ns}-t1", case, reads={result_key(fp): ABSENT}, timed={race: (deadline, result_key(fp))})
-    assert engine.wait_for(lambda: engine.due(case)) == {(case, "run"): f"read {race}"}
+    assert engine.wait_for(lambda: engine.due(case)) == {case: f"read {race}"}
     assert engine.current(race) == {"timed_out": True}
 
     # The re-run sees the timeout and decides without the answer.
@@ -208,7 +208,7 @@ def test_rolled_back_approval_leaves_queue_at_once(engine: Engine, ns: str) -> N
     ticket(engine, case, order)
     payment(engine, order)
     ask(engine, case, f"{ns}-t1", fp, 30000, reads={chargeback_key(order): False})
-    assert engine.query("SELECT step, queue FROM approvals WHERE case_id = %s", [case]) == [("run", "refunds")]
+    assert engine.query("SELECT queue FROM approvals WHERE case_id = %s", [case]) == [("refunds",)]
     set_payment(engine, order, "open_chargeback", True)
     assert queue(engine, case) == []
 
@@ -222,7 +222,7 @@ def test_answer_to_a_replaced_request_has_no_effect(engine: Engine, ns: str) -> 
         client.respond(old, "approved", approver="ann")
         assert (queue(engine, case), engine.due(case)) == ([new], {})
         client.respond(new, "approved", approver="ann")
-    assert (queue(engine, case), engine.due(case)) == ([], {(case, "run"): f"read {result_key(new)}"})
+    assert (queue(engine, case), engine.due(case)) == ([], {case: f"read {result_key(new)}"})
 
 
 def test_released_reservation_frees_the_key(engine: Engine, ns: str) -> None:
@@ -245,7 +245,7 @@ def test_released_reservation_frees_the_key(engine: Engine, ns: str) -> None:
     outbox(engine, eff, "confirmed", result={"refund_id": "re-1"})
     assert engine.current(outcome_key(eff["effect_id"])) == {"state": "confirmed", "result": {"refund_id": "re-1"},
                                                              "error": None}
-    assert engine.due(case) == {(case, "run"): f"read {outcome_key(eff['effect_id'])}"}
+    assert engine.due(case) == {case: f"read {outcome_key(eff['effect_id'])}"}
 
 
 def test_same_millisecond_states_order_by_lifecycle(engine: Engine, ns: str) -> None:
@@ -268,8 +268,19 @@ def test_redeploy_with_a_changed_manifest_keeps_state(engine: Engine, ns: str) -
     assert engine.due(case) == {}
     assert engine.current(row_key(ORDERS, order, "shipping_address")) == "1 Main St"
     engine.execute("INSERT INTO started VALUES ('audit_log', %s, '{}', now())", [case])
-    assert engine.query("SELECT step, reason FROM due WHERE workflow = 'audit_log' AND case_id = %s", [case]) == [
-        ("run", "new case")]
+    assert engine.query("SELECT reason FROM due WHERE workflow = 'audit_log' AND case_id = %s", [case]) == [
+        ("new case",)]
+
+
+def test_runs_have_no_step_column(engine: Engine) -> None:
+    """A cell is (workflow, case_id): no table has a step column and the step graph views are gone."""
+    rows = engine.query(
+        "SELECT o.name, c.name FROM mz_columns c JOIN mz_objects o ON o.id = c.id "
+        "JOIN mz_schemas s ON s.id = o.schema_id JOIN mz_databases d ON d.id = s.database_id "
+        "WHERE s.name = %s AND d.name = current_database()", [engine.schema])
+    assert {t for t, c in rows if c == "step"} == set()
+    assert not {t for t, _ in rows} & {"steps", "step_ancestors", "blocked_steps"}
+    assert {c for t, c in rows if t == "due"} == {"workflow", "case_id", "reason"}
 
 
 def test_no_predicted_write_views(engine: Engine) -> None:
@@ -291,7 +302,7 @@ def test_a_step_seal_holds_only_while_declared(engine: Engine, ns: str) -> None:
     declare = {"workflow": step, "case_id": child, "input": {"args": []}}
     engine.record_run(f"{ns}-p1", case, workflow="price_check", children=[declare],
                       reads={child_result_key(step, child): ABSENT})
-    assert engine.due(child) == {(child, "run"): "new case"}
+    assert engine.due(child) == {child: "new case"}
 
     eff = {"effect_id": hexid(ns), "action": "email.send", "key": f'["{child}","x"]', "args": {"case_id": child},
            "ready_at": 0}

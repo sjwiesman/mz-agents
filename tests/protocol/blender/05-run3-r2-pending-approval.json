@@ -8,7 +8,6 @@
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",
     "case_id": "case-3",
-    "step": "run",
     "reason": "read result:86ed473ca38ca62228f53679401d197e",
     "read_at": 1793905204000,
     "snapshot": {
@@ -41,7 +40,7 @@
         }
       },
       "absent": [
-        "race:order_exception/case-3/run/refund"
+        "race:order_exception/case-3/refund"
       ]
     },
     "models": {
@@ -86,14 +85,14 @@
         "key": "result:86ed473ca38ca62228f53679401d197e"
       },
       {
-        "key": "race:order_exception/case-3/run/refund",
+        "key": "race:order_exception/case-3/refund",
         "fire_at": 1793919604000,
-        "ref": "result:d4b58435e6af5dc2c0fca29616c9fe12"
+        "ref": "result:88a972618d707bc553d96905ab836bdc"
       }
     ],
     "approvals": [
       {
-        "fingerprint": "d4b58435e6af5dc2c0fca29616c9fe12",
+        "fingerprint": "88a972618d707bc553d96905ab836bdc",
         "name": "refund",
         "queue": "refunds",
         "show": {
@@ -120,6 +119,9 @@
           "amount_cents": 30000
         }
       }
+    ],
+    "suspended_on": [
+      "race:order_exception/case-3/refund"
     ]
   }
 }

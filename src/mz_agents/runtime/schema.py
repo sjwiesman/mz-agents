@@ -6,8 +6,7 @@ read earlier ones) and `maintenance.sql` (deletes). Deploy drops and recreates
 every view, so the views hold no state. Only the views are a template, with
 these generated parts:
 
-    /*@STEPS@*/             (workflow, step, after): one row per workflow, its body as step `run`
-    /*@STEP_ANCESTORS@*/    (workflow, step, anc_step, depth): no rows, since a workflow has one step
+    /*@WORKFLOWS@*/         (workflow): every workflow the manifests declare
     /*@CASE_ARMS@*/         one `cases` arm per workflow whose cases come from a relation
     /*@CHECK_ARMS@*/        `cases` arms for hold check workflows
     /*@CHECKED_ACTIONS@*/   (action, kind) for every action with a check
@@ -30,7 +29,7 @@ from dataclasses import dataclass, field
 from importlib import resources
 
 from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
-from mz_agents.protocol.models import RUN_STEP, Manifest, WorkflowDecl
+from mz_agents.protocol.models import Manifest, WorkflowDecl
 from mz_agents.runtime.sqltext import esc, ident, lit, relation
 
 _ESC_CALL = re.compile(r"ESC\(([^()]+)\)")
@@ -104,15 +103,11 @@ class EngineSchema:
                 add_relation(v.relation, v.key, v.columns, f"views@{m.code_version}")
         return cls(workflows, relations, tuple(manifests))
 
-    def _steps(self) -> str:
-        rows = [f"({lit(wf.name)}::text, {lit(RUN_STEP)}::text, NULL::text)" for wf in self._sorted_workflows()]
+    def _workflows(self) -> str:
+        rows = [f"({lit(wf.name)}::text)" for wf in self._sorted_workflows()]
         if not rows:
-            return "SELECT NULL::text AS workflow, NULL::text AS step, NULL::text AS after WHERE false"
-        return "SELECT * FROM (VALUES\n    " + ",\n    ".join(rows) + "\n) AS t(workflow, step, after)"
-
-    def _step_ancestors(self) -> str:
-        return ("SELECT NULL::text AS workflow, NULL::text AS step, NULL::text AS anc_step, "
-                "NULL::int AS depth WHERE false")
+            return "SELECT NULL::text AS workflow WHERE false"
+        return "SELECT * FROM (VALUES\n    " + ",\n    ".join(rows) + "\n) AS t(workflow)"
 
     def _case_arms(self) -> str:
         arms = []
@@ -240,8 +235,7 @@ class EngineSchema:
         """The views template with every marker filled and every ESC() expanded."""
         sql = _views_template()
         for marker, text in (
-            ("STEPS", self._steps()),
-            ("STEP_ANCESTORS", self._step_ancestors()),
+            ("WORKFLOWS", self._workflows()),
             ("CASE_ARMS", self._case_arms()),
             ("CHECK_ARMS", self._check_arms()),
             ("CHECKED_ACTIONS", self._checked_actions()),

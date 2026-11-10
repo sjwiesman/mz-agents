@@ -60,8 +60,8 @@ class ApprovalRequest:
     """An open request for a person's decision, from `ctx.approval`. Answer it
     with `respond`.
 
-    `name` identifies the request within its case, `step` is always "run", and
-    `queue` is the queue the body chose. `show` is what to show the reviewer, and `material` is
+    `name` identifies the request within its case, and `queue` is the queue the
+    body chose. `show` is what to show the reviewer, and `material` is
     the part of it the answer binds to. `fingerprint` identifies the request:
     if the body changes the material, the request is replaced by a new one with
     another fingerprint, and answers to the old one are ignored.
@@ -69,7 +69,6 @@ class ApprovalRequest:
 
     workflow: str
     case_id: str
-    step: str
     name: str
     queue: str
     fingerprint: str
@@ -229,7 +228,7 @@ class CaseHandle:
         return self._cases.describe(self.workflow, self.case_id)
 
 
-APPROVAL_COLUMNS = "workflow, case_id, step, name, queue, fingerprint, show, material"
+APPROVAL_COLUMNS = "workflow, case_id, name, queue, fingerprint, show, material"
 
 
 def name_of(workflow: Workflow | str) -> str:
@@ -474,11 +473,6 @@ class Client:
                           [action, key, effect_id, resolver, self._now()])
 
 
-# Keys whose absence makes a run wait. A row is waited on only when nothing else is, since a body may
-# read a missing row and go on.
-_AWAITED = ("result:", "outcome:", "after:", "race:", "events:", "input:")
-
-
 def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescription:
     """Describes a case and the cases under it, from the engine schema `cur` reads (see CaseDescription).
     `cur` returns tuples and should be in a read transaction, so every query sees one time."""
@@ -502,9 +496,9 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         "SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, version, status, finished, code_version, "
         f"reason, at::text FROM runs WHERE {family} ORDER BY workflow, case_id, version DESC, run_id DESC",
         [ws, cs]))}
-    outputs = {(r[0], r[1]): (r[2], r[3]) for r in mine(rows(
-        f"SELECT DISTINCT ON (workflow, case_id) workflow, case_id, output, error FROM runs WHERE {family} "
-        "ORDER BY workflow, case_id, version DESC, run_id DESC", [ws, cs]))}
+    outputs = {(r[0], r[1]): (r[2], r[3], [] if r[4] is None else r[4]) for r in mine(rows(
+        f"SELECT DISTINCT ON (workflow, case_id) workflow, case_id, output, error, suspended_on FROM runs "
+        f"WHERE {family} ORDER BY workflow, case_id, version DESC, run_id DESC", [ws, cs]))}
     exists = {(r[0], r[1]) for r in mine(rows(f"SELECT workflow, case_id FROM cases WHERE {family}", [ws, cs]))}
     sealed = {(r[0], r[1]): r[2] for r in mine(rows(
         f"SELECT workflow, case_id, output FROM finished WHERE {family}", [ws, cs]))}
@@ -512,12 +506,13 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
     due = {(r[0], r[1]): r[2] for r in mine(rows(f"SELECT workflow, case_id, reason FROM due WHERE {family}",
                                                  [ws, cs]))}
     by_run = {r.run_id: cell for cell, r in runs.items()}
-    absent: dict[tuple[str, str], list[tuple[str, str | None, int | None]]] = {}
+    absent: dict[tuple[str, str], dict[str, tuple[str | None, int | None]]] = {}
     for run_id, key, ref, fire_at in rows(
             "SELECT run_id, key, ref, fire_at::text FROM intents WHERE run_id = ANY(%s::text[]) AND kind = 'read' "
             "AND val IS NULL ORDER BY key", [list(by_run)]):
-        absent.setdefault(by_run[run_id], []).append((key, ref, None if fire_at is None else int(fire_at)))
-    probe = sorted({k for reads in absent.values() for key, ref, _ in reads for k in (key, ref) if k})
+        absent.setdefault(by_run[run_id], {})[key] = (ref, None if fire_at is None else int(fire_at))
+    probe = sorted({k for reads in absent.values() for key, (ref, _) in reads.items() for k in (key, ref) if k}
+                   | {k for _, _, waits in outputs.values() for k in waits})
     present = {k for (k,) in rows("SELECT key FROM current WHERE key = ANY(%s::text[])", [probe])}
 
     approvals: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
@@ -624,24 +619,20 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             status = "sealing" if run.finished else "open"
         waiting: list[str] = []
         notes: dict[str, str] = {}
+        output, error, waits = outputs.get(cell, (None, None, []))
+        reads = absent.get(cell, {})
+        if status == "open":  # The keep_open timer and any other timer the run reached.
+            waits = [k for k in reads if k.startswith("after:")]
         if status in ("waiting", "open"):
-            reads = [(k, ref, f) for k, ref, f in absent.get(cell, []) if k not in present]
-            for k, ref, f in reads:
-                if status == "open" and not k.startswith("after:"):
-                    continue
+            for k in waits:
+                ref, f = reads.get(k, (None, None))
                 if k.startswith("race:"):
-                    if ref is not None and ref not in present:
+                    if ref is not None and ref not in present and k not in present:
                         waiting.append(ref)
                         notes[ref] = f"{note(ref, None)}, until {_iso(f) if f else 'its timeout'}"
-                elif k.startswith(_AWAITED):
+                elif k.startswith("row:") or k not in present:  # A row a ctx.until waits on may be present.
                     waiting.append(k)
                     notes[k] = note(k, f)
-            if status == "waiting" and not waiting:
-                for k, _, f in reads:
-                    if k.startswith("row:"):
-                        waiting.append(k)
-                        notes[k] = note(k, f)
-        output, error = outputs.get(cell, (None, None))
         return CaseDescription(
             workflow=cell[0], case_id=cell[1], status=status, sealed=is_sealed, latest_run=run,
             waiting_on=list(dict.fromkeys(waiting)), held_effects=held.get(cell, []),

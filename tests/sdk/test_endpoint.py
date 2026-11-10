@@ -74,7 +74,7 @@ def test_invoke_round_trip(client: TestClient) -> None:
 def test_invoke_errors(client: TestClient) -> None:
     req = fixture("01-run1-r1-needs.json")["request"]
     assert client.post("/invoke", headers=H, json={**req, "workflow": "nope"}).status_code == 404
-    assert client.post("/invoke", headers=H, json={**req, "step": "nope"}).status_code == 404
+    assert client.post("/invoke", headers=H, json={**req, "step": "run"}).status_code == 400  # No such field.
     r = client.post("/invoke", headers=H, json={**req, "code_version": "other"})
     assert r.status_code == 409 and r.json()["error"]["type"] == "code_version"
     assert client.post("/invoke", headers=H, json={"protocol": 1}).status_code == 400
@@ -267,7 +267,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     balance = row_key("s.ledger", "acct", "balance")
     # 12345678901234567.01 has more digits than a double carries.
     raw = ('{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
-           '"code_version": "v", "workflow": "w", "case_id": "c", "step": "run", "reason": "t", '
+           '"code_version": "v", "workflow": "w", "case_id": "c", "reason": "t", '
            '"read_at": 1793905200000, "models": {}, "timers": {}, '
            '"snapshot": {"values": {"input:w/c": {}, "%s": 12345678901234567.01}, "absent": []}}' % balance)
     r = c.post("/invoke", headers={**H, "content-type": "application/json"}, content=raw)

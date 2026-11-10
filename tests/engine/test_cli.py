@@ -44,7 +44,7 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
         main(["deploy", "--url", url, str(manifest)])  # Deploying again is a no-op for state.
         with psycopg.connect(url, autocommit=True) as conn:
             conn.execute("INSERT INTO agents.started (workflow, case_id, input, at) VALUES ('w', 'c', '{}', now())")
-            assert conn.execute("SELECT workflow, case_id, step FROM agents.due").fetchall() == [("w", "c", "run")]
+            assert conn.execute("SELECT workflow, case_id FROM agents.due").fetchall() == [("w", "c")]
         main(["maintain", "--url", url, str(manifest)])
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:

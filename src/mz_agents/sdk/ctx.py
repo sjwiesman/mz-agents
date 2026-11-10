@@ -57,7 +57,6 @@ from mz_agents.protocol.models import (
     InvokeRequest,
     LogEntry,
     ModelCallRequest,
-    RUN_STEP,
     Read,
     ToolCallRequest,
 )
@@ -214,8 +213,10 @@ class _Call(Pending[Any]):
         if self.key is not None:
             fp = keyed_call_fingerprint(ctx.workflow.name, ctx.key, self.key)
         if self.timeout is None:
-            val = ctx._get(result_key(fp))
+            awaited = result_key(fp)
+            val = ctx._get(awaited)
         else:
+            awaited = ctx._race_key(f"call:{fp}")
             val = ctx._get_race(f"call:{fp}", result_key(fp), self.timeout)
             if _timed_out(val):
                 raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
@@ -224,7 +225,7 @@ class _Call(Pending[Any]):
             if ctx._recording:
                 ctx._calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request,
                                                key=self.key, digest=None if self.key is None else digest))
-            raise Suspend()
+            raise Suspend([awaited])
         if self.key is not None and val.get("digest") != digest:
             raise StepInputChangedError(f"model call with key {self.key!r}", digest, val.get("digest"))
         if val.get("error") is not None:
@@ -241,7 +242,7 @@ class _Approval(Pending[Decision]):
     def _resolve(self, ctx: Ctx) -> Decision:
         show = to_identity_json(self.show)
         material = material_of(show, self.material)
-        fp = approval_fingerprint(ctx.workflow.name, ctx.key, RUN_STEP, self.name, material)
+        fp = approval_fingerprint(ctx.workflow.name, ctx.key, self.name, material)
         prior = ctx._approvals.get(self.name)
         if prior is not None and prior.fingerprint != fp:
             raise UsageError(f"approval {self.name!r} asked twice in one run with different material; "
@@ -250,13 +251,15 @@ class _Approval(Pending[Decision]):
             ctx._approvals[self.name] = Approval(fingerprint=fp, name=self.name, queue=self.queue, show=show,
                                                  material=material)
         if self.timeout is None:
-            val = ctx._get(result_key(fp))
+            awaited = result_key(fp)
+            val = ctx._get(awaited)
         else:
+            awaited = ctx._race_key(self.name)
             val = ctx._get_race(self.name, result_key(fp), self.timeout)
             if _timed_out(val):
                 return Decision(outcome="timed_out")
         if val is _ABSENT:
-            raise Suspend()
+            raise Suspend([awaited])
         r = val.get("result") or {}
         outcome: Any = r.get("outcome")  # One of ApprovalOutcome, written by the runtime.
         return Decision(outcome=outcome, note=r.get("note"), approver=r.get("approver"), edited=r.get("edited"))
@@ -279,14 +282,16 @@ class EffectHandle(Pending[R]):
         eid = self.effect_id
         key = outcome_key(eid)
         if self.timeout is None:
+            awaited = key
             val = ctx._get(key)
         else:
+            awaited = ctx._race_key(confirm_race_name(eid))
             val = ctx._get_race(confirm_race_name(eid), key, self.timeout)
             if _timed_out(val):
                 raise EffectTimeoutError(eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}",
                                          issue=self.issue)
         if val is _ABSENT:
-            raise Suspend()
+            raise Suspend([awaited])
         state = val.get("state")
         if state == "confirmed":
             return from_json(self.result_type, val.get("result"))
@@ -304,14 +309,14 @@ class _Sleep(Pending[None]):
         self.name, self.until, self.duration = name, until, duration
 
     def _resolve(self, ctx: Ctx) -> None:
-        key = after_key(ctx.workflow.name, ctx.key, RUN_STEP, self.name)
+        key = after_key(ctx.workflow.name, ctx.key, self.name)
         if self.until is not None:
             fire_at = ms_of(self.until)
         else:
             assert self.duration is not None
             fire_at = ctx._timers.get(key, ctx._read_at + ms(self.duration))
         if ctx._get(key, fire_at=fire_at) is _ABSENT:
-            raise Suspend()
+            raise Suspend([key])
 
 
 class _Until(Pending[Any]):
@@ -325,11 +330,12 @@ class _Until(Pending[Any]):
         row = ctx.read(self.view, self.key)
         if row is not None and self.predicate(row):
             return row
+        rows = ctx._row_keys(self.view, self.key, self.view.columns)
         if self.timeout is None:
-            raise Suspend()
-        key = after_key(ctx.workflow.name, ctx.key, RUN_STEP, f"until:{self.name}")
+            raise Suspend(rows)
+        key = after_key(ctx.workflow.name, ctx.key, f"until:{self.name}")
         if ctx._get(key, fire_at=ctx._timers.get(key, ctx._read_at + ms(self.timeout))) is _ABSENT:
-            raise Suspend()
+            raise Suspend([key, *rows])
         return None
 
 
@@ -341,13 +347,15 @@ class _Signal(Pending[Any]):
     def _resolve(self, ctx: Ctx) -> Any:
         key = events_key(ctx.workflow.name, ctx.key, self.name)
         if self.timeout is None:
+            awaited = key
             val = ctx._get(key)
         else:
+            awaited = ctx._race_key(f"signal:{self.name}")
             val = ctx._get_race(f"signal:{self.name}", key, self.timeout)
             if _timed_out(val):
                 raise SignalTimeoutError(self.name, self.timeout)
         if val is _ABSENT:
-            raise Suspend()
+            raise Suspend([awaited])
         return val[0]
 
 
@@ -445,7 +453,7 @@ class _All(Pending[tuple[Any, ...]]):
         # first error.
         values: list[Any] = []
         missing: list[str] = []
-        waiting = False
+        waiting: list[str] = []
         errors: list[Exception] = []
         for item in self.items:
             if item is None:
@@ -456,8 +464,8 @@ class _All(Pending[tuple[Any, ...]]):
             except NeedKeys as e:
                 missing += [k for k in e.keys if k not in missing]
                 values.append(None)
-            except Suspend:
-                waiting = True
+            except Suspend as e:
+                waiting += [k for k in e.keys if k not in waiting]
                 values.append(None)
             except Exception as e:  # noqa: BLE001 - re-raised once every item has been looked up
                 errors.append(e)
@@ -465,7 +473,7 @@ class _All(Pending[tuple[Any, ...]]):
         if missing:
             raise NeedKeys(missing)
         if waiting:
-            raise Suspend()
+            raise Suspend(waiting)
         if errors:
             raise errors[0]
         return tuple(values)
@@ -660,13 +668,15 @@ class Ctx:
             self._children[(workflow, case_id)] = Child(workflow=workflow, case_id=case_id, input=inp)
         key = child_result_key(workflow, case_id)
         if timeout is None:
+            awaited = key
             val = self._get(key)
         else:
+            awaited = self._race_key(child_race_name(workflow, case_id))
             val = self._get_race(child_race_name(workflow, case_id), key, timeout)
             if _timed_out(val):
                 raise ChildTimeoutError(workflow, case_id, timeout)
         if val is _ABSENT:
-            raise Suspend()
+            raise Suspend([awaited])
         if val.get("status") == "voided" and self._recording:
             del self._children[(workflow, case_id)]  # A voided child is never declared again.
         return val
@@ -675,8 +685,15 @@ class Ctx:
         val = self._get(outcome_key(eid))
         return val is not _ABSENT and val.get("state") == "compensated"
 
+    def _race_key(self, name: str) -> str:
+        return race_key(self.workflow.name, self.key, name)
+
+    def _row_keys(self, view: View[Any], key: Any, fields: Sequence[str]) -> list[str]:
+        row_id = None if view.key is None else row_id_text(key)
+        return [row_key(view.relation, row_id, f) for f in fields]
+
     def _get_race(self, name: str, ref: str, timeout: timedelta) -> Any:
-        key = race_key(self.workflow.name, self.key, RUN_STEP, name)
+        key = self._race_key(name)
         fire_at = self._timers.get(key, self._read_at + ms(timeout))
         return self._get(key, fire_at=fire_at, ref=ref)
 
@@ -730,7 +747,7 @@ class Ctx:
         """
         row = self.read(view, key, fields=fields)
         if row is None:
-            raise Suspend()
+            raise Suspend(self._row_keys(view, key, view.columns if fields is None else fields))
         return row
 
     def events(self, name: str) -> list[Any]:
@@ -1048,7 +1065,7 @@ class Ctx:
         if self.workflow is not self.workflow.origin or not self.workflow.seals:
             raise UsageError("ctx.keep_open runs only in a workflow body, not in a step, an iteration, a check "
                              "or a handler")
-        key = after_key(self.workflow.name, self.key, RUN_STEP, f"keep_open:{name}")
+        key = after_key(self.workflow.name, self.key, f"keep_open:{name}")
         fire_at = ms_of(until) if until is not None else self._timers.get(key, self._read_at + ms(duration))
         if self._get(key, fire_at=fire_at) is _ABSENT:
             self._open = True

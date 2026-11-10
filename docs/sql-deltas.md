@@ -223,9 +223,8 @@ action's `value=` function), and it travels in the effect intent.
 A workflow has one body, invoked as step `run`, and returning seals the case.
 Steps and `ctx.each` iterations are cases of workflows the SDK derives.
 
-- **One step per workflow.** The generated `steps` view has one row per
-  workflow, `(workflow, 'run', NULL)`, and `step_ancestors` is empty. The `after`
-  arm of `due` and the `output:` keys are gone. `blocked_steps` is always empty.
+- **One step per workflow.** Every run named step `run`. The `after` arm of
+  `due` and the `output:` keys are gone. D14 drops the step column.
 - **Derived workflows.** A generated `derived_workflows (workflow, kind, parent)`
   lists `<wf>.<step>` (kind `step`) and `<wf>.each` (kind `each`). Their cases
   are children of the parent's cases. `sealable` gives their runs the seal scope
@@ -331,3 +330,22 @@ A body never runs on an input it cannot see.
   case-relation column, is absent ends `pending` with those reads alone. It
   declares nothing, so no child or effect is declared from a missing input,
   and the key appearing rolls the run back.
+
+### D14. One cell per case (done)
+
+A cell is `(workflow, case_id)`. Nothing in the engine is finer than a case.
+
+- **No step column.** `runs` and `logs` drop `step`. `latest`, `latest_done`,
+  `declarations`, `live_intents`, `stale_runs` and `due` pick the newest run per
+  case. `requests` of kind `person` drop `step`, and so do `approvals` and the
+  approval fingerprint.
+- **No step graph.** `steps`, `step_ancestors` and `blocked_steps` are gone.
+  `unsettled` is `(workflow, case_id)`: the children no settled owner declares.
+  `sealable`, `held_effects` and `approvals` join it by case. A generated
+  `workflows (workflow)` lists the declared workflows, and only their cases are
+  `new case` in `due`.
+- **Keys.** `after:<wf>/<case>/<name>` and `race:<wf>/<case>/<name>` have three
+  components.
+- **What a run waits on.** `runs.suspended_on` is the JSON array of the
+  response's `suspended_on` keys, set on pending runs only. `describe` reads it
+  instead of guessing from the run's absent reads.

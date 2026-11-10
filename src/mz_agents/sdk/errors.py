@@ -20,6 +20,8 @@ BaseException, so `except Exception` in workflow code cannot swallow them.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 
 class MzAgentsError(Exception):
     """Base of every exception the SDK raises to user code."""
@@ -174,4 +176,9 @@ class NeedKeys(Interrupt):
 
 
 class Suspend(Interrupt):
-    """The body awaits a key known to be absent (status `pending`)."""
+    """The body waits (status `pending`). `keys` are the keys read whose values
+    made it wait, reported as `suspended_on`."""
+
+    def __init__(self, keys: Sequence[str]) -> None:
+        super().__init__(f"waits on {list(keys)}")
+        self.keys = list(keys)

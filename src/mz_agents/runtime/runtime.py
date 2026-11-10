@@ -91,7 +91,7 @@ class Runtime:
         invoker = Invoker(self.db, self.pool, self.registry, self.models, max_rounds=cfg.max_rounds,
                           max_hold=cfg.max_hold, max_keys=cfg.max_keys, owner=self.owner)
         caller = Caller(self.pool, self.registry, self.models, error_retry=cfg.error_retry)
-        due = Watcher(self.db, "due", "SELECT workflow, case_id, step, reason FROM due")
+        due = Watcher(self.db, "due", "SELECT workflow, case_id, reason FROM due")
         calls = Watcher(self.db, "open_calls",
                         "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls")
         eligible = Watcher(self.db, "eligible",

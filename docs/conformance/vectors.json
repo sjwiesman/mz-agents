@@ -401,54 +401,49 @@
     {
       "workflow": "order_exception",
       "case": "case-3",
-      "step": "resolve",
       "name": "refund",
       "material": {
         "kind": "refund",
         "amount_cents": 30000
       },
-      "fingerprint": "08193409c5c42e1eff9730cd703232a4"
+      "fingerprint": "88a972618d707bc553d96905ab836bdc"
     },
     {
       "workflow": "order_exception",
       "case": "case-3",
-      "step": "resolve",
       "name": "refund",
       "material": {
         "amount_cents": 30000,
         "kind": "refund"
       },
-      "fingerprint": "08193409c5c42e1eff9730cd703232a4"
+      "fingerprint": "88a972618d707bc553d96905ab836bdc"
     },
     {
       "workflow": "order_exception",
       "case": "case-3",
-      "step": "resolve",
       "name": "refund",
       "material": {
         "kind": "refund",
         "amount_cents": 30001
       },
-      "fingerprint": "ba6e7f4a801a61b26f4c1dbe0f75d9a5"
+      "fingerprint": "df535eca45162454f546d5d62f58b811"
     },
     {
       "workflow": "order_exception",
       "case": "case-3",
-      "step": "reply",
-      "name": "refund",
+      "name": "reship",
       "material": {
         "kind": "refund",
         "amount_cents": 30000
       },
-      "fingerprint": "46371e40991d292f8dc4b551688cad17"
+      "fingerprint": "51788d6eb5410d1f98669b31523a677a"
     },
     {
       "workflow": "w",
       "case": "c",
-      "step": "s",
       "name": "n",
       "material": null,
-      "fingerprint": "a2f99040abfd6ac221df0f6b32011439"
+      "fingerprint": "0c5480e8a55a11217c4879a709a3fdac"
     }
   ],
   "effect": [
@@ -606,20 +601,18 @@
       "components": [
         "order_exception",
         "case-3",
-        "run",
         "follow_up"
       ],
-      "key": "after:order_exception/case-3/run/follow_up"
+      "key": "after:order_exception/case-3/follow_up"
     },
     {
       "kind": "race",
       "components": [
         "order_exception",
         "case-3",
-        "run",
         "confirm:0123456789abcdef0123456789abcdef"
       ],
-      "key": "race:order_exception/case-3/run/confirm:0123456789abcdef0123456789abcdef"
+      "key": "race:order_exception/case-3/confirm:0123456789abcdef0123456789abcdef"
     },
     {
       "kind": "outcome",
@@ -670,9 +663,10 @@
     "result:0123456789ABCDEF0123456789ABCDEF",
     "result:0123456789abcdef0123456789abcdef0",
     "output:w/c",
-    "after:w/c/s/",
+    "after:w/c/",
+    "after:w/c/s/n",
     "result:case:w",
-    "before:w/c/s/n",
+    "before:w/c/n",
     "orphans:w/c"
   ],
   "row_id_text": [

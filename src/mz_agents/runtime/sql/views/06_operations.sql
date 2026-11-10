@@ -55,10 +55,10 @@ WHERE c.kind IN ('model', 'tool')
 
 -- The reviewers' queue: requests to a person that a live run awaits, directly
 -- or through a timeout race that has not resolved, with no answer. A request
--- leaves it the moment its run is rolled back or its cell becomes unsettled,
+-- leaves it the moment its run is rolled back or its case becomes unsettled,
 -- not when the re-run lands.
 CREATE VIEW approvals AS
-SELECT DISTINCT i.workflow, i.case_id, i.step,
+SELECT DISTINCT i.workflow, i.case_id,
        q.request ->> 'name' AS name,
        q.request ->> 'queue' AS queue,
        q.fingerprint,
@@ -66,20 +66,19 @@ SELECT DISTINCT i.workflow, i.case_id, i.step,
        q.request -> 'material' AS material
 FROM (SELECT DISTINCT ON (fingerprint) * FROM requests WHERE kind = 'person'
       ORDER BY fingerprint, at DESC) q
-JOIN (SELECT run_id, workflow, case_id, step, key, key AS awaited
+JOIN (SELECT run_id, workflow, case_id, key, key AS awaited
       FROM live_intents WHERE kind = 'read' AND key LIKE 'result:%'
       UNION ALL
-      SELECT run_id, workflow, case_id, step, key, ref
+      SELECT run_id, workflow, case_id, key, ref
       FROM live_intents WHERE kind = 'read' AND key LIKE 'race:%') i
   ON i.awaited = 'result:' || q.fingerprint AND i.workflow = q.workflow AND i.case_id = q.request ->> 'case'
 WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
-  AND NOT EXISTS (SELECT FROM unsettled u
-                  WHERE u.workflow = i.workflow AND u.case_id = i.case_id AND u.step = i.step)
+  AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = i.workflow AND u.case_id = i.case_id)
   AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.awaited)
   AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.key);
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
--- (case, step), and the latest done run, which supplies the step's output. It
+-- case, and the latest done run, which `declarations` reads. It
 -- keeps a run newer than the latest done run that declares an effect or child
 -- no newer run declares: `declarations` holds it. It also keeps a run that
 -- declared an effect now past the gate whose action has no undo, for a
@@ -89,21 +88,21 @@ CREATE VIEW stale_runs AS
 SELECT r.run_id
 FROM runs r
 WHERE EXISTS (SELECT FROM runs n
-              WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
+              WHERE n.workflow = r.workflow AND n.case_id = r.case_id
                 AND n.version > r.version)
   AND (r.status <> 'done' OR EXISTS (
           SELECT FROM runs n
-          WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
+          WHERE n.workflow = r.workflow AND n.case_id = r.case_id
             AND n.version > r.version AND n.status = 'done'))
   AND (EXISTS (SELECT FROM runs n
-               WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
+               WHERE n.workflow = r.workflow AND n.case_id = r.case_id
                  AND n.version > r.version AND n.status = 'done')
        OR NOT EXISTS (
           SELECT FROM intents i
           WHERE i.run_id = r.run_id AND i.kind IN ('effect', 'child')
             AND NOT EXISTS (SELECT FROM runs n
                             JOIN intents j ON j.run_id = n.run_id
-                            WHERE n.workflow = r.workflow AND n.case_id = r.case_id AND n.step = r.step
+                            WHERE n.workflow = r.workflow AND n.case_id = r.case_id
                               AND n.version > r.version AND j.kind = i.kind AND j.key = i.key)))
   AND NOT EXISTS (
           SELECT FROM intents i

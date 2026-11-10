@@ -8,7 +8,6 @@
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",
     "case_id": "case-3",
-    "step": "run",
     "reason": "read result:4a49ee16ab0701774d5083c10903881e",
     "read_at": 1793905262000,
     "snapshot": {
@@ -116,6 +115,9 @@
           "intent": "damaged"
         }
       }
+    ],
+    "suspended_on": [
+      "outcome:5b0004c661838bec282d7e9f21221fcf"
     ]
   }
 }

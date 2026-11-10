@@ -35,22 +35,35 @@ def test_calls_and_approvals_must_be_awaited() -> None:
     call = {"fingerprint": FP, "kind": "model",
             "request": {"kind": "model", "model": "default", "model_version": "m1", "messages": []}}
     with pytest.raises(ValidationError, match="not read"):
-        resp(status="pending", calls=[call])
-    resp(status="pending", calls=[call], reads=[{"key": f"result:{FP}"}])
+        resp(status="pending", calls=[call], suspended_on=["row:t/1/f"], reads=[{"key": "row:t/1/f"}])
+    resp(status="pending", calls=[call], reads=[{"key": f"result:{FP}"}], suspended_on=[f"result:{FP}"])
     # A race read whose ref is the result also counts as awaiting it.
     approval = {"fingerprint": FP, "name": "refund", "queue": "q", "show": {}, "material": {}}
-    resp(status="pending", approvals=[approval],
-         reads=[{"key": "race:wf/c/s/refund", "fire_at": 5, "ref": f"result:{FP}"}])
+    resp(status="pending", approvals=[approval], suspended_on=["race:wf/c/refund"],
+         reads=[{"key": "race:wf/c/refund", "fire_at": 5, "ref": f"result:{FP}"}])
+
+
+def test_suspended_on_goes_with_pending() -> None:
+    """A pending run names the read keys it waits on, and only a pending run does."""
+    with pytest.raises(ValidationError, match="suspended_on is required"):
+        resp(status="pending", reads=[{"key": "row:t/1/f"}])
+    with pytest.raises(ValidationError, match="suspended_on is required"):
+        resp(status="done", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/f"])
+    with pytest.raises(ValidationError, match="not read"):
+        resp(status="pending", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/g"])
+    with pytest.raises(ValidationError, match="only missing"):
+        resp(status="needs", missing=["row:t/1/f"], suspended_on=["row:t/1/f"])
+    resp(status="pending", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/f"])
 
 
 def test_timed_reads() -> None:
-    Read(key="after:wf/c/s/n", fire_at=1)
+    Read(key="after:wf/c/n", fire_at=1)
     with pytest.raises(ValidationError):
-        Read(key="after:wf/c/s/n")
+        Read(key="after:wf/c/n")
     with pytest.raises(ValidationError):
         Read(key="row:t/1/f", fire_at=1)
     with pytest.raises(ValidationError):
-        Read(key="race:wf/c/s/n", fire_at=1)  # race needs ref
+        Read(key="race:wf/c/n", fire_at=1)  # race needs ref
 
 
 def test_snapshot_present_xor_absent() -> None:

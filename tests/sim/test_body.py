@@ -372,7 +372,7 @@ def test_a_run_that_cannot_see_its_case_waits_for_its_input(sim: Simulation) -> 
     on its input."""
     r = sim.runtime
     invoker = Invoker(r.db, r.pool, r.registry, r.models)
-    asyncio.run_coroutine_threadsafe(invoker.handle(("echo", "v1", "run", "new case")), sim._loop).result(30)
+    asyncio.run_coroutine_threadsafe(invoker.handle(("echo", "v1", "new case")), sim._loop).result(30)
     assert sim._query("SELECT status FROM runs WHERE workflow = 'echo' AND case_id = 'v1'") == [("pending",)]
     assert sim._query("SELECT i.kind, i.key, i.val FROM intents i JOIN runs r USING (run_id) "
                       "WHERE r.workflow = 'echo' AND r.case_id = 'v1' ORDER BY 2") \

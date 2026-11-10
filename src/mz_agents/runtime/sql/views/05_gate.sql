@@ -85,7 +85,7 @@ WHERE (b.rate_count IS NOT NULL
            + coalesce(c.value, 0) > b.value_limit);
 
 -- Effects every owner of which holds them: each declaration of the effect is
--- held, or is in an unsettled cell.
+-- held, or is of an unsettled case.
 CREATE VIEW held_effects AS
 SELECT DISTINCT o.ref AS effect_id
 FROM owned o
@@ -93,8 +93,7 @@ WHERE o.kind = 'effect'
   AND NOT EXISTS (
       SELECT FROM owned p
       WHERE p.kind = 'effect' AND p.ref = o.ref AND NOT p.held
-        AND NOT EXISTS (SELECT FROM unsettled u
-                        WHERE u.workflow = p.workflow AND u.case_id = p.case_id AND u.step = p.step));
+        AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = p.workflow AND u.case_id = p.case_id));
 
 -- Candidates a gate predicate stops from committing, each with why: a conflict
 -- with another candidate of its key, a pause, a hold_while check that has not

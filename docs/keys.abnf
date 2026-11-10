@@ -28,8 +28,8 @@ result-key       = %s"result:" fingerprint
 child-result-key = %s"result:case:" workflow "/" case-id
 
 ; Timers and races (protocol §6.3).
-after-key        = %s"after:" workflow "/" case-id "/" step "/" name
-race-key         = %s"race:" workflow "/" case-id "/" step "/" name
+after-key        = %s"after:" workflow "/" case-id "/" name
+race-key         = %s"race:" workflow "/" case-id "/" name
 
 ; An effect's final state.
 outcome-key      = %s"outcome:" fingerprint
@@ -53,7 +53,6 @@ row-id           = component
 field            = component
 workflow         = component
 case-id          = component
-step             = component
 name             = component
 
 ; A non-empty, escaped component: any character except "%", "/" and "|", or one

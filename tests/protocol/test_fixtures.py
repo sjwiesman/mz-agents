@@ -82,6 +82,7 @@ def tool_call(tool: str, version: str) -> Callable[[dict], None]:
         fp = call_fingerprint(req["workflow"], req["case_id"], ToolCallRequest.model_validate(call))
         res["calls"] = [{"fingerprint": fp, "kind": "tool", "request": call}]
         res["reads"][-1] = {"key": result_key(fp)}
+        res["suspended_on"] = [result_key(fp)]
         req["snapshot"]["absent"] = [result_key(fp)]
     return mutate
 
@@ -98,7 +99,6 @@ TRIAGE, APPROVAL, EMAIL, REFUND = "03-run1-r3-pending", "05-run3-r2-pending-appr
 # One row per check in verify_invoke.
 CHECKS = [
     (TRIAGE, put("request", "workflow", value="nope"), "is not in the manifest"),
-    (TRIAGE, put("request", "step", value="nope"), "the step of every workflow"),
     (TRIAGE, put("request", "code_version", value="old"), "code_version"),
     ("01-run1-r1-needs", put("response", "missing", 0, value="row:support.open_tickets/case-3/body"),
      "already in the snapshot"),

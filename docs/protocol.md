@@ -61,7 +61,7 @@ endpoints, and the runtime routes each case to the version it is assigned (§4.3
 
 - `200`: a protocol-valid response. That includes user-code failures, which are
   reported in the body (`status: "failed"`), not as HTTP errors.
-- `400`: malformed request. `404`: unknown workflow, step, tool or action.
+- `400`: malformed request. `404`: unknown workflow, tool or action.
   `409`: `code_version` mismatch. `401`, `426` as above. All 4xx bodies are
   `{"error": {"type": ..., "message": ...}}`. The runtime treats a 4xx as a
   configuration error. It records nothing, logs an error, and does not retry the
@@ -194,9 +194,8 @@ version.
 
 ### 4.1 Rules
 
-- **One body.** A workflow is one body. Every invocation names the step `run`,
-  which is also the step component of the workflow's timer and race keys and of
-  its approval fingerprints. A `done` run is `finished` (§5.2), except in a
+- **One body.** A workflow is one body, and a case is one cell: every
+  invocation names a workflow and a case, nothing finer. A `done` run is `finished` (§5.2), except in a
   check, handler or undo workflow, whose cases re-run for as long as they exist.
 - **Check workflows.** For every action with a `hold_while` check, the manifest
   carries a virtual workflow named `hold:<action>`, with `check: {kind, action}`
@@ -311,7 +310,6 @@ the top, until the body returns, raises, waits, or touches a key it was not give
   "code_version": "2026-11-05.1",
   "workflow": "order_exception",
   "case_id": "case-3",
-  "step": "run",
   "reason": "read result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f",
   "read_at": 1793905200000,
   "snapshot": {
@@ -322,7 +320,7 @@ the top, until the body returns, raises, waits, or touches a key it was not give
       "row:support.refund_policy/_/auto_limit_cents": 20000,
       "result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f": {"result": {"kind": "refund", "amount_cents": 30000}, "error": null}
     },
-    "absent": ["race:order_exception/case-3/run/refund"]
+    "absent": ["race:order_exception/case-3/refund"]
   },
   "timers": {},
   "models": {"default": "fake-1"}
@@ -355,7 +353,7 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
     {"key": "row:payments.payment_state/o-3/open_chargeback"},
     {"key": "row:support.refund_policy/_/auto_limit_cents"},
     {"key": "result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f"},
-    {"key": "race:order_exception/case-3/run/refund",
+    {"key": "race:order_exception/case-3/refund",
      "fire_at": 1793919600000, "ref": "result:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"}
   ],
   "calls": [],
@@ -369,7 +367,8 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
   "output": null,
   "finished": false,
   "error": null,
-  "logs": [{"level": "info", "msg": "awaiting approval", "fields": {"amount_cents": 30000}}]
+  "logs": [{"level": "info", "msg": "awaiting approval", "fields": {"amount_cents": 30000}}],
+  "suspended_on": ["race:order_exception/case-3/refund"]
 }
 ```
 
@@ -378,7 +377,7 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 | Status | Meaning | Runtime records |
 |---|---|---|
 | `needs` | The body touched keys missing from the snapshot. Only `missing` is set. | Nothing. It fetches `missing` at the same `read_at` and sends round + 1. |
-| `pending` | The body reached an `await` whose key is absent (a result, timer, outcome or child result). | A `runs` row with `status = 'pending'`, plus its intents and requests. |
+| `pending` | The body reached an `await` whose key is absent (a result, timer, outcome or child result), or a wait whose row does not satisfy it yet. `suspended_on` names those keys. | A `runs` row with `status = 'pending'` and its `suspended_on`, plus its intents and requests. |
 | `done` | The body returned. `output` holds the return value. | A `runs` row with `status = 'done'`. |
 | `failed` | User code raised. `error` is set. | A `runs` row with `status = 'failed'`. Only its reads count, so it re-runs when an input changes (Notion `live_intents`). |
 
@@ -400,12 +399,13 @@ cancel (a `cancels` row) ends a case whether it is sealed or not.
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
 | `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
 | `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}`, plus `key` and `digest` for a keyed call (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
-| `approvals` | Requests to people (§7.2). They become `requests` rows of kind `person`, `{case, step, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
+| `approvals` | Requests to people (§7.2). They become `requests` rows of kind `person`, `{case, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
 | `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
 | `children` | `{workflow, case_id, input}` (§7.4). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. |
 | `error` | `{type, message, traceback}` for `failed`. |
 | `logs` | `ctx.log` entries. They are recorded only with a recorded run, so a `needs` round logs nothing and each emission logs once. |
+| `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `events:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.get` or `ctx.until`. A `row:` key of `ctx.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
 
 ### 5.3 The round loop
 
@@ -492,8 +492,8 @@ change S5).
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave, JSON null when none was given | No such case at `read_at` | The body input of child and started cases |
 | `result:<fp>` | `{"result": ..., "error": ...}`, plus `"digest"` for a keyed call (§7.1) | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "voided" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `voided`: the same, for a step seal an automatic undo voided. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child`, `ctx.step` |
-| `after:<wf>/<case>/run/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.keep_open`, `ctx.until(timeout=)` |
-| `race:<wf>/<case>/run/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
+| `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.keep_open`, `ctx.until(timeout=)` |
+| `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `version:<wf>/<case>` | The assigned code version (§4.3) | No rollout row assigns the case | runtime only |
@@ -517,7 +517,7 @@ model holding exactly those fields.
 
 ### 6.3 Timers and deadlines
 
-`ctx.sleep(duration, name=n)` reads `after:<wf>/<case>/run/<n>`:
+`ctx.sleep(duration, name=n)` reads `after:<wf>/<case>/<n>`:
 
 - If the key is in `request.timers`, the SDK uses that `fire_at`. Otherwise
   `fire_at = read_at + duration_ms`. The first run that records the read fixes the
@@ -527,19 +527,19 @@ model holding exactly those fields.
 - `ctx.sleep_until(t)` uses `t` and ignores `timers`. A run that records a
   different `t` replaces the timer seal, so the deadline moves with the data.
 
-`ctx.keep_open(duration, name=n)` reads `after:<wf>/<case>/run/keep_open:<n>` the
+`ctx.keep_open(duration, name=n)` reads `after:<wf>/<case>/keep_open:<n>` the
 same way, and `ctx.keep_open(until=t)` like `sleep_until`. While that key is
 absent, a `done` response has `finished = false`, so the case stays live. The
 first `done` response after it fires has `finished = true`.
 
 `ctx.until(view, id, predicate, timeout=, name=n)` reads the row, and only when
-the predicate does not hold, `after:<wf>/<case>/run/until:<n>`. `n` defaults to
+the predicate does not hold, `after:<wf>/<case>/until:<n>`. `n` defaults to
 `<relation>:<id>`.
 
 `ctx.approval(..., timeout=)`, `await ctx.act(..., timeout=)`, `await
 ctx.child(..., timeout=)`, `await ctx.tool(..., timeout=)` and `await
 ctx.signal(..., timeout=)` work the same way. They read **only**
-`race:<wf>/<case>/run/<name>`, with `ref` set to the awaited key, and take
+`race:<wf>/<case>/<name>`, with `ref` set to the awaited key, and take
 `fire_at` from `timers` or from `read_at + timeout`. They do not read the awaited
 key itself, so a late answer cannot re-run a body that already timed out. The
 names are the approval's name, `confirm:<effect_id>`, `child:<wf>/<case>` (each
@@ -589,8 +589,8 @@ fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request
 
 ```
 material    = the `material` fields of `show` (default: all of `show`)
-fingerprint = H("approval", {"workflow": wf, "case": case_id, "step": "run",
-                             "name": name, "material": material})
+fingerprint = H("approval", {"workflow": wf, "case": case_id, "name": name,
+                             "material": material})
 ```
 
 `show` and `queue` are stored on the run and are not part of the identity. A
@@ -764,7 +764,7 @@ appears.
    result is absent: `pending` with the decide call.
 6. **The remedy lands**: a $300 refund, over the $200 limit. The body reaches
    `ctx.approval("refund", timeout=4h)`. Response: `pending`, with
-   `approvals = [{fp: 9a8b, …}]` and a `race:…/run/refund` read with
+   `approvals = [{fp: 9a8b, …}]` and a `race:…/refund` read with
    `fire_at = t + 4h`. The approval appears in the `approvals` view.
 7. **Chargeback.** `payment_state.open_chargeback` turns true, so the case is due
    with reason `read row:payments.payment_state/o-3/open_chargeback`. The request
@@ -801,7 +801,7 @@ These go into `docs/sql-deltas.md`.
 | S3 | `row:event_log/…/events` becomes `events:<wf>/<case>/<name>` | Uniform key grammar |
 | S4 | `valid_responses` loses the "later call with the same name" rule. Approval identity carries the material fields instead. | §7.2 |
 | S5 | Every generated ID component goes through the escaping expression, and single-row views use the ID `_` | §6.1 |
-| S6 | Timer, deadline and race keys gain a step component, always `run` | §6.3 |
+| S6 | Timer, deadline and race keys are `<wf>/<case>/<name>`, one per case | §6.3 |
 | S7 | The runtime computes `intents.ready_at` with carry-forward. The SQL doesn't change, but `versions.min(ready_at)` now measures continuous emission. | §8.1 |
 | S8 | A child result comes from the case seal, the output of the run that returned | §5.2 |
 

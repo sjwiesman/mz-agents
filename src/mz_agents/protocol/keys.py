@@ -1,4 +1,4 @@
-"""The key grammar: building, escaping and parsing the keys a step can read.
+"""The key grammar: building, escaping and parsing the keys a body can read.
 
 A key is `prefix:` followed by `/`-separated, escaped components. docs/keys.abnf is the normative grammar.
 Components are never empty, and the `result:` and `outcome:` components are 32 lowercase hex digits.
@@ -33,8 +33,8 @@ _ARITY = {
     "row:": 3,
     "input:": 2,
     "result:": 1,
-    "after:": 4,
-    "race:": 4,
+    "after:": 3,
+    "race:": 3,
     "outcome:": 1,
     "events:": 3,
     "version:": 2,
@@ -102,12 +102,12 @@ def child_result_key(workflow: str, case_id: str) -> str:
     return _build("result:case:", workflow, case_id)
 
 
-def after_key(workflow: str, case_id: str, step: str, name: str) -> str:
-    return _build("after:", workflow, case_id, step, name)
+def after_key(workflow: str, case_id: str, name: str) -> str:
+    return _build("after:", workflow, case_id, name)
 
 
-def race_key(workflow: str, case_id: str, step: str, name: str) -> str:
-    return _build("race:", workflow, case_id, step, name)
+def race_key(workflow: str, case_id: str, name: str) -> str:
+    return _build("race:", workflow, case_id, name)
 
 
 def confirm_race_name(effect_id: str) -> str:

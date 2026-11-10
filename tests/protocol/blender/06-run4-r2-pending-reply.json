@@ -8,7 +8,6 @@
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",
     "case_id": "case-3",
-    "step": "run",
     "reason": "read row:payments.payment_state/o-3/open_chargeback",
     "read_at": 1793905260000,
     "snapshot": {
@@ -41,12 +40,12 @@
         }
       },
       "absent": [
-        "race:order_exception/case-3/run/refund",
+        "race:order_exception/case-3/refund",
         "result:4a49ee16ab0701774d5083c10903881e"
       ]
     },
     "timers": {
-      "race:order_exception/case-3/run/refund": 1793919604000
+      "race:order_exception/case-3/refund": 1793919604000
     },
     "models": {
       "default": "fake-1"
@@ -117,6 +116,9 @@
           "intent": "damaged"
         }
       }
+    ],
+    "suspended_on": [
+      "result:4a49ee16ab0701774d5083c10903881e"
     ]
   }
 }
