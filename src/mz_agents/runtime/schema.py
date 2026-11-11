@@ -2,9 +2,9 @@
 
 The engine SQL lives in `runtime/sql/`: `tables.sql` (durable tables),
 `views/*.sql` (the decision logic, run in file-name order because later views
-read earlier ones) and `maintenance.sql` (deletes). Deploy drops and recreates
-every view, so the views hold no state. Only the views are a template, with
-these generated parts:
+read earlier ones) and `maintenance.sql` (deletes and moves to the archive
+tables). Deploy drops and recreates every view, so the views hold no state. The
+views and the maintenance are templates, with these generated parts:
 
     /*@WORKFLOWS@*/         (workflow): every workflow the manifests declare
     /*@CASE_ARMS@*/         one `cases` arm per workflow whose cases come from a relation
@@ -14,7 +14,10 @@ these generated parts:
     /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
     /*@FIRST_ACTIONS@*/     (action) for every action with on_conflict "first"
     /*@UNDO_ACTIONS@*/      (action, undo) for every action that declares an undo
-    /*@WORLD_ARMS@*/        one `world` arm per (relation, column) any workflow may read
+    /*@WORLD_ROWS@*/        one `world_rows` arm per (relation, column) any workflow may read
+    /*@WORLD_ARMS@*/        the same arms in `world`, each over the rows of its relation some live run reads
+    /*@CASE_RELATIONS@*/    (maintenance) (workflow, case_id) for every row of a case relation
+    /*@RETENTION@*/         (maintenance) the retention period, an interval literal
     ESC(x)                  the key-component escaping expression. x must not contain parentheses
 
 A generated relation with no rows is an empty typed SELECT, so the template's views still type-check.
@@ -25,11 +28,14 @@ from __future__ import annotations
 import re
 from typing import Any
 from dataclasses import dataclass, field
+from datetime import timedelta
 from importlib import resources
 
 from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
 from mz_agents.protocol.models import Manifest, WorkflowDecl
 from mz_agents.runtime.sqltext import esc, ident, lit, relation
+
+DEFAULT_RETENTION = timedelta(days=7)
 
 _ESC_CALL = re.compile(r"ESC\(([^()]+)\)")
 
@@ -195,24 +201,52 @@ class EngineSchema:
                 "        UNION")
         return "\n".join(arms)
 
-    def _world_arms(self) -> str:
+    def _world_columns(self, name: str, source: str) -> list[str]:
+        """One SELECT per column of relation `name`, read from `source`: the column's `row:` key and value."""
+        rel = self.relations[name]
+        row_id = lit(SINGLE_ROW_ID) if rel.key is None else esc(f"{ident(rel.key)}::text")
+        prefix = lit(f"row:{escape(name)}/")
+        return [f"          SELECT {prefix} || {row_id} || {lit(f'/{escape(col)}')} AS key,\n"
+                f"                 coalesce(to_jsonb({ident(col)}), 'null'::jsonb) AS val\n"
+                f"          FROM {source}" for col in rel.columns]
+
+    def _world_rows(self) -> str:
         arms = []
         for name in sorted(self.relations):
             rel = self.relations[name]
+            where = "" if rel.key is None else f"\n          WHERE {ident(rel.key)} IS NOT NULL"
+            arms += [arm + where for arm in self._world_columns(name, relation(name))]
+        if not arms:
+            return "SELECT NULL::text AS key, NULL::jsonb AS val WHERE false"
+        return "\nUNION ALL\n".join(arms)
+
+    def _world_arms(self) -> str:
+        """A CTE per relation of the rows `read_rows` names, then an arm per column over it, each ending in
+        UNION ALL. Filtering the relation on its key before the columns become keys keeps one row per
+        relation row, not one per key, in the semi-join."""
+        ctes, arms = [], []
+        for i, name in enumerate(sorted(self.relations)):
+            rel = self.relations[name]
+            reads = f"SELECT row_id FROM read_rows WHERE relation = {lit(escape(name))}"
             if rel.key is None:
-                row_id, where = lit(SINGLE_ROW_ID), ""
+                where = f"{lit(SINGLE_ROW_ID)} IN ({reads})"
             else:
-                row_id, where = esc(f"{ident(rel.key)}::text"), f"\n          WHERE {ident(rel.key)} IS NOT NULL"
-            for col in rel.columns:
-                prefix = lit(f"row:{escape(name)}/")
-                suffix = lit(f"/{escape(col)}")
-                arms.append(
-                    f"          SELECT {prefix} || {row_id} || {suffix} AS key,\n"
-                    f"                 coalesce(to_jsonb({ident(col)}), 'null'::jsonb) AS val\n"
-                    f"          FROM {relation(name)}{where}\n"
-                    f"UNION ALL"
-                )
-        return "\n".join(arms)
+                where = f"{ident(rel.key)} IS NOT NULL AND ({ident(rel.key)})::text IN ({reads})"
+            ctes.append(f",\nread_{i} AS (\n    SELECT * FROM {relation(name)}\n    WHERE {where})")
+            arms += [arm + "\nUNION ALL" for arm in self._world_columns(name, f"read_{i}")]
+        return "".join(ctes) + "\n" + "\n".join(arms)
+
+    def _case_relations(self) -> str:
+        arms = []
+        for wf in self._sorted_workflows():
+            if wf.cases is None:
+                continue
+            key = ident(wf.cases.key)
+            arms.append(f"SELECT {lit(wf.name)}::text AS workflow, ({key})::text AS case_id "
+                        f"FROM {relation(wf.cases.relation)} WHERE {key} IS NOT NULL")
+        if not arms:
+            return "SELECT NULL::text AS workflow, NULL::text AS case_id WHERE false"
+        return "\n    UNION ALL ".join(arms)
 
     def _sorted_workflows(self) -> list[WorkflowDecl]:
         return [self.workflows[n] for n in sorted(self.workflows)]
@@ -232,6 +266,7 @@ class EngineSchema:
             ("BUDGETS", self._budgets()),
             ("FIRST_ACTIONS", self._first_actions()),
             ("UNDO_ACTIONS", self._undo_actions()),
+            ("WORLD_ROWS", self._world_rows()),
             ("WORLD_ARMS", self._world_arms()),
         ):
             token = f"/*@{marker}@*/"
@@ -240,5 +275,15 @@ class EngineSchema:
             sql = sql.replace(token, text)
         return _ESC_CALL.sub(lambda m: esc(m.group(1)), sql)
 
-    def maintenance_sql(self) -> str:
-        return _sql_file("maintenance.sql")
+    def maintenance_sql(self, retention: timedelta = DEFAULT_RETENTION) -> str:
+        """The maintenance statements, archiving sealed cases `retention` after they sealed."""
+        sql = _sql_file("maintenance.sql")
+        for marker, text in (
+            ("CASE_RELATIONS", self._case_relations()),
+            ("RETENTION", f"INTERVAL '{int(retention.total_seconds() * 1000)} milliseconds'"),
+        ):
+            token = f"/*@{marker}@*/"
+            if token not in sql:
+                raise AssertionError(f"the maintenance template lost its {token} marker")
+            sql = sql.replace(token, text)
+        return _ESC_CALL.sub(lambda m: esc(m.group(1)), sql)

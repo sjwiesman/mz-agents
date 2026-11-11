@@ -44,14 +44,15 @@ def test_reads_and_writes_cannot_share_a_transaction(engine: Engine) -> None:
 
 
 def test_read_transaction_pins_read_at_across_rounds(engine: Engine, ns: str) -> None:
-    """Every round of one invocation reads the snapshot at the same read_at."""
+    """Every round of one invocation reads the snapshot at the same read_at. The key is one no live run
+    reads, so the runtime reads it from `world_rows`."""
     order = f"{ns}-o"
     payment(engine, order)
     with engine.connect(autocommit=False) as rt:
         read_at = rt.execute(READ_AT_SQL).fetchone()[0]
-        round1 = rt.execute("SELECT val FROM current WHERE key = %s", [refunded_key(order)]).fetchone()[0]
+        round1 = rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)]).fetchone()[0]
         set_payment(engine, order, "refunded_cents", 500)
-        round2 = rt.execute("SELECT val FROM current WHERE key = %s", [refunded_key(order)]).fetchone()[0]
+        round2 = rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)]).fetchone()[0]
         assert rt.execute(READ_AT_SQL).fetchone()[0] == read_at
         rt.rollback()
     assert (round1, round2) == (0, 0)
@@ -66,11 +67,11 @@ def test_held_read_transaction_does_not_block_writes_or_subscribe(engine: Engine
         rt.execute(READ_AT_SQL).fetchone()
         set_payment(engine, order, "refunded_cents", 700)
         with engine.connect() as c, c.cursor() as cur:
-            for _, _, val in cur.stream(f"SUBSCRIBE (SELECT val FROM current WHERE key = '{refunded_key(order)}')"):
+            for _, _, val in cur.stream(f"SUBSCRIBE (SELECT val FROM world_rows WHERE key = '{refunded_key(order)}')"):
                 if val == 700:
                     break
         # Still inside the held transaction: the write and the SUBSCRIBE completed while it was open.
-        assert rt.execute("SELECT val FROM current WHERE key = %s", [refunded_key(order)]).fetchone()[0] == 0
+        assert rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)]).fetchone()[0] == 0
         rt.rollback()
 
 

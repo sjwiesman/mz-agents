@@ -1,5 +1,6 @@
-"""maintenance.sql deletes only rows nothing can observe: every arm leaves what the runtime, reviewers
-and applications see unchanged."""
+"""maintenance.sql deletes only rows nothing can observe: every delete arm leaves what the runtime,
+reviewers and applications see unchanged. Archiving moves a settled case sealed over the retention period
+ago to the archive tables, and leaves every case that might still run or be read as it was."""
 
 from __future__ import annotations
 
@@ -9,11 +10,11 @@ from collections.abc import Callable
 import pytest
 from psycopg.types.json import Jsonb
 
-from mz_agents.protocol.keys import result_key, row_key
+from mz_agents.protocol.keys import child_result_key, input_key, outcome_key, result_key, row_key
 from mz_agents.runtime.deploy import maintain
 from mz_agents.runtime.schema import EngineSchema
 from tests.engine.conftest import hexid
-from tests.engine.harness import TICKETS, WF, Engine, manifest, outbox, refund, ticket
+from tests.engine.harness import ABSENT, TICKETS, WF, Engine, admissible, manifest, outbox, refund, ticket
 
 OLD = "now() - INTERVAL '8 days'"
 
@@ -71,17 +72,6 @@ def retired_runs(e: Engine, ns: str) -> str:
     return f"SELECT 1 FROM intents WHERE run_id = '{ns}-t1' AND kind <> 'effect'"
 
 
-def retention(e: Engine, ns: str) -> str:
-    case = triage(e, ns, status="done", finished=True, sealed=True, output={}, at=OLD)
-    call(e, case, hexid(ns), OLD)
-    e.execute(f"INSERT INTO logs (run_id, workflow, case_id, level, msg, at) VALUES (%s, %s, %s, 'info', 'x', {OLD})",
-              [f"{ns}-t1", WF, case])
-    e.execute(f"INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', 'note', '{{}}', {OLD})",
-              [WF, case])
-    return (f"SELECT 1 FROM requests WHERE fingerprint = '{hexid(ns)}' UNION ALL SELECT 1 FROM results WHERE fingerprint = '{hexid(ns)}'"
-            f" UNION ALL SELECT 1 FROM logs WHERE case_id = '{case}' UNION ALL SELECT 1 FROM facts WHERE case_id = '{case}' AND kind = 'event'")
-
-
 def revisit(e: Engine, ns: str, handled: bool) -> str:
     """The body dropped its admitted email and the case finished. The revisit handler has run when `handled`."""
     case = f"{ns}-p"
@@ -109,7 +99,7 @@ def revisit_handled(e: Engine, ns: str) -> str:
 
 
 ARMS = [
-    stale_runs, stale_results, retention, revisit_pending, revisit_handled,
+    stale_runs, stale_results, revisit_pending, revisit_handled,
     retired_runs,
 ]
 
@@ -122,3 +112,161 @@ def test_maintenance_changes_nothing_observable(engine: Engine, ns: str, arm: Ca
     maintain(engine.conn, EngineSchema.from_manifests([manifest()]), engine.schema)
     assert engine.query(gone) == []
     assert observed(engine, ns) == before
+
+
+PRICE = "price_check"
+
+
+def maintained(e: Engine) -> None:
+    maintain(e.conn, EngineSchema.from_manifests([manifest()]), e.schema)
+
+
+def email(case: str, eid: str) -> dict:
+    return {"effect_id": eid, "action": "email.send", "key": json.dumps([case, "x"]), "args": {"case_id": case},
+            "ready_at": 0}
+
+
+def started(e: Engine, case: str, at: str = OLD, workflow: str = PRICE) -> None:
+    e.execute(f"INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', '{{}}', {at})",
+              [workflow, case])
+
+
+def finished(e: Engine, ns: str, at: str = OLD, **kw) -> str:
+    """A code-started price_check case whose one run finished and sealed it at `at`."""
+    case = f"{ns}-p"
+    started(e, case, at)
+    e.record_run(f"{ns}-r1", case, workflow=PRICE, status="done", finished=True, sealed=True, output={"ok": 1},
+                 reads={input_key(PRICE, case): {}}, at=at, **kw)
+    return case
+
+
+def hot(e: Engine, case: str) -> list[int]:
+    """The case's runs, intents and seals in the hot tables."""
+    return [e.query(sql, [case])[0][0] for sql in (
+        "SELECT count(*) FROM runs WHERE case_id = %s",
+        "SELECT count(*) FROM intents i JOIN runs r USING (run_id) WHERE r.case_id = %s",
+        "SELECT count(*) FROM seals WHERE case_id = %s")]
+
+
+def test_archive_moves_a_settled_case(engine: Engine, ns: str) -> None:
+    """A sealed case whose effects are settled moves to the archive once the retention period has passed:
+    runs, intents and seals, with its calls, logs and facts deleted. Its reads were deleted before, once
+    its effects were claimed. Its confirmed effect keeps its key as
+    one retired outbox row, is no orphan, and its outcome stays readable."""
+    e = engine
+    case = f"{ns}-p"
+    eff = email(case, hexid(ns))
+    finished(e, ns, effects=[eff])
+    outbox(e, eff, "admitted", at=OLD)
+    outbox(e, eff, "confirmed", at=OLD, result={"sent": True})
+    fp = hexid(ns, "call")
+    e.execute(f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {OLD})",
+              [PRICE, fp, Jsonb({"case": case})])
+    e.execute(f"INSERT INTO results (fingerprint, result, at) VALUES (%s, '{{}}', {OLD})", [fp])
+    e.execute(f"INSERT INTO logs (run_id, workflow, case_id, level, msg, at) VALUES (%s, %s, %s, 'info', 'x', {OLD})",
+              [f"{ns}-r1", PRICE, case])
+    e.execute(f"INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', 'n', '{{}}', {OLD})",
+              [PRICE, case])
+    outcome = e.current(outcome_key(eff["effect_id"]))
+    assert hot(e, case) == [1, 2, 1]
+
+    maintained(e)
+    assert hot(e, case) == [0, 0, 0]
+    assert [e.query(f"SELECT count(*) FROM archive_{t} WHERE {c} = %s", [v])[0][0] for t, c, v in (
+        ("runs", "case_id", case), ("intents", "run_id", f"{ns}-r1"), ("seals", "case_id", case),
+        ("outbox", "effect_id", eff["effect_id"]))] == [1, 1, 1, 2]
+    assert e.query("SELECT count(*) FROM facts WHERE case_id = %s", [case]) == [(0,)]
+    assert e.query("SELECT count(*) FROM requests WHERE fingerprint = %s UNION ALL "
+                   "SELECT count(*) FROM results WHERE fingerprint = %s UNION ALL "
+                   "SELECT count(*) FROM logs WHERE case_id = %s", [fp, fp, case]) == [(0,), (0,), (0,)]
+    assert e.query("SELECT state, retired FROM outbox WHERE effect_id = %s", [eff["effect_id"]]) == [
+        ("confirmed", True)]
+    assert e.query("SELECT 1 FROM claims WHERE action = 'email.send' AND key = %s", [eff["key"]]) == [(1,)]
+    assert e.query("SELECT 1 FROM orphans WHERE effect_id = %s", [eff["effect_id"]]) == []
+    assert e.query("SELECT workflow FROM cases WHERE case_id = %s", [case]) == []
+    assert e.current(outcome_key(eff["effect_id"])) == outcome
+
+
+def test_archived_cancel_stays(engine: Engine, ns: str) -> None:
+    """A cancelled case is archived like any sealed case, and its `cancel` fact stays: its ID never starts a
+    case again. An archived case's ID that was not cancelled starts a new case."""
+    e = engine
+    cancelled = finished(e, ns)
+    e.execute(f"INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'cancel', {OLD})", [PRICE, cancelled])
+    other = finished(e, f"{ns}b")
+    maintained(e)
+    assert hot(e, cancelled) == hot(e, other) == [0, 0, 0]
+    started(e, cancelled, "now()")
+    started(e, other, "now()")
+    assert e.query("SELECT case_id FROM cases WHERE case_id = ANY(%s::text[])", [[cancelled, other]]) == [(other,)]
+
+
+def test_archive_waits_for_unsettled_cases(engine: Engine, ns: str) -> None:
+    """A case stays hot while it sealed within the retention period, while an effect it declared is in
+    flight, while a child it declares has not finished, and while an orphan it declared awaits its
+    workflow's revisit handler."""
+    e = engine
+    recent = finished(e, f"{ns}a", at="now()")
+    inflight = finished(e, f"{ns}b", effects=[eff := email(f"{ns}b-p", hexid(ns, "b"))])
+    outbox(e, eff, "attempting")
+    parent = finished(e, f"{ns}c", children=[{"workflow": "fraud_review", "case_id": f"{ns}-k", "input": None}])
+    orphaned = f"{ns}d-p"
+    started(e, orphaned)
+    dropped = email(orphaned, hexid(ns, "d"))
+    e.record_run(f"{ns}d-r1", orphaned, workflow=PRICE, status="done", output={}, effects=[dropped], at=OLD)
+    outbox(e, dropped, "confirmed", at=OLD)
+    e.record_run(f"{ns}d-r2", orphaned, workflow=PRICE, version=2, status="done", finished=True, sealed=True,
+                 output={}, at=OLD)
+    cases = (recent, inflight, parent, orphaned)
+    maintained(e)
+    # Runs and seals stay. The delete arms may drop reads of a finished case.
+    assert [hot(e, c)[0::2] for c in cases] == [[1, 1], [1, 1], [1, 1], [2, 1]]
+
+
+def test_named_case_keeps_its_seal(engine: Engine, ns: str) -> None:
+    """A case some other source still names keeps its case seal, so it stays finished with its result, and
+    its runs and intents move: a case of a case relation whose row remains, and a child a live parent
+    declares and reads."""
+    e = engine
+    ticketed = f"{ns}-t"
+    ticket(e, ticketed, f"{ns}-o")
+    e.record_run(f"{ns}-t1", ticketed, status="done", finished=True, sealed=True, output={},
+                 reads={row_key(TICKETS, ticketed, "body"): "broken"}, at=OLD)
+    child = f"{ns}-k"
+    e.record_run(f"{ns}-k1", child, workflow="fraud_review", status="done", finished=True, sealed=True,
+                 output={"fraud": False}, at=OLD)
+    parent = f"{ns}-p"
+    started(e, parent, "now()")
+    e.record_run(f"{ns}-p1", parent, workflow=PRICE, status="pending",
+                 reads={child_result_key("fraud_review", child): ABSENT},
+                 children=[{"workflow": "fraud_review", "case_id": child, "input": None}])
+    result = e.current(child_result_key("fraud_review", child))
+    assert result != ABSENT
+    maintained(e)
+    assert hot(e, ticketed) == hot(e, child) == [0, 0, 1]
+    assert e.query("SELECT case_id FROM finished WHERE case_id = ANY(%s::text[]) ORDER BY 1",
+                   [[ticketed, child]]) == sorted([(child,), (ticketed,)])
+    assert e.due(ticketed, child) == {}
+    assert e.current(child_result_key("fraud_review", child)) == result
+
+
+def test_freed_claims_move(engine: Engine, ns: str) -> None:
+    """Every row of an effect whose reservations were all released moves to the archive, whatever its case,
+    and so do the rows of a compensated effect of an archived case."""
+    e = engine
+    live = f"{ns}-l"
+    started(e, live, "now()")
+    released = email(live, hexid(ns, "r"))
+    e.record_run(f"{ns}-l1", live, workflow=PRICE, status="pending", effects=[released])
+    outbox(e, released, "admitted")
+    outbox(e, released, "released")
+    undone = email(f"{ns}-p", hexid(ns, "u"))
+    finished(e, ns, effects=[undone])
+    outbox(e, undone, "confirmed", at=OLD)
+    outbox(e, undone, "compensated", at=OLD)
+    eligible = admissible(e, released["effect_id"])
+    maintained(e)
+    for eff, rows in ((released, 2), (undone, 2)):
+        assert e.query("SELECT count(*) FROM outbox WHERE effect_id = %s", [eff["effect_id"]]) == [(0,)]
+        assert e.query("SELECT count(*) FROM archive_outbox WHERE effect_id = %s", [eff["effect_id"]]) == [(rows,)]
+    assert admissible(e, released["effect_id"]) == eligible

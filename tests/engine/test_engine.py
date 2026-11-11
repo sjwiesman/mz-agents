@@ -64,6 +64,28 @@ def test_world_keys_match_protocol_keys(engine: Engine, ns: str) -> None:
     assert engine.current(row_key(ORDERS, order, "shipping_address")) is ABSENT
 
 
+def test_current_holds_rows_live_runs_read(engine: Engine, ns: str) -> None:
+    """A user relation's row has keys in `current` only while a live run reads one of them, directly or
+    through a race, and `world_rows` has every row. A finished case's reads are not live."""
+    e = engine
+    case, order = f"{ns}/c|1", f"{ns}-o"
+    ticket(e, case, order)
+    e.execute("INSERT INTO support.orders VALUES (%s, 30000, NULL, '1 Main St')", [order])
+    keys = [row_key(TICKETS, case, "body"), row_key(TICKETS, case, "channel"), row_key(ORDERS, order, "total_cents")]
+
+    def present() -> list[str]:
+        return sorted(k for (k,) in e.query("SELECT key FROM current WHERE key = ANY(%s::text[])", [keys]))
+
+    assert present() == []
+    assert sorted(k for (k,) in e.query("SELECT key FROM world_rows WHERE key = ANY(%s::text[])", [keys])) == sorted(keys)
+    e.record_run(f"{ns}-t1", case, reads={keys[0]: "broken"},
+                 timed={race_key(WF, case, "paid"): (e.now() + 3_600_000, keys[2])})
+    assert present() == sorted(keys)  # Every column of a row read, and the raced row.
+    e.record_run(f"{ns}-t2", case, version=2, status="done", finished=True, sealed=True, output={},
+                 reads={keys[0]: "broken"})
+    assert present() == []
+
+
 @pytest.mark.parametrize("value", [{"sku": "A1"}, None])
 def test_started_case_input_key(engine: Engine, ns: str, value: object) -> None:
     case = f"{ns}-p"

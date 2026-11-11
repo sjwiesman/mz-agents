@@ -65,12 +65,12 @@ from mz_agents.dev import DEFAULT_URL
 from mz_agents.protocol import ModelCallRequest
 from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.db import exact_json
-from mz_agents.runtime.deploy import deploy
+from mz_agents.runtime.deploy import deploy, maintain
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.runtime.rollout import RolloutPlan
 from mz_agents.runtime.models import Model, prompt_text
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
-from mz_agents.runtime.schema import EngineSchema
+from mz_agents.runtime.schema import DEFAULT_RETENTION, EngineSchema
 from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import Action, Endpoint, StepFn, OutcomeUnknownError, PermanentError, RetryableError, Tool, View, Workflow
 from mz_agents.protocol.keys import row_id_text
@@ -342,8 +342,9 @@ class Simulation:
 
     `deploy` serves another code version of the workflows beside the first.
 
-    `maintenance_every` runs the engine's maintenance deletes on that schedule
-    (real time, not scaled). By default maintenance does not run. `max_rounds`
+    `maintenance_every` runs the engine's maintenance on that schedule (real
+    time, not scaled), and `maintain` runs it once. By default maintenance does
+    not run. It archives a settled case `retention` (real time) after it sealed. `max_rounds`
     bounds the rounds of one invocation, and `eager_calls` the calls it
     answers inline, as in RuntimeConfig. `runtimes` runs
     that many runtimes against the one engine, each with its own owner, as
@@ -352,14 +353,15 @@ class Simulation:
 
     def __init__(self, *workflows: Workflow, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
                  views: Sequence[View] = (), url: str | None = None, time_scale: float = 600.0, model_aliases: Sequence[str] = ("default",),
-                 maintenance_every: timedelta | None = None, max_rounds: int = 8, runtimes: int = 1,
-                 eager_calls: int = 4) -> None:
+                 maintenance_every: timedelta | None = None, retention: timedelta = DEFAULT_RETENTION,
+                 max_rounds: int = 8, runtimes: int = 1, eager_calls: int = 4) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
         self.time_scale = time_scale
         self._factor = 1 / time_scale
         self._model_aliases = tuple(model_aliases)
         self._maintenance_every = maintenance_every
+        self._retention = retention
         self._max_rounds = max_rounds
         self._eager_calls = eager_calls
         self._runtime_count = runtimes
@@ -395,7 +397,8 @@ class Simulation:
 
     def _start_runtime(self) -> None:
         self.runtimes = [Runtime(RuntimeConfig(
-            url=self.url, maintenance_every=self._maintenance_every, max_rounds=self._max_rounds,
+            url=self.url, maintenance_every=self._maintenance_every, retention=self._retention,
+            max_rounds=self._max_rounds,
             eager_calls=self._eager_calls,
             sweep=timedelta(minutes=1) / self.time_scale, error_retry=timedelta(minutes=5) / self.time_scale,
             endpoints=[EndpointClient(f"http://{host}", transport=self._transport) for host in self._endpoints],
@@ -573,6 +576,14 @@ class Simulation:
     def _query(self, stmt: str, params: Sequence[Any] | None = None) -> list[tuple]:
         with self._lock:
             return self.conn.execute(stmt, params).fetchall()
+
+    def maintain(self) -> None:
+        """Runs the engine's maintenance once, with the Simulation's `retention`."""
+        with scaled(self._factor):
+            engine = EngineSchema.from_manifests([e.manifest() for e in self._endpoints.values()])
+        with self._lock:
+            maintain(self.conn, engine, retention=self._retention)
+            self.conn.execute("SET search_path = agents, public")
 
     def table(self, view: View) -> Table:
         """The world relation of `view`, to insert, update and delete rows."""

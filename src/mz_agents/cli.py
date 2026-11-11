@@ -2,7 +2,7 @@
 
     mz-agents sql      [--part tables|views|maintenance|all] MANIFEST...
     mz-agents deploy   [--url URL] [--schema agents] MANIFEST...
-    mz-agents maintain [--url URL] [--schema agents] MANIFEST...
+    mz-agents maintain [--url URL] [--schema agents] [--retention-days N] MANIFEST...
     mz-agents reset    [--url URL] [--schema agents] --yes
     mz-agents cancel   [--url URL] [--schema agents] WORKFLOW CASE
     mz-agents why      [--url URL] [--schema agents] WORKFLOW CASE
@@ -23,6 +23,7 @@ import json
 import os
 import sys
 import urllib.request
+from datetime import timedelta
 from pathlib import Path
 
 from mz_agents.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION, Manifest
@@ -81,7 +82,7 @@ def cmd_maintain(args: argparse.Namespace) -> None:
 
     engine = _engine(args)
     with _connect(args) as conn:
-        maintain(conn, engine, args.schema)
+        maintain(conn, engine, args.schema, timedelta(days=args.retention_days))
     print("maintenance done")
 
 
@@ -265,8 +266,10 @@ def main(argv: list[str] | None = None) -> None:
     common(p)
     p.set_defaults(fn=cmd_deploy)
 
-    p = sub.add_parser("maintain", help="run the maintenance deletes once")
+    p = sub.add_parser("maintain", help="run the maintenance once: deletes, and archiving of sealed cases")
     common(p)
+    p.add_argument("--retention-days", type=float, default=7.0,
+                   help="archive a settled case this many days after it sealed (default 7)")
     p.set_defaults(fn=cmd_maintain)
 
     p = sub.add_parser("reset", help="drop the engine schema and all state")

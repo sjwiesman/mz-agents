@@ -528,8 +528,9 @@ rule:
 replace(replace(replace(x, '%', '%25'), '/', '%2F'), '|', '%7C')
 ```
 
-The generated `world` view wraps every ID component in this expression (SQL
-change S5).
+The generated `world_rows` and `world` views wrap every ID component in this
+expression (SQL change S5), and `world` unescapes the row IDs of the `row:` keys
+live runs read with the inverse replacements.
 
 ### 6.2 Key grammar
 

@@ -416,13 +416,13 @@ def test_on_conflict_first(sim: Simulation) -> None:
 
 
 def test_numerics_keep_every_digit(sim: Simulation) -> None:
-    """A numeric with more digits than a double reaches user code and `current`
-    exactly."""
+    """A numeric with more digits than a double reaches user code and the
+    engine's `row:` keys exactly."""
     sim.table(ledger).insert({"id": "acct", "balance": Decimal("12345678901234567.01")})
     start(sim, "acct", "debit")
     sim.settle()
     assert set(SEEN) == {Decimal("12345678901234567.01")} and all(isinstance(b, Decimal) for b in SEEN)
-    assert sim.client.conn.execute("SELECT val FROM current WHERE key = 'row:s.ledger/acct/balance'"
+    assert sim.client.conn.execute("SELECT val FROM world_rows WHERE key = 'row:s.ledger/acct/balance'"
                                    ).fetchone()["val"] == Decimal("12345678901234567.01")
 
 

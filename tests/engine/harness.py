@@ -149,7 +149,11 @@ class Engine:
                 )
 
     def current(self, key: str) -> Any:
+        """The value a run reads for `key`: from `current`, or from `world_rows` for a `row:` key no live run
+        reads, as the runtime does."""
         rows = self.query("SELECT val FROM current WHERE key = %s", [key])
+        if not rows and key.startswith("row:"):
+            rows = self.query("SELECT val FROM world_rows WHERE key = %s", [key])
         assert len(rows) <= 1, f"{key} has {len(rows)} values in current"
         return rows[0][0] if rows else ABSENT
 

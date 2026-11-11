@@ -225,7 +225,7 @@ class Effects:
         does. Call it periodically: it finishes an effect whose task failed after reserving or attempting,
         and one whose runtime stopped, without waiting for a restart."""
         await self._adopt("SELECT effect_id, action, key, args::text, workflow, compensates, state, owner "
-                          "FROM effect_state WHERE effect_id IN (SELECT effect_id FROM stuck_effects)")
+                          "FROM stuck_effects")
 
     async def _adopt(self, query: str) -> None:
         async with self.pool.connection() as conn:

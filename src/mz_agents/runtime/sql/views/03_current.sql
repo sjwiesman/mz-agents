@@ -2,12 +2,28 @@
 -- every key's current value, and the runs whose reads no longer match it
 -- (rollback).
 
--- User relations and case inputs as `row:` and `input:` keys. The generated
--- arms read one column of one relation each, and a SQL NULL column is present
--- as JSON null. Every live case has an `input:` key, JSON null when it was
--- given no input, so an absent key means the case does not exist yet.
+-- Every row of every user relation a workflow may read, as `row:` keys. The
+-- generated arms read one column of one relation each, and a SQL NULL column is
+-- present as JSON null. Nothing indexes it: the runtime reads a key here when no
+-- live run reads it yet, so `current` does not hold it.
+CREATE VIEW world_rows AS
+/*@WORLD_ROWS@*/;
+
+-- The world as keys for live reads: the `row:` keys of the user relation rows
+-- some live run reads, directly or through a race, as `world_rows` has them,
+-- and every live case's `input:` key. A row no live run reads has no key here,
+-- so `current` grows with the live cases and not with the user relations. An
+-- `input:` key is JSON null when the case was given no input, so an absent one
+-- means the case does not exist yet.
 CREATE VIEW world AS
-/*@WORLD_ARMS@*/
+WITH read_rows AS (
+    SELECT DISTINCT m[1] AS relation, replace(replace(replace(m[2], '%2F', '/'), '%7C', '|'), '%25', '%') AS row_id
+    FROM (SELECT regexp_match(k, '^row:([^/]*)/([^/]*)/') AS m
+          FROM (SELECT key AS k FROM live_intents WHERE kind = 'read' AND key LIKE 'row:%'
+                UNION ALL
+                SELECT ref FROM live_intents WHERE kind = 'read' AND key LIKE 'race:%' AND ref LIKE 'row:%') r) p
+    WHERE m IS NOT NULL
+)/*@WORLD_ARMS@*/
           SELECT 'input:' || ESC(workflow) || '/' || ESC(case_id) AS key, coalesce(input, 'null'::jsonb) AS val
           FROM cases;
 

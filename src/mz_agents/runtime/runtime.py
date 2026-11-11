@@ -30,6 +30,7 @@ from mz_agents.runtime.effects import Effects
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.invoker import Invoker
 from mz_agents.runtime.models import Model
+from mz_agents.runtime.schema import DEFAULT_RETENTION
 from mz_agents.runtime.sealer import Sealer
 from mz_agents.runtime.sqltext import statements
 from mz_agents.runtime.watch import Watcher, WorkQueue
@@ -41,7 +42,9 @@ log = logging.getLogger("mz_agents.runtime")
 class RuntimeConfig:
     """`concurrency` caps in-flight handlers per work queue. `max_rounds` and `max_hold` (seconds) bound one
     invocation's read transaction, and `max_keys` the distinct keys it may learn. `maintenance_every` of None
-    disables the maintenance timer. Every `sweep`, effects in `stuck_effects` that no task of this runtime
+    disables the maintenance timer. Maintenance archives a sealed case `retention` after it sealed, once its
+    effects are settled: keep `retention` longer than every budget window and every wait a reader of its
+    result may have. Every `sweep`, effects in `stuck_effects` that no task of this runtime
     is working on are recovered. A model or tool error result expires after `error_retry`, and the call
     opens again while a run still awaits it. When a run waits only on model and tool calls it made for
     the first time, its invocation answers them inline and runs the case again at once, up to
@@ -56,6 +59,7 @@ class RuntimeConfig:
     max_rounds: int = 8
     max_hold: float = 5.0
     maintenance_every: timedelta | None = timedelta(minutes=5)
+    retention: timedelta = DEFAULT_RETENTION
     sweep: timedelta = timedelta(seconds=60)
     error_retry: timedelta = timedelta(minutes=5)
     eager_calls: int = 4
@@ -190,7 +194,7 @@ class Runtime:
     async def _maintain(self) -> None:
         from mz_agents.runtime.schema import EngineSchema
 
-        sql = EngineSchema.from_manifests(self.registry.manifests).maintenance_sql()
+        sql = EngineSchema.from_manifests(self.registry.manifests).maintenance_sql(self.config.retention)
         while True:
             await asyncio.sleep(self.config.maintenance_every.total_seconds())
             try:

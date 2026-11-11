@@ -2,12 +2,12 @@
 -- the approval queue, superseded and retired runs, and each case's result.
 
 -- Effects past the gate that no live case declares or holds anymore. An effect
--- that compensates another is never an orphan. An orphan whose action declares
--- an undo leaves once its undo confirms.
+-- that compensates another, or that maintenance retired, is never an orphan. An
+-- orphan whose action declares an undo leaves once its undo confirms.
 CREATE VIEW orphans AS
 SELECT s.*
 FROM effect_state s
-WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
+WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL AND s.retired IS NOT TRUE
   AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id);
 
 -- Compensating effects that ended failed or unknown. The effect each one
@@ -17,12 +17,17 @@ SELECT effect_id, workflow, action, key, compensates, state, error, at
 FROM effect_state
 WHERE compensates IS NOT NULL AND state IN ('failed', 'unknown');
 
--- Effects whose latest outbox row has been admitted or attempting for five minutes.
+-- Effects whose latest outbox row has been admitted or attempting for five
+-- minutes, with what the runtime's sweep needs to adopt them.
 CREATE VIEW stuck_effects AS
-SELECT effect_id, workflow, action, key, state, at
+SELECT effect_id, workflow, action, key, args, compensates, state, owner, at
 FROM effect_state
 WHERE state IN ('admitted', 'attempting')
   AND mz_now() >= at::timestamptz + INTERVAL '5 minutes';
+
+-- Indexed so the sweep, which reads it every minute, reads an index instead of
+-- building a dataflow.
+CREATE INDEX stuck_effects_effect_id ON stuck_effects (effect_id);
 
 -- Model and tool requests a live run awaits that have no result, or whose
 -- result has expired. `awaited_results` is the `result:` keys live runs await:

@@ -540,3 +540,57 @@ the case again at once.
   not recording the runs between inline answers, or answering from the
   previous snapshot. Both give up run history or the one-`read_at` guarantee,
   and neither is done.
+
+### D20. Cold storage, claim compaction and live world keys (done)
+
+The engine's resident state grows with its live cases, not with every case it
+ever ran or every row of the user relations.
+
+- **Archive tables.** `archive_runs`, `archive_intents`, `archive_outbox` and
+  `archive_seals` hold the rows maintenance moved, each with `archived_at`. No
+  view reads them.
+- **When a case is archived.** Maintenance snapshots, into a temporary table,
+  the cases sealed over `RuntimeConfig.retention` ago (default 7 days) that are
+  settled: every effect the case owns has its key claimed or was compensated,
+  none it declared is admitted, attempting or unknown, or admitted within a
+  budget window of its action, no orphan it declared awaits its undo or its
+  workflow's revisit handler, and every child it declares is finished. Every
+  later statement moves exactly those cases, whatever the earlier ones change
+  in the views.
+- **What moves.** Their intents, runs and seals move to the archive. Their
+  `start` facts are deleted, so the ID is free again. Their calls, approvals,
+  answers, logs and event facts are deleted by the retention arms, as before.
+  A `cancel` fact is never deleted, so a cancelled case stays cancelled.
+- **A named case keeps its seal.** When a source other than its seal still
+  names the case, its case seal stays and it stays finished with its result:
+  a row of its case relation, a child declaration of a case not archived, a
+  live read of its `result:case:` key, or the effect or orphans a `hold:`,
+  `undo:` or revisit handler case is about. The seal moves on a later pass,
+  once nothing names it. A sealed child a live parent reads therefore keeps
+  its `result:case:`.
+- **Order.** The moves keep every state between two statements one the views
+  read correctly. Effects are retired before the declarations leave, so none
+  becomes an orphan and is undone. `start` facts go before case seals, so a
+  case never exists without its seal and runs again. A compensated effect's
+  rows move after its declarations, so it never becomes a version again.
+- **Claim compaction.** An effect that archived cases declared and no other
+  case's runs declare, and that is no orphan, is compacted. A `confirmed` or
+  `failed` one gets a copy of its newest row with `retired` set, stamped just
+  after it, and its earlier rows move: it keeps its key claimed and its
+  `outcome:` key, and `orphaned` and `orphans` skip it. A `compensated` one
+  moves whole. An effect whose every reservation was released moves whole
+  whatever its case, since a `released` effect reads as one with no rows.
+- **World keys for live reads.** `world_rows` is every user relation row as
+  `row:` keys, unindexed. `world` keeps only the rows some `live_intents` row
+  reads, directly or as a race's `ref`: each relation is semi-joined on its
+  key column against the row IDs parsed and unescaped from those keys, before
+  its columns become keys, so the semi-join arranges one row per relation row
+  (none when the user indexes the key column) and `current_key` holds only live
+  keys. The invoker reads a `row:` key absent from `current` from
+  `world_rows`, as it slices an `events_since:` key, and a run that records the
+  read brings the key into `current` in the same timestamp.
+- **Sweep.** `stuck_effects` carries what the sweep needs and is indexed, so
+  the sweep reads an index instead of building a dataflow every time.
+- **Limits.** A confirmed effect's claim is permanent, so each one keeps one
+  outbox row. Two maintenance passes that overlap may archive a row twice. A
+  case cancelled before it sealed is not archived.

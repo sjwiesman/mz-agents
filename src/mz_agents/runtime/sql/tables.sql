@@ -6,6 +6,8 @@
 --
 -- Write discipline: rows are only ever inserted, never updated. Views read the
 -- newest row per identity. The maintenance deletes in maintenance.sql rely on that.
+-- Maintenance moves a sealed case's rows to the `archive_` tables, which no view
+-- reads.
 
 -- One row per run of a case.
 CREATE TABLE IF NOT EXISTS runs (
@@ -81,7 +83,10 @@ CREATE TABLE IF NOT EXISTS facts (
 -- and `released` withdraws it and frees the key. `compensated` is written for an
 -- effect when the effect that `compensates` it confirms, and frees its key too.
 -- `owner` is the runtime that wrote the row. A `released` row ends only the
--- reservation of its own owner.
+-- reservation of its own owner. `retired` marks the row maintenance writes for
+-- a `confirmed` or `failed` effect once every case that declared it is
+-- archived: a copy of its newest row that keeps its key claimed and its outcome
+-- readable, and that is never an orphan. Its earlier rows move to the archive.
 CREATE TABLE IF NOT EXISTS outbox (
     workflow     text,
     effect_id    text,
@@ -94,7 +99,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     compensates  text,          -- the effect ID this effect undoes, on every row of a compensating effect
     owner        text,
     at           mz_timestamp,
-    code_version text
+    code_version text,
+    retired      bool
 );
 
 -- Seals. Scope '' is the case seal: `reserved` by the runtime's Sealer, then
@@ -157,6 +163,68 @@ CREATE TABLE IF NOT EXISTS logs (
     msg      text,
     fields   jsonb,
     at       mz_timestamp
+);
+
+-- Cold storage: the rows of archived cases, each with the time maintenance
+-- moved it. No view reads these tables.
+CREATE TABLE IF NOT EXISTS archive_runs (
+    run_id       text,
+    workflow     text,
+    case_id      text,
+    version      int,
+    status       text,
+    finished     bool,
+    output       jsonb,
+    error        text,
+    reason       text,
+    suspended_on jsonb,
+    read_at      mz_timestamp,
+    at           mz_timestamp,
+    code_version text,
+    archived_at  mz_timestamp
+);
+
+CREATE TABLE IF NOT EXISTS archive_intents (
+    run_id      text,
+    kind        text,
+    key         text,
+    val         jsonb,
+    ref         text,
+    fire_at     mz_timestamp,
+    ready_at    mz_timestamp,
+    scope       text,
+    archived_at mz_timestamp
+);
+
+CREATE TABLE IF NOT EXISTS archive_outbox (
+    workflow     text,
+    effect_id    text,
+    action       text,
+    key          text,
+    args         jsonb,
+    state        text,
+    error        text,
+    result       jsonb,
+    compensates  text,
+    owner        text,
+    at           mz_timestamp,
+    code_version text,
+    retired      bool,
+    archived_at  mz_timestamp
+);
+
+CREATE TABLE IF NOT EXISTS archive_seals (
+    workflow    text,
+    case_id     text,
+    scope       text,
+    run_id      text,
+    output      jsonb,
+    input       jsonb,
+    state       text,
+    owner       text,
+    fire_at     mz_timestamp,
+    at          mz_timestamp,
+    archived_at mz_timestamp
 );
 
 CREATE INDEX IF NOT EXISTS runs_run_id ON runs (run_id);

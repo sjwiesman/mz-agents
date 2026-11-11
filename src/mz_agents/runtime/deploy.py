@@ -7,9 +7,11 @@ when its view is dropped, so a runtime must restart its loops after a deploy.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import psycopg
 
-from mz_agents.runtime.schema import EngineSchema
+from mz_agents.runtime.schema import DEFAULT_RETENTION, EngineSchema
 from mz_agents.runtime.sqltext import ident, statements
 
 DEFAULT_SCHEMA = "agents"  # "mz_" schema prefixes are reserved
@@ -56,10 +58,12 @@ def deploy(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT
     _execute_all(conn, engine.views_sql())
 
 
-def maintain(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT_SCHEMA) -> None:
-    """Runs the maintenance deletes once. Leaves `search_path` set to `schema`."""
+def maintain(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT_SCHEMA,
+             retention: timedelta = DEFAULT_RETENTION) -> None:
+    """Runs the maintenance once, archiving the cases sealed over `retention` ago that are settled.
+    `conn` must be in autocommit mode, and is left with `search_path` set to `schema`."""
     use_schema(conn, schema)
-    _execute_all(conn, engine.maintenance_sql())
+    _execute_all(conn, engine.maintenance_sql(retention))
 
 
 def reset(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> None:

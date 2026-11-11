@@ -221,7 +221,8 @@ WHERE i.kind = 'effect';
 -- parent), then the smallest parent and input.
 --
 -- `orphaned` holds the effects past the gate that no live case declares or
--- holds. An effect that compensates another is never orphaned. An orphan
+-- holds. An effect that compensates another, or that maintenance retired, is
+-- never orphaned. An orphan
 -- whose action declares an undo gets a case of `undo:<action>`, keyed by its
 -- effect ID, once it is confirmed: the case declares the undo. Orphans one
 -- case declared are undone newest confirmed first: an orphan waits while a
@@ -285,6 +286,7 @@ WITH MUTUALLY RECURSIVE
         SELECT s.effect_id, s.action, s.args, s.state, s.result, s.at
         FROM effect_state s
         WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
+          AND s.retired IS NOT TRUE
           AND NOT EXISTS (SELECT FROM declarations d
                           JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
                           WHERE d.kind = 'effect' AND d.ref = s.effect_id)

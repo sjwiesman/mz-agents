@@ -70,13 +70,18 @@ async def lookup(conn: psycopg.AsyncConnection, select: str, column: str, values
 
 
 async def current_text(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[str, str]:
-    """The present values of `keys` in `current`, as text. An `events_since:` key that no run has read
-    yet is not in `current`, so it is sliced from its `events:` key, as `current` will hold it once a run
-    reads it."""
+    """The present values of `keys` in `current`, as text. `current` holds only the keys live runs read
+    of two kinds, so the others are read as `current` will hold them once a run reads them: a `row:` key
+    from `world_rows`, and an `events_since:` key sliced from its `events:` key."""
     found: dict[str, str] = {}
     for k, v in await lookup(conn, "SELECT key, val::text FROM current", "key", keys):
         if v is not None:
             found[k] = v
+    rows = [k for k in keys if k not in found and k.startswith("row:")]
+    if rows:
+        for k, v in await lookup(conn, "SELECT key, val::text FROM world_rows", "key", rows):
+            if v is not None:
+                found[k] = v
     tails = {k: events_since_source(k) for k in keys if k not in found and k.startswith("events_since:")}
     if tails:
         rows = await lookup(conn, "SELECT key, val::text FROM current", "key",
