@@ -28,6 +28,7 @@ from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.models import Idempotent
 from mz_agents.runtime.db import Pool, logical_now
 from mz_agents.runtime.endpoints import Registry
+from mz_agents.runtime.tracing import span
 
 log = logging.getLogger("mz_agents.runtime")
 
@@ -133,12 +134,15 @@ class Effects:
         # count the other's reservation, both release, and retry without end.
         lock = self._budget_locks.setdefault(eff["action"], asyncio.Lock()) if decl.budget else _NO_LOCK
         async with lock:
-            await _outbox(conn, eff, "admitted", self.owner)  # Reserve: claims (action, key).
-            admissible, others = await self._recheck(conn, eff)
-            if not admissible or others:
-                await _outbox(conn, eff, "released", self.owner)
-                why = "another reservation or holder of its key" if admissible else "invalidated before admission"
-                log.info("effect %s %s released: %s", eff["action"], eff["key"], why)
+            with span("admit", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"]) as s:
+                await _outbox(conn, eff, "admitted", self.owner)  # Reserve: claims (action, key).
+                admissible, others = await self._recheck(conn, eff)
+                s.set_attribute("mz_agents.admitted", admissible and not others)
+                if not admissible or others:
+                    await _outbox(conn, eff, "released", self.owner)
+                    why = ("another reservation or holder of its key" if admissible
+                           else "invalidated before admission")
+                    log.info("effect %s %s released: %s", eff["action"], eff["key"], why)
         k = (eff["action"], eff["key"])
         rivals = [owner or "" for state, owner in others if state == "admitted"]
         if rivals:
@@ -195,18 +199,22 @@ class Effects:
             attempt += 1
             at = await _outbox(conn, eff, "attempting", self.owner)
             first = at if first is None else first
-            try:
-                res = await client.act(ActRequest(protocol=PROTOCOL_VERSION, workflow=eff["workflow"],
-                                                  action=eff["action"], effect_id=eff["effect_id"],
-                                                  idempotency_key=eff["effect_id"], args=eff["args"],
-                                                  attempt=attempt))
-                if isinstance(res, Ok):
-                    await _confirm(conn, eff, res.result, self.owner)
-                    log.info("effect %s %s confirmed", eff["action"], eff["key"])
-                    return
-                last, error = res.error_class, f"{res.error.type}: {res.error.message}"
-            except httpx.HTTPError as e:
-                last, error = "unknown", f"{type(e).__name__}: {e}"  # Sent or not: we cannot tell.
+            with span("act", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"],
+                      attempt=attempt) as s:
+                try:
+                    res = await client.act(ActRequest(protocol=PROTOCOL_VERSION, workflow=eff["workflow"],
+                                                      action=eff["action"], effect_id=eff["effect_id"],
+                                                      idempotency_key=eff["effect_id"], args=eff["args"],
+                                                      attempt=attempt))
+                    if isinstance(res, Ok):
+                        s.set_attribute("mz_agents.outcome", "ok")
+                        await _confirm(conn, eff, res.result, self.owner)
+                        log.info("effect %s %s confirmed", eff["action"], eff["key"])
+                        return
+                    last, error = res.error_class, f"{res.error.type}: {res.error.message}"
+                except httpx.HTTPError as e:
+                    last, error = "unknown", f"{type(e).__name__}: {e}"  # Sent or not: we cannot tell.
+                s.set_attribute("mz_agents.outcome", last)
             uncertain = uncertain or last == "unknown"
             if last != "permanent" and attempt < decl.retry.max_attempts:
                 await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))

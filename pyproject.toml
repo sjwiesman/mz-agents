@@ -13,12 +13,17 @@ dependencies = [
     "uvicorn>=0.30",
 ]
 
+[project.optional-dependencies]
+# Spans named invoke, admit, act and seal, sent to the tracer provider the application configures.
+otel = ["opentelemetry-api>=1.27"]
+
 [project.scripts]
 mz-agents = "mz_agents.cli:main"
 
 [dependency-groups]
 dev = [
     "hypothesis>=6.100",
+    "opentelemetry-sdk>=1.27",
     "pytest>=8",
 ]
 

@@ -25,6 +25,7 @@ import logging
 import psycopg
 
 from mz_agents.runtime.db import Pool, logical_now
+from mz_agents.runtime.tracing import annotate, span
 
 log = logging.getLogger("mz_agents.runtime")
 
@@ -78,28 +79,39 @@ class Sealer:
         it, each naming the one before as `prev`, are sealed with it while the recheck finds them sealable.
 
         Raises when the database fails. A reservation left behind keeps the case out of `sealing` until
-        `recover` rechecks it on the next start."""
+        `recover` rechecks it on the next start.
+
+        Each row is one `seal` span. Its `reserved` attribute is false for a step or iteration, and
+        `outcome` is `sealed`, `released`, or `skipped` when a step or iteration's recheck failed."""
         workflow, case_id, run_id, output, input, scope = row
         async with self.pool.connection() as conn:
             if scope != "":
-                chain = await self._chain(conn, workflow, case_id, scope, run_id, output, input)
-                if chain:
-                    await _seal_all(conn, workflow, case_id, chain, "sealed", self.owner)
-                    log.debug("%s/%s %s sealed by run %s", workflow, case_id,
-                              ", ".join(c[0] for c in chain), chain[0][1])
+                with span("seal", workflow=workflow, case_id=case_id, scope=scope, reserved=False) as s:
+                    chain = await self._chain(conn, workflow, case_id, scope, run_id, output, input)
+                    s.set_attribute("mz_agents.outcome", "sealed" if chain else "skipped")
+                    s.set_attribute("mz_agents.sealed", len(chain))
+                    if chain:
+                        await _seal_all(conn, workflow, case_id, chain, "sealed", self.owner)
+                        log.debug("%s/%s %s sealed by run %s", workflow, case_id,
+                                  ", ".join(c[0] for c in chain), chain[0][1])
                 return
-            await _seal(conn, workflow, case_id, scope, run_id, output, input, "reserved", self.owner)
-            await self._settle(conn, workflow, case_id, scope, run_id, output, input)
+            with span("seal", workflow=workflow, case_id=case_id, scope=scope, reserved=True):
+                await _seal(conn, workflow, case_id, scope, run_id, output, input, "reserved", self.owner)
+                await self._settle(conn, workflow, case_id, scope, run_id, output, input)
 
     async def _settle(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, scope: str, run_id: str,
                       output: str | None, input: str | None) -> None:
+        """Rechecks a reserved seal and writes `sealed` or `released`, recording which as the `outcome` of the
+        current `seal` span."""
         sealer = await self._sealable(conn, workflow, case_id, scope, run_id, output, input)
         if sealer is not None:
             retain = await retained_for(conn, workflow, case_id) if scope == "" else None
             await _seal(conn, workflow, case_id, scope, sealer, output, input, "sealed", self.owner, retain)
+            annotate(outcome="sealed")
             log.info("%s/%s %ssealed by run %s", workflow, case_id, f"{scope} " if scope else "", run_id)
         else:
             await _seal(conn, workflow, case_id, scope, run_id, None, None, "released", self.owner)
+            annotate(outcome="released")
             log.info("%s/%s %sseal released: run %s no longer holds", workflow, case_id,
                      f"{scope} " if scope else "", run_id)
 
@@ -147,14 +159,16 @@ class Sealer:
 
     async def recover(self) -> None:
         """Rechecks every reserved case, step and iteration seal, whichever runtime reserved it, and seals or
-        releases it. Call once at start, before sealing. A failure on one case is logged and does not stop the
-        others."""
+        releases it, each in a `seal` span. Call once at start, before sealing. A failure on one case is logged
+        and does not stop the others."""
         async with self.pool.connection() as conn:
             cur = await conn.execute("SELECT workflow, case_id, scope, run_id, output::text, input::text "
                                      "FROM seal_state WHERE scope NOT LIKE 'timer:%' AND state = 'reserved'")
             rows = await cur.fetchall()
             for workflow, case_id, scope, run_id, output, input in rows:
                 try:
-                    await self._settle(conn, workflow, case_id, scope, run_id, output, input)
+                    with span("seal", workflow=workflow, case_id=case_id, scope=scope, reserved=True,
+                              recovered=True):
+                        await self._settle(conn, workflow, case_id, scope, run_id, output, input)
                 except Exception:  # noqa: BLE001 - one case must not stop the runtime starting
                     log.exception("could not recover the seal of %s/%s", workflow, case_id)

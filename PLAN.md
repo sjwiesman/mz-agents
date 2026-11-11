@@ -257,6 +257,9 @@ A cell is `(workflow, case_id)`. `runs`, `logs`, `approvals` and `due` have no s
 ### Phase 16: cost, done (2026-11-11)
 Steps and iterations are sealed scopes in one cell, and `ctx.loop` iterations are checkpoints a run reads instead of every earlier page. `events_since:` gives a run the events its sealed iterations have not consumed. A run that waits only on model and tool calls it asked for the first time has them answered inside the invoke loop, up to `RuntimeConfig.eager_calls` (4) calls and `eager_time` (30 s) per invocation, and the case runs again at once. The Sealer seals the consecutive iterations one run ended in one write. Against 16.2, in `docs/reviews/2026-11-09-kernel-and-api/baseline-phase16-3.json`: S6 at 200 pages 95 s against 133 s, 0.50 s per hop against 0.71 s. The target of 26.5 s, a quarter of phase 8, is missed (`docs/sql-deltas.md` D19).
 
+### Phase 17: retention and operations, done (2026-11-11)
+Maintenance moves a settled case sealed `RuntimeConfig.retention` ago to the `archive_` tables, which no view reads, and compacts the claims of retired effects. World arms keep only the keys live runs read. `mz-agents export --since` writes runs, intents, outbox rows and seals from the hot and archive tables as JSONL. `ctx.child(retain=)` gives a child's result an expiry, and `ctx.first(*waits, name=)` seals the first wait to resolve. With the `otel` extra, the runtime emits `invoke`, `admit`, `act` and `seal` spans. Runtime failover is out of scope by the user's decision. Against 17.2, in `docs/reviews/2026-11-09-kernel-and-api/baseline-phase17-3.json`: 0.498 s per hop against 0.485 s, 55 views, hydration 2.98 s against 2.56 s.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

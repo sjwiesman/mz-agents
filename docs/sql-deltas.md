@@ -5,7 +5,7 @@ Baseline: the Notion doc "Durable Workflows as SQL", vendored verbatim as
 unchanged into Materialize v26.47.0.
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status. All of D1–D19 are **done** in `src/mz_agents/runtime/sql/`
+change has a status. All of D1–D22 are **done** in `src/mz_agents/runtime/sql/`
 (tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
@@ -635,3 +635,24 @@ ever ran or every row of the user relations.
   2.56 s). Alternating runs of the parent commit and this one over 60 pages
   measured 0.47 to 0.64 s and 0.51 to 0.55 s a hop, so the hop is unchanged
   within the emulator's noise.
+
+### D22. Tracing spans (done)
+
+- **Spans.** With the `otel` extra (`opentelemetry-api`) importable, the
+  runtime emits spans through the tracer provider the process configures
+  (`runtime/tracing.py`): `invoke` around one invocation of a due case, with
+  the runs it recorded, `admit` around an effect's reserve-then-recheck, with
+  whether it was admitted, `act` around one `/act` call, with its attempt and
+  outcome, and `seal` around one `sealing` row or one recovered reservation,
+  with whether it was reserved and its outcome. A step or iteration seal has
+  no reservation, and its span says so with `reserved` false. Attributes are
+  prefixed `mz_agents.`. Without the API, `span` returns one shared no-op
+  context manager.
+- **Failover.** Out of scope by the user's decision: there is no `runtimes`
+  table, heartbeat, standby or takeover.
+- **Cost.** No view or table was added. A hop took 0.498 s
+  (`baseline-phase17-3.json`, 55 views, hydration 2.98 s) against 0.485 s in
+  17.2. Alternating runs of the parent commit and this one over 60 pages, with
+  the API installed and no tracer provider configured, measured 0.501 and
+  0.523 s against 0.501 and 0.500 s a hop, so the hop is unchanged within the
+  emulator's noise.

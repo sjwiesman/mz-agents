@@ -30,6 +30,7 @@ from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.db import Database, Pool, logical_now
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.models import Model
+from mz_agents.runtime.tracing import span
 
 log = logging.getLogger("mz_agents.runtime")
 
@@ -181,26 +182,29 @@ class Invoker:
         A call answered inline is recorded as the `Caller` records any call. When an inline call raises,
         or the budget's time runs out before every call is answered, the invocation ends: a call still
         running records its result when it ends, and one that raised stays open for the `Caller`. Errors
-        are those of `run`."""
-        started = time.monotonic()
-        calls_left = self.eager_calls
-        continued = False
-        while True:
-            budget = calls_left if time.monotonic() - started < self.eager_seconds else 0
-            res, calls = await self.run(conn, workflow, case_id, reason, budget)
-            if not calls:
-                return continued
-            calls_left -= len(calls)
-            tasks = [self.caller.answer_inline(c) for c in calls]
-            done, running = await asyncio.wait(tasks, timeout=self.eager_seconds - (time.monotonic() - started))
-            failed = [t for t in done if t.exception() is not None]
-            if running or failed:
-                for t in failed:
-                    log.warning("%s/%s: an inline call failed, leaving it open: %r", workflow, case_id,
-                                t.exception())
-                return continued
-            reason = f"read {res.suspended_on[0]}"
-            continued = True
+        are those of `run`. The invocation is one `invoke` span, with the number of runs it recorded."""
+        with span("invoke", workflow=workflow, case_id=case_id, reason=reason) as s:
+            started = time.monotonic()
+            calls_left = self.eager_calls
+            runs = 0
+            while True:
+                budget = calls_left if time.monotonic() - started < self.eager_seconds else 0
+                res, calls = await self.run(conn, workflow, case_id, reason, budget)
+                runs += 1
+                s.set_attribute("mz_agents.runs", runs)
+                if not calls:
+                    return runs > 1
+                calls_left -= len(calls)
+                tasks = [self.caller.answer_inline(c) for c in calls]
+                done, running = await asyncio.wait(tasks,
+                                                   timeout=self.eager_seconds - (time.monotonic() - started))
+                failed = [t for t in done if t.exception() is not None]
+                if running or failed:
+                    for t in failed:
+                        log.warning("%s/%s: an inline call failed, leaving it open: %r", workflow, case_id,
+                                    t.exception())
+                    return runs > 1
+                reason = f"read {res.suspended_on[0]}"
 
     async def run(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str,
                   budget: int = 0) -> tuple[InvokeResponse, list[tuple]]:

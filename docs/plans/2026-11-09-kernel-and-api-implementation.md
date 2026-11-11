@@ -874,7 +874,9 @@ Spec: section 7 phase 9, S5 and S6.
 
 ---
 
-## Phase 17. Retention and operations
+## Phase 17. Retention and operations, done (2026-11-11)
+
+Done. Runtime failover was taken out of scope by the user's decision (Task 17.3).
 
 Spec: section 7 phase 10.
 
@@ -906,17 +908,18 @@ Spec: section 7 phase 10.
 - [ ] **Step 4:** Run. Expected: PASS.
 - [ ] **Step 5:** Commit: `Audit export, child retention and ctx.first`.
 
-### Task 17.3: OpenTelemetry and failover
+### Task 17.3: OpenTelemetry spans
+
+Runtime failover is out of scope by the user's decision. There is no `runtimes` table, heartbeat, standby or takeover.
 
 **Files:**
 - Modify: `pyproject.toml` (optional extra `otel = ["opentelemetry-api>=1.27"]`), `runtime/invoker.py`, `runtime/effects.py`, `runtime/sealer.py` (spans named `invoke`, `admit`, `act`, `seal` when the API is importable)
-- Modify: `sql/tables.sql` (`runtimes(owner, heartbeat_at)`), `runtime/runtime.py`: a standby takes over when the active owner's heartbeat is older than `RuntimeConfig.failover` (default 30 s). Takeover runs `recover()` for that owner's reservations.
 
-- [ ] **Step 1:** Tests: `test_spans_emitted` (in-memory span exporter) and `test_standby_takes_over` (kill the active runtime, and the standby completes the case).
+- [ ] **Step 1:** Test: `test_spans_emitted` (in-memory span exporter).
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** `MZ_REQUIRED=1 uv run pytest -q`. Expected: PASS.
-- [ ] **Step 5:** Commit: `Tracing and runtime failover`. Mark phase 17 done.
+- [ ] **Step 5:** Commit: `Tracing spans for invoke, admit, act and seal`. Mark phase 17 done.
 
 ---
 
