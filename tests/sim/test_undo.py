@@ -10,6 +10,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.sdk import Ctx, EffectFailedError, EffectUndoneError, Revisit, Workflow, action, view
+from mz_agents.sdk.ctx import step_scope
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -335,8 +336,8 @@ def test_reached_again_after_undo_runs_the_step_fresh(sim: Simulation) -> None:
     sim.table(flags).update("s1", n=0)
     sim.settle()
     assert deciding(sim, "stepper", "s1") == "idle" and len(recalls(sim, "s1")) == 1
-    assert sim._query("SELECT count(*) FROM voided WHERE workflow = 'stepper.send' AND case_id LIKE 's1/%%'") \
-        == [(1,)]
+    assert sim._query("SELECT scope FROM voided WHERE workflow = 'stepper' AND case_id = 's1'") \
+        == [(step_scope(send, ["s1"]),)]
 
     sim.table(flags).update("s1", n=1)
     sim.settle()
@@ -344,8 +345,8 @@ def test_reached_again_after_undo_runs_the_step_fresh(sim: Simulation) -> None:
     first, second = ships(sim, "s1")
     assert first != second  # A new effect, so a new idempotency key.
     assert [a.text for a in sim.action(notify).calls() if a.order == "s1"] == ["sent"]
-    assert sorted(c for (c,) in sim._query("SELECT case_id FROM cases WHERE workflow = 'stepper.send' "
-                                            "AND case_id LIKE 's1/%%'"))[0].startswith("s1/send~1/")
+    assert sim._query("SELECT scope FROM reached WHERE workflow = 'stepper' AND case_id = 's1'") \
+        == [(step_scope(send, ["s1"], generation=1),)]
     assert sim._query("SELECT state FROM orphans WHERE args ->> 'order' = 's1'") == []
 
 

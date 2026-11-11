@@ -49,6 +49,7 @@ from psycopg.types.json import Jsonb
 
 from mz_agents.client import (
     APPROVAL_COLUMNS,
+    approval_request,
     Client,
     ApprovalRequest,
     CaseDescription,
@@ -74,7 +75,7 @@ from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import Action, Endpoint, StepFn, OutcomeUnknownError, PermanentError, RetryableError, Tool, View, Workflow
 from mz_agents.protocol.keys import row_id_text
 from mz_agents.sdk.jsonable import json_schema, to_json
-from mz_agents.sdk.ctx import step_case_id
+from mz_agents.sdk.ctx import step_scope
 from mz_agents.sdk.timescale import scaled
 from mz_agents.testing_local import LocalEffect, LocalRequest, LocalTable, LocalWorld, StepRun, check_stable, run_step
 
@@ -693,25 +694,32 @@ class Simulation:
             time.sleep(0.02)
 
     def output(self, workflow: Workflow | str, case_id: str, step: StepFn[Any] | None = None, *args: Any,
-               key: Any = None) -> Any:
+               key: Any = None, scope: str | None = None) -> Any:
         """What a case returned, as JSON, once it is sealed, else None. With
-        `step`, the case is the step child that `ctx.step(step, *args, key=key)`
-        starts from the case `case_id` of `workflow`:
+        `step`, what the step `ctx.step(step, *args, key=key)` of the case
+        returned once its scope is sealed. With `scope`, the sealed output of
+        that step or iteration of the case (`each:<name>:<index>` for an
+        iteration):
 
             assert sim.output(wf, "c1", choose, ticket) == {"kind": "refund", ...}
+            assert sim.output(wf, "c1", scope="each:turns:0") == 1
         """
         if step is not None:
-            workflow, case_id = step.derived_name, step_case_id(case_id, step, args, key)
-        rows = self._query("SELECT output FROM finished WHERE workflow = %s AND case_id = %s",
-                           [name_of(workflow), case_id])
+            scope = step_scope(step, args, key)
+        if scope is None:
+            rows = self._query("SELECT output FROM finished WHERE workflow = %s AND case_id = %s",
+                               [name_of(workflow), case_id])
+        else:
+            rows = self._query("SELECT output FROM seal_state WHERE workflow = %s AND case_id = %s AND scope = %s "
+                               "AND state = 'sealed'", [name_of(workflow), case_id, scope])
         return rows[0][0] if rows else None
 
     def approvals(self, queue: str | None = None) -> list[ApprovalRequest]:
         """The open approval requests, of every queue or of `queue`, ordered by case
         and name (as Client.approvals)."""
         where, params = ("", []) if queue is None else (" WHERE queue = %s", [queue])
-        rows = self._query(f"SELECT {APPROVAL_COLUMNS} FROM approvals{where} ORDER BY case_id, name", params)
-        return [ApprovalRequest(*r) for r in rows]
+        rows = self._query(f"SELECT {APPROVAL_COLUMNS} FROM approvals{where} ORDER BY case_id, scope, name", params)
+        return [approval_request(r) for r in rows]
 
     def respond(self, approval: ApprovalRequest | str, outcome: Response, *, approver: str = "sim",
                 note: str | None = None, edited: Any = None, shown: Any = None) -> None:

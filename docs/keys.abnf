@@ -12,7 +12,7 @@
 
 key              = row-key / input-key / result-key / child-result-key
                  / after-key / race-key / outcome-key
-                 / events-key / version-key / undoable-key
+                 / events-key / version-key / undoable-key / sealed-key
 
 ; One field of one row of a relation a workflow declares.
 row-key          = %s"row:" relation "/" row-id "/" field
@@ -43,6 +43,10 @@ version-key      = %s"version:" workflow "/" case-id
 ; A case's confirmed effects that declare an undo (ctx.undo).
 undoable-key     = %s"undoable:" workflow "/" case-id
 
+; The seal of a step or iteration of a case (protocol §6.4). The scope is one
+; component, so the "/" between nested scopes is escaped.
+sealed-key       = %s"sealed:" workflow "/" case-id "/" scope
+
 ; A relation as the manifest names it (for example "support.orders").
 relation         = component
 
@@ -54,6 +58,7 @@ field            = component
 workflow         = component
 case-id          = component
 name             = component
+scope            = component
 
 ; A non-empty, escaped component: any character except "%", "/" and "|", or one
 ; of the three escapes. Escapes are uppercase.

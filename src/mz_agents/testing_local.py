@@ -1,7 +1,7 @@
 """Running workflow code in memory, with no engine: `run_step` and `check_stable`.
 
 `run_step` runs a step or a whole body once against rows and answers you give it, and reports what it
-declares and what it waits on. Steps, iterations and children it reaches run in memory too.
+declares and what it waits on. Steps and iterations run inline, and children it reaches run in memory too.
 
     run = run_step(choose, evidence,
                    rows={payments: {"o-1": Payment(open_chargeback=False)},
@@ -32,11 +32,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_agents.protocol.keys import SINGLE_ROW_ID, parse_key, result_key, row_id_text
-from mz_agents.protocol.models import Call, InvokeResponse, LogEntry, ModelCallRequest
+from mz_agents.protocol.keys import SINGLE_ROW_ID, parse_key, result_key, row_id_text, sealed_key
+from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeResponse, LogEntry, ModelCallRequest
 from mz_agents.protocol.rounds import invoke_rounds, run_sync
 from mz_agents.runtime.models import prompt_text
-from mz_agents.sdk.ctx import Decision, ms_of, step_case_id
+from mz_agents.sdk.ctx import Decision, ms_of
 from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
 from mz_agents.sdk.endpoint import Endpoint
 from mz_agents.sdk.errors import UsageError
@@ -47,7 +47,7 @@ ROOT_CASE = "case"  # The case ID a run gets unless `case_id=` names one.
 MAX_ROUNDS = 64  # `needs` rounds of one invocation.
 MAX_ANSWERS = 256  # Invocations of one case in one pass, each after answering what the previous one asked.
 MAX_PASSES = 32  # check_stable passes, each after the effects the previous one declared happened.
-MAX_DEPTH = 16  # Nesting of steps, iterations and children.
+MAX_DEPTH = 16  # Nesting of children.
 _ABSENT = object()
 _NONE = object()
 
@@ -187,6 +187,22 @@ class StepRun:
         return [e.args for e in self.effects if e.action == name]
 
 
+@dataclass
+class _Parts:
+    """What a run declares and awaits, the sealed steps and iterations it reaches included."""
+
+    effects: list[Effect]
+    children: list[Child]
+    approvals: list[Approval]
+    calls: list[Call]
+    reads: list[Any]
+
+
+def _under(scope: str | None, outer: str) -> bool:
+    """Whether `scope` is the scope `outer` or one inside it."""
+    return scope is not None and (scope == outer or scope.startswith(outer + "/"))
+
+
 def _name(key: Any) -> Any:
     return key.name if isinstance(key, (Action, Tool, Workflow, StepFn)) else key
 
@@ -206,8 +222,7 @@ def _endpoint_for(wf: Workflow, views: Sequence[View[Any]], keys: Sequence[Any])
     if len(served) == 1:
         return served[0]
     decls = [*found, *keys]
-    workflows = list(dict.fromkeys([wf, *(d for d in decls if isinstance(d, Workflow) and d._derived is None
-                                          and d.name != wf.name)]))
+    workflows = list(dict.fromkeys([wf, *(d for d in decls if isinstance(d, Workflow) and d.name != wf.name)]))
     actions: list[Action[Any, Any]] = []
     todo = [d for d in decls if isinstance(d, Action)]
     while todo:
@@ -247,6 +262,10 @@ class _Memory:
         self.outcomes: dict[str, dict[str, Any]] = {}  # effect ID -> outcome: value.
         self.confirmed: list[str] = []  # Effect IDs, oldest confirmed first.
         self.sealed: dict[tuple[str, str], dict[str, Any]] = {}  # Children that finished: result:case: values.
+        # Steps and iterations that ended: (workflow, case, scope) -> the sealed: value, and the run that ended it.
+        self.seals: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.sealed_by: dict[tuple[str, str, str], InvokeResponse] = {}
+        self.stand_ins: dict[tuple[str, str], Workflow] = {}  # Cases run by a stand-in workflow (one step alone).
         self.failed: dict[tuple[str, str], dict[str, Any]] = {}  # Children whose run failed this pass.
         self.timers: dict[str, int] = {}
         self.races: dict[str, str] = {}
@@ -289,13 +308,15 @@ class _Memory:
             return _ABSENT
         if p.prefix == "undoable:":
             return self.undoable(c[0], c[1])
+        if p.prefix == "sealed:":
+            return self.seals.get((c[0], c[1], c[2]), _ABSENT)
         return _ABSENT
 
     def undoable(self, workflow: str, case_id: str) -> Any:
         """The confirmed effects with an undo that the case, or a step or iteration it reaches,
         declares, newest confirmed first."""
-        mine = {e.effect_id: e for (w, c), res in self.reached((workflow, case_id))
-                if (w, c) == (workflow, case_id) or c.startswith(case_id + "/") for e in res.effects}
+        res = self.last.get((workflow, case_id))
+        mine = {} if res is None else {e.effect_id: e for e in self.parts((workflow, case_id), res).effects}
         out = []
         for eid in reversed(self.confirmed):
             e = mine.get(eid)
@@ -326,7 +347,8 @@ class _Memory:
             warm = self.warm.get(case, [])
             known = self.fetch(warm)
             _, res = run_sync(invoke_rounds(
-                lambda req: handle_invoke(self.endpoint, req), self.fetch, workflow=workflow, case_id=case_id,
+                lambda req: handle_invoke(self.endpoint, req, self.stand_ins.get(case)), self.fetch,
+                workflow=workflow, case_id=case_id,
                 code_version=self.endpoint.code_version, reason="local", read_at=self.now, values=known,
                 absent=[k for k in warm if k not in known], models=self.models, max_rounds=MAX_ROUNDS))
             for r in res.reads:
@@ -337,6 +359,9 @@ class _Memory:
             self.warm[case] = [r.key for r in res.reads]
             for c in res.calls:
                 self.calls.setdefault(c.fingerprint, c)
+            for d in res.scopes_done:  # Sealed at once: nothing changes in memory between runs.
+                self.seals[(workflow, case_id, d.scope)] = {"status": "done", "output": d.output, "input": d.input}
+                self.sealed_by[(workflow, case_id, d.scope)] = res
             if res.status == "failed" or not self.answer(case, res, depth):
                 break
         assert res is not None
@@ -366,7 +391,7 @@ class _Memory:
                 continue
             self.inputs[ref] = child.input
             wf = self.endpoint.workflow(child.workflow)
-            if wf is not None and wf._derived is None and child.workflow in self.answers:
+            if wf is not None and child.workflow in self.answers:
                 self.sealed[ref] = {"status": "done", "output": to_json(self.answers[child.workflow]),
                                     "error": None, "input": child.input}
                 progressed = True
@@ -434,9 +459,36 @@ class _Memory:
         if compensates is not None and compensates in self.outcomes:
             self.outcomes[compensates] = {**self.outcomes[compensates], "state": "compensated"}
 
-    def reached(self, root: tuple[str, str]) -> list[tuple[tuple[str, str], InvokeResponse]]:
-        """`root` and the cases its last run declares, and theirs, each by its last run, children first."""
-        out: list[tuple[tuple[str, str], InvokeResponse]] = []
+    def parts(self, case: tuple[str, str], res: InvokeResponse) -> _Parts:
+        """What a run of `case` declares and awaits, with what the sealed steps and iterations it
+        reaches declared and awaited in the runs that ended them. A sealed scope's declarations come
+        before those of the scopes that reach it and of the run itself, so an iteration's come
+        before the next iteration's."""
+        out = _Parts(list(res.effects), list(res.children), list(res.approvals), list(res.calls), list(res.reads))
+        seen: set[str] = set()
+        todo = [r.key for r in res.reads if r.key.startswith("sealed:")]
+        while todo:
+            scope = parse_key(todo.pop()).components[2]
+            seal = self.seals.get((*case, scope))
+            if scope in seen or seal is None or seal["status"] != "done":
+                continue
+            seen.add(scope)
+            src = self.sealed_by[(*case, scope)]
+            out.effects[:0] = [e for e in src.effects if _under(e.scope, scope)]
+            out.children[:0] = [c for c in src.children if _under(c.scope, scope)]
+            out.approvals[:0] = [a for a in src.approvals if _under(a.scope, scope)]
+            out.calls[:0] = [c for c in src.calls if _under(c.scope, scope)]
+            inner = [r for r in src.reads if _under(r.scope, scope)]
+            out.reads[:0] = inner
+            todo += [r.key for r in inner if r.key.startswith("sealed:")]
+            if prev := (seal.get("input") or {}).get("prev"):
+                todo.append(sealed_key(case[0], case[1], prev))
+        return out
+
+    def reached(self, root: tuple[str, str]) -> list[tuple[tuple[str, str], _Parts]]:
+        """`root` and the cases its last run declares, and theirs, each by its last run with the steps and
+        iterations it reaches, children first."""
+        out: list[tuple[tuple[str, str], _Parts]] = []
         seen: set[tuple[str, str]] = set()
 
         def visit(case: tuple[str, str]) -> None:
@@ -444,9 +496,10 @@ class _Memory:
             if case in seen or res is None:
                 return
             seen.add(case)
-            for c in res.children:
+            parts = self.parts(case, res)
+            for c in parts.children:
                 visit((c.workflow, c.case_id))
-            out.append((case, res))
+            out.append((case, parts))
 
         visit(root)
         return out
@@ -501,20 +554,32 @@ def _setup(fn: Workflow | StepFn[Any], args: tuple[Any, ...], *, rows: Rows, ans
         raise TypeError(f"pass a Workflow (to run its body) or a @wf.step function, not {fn!r}")
     world = rows if isinstance(rows, LocalWorld) else LocalWorld(rows)
     if endpoint is None:
-        endpoint = _endpoint_for(wf.origin, world.views, [*answers, *apply_keys])
+        endpoint = _endpoint_for(wf, world.views, [*answers, *apply_keys])
     t = ms_of(now if now is not None else datetime.now(UTC))
-    root_wf = wf.origin
-    mem = _Memory(endpoint, world, answers, events, t, model_aliases, (root_wf.name, case_id), effects_answered)
+    case = (wf.name, case_id)
+    mem = _Memory(endpoint, world, answers, events, t, model_aliases, case, effects_answered)
     if isinstance(fn, StepFn):
-        case = (fn.derived_name, step_case_id(case_id, fn, args))
-        mem.inputs[case] = {"args": [to_json(a) for a in args]}
+        mem.stand_ins[case] = _stand_in(fn, args)
+        mem.inputs[case] = None
+    elif wf.cases is not None:
+        world.table(wf.cases).insert(args[0], key=case_id)
     else:
-        case = (wf.name, case_id)
-        if wf.cases is not None:
-            world.table(wf.cases).insert(args[0], key=case_id)
-        else:
-            mem.inputs[case] = to_json(args[0])
+        mem.inputs[case] = to_json(args[0])
     return mem, case
+
+
+def _stand_in(step: StepFn[Any], args: tuple[Any, ...]) -> Workflow:
+    """A workflow of the step's workflow's name whose body runs only `ctx.step(step, *args)` and
+    returns what it returns, for running one step alone."""
+    wf = step.workflow
+    stand_in = Workflow(wf.name, children=wf._children)
+    stand_in._origin = wf
+
+    @stand_in.run
+    async def body(ctx: Any, inp: Any) -> Any:
+        return await ctx.step(step, *args)
+
+    return stand_in
 
 
 def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows = {}, answers: Mapping[Any, Any] = {},
@@ -541,7 +606,8 @@ def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows = {}, answers: M
 
     An answer that is an exception is an error result: the model or tool call raises, the effect fails.
     A callable answer is called with the prompt text (a model) or the args (a tool) for the answer.
-    Steps and iterations always run in memory, on the same rows and answers. What no answer covers
+    Steps and iterations run inline, on the same rows and answers, and one that ends is sealed at once,
+    so a later run of the case reuses its result. What no answer covers
     stays unanswered, and the run is "pending" there. `events` maps an event name to its payloads, for
     `ctx.events` and `ctx.signal`. `now` is `ctx.now` (default: the wall clock). Timers and timeouts fire
     only when their deadline is at or before `now`.
@@ -553,7 +619,7 @@ def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows = {}, answers: M
     as keys of `answers`.
 
     Raises TypeError for something other than a Workflow or a step, and RuntimeError when the code reads
-    more than MAX_ROUNDS rounds of keys or nests more than MAX_DEPTH steps."""
+    more than MAX_ROUNDS rounds of keys or nests more than MAX_DEPTH children."""
     mem, case = _setup(fn, args, rows=rows, answers=answers, events=events, now=now, endpoint=endpoint,
                        case_id=case_id, model_aliases=model_aliases, effects_answered=True)
     mem.run(*case)
@@ -577,9 +643,10 @@ def _describe(mem: _Memory, decl: tuple[str, str], effects: Mapping[str, LocalEf
     return f"child {ident}"
 
 
-def _declarations(mem: _Memory, res: InvokeResponse) -> dict[tuple[str, str], None]:
-    """What a run declares and awaits, in order: effects, approvals, awaited model and tool calls, and
-    children."""
+def _declarations(mem: _Memory, case: tuple[str, str], run: InvokeResponse) -> dict[tuple[str, str], None]:
+    """What a run declares and awaits, the sealed steps and iterations it reaches included, in order:
+    effects, approvals, awaited model and tool calls, and children."""
+    res = mem.parts(case, run)
     out: dict[tuple[str, str], None] = {}
     for e in res.effects:
         out[("effect", e.effect_id)] = None
@@ -636,7 +703,7 @@ def check_stable(wf: Workflow, input: Any, world: Rows, answers: Mapping[Any, An
                 after = f" once {', '.join(happened)} happened" if happened else ""
                 raise AssertionError(f"check_stable: {label} fails{after}: "
                                      f"{'' if err is None else f'{err.type}: {err.message}'}")
-            now_decl = _declarations(mem, res)
+            now_decl = _declarations(mem, cell, res)
             for d in before.get(cell, {}):
                 if d not in now_decl:
                     changed = [k for k, v in mem.read_values[cell].items()

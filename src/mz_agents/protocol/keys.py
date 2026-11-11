@@ -25,6 +25,7 @@ PREFIXES = (
     "events:",
     "version:",
     "undoable:",
+    "sealed:",
 )
 
 # The number of components each prefix takes.
@@ -39,6 +40,7 @@ _ARITY = {
     "events:": 3,
     "version:": 2,
     "undoable:": 2,
+    "sealed:": 3,
 }
 
 # Keys whose reads carry `fire_at`. `race:` reads also carry `ref`.
@@ -135,6 +137,11 @@ def version_key(workflow: str, case_id: str) -> str:
 def undoable_key(workflow: str, case_id: str) -> str:
     """The key `ctx.undo()` reads: the case's confirmed effects that declare an undo."""
     return _build("undoable:", workflow, case_id)
+
+
+def sealed_key(workflow: str, case_id: str, scope: str) -> str:
+    """The key of a step or iteration's seal: its output and input once its scope is sealed."""
+    return _build("sealed:", workflow, case_id, scope)
 
 
 @dataclass(frozen=True)

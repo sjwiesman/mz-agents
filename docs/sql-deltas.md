@@ -5,7 +5,7 @@ Baseline: the Notion doc "Durable Workflows as SQL", vendored verbatim as
 unchanged into Materialize v26.47.0.
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status. All of D1–D9 are **done** in `src/mz_agents/runtime/sql/`
+change has a status. All of D1–D17 are **done** in `src/mz_agents/runtime/sql/`
 (tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
@@ -378,3 +378,52 @@ names, is a CTE or subquery of its reader. Nothing it computes changes.
   (`valid_responses`).
 - The maintenance delete of superseded results is its own query, so
   `stale_results` and its index are gone.
+
+### D17. Steps and iterations are sealed scopes in one cell (done)
+
+A step and an iteration of `ctx.each` run inline, in their case's own runs, as a
+*scope* of the case (protocol §5.5). They are no longer cases of derived
+workflows: `derived_workflows`, the `step` seal scope and the derived arms of
+`assigned_version` and `undoable:` are gone.
+
+- **Tagged rows.** `intents.scope` names the step or iteration a read, effect or
+  child was made in, SQL NULL for the body itself. A run records each scope that
+  ended in it as an intent of kind `scope`, with `{output, input}`. No run-level
+  column carries a step.
+- **Scope seals.** `sealable` has a second arm: a scope that ended in the latest
+  run, done or pending, of a settled case that is not finished, not sealed yet,
+  whose reads made in it and in the scopes under it are still current. An
+  iteration also waits for the seal of the iteration before it (`input ->>
+  'prev'`). The Sealer reserves, rechecks and seals per `(case, scope)`, and the
+  `due` exclusion applies to case seals only. `finished` is case seals only.
+- **`sealed:<wf>/<case>/<scope>`** is an arm of `current_base` from
+  `seal_state`: `{status, output, input}`, with status `voided` once an
+  automatic undo voided the seal.
+- **Reads of sealed scopes stop counting.** `live_intents` leaves out every
+  intent of the latest run made in a sealed scope or one under it, so `rollback`,
+  timers, races, `open_calls` and `approvals` ignore them.
+- **Reaching.** `owning_runs` lists the runs whose declarations a case owns:
+  its newest run, and while that one is not done, every run since its newest
+  done run, all but a newest run that did not fail `held`. The recursive
+  `reached` view lists the sealed scopes a case reaches: one whose `sealed:` key
+  an owning run read, one whose key the run that sealed a reached scope read
+  inside it, and the `prev` of a reached iteration. A voided seal is never
+  reached. Both views are indexed: `reached` is recursive and feeds
+  `declarations`, `live_intents` and through them `cases` and `current`, and
+  computing it once instead of inside each of those indexes' dataflows keeps a
+  hop as fast as without scopes.
+- **Declarations through scopes.** `declarations` adds, for every reached scope,
+  the effects and children the run that sealed it declared inside it, with
+  `via`, the scope the reach starts from. `live_intents` adds those effects as
+  `fixed` rows, which `valid_intents` keeps whatever happened to the run that
+  sealed them, so the gate keeps admitting them. A scope no owning run reaches is
+  unreached, and what it declared is orphaned, undone or revisited exactly as an
+  omitted effect of the body is.
+- **`voided`** is `(workflow, case_id, scope)`: a sealed scope that, in the run
+  that sealed it or in a sealed scope under it, declared an effect an `undo:` or
+  `revisit:` case compensated.
+- **Undo order.** `effect_declarers` drops `root`. Two orphans are related when
+  one case declared both.
+- **Retention.** `stale_runs` keeps a run that sealed a scope, and a run since
+  the newest done run that reads a `sealed:` key no newer run reads. Maintenance
+  never deletes reads of `sealed:` keys. `approvals` gains `scope`.

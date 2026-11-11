@@ -122,20 +122,20 @@ class Registry:
         return wf.check is not None or wf.revisit is not None or wf.undo is not None
 
     def single_versions(self) -> dict[str, str]:
-        """Each workflow a user declared (not derived, check, revisit or undo) that exactly one endpoint
+        """Each workflow a user declared (not a check, revisit or undo workflow) that exactly one endpoint
         serves, with that endpoint's code version."""
         served: dict[str, list[str]] = {}
         for c in self.clients:
             if c.manifest is None:
                 continue
             for w in c.manifest.workflows:
-                if w.derived is None and not self._serves_effects(w):
+                if not self._serves_effects(w):
                     served.setdefault(w.name, []).append(c.manifest.code_version)
         return {w: vs[0] for w, vs in served.items() if len(vs) == 1}
 
     def workflow(self, name: str) -> WorkflowDecl:
         """The declaration from the first manifest that has the workflow. Assumes every code version declares
-        the same steps, as EngineSchema.from_manifests requires."""
+        the same case source, as EngineSchema.from_manifests requires."""
         for m in self.manifests:
             if (w := m.workflow(name)) is not None:
                 return w

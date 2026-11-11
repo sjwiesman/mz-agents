@@ -1,5 +1,5 @@
 """One body per workflow through the real engine and runtime: returning seals the
-case, steps are settled child cases, and each iteration of `ctx.each` is one.
+case, and steps and iterations of `ctx.each` are sealed scopes of the case's runs.
 
 One Simulation serves the module, and each test uses its own workflows and case
 IDs.
@@ -90,7 +90,7 @@ stepper = Workflow("stepper")
 
 @stepper.step
 async def pick(ctx: Ctx, n: int) -> int:
-    await ctx.act(mark, Mark(id=ctx.key))
+    await ctx.act(mark, Mark(id=f"{ctx.key}/{n}"))
     return n
 
 
@@ -134,7 +134,7 @@ async def chat_body(ctx: Ctx, inp: dict) -> int:
     async for it in turns:
         order = ctx.get(orders, it.item["order"])
         reply = await ctx.model(f"answer {it.item['text']} for a total of {order.total}")
-        ctx.act(mail, Mail(id=ctx.key, body=reply))
+        ctx.act(mail, Mail(id=f"{ctx.key}/{it.index}", body=reply))
         it.state = it.state + 1
     ctx.get(gates, inp["gate"])
     return turns.state
@@ -196,9 +196,16 @@ def test_return_seals_case(sim: Simulation) -> None:
     assert sim.result(sealer, "r1").output == "done 1"
 
 
-def cases_of(sim: Simulation, workflow: str, prefix: str) -> list[str]:
-    return [r[0] for r in sim._query("SELECT case_id FROM cases WHERE workflow = %s AND case_id LIKE %s "
-                                     "ORDER BY case_id", [workflow, prefix + "%"])]
+def sealed(sim: Simulation, workflow: str, case_id: str, prefix: str) -> list[str]:
+    """The sealed steps and iterations of a case whose scope starts with `prefix`."""
+    return [r[0] for r in sim._query("SELECT scope FROM seal_state WHERE workflow = %s AND case_id = %s "
+                                     "AND state = 'sealed' AND scope LIKE %s ORDER BY scope",
+                                     [workflow, case_id, prefix + "%"])]
+
+
+def reached(sim: Simulation, workflow: str, case_id: str) -> list[str]:
+    return [r[0] for r in sim._query("SELECT scope FROM reached WHERE workflow = %s AND case_id = %s "
+                                     "ORDER BY scope", [workflow, case_id])]
 
 
 def orphaned(sim: Simulation) -> set[str]:
@@ -211,14 +218,13 @@ def test_step_fixed_once_returned(sim: Simulation) -> None:
     sim.settle()
     assert sim.output(fixed, "x1", assess, "x1") == "verdict"
     asked = [r for r in sim.model.calls() if "assess" in str(r.messages)]
-    child = cases_of(sim, "fixed.assess", "x1/")
-    assert len(asked) == 1 and len(child) == 1
-    before = runs(sim, "fixed.assess", child[0])
+    assert len(asked) == 1 and len(sealed(sim, "fixed", "x1", "step:assess:")) == 1
+    before = runs(sim, "fixed", "x1")
 
     sim.table(flags).update("x1", n=2)  # A read inside the step changes after it returned.
     sim.settle()
     assert [r for r in sim.model.calls() if "assess" in str(r.messages)] == asked
-    assert runs(sim, "fixed.assess", child[0]) == before
+    assert runs(sim, "fixed", "x1") == before  # Its reads no longer count: nothing runs again.
     sim.table(gates).insert({"id": "x1", "open": True})
     assert sim.case(fixed, "x1").result(WAIT).output == "verdict"
 
@@ -227,17 +233,17 @@ def test_step_identity(sim: Simulation) -> None:
     sim.table(flags).insert({"id": "i1", "n": 1})
     sim.start(stepper, "i1", {"flag": "i1", "gate": "i1"})
     sim.settle()
-    (first,) = cases_of(sim, "stepper.pick", "i1/")  # Equal args: one child case.
+    (first,) = sealed(sim, "stepper", "i1", "step:pick:")  # Equal args: one scope.
 
-    sim.table(flags).update("i1", n=2)  # No key, new args: a second case.
+    sim.table(flags).update("i1", n=2)  # No key, new args: a second scope.
     sim.settle()
-    assert len(cases_of(sim, "stepper.pick", "i1/")) == 2
-    assert first not in orphaned(sim)  # Held while the body is still deciding.
+    (second,) = set(sealed(sim, "stepper", "i1", "step:pick:")) - {first}
+    assert reached(sim, "stepper", "i1") == sorted([first, second])  # The waiting run holds the first.
+    assert "i1/1" not in orphaned(sim)
     sim.table(gates).insert({"id": "i1", "open": True})
     assert sim.case(stepper, "i1").result(WAIT).output == 4
-    (second,) = cases_of(sim, "stepper.pick", "i1/")  # The first is unreached.
-    assert second != first
-    assert first in orphaned(sim) and second not in orphaned(sim)
+    assert reached(sim, "stepper", "i1") == [second]  # The first is unreached.
+    assert "i1/1" in orphaned(sim) and "i1/2" not in orphaned(sim)
 
     sim.table(flags).insert({"id": "i2", "n": 1})
     sim.start(stepper, "i2", {"flag": "i2", "gate": "i2", "keyed": True})
@@ -274,7 +280,10 @@ def test_two_runtimes_agree_on_each_latest_run(mz: str) -> None:
         assert [two.case(stepper, f"d{i}").result(WAIT).output for i in range(3)] == [0, 2, 4]
         assert two._query("SELECT workflow, case_id FROM latest GROUP BY workflow, case_id "
                           "HAVING count(*) > 1") == []
-        assert two._query("SELECT count(*) FROM finished WHERE workflow = 'stepper.pick'") == [(3,)]
+        assert two._query("SELECT count(*) FROM finished WHERE workflow = 'stepper'") == [(3,)]
+        # Each scope a runtime sealed is sealed by one run.
+        assert two._query("SELECT case_id, scope FROM seals WHERE workflow = 'stepper' AND state = 'sealed' "
+                          "GROUP BY case_id, scope HAVING count(DISTINCT run_id) > 1") == []
 
 
 def test_each_settles_iterations(sim: Simulation) -> None:
@@ -286,7 +295,7 @@ def test_each_settles_iterations(sim: Simulation) -> None:
     def asked(text: str) -> int:
         return len([r for r in sim.model.calls() if f"answer {text}" in str(r.messages)])
 
-    assert asked("hi") == 1 and sim.output("chat.each", "e1/turns/0") == 1
+    assert asked("hi") == 1 and sim.output(chat, "e1", scope="each:turns:0") == 1
     sim.table(orders).update("e1", total=20)  # Read by turn 0, which is settled.
     sim.send(chat, "e1", "message", {"text": "bye", "order": "e1"})
     sim.settle()
@@ -294,11 +303,12 @@ def test_each_settles_iterations(sim: Simulation) -> None:
     sim.table(gates).insert({"id": "e1", "open": True})
     assert sim.case(chat, "e1").result(WAIT).output == 2
     sim.settle()
-    assert sorted(m.id for m in sim.action(mail).applied()) == ["e1/turns/0", "e1/turns/1"]
+    assert sorted(m.id for m in sim.action(mail).applied()) == ["e1/0", "e1/1"]
 
-    # An iteration records only what its loop body read: not the events the loop runs over.
+    # An iteration's reads are only what its loop body read: not the events the loop runs over.
     reads = sim._query("SELECT i.key FROM intents i JOIN runs r USING (run_id) "
-                       "WHERE r.workflow = 'chat.each' AND r.case_id LIKE 'e1/%%' AND i.kind = 'read'")
+                       "WHERE r.workflow = 'chat' AND r.case_id = 'e1' AND i.kind = 'read' "
+                       "AND i.scope LIKE 'each:turns:%%'")
     assert reads and not [k for (k,) in reads if k.startswith("events:")]
 
 
@@ -380,7 +390,7 @@ def test_a_run_that_cannot_see_its_case_waits_for_its_input(sim: Simulation) -> 
 
     assert sim.start(echo, "v1", {"v": 1}).result(WAIT).output == {"v": 1}
     assert sim._query("SELECT DISTINCT i.val -> 'input' FROM intents i JOIN runs r USING (run_id) "
-                      "WHERE r.workflow = 'echo' AND r.case_id = 'v1' AND i.kind = 'child'") == [({"args": [{"v": 1}]},)]
+                      "WHERE r.workflow = 'echo' AND r.case_id = 'v1' AND i.kind = 'scope'") == [({"args": [{"v": 1}]},)]
 
 
 def test_a_case_started_without_input_runs_on_none(sim: Simulation) -> None:

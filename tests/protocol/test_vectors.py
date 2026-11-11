@@ -10,6 +10,8 @@ import pytest
 from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
 from mz_agents.protocol.identity import (
     approval_fingerprint,
+    each_chain,
+    each_seed,
     call_fingerprint,
     effect_id,
     effect_key,
@@ -54,7 +56,7 @@ def test_identity_hash(v: dict) -> None:
 @pytest.mark.parametrize("v", V["model_call_fingerprint"] + V["tool_call_fingerprint"], ids=lambda v: v["fingerprint"])
 def test_call_fingerprints(v: dict) -> None:
     model = ModelCallRequest if v["request"]["kind"] == "model" else ToolCallRequest
-    assert call_fingerprint(v["workflow"], v["case"], model.model_validate(v["request"])) == v["fingerprint"]
+    assert call_fingerprint(v["workflow"], v["case"], model.model_validate(v["request"]), v["scope"]) == v["fingerprint"]
 
 
 def test_fresh_for_is_not_identity() -> None:
@@ -64,7 +66,7 @@ def test_fresh_for_is_not_identity() -> None:
 
 @pytest.mark.parametrize("v", V["keyed_call_fingerprint"], ids=lambda v: v["fingerprint"])
 def test_keyed_call_fingerprints(v: dict) -> None:
-    assert keyed_call_fingerprint(v["workflow"], v["case"], v["key"]) == v["fingerprint"]
+    assert keyed_call_fingerprint(v["workflow"], v["case"], v["key"], v["scope"]) == v["fingerprint"]
 
 
 @pytest.mark.parametrize("v", V["step_args_hash"], ids=lambda v: v["hash"])
@@ -72,9 +74,23 @@ def test_step_args_hashes(v: dict) -> None:
     assert step_args_hash(v["args"]) == v["hash"]
 
 
+@pytest.mark.parametrize("v", V["each_chain"], ids=lambda v: v["seed"])
+def test_each_chains(v: dict) -> None:
+    chain = each_seed(v["input"], v["init"])
+    assert chain == v["seed"]
+    for item, want in zip(v["items"], v["chains"], strict=True):
+        chain = each_chain(chain, item)
+        assert chain == want
+
+
+def test_a_scope_changes_identity() -> None:
+    calls = V["model_call_fingerprint"]
+    assert len({c["fingerprint"] for c in calls if c["case"] == "case-3" and c["request"]["salt"] is None}) == 3
+
+
 @pytest.mark.parametrize("v", V["approval_fingerprint"], ids=lambda v: v["fingerprint"])
 def test_approval_fingerprints(v: dict) -> None:
-    got = approval_fingerprint(v["workflow"], v["case"], v["name"], v["material"])
+    got = approval_fingerprint(v["workflow"], v["case"], v["name"], v["material"], v["scope"])
     assert got == v["fingerprint"]
 
 
@@ -118,7 +134,7 @@ def test_row_id_text(v: dict) -> None:
 
 
 def test_escape_vector_round_trips() -> None:
-    (row,) = [v for v in V["keys"] if "%" in v["key"]]
+    (row,) = [v for v in V["keys"] if v["kind"] == "row" and "%" in v["key"]]
     assert unescape(row["key"].split("/")[1]) == "o/3|x%y"
 
 

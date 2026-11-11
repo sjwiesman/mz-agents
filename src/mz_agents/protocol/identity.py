@@ -13,40 +13,60 @@ from mz_agents.protocol.canonical import canonical, identity_hash
 from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
 
 
-def call_fingerprint(workflow: str, case_id: str, request: ModelCallRequest | ToolCallRequest) -> str:
+def _where(workflow: str, case_id: str, scope: str | None) -> dict[str, Any]:
+    """The part of an identity that places it in a case, and in a step or iteration of it when `scope` is
+    set. An unscoped identity hashes no `scope` member."""
+    doc: dict[str, Any] = {"workflow": workflow, "case": case_id}
+    if scope is not None:
+        doc["scope"] = scope
+    return doc
+
+
+def call_fingerprint(workflow: str, case_id: str, request: ModelCallRequest | ToolCallRequest,
+                     scope: str | None = None) -> str:
     """Fingerprint of a model or tool call, which is also its `result:` key component.
 
     Hashes the request with every field present (defaults included), minus `fresh_for_ms`, which only sets
-    the answer's expiry. Calls are scoped to a case: two runs of one case making the same request share one
-    answer."""
+    the answer's expiry. Calls are scoped to a case, and to the step or iteration `scope` that makes them:
+    two runs of one case making the same request there share one answer."""
     doc = request.model_dump(mode="json")
     doc.pop("fresh_for_ms", None)
-    return identity_hash("call", {"workflow": workflow, "case": case_id, "request": doc})
+    return identity_hash("call", {**_where(workflow, case_id, scope), "request": doc})
 
 
-def keyed_call_fingerprint(workflow: str, case_id: str, key: str) -> str:
-    """Fingerprint of a call made with `key=`: (workflow, case, key) only, so a
+def keyed_call_fingerprint(workflow: str, case_id: str, key: str, scope: str | None = None) -> str:
+    """Fingerprint of a call made with `key=`: (workflow, case, scope, key) only, so a
     changed request keeps the identity and its recorded answer. The call also
     carries its request's call_fingerprint as `digest`, which tells the SDK the
     request changed."""
-    return identity_hash("keyed_call", {"workflow": workflow, "case": case_id, "key": key})
+    return identity_hash("keyed_call", {**_where(workflow, case_id, scope), "key": key})
 
 
 def step_args_hash(args: Any) -> str:
-    """The case ID component of a step called without `key=`: the first 16 hex
+    """The label of a step called without `key=`, in its scope `step:<fn>:<label>`: the first 16 hex
     characters of H("step", args), where `args` is the JSON list of its args."""
     return identity_hash("step", args)[:16]
 
 
-def approval_fingerprint(workflow: str, case_id: str, name: str, material: Any) -> str:
-    """Fingerprint of an approval request: (workflow, case, name) plus `material` only.
+def each_chain(prev: str, item: Any) -> str:
+    """The chain digest of an iteration of `ctx.each`: H("each", [prev, item]), where `prev` is the
+    previous iteration's chain, or for iteration 0 `each_seed`. An iteration's seal holds it, so a sealed
+    iteration is reused only while every item up to it, and the loop's start, are unchanged."""
+    return identity_hash("each", [prev, item])
+
+
+def each_seed(body_input: Any, init: Any) -> str:
+    """The chain before iteration 0: H("each_seed", [input, init]) over the body's input and the loop's
+    initial state, as JSON."""
+    return identity_hash("each_seed", [body_input, init])
+
+
+def approval_fingerprint(workflow: str, case_id: str, name: str, material: Any, scope: str | None = None) -> str:
+    """Fingerprint of an approval request: (workflow, case, scope, name) plus `material` only.
 
     `material` comes from material_of. The rest of `show` is not part of the identity, so a re-run that only
     rewords it keeps the fingerprint and any answer already given still counts."""
-    return identity_hash(
-        "approval",
-        {"workflow": workflow, "case": case_id, "name": name, "material": material},
-    )
+    return identity_hash("approval", {**_where(workflow, case_id, scope), "name": name, "material": material})
 
 
 def material_of(show: Any, fields: Sequence[str] | None) -> Any:

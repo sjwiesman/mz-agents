@@ -34,26 +34,25 @@ CREATE INDEX key_holders_action_key ON key_holders (action, key);
 
 -- The newest seal row per (case, scope). A `sealed` row is final: no later
 -- row of any runtime replaces it. Other rows written at the same time are
--- ordered by how far along their state is. Scope '' is a case seal, `step`
--- the seal of a case of a derived workflow, `timer:<key>` a deadline.
+-- ordered by how far along their state is, then by run. Scope '' is a case
+-- seal, `step:...` and `each:...` the seal of a step or iteration (nested
+-- ones joined by `/`), `timer:<key>` a deadline.
 CREATE VIEW seal_state AS
 SELECT DISTINCT ON (workflow, case_id, scope) *
 FROM seals
-ORDER BY workflow, case_id, scope, state = 'sealed' DESC, at DESC, CASE state WHEN 'reserved' THEN 0 ELSE 1 END DESC;
+ORDER BY workflow, case_id, scope, state = 'sealed' DESC, at DESC, CASE state WHEN 'reserved' THEN 0 ELSE 1 END DESC,
+         run_id DESC;
 
 CREATE INDEX seal_state_case ON seal_state (workflow, case_id);
 
--- A case is finished once its case or step seal is sealed: it never runs
--- again, and its reads stop counting. The seal holds the case's result, the
--- output of the run that finished it, and the input it ran on. A case seal
--- (scope '') is permanent: the case exists whatever its sources say. A step
--- seal (scope `step`) holds only while some live case declares the child,
--- held declarations included. Once none does, the child leaves `cases`, and
--- its effects are orphans.
+-- A case is finished once its case seal is sealed: it never runs again, its
+-- reads stop counting, and it exists whatever its sources say. The seal holds
+-- the case's result, the output of the run that finished it, and the input it
+-- ran on.
 CREATE VIEW finished AS
-SELECT workflow, case_id, scope, run_id, output, input, at
+SELECT workflow, case_id, run_id, output, input, at
 FROM seal_state
-WHERE scope IN ('', 'step') AND state = 'sealed';
+WHERE scope = '' AND state = 'sealed';
 
 -- The newest done run of each case, alive or not. Two runtimes can record one
 -- version twice. The larger run_id is the newer, here and everywhere a newest
@@ -64,59 +63,112 @@ FROM runs
 WHERE status = 'done'
 ORDER BY workflow, case_id, version DESC, run_id DESC;
 
--- What each case declares, effects and children, alive or not.
--- A done newest run declares exactly its own intents: it withdraws what it
--- omits. A pending newest run declares its own intents, and holds (`held`) the
--- intents of every run since the newest done run, that one included, that it
--- omits. A failed newest run holds all of them, its own included. A held
--- declaration keeps its effect owned and its child alive, but may not commit.
+-- The runs whose declarations and reaches a case owns: its newest run, and
+-- while that one is not done, every run since its newest done run, that one
+-- included. A done newest run withdraws what it omits. `held` marks every run
+-- but a newest run that did not fail: what only held runs declare or reach is
+-- held, owned but not to be committed.
+CREATE VIEW owning_runs AS
+SELECT n.workflow, n.case_id, r.run_id, r.version, NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held
+FROM (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, status, version
+      FROM runs
+      ORDER BY workflow, case_id, version DESC, run_id DESC) n
+JOIN runs r ON r.workflow = n.workflow AND r.case_id = n.case_id
+LEFT JOIN latest_done d ON d.workflow = n.workflow AND d.case_id = n.case_id
+WHERE r.run_id = n.run_id
+   OR (n.status <> 'done' AND r.version >= coalesce(d.version, 0));
+
+-- Indexed so the views that read it share one dataflow of it.
+CREATE INDEX owning_runs_case ON owning_runs (workflow, case_id);
+
+-- Step and iteration seals an automatic undo voided: the scope, or a sealed
+-- scope under it, declared in the run that sealed it an effect that an
+-- `undo:` or `revisit:` case compensated. A voided seal stays, so the scope
+-- never runs again under its name, and its `sealed:` key says `voided`: a run
+-- that reaches it again runs it afresh under its next generation. An effect
+-- undone by `ctx.undo()` voids nothing.
+CREATE VIEW voided AS
+SELECT DISTINCT s.workflow, s.case_id, s.scope
+FROM seal_state s
+JOIN seal_state t ON t.workflow = s.workflow AND t.case_id = s.case_id AND t.state = 'sealed'
+                 AND (t.scope = s.scope OR substr(t.scope, 1, length(s.scope) + 1) = s.scope || '/')
+JOIN intents i ON i.run_id = t.run_id AND i.kind = 'effect'
+              AND (i.scope = t.scope OR substr(i.scope, 1, length(t.scope) + 1) = t.scope || '/')
+JOIN effect_state c ON c.effect_id = i.ref AND c.state = 'compensated'
+JOIN effect_state u ON u.compensates = c.effect_id AND u.state = 'confirmed'
+WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
+  AND (u.workflow LIKE 'undo:%' OR u.workflow LIKE 'revisit:%');
+
+-- The sealed steps and iterations each case reaches, each with the run that
+-- sealed it. A scope is reached when an owning run read its `sealed:` key,
+-- when the run that sealed a reached scope read the key of a scope under it,
+-- or when it is the iteration before a reached iteration (the `prev` its seal
+-- names). A voided seal is never reached. A scope only held runs reach is
+-- `held`. `via` is the scope whose key the owning run read. The explicit
+-- `LIKE 'sealed:%'` keeps every other read out of its arrangements.
+CREATE VIEW reached AS
+WITH MUTUALLY RECURSIVE
+    seal (workflow text, case_id text, scope text, run_id text, prev text, key text) AS (
+        SELECT s.workflow, s.case_id, s.scope, s.run_id, s.input ->> 'prev',
+               'sealed:' || ESC(s.workflow) || '/' || ESC(s.case_id) || '/' || ESC(s.scope)
+        FROM seal_state s
+        WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
+          AND NOT EXISTS (SELECT FROM voided v
+                          WHERE v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope)
+    ),
+    reach (workflow text, case_id text, scope text, run_id text, held bool, via text) AS (
+        SELECT s.workflow, s.case_id, s.scope, s.run_id, o.held, s.scope
+        FROM seal s
+        JOIN owning_runs o ON o.workflow = s.workflow AND o.case_id = s.case_id
+        JOIN intents i ON i.run_id = o.run_id AND i.kind = 'read' AND i.key LIKE 'sealed:%' AND i.key = s.key
+        UNION
+        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via
+        FROM reach r
+        JOIN intents i ON i.run_id = r.run_id AND i.kind = 'read' AND i.key LIKE 'sealed:%'
+                      AND substr(i.scope, 1, length(r.scope) + 1) = r.scope || '/'
+        JOIN seal t ON t.workflow = r.workflow AND t.case_id = r.case_id AND t.key = i.key
+        UNION
+        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via
+        FROM reach r
+        JOIN seal p ON p.workflow = r.workflow AND p.case_id = r.case_id AND p.scope = r.scope
+        JOIN seal t ON t.workflow = r.workflow AND t.case_id = r.case_id AND t.scope = p.prev
+    )
+SELECT DISTINCT ON (workflow, case_id, scope) workflow, case_id, scope, run_id, held, via
+FROM reach
+ORDER BY workflow, case_id, scope, held, via;
+
+-- Indexed so the views that read it share one dataflow of it.
+CREATE INDEX reached_case ON reached (workflow, case_id);
+
+-- What each case declares, effects and children, alive or not: what its
+-- owning runs declare outside sealed steps and iterations, held when only held
+-- runs declare it, and what the sealed steps and iterations it reaches
+-- declared in the runs that sealed them (`via` names the scope the reach
+-- starts from). A held declaration keeps its effect owned and its child
+-- alive, but may not commit.
 CREATE VIEW declarations AS
-SELECT DISTINCT ON (workflow, case_id, kind, key) workflow, case_id, run_id, kind, key, ref, val, held
+SELECT DISTINCT ON (workflow, case_id, kind, key) workflow, case_id, run_id, kind, key, ref, val, held, via
 FROM (
-    SELECT n.workflow, n.case_id, i.run_id, i.kind, i.key, i.ref, i.val,
-           NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held, r.version
-    FROM (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, status, version
-          FROM runs
-          ORDER BY workflow, case_id, version DESC, run_id DESC) n
-    JOIN runs r ON r.workflow = n.workflow AND r.case_id = n.case_id
+    SELECT o.workflow, o.case_id, i.run_id, i.kind, i.key, i.ref, i.val, o.held, NULL::text AS via, o.version
+    FROM owning_runs o
+    JOIN intents i ON i.run_id = o.run_id AND i.kind IN ('effect', 'child')
+    WHERE NOT EXISTS (SELECT FROM seal_state s
+                      WHERE s.workflow = o.workflow AND s.case_id = o.case_id AND s.state = 'sealed'
+                        AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
+                        AND (i.scope = s.scope OR substr(i.scope, 1, length(s.scope) + 1) = s.scope || '/'))
+    UNION ALL
+    SELECT r.workflow, r.case_id, i.run_id, i.kind, i.key, i.ref, i.val, r.held, r.via, 0
+    FROM reached r
     JOIN intents i ON i.run_id = r.run_id AND i.kind IN ('effect', 'child')
-    LEFT JOIN latest_done d ON d.workflow = n.workflow AND d.case_id = n.case_id
-    WHERE r.run_id = n.run_id
-       OR (n.status <> 'done' AND r.version >= coalesce(d.version, 0))
+                  AND (i.scope = r.scope OR substr(i.scope, 1, length(r.scope) + 1) = r.scope || '/')
 ) x
 ORDER BY workflow, case_id, kind, key, held, version DESC, run_id DESC;
 
--- Step seals an automatic undo voided: the step or iteration, or a step or
--- iteration under it, declared an effect that an `undo:` or `revisit:` case
--- compensated. A voided case stays finished, so it never runs again, and its
--- `result:case:` key says `voided`: a parent that reaches the step again runs
--- a fresh case of it. An effect undone by `ctx.undo()` voids nothing.
-CREATE VIEW voided AS
-WITH MUTUALLY RECURSIVE
-    void (workflow text, case_id text) AS (
-        SELECT f.workflow, f.case_id
-        FROM finished f
-        JOIN declarations d ON d.workflow = f.workflow AND d.case_id = f.case_id AND d.kind = 'effect'
-        JOIN effect_state s ON s.effect_id = d.ref AND s.state = 'compensated'
-        JOIN effect_state u ON u.compensates = s.effect_id AND u.state = 'confirmed'
-        WHERE f.scope = 'step' AND (u.workflow LIKE 'undo:%' OR u.workflow LIKE 'revisit:%')
-        UNION
-        SELECT f.workflow, f.case_id
-        FROM finished f
-        JOIN declarations d ON d.workflow = f.workflow AND d.case_id = f.case_id AND d.kind = 'child'
-        JOIN void v ON v.workflow = d.val ->> 'workflow' AND v.case_id = d.val ->> 'case_id'
-        WHERE f.scope = 'step'
-    )
-SELECT * FROM void;
-
--- The cases that declared each effect, with the user workflow each belongs to:
--- a step or iteration case belongs to the workflow it is derived from. Undo
--- order reads it.
+-- The cases whose runs declared each effect. Undo order reads it.
 CREATE VIEW effect_declarers AS
-SELECT DISTINCT i.ref AS effect_id, coalesce(d.parent, r.workflow) AS root, r.workflow, r.case_id
+SELECT DISTINCT i.ref AS effect_id, r.workflow, r.case_id
 FROM intents i
 JOIN runs r ON r.run_id = i.run_id
-LEFT JOIN derived_workflows d ON d.workflow = r.workflow
 WHERE i.kind = 'effect';
 
 -- A case exists while some relation says it does: a row of a declared case
@@ -127,17 +179,16 @@ WHERE i.kind = 'effect';
 -- or not, so neither do the children only it declares. `found` is recursive
 -- because a child exists only while its parent does. When several sources
 -- name one case, a source other than the seal wins, then the root (no
--- parent), then the smallest parent and input. Only a case seal makes a case
--- exist: a step-sealed child exists while it is declared.
+-- parent), then the smallest parent and input.
 --
 -- `orphaned` holds the effects past the gate that no live case declares or
 -- holds. An effect that compensates another is never orphaned. An orphan
 -- whose action declares an undo gets a case of `undo:<action>`, keyed by its
--- effect ID, once it is confirmed: the case declares the undo. Orphans of one
--- case, or of a case and the steps and iterations under it, are undone newest
--- confirmed first: an orphan waits while a related orphan with an undo is in
--- flight, or confirmed later and not yet compensated. Every other orphan goes
--- to its workflow's revisit handler, when it has one.
+-- effect ID, once it is confirmed: the case declares the undo. Orphans one
+-- case declared are undone newest confirmed first: an orphan waits while a
+-- related orphan with an undo is in flight, or confirmed later and not yet
+-- compensated. Every other orphan goes to its workflow's revisit handler,
+-- when it has one.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     sourced (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
@@ -167,13 +218,11 @@ WITH MUTUALLY RECURSIVE
           AND NOT EXISTS (
               SELECT FROM orphaned n
               JOIN effect_declarers dn ON dn.effect_id = n.effect_id
-              JOIN effect_declarers de ON de.effect_id = o.effect_id AND de.root = dn.root
+              JOIN effect_declarers de ON de.effect_id = o.effect_id AND de.workflow = dn.workflow
+                                      AND de.case_id = dn.case_id
               WHERE n.effect_id <> o.effect_id
                 AND EXISTS (SELECT FROM undo_actions u WHERE u.action = n.action)
-                AND (n.state <> 'confirmed' OR n.at > o.at OR (n.at = o.at AND n.effect_id > o.effect_id))
-                AND (dn.case_id = de.case_id
-                     OR substr(dn.case_id, 1, length(de.case_id) + 1) = de.case_id || '/'
-                     OR substr(de.case_id, 1, length(dn.case_id) + 1) = dn.case_id || '/'))
+                AND (n.state <> 'confirmed' OR n.at > o.at OR (n.at = o.at AND n.effect_id > o.effect_id)))
         UNION
         SELECT workflow, case_id, payload, NULL, NULL, false
         FROM facts
@@ -186,7 +235,6 @@ WITH MUTUALLY RECURSIVE
         UNION
         SELECT workflow, case_id, NULL::jsonb, NULL::text, NULL::text, true
         FROM finished
-        WHERE scope = ''
     ),
     found (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text, by_seal bool) AS (
         SELECT *
@@ -238,15 +286,29 @@ SELECT d.*
 FROM declarations d
 JOIN cases c ON c.workflow = d.workflow AND c.case_id = d.case_id;
 
--- Intents of latest runs. Reads count until the case finishes, failed runs
--- included. Effects and children count for done and pending runs.
+-- What the latest run of each live case wants, and the effects of the sealed
+-- steps and iterations the case reaches (`fixed`, as the runs that sealed
+-- them declared them). Reads count until the case finishes, failed runs
+-- included, except reads made in a sealed step or iteration. Effects and
+-- children count for done and pending runs, those made in a sealed scope
+-- through the scope.
 CREATE VIEW live_intents AS
-SELECT i.*, l.workflow, l.case_id, l.version
+SELECT i.*, l.workflow, l.case_id, l.version, false AS fixed
 FROM intents i
 JOIN latest l USING (run_id)
-WHERE (i.kind = 'read'
-       AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id))
-   OR (i.kind <> 'read' AND l.status IN ('done', 'pending'));
+WHERE ((i.kind = 'read'
+        AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id))
+       OR (i.kind <> 'read' AND l.status IN ('done', 'pending')))
+  AND NOT EXISTS (SELECT FROM seal_state s
+                  WHERE s.workflow = l.workflow AND s.case_id = l.case_id AND s.state = 'sealed'
+                    AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
+                    AND (i.scope = s.scope OR substr(i.scope, 1, length(s.scope) + 1) = s.scope || '/'))
+UNION ALL
+SELECT i.*, r.workflow, r.case_id, 0, true
+FROM reached r
+JOIN cases c ON c.workflow = r.workflow AND c.case_id = r.case_id
+JOIN intents i ON i.run_id = r.run_id AND i.kind = 'effect'
+              AND (i.scope = r.scope OR substr(i.scope, 1, length(r.scope) + 1) = r.scope || '/');
 
 CREATE VIEW latest_results AS
 SELECT DISTINCT ON (fingerprint) *

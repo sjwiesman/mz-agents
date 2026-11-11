@@ -54,8 +54,8 @@ def ticket(demo: Demo, case: str, order: str, body: str, total_cents: int, *, cu
 
 
 def asked_by(case: str, approvals: list) -> list:
-    """The approvals of `case`, including those its steps asked: a step runs as a
-    child case whose ID starts with `<case>/`."""
+    """The approvals of `case`, including those its steps asked: one a step asks
+    has the case ID, `/` and the step's scope as its `case_id`."""
     return [a for a in approvals if a.case_id == case or a.case_id.startswith(f"{case}/")]
 
 

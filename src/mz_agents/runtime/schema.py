@@ -10,8 +10,7 @@ these generated parts:
     /*@CASE_ARMS@*/         one `cases` arm per workflow whose cases come from a relation
     /*@CHECK_ARMS@*/        `cases` arms for hold check workflows
     /*@CHECKED_ACTIONS@*/   (action, kind) for every action with a check
-    /*@REVISIT_HANDLERS@*/  (workflow, handler) for every workflow with a revisit handler, and its derived ones
-    /*@DERIVED_WORKFLOWS@*/ (workflow, kind, parent) for every workflow derived from another's steps
+    /*@REVISIT_HANDLERS@*/  (workflow, handler) for every workflow with a revisit handler
     /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
     /*@FIRST_ACTIONS@*/     (action) for every action with on_conflict "first"
     /*@UNDO_ACTIONS@*/      (action, undo) for every action that declares an undo
@@ -140,17 +139,7 @@ class EngineSchema:
 
     def _revisit_handlers(self) -> str:
         handlers = {w.revisit.workflow: w.name for w in self.workflows.values() if w.revisit}
-        pairs = [(parent, h) for parent, h in handlers.items()]
-        pairs += [(w.name, handlers[w.derived.workflow]) for w in self.workflows.values()
-                  if w.derived and w.derived.workflow in handlers]
-        return self._pairs("revisit", ("workflow", "handler"), pairs)
-
-    def _derived_workflows(self) -> str:
-        rows = [f"({lit(w.name)}::text, {lit(w.derived.kind)}::text, {lit(w.derived.workflow)}::text)"
-                for w in self._sorted_workflows() if w.derived]
-        if not rows:
-            return "SELECT NULL::text AS workflow, NULL::text AS kind, NULL::text AS parent WHERE false"
-        return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(workflow, kind, parent)"
+        return self._pairs("revisit", ("workflow", "handler"), list(handlers.items()))
 
     def _budgets(self) -> str:
         actions: dict = {}
@@ -240,7 +229,6 @@ class EngineSchema:
             ("CHECK_ARMS", self._check_arms()),
             ("CHECKED_ACTIONS", self._checked_actions()),
             ("REVISIT_HANDLERS", self._revisit_handlers()),
-            ("DERIVED_WORKFLOWS", self._derived_workflows()),
             ("BUDGETS", self._budgets()),
             ("FIRST_ACTIONS", self._first_actions()),
             ("UNDO_ACTIONS", self._undo_actions()),

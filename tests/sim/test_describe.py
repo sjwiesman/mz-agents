@@ -1,4 +1,4 @@
-"""describe and `mz-agents why`: where a case stands and what it, and the steps under it, wait for."""
+"""describe and `mz-agents why`: where a case stands and what it, and its steps, wait for."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.cli import main
-from mz_agents.protocol.keys import after_key, child_result_key
+from mz_agents.protocol.keys import after_key
 from mz_agents.sdk import Ctx, Workflow, action, view
-from mz_agents.sdk.ctx import step_case_id
+from mz_agents.sdk.ctx import step_scope
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -97,24 +97,34 @@ def test_describe_waiting_on_approval(sim: Simulation) -> None:
 
 
 def test_describe_summarizes_steps(sim: Simulation, capsys: pytest.CaptureFixture[str]) -> None:
+    """A step runs in its case, so the case waits on what the step waits on. The
+    step is described under the case, by its scope."""
     h = sim.start(stepped, "s1")
     sim.settle()
-    step = step_case_id("s1", decide, ["s1"])
+    scope = step_scope(decide, ["s1"])
+    (req,) = [a for a in sim.approvals() if a.workflow == "why_stepped"]
+    assert (req.case_id, req.scope) == (f"s1/{scope}", scope)
     d = h.describe()
     assert d.status == "waiting"
-    assert d.waiting_on == [child_result_key("why_stepped.decide", step)]
+    assert d.waiting_on == [f"result:{req.fingerprint}"]
+    assert d.notes[d.waiting_on[0]] == "approval 'ok' in queue default, in step decide"
     assert d.pending_requests == ["ok"]  # Asked inside the step, listed on the root.
     (child,) = d.children
     assert (child.workflow, child.case_id, child.status, child.pending_requests) == \
-        ("why_stepped.decide", step, "waiting", ["ok"])
-    assert child.waiting_on[0].startswith("result:")
+        ("why_stepped", f"s1/{scope}", "waiting", ["ok"])
+    assert child.waiting_on == d.waiting_on
 
     main(["why", "--url", sim.url, "--schema", "agents", "why_stepped", "s1"])
     out = capsys.readouterr().out
     assert out.startswith("why_stepped/s1: waiting, run 1 on sim (new case)")
-    assert f"waits on step decide (why_stepped.decide/{step})" in out
+    assert "waits on approval 'ok' in queue default, in step decide" in out
     assert "asks a person: ok" in out
-    assert f"  why_stepped.decide/{step}: waiting" in out and "waits on approval 'ok' in queue default" in out
+    assert f"  why_stepped/s1/{scope}: waiting" in out
+
+    sim.respond(req, "approved")
+    assert h.result(timedelta(seconds=30)).output == "approved"
+    d = h.describe()
+    assert (d.status, d.children, d.pending_requests) == ("done", [], [])
 
 
 def test_describe_open_held_and_cancelled(sim: Simulation) -> None:

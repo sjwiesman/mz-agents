@@ -4,29 +4,24 @@ merged relations it reads.
 A check (`@action.hold_while`) runs as a workflow named `hold:<action>` whose
 cases are effects. The undo of an action (`undo=`) runs as `undo:<action>`,
 whose cases are orphaned effects. A revisit handler (`@wf.revisit`) runs as
-`revisit:<wf>`. A
-step (`@wf.step`) runs as `<wf>.<step>`, and every iteration of a `ctx.each`
-loop as a case of `<wf>.each`. Their cases are children of `wf`'s cases. Each
-has a body wrapping the user's function.
+`revisit:<wf>`. Each has a body wrapping the user's function.
 """
 
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from mz_agents.protocol.models import CheckDecl, DerivedDecl, RevisitDecl, UndoDecl, ViewDecl
+from mz_agents.protocol.models import CheckDecl, RevisitDecl, UndoDecl, ViewDecl
 from mz_agents.sdk.declarations import (
     Action,
     CommittedEffect,
     Revisit,
-    StepFn,
     View,
     Workflow,
 )
 from mz_agents.sdk.errors import UsageError
-from mz_agents.sdk.jsonable import from_json
 
 
 async def _maybe_await(result: Any) -> Any:
@@ -124,47 +119,3 @@ def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> 
         return await _maybe_await(fn(ctx, Revisit(effects=[committed(e) for e in inp["effects"]])))
 
     return [h]
-
-
-def _step_body(step: StepFn[Any]) -> Any:
-    async def body(ctx: Any, inp: Any) -> Any:
-        ctx._generation = inp.get("generation", 0)
-        args = inp["args"]
-        if len(args) != len(step.param_types):
-            raise UsageError(f"{step!r} takes {len(step.param_types)} args, not {len(args)}")
-        return await _maybe_await(step._fn(ctx, *(from_json(t, a) for t, a in zip(step.param_types, args))))
-
-    return body
-
-
-def step_workflows(wf: Workflow) -> list[Workflow]:
-    """The derived workflow `<wf>.<step>` of each of `wf`'s steps. Its input is
-    `{"args": [...]}`, decoded into the step's parameter types, and its body
-    returns what the step returns. It may start what `wf` may."""
-    out = []
-    for step in wf.steps.values():
-        d = Workflow(step.derived_name, children=wf._children)
-        d._derived = DerivedDecl(kind="step", workflow=wf.name)
-        d._origin = wf
-        d.run(_step_body(step))
-        out.append(d)
-    return out
-
-
-def each_workflow(wf: Workflow) -> Workflow:
-    """The derived workflow `<wf>.each`, whose cases are the iterations of `wf`'s
-    `ctx.each` loops. Its input is `{"input", "item", "state", "index", "name"}`,
-    and its body runs `wf`'s body on `input` in scope mode: it records only what
-    the iteration `index` of the loop `name` does, and returns the state that
-    iteration leaves."""
-    d = Workflow(f"{wf.name}.each", children=wf._children)
-    d._derived = DerivedDecl(kind="each", workflow=wf.name)
-    d._origin = wf
-
-    @d.run
-    async def iterate(ctx: Any, inp: Any) -> Any:
-        ctx._begin_scope(inp)
-        body_input = None if inp["input"] is None else from_json(wf.input_type, inp["input"])
-        return await _maybe_await(wf.body(ctx, body_input))
-
-    return d

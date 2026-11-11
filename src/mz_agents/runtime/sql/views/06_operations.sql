@@ -55,9 +55,10 @@ WHERE c.kind IN ('model', 'tool')
 -- The reviewers' queue: requests to a person that a live run awaits, directly
 -- or through a timeout race that has not resolved, with no answer. A request
 -- leaves it the moment its run is rolled back or its case becomes unsettled,
--- not when the re-run lands.
+-- not when the re-run lands. `scope` is the step or iteration that asks it,
+-- NULL for the body itself.
 CREATE VIEW approvals AS
-SELECT DISTINCT i.workflow, i.case_id,
+SELECT DISTINCT i.workflow, i.case_id, q.request ->> 'scope' AS scope,
        q.request ->> 'name' AS name,
        q.request ->> 'queue' AS queue,
        q.fingerprint,
@@ -78,8 +79,11 @@ WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
 -- case, and the latest done run, which `declarations` reads. It
--- keeps a run newer than the latest done run that declares an effect or child
--- no newer run declares: `declarations` holds it. It also keeps a run that
+-- keeps a run newer than the latest done run that declares an effect or child,
+-- or reads a step or iteration's seal, that no newer run does: `declarations`
+-- holds it. It keeps a run that sealed a
+-- step or iteration: what the scope declared, and the seals it read, are that
+-- run's intents. It also keeps a run that
 -- declared an effect now past the gate whose action has no undo, for a
 -- workflow with a revisit handler: the revisit case is found through that
 -- run's intents, so deleting them would cancel the revisit.
@@ -98,11 +102,13 @@ WHERE EXISTS (SELECT FROM runs n
                  AND n.version > r.version AND n.status = 'done')
        OR NOT EXISTS (
           SELECT FROM intents i
-          WHERE i.run_id = r.run_id AND i.kind IN ('effect', 'child')
+          WHERE i.run_id = r.run_id AND (i.kind IN ('effect', 'child') OR (i.kind = 'read' AND i.key LIKE 'sealed:%'))
             AND NOT EXISTS (SELECT FROM runs n
                             JOIN intents j ON j.run_id = n.run_id
                             WHERE n.workflow = r.workflow AND n.case_id = r.case_id
                               AND n.version > r.version AND j.kind = i.kind AND j.key = i.key)))
+  AND NOT EXISTS (SELECT FROM seal_state s
+                  WHERE s.run_id = r.run_id AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%')
   AND NOT EXISTS (
           SELECT FROM intents i
           JOIN revisit_handlers h ON h.workflow = r.workflow

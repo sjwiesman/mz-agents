@@ -1,34 +1,58 @@
 -- What needs a run next: cases ready to seal, and `due`, the runtime's work
 -- queue.
 
--- Finishing runs that may seal their case: the latest run of a settled case,
--- done and valid. `scope` is the seal to write: `step` for
--- a case of a derived workflow, else '' for a case seal.
--- Nothing else of the case is due while one exists. The Sealer's recheck reads
--- this view after writing its reservation.
+-- Seals the Sealer may write, by scope. Scope '': a finishing run that may
+-- seal its case, the latest run of a settled case, done and valid. Nothing
+-- else of the case is due while one exists. A step or iteration: one that
+-- ended in the latest run, done or pending, of a settled case not finished,
+-- not sealed yet, whose reads made in it, and in the scopes under it not
+-- sealed, are still current. An iteration also waits for the iteration
+-- before it. The Sealer's recheck reads this view after writing its
+-- reservation.
 CREATE VIEW sealable AS
-SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at,
-       CASE WHEN EXISTS (SELECT FROM derived_workflows d WHERE d.workflow = l.workflow) THEN 'step' ELSE '' END
-           AS scope
+SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at, '' AS scope
 FROM latest l
 JOIN cases c ON c.workflow = l.workflow AND c.case_id = l.case_id
 WHERE l.status = 'done' AND l.finished
   AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
   AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
-  AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = l.workflow AND u.case_id = l.case_id);
+  AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = l.workflow AND u.case_id = l.case_id)
+UNION ALL
+SELECT l.workflow, l.case_id, l.run_id, d.val -> 'output', d.val -> 'input', l.at, d.scope
+FROM latest l
+JOIN intents d ON d.run_id = l.run_id AND d.kind = 'scope'
+WHERE l.status IN ('done', 'pending')
+  AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
+  AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = l.workflow AND u.case_id = l.case_id)
+  AND NOT EXISTS (SELECT FROM seal_state x
+                  WHERE x.workflow = l.workflow AND x.case_id = l.case_id AND x.scope = d.scope
+                    AND x.state = 'sealed')
+  AND NOT EXISTS (SELECT FROM intents rd
+                  LEFT JOIN current cur ON cur.key = rd.key
+                  WHERE rd.run_id = l.run_id AND rd.kind = 'read' AND rd.scope IS NOT NULL
+                    AND (rd.scope = d.scope OR substr(rd.scope, 1, length(d.scope) + 1) = d.scope || '/')
+                    AND cur.val IS DISTINCT FROM rd.val
+                    AND NOT EXISTS (SELECT FROM seal_state s
+                                    WHERE s.workflow = l.workflow AND s.case_id = l.case_id AND s.state = 'sealed'
+                                      AND (rd.scope = s.scope
+                                           OR substr(rd.scope, 1, length(s.scope) + 1) = s.scope || '/')))
+  AND (d.val -> 'input' ->> 'prev' IS NULL
+       OR EXISTS (SELECT FROM seal_state p
+                  WHERE p.workflow = l.workflow AND p.case_id = l.case_id
+                    AND p.scope = d.val -> 'input' ->> 'prev' AND p.state = 'sealed'));
 
 CREATE INDEX sealable_run_id ON sealable (run_id);
 
--- What the runtime's Sealer may try to seal: one sealable run per case, the
--- newest, while the case has no reservation.
+-- What the runtime's Sealer may try to seal: one sealable run per case and
+-- scope, the newest, while that seal has no reservation.
 CREATE VIEW sealing AS
-SELECT DISTINCT ON (s.workflow, s.case_id) s.workflow, s.case_id, s.run_id, s.output::text AS output,
+SELECT DISTINCT ON (s.workflow, s.case_id, s.scope) s.workflow, s.case_id, s.run_id, s.output::text AS output,
        s.input::text AS input, s.scope
 FROM sealable s
 WHERE NOT EXISTS (SELECT FROM seal_state x
                   WHERE x.workflow = s.workflow AND x.case_id = s.case_id AND x.scope = s.scope
                     AND x.state = 'reserved')
-ORDER BY s.workflow, s.case_id, s.at DESC, s.run_id;
+ORDER BY s.workflow, s.case_id, s.scope, s.at DESC, s.run_id;
 
 -- One row per case that needs a run, with one reason. An unsettled child case
 -- may run: it commits nothing until its owner settles, and its owner may be
@@ -55,6 +79,6 @@ FROM (
     ORDER BY workflow, case_id, reason
 ) d
 WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = d.workflow AND f.case_id = d.case_id)
-  AND NOT EXISTS (SELECT FROM sealable s WHERE s.workflow = d.workflow AND s.case_id = d.case_id);
+  AND NOT EXISTS (SELECT FROM sealable s WHERE s.workflow = d.workflow AND s.case_id = d.case_id AND s.scope = '');
 
 CREATE DEFAULT INDEX ON due;

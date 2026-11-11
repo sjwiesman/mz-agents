@@ -204,34 +204,17 @@ version.
   ctx call fails the run.
 - **Handler workflows.** `revisit:<wf>` (with `revisit: {workflow}`) is a virtual
   workflow whose body is `<wf>`'s revisit handler, a full body (docs/sql-deltas.md
-  D8). It also handles the orphans of `<wf>`'s derived workflows. It sees only
-  orphans whose action declares no `undo`.
+  D8), steps and iterations included. It sees only orphans whose action
+  declares no `undo`.
 - **Undo workflows.** For every action with an `undo`, the manifest carries a
   virtual workflow named `undo:<action>`, with `undo: {action}` and no case
   relation. Its cases are the action's confirmed orphans, keyed by effect ID
   (docs/sql-deltas.md D11), its input is `{effect_id, args, result}`, and its
   body declares the undo action with `compensates` set to `effect_id`. A
   runtime serving it from several endpoints uses the first.
-- **Derived workflows.** Each step `fn` of `<wf>` is a workflow `<wf>.<fn>` with
-  `derived: {kind: "step", workflow: <wf>}` and no case relation. Its cases are
-  children of `<wf>`'s cases, named `<case>/<fn>/<key>`, or
-  `<case>/<fn>/<step_args_hash(args)>` without a key (§7.4), with input
-  `{"args": [...]}`. Every workflow `<wf>` with a body also has `<wf>.each`, with
-  `derived: {kind: "each", workflow: <wf>}`, whose cases are the iterations of
-  its `ctx.each` loops: `<case>/<name>/<index>`, with input `{"input": <the
-  case's body input>, "item", "state", "index", "name"}`. Its body runs
-  `<wf>`'s body on `input` and reports only the reads and declarations of that
-  one iteration of the loop `name`, and its output is the state the iteration
-  leaves. `<wf>` and its derived workflows may start each other's derived
-  workflows as children. A derived case's seal is a step seal (§5.2).
-- **Fresh runs after an undo.** A step or iteration whose seal an automatic
-  undo voided has the result status `voided`. A parent that reaches it again
-  starts the next run of it instead, `<case>/<fn>~<n>/<label>` for a step and
-  `<case>/<name>/<index>~<n>` for an iteration, where `n` counts the voided
-  runs, and adds `"generation"` to the input: `n` plus the generation of the
-  case that starts it, when that is not 0. In a case of generation `g`, an
-  effect declared without `reissue` or `compensates` whose outcome at issue
-  `i < g` is `compensated` is declared at issue `i + 1`.
+- **Steps and iterations are scopes.** A step (`ctx.step`) and each iteration
+  of a `ctx.each` loop run inline, in the case's own run, as a *scope* of the
+  case (§5.5). They are not workflows and have no cases.
 
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
   or from application code (`client.start`).
@@ -279,11 +262,11 @@ misrouting.
 | Case | Version |
 |---|---|
 | A case of a workflow with a rollout row | `canary` for `canary_percent` of cases by `crc32(case_id) % 100`, else `live`. With `drain`, a case that has run keeps the version of its newest run |
-| A step or iteration case (`<wf>.<fn>`, `<wf>.each`) | The version of the nearest case of `<wf>` it derives from, so a case and its steps never run different versions |
 | A `revisit:<wf>` case | The `live` version of `<wf>` |
 | An `undo:<action>` or `hold:<action>` case | The `live` version of the workflow whose case declared the effect, the first by name when several did |
 
-Canary and drain apply to root cases only. A `revisit:`, `undo:` or `hold:` case
+Steps and iterations run in their case, on its version. Canary and drain apply
+to the cases of user workflows only. A `revisit:`, `undo:` or `hold:` case
 whose assigned version does not serve it, or that has no assignment, runs on the
 first endpoint that serves it, since it acts on effects any version may have
 declared. Any other case with no assignment runs on the one endpoint serving its
@@ -388,20 +371,20 @@ recheck, after the run is recorded, finds the run still valid: the latest run of
 its case, with every read still current. A run whose read changed before the seal
 does not finish the case, and the body re-runs. A sealed case no longer runs and
 its reads stop counting. A case seal is permanent: the case keeps its result and
-its effects even when its case row or start is removed. A derived workflow's case
-gets a step seal instead, which holds only while some run of a live case declares
-the child, held declarations included. Once a completed run of the parent omits
-it, the child is no longer a case, and its effects are orphans. An operator
-cancel (a `cancel` fact) ends a case whether it is sealed or not.
+its effects even when its case row or start is removed. A step or iteration that
+ended in a run is listed in `scopes_done` and sealed the same way under its scope
+(§5.5). An operator cancel (a `cancel` fact) ends a case whether it is sealed or
+not.
 
 | Field | Contents |
 |---|---|
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
-| `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). There are no values (Principle 2). |
-| `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}`, plus `key` and `digest` for a keyed call (§7.1). An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
-| `approvals` | Requests to people (§7.2). They become `requests` rows of kind `person`, `{case, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
-| `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates}` (§7.3). The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan. The runtime computes `ready_at` (§8.1). |
-| `children` | `{workflow, case_id, input}` (§7.4). |
+| `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). `scope` is set on a key read only inside a step or iteration: the innermost scope that contains every read of it (§5.5). There are no values (Principle 2). |
+| `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}`, plus `key` and `digest` for a keyed call (§7.1), and `scope` for one a step or iteration makes. An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
+| `approvals` | Requests to people (§7.2), with `scope` for one a step or iteration asks. They become `requests` rows of kind `person`, `{case, scope, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
+| `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates, scope}` (§7.3). `scope` is set as on reads. The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan, unless a step or iteration the case still reaches declared it (§5.5). The runtime computes `ready_at` (§8.1). |
+| `children` | `{workflow, case_id, input, scope}` (§7.4). |
+| `scopes_done` | (`pending` and `done`) `{scope, output, input}` for each step or iteration that ended in this run: what it returned, and the input its seal is checked against (§5.5). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. |
 | `error` | `{type, message, traceback}` for `failed`. |
 | `logs` | `ctx.log` entries. They are recorded only with a recorded run, so a `needs` round logs nothing and each emission logs once. |
@@ -461,6 +444,52 @@ after the refund lands, less remains, and the re-run reverses a refund that
 already went out. A check like that belongs to the target system, which sees
 each idempotency key once.
 
+### 5.5 Steps and iterations
+
+A step and an iteration of `ctx.each` run in the case's own run, as a scope of
+the case. A scope is named by segments joined by `/`, a segment for each step or
+iteration it is nested in, so a component of a segment is escaped (§6.1):
+
+| Segment | For |
+|---|---|
+| `step:<fn>:<label>` | `ctx.step(fn, *args, key=)`. `label` is `key`'s row-ID text (§6), else `step_args_hash(args)` (§7.4) |
+| `each:<name>:<index>` | iteration `index` of `ctx.each(name, ...)`. Loops are never nested in a scope |
+| `step:<fn>~<g>:<label>`, `each:<name>~<g>:<index>` | the same, reached again after an automatic undo voided its seal `g` times |
+
+- **Reads and declarations.** What the body reads, calls, asks and declares
+  inside a scope carries the scope (§5.2). Calls and approvals made in a scope
+  hash it into their identity (§7.1, §7.2), so two scopes never share an answer.
+  Timers and races made in a scope are named `<scope>/<name>` (§6.3).
+- **Seal.** A scope that ends is listed in `scopes_done`. The runtime seals it
+  under its scope, with its `output` and `input`, once a strictly later recheck
+  finds the run the latest run of a settled case that is not finished, and every
+  read made in the scope, or in a scope under it, still current. An iteration is
+  sealed only once the iteration before it is. The seal is the
+  `sealed:<wf>/<case>/<scope>` key (§6.2). Reads made in a sealed scope stop
+  counting: they no longer roll the run back.
+- **Reaching.** A body that reaches a scope reads its `sealed:` key first. A
+  sealed scope answers from its seal and is not run: a step returns `output`,
+  and a loop starts after its newest sealed iteration with that iteration's
+  `output` as the state. A keyed step whose sealed `input` (`{"args": [...]}`)
+  differs fails with `StepInputChangedError`. An iteration's `input` is
+  `{"chain", "prev"}`: `chain` is `each_chain` over its items (§7.4) and `prev`
+  the scope of the iteration before it. A loop reads the seals of its items from
+  the last down to the first that is sealed, and fails with
+  `StepInputChangedError` when that seal's `chain` differs.
+- **Ownership.** A case reaches a sealed scope when one of its owning runs (its
+  newest run, and while that is not done, every run since its newest done run)
+  read the scope's `sealed:` key, when the run that sealed a reached scope read
+  the key of a scope under it, or when the scope is the `prev` of a reached
+  iteration. The case declares what a scope it reaches declared in the run that
+  sealed it, held when only held runs reach it. A scope no owning run reaches
+  is unreached: its effects are orphans (docs/sql-deltas.md D11).
+- **Fresh runs after an undo.** A sealed scope that declared, in the run that
+  sealed it or in a scope under it, an effect an automatic undo compensated is
+  `voided`. A body that reaches it again runs the scope under its next
+  generation `g`. In a scope of generation `g`, the sum of the generations it is
+  nested in, an effect declared without `reissue` or `compensates` whose outcome
+  at issue `i < g` is `compensated` is declared at issue `i + 1`.
+
 ## 6. Keys
 
 Everything a body can read is a key in `current`. Keys are text: `prefix:` followed
@@ -491,13 +520,14 @@ change S5).
 | `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.get`; the body input of a case from a relation |
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave, JSON null when none was given | No such case at `read_at` | The body input of child and started cases |
 | `result:<fp>` | `{"result": ..., "error": ...}`, plus `"digest"` for a keyed call (§7.1) | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
-| `result:case:<wf>/<case>` | `{"status": "done" \| "voided" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `voided`: the same, for a step seal an automatic undo voided. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child`, `ctx.step` |
+| `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child` |
+| `sealed:<wf>/<case>/<scope>` | `{"status": "done" \| "voided", "output": <json>, "input": <json>}`: the output and input of the step or iteration's seal (§5.5). `voided` once an automatic undo voided it | Scope not sealed | `ctx.step`, `ctx.each` |
 | `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.keep_open`, `ctx.until(timeout=)` |
 | `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `version:<wf>/<case>` | The assigned code version (§4.3) | No rollout row assigns the case | runtime only |
-| `undoable:<wf>/<case>` | Array of `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case or by a step or iteration child it still reaches. Compensating effects are not listed | No such effect | `ctx.undo` |
+| `undoable:<wf>/<case>` | Array of `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case, those of the steps and iterations it still reaches included. Compensating effects are not listed | No such effect | `ctx.undo` |
 
 **Body input.** The SDK derives the body's input reads from its manifest, so the
 request carries no separate input field:
@@ -545,11 +575,17 @@ key itself, so a late answer cannot re-run a body that already timed out. The
 names are the approval's name, `confirm:<effect_id>`, `child:<wf>/<case>` (each
 component escaped), `call:<fingerprint>` and `signal:<event name>`.
 
+A timer or race name made inside a step or iteration is `<scope>/<name>` (§5.5),
+so scopes never share a deadline. `await ctx.step(..., timeout=)` reads
+`after:<wf>/<case>/<scope>/timeout` only once the step waits, and raises
+`ChildTimeoutError` once it has fired.
+
 ## 7. Identities
 
 **Test vectors:** [`docs/conformance/vectors.json`](conformance/vectors.json) gives
 inputs and expected outputs for canonical JSON (§3.4), `H`, call and approval
-fingerprints, effect keys and IDs, key building, invalid keys, and row-ID text.
+fingerprints in and out of a scope, `ctx.each` chains, effect keys and IDs, key
+building, invalid keys, and row-ID text.
 An implementation in any language conforms when it reproduces every vector.
 
 The SDK computes every identity below, and the runtime recomputes each from the
@@ -565,15 +601,19 @@ request (model) = {"kind": "model", "model": <alias>, "model_version": models[al
 request (tool)  = {"kind": "tool", "tool": <name>, "version": <str>, "args": <json>,
                    "fresh_for_ms": <int|null>}
 fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request})
+                  -- in a step or iteration:
+fingerprint     = H("call", {"workflow": wf, "case": case_id, "scope": scope, "request": request})
 ```
 
 - Calls are scoped to a case, as in the Notion design, so cleanup can retire them
-  with the case: two runs of one case making the same request share one answer.
+  with the case, and to the step or iteration that makes them (§5.5): two runs of
+  one case making the same request in the same scope share one answer.
 - A **keyed call** (`ctx.model(..., key=k)`) carries `key` and `digest`, and is
   identified by its key instead of its request:
 
   ```
   fingerprint = H("keyed_call", {"workflow": wf, "case": case_id, "key": k})
+                -- with "scope": scope as well in a step or iteration
   digest      = the unkeyed fingerprint above, of the same request
   ```
 
@@ -582,8 +622,8 @@ fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request
   sees that the recorded answer is for another request (`StepInputChangedError`).
 - `fresh_for_ms` is outside the fingerprint and stored on the call. It is shown
   here for completeness: it only determines `results.expires_at`.
-- The runtime stores `{case: case_id, ...request}` as `requests.request` (the Notion
-  SQL reads `request ->> 'case'`).
+- The runtime stores `{case: case_id, scope, ...request}` as `requests.request`
+  (the Notion SQL reads `request ->> 'case'`), `scope` only when the call has one.
 
 ### 7.2 Approvals
 
@@ -591,6 +631,7 @@ fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request
 material    = the `material` fields of `show` (default: all of `show`)
 fingerprint = H("approval", {"workflow": wf, "case": case_id, "name": name,
                              "material": material})
+              -- with "scope": scope as well in a step or iteration
 ```
 
 `show` and `queue` are stored on the run and are not part of the identity. A
@@ -639,11 +680,15 @@ keeps one input deterministically. A parent whose input differs from the one in
 `result:case:` raises `ChildInputMismatchError`, so a sealed child never hands its
 result to a parent that asked about other input.
 
-A step child's `case_id` is `<case>/<fn>/<key>` with `key=`, else
-`<case>/<fn>/<h>` where `h = H("step", args)[:16]` over the JSON list of its args,
-with fields at their default left out as for effect args. Its input is
-`{"args": [...]}`, with `"generation"` only when it is not 0 (§4, fresh runs
-after an undo), so steps that were never undone keep their input.
+A step is not a child: it is a scope of its case (§5.5). Its label is `key=`'s
+row-ID text, else `step_args_hash(args) = H("step", args)[:16]` over the JSON list
+of its args, with fields at their default left out as for effect args. Its seal's
+input is `{"args": [...]}` in the same form. An iteration's chain is
+
+```
+each_seed  = H("each_seed", [input, init])     -- the body's input and the loop's init, as JSON
+chain(i)   = H("each", [chain(i - 1), item_i])  -- chain(-1) = each_seed
+```
 
 A child exists while some live case declares it. A pending or failed parent run
 that stops declaring it holds it: the child keeps running but commits nothing

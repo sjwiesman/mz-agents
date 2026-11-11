@@ -204,8 +204,8 @@ def split(code: str) -> Workflow:
 
 
 def test_canary_steps_follow_their_root() -> None:
-    """With a canary, a step case runs the version of the case it derives from,
-    whatever its own case ID hashes to."""
+    """With a canary, a step runs the version of its case: it runs inline in the
+    case's runs."""
     cases = [f"s-{i}" for i in range(16)]
     with Simulation(split("v1"), time_scale=600) as sim:
         for c in cases:
@@ -224,8 +224,7 @@ def test_canary_steps_follow_their_root() -> None:
 
         until(sim, lambda: shown() == {c: "v1" if v == "sim" else "v2" for c, v in roots.items()},
               "steps to follow their roots")
-        steps = assigned(sim, "split.%")
-        assert {s: v for s, v in steps.items()} == {s: roots[s.split("/")[0]] for s in steps}
+        assert assigned(sim, "split%") == roots  # No case but the roots has a version of its own.
 
 
 class Parcel(BaseModel):
@@ -274,7 +273,7 @@ def shipper(code: str) -> Workflow:
 
 def test_plan_runs_a_voided_step_again() -> None:
     """A step whose shipment was undone is voided. New code that reaches it again
-    runs its next case, which ships under the next issue: the plan counts that
+    runs its next generation, which ships under the next issue: the plan counts that
     shipment as declared, and the note, which was never undone, as nothing new."""
     with Simulation(shipper("v1"), actions=[ship, recall, note], views=[flags], time_scale=600) as sim:
         sim.table(flags).insert({"id": "p1", "n": 1})
@@ -283,7 +282,7 @@ def test_plan_runs_a_voided_step_again() -> None:
         sim.table(flags).update("p1", n=0)
         sim.advance(timedelta(minutes=1))
         assert len(sim.action(recall).calls()) == 1
-        assert sim._query("SELECT count(*) FROM voided WHERE workflow = 'shipper.send'") == [(1,)]
+        assert sim._query("SELECT count(*) FROM voided WHERE workflow = 'shipper'") == [(1,)]
         sim.deploy(shipper("v2"), code_version="v2", actions=[ship, recall, note], views=[flags])
 
         plan = sim.rollout("shipper", "v2", plan=True)

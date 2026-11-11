@@ -7,9 +7,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol.keys import input_key
+from mz_agents.protocol.keys import input_key, sealed_key
 from mz_agents.sdk import Ctx, Decision, EffectFailedError, Endpoint, Idempotent, Workflow, action, tool, view
-from mz_agents.sdk.ctx import step_case_id
+from mz_agents.sdk.ctx import step_scope
 from mz_agents.testing import check_stable, run_step
 
 NOW = datetime(2026, 11, 10, 12, tzinfo=UTC)
@@ -105,8 +105,7 @@ def test_run_step_returns_effects() -> None:
     run = run_step(stable, Ticket(order_id="o-1"), rows=WORLD, now=NOW)
     assert run.status == "pending"  # It awaits the refund, which has not happened.
     assert run.effects_of(refund) == [Refund(order_id="o-1", amount_cents=4000)]
-    assert "row:t.payments/o-1/refunded_cents" not in run.reads  # Read inside the step, not by the body.
-    assert any(k.startswith("result:case:stable.owed/") for k in run.reads)
+    assert sealed_key("stable", "case", step_scope(owed, ["o-1"])) in run.reads  # The step runs inline.
 
     done = run_step(stable, Ticket(order_id="o-1"), rows=WORLD, answers={refund: "rf-9"}, now=NOW)
     assert done.status == "done" and done.output == "refunded"
@@ -117,7 +116,7 @@ def test_run_step_returns_effects() -> None:
 def test_run_step_runs_one_step() -> None:
     run = run_step(owed, "o-1", rows=WORLD)
     assert (run.status, run.output) == ("done", 4000)
-    assert set(run.reads) == {input_key("stable.owed", step_case_id("case", owed, ["o-1"])),
+    assert set(run.reads) == {input_key("stable", "case"), sealed_key("stable", "case", step_scope(owed, ["o-1"])),
                               "row:t.orders/o-1/total_cents", "row:t.payments/o-1/refunded_cents"}
 
 

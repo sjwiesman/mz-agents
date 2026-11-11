@@ -13,7 +13,6 @@ import asyncio
 import inspect
 import logging
 import traceback
-from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
@@ -28,7 +27,7 @@ from mz_agents.protocol.models import (
     ToolFailure,
     ToolRequest,
 )
-from mz_agents.sdk.ctx import _ABSENT, Ctx, _ScopeDone
+from mz_agents.sdk.ctx import _ABSENT, Ctx, _drive
 from mz_agents.sdk.declarations import Idempotent, Workflow
 from mz_agents.sdk.errors import NeedKeys, PermanentError, RetryableError, UsageError, Suspend, OutcomeUnknownError
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
@@ -45,19 +44,6 @@ class NotFound(LookupError):
 
 class VersionMismatch(Exception):
     """The request names another code version: HTTP 409."""
-
-
-def _drive(coro: Coroutine) -> Any:
-    """Runs a body coroutine to completion without an event loop. Every ctx await
-    resolves synchronously, so the coroutine never yields. One that does awaited
-    something other than ctx, which is a UsageError."""
-    try:
-        coro.send(None)
-    except StopIteration as stop:
-        return stop.value
-    finally:
-        coro.close()
-    raise UsageError("a body awaited something other than ctx (bodies may not do their own I/O)")
 
 
 def _input(ctx: Ctx, wf: Workflow) -> Any:
@@ -88,17 +74,21 @@ def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
     """Raises UsageError when a workflow body read a field that an effect it
     declares changes for the same row (`@action(changes=...)`). The body would
     see its own effect and decide again, so such a decision belongs in a step,
-    which is fixed once it returns. Steps and iterations are not checked."""
-    if wf._derived is not None or not wf.seals:
+    which is fixed once it returns. Reads and effects inside steps and
+    iterations are not checked."""
+    if not wf.seals:
         return
+    reads = {k for k, r in ctx._reads.items() if r.scope is None}
     for e in ctx._effects.values():
+        if e.scope is not None:
+            continue
         a = endpoint.action(e.action)
         if a is None or not a.changes or not isinstance(e.args, dict):
             continue
         args = to_json(a.decode_args(e.args))  # Fields at their default are not in e.args.
         for c in a.changes:
             if isinstance(args, dict) and c.key_arg in args and \
-                    row_key(c.view.relation, row_id_text(args[c.key_arg]), c.field) in ctx._reads:
+                    row_key(c.view.relation, row_id_text(args[c.key_arg]), c.field) in reads:
                 raise UsageError(f"reads {c.field} that {a.name} changes: decide inside a step")
 
 
@@ -107,15 +97,16 @@ def _error(e: BaseException) -> ErrorInfo:
                      traceback="".join(traceback.format_exception(e)))
 
 
-def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
+def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow | None = None) -> InvokeResponse:
     """Runs one round of a workflow's body. Raises NotFound or VersionMismatch
     for a request this endpoint cannot serve. A failed run reports only its
     reads, and a `needs` response reports only the missing keys. A `done` run
     is `finished`, so its case seals, unless the workflow is a check or handler
-    or the body called `ctx.keep_open` and its timer has not fired. An
-    iteration's run that ends before reaching its loop records the reads the
-    code outside the loop made, so a change to them wakes it."""
-    wf = endpoint.workflow(request.workflow)
+    or the body called `ctx.keep_open` and its timer has not fired. A done or
+    pending run reports the steps and iterations that ended in it
+    (`scopes_done`). `workflow` runs in place of the workflow the request
+    names, as `run_step` does to run one step alone."""
+    wf = workflow or endpoint.workflow(request.workflow)
     if wf is None:
         raise NotFound(f"unknown workflow {request.workflow!r}")
     if request.code_version != endpoint.code_version:
@@ -125,22 +116,9 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
     status, output, error = "done", None, None
     waits: list[str] = []
     try:
-        try:
-            result = wf.body(ctx, _input(ctx, wf))
-            if inspect.iscoroutine(result):
-                result = _drive(result)
-        except _ScopeDone as done:
-            result = done.state
-        else:
-            if ctx._scope is not None:
-                # A body that leaves the loop early, or never reaches it, in an iteration's run.
-                if ctx._entered is None:
-                    name, index = ctx._scope["name"], ctx._scope["index"]
-                    raise UsageError(
-                        f"iteration {index} of ctx.each({name!r}) re-ran the body, which returned without reaching "
-                        f"the loop. Code before a ctx.each loop must reach it on every run: move decisions that can "
-                        f"change into the loop body, or into a step")
-                result = ctx._entered.state
+        result = wf.body(ctx, _input(ctx, wf))
+        if inspect.iscoroutine(result):
+            result = _drive(result)
         if unawaited := ctx._unawaited():
             raise UsageError("never awaited, so it did nothing: "
                              + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited))
@@ -157,10 +135,6 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         except UsageError as e:
             status, error, output = "failed", _error(e), None
 
-    if ctx._scope is not None and ctx._entered is None:
-        # The run ended in code outside the loop, so only those reads can wake it.
-        for k, r in ctx._outer_reads.items():
-            ctx._reads.setdefault(k, r)
     reads = list(ctx._reads.values())
     suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
     if status == "failed":
@@ -177,6 +151,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest) -> InvokeResponse:
         finished=status == "done" and wf.seals and not ctx._open,
         logs=ctx._logs,
         suspended_on=suspended_on if status == "pending" else [],
+        scopes_done=list(ctx._scopes_done.values()),
     )
 
 

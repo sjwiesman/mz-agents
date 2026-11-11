@@ -6,9 +6,9 @@ Start a conversation with `client.start("s5_chat", conversation_id,
 with a `closed` event.
 
 Each user message is one iteration of `ctx.each`: the agent loop for that
-message, which runs as its own settled child case. An iteration is fixed once
-it ends, so a new message runs only its own turn, and an order that changes
-later never re-derives a reply already sent.
+message, which runs as a sealed scope of the conversation's case. An iteration
+is fixed once it ends, so a new message runs only its own turn, and an order
+that changes later never re-derives a reply already sent.
 """
 
 from __future__ import annotations

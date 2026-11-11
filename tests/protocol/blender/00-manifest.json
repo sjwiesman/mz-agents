@@ -28,28 +28,6 @@
           ],
           "tools": [
             "carrier.track"
-          ],
-          "children": [
-            "order_exception.each"
-          ]
-        }
-      },
-      {
-        "name": "order_exception.each",
-        "derived": {
-          "kind": "each",
-          "workflow": "order_exception"
-        },
-        "uses": {
-          "actions": [
-            "payments.refund",
-            "email.send"
-          ],
-          "tools": [
-            "carrier.track"
-          ],
-          "children": [
-            "order_exception.each"
           ]
         }
       }

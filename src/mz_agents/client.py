@@ -29,7 +29,7 @@ from psycopg.rows import dict_row, tuple_row
 
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.protocol import wire
-from mz_agents.protocol.keys import parse_key
+from mz_agents.protocol.keys import parse_key, unescape
 from mz_agents.runtime.db import READ_AT_SQL, exact_json
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.runtime.rollout import RolloutPlan
@@ -60,7 +60,9 @@ class ApprovalRequest:
     """An open request for a person's decision, from `ctx.approval`. Answer it
     with `respond`.
 
-    `name` identifies the request within its case, and `queue` is the queue the
+    `case_id` is where it was asked: the case, followed by `/` and the step or
+    iteration (`scope`) when one asked it, as in `t-1/step:choose:9f86d081`.
+    `name` identifies the request there, and `queue` is the queue the
     body chose. `show` is what to show the reviewer, and `material` is
     the part of it the answer binds to. `fingerprint` identifies the request:
     if the body changes the material, the request is replaced by a new one with
@@ -74,6 +76,7 @@ class ApprovalRequest:
     fingerprint: str
     show: Any
     material: Any
+    scope: str | None = None
 
 
 @dataclass(frozen=True)
@@ -111,9 +114,9 @@ class CaseDescription:
     `waiting_on` lists the keys (docs/keys.abnf) the newest run waits on, as it reported them
     (`suspended_on`), that are still absent: what has to appear for it to run again. A raced key is
     listed as the key it races, and a row a `ctx.until` waits on is listed while present. An open case
-    waits on its timers. `notes` says what each one is, such as an approval
-    or a step. `due` is why the runtime is about to run it again, if it is. `pending_requests` names the
-    open approvals of the case and of every step, iteration and child under it.
+    waits on its timers. `notes` says what each one is, such as an approval, and the step or iteration
+    that waits on it. `due` is why the runtime is about to run it again, if it is. `pending_requests`
+    names the open approvals of the case, its steps and iterations included, and of every child under it.
 
     `held_effects` lists (action, key, why) for the effects of the case and the cases under it that wait:
     held at the gate (`why` as the engine's `held` view gives it), or committed, no longer declared by a
@@ -121,11 +124,13 @@ class CaseDescription:
     "held by a failed run"). `undos` lists (action, effect ID, state) for the effects of the case and the
     cases under it that an undo or `ctx.undo()` is compensating: "waiting" before its undo is declared,
     then the compensating effect's state, "confirmed" once undone. `voided` names the steps and
-    iterations an automatic undo voided, which run afresh when reached again.
+    iterations an automatic undo voided, as `<workflow>/<case>/<scope>`, which run afresh when reached
+    again.
 
-    `children` describes the steps, iterations and children under the case that have not finished, and
-    `finished_children` counts those that have. `str()` renders it all as text, as `mz-agents why`
-    prints it."""
+    `children` describes what under the case has not finished: each step and iteration its newest run
+    is in, with `case_id` `<case>/<scope>` ("sealing" once it ended and waits for its seal), and each
+    child case. `finished_children` counts the sealed steps and iterations and the finished children.
+    `str()` renders it all as text, as `mz-agents why` prints it."""
 
     workflow: str
     case_id: str
@@ -230,7 +235,14 @@ class CaseHandle:
         return self._cases.describe(self.workflow, self.case_id)
 
 
-APPROVAL_COLUMNS = "workflow, case_id, name, queue, fingerprint, show, material"
+APPROVAL_COLUMNS = "workflow, case_id, scope, name, queue, fingerprint, show, material"
+
+
+def approval_request(row: tuple) -> ApprovalRequest:
+    """An ApprovalRequest from a row of APPROVAL_COLUMNS."""
+    workflow, case_id, scope, name, queue, fingerprint, show, material = row
+    return ApprovalRequest(workflow=workflow, case_id=case_id if scope is None else f"{case_id}/{scope}", name=name,
+                           queue=queue, fingerprint=fingerprint, show=show, material=material, scope=scope)
 
 
 def name_of(workflow: Workflow | str) -> str:
@@ -382,8 +394,9 @@ class Client:
         order. A request leaves the list once answered, when its body stops
         asking for it, or when its case finishes."""
         sql = f"SELECT {APPROVAL_COLUMNS} FROM approvals"
-        rows = self.conn.execute(sql) if queue is None else self.conn.execute(sql + " WHERE queue = %s", [queue])
-        return [ApprovalRequest(**r) for r in rows.fetchall()]
+        with self.conn.cursor(row_factory=tuple_row) as cur:
+            rows = cur.execute(sql) if queue is None else cur.execute(sql + " WHERE queue = %s", [queue])
+            return [approval_request(r) for r in rows.fetchall()]
 
     def respond(self, approval: ApprovalRequest | str, outcome: Response, *, approver: str,
                 note: str | None = None, edited: Any = None, shown: Any = None) -> None:
@@ -425,8 +438,8 @@ class Client:
         writes the rollout row and returns the plan. `force` skips the plan and
         returns None. A rollout that moves no case needs no endpoint.
 
-        Every step and iteration case runs the version of the root case it
-        derives from. `revisit:`, `undo:` and `hold:` cases run the live version
+        Steps and iterations run in their case's runs, so on its version.
+        `revisit:`, `undo:` and `hold:` cases run the live version
         of the workflow they act for. `models` maps each model alias to the
         version the runtime runs, by default the newest recorded per alias.
 
@@ -554,11 +567,9 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         why = "held by a failed run" if run is not None and run.status == "failed" else "held by a waiting run"
         held.setdefault((w, c), []).append((action, key, why))
 
-    # Undos of the effects this case, or a step or iteration of it, declared, whether or not it still exists.
-    prefix = case_id + "/"
+    # Undos of the effects this case declared, its steps and iterations included, whether or not it still exists.
     effects = [e for (e,) in rows(
-        "SELECT DISTINCT effect_id FROM effect_declarers WHERE (workflow = %s AND case_id = %s) "
-        "OR (root = %s AND substr(case_id, 1, %s) = %s)", [workflow, case_id, workflow, len(prefix), prefix])]
+        "SELECT DISTINCT effect_id FROM effect_declarers WHERE workflow = %s AND case_id = %s", [workflow, case_id])]
     effects += [e for (e,) in rows("SELECT DISTINCT ref FROM owned WHERE kind = 'effect' "
                                    "AND workflow = ANY(%s::text[]) AND case_id = ANY(%s::text[])", [ws, cs])
                 if e not in effects]
@@ -571,13 +582,35 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
     for e, state in rows("SELECT compensates, state FROM effect_state WHERE compensates = ANY(%s::text[]) "
                          "AND state <> 'released' ORDER BY at", [effects]):
         undos[e] = (originals.get(e, "?"), e, state)
-    voided = [f"{w}/{c}" for w, c in rows(
-        "SELECT v.workflow, v.case_id FROM voided v JOIN derived_workflows d ON d.workflow = v.workflow "
-        "WHERE d.parent = %s AND substr(v.case_id, 1, %s) = %s ORDER BY 2", [workflow, len(prefix), prefix])]
+    voided = [f"{workflow}/{case_id}/{scope}" for (scope,) in rows(
+        "SELECT scope FROM voided WHERE workflow = %s AND case_id = %s ORDER BY 1", [workflow, case_id])]
+
+    # The root's steps and iterations: the sealed ones, and those its newest run is in.
+    sealed_scopes = {scope for (scope,) in rows(
+        "SELECT scope FROM seal_state s WHERE workflow = %s AND case_id = %s AND state = 'sealed' AND scope <> '' "
+        "AND scope NOT LIKE 'timer:%%' AND NOT EXISTS (SELECT FROM voided v WHERE v.workflow = s.workflow "
+        "AND v.case_id = s.case_id AND v.scope = s.scope)", [workflow, case_id])}
+    root_run = runs.get(root)
+    in_run: dict[str, str] = {}  # Read key -> the scope the newest run read it in.
+    ended: set[str] = set()
+    if root_run is not None:
+        for kind, key, scope in rows("SELECT kind, key, scope FROM intents WHERE run_id = %s AND scope IS NOT NULL",
+                                     [root_run.run_id]):
+            if kind == "read":
+                in_run[key] = scope
+            elif kind == "scope":
+                ended.add(scope)
 
     def note(key: str, fire_at: int | None) -> str:
+        where = in_run.get(key)
+        text = what(key, fire_at)
+        return text if where is None or key.startswith("sealed:") else f"{text}, in {_scope_label(where)}"
+
+    def what(key: str, fire_at: int | None) -> str:
+        if key.startswith("sealed:"):
+            return _scope_label(parse_key(key).components[2])
         if key.startswith("result:case:"):
-            return f"{_child_label(*parse_key(key).components)}"
+            return f"child {'/'.join(parse_key(key).components)}"
         if key.startswith("result:"):
             kind, req = requests.get(key.removeprefix("result:"), (None, {}))
             if kind == "person":
@@ -595,6 +628,8 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             return f"effect {action} {ekey}: {why}"
         if key.startswith("after:"):
             name = parse_key(key).components[-1]
+            if (scope := in_run.get(key)) is not None and name.startswith(scope + "/"):
+                name = name[len(scope) + 1:]
             when = "" if fire_at is None else f" at {_iso(fire_at)}"
             return f"timer {name}{when}"
         if key.startswith("events:"):
@@ -645,25 +680,52 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             output=sealed.get(cell, output if status == "done" else None),
             error=error if status == "failed" else None, notes=notes)
 
+    def within(scope: str | None, outer: str) -> bool:
+        return scope is not None and (scope == outer or scope.startswith(outer + "/"))
+
+    def scope_of(scope: str, top: CaseDescription) -> CaseDescription:
+        """A step or iteration of the root, described as a case under it: done once sealed, sealing once it
+        ended in the newest run, else as the newest run stands, waiting on the keys it read in the scope."""
+        if scope in sealed_scopes:
+            status: CaseStatus = "done"
+        elif scope in ended:
+            status = "sealing"
+        elif top.status in ("failed", "waiting"):
+            status = top.status
+        else:
+            status = "open"
+        waits = [k for k in top.waiting_on if within(in_run.get(k), scope)] if status in ("waiting", "open") else []
+        asks = [name for name, _, _, sc in scoped_approvals if within(sc, scope)]
+        return CaseDescription(
+            workflow=workflow, case_id=f"{case_id}/{scope}", status=status, sealed=status == "done",
+            latest_run=top.latest_run, waiting_on=waits, held_effects=[], pending_requests=asks,
+            last_rerun_reason=top.last_rerun_reason, notes={k: top.notes[k] for k in waits if k in top.notes})
+
+    scoped_approvals = [(name, queue, fp, sc) for name, queue, fp, sc in rows(
+        "SELECT name, queue, fingerprint, scope FROM approvals WHERE workflow = %s AND case_id = %s "
+        "AND scope IS NOT NULL ORDER BY name", [workflow, case_id])]
     top = one(root)
     kids = [one(c) for c in below]
     open_kids = [k for k in kids if not k.sealed]
+    reading = set(in_run.values()) | ended
+    gone = {v.removeprefix(f"{workflow}/{case_id}/") for v in voided}
+    steps = [scope_of(sc, top) for sc in sorted(reading - sealed_scopes - gone)] if top.status != "done" else []
     return CaseDescription(
         **{**top.__dict__,
            "pending_requests": [*top.pending_requests, *(r for k in kids for r in k.pending_requests)],
            "held_effects": [*top.held_effects, *(h for k in kids for h in k.held_effects)],
-           "undos": list(undos.values()), "voided": voided, "children": open_kids,
-           "finished_children": len(kids) - len(open_kids)})
+           "undos": list(undos.values()), "voided": voided, "children": [*steps, *open_kids],
+           "finished_children": len(sealed_scopes) + len(kids) - len(open_kids)})
 
 
-def _child_label(workflow: str, case_id: str) -> str:
-    """A child case as a body names it: a step, an iteration, or a child workflow."""
-    if workflow.endswith(".each"):
-        _, name, index = case_id.rsplit("/", 2)
-        return f"iteration {index} of {name!r} ({workflow}/{case_id})"
-    if "." in workflow:
-        return f"step {workflow.rsplit('.', 1)[1]} ({workflow}/{case_id})"
-    return f"child {workflow}/{case_id}"
+def _scope_label(scope: str) -> str:
+    """A step or iteration as a body names it, from its innermost scope segment."""
+    kind, _, rest = scope.rsplit("/", 1)[-1].partition(":")
+    name, _, label = rest.rpartition(":")
+    name = unescape(name.split("~", 1)[0])
+    if kind == "each":
+        return f"iteration {label} of {name!r}"
+    return f"step {name}"
 
 
 def _iso(ms: int) -> str:

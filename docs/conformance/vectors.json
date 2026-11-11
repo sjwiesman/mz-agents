@@ -213,6 +213,7 @@
     {
       "workflow": "order_exception",
       "case": "case-3",
+      "scope": null,
       "request": {
         "kind": "model",
         "model": "default",
@@ -232,6 +233,7 @@
     {
       "workflow": "order_exception",
       "case": "case-3",
+      "scope": null,
       "request": {
         "kind": "model",
         "model": "default",
@@ -251,6 +253,7 @@
     {
       "workflow": "order_exception",
       "case": "case-4",
+      "scope": null,
       "request": {
         "kind": "model",
         "model": "default",
@@ -268,8 +271,49 @@
       "fingerprint": "d008932256794db60ae34731dd22dcdc"
     },
     {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "scope": "step:choose:9f86d081884c7d65",
+      "request": {
+        "kind": "model",
+        "model": "default",
+        "model_version": "claude-opus-5-5@medium",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Classify: broken lid"
+          }
+        ],
+        "output_schema": null,
+        "params": {},
+        "salt": null
+      },
+      "fingerprint": "5c3724d71ab4baf4818761f8cc1f2173"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "scope": "each:turns:0/step:choose:9f86d081884c7d65",
+      "request": {
+        "kind": "model",
+        "model": "default",
+        "model_version": "claude-opus-5-5@medium",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Classify: broken lid"
+          }
+        ],
+        "output_schema": null,
+        "params": {},
+        "salt": null
+      },
+      "fingerprint": "3e9e2778b9f7cfbfce387c8e4a2edb94"
+    },
+    {
       "workflow": "assistant",
       "case": "conv/1",
+      "scope": null,
       "request": {
         "kind": "model",
         "model": "default",
@@ -305,6 +349,7 @@
     {
       "workflow": "order_exception",
       "case": "case-3",
+      "scope": null,
       "request": {
         "kind": "tool",
         "tool": "carrier.track",
@@ -319,6 +364,7 @@
     {
       "workflow": "order_exception",
       "case": "case-3",
+      "scope": null,
       "request": {
         "kind": "tool",
         "tool": "carrier.track",
@@ -333,6 +379,7 @@
     {
       "workflow": "order_exception",
       "case": "case-3",
+      "scope": null,
       "request": {
         "kind": "tool",
         "tool": "carrier.track",
@@ -347,6 +394,7 @@
     {
       "workflow": "rebooking",
       "case": "case-7",
+      "scope": null,
       "request": {
         "kind": "tool",
         "tool": "carrier.quote",
@@ -365,13 +413,15 @@
       "workflow": "order_exception",
       "case": "case-3",
       "key": "summary",
+      "scope": null,
       "fingerprint": "60cf937f39f7bc92c2e9f484ef93c5b9"
     },
     {
       "workflow": "order_exception",
-      "case": "case-3/choose/k",
+      "case": "case-3",
       "key": "summary",
-      "fingerprint": "50bc9938a2c16f1324e0238a71395b28"
+      "scope": "step:choose:k",
+      "fingerprint": "b0b8b2315fe9e50601a2c7ecf768e226"
     }
   ],
   "step_args_hash": [
@@ -397,6 +447,36 @@
       "hash": "5d07e8deaec2f287"
     }
   ],
+  "each_chain": [
+    {
+      "input": {
+        "customer_id": "k-1"
+      },
+      "init": [],
+      "items": [
+        "hi",
+        {
+          "text": "where is o-3?"
+        }
+      ],
+      "seed": "7c3d3473379a68b0ba9d4fe5a322d18b",
+      "chains": [
+        "803022c0d93d5aceade512d7784108df",
+        "cae841c80f7ab13f6e5257f44196786e"
+      ]
+    },
+    {
+      "input": null,
+      "init": 0,
+      "items": [
+        "a"
+      ],
+      "seed": "08c78f27a96ea2c9ea209c7a83ec9014",
+      "chains": [
+        "0018cbce3cb243d21cffeb16d6e91553"
+      ]
+    }
+  ],
   "approval_fingerprint": [
     {
       "workflow": "order_exception",
@@ -406,6 +486,7 @@
         "kind": "refund",
         "amount_cents": 30000
       },
+      "scope": null,
       "fingerprint": "88a972618d707bc553d96905ab836bdc"
     },
     {
@@ -416,6 +497,7 @@
         "amount_cents": 30000,
         "kind": "refund"
       },
+      "scope": null,
       "fingerprint": "88a972618d707bc553d96905ab836bdc"
     },
     {
@@ -426,6 +508,7 @@
         "kind": "refund",
         "amount_cents": 30001
       },
+      "scope": null,
       "fingerprint": "df535eca45162454f546d5d62f58b811"
     },
     {
@@ -436,6 +519,7 @@
         "kind": "refund",
         "amount_cents": 30000
       },
+      "scope": null,
       "fingerprint": "51788d6eb5410d1f98669b31523a677a"
     },
     {
@@ -443,7 +527,19 @@
       "case": "c",
       "name": "n",
       "material": null,
+      "scope": null,
       "fingerprint": "0c5480e8a55a11217c4879a709a3fdac"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "name": "refund",
+      "material": {
+        "kind": "refund",
+        "amount_cents": 30000
+      },
+      "scope": "step:choose:9f86d081884c7d65",
+      "fingerprint": "97df207536f224d7912cae7420551aa2"
     }
   ],
   "effect": [
@@ -645,6 +741,24 @@
         "t-1"
       ],
       "key": "undoable:trip/t-1"
+    },
+    {
+      "kind": "sealed",
+      "components": [
+        "order_exception",
+        "case-3",
+        "step:choose:9f86d081884c7d65"
+      ],
+      "key": "sealed:order_exception/case-3/step:choose:9f86d081884c7d65"
+    },
+    {
+      "kind": "sealed",
+      "components": [
+        "assistant",
+        "conv-1",
+        "each:turns~1:4/step:look:o%2F3"
+      ],
+      "key": "sealed:assistant/conv-1/each:turns~1:4%2Fstep:look:o%252F3"
     }
   ],
   "invalid_keys": [
@@ -667,7 +781,9 @@
     "after:w/c/s/n",
     "result:case:w",
     "before:w/c/n",
-    "orphans:w/c"
+    "orphans:w/c",
+    "sealed:w/c",
+    "sealed:w/c/step:a/b"
   ],
   "row_id_text": [
     {

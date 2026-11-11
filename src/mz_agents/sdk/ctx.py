@@ -20,9 +20,8 @@ from __future__ import annotations
 import inspect
 import math
 import os
-import re
 import sys
-from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
@@ -30,6 +29,8 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
 from mz_agents.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
+    each_chain,
+    each_seed,
     effect_id,
     effect_key,
     keyed_call_fingerprint,
@@ -41,12 +42,14 @@ from mz_agents.protocol.keys import (
     child_race_name,
     child_result_key,
     confirm_race_name,
+    escape,
     events_key,
     outcome_key,
     race_key,
     result_key,
     row_id_text,
     row_key,
+    sealed_key,
     undoable_key,
 )
 from mz_agents.protocol.models import (
@@ -58,10 +61,10 @@ from mz_agents.protocol.models import (
     LogEntry,
     ModelCallRequest,
     Read,
+    ScopeDone,
     ToolCallRequest,
 )
 from mz_agents.sdk.errors import (
-    Interrupt,
     ChildFailedError,
     ChildInputMismatchError,
     ChildTimeoutError,
@@ -170,7 +173,6 @@ class Pending(Generic[T]):
         # Where user code created it, for the "never awaited" error.
         frame = sys._getframe(3)  # Pending <- subclass <- the Ctx method <- user code
         self._where = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
-        self._recorded = ctx._recording
         ctx._pending.append(self)
 
     def _resolve(self, ctx: Ctx) -> T:
@@ -209,9 +211,9 @@ class _Call(Pending[Any]):
         self.timeout = timeout
 
     def _resolve(self, ctx: Ctx) -> Any:
-        fp = digest = call_fingerprint(ctx.workflow.name, ctx.key, self.request)
+        fp = digest = call_fingerprint(ctx.workflow.name, ctx.key, self.request, ctx._scope)
         if self.key is not None:
-            fp = keyed_call_fingerprint(ctx.workflow.name, ctx.key, self.key)
+            fp = keyed_call_fingerprint(ctx.workflow.name, ctx.key, self.key, ctx._scope)
         if self.timeout is None:
             awaited = result_key(fp)
             val = ctx._get(awaited)
@@ -222,9 +224,9 @@ class _Call(Pending[Any]):
                 raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
         if val is _ABSENT:
             # Only an unanswered call is emitted: an answered one is already in the ledger.
-            if ctx._recording:
-                ctx._calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request,
-                                               key=self.key, digest=None if self.key is None else digest))
+            ctx._calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request,
+                                           key=self.key, digest=None if self.key is None else digest,
+                                           scope=ctx._scope))
             raise Suspend([awaited])
         if self.key is not None and val.get("digest") != digest:
             raise StepInputChangedError(f"model call with key {self.key!r}", digest, val.get("digest"))
@@ -242,20 +244,20 @@ class _Approval(Pending[Decision]):
     def _resolve(self, ctx: Ctx) -> Decision:
         show = to_identity_json(self.show)
         material = material_of(show, self.material)
-        fp = approval_fingerprint(ctx.workflow.name, ctx.key, self.name, material)
-        prior = ctx._approvals.get(self.name)
+        fp = approval_fingerprint(ctx.workflow.name, ctx.key, self.name, material, ctx._scope)
+        prior = ctx._approvals.get((ctx._scope, self.name))
         if prior is not None and prior.fingerprint != fp:
             raise UsageError(f"approval {self.name!r} asked twice in one run with different material; "
                              f"use distinct names")
-        if ctx._recording:
-            ctx._approvals[self.name] = Approval(fingerprint=fp, name=self.name, queue=self.queue, show=show,
-                                                 material=material)
+        ctx._approvals[(ctx._scope, self.name)] = Approval(fingerprint=fp, name=self.name, queue=self.queue,
+                                                           show=show, material=material, scope=ctx._scope)
         if self.timeout is None:
             awaited = result_key(fp)
             val = ctx._get(awaited)
         else:
-            awaited = ctx._race_key(self.name)
-            val = ctx._get_race(self.name, result_key(fp), self.timeout)
+            race = ctx._local(self.name)
+            awaited = ctx._race_key(race)
+            val = ctx._get_race(race, result_key(fp), self.timeout)
             if _timed_out(val):
                 return Decision(outcome="timed_out")
         if val is _ABSENT:
@@ -309,7 +311,7 @@ class _Sleep(Pending[None]):
         self.name, self.until, self.duration = name, until, duration
 
     def _resolve(self, ctx: Ctx) -> None:
-        key = after_key(ctx.workflow.name, ctx.key, self.name)
+        key = after_key(ctx.workflow.name, ctx.key, ctx._local(self.name))
         if self.until is not None:
             fire_at = ms_of(self.until)
         else:
@@ -333,7 +335,7 @@ class _Until(Pending[Any]):
         rows = ctx._row_keys(self.view, self.key, self.view.columns)
         if self.timeout is None:
             raise Suspend(rows)
-        key = after_key(ctx.workflow.name, ctx.key, f"until:{self.name}")
+        key = after_key(ctx.workflow.name, ctx.key, ctx._local(f"until:{self.name}"))
         if ctx._get(key, fire_at=ctx._timers.get(key, ctx._read_at + ms(self.timeout))) is _ABSENT:
             raise Suspend([key, *rows])
         return None
@@ -350,8 +352,9 @@ class _Signal(Pending[Any]):
             awaited = key
             val = ctx._get(key)
         else:
-            awaited = ctx._race_key(f"signal:{self.name}")
-            val = ctx._get_race(f"signal:{self.name}", key, self.timeout)
+            race = ctx._local(f"signal:{self.name}")
+            awaited = ctx._race_key(race)
+            val = ctx._get_race(race, key, self.timeout)
             if _timed_out(val):
                 raise SignalTimeoutError(self.name, self.timeout)
         if val is _ABSENT:
@@ -394,19 +397,43 @@ class _Child(Pending[Any]):
         return from_json(self.output, val.get("output"))
 
 
-def step_case_id(case_id: str, step: StepFn[Any], args: Sequence[Any], key: Any = None, run: int = 0) -> str:
-    """The case ID of the step child `ctx.step(step, *args, key=key)` starts from
-    the case `case_id`: `<case>/<step>/<key>`, or with no key
-    `<case>/<step>/<hash of args>`. A step reached again after an automatic
-    undo voided its seal `run` times is `<case>/<step>~<run>/<label>`."""
+def step_scope(step: StepFn[Any], args: Sequence[Any], key: Any = None, generation: int = 0) -> str:
+    """The scope segment of `ctx.step(step, *args, key=key)`: `step:<fn>:<key>`, or with no key
+    `step:<fn>:<hash of args>`. A step reached again after an automatic undo voided its seal
+    `generation` times is `step:<fn>~<generation>:<label>`. Called inside another step, the scope is
+    that step's scope, `/`, and this segment."""
     label = step_args_hash(to_identity_json(list(args))) if key is None else row_id_text(key)
-    return f"{case_id}/{step.name}{'' if run == 0 else f'~{run}'}/{label}"
+    return f"step:{step.name}{'' if generation == 0 else f'~{generation}'}:{escape(label)}"
 
 
-def _fresh_input(inp: dict[str, Any], generation: int) -> dict[str, Any]:
-    """A step or iteration input, with the `generation` it runs at when that is
-    not 0."""
-    return inp if generation == 0 else {**inp, "generation": generation}
+def each_scope(name: str, index: int, generation: int = 0) -> str:
+    """The scope of iteration `index` of the loop `ctx.each(name, ...)`: `each:<name>:<index>`, or
+    `each:<name>~<generation>:<index>` once an automatic undo voided it `generation` times."""
+    return f"each:{escape(name)}{'' if generation == 0 else f'~{generation}'}:{index}"
+
+
+def _common_scope(a: str | None, b: str | None) -> str | None:
+    """The innermost scope that contains both `a` and `b`, None for the body itself."""
+    if a is None or b is None:
+        return None
+    pa, pb = a.split("/"), b.split("/")
+    n = 0
+    while n < min(len(pa), len(pb)) and pa[n] == pb[n]:
+        n += 1
+    return "/".join(pa[:n]) or None
+
+
+def _drive(coro: Coroutine[Any, Any, Any]) -> Any:
+    """Runs a body or step coroutine to completion without an event loop. Every ctx await
+    resolves synchronously, so the coroutine never yields. One that does awaited
+    something other than ctx, which is a UsageError."""
+    try:
+        coro.send(None)
+    except StopIteration as stop:
+        return stop.value
+    finally:
+        coro.close()
+    raise UsageError("a body awaited something other than ctx (bodies may not do their own I/O)")
 
 
 class _Step(Pending[Any]):
@@ -419,24 +446,36 @@ class _Step(Pending[Any]):
         fn = self.step
         if fn.workflow is not ctx.workflow.origin:
             raise UsageError(f"{fn!r} is a step of {fn.workflow.name}, not of {ctx.workflow.origin.name}")
-        args = [to_json(a) for a in self.args]
-        workflow, run = fn.derived_name, 0
-        while True:  # Past every run of the step an automatic undo voided.
-            case_id = step_case_id(ctx.key, fn, self.args, self.key, run)
-            inp = _fresh_input({"args": args}, ctx._generation + run)
-            val = ctx._await_child(workflow, case_id, inp, self.timeout)
-            if val.get("status") != "voided":
+        if len(self.args) != len(fn.param_types):
+            raise UsageError(f"{fn!r} takes {len(fn.param_types)} args, not {len(self.args)}")
+        inp = {"args": to_identity_json(list(self.args))}
+        generation = 0
+        while True:  # Past every seal of the step an automatic undo voided.
+            scope = ctx._inner(step_scope(fn, self.args, self.key, generation))
+            val = ctx._get(sealed_key(ctx.workflow.name, ctx.key, scope), scope=scope)
+            if val is _ABSENT:
                 break
-            run += 1
-        if val.get("input") != inp:
-            if self.key is None:
-                raise ChildInputMismatchError(workflow, case_id, inp, val.get("input"))
-            got = val.get("input")
-            raise StepInputChangedError(f"step {fn.name} with key {self.key!r}", args,
-                                        got.get("args") if isinstance(got, dict) else got)
-        if val.get("status") == "failed":
-            raise ChildFailedError(workflow, case_id, val.get("error"))
-        return from_json(fn.result_type, val.get("output"))
+            if val.get("status") != "voided":
+                if val.get("input") != inp:
+                    got = val.get("input")
+                    raise StepInputChangedError(f"step {fn.name} with key {self.key!r}", inp["args"],
+                                                got.get("args") if isinstance(got, dict) else got)
+                return from_json(fn.result_type, val.get("output"))
+            generation += 1
+        args = [from_json(t, to_json(a)) for t, a in zip(fn.param_types, self.args)]
+        try:
+            output = ctx._in_scope(scope, generation, lambda: _drive(fn._fn(ctx, *args)))
+        except Suspend as e:
+            if self.timeout is None:
+                raise
+            timer = after_key(ctx.workflow.name, ctx.key, f"{scope}/timeout")
+            fired = ctx._get(timer, fire_at=ctx._timers.get(timer, ctx._read_at + ms(self.timeout)))
+            if fired is _ABSENT:
+                raise Suspend([*e.keys, timer]) from None
+            raise ChildTimeoutError(ctx.workflow.name, f"{ctx.key}/{scope}", self.timeout) from None
+        out = to_json(output)
+        ctx._scopes_done[scope] = ScopeDone(scope=scope, output=out, input=inp)
+        return from_json(fn.result_type, out)
 
 
 class _All(Pending[tuple[Any, ...]]):
@@ -493,15 +532,6 @@ class Iteration(Generic[T, S]):
     state: S
 
 
-class _ScopeDone(Interrupt):
-    """The target iteration of a scope-mode run ended: the run is done, and its
-    output is the iteration's state."""
-
-    def __init__(self, state: Any) -> None:
-        super().__init__("iteration done")
-        self.state = state
-
-
 def _decode_like(example: Any, value: Any) -> Any:
     """`value` validated into the type of `example` when that is a model or
     dataclass, else as JSON."""
@@ -516,42 +546,84 @@ class Each(Generic[T, S]):
     def __init__(self, ctx: Ctx, name: str, items: Sequence[T], init: S) -> None:
         self._ctx, self._name, self._items, self._init = ctx, name, list(items), init
         self.state: S = init
+        self._next: int | None = None  # The index the next __anext__ yields, once the loop started.
+        self._state: Any = init
+        self._prev: str | None = None  # The scope of the iteration before the next one.
+        self._chains: list[str] = []
+        self._generations: dict[int, int] = {}
+        self._open: Iteration[T, S] | None = None
 
     def __aiter__(self) -> Each[T, S]:
         return self
 
     async def __anext__(self) -> Iteration[T, S]:
         ctx = self._ctx
-        scope = ctx._scope
-        if scope is not None and scope["name"] == self._name:
-            if ctx._entered is not None:
-                raise _ScopeDone(ctx._entered.state)
-            return ctx._enter_iteration(self._items, self._init)
-        self.state = self._resolve()
-        raise StopAsyncIteration
+        if self._next is None:
+            self._start()
+        else:
+            self._close()
+        assert self._next is not None
+        if self._next >= len(self._items):
+            self.state = self._state
+            raise StopAsyncIteration
+        i = self._next
+        scope = each_scope(self._name, i, self._generations[i])
+        ctx._enter(scope, self._generations[i])
+        self._open = Iteration(item=self._items[i], index=i, state=self._state)
+        return self._open
 
-    def _resolve(self) -> S:
-        """Declares each iteration's child in order and returns the state the last
-        one left. Suspends at the first one without a result."""
+    def _scope_key(self, i: int, generation: int) -> tuple[str, str]:
+        scope = each_scope(self._name, i, generation)
+        return scope, sealed_key(self._ctx.workflow.name, self._ctx.key, scope)
+
+    def _start(self) -> None:
+        """Finds the newest sealed iteration, reading seals from the last item down, and resumes after
+        it with the state it left. Raises NeedKeys for every seal the snapshot lacks down to the first
+        it knows is sealed, and StepInputChangedError when that iteration's chain differs, so an
+        iteration is reused only while the items up to it are unchanged."""
         ctx = self._ctx
-        workflow = f"{ctx.workflow.name}.each"
-        state = self._init
-        for i, item in enumerate(self._items):
-            run = 0
-            while True:  # Past every run of the iteration an automatic undo voided.
-                inp = _fresh_input({"input": ctx._input_json, "item": to_json(item), "state": to_json(state),
-                                    "index": i, "name": self._name}, ctx._generation + run)
-                case_id = f"{ctx.key}/{self._name}/{i}{'' if run == 0 else f'~{run}'}"
-                val = ctx._await_child(workflow, case_id, inp, None)
-                if val.get("status") != "voided":
+        chain = each_seed(ctx._input_json, to_json(self._init))
+        for item in self._items:
+            chain = each_chain(chain, to_json(item))
+            self._chains.append(chain)
+        missing: list[str] = []
+        top, val = -1, _ABSENT
+        for i in reversed(range(len(self._items))):
+            generation = 0
+            while True:
+                scope, key = self._scope_key(i, generation)
+                if not ctx._knows(key):
+                    missing.append(key)
+                    val = _ABSENT
                     break
-                run += 1
-            if val.get("input") != inp:
-                raise StepInputChangedError(f"iteration {i} of {self._name!r}", inp, val.get("input"))
-            if val.get("status") == "failed":
-                raise ChildFailedError(workflow, case_id, val.get("error"))
-            state = _decode_like(self._init, val.get("output"))
-        return state
+                val = ctx._get(key, scope=scope)
+                if val is _ABSENT or val.get("status") != "voided":
+                    break
+                generation += 1
+            self._generations[i] = generation
+            if val is not _ABSENT:
+                top = i
+                break
+        if missing:
+            raise NeedKeys(missing)
+        if top >= 0:
+            got = val.get("input") or {}
+            if got.get("chain") != self._chains[top]:
+                raise StepInputChangedError(f"iteration {top} of {self._name!r}", self._chains[top], got.get("chain"))
+            self._state = _decode_like(self._init, val.get("output"))
+            self._prev = each_scope(self._name, top, self._generations[top])
+        self._next = top + 1
+
+    def _close(self) -> None:
+        """Ends the open iteration: its state is its output, and the next iteration starts from it."""
+        ctx, it = self._ctx, self._open
+        assert it is not None and ctx._scope is not None
+        scope, out = ctx._scope, to_json(it.state)
+        ctx._scopes_done[scope] = ScopeDone(scope=scope, output=out,
+                                            input={"chain": self._chains[it.index], "prev": self._prev})
+        ctx._leave()
+        self._state = _decode_like(self._init, out)
+        self._prev, self._next, self._open = scope, it.index + 1, None
 
 
 class Ctx:
@@ -591,71 +663,77 @@ class Ctx:
         self._children: dict[tuple[str, str], Child] = {}
         self._logs: list[LogEntry] = []
         self._pending: list[Pending[Any]] = []
-        # What a run records. In scope mode (an iteration of ctx.each run as its
-        # own case), only what the target iteration does is recorded.
-        self._recording = True
-        self._scope: dict[str, Any] | None = None
-        self._iteration: tuple[Workflow, str] | None = None
-        self._entered: Iteration[Any, Any] | None = None
+        self._scopes_done: dict[str, ScopeDone] = {}
         self._each_names: set[str] = set()
         self._input_json: Any = None
-        # Reads made while not recording, in scope mode before the target
-        # iteration. Recorded when the run ends without reaching it.
-        self._outer_reads: dict[str, Read] = {}
+        # The step or iteration the body is in, as a scope path, and the stack of the ones it is nested in.
+        self._scope: str | None = None
+        self._stack: list[tuple[str | None, int]] = []
         # Whether a `keep_open` timer has not fired: a done run then does not
         # finish its case.
         self._open = False
-        # How many times an automatic undo voided this step or iteration, or one
-        # it runs under. Effects it declares may take up to this many issues past
-        # their compensated ones.
+        # How many times an automatic undo voided the step or iteration the body is in, or one it runs
+        # under. Effects it declares may take up to this many issues past their compensated ones.
         self._generation = 0
-        self._iteration_generation = 0
+
+    def _knows(self, key: str) -> bool:
+        return key in self._values or key in self._absent
+
+    def _note(self, key: str, fire_at: int | None = None, ref: str | None = None, scope: Any = _ABSENT) -> None:
+        """Records a read of `key` in `scope`, by default the scope the body is in. A key read in
+        several scopes is recorded in the innermost scope that contains them all."""
+        scope = self._scope if scope is _ABSENT else scope
+        prior = self._reads.get(key)
+        if prior is None:
+            self._reads[key] = Read(key=key, fire_at=fire_at, ref=ref, scope=scope)
+        elif prior.scope != scope and (common := _common_scope(prior.scope, scope)) != prior.scope:
+            self._reads[key] = prior.model_copy(update={"scope": common})
 
     def _probe(self, keys: Sequence[str]) -> list[Any]:
         """Values of `keys` (or _ABSENT), recording each read. Raises NeedKeys
         naming every key the snapshot does not know."""
-        unknown = [k for k in keys if k not in self._values and k not in self._absent]
+        unknown = [k for k in keys if not self._knows(k)]
         if unknown:
             raise NeedKeys(unknown)
         for k in keys:
-            (self._reads if self._recording else self._outer_reads).setdefault(k, Read(key=k))
+            self._note(k)
         return [self._values[k] if k in self._values else _ABSENT for k in keys]
 
-    def _get(self, key: str, *, fire_at: int | None = None, ref: str | None = None) -> Any:
-        if key not in self._values and key not in self._absent:
+    def _get(self, key: str, *, fire_at: int | None = None, ref: str | None = None, scope: Any = _ABSENT) -> Any:
+        if not self._knows(key):
             raise NeedKeys([key])
-        (self._reads if self._recording else self._outer_reads).setdefault(
-            key, Read(key=key, fire_at=fire_at, ref=ref))
+        self._note(key, fire_at, ref, scope)
         return self._values.get(key, _ABSENT)
 
-    def _begin_scope(self, inp: dict[str, Any]) -> None:
-        """Runs the rest of the invocation in scope mode, for the iteration `inp`
-        names: the body runs as its workflow, and records nothing until it
-        reaches that iteration."""
-        origin = self.workflow.origin
-        m = re.fullmatch(rf"(.*)/{re.escape(inp['name'])}/{inp['index']}(?:~(\d+))?", self.key, re.DOTALL)
-        if m is None:
-            raise UsageError(f"{self.workflow.name}/{self.key} is not iteration {inp['index']} of {inp['name']!r}")
-        self._iteration = (self.workflow, self.key)
-        self._scope = inp
-        self._input_json = inp["input"]
-        # Code outside the loop runs at the parent's generation, the iteration at its own.
-        self._iteration_generation = inp.get("generation", 0)
-        self._generation = self._iteration_generation - int(m.group(2) or 0)
-        self.workflow, self.key = origin, m.group(1)
-        self._recording = False
+    def _inner(self, segment: str) -> str:
+        """The scope `segment` names inside the scope the body is in."""
+        return segment if self._scope is None else f"{self._scope}/{segment}"
 
-    def _enter_iteration(self, items: Sequence[Any], init: Any) -> Iteration[Any, Any]:
-        """Switches to the target iteration's own identity and starts recording."""
-        assert self._scope is not None and self._iteration is not None
-        scope = self._scope
-        i = scope["index"]
-        item = items[i] if i < len(items) and to_json(items[i]) == scope["item"] else scope["item"]
-        self.workflow, self.key = self._iteration
-        self._recording = True
-        self._generation = self._iteration_generation
-        self._entered = Iteration(item=item, index=i, state=_decode_like(init, scope["state"]))
-        return self._entered
+    def _local(self, name: str) -> str:
+        """A timer, race or approval name, qualified by the scope the body is in, so that steps and
+        iterations never share one."""
+        return name if self._scope is None else f"{self._scope}/{name}"
+
+    def _enter(self, scope: str, generation: int) -> None:
+        self._stack.append((self._scope, self._generation))
+        self._scope, self._generation = scope, self._generation + generation
+
+    def _leave(self) -> None:
+        self._scope, self._generation = self._stack.pop()
+
+    def _in_scope(self, scope: str, generation: int, run: Callable[[], Any]) -> Any:
+        """Runs `run()` in `scope`, a step reached at `generation`, and returns what it returns."""
+        self._enter(scope, generation)
+        try:
+            return run()
+        finally:
+            self._leave()
+
+    def _tagged(self, prior: Any, scope: str | None) -> Any:
+        """`prior`, a recorded effect or child, moved to the innermost scope that contains its scope and
+        `scope`."""
+        common = _common_scope(prior.scope, scope)
+        return prior if common == prior.scope else prior.model_copy(update={"scope": common})
 
     def _await_child(self, workflow: str, case_id: str, inp: Any, timeout: timedelta | None) -> Any:
         """Declares the child (workflow, case_id) with `inp` and returns its
@@ -664,21 +742,19 @@ class Ctx:
         prior = self._children.get((workflow, case_id))
         if prior is not None and prior.input != inp:
             raise UsageError(f"child {workflow}/{case_id} started twice with different input")
-        if self._recording:
-            self._children[(workflow, case_id)] = Child(workflow=workflow, case_id=case_id, input=inp)
+        self._children[(workflow, case_id)] = (Child(workflow=workflow, case_id=case_id, input=inp, scope=self._scope)
+                                               if prior is None else self._tagged(prior, self._scope))
         key = child_result_key(workflow, case_id)
         if timeout is None:
             awaited = key
             val = self._get(key)
         else:
-            awaited = self._race_key(child_race_name(workflow, case_id))
-            val = self._get_race(child_race_name(workflow, case_id), key, timeout)
+            awaited = self._race_key(self._local(child_race_name(workflow, case_id)))
+            val = self._get_race(self._local(child_race_name(workflow, case_id)), key, timeout)
             if _timed_out(val):
                 raise ChildTimeoutError(workflow, case_id, timeout)
         if val is _ABSENT:
             raise Suspend([awaited])
-        if val.get("status") == "voided" and self._recording:
-            del self._children[(workflow, case_id)]  # A voided child is never declared again.
         return val
 
     def _compensated(self, eid: str) -> bool:
@@ -698,7 +774,7 @@ class Ctx:
         return self._get(key, fire_at=fire_at, ref=ref)
 
     def _unawaited(self) -> list[Pending[Any]]:
-        return [p for p in self._pending if p._must_await and not p._awaited and p._recorded]
+        return [p for p in self._pending if p._must_await and not p._awaited]
 
     def read(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T | None:
         """Reads one row of `view` as of `ctx.now`, as an instance of the view's row
@@ -890,44 +966,42 @@ class Ctx:
         return _Child(self, name, row_id_text(key), input, output, timeout)
 
     def each(self, name: str, items: Sequence[T], *, init: S) -> Each[T, S]:
-        """Loops over `items`, each iteration a settled child case: live while it
-        runs, re-running when what it read changes, and fixed once it ends.
-        Iteration i sees the state iteration i - 1 left, starting from `init`.
-        Read the final state from the loop's `.state` once the loop ends.
+        """Loops over `items`, each iteration a sealed scope of the case: live
+        while it runs, re-running when what it read changes, and fixed once it
+        ends. Iteration i sees the state iteration i - 1 left, starting from
+        `init`. Read the final state from the loop's `.state` once the loop ends.
 
             turns = ctx.each("turns", ctx.events("message"), init=Conversation())
             async for it in turns:
                 reply = await ctx.model(prompt(it.state, it.item))
-                ctx.act(send, Message(id=f"{ctx.key}", text=reply))
+                ctx.act(send, Message(id=f"{ctx.key}/{it.index}", text=reply))
                 it.state = it.state.with_turn(it.item, reply)
             return turns.state
 
-        The loop body runs once per iteration, as the iteration's own case: it
-        runs this body again from the top, and records only what the loop body
-        does in that iteration. Code outside the loop may read freely, but what
-        it reads does not re-run an iteration, and an iteration's run fetches
-        those reads again every time it runs. So keep code before the loop cheap
-        and deterministic, reaching the loop with the same items on every run,
-        and make decisions inside the loop. An iteration's run that waits or
-        fails before reaching the loop records what that code read, and runs
-        again when it changes. One that returns before reaching the loop fails
-        with UsageError. Inside an iteration, `ctx.key` is
-        the iteration's case ID, `<case>/<name>/<index>`. An iteration whose item
-        or incoming state differs from the one it ran on raises
-        StepInputChangedError, so feed it append-only items such as events.
+        A sealed iteration is not run again: a later run of the body skips the
+        loop body for it and starts from the state the newest sealed iteration
+        left, so a run reads one seal for the iterations before it, however
+        many there are. Only what the loop body reads counts against an
+        iteration: what code outside the loop reads re-runs the body, but not a
+        sealed iteration. An iteration that waits on something outside its loop
+        still runs again when that changes. Iteration i is reused only while
+        the body's input, `init` and every item up to i are unchanged:
+        otherwise awaiting the loop raises StepInputChangedError, so feed it
+        append-only items such as events.
 
-        A completed run whose `items` no longer reach an iteration drops it: its
-        effects are orphaned, and those whose action declares `undo=` are
-        undone. An iteration reached again after that runs afresh, as a step
-        does.
+        A completed run whose `items` no longer reach an iteration drops it and
+        every iteration after it: their effects are orphaned, and those whose
+        action declares `undo=` are undone. An iteration reached again after
+        that runs afresh, as a step does.
 
         The loop ends when `items` is exhausted, and an empty `items` never
         enters it. Iterations run one at a time: the body waits at the first
-        without a result. Raises UsageError when a body reaches one name twice,
-        or calls `ctx.each` inside a step, an iteration, a check or a handler.
+        that waits. Leaving the loop with `break` or an exception ends no
+        iteration. Raises UsageError when a body reaches one name twice, or
+        calls `ctx.each` inside a step, an iteration, a check or a handler.
         `items` and every state must be JSON-able, and a state that is a model or
         dataclass is validated back into the type of `init`."""
-        if self.workflow is not self.workflow.origin or self.workflow.is_check or not self.workflow.seals:
+        if self._scope is not None or self.workflow.is_check or not self.workflow.seals:
             raise UsageError("ctx.each runs only in a workflow body, not in a step, an iteration, a check "
                              "or a handler")
         if name in self._each_names:
@@ -939,11 +1013,12 @@ class Ctx:
         """Runs `step` (a `@wf.step` of this workflow) on `args`. Await it for
         what the step returns, validated into its return annotation.
 
-        A step runs as a child case: live while it runs, re-running when what it
-        read changes, and fixed once it returns. A later run of this body that
-        calls it again gets the same result without running it, whatever the
-        step's reads now say. Its identity within the case is the step plus
-        `key` when given, else the hash of `args`:
+        A step runs inline, as a sealed scope of the case: live while it runs,
+        re-running when what it read changes, and fixed once it returns and
+        the runtime seals it. A later run of this body that calls it again gets
+        the same result without running it, whatever the step's reads now say.
+        Its identity within the case is the step plus `key` when given, else
+        the hash of `args`:
 
         - without `key`, other args are another step instance. One no
           completed run of this body calls any more is unreached: its effects
@@ -958,9 +1033,10 @@ class Ctx:
             remedy = await ctx.step(choose, ticket)
             summary = await ctx.step(summarize, history, key="summary")
 
-        Awaiting raises ChildFailedError when the step's latest run failed, and,
-        with `timeout`, ChildTimeoutError once the deadline passes first. Raises
-        UsageError if `step` belongs to another workflow."""
+        What the step raises, the await raises. With `timeout`, the await
+        raises ChildTimeoutError once the step has waited past the deadline,
+        which is fixed when the step first waits. Raises UsageError if `step`
+        belongs to another workflow or takes another number of args."""
         self._no_check("run a step")
         return _Step(self, step, args, key, timeout)
 
@@ -1060,9 +1136,7 @@ class Ctx:
         handler."""
         if (duration is None) == (until is None):
             raise UsageError("keep_open takes a duration or until=, exactly one of them")
-        if not self._recording:
-            return  # Code outside the loop, in an iteration's own run.
-        if self.workflow is not self.workflow.origin or not self.workflow.seals:
+        if self._scope is not None or not self.workflow.seals:
             raise UsageError("ctx.keep_open runs only in a workflow body, not in a step, an iteration, a check "
                              "or a handler")
         key = after_key(self.workflow.name, self.key, f"keep_open:{name}")
@@ -1177,7 +1251,7 @@ class Ctx:
                                  f"not of this action and args")
             issue = reissue.issue + 1
         eid = effect_id(action.name, key, args_json, issue)
-        if reissue is None and compensates is None and self._recording:
+        if reissue is None and compensates is None:
             # A step run again after an automatic undo redoes what was undone.
             while issue < self._generation and self._compensated(eid):
                 issue += 1
@@ -1187,14 +1261,13 @@ class Ctx:
             value = float(action.budget.value(args_obj))
             if not math.isfinite(value):
                 raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
-        if self._recording:
-            self._effects.setdefault(eid, Effect(effect_id=eid, action=action.name, key=key, args=args_json,
-                                                 issue=issue, value=value, compensates=compensates))
+        prior = self._effects.get(eid)
+        self._effects[eid] = (Effect(effect_id=eid, action=action.name, key=key, args=args_json, issue=issue,
+                                     value=value, compensates=compensates, scope=self._scope)
+                              if prior is None else self._tagged(prior, self._scope))
         return EffectHandle(self, eid, action.name, issue, action.result_type, timeout)
 
     def log(self, msg: str, *, level: LogLevel = "info", **fields: Any) -> None:
         """Records a log line with structured `fields`. It is kept once per recorded
         run, not once per round or replay, so it is safe to log from replayed code."""
-        entry = LogEntry(level=level, msg=msg, fields=to_json(fields))
-        if self._recording:
-            self._logs.append(entry)
+        self._logs.append(LogEntry(level=level, msg=msg, fields=to_json(fields)))

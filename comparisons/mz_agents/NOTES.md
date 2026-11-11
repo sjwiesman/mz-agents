@@ -61,14 +61,14 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 ## S5. An agent loop with tools
 
 - **Difficulty:** 2
-- **How it works:** `ctx.each("turns", ctx.events("message"), init=[])` runs each user message as one iteration: the agent loop of up to eight model turns, `lookup_order` as a read of `support.orders` restricted to the customer, `track_shipment` as a `@tool`, and the reply mail keyed by (conversation, `reply:<index>`). Each iteration runs as its own child case and is fixed once it ends, with the history so far as its state. The body calls `ctx.keep_open` until a `closed` event arrives.
-- **Gaps and workarounds:** Each message is a child case whose input carries the history, so storage grows with the square of the conversation's length, and every iteration re-runs the code before the loop. Each model or tool hop is at least one engine cycle, which is slow for interactive chat.
+- **How it works:** `ctx.each("turns", ctx.events("message"), init=[])` runs each user message as one iteration: the agent loop of up to eight model turns, `lookup_order` as a read of `support.orders` restricted to the customer, `track_shipment` as a `@tool`, and the reply mail keyed by (conversation, `reply:<index>`). Each iteration runs inline as a sealed scope of the conversation's case and is fixed once it ends, with the history so far as its state. The body calls `ctx.keep_open` until a `closed` event arrives.
+- **Gaps and workarounds:** A run reads one seal for the turns before it, so the intent rows per message stay flat (`tests/examples/test_cost.py`). Each iteration's seal holds the history as its state, so storage still grows with the square of the conversation's length. Each model or tool hop is at least one engine cycle, which is slow for interactive chat.
 
 ## S6. Paginated accumulation
 
 - **Difficulty:** 3
 - **How it works:** The body waits for the month to close (`ctx.sleep_until`), then loops `await ctx.tool(list_page, customer, cursor)`. Each unanswered page ends the run, and the next run replays every earlier page from the ledger and re-folds the totals. A crash at page 150 fetches nothing again.
-- **Gaps and workarounds:** Unchanged by the one-body API. The cost is quadratic in pages: 200 pages took 157 s and 20,854 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase12.json`, 106 s in the phase 8 baseline). `ctx.each` would make each page a child case, too heavy to recommend. A checkpointed loop is what this needs.
+- **Gaps and workarounds:** Unchanged by the one-body API. The cost is quadratic in pages: 200 pages took 157 s and 20,854 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase12.json`, 106 s in the phase 8 baseline). `ctx.each` needs the items up front, and the pages are only known one at a time. A checkpointed loop is what this needs.
 
 ## S7. Saga across three bookings
 
@@ -94,6 +94,6 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 ## Pains
 
-1. **Long sequential loops are quadratic.** S6 replays every recorded page on every page, and `ctx.each` makes every iteration a child case. Both wait on a checkpointed loop.
+1. **Long sequential loops are quadratic.** S6 replays every recorded page on every page. It waits on a checkpointed loop.
 2. **Rollout reaches only cases that read their version.** S8 works when two versions are always served, and silently does nothing for cases started on one endpoint. Nothing previews what a rollout will re-decide.
-3. **Some rules still live in the author's head.** Returning withdraws and waiting holds (S2). Code before a `ctx.each` loop must be cheap and reach the loop on every run (S5). An approval asked inside a step is listed under the step's case ID, `<case>/choose/<hash>`, so a reviewer's tooling must map it back to the ticket.
+3. **Some rules still live in the author's head.** Returning withdraws and waiting holds (S2). Code before a `ctx.each` loop must be cheap and reach the loop on every run (S5). An approval asked inside a step is listed as `<case>/<scope>`, as in `t-1/step:choose:<hash>`, with `scope` beside it, so a reviewer's tooling must map it back to the ticket.

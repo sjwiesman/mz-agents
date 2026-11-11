@@ -54,16 +54,16 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
             tool = manifest.tool(c.request.tool)
             if tool is not None and tool.version != c.request.version:
                 problems.append(f"call {c.fingerprint}: tool version {c.request.version!r} != {tool.version!r}")
-        fp = call_fingerprint(request.workflow, request.case_id, c.request)
+        fp = call_fingerprint(request.workflow, request.case_id, c.request, c.scope)
         if c.key is not None:
             if c.digest != fp:
                 problems.append(f"call digest {c.digest} != recomputed {fp}")
-            fp = keyed_call_fingerprint(request.workflow, request.case_id, c.key)
+            fp = keyed_call_fingerprint(request.workflow, request.case_id, c.key, c.scope)
         if fp != c.fingerprint:
             problems.append(f"call fingerprint {c.fingerprint} != recomputed {fp}")
 
     for a in response.approvals:
-        fp = approval_fingerprint(request.workflow, request.case_id, a.name, a.material)
+        fp = approval_fingerprint(request.workflow, request.case_id, a.name, a.material, a.scope)
         if fp != a.fingerprint:
             problems.append(f"approval {a.name}: fingerprint {a.fingerprint} != recomputed {fp}")
 

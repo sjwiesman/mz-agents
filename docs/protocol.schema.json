@@ -200,6 +200,20 @@
           "title": "Queue",
           "type": "string"
         },
+        "scope": {
+          "anyOf": [
+            {
+              "description": "A step or iteration of the body, as the SDK names it",
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
         "show": {
           "$ref": "#/$defs/JsonValue"
         }
@@ -335,6 +349,20 @@
             }
           ],
           "title": "Request"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "description": "A step or iteration of the body, as the SDK names it",
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
         }
       },
       "required": [
@@ -409,6 +437,20 @@
           "$ref": "#/$defs/JsonValue",
           "default": null
         },
+        "scope": {
+          "anyOf": [
+            {
+              "description": "A step or iteration of the body, as the SDK names it",
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
         "workflow": {
           "minLength": 1,
           "title": "Workflow",
@@ -420,31 +462,6 @@
         "case_id"
       ],
       "title": "Child",
-      "type": "object"
-    },
-    "DerivedDecl": {
-      "additionalProperties": false,
-      "description": "Marks a workflow the SDK derives from `workflow`: one per step (`step`,\nnamed `<workflow>.<step>`), and one for the iterations of its `ctx.each`\nloops (`each`, named `<workflow>.each`). Its cases are children of\n`workflow`'s cases, and returning seals a case with a step seal, which holds\nonly while some case declares it.",
-      "properties": {
-        "kind": {
-          "enum": [
-            "step",
-            "each"
-          ],
-          "title": "Kind",
-          "type": "string"
-        },
-        "workflow": {
-          "minLength": 1,
-          "title": "Workflow",
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "workflow"
-      ],
-      "title": "DerivedDecl",
       "type": "object"
     },
     "Effect": {
@@ -485,6 +502,20 @@
         "key": {
           "title": "Key",
           "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "description": "A step or iteration of the body, as the SDK names it",
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
         },
         "value": {
           "anyOf": [
@@ -782,6 +813,14 @@
           "title": "Reads",
           "type": "array"
         },
+        "scopes_done": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ScopeDone"
+          },
+          "title": "Scopes Done",
+          "type": "array"
+        },
         "status": {
           "enum": [
             "needs",
@@ -1037,7 +1076,7 @@
     },
     "Read": {
       "additionalProperties": false,
-      "description": "A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)\nexactly on race: keys.",
+      "description": "A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)\nexactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in.",
       "properties": {
         "fire_at": {
           "anyOf": [
@@ -1070,6 +1109,20 @@
           ],
           "default": null,
           "title": "Ref"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "description": "A step or iteration of the body, as the SDK names it",
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
         }
       },
       "required": [
@@ -1112,6 +1165,31 @@
         "workflow"
       ],
       "title": "RevisitDecl",
+      "type": "object"
+    },
+    "ScopeDone": {
+      "additionalProperties": false,
+      "description": "A step or iteration that ended in this run: its `output`, and the `input` its identity was checked\nagainst (`{\"args\": [...]}` for a step, `{\"chain\", \"prev\"}` for an iteration). The runtime seals it once\na strictly later recheck finds the reads made in it still current.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "output": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "scope": {
+          "description": "A step or iteration of the body, as the SDK names it",
+          "minLength": 1,
+          "title": "Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "title": "ScopeDone",
       "type": "object"
     },
     "SdkInfo": {
@@ -1382,7 +1460,7 @@
     },
     "WorkflowDecl": {
       "additionalProperties": false,
-      "description": "One workflow: one body, invoked once per run of a case. A virtual workflow carries\n`check`, `revisit`, `derived` or `undo`.",
+      "description": "One workflow: one body, invoked once per run of a case. A virtual workflow carries\n`check`, `revisit` or `undo`.",
       "properties": {
         "cases": {
           "anyOf": [
@@ -1399,17 +1477,6 @@
           "anyOf": [
             {
               "$ref": "#/$defs/CheckDecl"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "derived": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DerivedDecl"
             },
             {
               "type": "null"

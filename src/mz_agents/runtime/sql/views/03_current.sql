@@ -56,52 +56,36 @@ FROM rollout
 ORDER BY workflow, at DESC;
 
 -- The code version each case runs, for cases whose workflow has a rollout row
--- or belongs to one that does. A root case (a case of a workflow that is not
--- derived) of a draining rollout keeps the version of its newest run.
--- Otherwise canary_percent of root cases, chosen by a hash of the case ID, run
--- the canary, and the rest run live. A step or iteration case runs the version
--- of the nearest root case it derives from, so a case and its steps never
--- split across versions. A `revisit:<wf>` case runs the live version of <wf>,
--- and an `undo:<action>` or `hold:<action>` case the live version of the
--- workflow whose case declared the effect (the first by name when several
--- did). Canary and drain do not apply to them.
+-- or belongs to one that does. A case of a draining rollout keeps the version
+-- of its newest run. Otherwise canary_percent of cases, chosen by a hash of
+-- the case ID, run the canary, and the rest run live. A `revisit:<wf>` case
+-- runs the live version of <wf>, and an `undo:<action>` or `hold:<action>`
+-- case the live version of the workflow whose case declared the effect (the
+-- first by name when several did). Canary and drain do not apply to them.
 CREATE VIEW assigned_version AS
-WITH root_version AS (
-    SELECT c.workflow, c.case_id,
-           CASE WHEN r.drain AND l.code_version IS NOT NULL THEN l.code_version
-                WHEN r.canary IS NOT NULL AND crc32(c.case_id) % 100 < r.canary_percent THEN r.canary
-                ELSE r.live
-           END AS version
-    FROM cases c
-    JOIN rollouts r ON r.workflow = c.workflow
-    LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_version
-               FROM latest
-               ORDER BY workflow, case_id, at DESC) l ON l.workflow = c.workflow AND l.case_id = c.case_id
-    WHERE NOT EXISTS (SELECT FROM derived_workflows d WHERE d.workflow = c.workflow)
-)
-SELECT workflow, case_id, version FROM root_version
-UNION ALL
-SELECT workflow, case_id, version
-FROM (SELECT DISTINCT ON (a.workflow, a.case_id) a.workflow, a.case_id, rv.version
-      FROM ancestors a
-      JOIN derived_workflows d ON d.workflow = a.workflow AND d.parent = a.anc_workflow
-      JOIN root_version rv ON rv.workflow = a.anc_workflow AND rv.case_id = a.anc_case
-      WHERE substr(a.case_id, 1, length(a.anc_case) + 1) = a.anc_case || '/'
-      ORDER BY a.workflow, a.case_id, a.depth) x
+SELECT c.workflow, c.case_id,
+       CASE WHEN r.drain AND l.code_version IS NOT NULL THEN l.code_version
+            WHEN r.canary IS NOT NULL AND crc32(c.case_id) % 100 < r.canary_percent THEN r.canary
+            ELSE r.live
+       END AS version
+FROM cases c
+JOIN rollouts r ON r.workflow = c.workflow
+LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_version
+           FROM latest
+           ORDER BY workflow, case_id, at DESC) l ON l.workflow = c.workflow AND l.case_id = c.case_id
 UNION ALL
 SELECT c.workflow, c.case_id, r.live
 FROM cases c
 JOIN revisit_handlers h ON h.handler = c.workflow
 JOIN rollouts r ON r.workflow = h.workflow
-WHERE NOT EXISTS (SELECT FROM derived_workflows d WHERE d.workflow = h.workflow)
 UNION ALL
 SELECT workflow, case_id, version
 FROM (SELECT DISTINCT ON (c.workflow, c.case_id) c.workflow, c.case_id, r.live AS version
       FROM cases c
       JOIN effect_declarers e ON e.effect_id = c.case_id
-      JOIN rollouts r ON r.workflow = e.root
+      JOIN rollouts r ON r.workflow = e.workflow
       WHERE c.workflow LIKE 'undo:%' OR c.workflow LIKE 'hold:%'
-      ORDER BY c.workflow, c.case_id, e.root) y;
+      ORDER BY c.workflow, c.case_id, e.workflow) y;
 
 -- Every key's committed value, except race: keys. `since` is when the value
 -- appeared, and is NULL for values with no such time. An `events:` key appeared
@@ -145,14 +129,11 @@ UNION ALL SELECT 'outcome:' || s.effect_id,
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
           WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded', 'compensated')
--- A child's result: `done` with the output and input its seal holds,
--- `voided` for a step seal an automatic undo voided, or `failed` with the
--- error of a latest run that failed and the case's input.
+-- A child's result: `done` with the output and input its seal holds, or
+-- `failed` with the error of a latest run that failed and the case's input.
 UNION ALL SELECT 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id),
-                 jsonb_build_object('status', CASE WHEN v.case_id IS NULL THEN 'done' ELSE 'voided' END,
-                                    'output', f.output, 'error', NULL, 'input', f.input), f.at
+                 jsonb_build_object('status', 'done', 'output', f.output, 'error', NULL, 'input', f.input), f.at
           FROM finished f
-          LEFT JOIN voided v ON v.workflow = f.workflow AND v.case_id = f.case_id
 UNION ALL SELECT 'result:case:' || ESC(x.workflow) || '/' || ESC(x.case_id),
                  jsonb_build_object('status', 'failed', 'output', NULL, 'error', x.error, 'input', c.input), x.at
           FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE status = 'failed'
@@ -161,21 +142,23 @@ UNION ALL SELECT 'result:case:' || ESC(x.workflow) || '/' || ESC(x.case_id),
           WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = x.workflow AND f.case_id = x.case_id)
 UNION ALL SELECT 'version:' || ESC(workflow) || '/' || ESC(case_id), to_jsonb(version), NULL::mz_timestamp
           FROM assigned_version
+-- A step or iteration's seal: `done` with the output and input of the run
+-- that ended it, or `voided` once an automatic undo voided it.
+UNION ALL SELECT 'sealed:' || ESC(s.workflow) || '/' || ESC(s.case_id) || '/' || ESC(s.scope),
+                 jsonb_build_object('status', CASE WHEN v.scope IS NULL THEN 'done' ELSE 'voided' END,
+                                    'output', s.output, 'input', s.input), s.at
+          FROM seal_state s
+          LEFT JOIN voided v ON v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope
+          WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
 -- What `ctx.undo()` may undo for a case: the confirmed effects whose action
--- declares an undo, that the case or a step or iteration child it still reaches
--- owns, newest confirmed first. Compensating effects are never listed.
+-- declares an undo that the case owns, those of the steps and iterations it
+-- still reaches included, newest confirmed first. Compensating effects are
+-- never listed.
 UNION ALL SELECT 'undoable:' || ESC(x.workflow) || '/' || ESC(x.case_id),
                  jsonb_agg(jsonb_build_object('effect_id', s.effect_id, 'action', s.action, 'args', s.args,
                                               'result', s.result) ORDER BY s.at DESC, s.effect_id),
                  NULL::mz_timestamp
-          FROM (SELECT DISTINCT workflow, case_id, ref FROM owned WHERE kind = 'effect'
-                UNION
-                SELECT DISTINCT a.anc_workflow, a.anc_case, o.ref
-                FROM ancestors a
-                JOIN derived_workflows d ON d.workflow = a.workflow AND d.parent = a.anc_workflow
-                JOIN owned o ON o.workflow = a.workflow AND o.case_id = a.case_id
-                WHERE o.kind = 'effect'
-                  AND substr(a.case_id, 1, length(a.anc_case) + 1) = a.anc_case || '/') x
+          FROM (SELECT DISTINCT workflow, case_id, ref FROM owned WHERE kind = 'effect') x
           JOIN effect_state s ON s.effect_id = x.ref
           JOIN undo_actions u ON u.action = s.action
           WHERE s.state = 'confirmed' AND s.compensates IS NULL
@@ -201,6 +184,7 @@ WHERE i.kind = 'read' AND i.key LIKE 'race:%' AND mz_now() >= i.fire_at
 CREATE INDEX current_key ON current (key);
 
 -- Runs whose reads no longer hold: a read whose value differs from `current`.
+-- Reads made in a sealed step or iteration are not live, so they never count.
 CREATE VIEW rollback AS
 SELECT DISTINCT rd.run_id
 FROM live_intents rd
@@ -209,23 +193,24 @@ WHERE rd.kind = 'read' AND cur.val IS DISTINCT FROM rd.val;
 
 CREATE DEFAULT INDEX ON rollback;
 
+-- Live intents of runs that still hold. The effects of a sealed scope hold
+-- whatever happened to the run that sealed it.
 CREATE VIEW valid_intents AS
 SELECT i.*
 FROM live_intents i
-WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id);
+WHERE i.fixed OR NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id);
 
 -- Cases whose producer is not settled: children no settled owner declares.
 -- They may run, but may not commit: their effects are not admitted, their
 -- approvals leave the queue and they do not seal. A child is settled by a
 -- declaration that is not held, of a run that is not rolled back, of a settled
--- case. Root cases and case-sealed cases are settled. A step-sealed child is
--- settled like any other child.
+-- case. Root cases and case-sealed cases are settled.
 CREATE VIEW unsettled AS
 WITH MUTUALLY RECURSIVE
     settled (workflow text, case_id text) AS (
         SELECT workflow, case_id FROM cases WHERE parent_case IS NULL
         UNION
-        SELECT workflow, case_id FROM finished WHERE scope = ''
+        SELECT workflow, case_id FROM finished
         UNION
         SELECT o.val ->> 'workflow', o.val ->> 'case_id'
         FROM owned o

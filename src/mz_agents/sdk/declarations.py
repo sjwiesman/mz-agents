@@ -24,7 +24,6 @@ from mz_agents.protocol.models import (
     BudgetDecl,
     CasesDecl,
     CheckDecl,
-    DerivedDecl,
     RevisitDecl,
     RetryPolicy,
     ToolDecl,
@@ -490,7 +489,7 @@ Body = Callable[..., Any]
 
 class StepFn(Generic[R]):
     """A step of a workflow, as `@wf.step` returns it. The body runs it with
-    `await ctx.step(fn, *args)`, as a child case of the workflow `<wf>.<name>`.
+    `await ctx.step(fn, *args)`, inline as a sealed scope of the case.
     Calling it runs it directly, for tests: `await choose(ctx, ticket)`."""
 
     def __init__(self, workflow: Workflow, fn: Callable[..., Any]) -> None:
@@ -502,11 +501,6 @@ class StepFn(Generic[R]):
     def __call__(self, ctx: Ctx, *args: Any) -> Any:
         return self._fn(ctx, *args)
 
-    @property
-    def derived_name(self) -> str:
-        """The name of the workflow whose cases run this step."""
-        return f"{self.workflow.name}.{self.name}"
-
     @functools.cached_property
     def param_types(self) -> list[Any]:
         return _param_types(self._fn)[1:]
@@ -516,7 +510,7 @@ class StepFn(Generic[R]):
         return _hints(self._fn).get("return", _UNTYPED)
 
     def __repr__(self) -> str:
-        return f"<step {self.derived_name}>"
+        return f"<step {self.workflow.name}.{self.name}>"
 
 
 class Workflow:
@@ -548,10 +542,9 @@ class Workflow:
         self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
         self._bodies: list[Body] = []
         self.steps: dict[str, StepFn[Any]] = {}
-        # Set only on the virtual workflows the SDK derives (checks, handlers, steps and iterations).
+        # Set only on the virtual workflows the SDK derives (checks, handlers and undos).
         self._check: CheckDecl | None = None
         self._revisit_of: RevisitDecl | None = None
-        self._derived: DerivedDecl | None = None
         self._undo_of: UndoDecl | None = None
         self._origin: Workflow | None = None
         self._revisit: Callable[..., Any] | None = None
@@ -561,7 +554,8 @@ class Workflow:
 
     @property
     def origin(self) -> Workflow:
-        """The user workflow this one is derived from, or itself."""
+        """The workflow whose steps this one runs: itself, or for a stand-in that runs one step alone
+        (`run_step`), the step's workflow."""
         return self._origin or self
 
     @property
@@ -601,9 +595,9 @@ class Workflow:
 
     def step(self, fn: Callable[..., Any]) -> StepFn[Any]:
         """`@wf.step`: declares a step, `async def fn(ctx, *args) -> T`, which the
-        body runs with `await ctx.step(fn, *args)`. A step is a child case: live
-        while it runs, re-running when what it read changes, and fixed once it
-        returns. Its args and return value must be JSON-able, and its parameter
+        body runs with `await ctx.step(fn, *args)`. A step is a sealed scope of
+        the case: live while it runs, re-running when what it read changes, and
+        fixed once it returns. Its args and return value must be JSON-able, and its parameter
         annotations are the types its args are validated into.
 
             @wf.step
@@ -662,7 +656,6 @@ class Workflow:
             cases=None if cv is None else CasesDecl(relation=cv.relation, key=cv.key, columns=list(cv.columns)),
             check=self._check,
             revisit=self._revisit_of,
-            derived=self._derived,
             undo=self._undo_of,
             uses=WorkflowUses(
                 actions=[a.name for a in actions],

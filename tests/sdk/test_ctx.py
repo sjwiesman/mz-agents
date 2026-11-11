@@ -11,10 +11,20 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import ActRequest, Child, InvokeRequest, InvokeResponse, Snapshot, ToolCallRequest, verify_invoke
+from mz_agents.protocol import (
+    ActRequest,
+    InvokeRequest,
+    InvokeResponse,
+    ScopeDone,
+    Snapshot,
+    ToolCallRequest,
+    verify_invoke,
+)
 from mz_agents.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
+    each_chain,
+    each_seed,
     effect_id,
     effect_key,
     keyed_call_fingerprint,
@@ -28,6 +38,7 @@ from mz_agents.protocol.keys import (
     race_key,
     result_key,
     row_key,
+    sealed_key,
 )
 from mz_agents.sdk import (
     Budget,
@@ -45,7 +56,7 @@ from mz_agents.sdk import (
     tool,
     view,
 )
-from mz_agents.sdk.ctx import model_request, step_case_id
+from mz_agents.sdk.ctx import model_request, step_scope
 from mz_agents.sdk.invoke import handle_invoke, run_act
 
 T0 = 1_793_905_200_000
@@ -698,30 +709,39 @@ def _stepped(root: Any) -> tuple[Endpoint, Any]:
     return Endpoint([wf], code_version=CODE), double
 
 
-def test_step_is_a_derived_child_case() -> None:
+def test_step_runs_inline_as_a_scope() -> None:
+    """A step runs in the case's own run, its reads tagged with its scope, and
+    ends as a scope the runtime seals. A sealed step answers from its seal."""
     holder: dict = {}
 
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.step(holder["double"], 3)
 
     ep, holder["double"] = _stepped(root)
-    case = step_case_id("c1", holder["double"], (3,))
-    assert case.startswith("c1/double/") and len(case) == len("c1/double/") + 16
-    key = child_result_key("w.double", case)
+    scope = step_scope(holder["double"], (3,))
+    assert scope.startswith("step:double:") and len(scope) == len("step:double:") + 16
+    key = sealed_key("w", "c1", scope)
     res = invoke(ep, absent=[key])
-    assert res.status == "pending" and res.children == [Child(workflow="w.double", case_id=case, input={"args": [3]})]
-    done_val = {"status": "done", "output": 6, "error": None, "input": {"args": [3]}}
-    assert invoke(ep, values={key: done_val}).output == 6
-    assert {w.name: w.derived for w in ep.manifest().workflows}["w.double"].workflow == "w"
+    assert (res.status, res.output, res.children) == ("done", 6, [])
+    assert res.scopes_done == [ScopeDone(scope=scope, output=6, input={"args": [3]})]
+    assert [r.scope for r in res.reads if r.key == key] == [scope]
+    again = invoke(ep, values={key: {"status": "done", "output": 7, "input": {"args": [3]}}})
+    assert (again.output, again.scopes_done) == (7, [])
+    assert [w.name for w in ep.manifest().workflows] == ["w"]
 
 
-def test_derived_step_body_runs_the_step() -> None:
-    ep, double = _stepped(lambda ctx, inp: None)
-    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.double",
-                        case_id="c1/double/x", reason="t", read_at=T0, models={},
-                        snapshot=Snapshot(values={input_key("w.double", "c1/double/x"): {"args": [4]}}))
-    res = handle_invoke(ep, req)
-    assert (res.status, res.output, res.finished) == ("done", 8, True)
+def test_voided_step_runs_its_next_generation() -> None:
+    holder: dict = {}
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.step(holder["double"], 3)
+
+    ep, holder["double"] = _stepped(root)
+    first, next_ = step_scope(holder["double"], (3,)), step_scope(holder["double"], (3,), generation=1)
+    assert next_.startswith("step:double~1:")
+    voided = {"status": "voided", "output": 6, "input": {"args": [3]}}
+    res = invoke(ep, values={sealed_key("w", "c1", first): voided}, absent=[sealed_key("w", "c1", next_)])
+    assert res.output == 6 and [d.scope for d in res.scopes_done] == [next_]
 
 
 def test_keyed_step_with_new_args_raises() -> None:
@@ -731,10 +751,37 @@ def test_keyed_step_with_new_args_raises() -> None:
         return await ctx.step(holder["double"], 5, key="k")
 
     ep, holder["double"] = _stepped(root)
-    key = child_result_key("w.double", "c1/double/k")
-    old = {"status": "done", "output": 6, "error": None, "input": {"args": [3]}}
+    key = sealed_key("w", "c1", "step:double:k")
+    old = {"status": "done", "output": 6, "input": {"args": [3]}}
     res = invoke(ep, values={key: old})
     assert res.status == "failed" and res.error.type == "StepInputChangedError"
+
+
+def test_calls_and_approvals_in_a_step_are_its_own() -> None:
+    """A step's model calls and approvals carry its scope in their identity, so
+    two steps asking the same thing do not share an answer."""
+    wf = Workflow("w")
+
+    @wf.step
+    async def ask(ctx: Ctx, n: int) -> str:
+        await ctx.approval("ok", show={"n": 0})
+        return await ctx.model("same")
+
+    @wf.run
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.all(ctx.step(ask, 1), ctx.step(ask, 2))
+
+    ep = Endpoint([wf], code_version=CODE)
+    scopes = [step_scope(ask, (n,)) for n in (1, 2)]
+    approvals = [approval_fingerprint("w", "c1", "ok", {"n": 0}, s) for s in scopes]
+    res = invoke(ep, absent=[*(sealed_key("w", "c1", s) for s in scopes), *(result_key(fp) for fp in approvals)])
+    assert res.status == "pending"
+    assert [(a.scope, a.fingerprint) for a in res.approvals] == list(zip(scopes, approvals))
+    answered = {result_key(fp): {"result": {"outcome": "approved"}, "error": None} for fp in approvals}
+    calls = [call_fingerprint("w", "c1", model_request("same", model_version="m1"), s) for s in scopes]
+    res = invoke(ep, values=answered, absent=[*(sealed_key("w", "c1", s) for s in scopes),
+                                              *(result_key(fp) for fp in calls)])
+    assert sorted(c.fingerprint for c in res.calls) == sorted(calls) and len(set(calls)) == 2
 
 
 def test_keyed_model_call_is_identified_by_its_key() -> None:
@@ -776,50 +823,85 @@ def test_each_empty() -> None:
     assert (res.status, res.output, res.children, seen) == ("done", 7, [], [])
 
 
-def test_each_declares_iterations_in_order() -> None:
+def _chain(*items: Any, init: Any = 0) -> str:
+    chain = each_seed({"x": 1}, init)
+    for item in items:
+        chain = each_chain(chain, item)
+    return chain
+
+
+def test_each_runs_iterations_inline_and_resumes_after_the_newest_seal() -> None:
+    """Every iteration without a seal runs in the case's run and ends as a scope.
+    A later run reads seals from the last item down and starts after the first
+    it finds, with the state it holds."""
     async def root(ctx: Ctx, inp: Any) -> Any:
         loop = ctx.each("turns", ["a", "b"], init=0)
-        async for _ in loop:
-            raise AssertionError("the parent never runs the loop body")
+        async for it in loop:
+            it.state += len(it.item) + it.index
         return loop.state
 
     ep = _looping(root)
-    k0, k1 = child_result_key("w.each", "c1/turns/0"), child_result_key("w.each", "c1/turns/1")
-    in0 = {"input": {"x": 1}, "item": "a", "state": 0, "index": 0, "name": "turns"}
-    res = invoke(ep, absent=[k0])
-    assert res.status == "pending" and res.children == [Child(workflow="w.each", case_id="c1/turns/0", input=in0)]
-    done0 = {"status": "done", "output": 5, "error": None, "input": in0}
-    res = invoke(ep, values={k0: done0}, absent=[k1])
-    in1 = {**in0, "item": "b", "state": 5, "index": 1}
-    assert [c.input for c in res.children] == [in0, in1]
-    done1 = {"status": "done", "output": 9, "error": None, "input": in1}
-    assert invoke(ep, values={k0: done0, k1: done1}).output == 9
+    k0, k1 = sealed_key("w", "c1", "each:turns:0"), sealed_key("w", "c1", "each:turns:1")
+    res = invoke(ep)
+    assert res.status == "needs" and res.missing == [k1, k0]
+    res = invoke(ep, absent=[k0, k1])
+    assert (res.status, res.output) == ("done", 3)
+    d0, d1 = res.scopes_done
+    assert (d0.scope, d0.output, d0.input) == ("each:turns:0", 1, {"chain": _chain("a"), "prev": None})
+    assert (d1.scope, d1.output, d1.input) == ("each:turns:1", 3, {"chain": _chain("a", "b"), "prev": "each:turns:0"})
+    res = invoke(ep, values={k0: {"status": "done", "output": 5, "input": d0.input}}, absent=[k1])
+    assert res.output == 7 and [d.scope for d in res.scopes_done] == ["each:turns:1"]
+    res = invoke(ep, values={k1: {"status": "done", "output": 9, "input": d1.input}})
+    assert (res.output, res.scopes_done) == (9, []) and k0 not in keys(res)
 
 
-def test_each_iteration_records_only_its_loop_body() -> None:
+def test_each_with_changed_items_raises() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        loop = ctx.each("turns", ["a", "c"], init=0)
+        async for it in loop:
+            it.state += 1
+        return loop.state
+
+    sealed = {"status": "done", "output": 2, "input": {"chain": _chain("a", "b"), "prev": "each:turns:0"}}
+    res = invoke(_looping(root), values={sealed_key("w", "c1", "each:turns:1"): sealed})
+    assert res.status == "failed" and res.error.type == "StepInputChangedError"
+
+
+def test_each_tags_reads_with_their_iteration() -> None:
+    """What the loop body reads is the iteration's. What code outside the loop
+    reads is the body's, so it never counts against an iteration's seal."""
     async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.read(THINGS, "outer")
         loop = ctx.each("turns", ctx.events("msg"), init=0)
         async for it in loop:
-            assert ctx.key == "c1/turns/1"
+            assert ctx.key == "c1"
             it.state = it.state + ctx.read(THINGS, it.item, fields=("a",)).a
             ctx.log("turn", n=it.index)
         ctx.log("after the loop")
-        return -1
+        return loop.state
 
-    ep = _looping(root)
-    case = "c1/turns/1"
-    inp = {"input": {"x": 1}, "item": "k2", "state": 3, "index": 1, "name": "turns"}
-    values = {input_key("w.each", case): inp, row_key("s.things", "outer", "a"): 0,
-              row_key("s.things", "outer", "b"): 0, events_key("w", "c1", "msg"): ["k1", "k2"],
-              row_key("s.things", "k2", "a"): 4}
-    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.each",
-                        case_id=case, reason="t", read_at=T0, snapshot=Snapshot(values=values), models={})
-    res = handle_invoke(ep, req)
-    assert (res.status, res.output, res.finished) == ("done", 7, True)
-    assert keys(res) == [input_key("w.each", case), row_key("s.things", "k2", "a")]
-    assert [e.msg for e in res.logs] == ["turn"]
-    assert verify_invoke(ep.manifest(), req, res) == []
+    k0, k1 = sealed_key("w", "c1", "each:turns:0"), sealed_key("w", "c1", "each:turns:1")
+    values = {row_key("s.things", "outer", "a"): 0, row_key("s.things", "outer", "b"): 0,
+              events_key("w", "c1", "msg"): ["k1", "k2"], row_key("s.things", "k2", "a"): 4,
+              k0: {"status": "done", "output": 3, "input": {"chain": _chain("k1"), "prev": None}}}
+    res = invoke(_looping(root), values=values, absent=[k1])
+    assert (res.status, res.output) == ("done", 7)
+    scopes = {r.key: r.scope for r in res.reads}
+    assert scopes[row_key("s.things", "k2", "a")] == scopes[k1] == "each:turns:1"
+    assert scopes[k0] == "each:turns:0"
+    assert scopes[row_key("s.things", "outer", "a")] is None and scopes[events_key("w", "c1", "msg")] is None
+    assert [e.msg for e in res.logs] == ["turn", "after the loop"]
+
+
+def test_a_key_read_inside_and_outside_an_iteration_is_the_body_s() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        async for it in ctx.each("turns", ["k1"], init=0):
+            it.state = ctx.read(THINGS, "shared", fields=("a",)).a
+        return ctx.read(THINGS, "shared", fields=("a",)).a
+
+    shared = row_key("s.things", "shared", "a")
+    res = invoke(_looping(root), values={shared: 2}, absent=[sealed_key("w", "c1", "each:turns:0")])
+    assert res.output == 2 and {r.key: r.scope for r in res.reads}[shared] is None
 
 
 def test_each_name_reached_twice_fails() -> None:
@@ -909,44 +991,45 @@ def test_tool_timeout_races_its_answer() -> None:
     assert invoke(ep, values={race: {"timed_out": True}}).error.type == "ToolTimeoutError"
 
 
-def _each_request(ep: Endpoint, values: dict, absent: list[str] = ()) -> InvokeResponse:
-    case = "c1/turns/0"
-    inp = {"input": {"x": 1}, "item": "k1", "state": 0, "index": 0, "name": "turns"}
-    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w.each",
-                        case_id=case, reason="t", read_at=T0,
-                        snapshot=Snapshot(values={input_key("w.each", case): inp, **values}, absent=list(absent)),
-                        models={})
-    res = handle_invoke(ep, req)
-    assert verify_invoke(ep.manifest(), req, res) == []
-    return res
-
-
 def test_iteration_waiting_outside_the_loop_records_what_it_read() -> None:
+    """A run that waits before it reaches its loop records what it read, as the
+    body's, so the key appearing runs it again."""
     async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.get(THINGS, "gate")
-        async for it in ctx.each("turns", ["k1"], init=0):
+        loop = ctx.each("turns", ["k1"], init=0)
+        async for it in loop:
             it.state = 1
-        return 0
+        return loop.state
 
     ep = _looping(root)
     a, b = row_key("s.things", "gate", "a"), row_key("s.things", "gate", "b")
-    res = _each_request(ep, {}, absent=[a, b])
-    assert res.status == "pending" and {a, b} <= set(keys(res))
-    assert _each_request(ep, {a: 1, b: 1}).output == 1
+    res = invoke(ep, absent=[a, b])
+    assert res.status == "pending" and {r.key: r.scope for r in res.reads if r.key in (a, b)} == {a: None, b: None}
+    assert invoke(ep, values={a: 1, b: 1}, absent=[sealed_key("w", "c1", "each:turns:0")]).output == 1
 
 
-def test_iteration_that_never_reaches_its_loop_says_what_to_do() -> None:
+def test_each_and_keep_open_inside_a_step_fail() -> None:
+    wf = Workflow("w")
+
+    @wf.step
+    async def loops(ctx: Ctx, n: int) -> int:
+        async for _ in ctx.each("inner", [1], init=0):
+            pass
+        return n
+
+    @wf.step
+    async def keeps(ctx: Ctx, n: int) -> int:
+        ctx.keep_open(timedelta(days=1))
+        return n
+
+    @wf.run
     async def root(ctx: Ctx, inp: Any) -> Any:
-        if ctx.read(THINGS, "gate") is not None:
-            return "skipped"
-        async for it in ctx.each("turns", ["k1"], init=0):
-            it.state = 1
-        return 0
+        return await ctx.step(loops if inp["x"] == 1 else keeps, 1)
 
-    a, b = row_key("s.things", "gate", "a"), row_key("s.things", "gate", "b")
-    res = _each_request(_looping(root), {a: 1, b: 1})
-    assert res.status == "failed" and res.error.type == "UsageError"
-    assert "must reach it on every run" in res.error.message and {a, b} <= set(keys(res))
+    ep = Endpoint([wf], code_version=CODE)
+    assert invoke(ep, absent=[sealed_key("w", "c1", step_scope(loops, (1,)))]).error.type == "UsageError"
+    res = invoke(ep, values={input_key("w", "c1"): {"x": 2}}, absent=[sealed_key("w", "c1", step_scope(keeps, (1,)))])
+    assert res.error.type == "UsageError"
 
 
 # --- undo --------------------------------------------------------------------------
@@ -1034,12 +1117,9 @@ def test_changes_lint() -> None:
                                row_key("s.payments", "o2", "refunded_cents"): 0})
     assert other.status == "done"  # Another row: no lint.
 
-    case = step_case_id("c1", decide, ["o1"])
-    req = InvokeRequest(protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE,
-                        workflow="w.decide", case_id=case, reason="t", read_at=T0,
-                        snapshot=Snapshot(values={input_key("w.decide", case): {"args": ["o1"]}, paid: 0}),
-                        models={})
-    assert handle_invoke(ep, req).status == "done"  # The same read inside a step passes.
+    inside = invoke(ep, values={input_key("w", "c1"): {"in_step": True}, paid: 0},
+                    absent=[sealed_key("w", "c1", step_scope(decide, ["o1"]))])
+    assert inside.status == "done"  # The same read inside a step passes.
 
 
 # --- default-free identity ---------------------------------------------------------------
@@ -1105,12 +1185,12 @@ def test_key_fields_are_kept_at_their_default() -> None:
 
 
 def test_step_identity_ignores_defaults() -> None:
-    """A step's case ID hashes its args the same way."""
+    """A step's scope hashes its args the same way."""
     wf = Workflow("w")
 
     @wf.step
     async def ship(ctx: Ctx, s: Any) -> str:
         return "ok"
 
-    assert step_case_id("c1", ship, [ShipV1(order_id="o1", to=Address(city="Oslo"))]) == \
-        step_case_id("c1", ship, [ShipV2(order_id="o1", to=Address(city="Oslo"))])
+    assert step_scope(ship, [ShipV1(order_id="o1", to=Address(city="Oslo"))]) == \
+        step_scope(ship, [ShipV2(order_id="o1", to=Address(city="Oslo"))])

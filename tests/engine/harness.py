@@ -88,17 +88,22 @@ class Engine:
         effects: list[dict] | None = None,
         children: list[dict] | None = None,
         approvals: list[dict] | None = None,
+        scopes: dict[str, str] | None = None,
+        scopes_done: list[dict] | None = None,
         at: str = "now()",
     ) -> None:
         """Writes one run and its intents in one transaction, as the runtime does.
 
         reads:   key -> value seen, ABSENT for a key with no value.
         timed:   key -> (fire_at, ref[, value seen]) for after: and race: reads; default absent.
-        effects: {effect_id, action, key, args, ready_at}
-        children:{workflow, case_id, input}
+        effects: {effect_id, action, key, args, ready_at[, scope]}
+        children:{workflow, case_id, input[, scope]}
+        scopes:  read key -> the step or iteration it was read in.
+        scopes_done: {scope, output, input} for each step or iteration that ended in the run.
         at:      a SQL expression for runs.at.
         sealed:  also seal the case with this run's output and `input`, as the runtime's Sealer does once the
-                 run passes its recheck, with a seal of `seal_scope` ('' for a case seal, `step` for a step seal).
+                 run passes its recheck, with a seal of `seal_scope` ('' for a case seal, else a step or
+                 iteration's scope).
         """
         with self.conn.transaction():
             cur = self.conn.cursor()
@@ -114,20 +119,26 @@ class Engine:
                 cur.execute("INSERT INTO requests (workflow, fingerprint, kind, request, at)"
                             f" VALUES (%s, %s, 'person', %s, {at})", [workflow, a["fingerprint"], Jsonb(request)])
             rows: list[tuple] = []
+            tags = scopes or {}
             for key, val in (reads or {}).items():
-                rows.append(("read", key, val, None, None, None))
+                rows.append(("read", key, val, None, None, None, tags.get(key)))
             for key, (fire_at, ref, *seen) in (timed or {}).items():
-                rows.append(("read", key, seen[0] if seen else ABSENT, ref, str(fire_at), None))
+                rows.append(("read", key, seen[0] if seen else ABSENT, ref, str(fire_at), None, tags.get(key)))
             for e in effects or []:
                 val = {"action": e["action"], "key": e["key"], "args": e["args"]}
-                rows.append(("effect", f"effect:{e['effect_id']}", val, e["effect_id"], None, str(e["ready_at"])))
+                rows.append(("effect", f"effect:{e['effect_id']}", val, e["effect_id"], None, str(e["ready_at"]),
+                             e.get("scope")))
             for c in children or []:
-                rows.append(("child", f"child:{c['workflow']}/{c['case_id']}", c, None, None, None))
-            for kind, key, val, ref, fire_at, ready_at in rows:
+                val = {k: c[k] for k in ("workflow", "case_id", "input")}
+                rows.append(("child", f"child:{c['workflow']}/{c['case_id']}", val, None, None, None, c.get("scope")))
+            for d in scopes_done or []:
+                rows.append(("scope", f"scope:{d['scope']}", {"output": d["output"], "input": d["input"]}, None, None,
+                             None, d["scope"]))
+            for kind, key, val, ref, fire_at, ready_at, scope in rows:
                 cur.execute(
-                    "INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at)"
-                    " VALUES (%s, %s, %s, %s, %s, %s::text::mz_timestamp, %s::text::mz_timestamp)",
-                    [run_id, kind, key, None if val is ABSENT else Jsonb(val), ref, fire_at, ready_at],
+                    "INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at, scope)"
+                    " VALUES (%s, %s, %s, %s, %s, %s::text::mz_timestamp, %s::text::mz_timestamp, %s)",
+                    [run_id, kind, key, None if val is ABSENT else Jsonb(val), ref, fire_at, ready_at, scope],
                 )
             if sealed:
                 cur.execute(
@@ -192,8 +203,8 @@ _SMS = {"name": "sms.send", "key": ["case_id"], "idempotency": {"kind": "not_ide
 
 
 def manifest(extra: bool = False) -> Manifest:
-    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a step and a
-    revisit handler, and a budgeted action. `extra` adds a column and a workflow."""
+    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a revisit
+    handler, and a budgeted action. `extra` adds a column and a workflow."""
     doc = json.loads((FIXTURES / "00-manifest.json").read_text())["response"]
     doc["actions"].append(_SMS)
     wf = doc["workflows"][0]
@@ -201,9 +212,7 @@ def manifest(extra: bool = False) -> Manifest:
     wf["uses"]["actions"].append("sms.send")
     doc["workflows"] += [
         {"name": "fraud_review"},
-        {"name": "price_check", "uses": {"actions": ["email.send"], "children": ["price_check.pick"]}},
-        {"name": "price_check.pick", "derived": {"kind": "step", "workflow": "price_check"},
-         "uses": {"actions": ["email.send"]}},
+        {"name": "price_check", "uses": {"actions": ["email.send"]}},
         {"name": "revisit:price_check", "revisit": {"workflow": "price_check"}},
     ]
     if extra:

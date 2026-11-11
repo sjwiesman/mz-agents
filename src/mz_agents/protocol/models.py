@@ -90,17 +90,6 @@ class RevisitDecl(_Model):
     workflow: Name
 
 
-class DerivedDecl(_Model):
-    """Marks a workflow the SDK derives from `workflow`: one per step (`step`,
-    named `<workflow>.<step>`), and one for the iterations of its `ctx.each`
-    loops (`each`, named `<workflow>.each`). Its cases are children of
-    `workflow`'s cases, and returning seals a case with a step seal, which holds
-    only while some case declares it."""
-
-    kind: Literal["step", "each"]
-    workflow: Name
-
-
 class UndoDecl(_Model):
     """Marks `undo:<action>`: one case per orphaned, confirmed effect of
     `action`, keyed by its effect ID, with input `{effect_id, args, result}`.
@@ -111,13 +100,12 @@ class UndoDecl(_Model):
 
 class WorkflowDecl(_Model):
     """One workflow: one body, invoked once per run of a case. A virtual workflow carries
-    `check`, `revisit`, `derived` or `undo`."""
+    `check`, `revisit` or `undo`."""
 
     name: Name
     cases: CasesDecl | None = None
     check: CheckDecl | None = None
     revisit: RevisitDecl | None = None
-    derived: DerivedDecl | None = None
     undo: UndoDecl | None = None
     uses: WorkflowUses = WorkflowUses()
 
@@ -127,10 +115,6 @@ class WorkflowDecl(_Model):
             want = f"revisit:{self.revisit.workflow}"
             if self.name != want or self.cases is not None:
                 raise ValueError(f"handler workflow must be named {want}, with no case relation")
-        if self.derived is not None:
-            if self.cases is not None or not self.name.startswith(self.derived.workflow + "."):
-                raise ValueError(f"derived workflow {self.name}: no case relation, and a name that starts with "
-                                 f"{self.derived.workflow}.")
         if self.undo is not None:
             if self.name != f"undo:{self.undo.action}" or self.cases is not None:
                 raise ValueError(f"undo workflow must be named undo:{self.undo.action}, with no case relation")
@@ -302,13 +286,17 @@ class InvokeRequest(_Model):
         return self
 
 
+Scope = Annotated[str, Field(min_length=1, description="A step or iteration of the body, as the SDK names it")]
+
+
 class Read(_Model):
     """A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)
-    exactly on race: keys."""
+    exactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in."""
 
     key: Name
     fire_at: Ms | None = None
     ref: Name | None = None
+    scope: Scope | None = None
 
     @model_validator(mode="after")
     def _timed_fields(self) -> Read:
@@ -354,6 +342,7 @@ class Call(_Model):
     request: CallRequest
     key: Name | None = None
     digest: Fingerprint | None = None
+    scope: Scope | None = None
 
     @model_validator(mode="after")
     def _kind_matches(self) -> Call:
@@ -370,6 +359,7 @@ class Approval(_Model):
     queue: Name
     show: JsonValue
     material: JsonValue
+    scope: Scope | None = None
 
 
 class Effect(_Model):
@@ -380,11 +370,23 @@ class Effect(_Model):
     issue: Annotated[int, Field(ge=0)] = 0
     value: float | None = None  # What the effect spends against its action's value budget.
     compensates: Fingerprint | None = None  # The effect this one undoes. Its confirmation compensates that one.
+    scope: Scope | None = None  # The innermost step or iteration every declaration of it was made in.
 
 
 class Child(_Model):
     workflow: Name
     case_id: Name
+    input: JsonValue = None
+    scope: Scope | None = None
+
+
+class ScopeDone(_Model):
+    """A step or iteration that ended in this run: its `output`, and the `input` its identity was checked
+    against (`{"args": [...]}` for a step, `{"chain", "prev"}` for an iteration). The runtime seals it once
+    a strictly later recheck finds the reads made in it still current."""
+
+    scope: Scope
+    output: JsonValue = None
     input: JsonValue = None
 
 
@@ -427,6 +429,7 @@ class InvokeResponse(_Model):
     error: ErrorInfo | None = None
     logs: list[LogEntry] = []
     suspended_on: list[str] = []
+    scopes_done: list[ScopeDone] = []
 
     @model_validator(mode="after")
     def _shape_matches_status(self) -> InvokeResponse:
@@ -434,6 +437,7 @@ class InvokeResponse(_Model):
         emissions = {
             "reads": self.reads, "calls": self.calls, "approvals": self.approvals,
             "effects": self.effects, "children": self.children, "logs": self.logs,
+            "scopes_done": self.scopes_done,
         }
         if s == "needs":
             if not self.missing:
@@ -458,7 +462,7 @@ class InvokeResponse(_Model):
         if (s == "pending") != bool(self.suspended_on):
             raise ValueError("suspended_on is required with pending and forbidden otherwise")
         if s == "failed":
-            extra = [n for n in ("calls", "approvals", "effects", "children") if emissions[n]]
+            extra = [n for n in ("calls", "approvals", "effects", "children", "scopes_done") if emissions[n]]
             if extra:
                 raise ValueError(f"failed: only reads and logs count, found {extra}")
 
@@ -471,12 +475,13 @@ class InvokeResponse(_Model):
             raise ValueError(f"suspended_on names keys that are not read: {unread}")
         _unique([c.fingerprint for c in self.calls], "call fingerprint")
         _unique([a.fingerprint for a in self.approvals], "approval fingerprint")
-        _unique([(a.name) for a in self.approvals], "approval name")
+        _unique([(a.scope, a.name) for a in self.approvals], "approval name")
         for fp in [c.fingerprint for c in self.calls] + [a.fingerprint for a in self.approvals]:
             if result_key(fp) not in awaited:
                 raise ValueError(f"{fp} is emitted but result:{fp} is not read")
         _unique([e.effect_id for e in self.effects], "effect")
         _unique([(c.workflow, c.case_id) for c in self.children], "child")
+        _unique([d.scope for d in self.scopes_done], "scope done")
         return self
 
 

@@ -26,15 +26,18 @@ CREATE TABLE IF NOT EXISTS runs (
 
 CREATE TABLE IF NOT EXISTS intents (
     run_id   text,
-    kind     text,              -- read | effect | child
-    key      text,              -- read: the protocol key; effect: effect:<id>; child: child:<wf>/<case>
+    kind     text,              -- read | effect | child | scope
+    key      text,              -- read: the protocol key; effect: effect:<id>; child: child:<wf>/<case>;
+                                -- scope: scope:<scope>
     val      jsonb,             -- read: value seen, SQL NULL if absent;
                                 -- effect: {action, key, args, issue, value};
-                                -- child: {workflow, case_id, input}
+                                -- child: {workflow, case_id, input};
+                                -- scope: {output, input} of a step or iteration that ended in the run
     ref      text,              -- effect: effect_id; race read: the raced key
     fire_at  mz_timestamp,      -- after: and race: reads
-    ready_at mz_timestamp       -- effect: end of its settle window, kept from the previous run while the
+    ready_at mz_timestamp,      -- effect: end of its settle window, kept from the previous run while the
                                 -- same effect is emitted continuously
+    scope    text               -- the step or iteration it was made in, SQL NULL for the body itself
 );
 
 -- Questions a run asks: of a model, a tool or a person. A person's request is
@@ -96,7 +99,10 @@ CREATE TABLE IF NOT EXISTS outbox (
 
 -- Seals. Scope '' is the case seal: `reserved` by the runtime's Sealer, then
 -- `sealed` with the finishing run's output and the case's input once a strictly later recheck finds
--- that run still valid, else `released`. A sealed case is over for good. Scope
+-- that run still valid, else `released`. A sealed case is over for good. A scope that names a step or
+-- iteration (`step:...`, `each:...`, nested ones joined by `/`) is sealed the same way, with the
+-- output and identity input of the run that ended it, once a later recheck finds the reads made in
+-- it still current. It holds while some run of the case reaches it. Scope
 -- `timer:<read key>` is a deadline, `sealed` with its `fire_at` when a run first
 -- records the timed read, and again whenever a run records a different one.
 CREATE TABLE IF NOT EXISTS seals (
@@ -105,7 +111,8 @@ CREATE TABLE IF NOT EXISTS seals (
     scope    text,
     run_id   text,
     output   jsonb,
-    input    jsonb,             -- case scope: the case's input as the sealed run read it
+    input    jsonb,             -- case scope: the case's input as the sealed run read it; step or
+                                -- iteration: the input its identity was checked against
     state    text,              -- reserved | sealed | released
     owner    text,              -- the runtime that wrote the row
     fire_at  mz_timestamp,      -- timer scopes only

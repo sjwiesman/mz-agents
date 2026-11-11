@@ -37,14 +37,7 @@ from mz_agents.protocol.models import (
 )
 from mz_agents.sdk.declarations import Action, Tool, View, Workflow
 from mz_agents.sdk.errors import UsageError
-from mz_agents.sdk.virtual import (
-    check_workflows,
-    each_workflow,
-    handler_workflows,
-    step_workflows,
-    undo_workflows,
-    world_views,
-)
+from mz_agents.sdk.virtual import check_workflows, handler_workflows, undo_workflows, world_views
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
 from mz_agents.sdk.timescale import scale
 
@@ -89,13 +82,11 @@ class Endpoint:
         self.check_workflows = [c for a in self.actions for c in check_workflows(a)]
         self.check_workflows += undo_workflows([self._actions[n] for n in dict.fromkeys(a.name for a in self.actions)])
         self.check_workflows += [h for w in self.workflows for h in handler_workflows(w, self._actions)]
-        self.derived_workflows = [d for w in self.workflows for d in [*step_workflows(w), each_workflow(w)]]
-        served = [*self.workflows, *self.check_workflows, *self.derived_workflows]
+        served = [*self.workflows, *self.check_workflows]
         self._workflows = {w.name: w for w in reversed(served)}
         clash = sorted({w.name for w in served if sum(v.name == w.name for v in served) > 1})
         if clash:
-            raise UsageError(f"workflow names {clash} are declared twice, or collide with a step's derived "
-                             f"workflow <workflow>.<step>")
+            raise UsageError(f"workflow names {clash} are declared twice")
         self.code_version = code_version
         self.secret = secret
         self._manifests: dict[float, Manifest] = {}
@@ -113,13 +104,10 @@ class Endpoint:
         return self._workflows.get(name)
 
     def children_of(self, wf: Workflow) -> list[str]:
-        """The workflows `wf` may start as children: those `ctx.child` may start,
-        and the derived workflows of its user workflow's steps."""
-        root = wf.origin
-        derived = [d.name for d in self.derived_workflows if d.origin is root]
+        """The workflows `wf` may start with `ctx.child`."""
         if wf.is_check or wf._undo_of is not None:
             return []
-        return [*root.children(self.workflows), *derived]
+        return wf.origin.children(self.workflows)
 
     def action(self, name: str) -> Action | None:
         return self._actions.get(name)
@@ -137,7 +125,7 @@ class Endpoint:
                 sdk=SdkInfo(name="mz-agents-python", version=_sdk_version()),
                 code_version=self.code_version,
                 workflows=[w.decl(actions=self.actions, tools=self.tools, children=self.children_of(w))
-                           for w in [*self.workflows, *self.check_workflows, *self.derived_workflows]],
+                           for w in [*self.workflows, *self.check_workflows]],
                 views=self.relations,
                 actions=[a.decl() for a in self.actions],
                 tools=[t.decl() for t in self.tools],

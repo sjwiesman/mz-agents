@@ -184,39 +184,44 @@ class Invoker:
     async def _record(self, conn: psycopg.AsyncConnection, endpoint: EndpointClient, req: InvokeRequest,
                       res: InvokeResponse, snap: _Snapshot, version: int, prev_ready: dict[str, int],
                       existing: dict[str, Any], timers: dict[str, int], extra_reads: list[str] = ()) -> None:
-        """Writes the run, its intents, logs, moved deadlines and new requests in one transaction, stamped
-        with the logical time read just before it. `existing`
+        """Writes the run, its intents (the steps and iterations that ended in it among them), logs, moved
+        deadlines and new requests in one transaction, stamped with the logical time read just before it. `existing`
         maps each request fingerprint already recorded to its newest request. A model or tool request is
         written once. A person's request is written again when what the reviewer is shown changes."""
         manifest = endpoint.manifest
         run_id = uuid.uuid4().hex
         rows: list[tuple] = []
         for r in res.reads:
-            rows.append(("read", r.key, snap.text.get(r.key), r.ref, r.fire_at, None))
+            rows.append(("read", r.key, snap.text.get(r.key), r.ref, r.fire_at, None, r.scope))
         # Reads the runtime made on the run's behalf, such as its code version assignment, so a change to them
         # rolls the run back too.
         for key in extra_reads:
             if all(r.key != key for r in res.reads):
-                rows.append(("read", key, snap.text.get(key), None, None, None))
+                rows.append(("read", key, snap.text.get(key), None, None, None, None))
         for e in res.effects:
             settle = manifest.action(e.action).settle_ms
             # The settle window runs from the first of an unbroken series of runs emitting this effect.
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)
             val = wire.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
                               "value": e.value, "compensates": e.compensates})
-            rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at))
+            rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at, e.scope))
         for c in res.children:
             val = wire.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})
-            rows.append(("child", f"child:{c.workflow}/{c.case_id}", val, None, None, None))
+            rows.append(("child", f"child:{c.workflow}/{c.case_id}", val, None, None, None, c.scope))
+        for d in res.scopes_done:
+            val = wire.dumps({"output": d.output, "input": d.input})
+            rows.append(("scope", f"scope:{d.scope}", val, None, None, None, d.scope))
 
         new_requests: list[tuple[str, str, Any]] = []
         for c in res.calls:
             if c.fingerprint not in existing:
                 keyed = {} if c.key is None else {"key": c.key, "digest": c.digest}
-                new_requests.append((c.fingerprint, c.kind, {"case": req.case_id, **c.request.model_dump(), **keyed}))
+                scoped = {} if c.scope is None else {"scope": c.scope}
+                new_requests.append((c.fingerprint, c.kind,
+                                     {"case": req.case_id, **scoped, **c.request.model_dump(), **keyed}))
         for a in res.approvals:
             request = {"case": req.case_id, "name": a.name, "queue": a.queue, "show": a.show,
-                       "material": a.material}
+                       "material": a.material, **({} if a.scope is None else {"scope": a.scope})}
             if existing.get(a.fingerprint) != request:
                 new_requests.append((a.fingerprint, "person", request))
         at = str(await logical_now(conn))
@@ -232,14 +237,14 @@ class Invoker:
                  str(req.read_at), at, req.code_version],
             )
             if rows:
-                values = ", ".join(["(%s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp)"]
+                values = ", ".join(["(%s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp, %s)"]
                                    * len(rows))
                 params: list[Any] = []
-                for kind, key, val, ref, fire_at, ready_at in rows:
-                    params += [run_id, kind, key, val, ref,
-                               None if fire_at is None else str(fire_at), None if ready_at is None else str(ready_at)]
-                await conn.execute(f"INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at) VALUES {values}",
-                                   params)
+                for kind, key, val, ref, fire_at, ready_at, scope in rows:
+                    params += [run_id, kind, key, val, ref, None if fire_at is None else str(fire_at),
+                               None if ready_at is None else str(ready_at), scope]
+                await conn.execute("INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at, scope) "
+                                   f"VALUES {values}", params)
             if res.logs:
                 values = ", ".join(["(%s, %s, %s, %s, %s, %s::jsonb, %s::text::mz_timestamp)"] * len(res.logs))
                 params = []

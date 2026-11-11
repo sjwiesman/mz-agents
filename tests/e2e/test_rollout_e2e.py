@@ -75,8 +75,8 @@ def stepped(version: str) -> Endpoint:
     return Endpoint([wf], code_version=version)
 
 
-def test_rollout_moves_step_cases() -> None:
-    """A rollout row of a workflow also assigns the cases of its steps."""
+def test_rollout_moves_steps_with_their_case() -> None:
+    """A rollout moves a case and the steps it runs inline together."""
     cases = [f"s-{i}" for i in range(4)]
 
     async def scenario() -> None:

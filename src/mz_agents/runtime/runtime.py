@@ -103,7 +103,8 @@ class Runtime:
             # One task per (action, key): versions of one key are never admitted concurrently.
             WorkQueue("effect", eligible, lambda r: (r[1], r[2]), effects.handle, db=self.db,
                       concurrency=cfg.concurrency),
-            WorkQueue("seal", sealing, lambda r: r[:2], sealer.handle, db=self.db, concurrency=cfg.concurrency),
+            WorkQueue("seal", sealing, lambda r: (r[0], r[1], r[5]), sealer.handle, db=self.db,
+                      concurrency=cfg.concurrency),
         ]
         watchers = (due, calls, eligible, sealing)
         self.queues, self.watchers = queues, watchers

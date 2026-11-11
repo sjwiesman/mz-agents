@@ -1,10 +1,11 @@
 """Previewing and applying a rollout: which open cases a new code version would change, and how.
 
-A plan invokes the new version's endpoint for each open case the rollout would move, and for the steps and
-iterations under it, with the reads that case's latest run recorded, and compares each response with what
-the case declares now. Keys the new code reads that no run recorded are read from `current`. A step or
-iteration that the new code would finish passes its result to its parent's next dry invocation, so work
-the parent does after it (a refund after an approval leaves) is counted too. Nothing is written.
+A plan invokes the new version's endpoint for each open case the rollout would move, with the reads that
+case's latest run recorded, and compares the response with what the case declares now. Keys the new code
+reads that no run recorded are read from `current`. Steps and iterations run inline in the dry invocation:
+one whose scope is sealed answers from its seal, and keeps what it declared, while the new code reaches
+it. Any other runs on the new code, so work after it (a refund after an approval leaves) is counted too.
+Nothing is written.
 
     plan = await plan_rollout(conn, endpoint, "refund", "v2")
     print(plan)
@@ -20,16 +21,13 @@ from typing import Any
 import psycopg
 
 from mz_agents.protocol import InvokeResponse, verify_invoke, wire
-from mz_agents.protocol.keys import child_result_key, input_key, version_key
+from mz_agents.protocol.keys import parse_key, sealed_key, version_key
 from mz_agents.protocol.models import Manifest
 from mz_agents.protocol.rounds import invoke_rounds
 from mz_agents.runtime.db import READ_AT_SQL, logical_now
 from mz_agents.runtime.endpoints import EndpointClient
 
 MAX_ROUNDS = 16  # `needs` rounds of one dry invocation.
-MAX_PASSES = 8  # Dry invocations of one case, each with the results of the steps it awaits that would finish.
-MAX_DEPTH = 16  # Nesting of steps and iterations under a root case.
-UNREAD = object()  # A case input `diff` reads from `current`, as the case's first run would.
 
 
 class RolloutRefused(Exception):
@@ -44,21 +42,22 @@ class RolloutRefused(Exception):
 
 @dataclass
 class CaseDiff:
-    """What the new code changes for one open root case, the steps and iterations under it included,
-    compared with what each case's latest run declares. Declarations a latest run that waits holds from
-    earlier runs are not compared: the case drops them when it completes, on either version.
+    """What the new code changes for one open case, its steps and iterations included, compared with what
+    the case declares now. Declarations a latest run that waits holds from earlier runs are not compared:
+    the case drops them when it completes, on either version.
 
     Effects and requests are listed by effect ID and fingerprint. `effects_declared` are effects the case
     does not declare now and that never passed the gate, such as the next issue of an effect undone in a
-    step that runs again. `effects_withdrawn` are those it declares and the new code does not.
+    step that runs again. `effects_withdrawn` are those it declares and the new code does not, those of
+    sealed steps and iterations the new code no longer reaches included.
     `committed_effects_undone` are the withdrawn effects that are confirmed and whose action declares
     `undo=`, which an `undo:<action>` case would compensate, and `committed_effects_revisited` the confirmed
     ones without an undo that the workflow's `@wf.revisit` handler would receive. `children_started` and
     `children_withdrawn` name the child cases, by `<workflow>/<case>`, the new code declares that the
     case does not, and the other way round. `conflicts` are declared
-    effects whose business key another effect holds. `sealed_steps_kept` are the finished steps and
-    iterations the new code reaches again, which keep their result. `failed` names each case that the new
-    code fails, with its error."""
+    effects whose business key another effect holds. `sealed_steps_kept` are the sealed steps and
+    iterations the new code reaches, as `<workflow>/<case>/<scope>`, which keep their result. `failed` names
+    each case that the new code fails, with its error."""
 
     workflow: str
     case_id: str
@@ -135,15 +134,17 @@ class RolloutPlan:
 
 @dataclass
 class _Cell:
-    """A case as it stands: the reads of its latest run and what it declares."""
+    """A case as it stands: the reads of its latest run and what it declares. A declaration that a sealed
+    step or iteration made maps to the scope the case reaches it through, the others to None."""
 
     run_id: str | None = None
     read_at: int | None = None
     values: dict[str, Any] = field(default_factory=dict)
     absent: set[str] = field(default_factory=set)
     awaited: set[str] = field(default_factory=set)  # Fingerprints of the calls and requests the run awaits.
-    effects: set[str] = field(default_factory=set)
-    children: set[tuple[str, str]] = field(default_factory=set)
+    effects: dict[str, str | None] = field(default_factory=dict)
+    children: dict[tuple[str, str], str | None] = field(default_factory=dict)
+    reached: set[str] = field(default_factory=set)  # The sealed steps and iterations the case reaches.
     timers: dict[str, int] = field(default_factory=dict)
 
 
@@ -155,12 +156,8 @@ class _Planner:
                  models: Mapping[str, str] | None) -> None:
         self.conn, self.endpoint, self.workflow, self.to = conn, endpoint, workflow, to
         self.manifest: Manifest = endpoint.manifest  # type: ignore[assignment]
-        self.family = [workflow, *(w.name for w in self.manifest.workflows
-                                   if w.derived is not None and w.derived.workflow == workflow)]
         self.models = dict(models) if models is not None else None
-        self.cells: dict[Case, _Cell] = {}
-        self.sealed: set[Case] = set()
-        self.voided: set[Case] = set()
+        self.cells: dict[str, _Cell] = {}
         self.kinds: dict[str, str] = {}
 
     async def rows(self, sql: str, params: list[Any]) -> list[tuple]:
@@ -168,25 +165,24 @@ class _Planner:
         return await cur.fetchall()
 
     async def load(self) -> None:
-        """Reads the latest runs, reads, declarations, seals and requests of the workflow's cases and of the
-        workflows derived from it, in one read transaction, so a run recorded meanwhile is seen whole or not
-        at all."""
+        """Reads the latest runs, reads, declarations, timers and requests of the workflow's cases in one
+        read transaction, so a run recorded meanwhile is seen whole or not at all."""
         async with self.conn.transaction():
             await self._load()
 
     async def _load(self) -> None:
-        fam = self.family
+        wf = self.workflow
         if self.models is None:
             self.models = dict(await self.rows(
                 "SELECT DISTINCT ON (request ->> 'model') request ->> 'model', request ->> 'model_version' "
                 "FROM requests WHERE kind = 'model' ORDER BY request ->> 'model', at DESC", []))
-        for wf, case, run_id, read_at in await self.rows(
-                "SELECT workflow, case_id, run_id, read_at::text FROM latest WHERE workflow = ANY(%s::text[])", [fam]):
-            self.cells[(wf, case)] = _Cell(run_id=run_id, read_at=int(read_at))
-        for wf, case, key, val, ref in await self.rows(
-                "SELECT l.workflow, l.case_id, i.key, i.val::text, i.ref FROM latest l JOIN intents i USING (run_id) "
-                "WHERE i.kind = 'read' AND l.workflow = ANY(%s::text[])", [fam]):
-            cell = self.cells.setdefault((wf, case), _Cell())
+        for case, run_id, read_at in await self.rows(
+                "SELECT case_id, run_id, read_at::text FROM latest WHERE workflow = %s", [wf]):
+            self.cells[case] = _Cell(run_id=run_id, read_at=int(read_at))
+        for case, key, val, ref in await self.rows(
+                "SELECT l.case_id, i.key, i.val::text, i.ref FROM latest l JOIN intents i USING (run_id) "
+                "WHERE i.kind = 'read' AND l.workflow = %s", [wf]):
+            cell = self.cells.setdefault(case, _Cell())
             for k in (key, ref or ""):  # A race reads its call's result through `ref`.
                 if k.startswith("result:") and not k.startswith("result:case:"):
                     cell.awaited.add(k.removeprefix("result:"))
@@ -195,26 +191,24 @@ class _Planner:
             else:
                 cell.values[key] = wire.loads(val)
         # Held declarations are left out: the case's latest run already omits them, whatever version runs.
-        for wf, case, kind, ref, val in await self.rows(
-                "SELECT workflow, case_id, kind, ref, val::text FROM owned WHERE workflow = ANY(%s::text[]) "
-                "AND NOT held", [fam]):
-            cell = self.cells.setdefault((wf, case), _Cell())
+        for case, kind, ref, val, via in await self.rows(
+                "SELECT case_id, kind, ref, val::text, via FROM owned WHERE workflow = %s AND NOT held", [wf]):
+            cell = self.cells.setdefault(case, _Cell())
             if kind == "effect":
-                cell.effects.add(ref)
+                cell.effects[ref] = via
             else:
                 v = wire.loads(val)
-                cell.children.add((v["workflow"], v["case_id"]))
-        for wf, case, scope, fire_at in await self.rows(
-                "SELECT workflow, case_id, scope, fire_at::text FROM seal_state WHERE workflow = ANY(%s::text[]) "
-                "AND state = 'sealed'", [fam]):
-            if scope == "step":
-                self.sealed.add((wf, case))
-            elif scope.startswith("timer:") and (wf, case) in self.cells:
-                self.cells[(wf, case)].timers[scope.removeprefix("timer:")] = int(fire_at)
-        self.voided = {(wf, case) for wf, case in await self.rows(
-            "SELECT workflow, case_id FROM voided WHERE workflow = ANY(%s::text[])", [fam])}
+                cell.children[(v["workflow"], v["case_id"])] = via
+        for case, scope in await self.rows(
+                "SELECT case_id, scope FROM reached WHERE workflow = %s AND NOT held", [wf]):
+            self.cells.setdefault(case, _Cell()).reached.add(scope)
+        for case, scope, fire_at in await self.rows(
+                "SELECT case_id, scope, fire_at::text FROM seal_state WHERE workflow = %s AND state = 'sealed' "
+                "AND scope LIKE 'timer:%%'", [wf]):
+            if case in self.cells:
+                self.cells[case].timers[scope.removeprefix("timer:")] = int(fire_at)
         self.kinds = dict(await self.rows(
-            "SELECT DISTINCT fingerprint, kind FROM requests WHERE workflow = ANY(%s::text[])", [fam]))
+            "SELECT DISTINCT fingerprint, kind FROM requests WHERE workflow = %s", [wf]))
         self.undo_actions = {a for (a,) in await self.rows("SELECT action FROM undo_actions", [])}
         self.revisited = bool(await self.rows(
             "SELECT 1 FROM revisit_handlers WHERE workflow = %s", [self.workflow]))
@@ -226,66 +220,43 @@ class _Planner:
         return {k: wire.loads(v) for k, v in await self.rows(
             "SELECT key, val::text FROM current WHERE key = ANY(%s::text[])", [keys]) if v is not None}
 
-    async def invoke(self, wf: str, case_id: str, values: dict[str, Any], absent: set[str], read_at: int,
-                     timers: dict[str, int]) -> InvokeResponse:
-        """One dry invocation, fetching from `current` the keys the new code asks for that `values` lacks."""
-        req, res = await invoke_rounds(self.endpoint.invoke, self.current, workflow=wf, case_id=case_id,
-                                       code_version=self.to, reason="rollout plan", read_at=read_at,
-                                       values=values, absent=absent, timers=timers, models=self.models or {},
-                                       max_rounds=MAX_ROUNDS)
-        problems = verify_invoke(self.manifest, req, res)
-        if problems:
-            raise ValueError(f"{wf}/{case_id}: the {self.to} endpoint answered wrongly: {problems}")
-        return res
-
-    async def diff(self, wf: str, case_id: str, inp: Any, d: CaseDiff, depth: int = 0) -> InvokeResponse | None:
-        """Dry-runs one case and the steps and iterations it declares, adding what changes to `d`. `inp` is
-        the input its parent declares, or UNREAD for a root case. Returns the case's last dry response."""
-        if depth > MAX_DEPTH:
-            raise RuntimeError(f"{wf}/{case_id}: steps nested more than {MAX_DEPTH} deep")
-        cell = self.cells.get((wf, case_id), _Cell())
-        values, absent = dict(cell.values), set(cell.absent)
-        if cell.run_id is None and inp is not UNREAD:
-            values[input_key(wf, case_id)] = inp
+    async def diff(self, case_id: str, d: CaseDiff) -> None:
+        """Dry-runs one case on the new code, fetching from `current` the keys it asks for that its latest
+        run did not read, and adds what changes to `d`."""
+        wf = self.workflow
+        cell = self.cells.get(case_id, _Cell())
+        # A seal is read as it stands: a scope sealed since the latest run ran answers from its seal.
+        values = {k: v for k, v in cell.values.items() if not k.startswith("sealed:")}
+        absent = {k for k in cell.absent if not k.startswith("sealed:")}
         vkey = version_key(wf, case_id)
         absent.discard(vkey)
         values[vkey] = self.to
         read_at = cell.read_at if cell.read_at is not None else self.now
-        done: set[Case] = set()
-        res: InvokeResponse | None = None
-        for _ in range(MAX_PASSES):
-            res = await self.invoke(wf, case_id, values, absent, read_at, cell.timers)
-            if res.status == "failed":
-                d.failed[f"{wf}/{case_id}"] = res.error.message if res.error else ""
-                d.changed = True
-                return res
-            again = False
-            for c in res.children:
-                child = (c.workflow, c.case_id)
-                if child in done or c.workflow not in self.family:
-                    continue
-                done.add(child)
-                if child in self.voided:
-                    continue  # It never runs again: the parent also declares the step's next case, diffed below.
-                if child in self.sealed:
-                    if child not in cell.children:
-                        d.changed = True
-                    d.sealed_steps_kept.append(f"{c.workflow}/{c.case_id}")
-                    continue
-                sub = await self.diff(c.workflow, c.case_id, c.input, d, depth + 1)
-                if sub is not None and sub.status == "done" and sub.finished:
-                    # The step would finish: its parent's next run reads its result.
-                    key = child_result_key(c.workflow, c.case_id)
-                    values[key] = {"status": "done", "output": sub.output, "error": None, "input": c.input}
-                    absent.discard(key)
-                    again = True
-            if not again:
-                break
-        assert res is not None
-        await self.compare(wf, case_id, cell, res, d)
-        return res
+        req, res = await invoke_rounds(self.endpoint.invoke, self.current, workflow=wf, case_id=case_id,
+                                       code_version=self.to, reason="rollout plan", read_at=read_at,
+                                       values=values, absent=absent, timers=cell.timers, models=self.models or {},
+                                       max_rounds=MAX_ROUNDS)
+        problems = verify_invoke(self.manifest, req, res)
+        if problems:
+            raise ValueError(f"{wf}/{case_id}: the {self.to} endpoint answered wrongly: {problems}")
+        if res.status == "failed":
+            d.failed[f"{wf}/{case_id}"] = res.error.message if res.error else ""
+            d.changed = True
+            return
+        # The sealed scopes the new code reaches, and those the case reaches now.
+        seen = req.snapshot.values
+        reaches = {r.key for r in res.reads if _done(seen.get(r.key))}
+        before = {sealed_key(wf, case_id, scope) for scope in cell.reached}
+        for k in sorted(reaches):
+            d.sealed_steps_kept.append(f"{wf}/{case_id}/{parse_key(k).components[2]}")
+        if reaches - before:
+            d.changed = True
+        await self.compare(case_id, cell, res, d, lambda via: sealed_key(wf, case_id, via) in reaches)
 
-    async def compare(self, wf: str, case_id: str, cell: _Cell, res: InvokeResponse, d: CaseDiff) -> None:
+    async def compare(self, case_id: str, cell: _Cell, res: InvokeResponse, d: CaseDiff,
+                      kept: Any) -> None:
+        """Adds to `d` what `res` declares and asks that the case does not, and the other way round.
+        `kept(via)` says whether the new code still reaches the sealed scope `via`."""
         new_effects = {e.effect_id: e for e in res.effects}
         new_children = {(c.workflow, c.case_id) for c in res.children}
         declared = [e for e in new_effects if e not in cell.effects]
@@ -294,8 +265,10 @@ class _Planner:
                 "SELECT effect_id FROM effect_state WHERE effect_id = ANY(%s::text[]) AND state <> 'released'",
                 [declared])}
             declared = [e for e in declared if e not in known]
-        withdrawn = sorted(cell.effects - set(new_effects))
-        gone_children = sorted(cell.children - new_children)
+        withdrawn = sorted(e for e, via in cell.effects.items()
+                           if e not in new_effects and not (via is not None and kept(via)))
+        gone_children = sorted(c for c, via in cell.children.items()
+                               if c not in new_children and not (via is not None and kept(via)))
 
         asked_before = {fp for fp in cell.awaited if self.kinds.get(fp) == "person"}
         asking = {a.fingerprint for a in res.approvals}
@@ -313,14 +286,15 @@ class _Planner:
             holders = {(a, k): e for a, k, e in held}
             d.conflicts += [e for e in declared
                             if holders.get((new_effects[e].action, new_effects[e].key), e) != e]
-        d.children_started += sorted(f"{w}/{c}" for w, c in new_children - cell.children)
+        started = new_children - set(cell.children)
+        d.children_started += sorted(f"{w}/{c}" for w, c in started)
         d.children_withdrawn += [f"{w}/{c}" for w, c in gone_children]
-        await self.committed(wf, case_id, withdrawn, gone_children, d)
-        if declared or withdrawn or gone_children or new_children - cell.children or asked_before != asking \
+        await self.committed(case_id, withdrawn, gone_children, d)
+        if declared or withdrawn or gone_children or started or asked_before != asking \
                 or any(c.fingerprint not in self.kinds for c in res.calls):
             d.changed = True
 
-    async def committed(self, wf: str, case_id: str, withdrawn: list[str], gone: list[Case], d: CaseDiff) -> None:
+    async def committed(self, case_id: str, withdrawn: list[str], gone: list[Case], d: CaseDiff) -> None:
         """Adds the confirmed effects the case would orphan: those it withdraws, and those of the children it
         withdraws and every case under them, unless a live case outside them still declares them. Counts
         omissions by a run that waits as well as by one that completes, since a waiting run only holds
@@ -349,7 +323,7 @@ class _Planner:
         for ref, action in await self.rows(
                 "SELECT effect_id, action FROM effect_state WHERE effect_id = ANY(%s::text[]) "
                 "AND state = 'confirmed' AND compensates IS NULL ORDER BY effect_id", [sorted(candidates)]):
-            others = owners.get(ref, set()) - removed - {(wf, case_id)}
+            others = owners.get(ref, set()) - removed - {(self.workflow, case_id)}
             if others:
                 continue
             if action in self.undo_actions:
@@ -358,9 +332,14 @@ class _Planner:
                 d.committed_effects_revisited.append(ref)
 
 
+def _done(value: Any) -> bool:
+    """Whether a `sealed:` value is a seal the scope's result is taken from."""
+    return isinstance(value, dict) and value.get("status") == "done"
+
+
 async def _moving(conn: psycopg.AsyncConnection, workflow: str, to: str, canary_percent: int,
                   drain: bool) -> list[str]:
-    """The open root cases the proposed rollout row assigns `to` and that do not run it now."""
+    """The open cases the proposed rollout row assigns `to` and that do not run it now."""
     cur = await conn.execute(
         "SELECT c.case_id, a.version, crc32(c.case_id) %% 100, l.code_version FROM cases c "
         "LEFT JOIN assigned_version a ON a.workflow = c.workflow AND a.case_id = c.case_id "
@@ -410,7 +389,7 @@ async def plan_rollout(conn: psycopg.AsyncConnection, endpoint: EndpointClient |
     await planner.load()
     for case_id in roots:
         d = CaseDiff(workflow=workflow, case_id=case_id)
-        await planner.diff(workflow, case_id, UNREAD, d)
+        await planner.diff(case_id, d)
         plan._add(d)
     return plan
 
