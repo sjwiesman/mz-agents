@@ -7,7 +7,6 @@ application finds pending cases with the visibility query
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -97,7 +96,7 @@ class RefundWorkflow:
         workflow.upsert_search_attributes([AWAITING_APPROVAL.value_set(True)])
         try:
             await workflow.wait_condition(lambda: self._decision is not None, timeout=APPROVAL_TIMEOUT)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         self._awaiting_approval = False
         workflow.upsert_search_attributes([AWAITING_APPROVAL.value_set(False)])

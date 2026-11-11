@@ -10,17 +10,16 @@ import pytest
 from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
 from mz_agents.protocol.identity import (
     approval_fingerprint,
+    call_fingerprint,
     each_chain,
     each_seed,
-    call_fingerprint,
     effect_id,
     effect_key,
     keyed_call_fingerprint,
     step_args_hash,
 )
-from mz_agents.protocol.keys import InvalidKey, escape, parse_key, unescape
+from mz_agents.protocol.keys import InvalidKey, escape, parse_key, row_id_text, unescape
 from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
-from mz_agents.protocol.keys import row_id_text
 from tests.protocol import vectors as builder
 from tests.protocol.abnf import matches
 

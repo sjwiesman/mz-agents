@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dbos import DBOS, SetWorkflowID
+
 from comparisons.common.services import (
     Order,
     PaymentState,
@@ -13,7 +15,6 @@ from comparisons.common.services import (
     mail,
     payments,
 )
-from dbos import DBOS, SetWorkflowID
 
 APPROVAL_TOPIC = "approval"
 APPROVAL_TIMEOUT_S = 4 * 60 * 60

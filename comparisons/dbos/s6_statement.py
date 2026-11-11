@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from dbos import DBOS, SetWorkflowID
+
 from comparisons.common.services import InvoicePage, invoices
 from comparisons.dbos.s1_refund import send_mail
-from dbos import DBOS, SetWorkflowID
 
 
 @DBOS.step(name="s6.fetch_page", retries_allowed=True, max_attempts=8)

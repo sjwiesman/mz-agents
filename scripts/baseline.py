@@ -37,8 +37,7 @@ from psycopg.types.json import Jsonb
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # The comparisons package is not installed.
 
 from comparisons.common.services import Invoice, InvoicePage, Remedy, Ticket
-from comparisons.mz_agents import s1_refund as s1
-from comparisons.mz_agents import s6_statement as s6
+from comparisons.mz_agents import s1_refund as s1, s6_statement as s6
 from mz_agents.runtime.deploy import deploy, engine_views
 from mz_agents.runtime.schema import EngineSchema
 from mz_agents.testing import Simulation

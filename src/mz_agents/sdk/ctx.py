@@ -484,7 +484,7 @@ class _Step(Pending[Any]):
                                                 got.get("args") if isinstance(got, dict) else got)
                 return from_json(fn.result_type, val.get("output"))
             generation += 1
-        args = [from_json(t, to_json(a)) for t, a in zip(fn.param_types, self.args)]
+        args = [from_json(t, to_json(a)) for t, a in zip(fn.param_types, self.args, strict=False)]
         try:
             output = ctx._in_scope(scope, generation, lambda: _drive(fn._fn(ctx, *args)))
         except Suspend as e:
@@ -951,7 +951,7 @@ class Ctx:
             raise NeedKeys(unknown)
         for k in keys:
             self._note(k)
-        return [self._values[k] if k in self._values else _ABSENT for k in keys]
+        return [self._values.get(k, _ABSENT) for k in keys]
 
     def _get(self, key: str, *, fire_at: int | None = None, ref: str | None = None, scope: Any = _ABSENT) -> Any:
         if not self._knows(key):
@@ -1072,7 +1072,7 @@ class Ctx:
         vals = self._probe([row_key(view.relation, row_id, f) for f in fields])
         if all(v is _ABSENT for v in vals):
             return None
-        data = {f: (None if v is _ABSENT else normalize_world(v)) for f, v in zip(fields, vals)}
+        data = {f: (None if v is _ABSENT else normalize_world(v)) for f, v in zip(fields, vals, strict=True)}
         if set(fields) == set(columns):
             return from_json(view.row, data)
         return _partial(view.row, data)

@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import threading
 
+from dbos import DBOS, DBOSConfig
+
 # Each scenario module registers its workflows on import. Launch must happen
 # after every workflow is registered, or recovery cannot find them.
 from comparisons.dbos import (  # noqa: F401
@@ -22,7 +24,6 @@ from comparisons.dbos import (  # noqa: F401
     s6_statement,
     s7_trip_saga,
 )
-from dbos import DBOS, DBOSConfig
 
 # How often the pollers in S2 and S3 read the tables other teams own.
 POLL_CRON = "*/15 * * * * *"

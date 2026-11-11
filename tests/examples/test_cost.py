@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import time
 from collections.abc import Iterator
 from datetime import timedelta
@@ -47,7 +48,7 @@ def test_s5_rows_flat(sim: Simulation) -> None:
         sim.send(s5.chat, "flat", "message", {"text": f"Thanks, {i}"})
         sim.settle()
         rows.append(intent_rows(sim, "flat"))
-    per_message = [b - a for a, b in zip(rows, rows[1:])]
+    per_message = [b - a for a, b in itertools.pairwise(rows)]
     first = sum(per_message[1:WINDOW + 1]) / WINDOW
     last = sum(per_message[-WINDOW:]) / WINDOW
     assert abs(last - first) <= 0.1 * first, per_message

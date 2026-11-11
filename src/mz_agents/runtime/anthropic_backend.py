@@ -18,8 +18,7 @@ from typing import Any
 
 import anthropic
 
-from mz_agents.protocol import wire
-from mz_agents.protocol import ModelCallRequest
+from mz_agents.protocol import ModelCallRequest, wire
 from mz_agents.runtime.models import Model
 
 DEFAULT_MODEL = "claude-opus-5-5"

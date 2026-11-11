@@ -12,7 +12,6 @@ from mz_agents.protocol.keys import (
     after_key,
     checkpoint_key,
     child_result_key,
-    sealed_key,
     events_key,
     events_since_key,
     input_key,
@@ -20,6 +19,7 @@ from mz_agents.protocol.keys import (
     race_key,
     result_key,
     row_key,
+    sealed_key,
 )
 from mz_agents.runtime.deploy import deploy
 from mz_agents.runtime.schema import EngineSchema

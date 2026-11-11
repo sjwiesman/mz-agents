@@ -44,12 +44,12 @@ class RuntimeConfig:
     invocation's read transaction, and `max_keys` the distinct keys it may learn. `maintenance_every` of None
     disables the maintenance timer. Maintenance archives a sealed case `retention` after it sealed, or once
     its retained result expired (`ctx.child(retain=)`), when its effects are settled: keep `retention` longer
-    than every budget window and every wait a reader of its result may have. Every `sweep`, effects in `stuck_effects` that no task of this runtime
-    is working on are recovered. A model or tool error result expires after `error_retry`, and the call
-    opens again while a run still awaits it. When a run waits only on model and tool calls it made for
-    the first time, its invocation answers them inline and runs the case again at once, up to
-    `eager_calls` calls and `eager_time` per invocation. `eager_calls=0` leaves every call to the
-    `open_calls` loop."""
+    than every budget window and every wait a reader of its result may have. Every `sweep`, effects in
+    `stuck_effects` that no task of this runtime is working on are recovered. A model or tool error result
+    expires after `error_retry`, and the call opens again while a run still awaits it. When a run waits only
+    on model and tool calls it made for the first time, its invocation answers them inline and runs the case
+    again at once, up to `eager_calls` calls and `eager_time` per invocation. `eager_calls=0` leaves every
+    call to the `open_calls` loop."""
 
     url: str
     endpoints: Sequence[EndpointClient]
@@ -188,7 +188,7 @@ class Runtime:
             await asyncio.sleep(self.config.sweep.total_seconds())
             try:
                 await effects.sweep()
-            except Exception:  # noqa: BLE001 - the next sweep tries again
+            except Exception:  # the next sweep tries again
                 log.exception("effect sweep failed")
 
     async def _maintain(self) -> None:
@@ -201,5 +201,5 @@ class Runtime:
                 async with self.pool.connection() as conn:
                     for stmt in statements(sql):
                         await conn.execute(stmt)
-            except Exception:  # noqa: BLE001 - maintenance is best-effort
+            except Exception:  # maintenance is best-effort
                 log.exception("maintenance failed")

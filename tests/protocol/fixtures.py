@@ -35,14 +35,14 @@ from mz_agents.protocol import (
     effect_id,
     effect_key,
 )
-from mz_agents.sdk.ctx import model_request
-from tests.sdk import blender_app as app
 from mz_agents.protocol.keys import (
     outcome_key,
     race_key,
     result_key,
     row_key,
 )
+from mz_agents.sdk.ctx import model_request
+from tests.sdk import blender_app as app
 
 OUT = Path(__file__).parent / "blender"
 

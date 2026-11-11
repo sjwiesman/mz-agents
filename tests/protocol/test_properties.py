@@ -7,8 +7,7 @@ import json
 import random
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
+from hypothesis import given, strategies as st
 
 from mz_agents.protocol import wire
 from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash

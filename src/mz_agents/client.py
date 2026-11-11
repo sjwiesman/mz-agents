@@ -27,10 +27,10 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row, tuple_row
 
-from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.protocol import wire
 from mz_agents.protocol.keys import parse_key, unescape
 from mz_agents.runtime.db import READ_AT_SQL, exact_json
+from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.runtime.rollout import RolloutPlan
 from mz_agents.runtime.sqltext import ident
@@ -509,8 +509,9 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
 
     runs = {(r[0], r[1]): RunSummary(run_id=r[2], version=r[3], status=r[4], finished=r[5], code_version=r[6],
                                      reason=r[7], at=int(r[8])) for r in mine(rows(
-        "SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, version, status, finished, code_version, "
-        f"reason, at::text FROM runs WHERE {family} ORDER BY workflow, case_id, version DESC, run_id DESC",
+        "SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, version, status, finished, "
+        f"code_version, reason, at::text FROM runs WHERE {family} "
+        "ORDER BY workflow, case_id, version DESC, run_id DESC",
         [ws, cs]))}
     outputs = {(r[0], r[1]): (r[2], r[3], [] if r[4] is None else r[4]) for r in mine(rows(
         f"SELECT DISTINCT ON (workflow, case_id) workflow, case_id, output, error, suspended_on FROM runs "
@@ -544,7 +545,8 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         "SELECT DISTINCT ON (fingerprint) fingerprint, kind, request::text FROM requests "
         "WHERE fingerprint = ANY(%s::text[]) ORDER BY fingerprint, at DESC", [fps])}
     declared = {ref: (action, key) for ref, action, key in rows(
-        "SELECT ref, val ->> 'action', val ->> 'key' FROM intents WHERE run_id = ANY(%s::text[]) AND kind = 'effect'",
+        "SELECT ref, val ->> 'action', val ->> 'key' FROM intents "
+        "WHERE run_id = ANY(%s::text[]) AND kind = 'effect'",
         [list(by_run)])}
     eids = [k.removeprefix("outcome:") for k in probe if k.startswith("outcome:")]
     states = {e: st for e, st in rows("SELECT effect_id, state FROM effect_state WHERE effect_id = ANY(%s::text[])",

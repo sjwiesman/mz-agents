@@ -39,3 +39,31 @@ testpaths = ["tests"]
 pythonpath = ["."]
 # Starlette 1.10's TestClient prefers the newer httpx2 package; httpx works.
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+# docs/ holds review counterexamples kept as they were written.
+extend-exclude = [".codex", ".idea", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "BLE", "UP", "SIM", "RUF"]
+ignore = [
+    # PEP 695 type parameters and `type` aliases create TypeVars and aliases pydantic and
+    # the SDK's generics see differently from Generic[T] and TypeAliasType.
+    "UP040",
+    "UP046",
+    "UP047",
+    # try/except/pass reads as plainly as contextlib.suppress and needs no import.
+    "SIM105",
+]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+known-first-party = ["mz_agents", "comparisons", "examples", "scripts", "tests"]
+# comparisons/{temporal,restate,dbos} share a name with the SDK each one imports.
+known-third-party = ["dbos", "restate", "temporalio"]
+
+[tool.ruff.lint.per-file-ignores]
+# __all__ is grouped by purpose under comments, not sorted.
+"src/mz_agents/sdk/__init__.py" = ["RUF022"]

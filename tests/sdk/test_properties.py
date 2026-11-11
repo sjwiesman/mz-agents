@@ -24,8 +24,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, event, example, given, settings
-from hypothesis import strategies as st
+from hypothesis import HealthCheck, event, example, given, settings, strategies as st
 from pydantic import BaseModel
 
 from mz_agents.protocol import InvokeRequest, Snapshot, verify_invoke
@@ -40,11 +39,12 @@ from mz_agents.sdk import (
     tool,
     view,
 )
-from mz_agents.sdk.invoke import handle_invoke
 from mz_agents.sdk.errors import UsageError
+from mz_agents.sdk.invoke import handle_invoke
 from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.timescale import ms
 from tests.protocol.abnf import matches
+
 
 class Thing(BaseModel):
     a: Any = None

@@ -8,8 +8,8 @@ succeed, because a half-cancelled trip is worse than a slow one.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Awaitable, Callable
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy

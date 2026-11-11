@@ -7,12 +7,10 @@ must satisfy. Rules that need more than one message (identity recomputation, sna
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Union
-
 from decimal import Decimal
+from typing import Annotated, Literal, TypeAliasType
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
-from typing_extensions import TypeAliasType
 
 from mz_agents.protocol.keys import InvalidKey, is_timed, parse_key, result_key
 
@@ -30,9 +28,12 @@ Name = Annotated[str, Field(min_length=1)]
 Fingerprint = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 # A JSON value as wire.loads parses it: a number with a fraction or exponent is a
 # Decimal, so Materialize's numeric survives exactly. pydantic's smart unions keep
-# each member's exact type (bool stays bool, Decimal stays Decimal).
+# each member's exact type (bool stays bool, Decimal stays Decimal). None comes first
+# because the member order is the order of the generated schema's anyOf.
 JsonValue = TypeAliasType(
-    "JsonValue", "Union[None, bool, int, float, Decimal, str, list[JsonValue], dict[str, JsonValue]]")
+    "JsonValue",
+    "None | bool | int | float | Decimal | str | list[JsonValue] | dict[str, JsonValue]",  # noqa: RUF036
+)
 JsonObject = dict[str, JsonValue]
 
 
@@ -115,9 +116,8 @@ class WorkflowDecl(_Model):
             want = f"revisit:{self.revisit.workflow}"
             if self.name != want or self.cases is not None:
                 raise ValueError(f"handler workflow must be named {want}, with no case relation")
-        if self.undo is not None:
-            if self.name != f"undo:{self.undo.action}" or self.cases is not None:
-                raise ValueError(f"undo workflow must be named undo:{self.undo.action}, with no case relation")
+        if self.undo is not None and (self.name != f"undo:{self.undo.action}" or self.cases is not None):
+            raise ValueError(f"undo workflow must be named undo:{self.undo.action}, with no case relation")
         if self.check is not None:
             if self.cases is not None:
                 raise ValueError(f"check workflow {self.name}: no case relation")
@@ -135,7 +135,7 @@ class NotIdempotent(_Model):
     kind: Literal["not_idempotent"]
 
 
-Idempotency = Annotated[Union[Idempotent, NotIdempotent], Field(discriminator="kind")]
+Idempotency = Annotated[Idempotent | NotIdempotent, Field(discriminator="kind")]
 
 
 class RetryPolicy(_Model):
@@ -329,7 +329,7 @@ class ToolCallRequest(_Model):
     fresh_for_ms: Ms | None = None
 
 
-CallRequest = Annotated[Union[ModelCallRequest, ToolCallRequest], Field(discriminator="kind")]
+CallRequest = Annotated[ModelCallRequest | ToolCallRequest, Field(discriminator="kind")]
 
 
 class Call(_Model):
@@ -538,8 +538,8 @@ class ActFailure(_Model):
     error: ErrorInfo
 
 
-ToolResponse = Annotated[Union[Ok, ToolFailure], Field(discriminator="status")]
-ActResponse = Annotated[Union[Ok, ActFailure], Field(discriminator="status")]
+ToolResponse = Annotated[Ok | ToolFailure, Field(discriminator="status")]
+ActResponse = Annotated[Ok | ActFailure, Field(discriminator="status")]
 TOOL_RESPONSE = TypeAdapter(ToolResponse)
 ACT_RESPONSE = TypeAdapter(ActResponse)
 

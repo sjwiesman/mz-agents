@@ -11,8 +11,7 @@ from datetime import timedelta
 
 import psycopg
 import pytest
-from hypothesis import HealthCheck, Phase, example, given, settings
-from hypothesis import strategies as st
+from hypothesis import HealthCheck, Phase, example, given, settings, strategies as st
 from pydantic import BaseModel
 
 from mz_agents.sdk import Ctx, Workflow, action, view

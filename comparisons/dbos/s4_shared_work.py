@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Literal
 
+from dbos import DBOS, SetEnqueueOptions, SetWorkflowID
+
 from comparisons.common.services import PermanentFailure, Ticket, llm
 from comparisons.dbos.s1_refund import (
     APPROVAL_TOPIC,
@@ -21,7 +23,6 @@ from comparisons.dbos.s1_refund import (
     request_approval,
     send_mail,
 )
-from dbos import DBOS, SetEnqueueOptions, SetWorkflowID
 
 FRAUD_REVIEW_ABOVE_CENTS = 200_00
 # DBOS knows nothing of "open tickets". A finished review keeps its

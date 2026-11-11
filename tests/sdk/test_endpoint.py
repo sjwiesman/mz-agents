@@ -9,7 +9,6 @@ from datetime import timedelta
 from decimal import Decimal
 
 import httpx
-
 import pytest
 from pydantic import BaseModel
 from starlette.testclient import TestClient
@@ -20,9 +19,9 @@ from mz_agents.sdk import (
     Endpoint,
     Idempotent,
     NotIdempotent,
+    OutcomeUnknownError,
     PermanentError,
     RetryableError,
-    OutcomeUnknownError,
     Workflow,
     action,
     tool,
@@ -93,7 +92,7 @@ def test_act(client: TestClient) -> None:
     fx = fixture("08-act-email-ok.json")
     r = client.post("/act", headers=H, json=fx["request"])
     assert r.json() == fx["response"]
-    assert blender_app.SENT == [("email.send", fx["request"]["args"], fx["request"]["idempotency_key"])]
+    assert [("email.send", fx["request"]["args"], fx["request"]["idempotency_key"])] == blender_app.SENT
 
 
 # --- failure classification ---------------------------------------------------------
@@ -269,7 +268,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     raw = ('{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
            '"code_version": "v", "workflow": "w", "case_id": "c", "reason": "t", '
            '"read_at": 1793905200000, "models": {}, "timers": {}, '
-           '"snapshot": {"values": {"input:w/c": {}, "%s": 12345678901234567.01}, "absent": []}}' % balance)
+           f'"snapshot": {{"values": {{"input:w/c": {{}}, "{balance}": 12345678901234567.01}}, "absent": []}}}}')
     r = c.post("/invoke", headers={**H, "content-type": "application/json"}, content=raw)
     assert seen == [Decimal("12345678901234567.01")]
     assert '"balance":12345678901234567.01' in r.text  # the output, as an exact number

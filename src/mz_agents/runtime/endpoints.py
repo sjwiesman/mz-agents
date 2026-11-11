@@ -18,8 +18,8 @@ from mz_agents.protocol import (
     Ok,
     ToolFailure,
     ToolRequest,
+    wire,
 )
-from mz_agents.protocol import wire
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.models import ActionDecl, ToolDecl, WorkflowDecl
 from mz_agents.runtime.watch import Park

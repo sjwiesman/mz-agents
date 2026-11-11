@@ -11,7 +11,7 @@ recursive here, so every rule inlines into one regex.
 from __future__ import annotations
 
 import re
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 GRAMMAR = Path(__file__).resolve().parents[2] / "docs" / "keys.abnf"
@@ -70,7 +70,7 @@ class _Translator:
         if name not in self.memo:
             if name not in self.rules:
                 raise ValueError(f"undefined rule {name}")
-            self.tokens, self.i, self.stack = _tokens(self.rules[name]), 0, stack + (name,)
+            self.tokens, self.i, self.stack = _tokens(self.rules[name]), 0, (*stack, name)
             saved = (self.tokens, self.i, self.stack)
             self.memo[name] = "(?:" + self._alternation() + ")"
             self.tokens, self.i, self.stack = saved
@@ -133,7 +133,7 @@ class _Translator:
         raise ValueError(f"unexpected {val!r}")
 
 
-@lru_cache(maxsize=None)
+@cache
 def compile_rule(name: str, path: Path = GRAMMAR) -> re.Pattern[str]:
     """A compiled full-match regex for one rule of an ABNF file."""
     rules = _rules(path.read_text())

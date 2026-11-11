@@ -16,6 +16,8 @@ import pytest
 from pydantic import BaseModel
 
 from examples.refunds import app
+from mz_agents.protocol.keys import child_result_key
+from mz_agents.runtime.sealer import Sealer
 from mz_agents.sdk import (
     ChildTimeoutError,
     Ctx,
@@ -26,8 +28,6 @@ from mz_agents.sdk import (
     action,
     view,
 )
-from mz_agents.protocol.keys import child_result_key
-from mz_agents.runtime.sealer import Sealer
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")

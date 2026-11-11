@@ -15,15 +15,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections import OrderedDict
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
 import psycopg
 
-from mz_agents.protocol import wire
-from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
+from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke, wire
 from mz_agents.protocol.keys import events_since_source, input_key, result_key, row_key, version_key
 from mz_agents.protocol.models import Call, WorkflowDecl
 from mz_agents.runtime.caller import Caller

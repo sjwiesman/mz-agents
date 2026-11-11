@@ -295,7 +295,7 @@ def admit(e: Engine, *rows: tuple, owners: tuple[str, ...] = ()) -> list[dict]:
                 async with pool.connection() as conn:
                     await runtimes[owner]._admit(conn, _effect(row))
 
-            await asyncio.gather(*(one(o, r) for o, r in zip(names, rows)))
+            await asyncio.gather(*(one(o, r) for o, r in zip(names, rows, strict=False)))
         finally:
             await pool.close()
             await registry.close()

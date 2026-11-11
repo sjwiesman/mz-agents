@@ -26,10 +26,10 @@ A generated relation with no rows is an empty typed SELECT, so the template's vi
 from __future__ import annotations
 
 import re
-from typing import Any
 from dataclasses import dataclass, field
 from datetime import timedelta
 from importlib import resources
+from typing import Any
 
 from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
 from mz_agents.protocol.models import Manifest, WorkflowDecl
@@ -189,11 +189,13 @@ class EngineSchema:
         if hold := self._checks("hold"):
             arms.append(
                 "        SELECT DISTINCT 'hold:' || (i.val ->> 'action'), i.ref,\n"
-                "               jsonb_build_object('effect_id', i.ref, 'args', i.val -> 'args'), NULL::text, NULL::text,\n"
+                "               jsonb_build_object('effect_id', i.ref, 'args', i.val -> 'args'), "
+                "NULL::text, NULL::text,\n"
                 "               false\n"
                 "        FROM declarations i\n"
                 "        JOIN found c ON c.workflow = i.workflow AND c.case_id = i.case_id\n"
-                f"        WHERE i.kind = 'effect' AND NOT i.held AND i.val ->> 'action' IN ({', '.join(lit(a) for a in hold)})\n"
+                "        WHERE i.kind = 'effect' AND NOT i.held "
+                f"AND i.val ->> 'action' IN ({', '.join(lit(a) for a in hold)})\n"
                 # The case outlives the reservation, so admission's recheck can see the
                 # check's verdict. It ends once the effect is past the gate.
                 "          AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref\n"

@@ -12,8 +12,8 @@ import asyncio
 from temporalio.client import Client
 from temporalio.worker import Worker
 
-from comparisons.temporal import activities as shared
 from comparisons.temporal import (
+    activities as shared,
     s2_chargeback,
     s3_delivery_wait,
     s4_shared_review,

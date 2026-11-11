@@ -1,7 +1,8 @@
 """Sealing cases.
 
 A body that returns ends its case only once the case seal is written, and only while that run still holds.
-The `sealing` subscription can be stale, so sealing is reserve-then-recheck, as admission is. Write a `reserved` seal row, which takes the case out of `sealing`. Then read `sealable`, which under strict
+The `sealing` subscription can be stale, so sealing is reserve-then-recheck, as admission is. Write a
+`reserved` seal row, which takes the case out of `sealing`. Then read `sealable`, which under strict
 serializability sees every invalidation committed before the reservation. If the run is still the latest done
 run of its case and still valid, write `sealed` with its output, which finishes the case. Otherwise write
 `released`, and the case runs on. A step or iteration that ended in a run is sealed under its scope once a
@@ -170,5 +171,5 @@ class Sealer:
                     with span("seal", workflow=workflow, case_id=case_id, scope=scope, reserved=True,
                               recovered=True):
                         await self._settle(conn, workflow, case_id, scope, run_id, output, input)
-                except Exception:  # noqa: BLE001 - one case must not stop the runtime starting
+                except Exception:  # one case must not stop the runtime starting
                     log.exception("could not recover the seal of %s/%s", workflow, case_id)

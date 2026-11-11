@@ -19,13 +19,12 @@ INTENT = "INSERT INTO intents (run_id, kind, key) VALUES (%s, 'read', 'row:t/1/f
 
 def test_multi_table_write_transaction_is_atomic(engine: Engine, ns: str) -> None:
     """A run, its intents and its requests are recorded all or nothing."""
-    with pytest.raises(psycopg.Error):
-        with engine.conn.transaction():
-            engine.execute(RUN, [f"{ns}-r"])
-            engine.execute(INTENT, [f"{ns}-r"])
-            engine.execute("INSERT INTO requests (workflow, fingerprint, kind, request) VALUES ('w', %s, 'model', %s)",
-                           [hexid(ns, "fp"), Jsonb({})])
-            engine.execute("INSERT INTO no_such_table VALUES (1)")
+    with pytest.raises(psycopg.Error), engine.conn.transaction():
+        engine.execute(RUN, [f"{ns}-r"])
+        engine.execute(INTENT, [f"{ns}-r"])
+        engine.execute("INSERT INTO requests (workflow, fingerprint, kind, request) VALUES ('w', %s, 'model', %s)",
+                       [hexid(ns, "fp"), Jsonb({})])
+        engine.execute("INSERT INTO no_such_table VALUES (1)")
     assert engine.query("SELECT 1 FROM runs WHERE run_id = %s", [f"{ns}-r"]) == []
     assert engine.query("SELECT 1 FROM intents WHERE run_id = %s", [f"{ns}-r"]) == []
 
@@ -37,10 +36,9 @@ def test_multi_table_write_transaction_is_atomic(engine: Engine, ns: str) -> Non
 
 def test_reads_and_writes_cannot_share_a_transaction(engine: Engine) -> None:
     """A run's read transaction and its write transaction are separate, so a run can land already invalid."""
-    with pytest.raises(psycopg.Error):
-        with engine.conn.transaction():
-            engine.query("SELECT 1 FROM runs LIMIT 1")
-            engine.execute("INSERT INTO pauses VALUES ('w', 'a')")
+    with pytest.raises(psycopg.Error), engine.conn.transaction():
+        engine.query("SELECT 1 FROM runs LIMIT 1")
+        engine.execute("INSERT INTO pauses VALUES ('w', 'a')")
 
 
 def test_read_transaction_pins_read_at_across_rounds(engine: Engine, ns: str) -> None:

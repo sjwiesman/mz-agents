@@ -289,7 +289,7 @@ def test_s7_all_booked_mails_the_itinerary(sim: Simulation) -> None:
 def test_s7_a_failed_booking_cancels_the_earlier_ones(sim: Simulation) -> None:
     assert sim.start(s7.wf, "t7-fail", s7.Trip(trip_id="t7-fail", traveller_id="k7")).result(WAIT).output is None
     sim.advance(SETTLE)
-    flight, hotel, car = (sim.action(b).calls() for b in s7.BOOK.values())
+    _flight, _hotel, car = (sim.action(b).calls() for b in s7.BOOK.values())
     cancel_flight, cancel_hotel, cancel_car = (sim.action(b).calls() for b in CANCELS)
     assert [c.ref for c in cancel_flight if c.trip_id == "t7-fail"] == ["FLIGHT-t7-fail"]
     assert [c for c in cancel_hotel + cancel_car if c.trip_id == "t7-fail"] == []

@@ -12,9 +12,10 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
+from dbos import DBOS, SetWorkflowID
+
 from comparisons.common.services import carrier, db
 from comparisons.dbos.s1_refund import send_mail
-from dbos import DBOS, SetWorkflowID
 
 DELIVERED_TOPIC = "delivered"
 DELIVERY_TIMEOUT_S = 7 * 24 * 60 * 60
@@ -51,7 +52,7 @@ async def start_reship(ticket_id: str, order_id: str, customer_id: str) -> str:
 @DBOS.step(name="s3.read_deliveries", retries_allowed=True)
 async def read_deliveries(watched: list[tuple[str, str]]) -> list[str]:
     statuses = await asyncio.gather(*(db.shipment_status(t) for _, t in watched))
-    return [wf for (wf, _), status in zip(watched, statuses) if status == "delivered"]
+    return [wf for (wf, _), status in zip(watched, statuses, strict=True) if status == "delivered"]
 
 
 # Missing guarantee: no push from the table, so detection is a poll. Each

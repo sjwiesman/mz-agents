@@ -29,8 +29,8 @@ from mz_agents.protocol.identity import (
 )
 from mz_agents.protocol.keys import (
     after_key,
-    child_result_key,
     checkpoint_key,
+    child_result_key,
     events_key,
     events_since_key,
     input_key,

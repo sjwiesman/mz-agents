@@ -22,8 +22,7 @@ from typing import Any
 import httpx
 import psycopg
 
-from mz_agents.protocol import wire
-from mz_agents.protocol import ActRequest, Ok
+from mz_agents.protocol import ActRequest, Ok, wire
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.models import Idempotent
 from mz_agents.runtime.db import Pool, logical_now
@@ -246,7 +245,7 @@ class Effects:
                 self._live.add(eff["effect_id"])
                 try:
                     await self._recover_one(conn, eff, state, owner)
-                except Exception:  # noqa: BLE001 - one effect must not stop the others
+                except Exception:  # one effect must not stop the others
                     log.exception("could not recover effect %s %s; stuck_effects will show it",
                                   eff["action"], eff["key"])
                 finally:

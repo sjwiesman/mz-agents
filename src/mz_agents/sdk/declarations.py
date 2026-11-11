@@ -24,16 +24,16 @@ from mz_agents.protocol.models import (
     BudgetDecl,
     CasesDecl,
     CheckDecl,
-    RevisitDecl,
+    Idempotent as IdempotentDecl,
+    NotIdempotent as NotIdempotentDecl,
     RetryPolicy,
+    RevisitDecl,
     ToolDecl,
     UndoDecl,
     ViewDecl,
     WorkflowDecl,
     WorkflowUses,
 )
-from mz_agents.protocol.models import Idempotent as IdempotentDecl
-from mz_agents.protocol.models import NotIdempotent as NotIdempotentDecl
 from mz_agents.sdk.errors import UsageError
 from mz_agents.sdk.jsonable import from_json, json_schema
 from mz_agents.sdk.timescale import ms  # Durations scale under Simulation.
@@ -60,7 +60,7 @@ def _hints(fn: Callable) -> dict[str, Any]:
                          f"define the types they name at module level") from e
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _param_types(fn: Callable) -> list[Any]:
     hints = _hints(fn)
     return [hints.get(p.name, _UNTYPED) for p in inspect.signature(fn).parameters.values()]
@@ -326,8 +326,8 @@ def action(
     key: Sequence[str],
     args: Any = None,
     settle: timedelta = timedelta(0),
-    idempotency: Idempotent | NotIdempotent = NotIdempotent(),
-    retry: Retry = Retry(),
+    idempotency: Idempotent | NotIdempotent | None = None,
+    retry: Retry | None = None,
     budget: Budget | None = None,
     permanent: tuple[type[BaseException], ...] = (),
     on_conflict: Literal["hold", "first"] = "hold",
@@ -355,7 +355,7 @@ def action(
     settle       how long an effect must stay declared before it is admitted, so
                  a decision that flips back and forth never reaches the target.
     idempotency  Idempotent(ttl=...) or NotIdempotent() (the default).
-    retry        Retry policy for attempts.
+    retry        Retry policy for attempts. Default: Retry(), a single attempt.
     budget       a Budget shared by every effect of the action.
     permanent    exception types the body may raise for a failure retrying cannot
                  fix, like PermanentError: the effect fails at once.
@@ -383,7 +383,9 @@ def action(
     """
 
     def wrap(fn: Callable[[Any, str], Any]) -> Action[Any, Any]:
-        return Action(fn, name, key=key, args=args, settle=settle, idempotency=idempotency, retry=retry,
+        return Action(fn, name, key=key, args=args, settle=settle,
+                      idempotency=NotIdempotent() if idempotency is None else idempotency,
+                      retry=Retry() if retry is None else retry,
                       budget=budget, permanent=permanent, on_conflict=on_conflict, undo=undo,
                       undo_args=undo_args, changes=changes)
 
@@ -441,14 +443,15 @@ class _ToolDecorator(Protocol):
     def __call__(self, fn: Callable[P, R], /) -> Tool[P, R]: ...
 
 
-def tool(name: str, *, version: str = "1", retry: Retry = Retry()) -> _ToolDecorator:
+def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolDecorator:
     """Declares a tool: an external read a step makes with `ctx.tool`.
 
     The body is sync or async. Its parameters and return annotation define the
     arguments and result, which must be JSON-able. Tools must be safe to repeat:
     the body is retried on any exception except PermanentError, which records
     the error at once. Bump `version` when the body's behavior changes, so
-    answers recorded by the old version stop being reused.
+    answers recorded by the old version stop being reused. `retry` defaults to
+    Retry(), a single attempt.
 
         @tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
         async def track(tracking_no: str) -> Tracking:
@@ -456,7 +459,7 @@ def tool(name: str, *, version: str = "1", retry: Retry = Retry()) -> _ToolDecor
     """
 
     def wrap(fn: Callable[..., Any]) -> Tool[Any, Any]:
-        return Tool(fn, name, version=version, retry=retry)
+        return Tool(fn, name, version=version, retry=Retry() if retry is None else retry)
 
     return wrap  # type: ignore[return-value]
 

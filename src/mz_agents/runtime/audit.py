@@ -61,7 +61,7 @@ def _rows(conn: psycopg.Connection, schema: str, table: str, since: int) -> Iter
             cols=select, extra=extra, schema=sql.Identifier(schema), source=sql.Identifier(source), where=where,
             order=order)
         for values in conn.execute(query).fetchall():
-            row = {name: (int(v) if name in stamps and v is not None else v) for name, v in zip(names, values)}
+            row = {name: (int(v) if name in stamps and v is not None else v) for name, v in zip(names, values, strict=False)}
             archived_at = values[-1]
             yield (None if archived_at is None else int(archived_at)), row
 

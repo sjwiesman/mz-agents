@@ -21,8 +21,7 @@ import httpx
 import jsonschema
 import psycopg
 
-from mz_agents.protocol import wire
-from mz_agents.protocol import PROTOCOL_VERSION, ModelCallRequest, Ok, ToolCallRequest, ToolRequest
+from mz_agents.protocol import PROTOCOL_VERSION, ModelCallRequest, Ok, ToolCallRequest, ToolRequest, wire
 from mz_agents.runtime.db import Pool, logical_now
 from mz_agents.runtime.endpoints import Registry
 from mz_agents.runtime.models import Model

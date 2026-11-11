@@ -9,9 +9,10 @@ tool call is a step, so recovery replays them from checkpoints.
 
 from __future__ import annotations
 
+from dbos import DBOS, SetEnqueueOptions, SetWorkflowAttributes, SetWorkflowID
+
 from comparisons.common.services import ChatMessage, ModelTurn, carrier, db, llm
 from comparisons.dbos.s1_refund import send_mail
-from dbos import DBOS, SetEnqueueOptions, SetWorkflowAttributes, SetWorkflowID
 
 MAX_TURNS = 8
 

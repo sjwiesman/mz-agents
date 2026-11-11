@@ -13,7 +13,8 @@ declares and what it waits on. Steps and iterations run inline, and children it 
 and fails when an effect that happened changes what the body declares:
 
     check_stable(wf, ticket, world={...}, answers={...}, endpoint=ENDPOINT,
-                 apply={refund: lambda world, r: world.table(payments).update(r.order_id, refunded_cents=r.amount_cents)})
+                 apply={refund: lambda world, r: world.table(payments).update(
+                     r.order_id, refunded_cents=r.amount_cents)})
 
 A body runs here exactly as the endpoint runs it (`handle_invoke`), with keys answered from memory instead
 of from the engine. What is not modelled: timers fire only when their deadline is at or before `now`, so
@@ -110,10 +111,10 @@ class LocalWorld:
         LocalWorld({orders: {"o-1": Order(total_cents=4000, tracking_no=None)}, policy: Policy(...)})
     """
 
-    def __init__(self, rows: Rows = {}) -> None:
+    def __init__(self, rows: Rows | None = None) -> None:
         self._rows: dict[str, dict[str, dict[str, Any]]] = {}
         self.views: list[View[Any]] = []
-        for view, spec in rows.items():
+        for view, spec in ({} if rows is None else rows).items():
             self.add(view, spec)
 
     def add(self, view: View[Any], spec: Any) -> None:
@@ -613,7 +614,7 @@ def _stand_in(step: StepFn[Any], args: tuple[Any, ...]) -> Workflow:
     return stand_in
 
 
-def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows = {}, answers: Mapping[Any, Any] = {},
+def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows | None = None, answers: Mapping[Any, Any] = {},
              now: datetime | None = None, events: Mapping[str, Sequence[Any]] = {},
              endpoint: Endpoint | None = None, case_id: str = ROOT_CASE,
              model_aliases: Sequence[str] = ("default",)) -> StepRun:
@@ -651,7 +652,7 @@ def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows = {}, answers: M
 
     Raises TypeError for something other than a Workflow or a step, and RuntimeError when the code reads
     more than MAX_ROUNDS rounds of keys or nests more than MAX_DEPTH children."""
-    mem, case = _setup(fn, args, rows=rows, answers=answers, events=events, now=now, endpoint=endpoint,
+    mem, case = _setup(fn, args, rows={} if rows is None else rows, answers=answers, events=events, now=now, endpoint=endpoint,
                        case_id=case_id, model_aliases=model_aliases, effects_answered=True)
     mem.run(*case)
     return mem.step_run(case)

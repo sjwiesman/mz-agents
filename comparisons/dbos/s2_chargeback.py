@@ -15,6 +15,8 @@ import time
 from datetime import datetime
 from typing import Any
 
+from dbos import DBOS, SetWorkflowAttributes, SetWorkflowID
+
 from comparisons.common.services import PermanentFailure, Ticket, db, payments
 from comparisons.dbos.s1_refund import (
     APPROVAL_TIMEOUT_S,
@@ -25,7 +27,6 @@ from comparisons.dbos.s1_refund import (
     send_mail,
     transient,
 )
-from dbos import DBOS, SetWorkflowAttributes, SetWorkflowID
 
 TOPIC = "ticket"
 # How long after a refund a chargeback still needs a reversal.
@@ -179,7 +180,7 @@ async def read_chargebacks(watched: list[tuple[str, str, bool]]) -> list[tuple[s
     states = await asyncio.gather(*(db.payment_state(order_id) for _, order_id, _ in watched))
     return [
         (wf, bool(s and s.open_chargeback))
-        for (wf, _, seen), s in zip(watched, states)
+        for (wf, _, seen), s in zip(watched, states, strict=True)
         if bool(s and s.open_chargeback) != seen
     ]
 

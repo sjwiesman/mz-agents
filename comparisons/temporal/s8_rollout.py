@@ -24,7 +24,6 @@ wait fixed. The model is not asked again: replay reads its answer from history.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import timedelta
 
 from temporalio import activity, workflow
@@ -117,7 +116,7 @@ class RefundWorkflowV2:
         while (left := deadline - workflow.now()) > timedelta(0):
             try:
                 await workflow.wait_condition(lambda: self._decision is not None or self._recheck, timeout=left)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 break
             if self._decision is not None:
                 approved = self._decision.approved

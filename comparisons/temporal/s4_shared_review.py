@@ -18,7 +18,6 @@ provider's 24-hour dedupe window. Temporal itself has no cross-workflow
 
 from __future__ import annotations
 
-import asyncio
 from datetime import timedelta
 from typing import Literal
 
@@ -152,7 +151,7 @@ class SharedReviewRefundWorkflow:
         workflow.upsert_search_attributes([AWAITING_APPROVAL.value_set(True)])
         try:
             await workflow.wait_condition(lambda: self._decision is not None, timeout=APPROVAL_TIMEOUT)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         self._awaiting_approval = False
         workflow.upsert_search_attributes([AWAITING_APPROVAL.value_set(False)])

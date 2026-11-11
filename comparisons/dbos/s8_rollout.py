@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import time
 
+from dbos import DBOS
+
 from comparisons.common.services import PermanentFailure, Remedy, Ticket, db
 from comparisons.dbos.s1_refund import (
     APPROVAL_TIMEOUT_S,
@@ -41,7 +43,6 @@ from comparisons.dbos.s1_refund import (
     refund_key,
     send_mail,
 )
-from dbos import DBOS
 
 GOLD_FACTOR = 2
 

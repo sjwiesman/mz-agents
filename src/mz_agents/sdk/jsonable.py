@@ -13,7 +13,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
-from functools import lru_cache
+from functools import cache
 from typing import Any
 
 from pydantic import BaseModel, TypeAdapter
@@ -130,7 +130,7 @@ def _reject_sets(value: Any) -> None:
             _reject_sets(getattr(value, f.name))
 
 
-@lru_cache(maxsize=None)
+@cache
 def _adapter(tp: Any) -> TypeAdapter:
     return TypeAdapter(tp)
 
@@ -148,7 +148,7 @@ def fields_of(tp: Any) -> tuple[str, ...] | None:
     return tuple(fields) if fields else None
 
 
-@lru_cache(maxsize=None)
+@cache
 def json_schema(tp: Any) -> dict:
     """The JSON schema of a type, built once per type. Callers must not mutate it."""
     if tp is None or tp is Any or tp is inspect.Parameter.empty:

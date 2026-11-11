@@ -79,9 +79,9 @@ class WorkQueue:
     """Dispatches the watcher's rows to `handler`, keyed by `key(row)`, at most `concurrency` at a time.
 
     A handler that raises is retried after an exponential backoff starting at `backoff` seconds, capped at a
-    minute. A handler that raises Park is not retried by this queue. A row is dispatched again only while it is still in the view once the watcher has passed the
-    logical time read after its handler finished, so a handler must leave its row's view or be safe to
-    repeat."""
+    minute. A handler that raises Park is not retried by this queue. A row is dispatched again only while
+    it is still in the view once the watcher has passed the logical time read after its handler finished,
+    so a handler must leave its row's view or be safe to repeat."""
 
     def __init__(
         self,
@@ -162,7 +162,7 @@ class WorkQueue:
         except Park as e:
             self._parked.add(k)
             log.error("%s: %s parked until the runtime restarts: %s", self.name, k, e)
-        except Exception:  # noqa: BLE001 - one row's failure must not stop the loop
+        except Exception:  # one row's failure must not stop the loop
             n = self._failures.get(k, 0) + 1
             self._failures[k] = n
             delay = min(self.backoff * 2 ** (n - 1), 60.0)
@@ -173,7 +173,7 @@ class WorkQueue:
         except asyncio.CancelledError:
             self._in_flight.discard(k)
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.exception("%s: could not read the logical time after %s", self.name, k)
         self._in_flight.discard(k)
         self.watcher.changed.set()

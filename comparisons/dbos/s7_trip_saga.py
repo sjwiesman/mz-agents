@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
+from dbos import DBOS, SetWorkflowID, error
+
 from comparisons.common.services import PermanentFailure, travel
 from comparisons.dbos.s1_refund import send_mail, transient
-from dbos import DBOS, SetWorkflowID, error
 
 
 def _booking_step(name: str, book: Callable[[str, str], Awaitable[str]]):

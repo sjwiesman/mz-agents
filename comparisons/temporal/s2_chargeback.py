@@ -114,7 +114,7 @@ class ChargebackAwareRefundWorkflow:
                 self._stage = "held_for_chargeback"
                 try:
                     await workflow.wait_condition(lambda: not self._chargeback, timeout=CHARGEBACK_HOLD)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     return RefundOutcome(remedy, refunded=False, reason="chargeback")
                 continue
 
@@ -143,7 +143,7 @@ class ChargebackAwareRefundWorkflow:
         self._stage = "watching_after_refund"
         try:
             await workflow.wait_condition(lambda: self._chargeback, timeout=REVERSAL_WINDOW)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return outcome
         self._stage = "reversing"
         await workflow.execute_activity(
@@ -166,7 +166,7 @@ class ChargebackAwareRefundWorkflow:
             await workflow.wait_condition(
                 lambda: self._decision is not None or self._chargeback, timeout=APPROVAL_TIMEOUT
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         self._awaiting_approval = False
         workflow.upsert_search_attributes([AWAITING_APPROVAL.value_set(False)])

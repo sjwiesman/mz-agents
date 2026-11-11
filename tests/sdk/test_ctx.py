@@ -49,9 +49,9 @@ from mz_agents.sdk import (
     EffectError,
     EffectFailedError,
     EffectTimeoutError,
-    MzAgentsError,
     Endpoint,
     Idempotent,
+    MzAgentsError,
     UsageError,
     Workflow,
     action,
@@ -778,7 +778,7 @@ def test_calls_and_approvals_in_a_step_are_its_own() -> None:
     approvals = [approval_fingerprint("w", "c1", "ok", {"n": 0}, s) for s in scopes]
     res = invoke(ep, absent=[*(sealed_key("w", "c1", s) for s in scopes), *(result_key(fp) for fp in approvals)])
     assert res.status == "pending"
-    assert [(a.scope, a.fingerprint) for a in res.approvals] == list(zip(scopes, approvals))
+    assert [(a.scope, a.fingerprint) for a in res.approvals] == list(zip(scopes, approvals, strict=True))
     answered = {result_key(fp): {"result": {"outcome": "approved"}, "error": None} for fp in approvals}
     calls = [call_fingerprint("w", "c1", model_request("same", model_version="m1"), s) for s in scopes]
     res = invoke(ep, values=answered, absent=[*(sealed_key("w", "c1", s) for s in scopes),

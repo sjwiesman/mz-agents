@@ -20,8 +20,8 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
     """Checks `response` against the `request` it answers and the endpoint's `manifest`.
 
     Recomputes every call fingerprint, approval fingerprint, effect key and effect ID, and checks that the
-    workflow declares each tool, action and child it uses, and that model versions match the request. Returns every problem
-    found as a message. An empty list means the response may be recorded."""
+    workflow declares each tool, action and child it uses, and that model versions match the request.
+    Returns every problem found as a message. An empty list means the response may be recorded."""
     problems: list[str] = []
     wf = manifest.workflow(request.workflow)
     if wf is None:

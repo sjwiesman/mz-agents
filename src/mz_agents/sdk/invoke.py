@@ -29,7 +29,7 @@ from mz_agents.protocol.models import (
 )
 from mz_agents.sdk.ctx import _ABSENT, Ctx, _drive
 from mz_agents.sdk.declarations import Idempotent, Workflow
-from mz_agents.sdk.errors import NeedKeys, PermanentError, RetryableError, UsageError, Suspend, OutcomeUnknownError
+from mz_agents.sdk.errors import NeedKeys, OutcomeUnknownError, PermanentError, RetryableError, Suspend, UsageError
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
 
 if TYPE_CHECKING:
@@ -58,7 +58,7 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
         vals = ctx._probe(keys)
         if all(v is _ABSENT for v in vals):
             raise Suspend(keys)
-        val = {c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals)}
+        val = {c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals, strict=False)}
     else:
         key = input_key(wf.name, ctx.key)
         (val,) = ctx._probe([key])
@@ -175,7 +175,7 @@ async def run_tool(endpoint: Endpoint, request: ToolRequest) -> Ok | ToolFailure
     try:
         if len(args) != len(tool.param_types):
             raise UsageError(f"{tool.name} takes {len(tool.param_types)} arguments, not {len(args)}")
-        decoded = [from_json(t, a) for t, a in zip(tool.param_types, args)]
+        decoded = [from_json(t, a) for t, a in zip(tool.param_types, args, strict=True)]
     except Exception as e:  # noqa: BLE001
         return ToolFailure(status="error", error_class="permanent", error=_error(e))
     try:
@@ -216,7 +216,7 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         # the runtime retry, and so repeat, an action that already happened.
         try:
             return Ok(status="ok", result=to_json(result, allow_sets=True))
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.warning("action %s succeeded but its result has no JSON form; recording null", action.name,
                         exc_info=True)
             return Ok(status="ok", result=None)
