@@ -39,8 +39,9 @@ fraud_review = Workflow("s4_fraud_review")
 
 @fraud_review.run
 async def assess(ctx: Ctx, customer_id: str) -> FraudVerdict:
-    return await ctx.model(f"Assess refund fraud risk for customer {customer_id}. Answer low or high.",
-                           output=FraudVerdict)
+    return await ctx.model(
+        f"Assess refund fraud risk for customer {customer_id}. Answer low or high.", output=FraudVerdict
+    )
 
 
 wf = Workflow("s4_shared_work", children=[fraud_review])
@@ -54,8 +55,14 @@ async def choose(ctx: Ctx, t: Ticket) -> Choice:
         return Choice(kind="reply_only")
     if remedy.amount_cents > FRAUD_REVIEW_OVER_CENTS:
         try:  # Parents pass equal input: the customer, which names the work.
-            verdict = await ctx.child(fraud_review, t.customer_id, t.customer_id, output=FraudVerdict,
-                                      timeout=timedelta(hours=1), retain=timedelta(days=30))
+            verdict = await ctx.child(
+                fraud_review,
+                t.customer_id,
+                t.customer_id,
+                output=FraudVerdict,
+                timeout=timedelta(hours=1),
+                retain=timedelta(days=30),
+            )
         except ChildTimeoutError:
             return Choice(kind="declined", amount_cents=remedy.amount_cents)
         if verdict.risk != "low":

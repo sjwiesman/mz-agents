@@ -116,8 +116,12 @@ def test_run_step_returns_effects() -> None:
 def test_run_step_runs_one_step() -> None:
     run = run_step(owed, "o-1", rows=WORLD)
     assert (run.status, run.output) == ("done", 4000)
-    assert set(run.reads) == {input_key("stable", "case"), sealed_key("stable", "case", step_scope(owed, ["o-1"])),
-                              "row:t.orders/o-1/total_cents", "row:t.payments/o-1/refunded_cents"}
+    assert set(run.reads) == {
+        input_key("stable", "case"),
+        sealed_key("stable", "case", step_scope(owed, ["o-1"])),
+        "row:t.orders/o-1/total_cents",
+        "row:t.payments/o-1/refunded_cents",
+    }
 
 
 pager = Workflow("pager", cases=tickets)
@@ -150,7 +154,9 @@ def test_run_step_resumes_a_loop_from_its_checkpoint() -> None:
 
 
 def test_check_stable_catches_own_write() -> None:
-    with pytest.raises(AssertionError, match=r"no longer declares effect pay.refund .*row:t.payments/o-1/refunded_cents"):
+    with pytest.raises(
+        AssertionError, match=r"no longer declares effect pay.refund .*row:t.payments/o-1/refunded_cents"
+    ):
         check_stable(unstable, Ticket(order_id="o-1"), WORLD, apply={refund: refunded})
     final = check_stable(stable, Ticket(order_id="o-1"), WORLD, apply={refund: refunded})
     assert final.status == "done"
@@ -168,8 +174,9 @@ chat = Workflow("chat")
 
 @chat.run
 async def chat_body(ctx: Ctx, t: Ticket) -> str:
-    tracking, remedy = await ctx.all(ctx.tool(track, t.order_id),
-                                     ctx.model(f"Pick a remedy for {t.order_id}", output=Remedy))
+    tracking, remedy = await ctx.all(
+        ctx.tool(track, t.order_id), ctx.model(f"Pick a remedy for {t.order_id}", output=Remedy)
+    )
     if remedy.kind != "refund":
         return remedy.kind
     decision = await ctx.approval("refund", show=remedy, queue="refunds")
@@ -188,12 +195,16 @@ def test_answers_by_prompt_tool_and_approval() -> None:
     assert asked.status == "pending"
     assert [(r.kind, r.name) for r in asked.requests] == [("tool", "carrier.track")]
 
-    waiting = run_step(chat, ticket, answers={"Pick a remedy": Remedy(kind="refund", amount_cents=500),
-                                              track: Tracking(status="lost")})
+    waiting = run_step(
+        chat, ticket, answers={"Pick a remedy": Remedy(kind="refund", amount_cents=500), track: Tracking(status="lost")}
+    )
     assert [(r.kind, r.name) for r in waiting.requests] == [("person", "refund")]
 
-    answers = {"Pick a remedy": Remedy(kind="refund", amount_cents=500), track: Tracking(status="lost"),
-               "refund": Decision(outcome="approved", approver="ann")}
+    answers = {
+        "Pick a remedy": Remedy(kind="refund", amount_cents=500),
+        track: Tracking(status="lost"),
+        "refund": Decision(outcome="approved", approver="ann"),
+    }
     assert run_step(chat, ticket, answers={**answers, refund: "rf"}).output == "refunded, parcel lost"
     assert run_step(chat, ticket, answers={**answers, refund: RuntimeError("declined")}).output == "failed"
     assert run_step(chat, ticket, answers={**answers, "refund": "rejected"}).output == "declined"
@@ -202,8 +213,13 @@ def test_answers_by_prompt_tool_and_approval() -> None:
 def test_endpoint_lints_changes() -> None:
     from mz_agents.sdk import Changes
 
-    @action("pay.refund2", key=("order_id",), settle=timedelta(seconds=1),
-            idempotency=Idempotent(ttl=timedelta(hours=1)), changes=[Changes(payments, "order_id", "refunded_cents")])
+    @action(
+        "pay.refund2",
+        key=("order_id",),
+        settle=timedelta(seconds=1),
+        idempotency=Idempotent(ttl=timedelta(hours=1)),
+        changes=[Changes(payments, "order_id", "refunded_cents")],
+    )
     async def refund2(args: Refund, idempotency_key: str) -> None:
         return None
 

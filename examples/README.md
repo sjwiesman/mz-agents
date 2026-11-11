@@ -69,13 +69,19 @@ their name or object. Steps, iterations and children run in memory too.
 from examples.refunds.app import Evidence, Intent, Payment, Policy, Remedy, choose, payments, policy
 from mz_agents.testing import run_step
 
-ev = Evidence(order_id="o-1", customer_id="cust-1", total_cents=60000,
-              intent=Intent(kind="damaged", claims=[]), tracking=None)
-run = run_step(choose, ev,
-               rows={payments: {"o-1": Payment(open_chargeback=False)},
-                     policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000)},
-               answers={"Pick a remedy": Remedy(kind="refund", amount_cents=50000, rationale="damaged")})
-assert run.status == "pending"                         # it waits for a person
+ev = Evidence(
+    order_id="o-1", customer_id="cust-1", total_cents=60000, intent=Intent(kind="damaged", claims=[]), tracking=None
+)
+run = run_step(
+    choose,
+    ev,
+    rows={
+        payments: {"o-1": Payment(open_chargeback=False)},
+        policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000),
+    },
+    answers={"Pick a remedy": Remedy(kind="refund", amount_cents=50000, rationale="damaged")},
+)
+assert run.status == "pending"  # it waits for a person
 assert [r.name for r in run.requests] == ["refund"]
 ```
 
@@ -93,12 +99,18 @@ step, which is fixed once it returns.
 ```python
 from mz_agents.testing import check_stable
 
+
 def refunded(world, r):
     world.table(payments).update(r.order_id, refunded_cents=r.amount_cents)
 
-check_stable(wf, ticket, world={orders: {...}, payments: {...}, policy: ...},
-             answers={"Classify": ..., "Pick a remedy": ..., "refund": "approved", "Write a short reply": "..."},
-             apply={refund: refunded})
+
+check_stable(
+    wf,
+    ticket,
+    world={orders: {...}, payments: {...}, policy: ...},
+    answers={"Classify": ..., "Pick a remedy": ..., "refund": "approved", "Write a short reply": "..."},
+    apply={refund: refunded},
+)
 ```
 
 `tests/examples/test_stable.py` runs it on every example. It also shows a real

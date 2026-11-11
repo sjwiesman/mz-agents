@@ -49,7 +49,9 @@ async def run(ctx: WorkflowContext, ticket: Ticket) -> str:
     remedy = await ctx.run_typed("decide remedy", llm.remedy, ticket=ticket, order=order, payment=payment)
 
     if remedy.kind == "reply_only":
-        await notify(ctx, ticket.customer_id, "About your request", "We looked into your ticket and replied in the thread.")
+        await notify(
+            ctx, ticket.customer_id, "About your request", "We looked into your ticket and replied in the thread."
+        )
         return "replied"
 
     over = remedy.amount_cents > await tier_limit(ctx, ticket.customer_id)  # The change.
@@ -58,8 +60,13 @@ async def run(ctx: WorkflowContext, ticket: Ticket) -> str:
         return "declined"
 
     try:
-        await ctx.run_typed("issue refund", issue_refund, order_id=ticket.order_id,
-                            amount_cents=remedy.amount_cents, idempotency_key=f"refund:{ticket.ticket_id}")
+        await ctx.run_typed(
+            "issue refund",
+            issue_refund,
+            order_id=ticket.order_id,
+            amount_cents=remedy.amount_cents,
+            idempotency_key=f"refund:{ticket.ticket_id}",
+        )
     except TerminalError:
         await notify(ctx, ticket.customer_id, "About your refund", "The payment provider declined the refund.")
         return "refused"

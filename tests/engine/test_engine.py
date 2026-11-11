@@ -42,10 +42,12 @@ from tests.engine.harness import (
 )
 
 
-def run_done(e: Engine, case: str, run: str, body: str = "broken", output: object = None, version: int = 1,
-             **kw: object) -> None:
-    e.record_run(run, case, version=version, status="done", reads={row_key(TICKETS, case, "body"): body},
-                 output=output, **kw)
+def run_done(
+    e: Engine, case: str, run: str, body: str = "broken", output: object = None, version: int = 1, **kw: object
+) -> None:
+    e.record_run(
+        run, case, version=version, status="done", reads={row_key(TICKETS, case, "body"): body}, output=output, **kw
+    )
 
 
 def body(e: Engine, case: str, text: str) -> None:
@@ -77,12 +79,16 @@ def test_current_holds_rows_live_runs_read(engine: Engine, ns: str) -> None:
         return sorted(k for (k,) in e.query("SELECT key FROM current WHERE key = ANY(%s::text[])", [keys]))
 
     assert present() == []
-    assert sorted(k for (k,) in e.query("SELECT key FROM world_rows WHERE key = ANY(%s::text[])", [keys])) == sorted(keys)
-    e.record_run(f"{ns}-t1", case, reads={keys[0]: "broken"},
-                 timed={race_key(WF, case, "paid"): (e.now() + 3_600_000, keys[2])})
+    assert sorted(k for (k,) in e.query("SELECT key FROM world_rows WHERE key = ANY(%s::text[])", [keys])) == sorted(
+        keys
+    )
+    e.record_run(
+        f"{ns}-t1", case, reads={keys[0]: "broken"}, timed={race_key(WF, case, "paid"): (e.now() + 3_600_000, keys[2])}
+    )
     assert present() == sorted(keys)  # Every column of a row read, and the raced row.
-    e.record_run(f"{ns}-t2", case, version=2, status="done", finished=True, sealed=True, output={},
-                 reads={keys[0]: "broken"})
+    e.record_run(
+        f"{ns}-t2", case, version=2, status="done", finished=True, sealed=True, output={}, reads={keys[0]: "broken"}
+    )
     assert present() == []
 
 
@@ -105,16 +111,25 @@ def test_start_and_send_write_facts(engine: Engine, ns: str) -> None:
         client.send("price_check", case, "poke", {"n": 2})
         assert engine.current(events_key("price_check", case, "poke")) == [{"n": 1}, {"n": 2}]
         client.cancel("price_check", case)
-    rows = engine.query("SELECT kind, name, payload, at::text::bigint FROM facts WHERE case_id = %s ORDER BY at, kind",
-                        [case])
-    assert [r[:3] for r in rows] == [("start", None, {"sku": "A1"}), ("event", "poke", {"n": 1}),
-                                     ("event", "poke", {"n": 2}), ("cancel", None, None)]
+    rows = engine.query(
+        "SELECT kind, name, payload, at::text::bigint FROM facts WHERE case_id = %s ORDER BY at, kind", [case]
+    )
+    assert [r[:3] for r in rows] == [
+        ("start", None, {"sku": "A1"}),
+        ("event", "poke", {"n": 1}),
+        ("event", "poke", {"n": 2}),
+        ("cancel", None, None),
+    ]
     assert [r[3] for r in rows] == sorted(r[3] for r in rows)
     assert engine.query("SELECT 1 FROM cases WHERE case_id = %s", [case]) == []
-    tables = {n for (n,) in engine.query(
-        "SELECT t.name FROM mz_tables t JOIN mz_schemas s ON s.id = t.schema_id "
-        "JOIN mz_databases d ON d.id = s.database_id WHERE s.name = %s AND d.name = current_database()",
-        [engine.schema])}
+    tables = {
+        n
+        for (n,) in engine.query(
+            "SELECT t.name FROM mz_tables t JOIN mz_schemas s ON s.id = t.schema_id "
+            "JOIN mz_databases d ON d.id = s.database_id WHERE s.name = %s AND d.name = current_database()",
+            [engine.schema],
+        )
+    }
     assert "facts" in tables and not tables & {"started", "events", "cancels"}
 
 
@@ -132,7 +147,9 @@ def test_a_sealed_case_never_reruns(engine: Engine, ns: str) -> None:
     run_done(engine, case, f"{ns}-t1", finished=True, sealed=True, output={"sent": True})
     body(engine, case, "never mind")
     assert engine.due(case) == {}
-    assert engine.query("SELECT status, output FROM case_results WHERE case_id = %s", [case]) == [("done", {"sent": True})]
+    assert engine.query("SELECT status, output FROM case_results WHERE case_id = %s", [case]) == [
+        ("done", {"sent": True})
+    ]
 
 
 def test_finished_needs_a_seal(engine: Engine, ns: str) -> None:
@@ -140,23 +157,40 @@ def test_finished_needs_a_seal(engine: Engine, ns: str) -> None:
     with its result, after its source row goes away."""
     case = f"{ns}-c"
     ticket(engine, case, f"{ns}-o")
-    engine.record_run(f"{ns}-t1", case, status="done", finished=True, output={"v": 1},
-                      reads={row_key(TICKETS, case, "body"): "broken"})
+    engine.record_run(
+        f"{ns}-t1",
+        case,
+        status="done",
+        finished=True,
+        output={"v": 1},
+        reads={row_key(TICKETS, case, "body"): "broken"},
+    )
     assert engine.query("SELECT * FROM finished WHERE case_id = %s", [case]) == []
     assert engine.query("SELECT case_id, run_id, output FROM sealing WHERE case_id = %s", [case]) == [
-        (case, f"{ns}-t1", '{"v":1}')]
+        (case, f"{ns}-t1", '{"v":1}')
+    ]
     assert engine.due(case) == {}  # Nothing else runs while the seal is pending.
     assert engine.current(child_result_key(WF, case)) is ABSENT
 
-    engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at) "
-                   "VALUES (%s, %s, '', %s, '{\"v\": 1}', 'reserved', 'o', now())", [WF, case, f"{ns}-t1"])
+    engine.execute(
+        "INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at) "
+        "VALUES (%s, %s, '', %s, '{\"v\": 1}', 'reserved', 'o', now())",
+        [WF, case, f"{ns}-t1"],
+    )
     assert engine.query("SELECT * FROM sealing WHERE case_id = %s", [case]) == []
     assert engine.query("SELECT * FROM finished WHERE case_id = %s", [case]) == []
-    engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at) "
-                   "VALUES (%s, %s, '', %s, '{\"v\": 1}', 'sealed', 'o', now())", [WF, case, f"{ns}-t1"])
+    engine.execute(
+        "INSERT INTO seals (workflow, case_id, scope, run_id, output, state, owner, at) "
+        "VALUES (%s, %s, '', %s, '{\"v\": 1}', 'sealed', 'o', now())",
+        [WF, case, f"{ns}-t1"],
+    )
     assert engine.query("SELECT case_id FROM finished WHERE case_id = %s", [case]) == [(case,)]
-    assert engine.current(child_result_key(WF, case)) == {"status": "done", "output": {"v": 1}, "error": None,
-                                                          "input": None}
+    assert engine.current(child_result_key(WF, case)) == {
+        "status": "done",
+        "output": {"v": 1},
+        "error": None,
+        "input": None,
+    }
 
     engine.execute("DELETE FROM support.open_tickets WHERE case_id = %s", [case])
     assert engine.query("SELECT case_id FROM cases WHERE case_id = %s", [case]) == [(case,)]
@@ -168,8 +202,9 @@ def test_a_finish_over_a_stale_read_is_not_sealable(engine: Engine, ns: str) -> 
     case = f"{ns}-c"
     ticket(engine, case, f"{ns}-o")
     body(engine, case, "changed while the step ran")
-    engine.record_run(f"{ns}-t1", case, status="done", finished=True, output={},
-                      reads={row_key(TICKETS, case, "body"): "broken"})
+    engine.record_run(
+        f"{ns}-t1", case, status="done", finished=True, output={}, reads={row_key(TICKETS, case, "body"): "broken"}
+    )
     assert engine.query("SELECT * FROM sealing WHERE case_id = %s", [case]) == []
     assert engine.due(case) == {case: f"read {row_key(TICKETS, case, 'body')}"}
 
@@ -179,8 +214,11 @@ def test_a_released_seal_does_not_finish(engine: Engine, ns: str) -> None:
     ticket(engine, case, f"{ns}-o")
     run_done(engine, case, f"{ns}-t1", finished=True, output={})
     for state in ("reserved", "released"):
-        engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, state, owner, at) "
-                       "VALUES (%s, %s, '', %s, %s, 'o', now())", [WF, case, f"{ns}-t1", state])
+        engine.execute(
+            "INSERT INTO seals (workflow, case_id, scope, run_id, state, owner, at) "
+            "VALUES (%s, %s, '', %s, %s, 'o', now())",
+            [WF, case, f"{ns}-t1", state],
+        )
     assert engine.query("SELECT * FROM finished WHERE case_id = %s", [case]) == []
     assert engine.query("SELECT run_id FROM sealing WHERE case_id = %s", [case]) == [(f"{ns}-t1",)]
     # A changed read invalidates the finishing run, which can no longer seal.
@@ -201,16 +239,32 @@ def test_late_commit_is_due_at_once(engine: Engine, ns: str) -> None:
 def test_child_result_comes_from_the_finishing_run(engine: Engine, ns: str) -> None:
     case, child = f"{ns}-c", f"{ns}-cust"
     ticket(engine, case, f"{ns}-o")
-    engine.record_run(f"{ns}-r1", case, reads={child_result_key("fraud_review", child): ABSENT},
-                      children=[{"workflow": "fraud_review", "case_id": child, "input": {"customer_id": child}}])
+    engine.record_run(
+        f"{ns}-r1",
+        case,
+        reads={child_result_key("fraud_review", child): ABSENT},
+        children=[{"workflow": "fraud_review", "case_id": child, "input": {"customer_id": child}}],
+    )
     assert engine.due(child) == {child: "new case"}
     assert engine.current(input_key("fraud_review", child)) == {"customer_id": child}
 
-    engine.record_run(f"{ns}-a1", child, workflow="fraud_review", status="done", finished=True,
-                      sealed=True, input={"customer_id": child},
-                      reads={input_key("fraud_review", child): {"customer_id": child}}, output={"risk": "low"})
+    engine.record_run(
+        f"{ns}-a1",
+        child,
+        workflow="fraud_review",
+        status="done",
+        finished=True,
+        sealed=True,
+        input={"customer_id": child},
+        reads={input_key("fraud_review", child): {"customer_id": child}},
+        output={"risk": "low"},
+    )
     assert engine.current(child_result_key("fraud_review", child)) == {
-        "status": "done", "output": {"risk": "low"}, "error": None, "input": {"customer_id": child}}
+        "status": "done",
+        "output": {"risk": "low"},
+        "error": None,
+        "input": {"customer_id": child},
+    }
     assert engine.due(case) == {case: f"read {child_result_key('fraud_review', child)}"}
 
 
@@ -218,8 +272,9 @@ def test_timer_key_names_the_case(engine: Engine, ns: str) -> None:
     case = f"{ns}-c"
     ticket(engine, case, f"{ns}-o")
     key = after_key(WF, case, "follow_up")
-    engine.record_run(f"{ns}-t1", case, reads={row_key(TICKETS, case, "body"): "broken"},
-                      timed={key: (engine.now() + 1200, None)})
+    engine.record_run(
+        f"{ns}-t1", case, reads={row_key(TICKETS, case, "body"): "broken"}, timed={key: (engine.now() + 1200, None)}
+    )
     assert engine.wait_for(lambda: engine.due(case)) == {case: f"read {key}"}
 
 
@@ -233,8 +288,14 @@ def test_late_answer_cannot_reverse_a_timeout(engine: Engine, ns: str) -> None:
     assert engine.current(race) == {"timed_out": True}
 
     # The re-run sees the timeout and decides without the answer.
-    engine.record_run(f"{ns}-t2", case, version=2, status="done", output={},
-                      timed={race: (deadline, result_key(fp), {"timed_out": True})})
+    engine.record_run(
+        f"{ns}-t2",
+        case,
+        version=2,
+        status="done",
+        output={},
+        timed={race: (deadline, result_key(fp), {"timed_out": True})},
+    )
     with Client(engine.url, engine.schema) as client:
         client.respond(fp, "approved", approver="ann")
     assert engine.current(result_key(fp))["result"]["outcome"] == "approved"
@@ -243,9 +304,21 @@ def test_late_answer_cannot_reverse_a_timeout(engine: Engine, ns: str) -> None:
 
 
 def ask(e: Engine, case: str, run: str, fp: str, amount: int, version: int = 1, reads: dict | None = None) -> None:
-    e.record_run(run, case, version=version, reads={**(reads or {}), result_key(fp): ABSENT},
-                 approvals=[{"fingerprint": fp, "name": "refund", "queue": "refunds", "show": {"amount_cents": amount},
-                             "material": {"amount_cents": amount}}])
+    e.record_run(
+        run,
+        case,
+        version=version,
+        reads={**(reads or {}), result_key(fp): ABSENT},
+        approvals=[
+            {
+                "fingerprint": fp,
+                "name": "refund",
+                "queue": "refunds",
+                "show": {"amount_cents": amount},
+                "material": {"amount_cents": amount},
+            }
+        ],
+    )
 
 
 def queue(e: Engine, case: str) -> list[str]:
@@ -292,8 +365,11 @@ def test_released_reservation_frees_the_key(engine: Engine, ns: str) -> None:
     for state in ("admitted", "attempting"):
         outbox(engine, eff, state)
     outbox(engine, eff, "confirmed", result={"refund_id": "re-1"})
-    assert engine.current(outcome_key(eff["effect_id"])) == {"state": "confirmed", "result": {"refund_id": "re-1"},
-                                                             "error": None}
+    assert engine.current(outcome_key(eff["effect_id"])) == {
+        "state": "confirmed",
+        "result": {"refund_id": "re-1"},
+        "error": None,
+    }
     assert engine.due(case) == {case: f"read {outcome_key(eff['effect_id'])}"}
 
 
@@ -316,10 +392,13 @@ def test_redeploy_with_a_changed_manifest_keeps_state(engine: Engine, ns: str) -
     assert engine.query("SELECT run_id FROM latest WHERE case_id = %s", [case]) == [(f"{ns}-t1",)]
     assert engine.due(case) == {}
     assert engine.current(row_key(ORDERS, order, "shipping_address")) == "1 Main St"
-    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('audit_log', %s, 'start', '{}', now())",
-                   [case])
+    engine.execute(
+        "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('audit_log', %s, 'start', '{}', now())",
+        [case],
+    )
     assert engine.query("SELECT reason FROM due WHERE workflow = 'audit_log' AND case_id = %s", [case]) == [
-        ("new case",)]
+        ("new case",)
+    ]
 
 
 def test_runs_have_no_step_column(engine: Engine) -> None:
@@ -327,17 +406,23 @@ def test_runs_have_no_step_column(engine: Engine) -> None:
     rows = engine.query(
         "SELECT o.name, c.name FROM mz_columns c JOIN mz_objects o ON o.id = c.id "
         "JOIN mz_schemas s ON s.id = o.schema_id JOIN mz_databases d ON d.id = s.database_id "
-        "WHERE s.name = %s AND d.name = current_database()", [engine.schema])
+        "WHERE s.name = %s AND d.name = current_database()",
+        [engine.schema],
+    )
     assert {t for t, c in rows if c == "step"} == set()
     assert not {t for t, _ in rows} & {"steps", "step_ancestors", "blocked_steps"}
     assert {c for t, c in rows if t == "due"} == {"workflow", "case_id", "reason"}
 
 
 def test_no_predicted_write_views(engine: Engine) -> None:
-    views = {r[0] for r in engine.query(
-        "SELECT v.name FROM mz_views v JOIN mz_schemas s ON s.id = v.schema_id "
-        "JOIN mz_databases d ON d.id = s.database_id WHERE s.name = %s AND d.name = current_database()",
-        [engine.schema])}
+    views = {
+        r[0]
+        for r in engine.query(
+            "SELECT v.name FROM mz_views v JOIN mz_schemas s ON s.id = v.schema_id "
+            "JOIN mz_databases d ON d.id = s.database_id WHERE s.name = %s AND d.name = current_database()",
+            [engine.schema],
+        )
+    }
     assert "rollback" in views
     assert not views & {"overlay", "unobserved", "own_admitted", "tentative", "visible", "depends"}
 
@@ -350,24 +435,40 @@ def test_a_step_seal_holds_only_while_reached(engine: Engine, ns: str) -> None:
     case, scope = f"{ns}-p", "step:pick:k"
     sealed = sealed_key("price_check", case, scope)
     body = row_key(TICKETS, f"{ns}-t", "body")
-    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
-                   [case])
-    eff = {"effect_id": hexid(ns), "action": "email.send", "key": f'["{case}","x"]', "args": {"case_id": case},
-           "ready_at": 0, "scope": scope}
-    engine.record_run(f"{ns}-p1", case, workflow="price_check", effects=[eff],
-                      reads={sealed: ABSENT, body: ABSENT, result_key(hexid(ns, "w")): ABSENT},
-                      scopes={sealed: scope, body: scope},
-                      scopes_done=[{"scope": scope, "output": "picked", "input": {"args": []}}])
+    engine.execute(
+        "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+        [case],
+    )
+    eff = {
+        "effect_id": hexid(ns),
+        "action": "email.send",
+        "key": f'["{case}","x"]',
+        "args": {"case_id": case},
+        "ready_at": 0,
+        "scope": scope,
+    }
+    engine.record_run(
+        f"{ns}-p1",
+        case,
+        workflow="price_check",
+        effects=[eff],
+        reads={sealed: ABSENT, body: ABSENT, result_key(hexid(ns, "w")): ABSENT},
+        scopes={sealed: scope, body: scope},
+        scopes_done=[{"scope": scope, "output": "picked", "input": {"args": []}}],
+    )
     assert engine.query("SELECT scope, output FROM sealable WHERE case_id = %s", [case]) == [(scope, "picked")]
-    engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) "
-                   "VALUES ('price_check', %s, %s, %s, '\"picked\"', '{\"args\": []}', 'sealed', 'test', now())",
-                   [case, scope, f"{ns}-p1"])
+    engine.execute(
+        "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) "
+        "VALUES ('price_check', %s, %s, %s, '\"picked\"', '{\"args\": []}', 'sealed', 'test', now())",
+        [case, scope, f"{ns}-p1"],
+    )
     outbox(engine, eff, "confirmed")
     ticket(engine, f"{ns}-t", f"{ns}-o")  # The step's read changed, but its seal fixes it.
     assert engine.due(case) == {}
     assert engine.current(sealed)["output"] == "picked"
     assert engine.query("SELECT effect_id FROM versions WHERE effect_id = %s", [eff["effect_id"]]) == [
-        (eff["effect_id"],)]
+        (eff["effect_id"],)
+    ]
 
     # A pending run that does not reach the step holds it.
     engine.record_run(f"{ns}-p2", case, workflow="price_check", version=2, reads={result_key(hexid(ns, "x")): ABSENT})
@@ -379,9 +480,11 @@ def test_a_step_seal_holds_only_while_reached(engine: Engine, ns: str) -> None:
     assert engine.query("SELECT scope FROM reached WHERE case_id = %s", [case]) == []
     # The workflow's revisit handler gets the orphan, in a case named for the case that declared it.
     assert engine.query("SELECT workflow FROM cases WHERE case_id = %s AND workflow LIKE 'revisit:%%'", [case]) == [
-        ("revisit:price_check",)]
+        ("revisit:price_check",)
+    ]
     assert engine.query("SELECT effect_id FROM orphans WHERE effect_id = %s", [eff["effect_id"]]) == [
-        (eff["effect_id"],)]
+        (eff["effect_id"],)
+    ]
 
 
 def test_a_loop_checkpoint_reaches_every_sealed_iteration(engine: Engine, ns: str) -> None:
@@ -391,51 +494,90 @@ def test_a_loop_checkpoint_reaches_every_sealed_iteration(engine: Engine, ns: st
     that sealed next never rolls it back."""
     case = f"{ns}-l"
     cp = checkpoint_key("price_check", case, "loop:pages")
-    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
-                   [case])
+    engine.execute(
+        "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+        [case],
+    )
 
     def page(i: int, seen: object) -> None:
         scope = f"loop:pages:{i}"
-        eff = {"effect_id": hexid(ns, str(i)), "action": "email.send", "key": f'["{case}","{i}"]',
-               "args": {"case_id": case}, "ready_at": 0, "scope": scope}
+        eff = {
+            "effect_id": hexid(ns, str(i)),
+            "action": "email.send",
+            "key": f'["{case}","{i}"]',
+            "args": {"case_id": case},
+            "ready_at": 0,
+            "scope": scope,
+        }
         waits = result_key(hexid(ns, f"w{i}"))
-        engine.record_run(f"{ns}-l{i}", case, workflow="price_check", version=i + 1, effects=[eff],
-                          reads={cp: seen, waits: ABSENT}, scopes={cp: scope, waits: f"loop:pages:{i + 1}"},
-                          scopes_done=[{"scope": scope, "output": {"state": i, "stop": False},
-                                        "input": {"seed": "s", "prev": None if i == 0 else f"loop:pages:{i - 1}"}}])
-        ((run, out, inp),) = engine.wait_for(lambda: engine.query(
-            "SELECT run_id, output, input FROM sealing WHERE case_id = %s AND scope = %s", [case, scope]))
-        engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) "
-                       "VALUES ('price_check', %s, %s, %s, %s::jsonb, %s::jsonb, 'sealed', 'test', now())",
-                       [case, scope, run, out, inp])
+        engine.record_run(
+            f"{ns}-l{i}",
+            case,
+            workflow="price_check",
+            version=i + 1,
+            effects=[eff],
+            reads={cp: seen, waits: ABSENT},
+            scopes={cp: scope, waits: f"loop:pages:{i + 1}"},
+            scopes_done=[
+                {
+                    "scope": scope,
+                    "output": {"state": i, "stop": False},
+                    "input": {"seed": "s", "prev": None if i == 0 else f"loop:pages:{i - 1}"},
+                }
+            ],
+        )
+        ((run, out, inp),) = engine.wait_for(
+            lambda: engine.query(
+                "SELECT run_id, output, input FROM sealing WHERE case_id = %s AND scope = %s", [case, scope]
+            )
+        )
+        engine.execute(
+            "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) "
+            "VALUES ('price_check', %s, %s, %s, %s::jsonb, %s::jsonb, 'sealed', 'test', now())",
+            [case, scope, run, out, inp],
+        )
 
     page(0, ABSENT)
     first = engine.current(cp)
-    assert first == {"status": "done", "index": 0, "output": {"state": 0, "stop": False},
-                     "input": {"seed": "s", "prev": None}}
+    assert first == {
+        "status": "done",
+        "index": 0,
+        "output": {"state": 0, "stop": False},
+        "input": {"seed": "s", "prev": None},
+    }
     page(1, first)
     assert engine.current(cp)["index"] == 1
     assert engine.due(case) == {}
     assert sorted(engine.query("SELECT scope FROM reached WHERE case_id = %s", [case])) == [
-        ("loop:pages:0",), ("loop:pages:1",)]
+        ("loop:pages:0",),
+        ("loop:pages:1",),
+    ]
     assert engine.query("SELECT count(*) FROM owned WHERE case_id = %s AND kind = 'effect'", [case]) == [(2,)]
 
 
 def test_events_since_is_the_tail_a_run_read(engine: Engine, ns: str) -> None:
     case = f"{ns}-e"
-    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
-                   [case])
+    engine.execute(
+        "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+        [case],
+    )
     for text in ("a", "b", "c"):
-        engine.execute("INSERT INTO facts (workflow, case_id, kind, name, payload, at) "
-                       "VALUES ('price_check', %s, 'event', 'msg', %s, now())", [case, f'"{text}"'])
+        engine.execute(
+            "INSERT INTO facts (workflow, case_id, kind, name, payload, at) "
+            "VALUES ('price_check', %s, 'event', 'msg', %s, now())",
+            [case, f'"{text}"'],
+        )
     tail = events_since_key("price_check", case, "msg", 1)
     assert engine.current(tail) is ABSENT  # No run read it yet: the runtime slices it from `events:`.
     assert engine.current(events_key("price_check", case, "msg")) == ["a", "b", "c"]
     engine.record_run(f"{ns}-e1", case, workflow="price_check", reads={tail: ["b", "c"]})
     assert engine.current(tail) == ["b", "c"]
     assert engine.due(case) == {}
-    engine.execute("INSERT INTO facts (workflow, case_id, kind, name, payload, at) "
-                   "VALUES ('price_check', %s, 'event', 'msg', '\"d\"', now())", [case])
+    engine.execute(
+        "INSERT INTO facts (workflow, case_id, kind, name, payload, at) "
+        "VALUES ('price_check', %s, 'event', 'msg', '\"d\"', now())",
+        [case],
+    )
     assert engine.current(tail) == ["b", "c", "d"]
     assert engine.due(case) == {case: f"read {tail}"}
 
@@ -443,7 +585,9 @@ def test_events_since_is_the_tail_a_run_read(engine: Engine, ns: str) -> None:
 def test_one_version_recorded_twice_resolves_to_the_larger_run_id(engine: Engine, ns: str) -> None:
     case = f"{ns}-c"
     ticket(engine, case, f"{ns}-o")
-    engine.record_run(f"{ns}-b", case, status="done", output={"by": "b"}, reads={row_key(TICKETS, case, "body"): "broken"})
+    engine.record_run(
+        f"{ns}-b", case, status="done", output={"by": "b"}, reads={row_key(TICKETS, case, "body"): "broken"}
+    )
     engine.record_run(f"{ns}-a", case, status="pending", reads={row_key(TICKETS, case, "body"): "broken"})
     assert engine.query("SELECT run_id FROM latest WHERE case_id = %s", [case]) == [(f"{ns}-b",)]
     assert engine.query("SELECT run_id FROM latest_done WHERE case_id = %s", [case]) == [(f"{ns}-b",)]

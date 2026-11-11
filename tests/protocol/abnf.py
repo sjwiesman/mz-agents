@@ -16,7 +16,8 @@ from pathlib import Path
 
 GRAMMAR = Path(__file__).resolve().parents[2] / "docs" / "keys.abnf"
 
-_TOKEN = re.compile(r"""
+_TOKEN = re.compile(
+    r"""
     \s+ | ;[^\n]*
   | (?P<rep>\d*\*\d*|\d+)
   | (?P<cs>%s"[^"]*")
@@ -24,7 +25,9 @@ _TOKEN = re.compile(r"""
   | (?P<num>%x[0-9A-Fa-f]+(?:-[0-9A-Fa-f]+|(?:\.[0-9A-Fa-f]+)+)?)
   | (?P<name>[A-Za-z][A-Za-z0-9-]*)
   | (?P<op>[/()\[\]])
-""", re.VERBOSE)
+""",
+    re.VERBOSE,
+)
 
 
 def _rules(text: str) -> dict[str, str]:
@@ -48,7 +51,7 @@ def _tokens(body: str) -> list[tuple[str, str]]:
     while pos < len(body):
         m = _TOKEN.match(body, pos)
         if m is None:
-            raise ValueError(f"cannot parse ABNF near {body[pos:pos + 20]!r}")
+            raise ValueError(f"cannot parse ABNF near {body[pos : pos + 20]!r}")
         pos = m.end()
         if m.lastgroup:
             out.append((m.lastgroup, m.group(m.lastgroup)))

@@ -90,23 +90,30 @@ def answered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def ledger(sim: Simulation, case_id: str) -> tuple[list[tuple], list[tuple]]:
     """The case's requests, `(fingerprint, kind, request)`, and their results, `(fingerprint, result, error,
     expires after ms)`, in a form two Simulations can compare."""
-    requests = sim._query("SELECT fingerprint, kind, request FROM requests WHERE request ->> 'case' = %s "
-                          "ORDER BY fingerprint", [case_id])
+    requests = sim._query(
+        "SELECT fingerprint, kind, request FROM requests WHERE request ->> 'case' = %s ORDER BY fingerprint", [case_id]
+    )
     results = sim._query(
         "SELECT r.fingerprint, r.result, r.error, r.expires_at::text::bigint - r.at::text::bigint FROM results r "
         "WHERE r.fingerprint IN (SELECT fingerprint FROM requests WHERE request ->> 'case' = %s) "
-        "ORDER BY r.fingerprint", [case_id])
+        "ORDER BY r.fingerprint",
+        [case_id],
+    )
     return requests, results
 
 
-def test_inline_calls_are_recorded_as_open_calls_records_them(eager: Simulation, plain: Simulation,
-                                                              answered: list[str]) -> None:
+def test_inline_calls_are_recorded_as_open_calls_records_them(
+    eager: Simulation, plain: Simulation, answered: list[str]
+) -> None:
     """Both tool calls and the model call of a case are answered inline, and
     the requests, results and output match a runtime that answers every call
     through `open_calls`."""
     for sim in (eager, plain):
         assert sim.start(chain, "same", {"q": "same"}).result(WAIT).output == {
-            "found": "<same>", "again": "<<same>!>", "reply": "said"}
+            "found": "<same>",
+            "again": "<<same>!>",
+            "reply": "said",
+        }
     assert ledger(eager, "same") == ledger(plain, "same")
     requests, results = ledger(eager, "same")
     assert sorted(kind for _, kind, _ in requests) == ["model", "tool", "tool"]
@@ -139,15 +146,19 @@ def test_a_timed_out_inline_call_is_retried(eager: Simulation, answered: list[st
     inline as through `open_calls`, and its answer is recorded once."""
     eager.fail_requests("/tool", timeout=True)
     assert eager.start(chain, "slow", {"q": "slow"}).result(WAIT).output == {
-        "found": "<slow>", "again": "<<slow>!>", "reply": "said"}
+        "found": "<slow>",
+        "again": "<<slow>!>",
+        "reply": "said",
+    }
     assert [c for (c,) in eager.tool(lookup).calls()].count("slow") == 1  # The timed-out attempt never arrived.
     _, results = ledger(eager, "slow")
     assert len(results) == 3 and all(error is None for _, _, error, _ in results)
     assert all(name.startswith("inline:") for name in answered)
 
 
-def test_a_crash_mid_inline_call_recovers_through_open_calls(eager: Simulation,
-                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_crash_mid_inline_call_recovers_through_open_calls(
+    eager: Simulation, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A runtime that stops after making an inline call but before recording
     its answer leaves the call open. The next runtime answers it through
     `open_calls`, and the case finishes with one request and one result per
@@ -169,16 +180,16 @@ def test_a_crash_mid_inline_call_recovers_through_open_calls(eager: Simulation,
         time.sleep(0.05)
     eager.restart()
     assert eager.result(chain, "crash") is None
-    assert handle.result(WAIT).output == {
-        "found": "<crash>", "again": "<<crash>!>", "reply": "said"}
+    assert handle.result(WAIT).output == {"found": "<crash>", "again": "<<crash>!>", "reply": "said"}
     assert [c for (c,) in eager.tool(lookup).calls()].count("crash") == 2  # Made again: its answer was lost.
     requests, results = ledger(eager, "crash")
     assert len(requests) == 3 and len(results) == 3
     assert stuck[0] in [fp for fp, _, _ in requests]
 
 
-def test_a_call_listed_before_its_run_commits_returns_is_answered_once(eager: Simulation,
-                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_call_listed_before_its_run_commits_returns_is_answered_once(
+    eager: Simulation, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """`open_calls` can list a call before the commit of the run that asks
     for it returns to the invoker. The call is reserved before that commit,
     so the `open_calls` loop waits for the inline answer instead of calling
@@ -191,7 +202,10 @@ def test_a_call_listed_before_its_run_commits_returns_is_answered_once(eager: Si
 
     monkeypatch.setattr(Invoker, "_record", slow_ack)
     assert eager.start(chain, "late-ack", {"q": "late-ack"}).result(WAIT).output == {
-        "found": "<late-ack>", "again": "<<late-ack>!>", "reply": "said"}
+        "found": "<late-ack>",
+        "again": "<<late-ack>!>",
+        "reply": "said",
+    }
     assert [c for (c,) in eager.tool(lookup).calls()].count("late-ack") == 1
     assert [c for (c,) in eager.tool(lookup).calls()].count("<late-ack>!") == 1
     requests, results = ledger(eager, "late-ack")

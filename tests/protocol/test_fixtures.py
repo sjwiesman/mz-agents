@@ -65,17 +65,20 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
 
 def put(doc: str, *path: str | int, value: object) -> Callable[[dict], None]:
     """A mutation setting `path` inside one of the fixture's manifest, request or response."""
+
     def mutate(docs: dict) -> None:
         *parents, last = path
         target = docs[doc]
         for p in parents:
             target = target[p]
         target[last] = value
+
     return mutate
 
 
 def tool_call(tool: str, version: str) -> Callable[[dict], None]:
     """Replaces the model call with a correctly fingerprinted and awaited tool call."""
+
     def mutate(docs: dict) -> None:
         req, res = docs["request"], docs["response"]
         call = {"kind": "tool", "tool": tool, "version": version, "args": ["TRK-1"]}
@@ -84,6 +87,7 @@ def tool_call(tool: str, version: str) -> Callable[[dict], None]:
         res["reads"][-1] = {"key": result_key(fp)}
         res["suspended_on"] = [result_key(fp)]
         req["snapshot"]["absent"] = [result_key(fp)]
+
     return mutate
 
 
@@ -92,16 +96,23 @@ def value_budget(docs: dict) -> None:
     refund["budget"] = {"value_limit": 100, "value_ms": 60_000}
 
 
-TRIAGE, APPROVAL, EMAIL, REFUND = "03-run1-r3-pending", "05-run3-r2-pending-approval", \
-    "07-run5-r2-pending-effect", "12-refund-pending-effect"
+TRIAGE, APPROVAL, EMAIL, REFUND = (
+    "03-run1-r3-pending",
+    "05-run3-r2-pending-approval",
+    "07-run5-r2-pending-effect",
+    "12-refund-pending-effect",
+)
 
 
 # One row per check in verify_invoke.
 CHECKS = [
     (TRIAGE, put("request", "workflow", value="nope"), "is not in the manifest"),
     (TRIAGE, put("request", "code_version", value="old"), "code_version"),
-    ("01-run1-r1-needs", put("response", "missing", 0, value="row:support.open_tickets/case-3/body"),
-     "already in the snapshot"),
+    (
+        "01-run1-r1-needs",
+        put("response", "missing", 0, value="row:support.open_tickets/case-3/body"),
+        "already in the snapshot",
+    ),
     (TRIAGE, put("response", "reads", 0, value={"key": "row:support.orders/o-9/total_cents"}), "not in the snapshot"),
     (TRIAGE, put("request", "models", value={}), "not in request.models"),
     (TRIAGE, put("request", "models", "default", value="fake-2"), "model_version"),
@@ -125,6 +136,9 @@ def test_verify_reports_each_check(name: str, mutate: Callable[[dict], None], pr
     fx = load(builder.OUT / f"{name}.json")
     docs = {"manifest": load(builder.OUT / "00-manifest.json")["response"], **fx}
     mutate(docs)
-    problems = verify_invoke(Manifest.model_validate(docs["manifest"]), InvokeRequest.model_validate(docs["request"]),
-                             InvokeResponse.model_validate(docs["response"]))
+    problems = verify_invoke(
+        Manifest.model_validate(docs["manifest"]),
+        InvokeRequest.model_validate(docs["request"]),
+        InvokeResponse.model_validate(docs["response"]),
+    )
     assert len(problems) == 1 and problem in problems[0], problems

@@ -64,8 +64,16 @@ class Endpoint:
     first request that needs it.
     """
 
-    def __init__(self, workflows: Sequence[Workflow], *, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
-                 views: Sequence[View] = (), code_version: str, secret: str | None = None) -> None:
+    def __init__(
+        self,
+        workflows: Sequence[Workflow],
+        *,
+        actions: Sequence[Action] = (),
+        tools: Sequence[Tool] = (),
+        views: Sequence[View] = (),
+        code_version: str,
+        secret: str | None = None,
+    ) -> None:
         self.workflows = list(workflows)
         self.actions = list(actions)
         self.views = list(dict.fromkeys(views))
@@ -75,8 +83,11 @@ class Endpoint:
         # By name. The first declaration of a name wins.
         self._actions = {a.name: a for a in reversed(self.actions)}
         self._tools = {t.name: t for t in reversed(self.tools)}
-        unserved = sorted(f"{a.name} -> {a.undo.name}" for a in self.actions
-                          if a.undo is not None and a.undo.name not in self._actions)
+        unserved = sorted(
+            f"{a.name} -> {a.undo.name}"
+            for a in self.actions
+            if a.undo is not None and a.undo.name not in self._actions
+        )
         if unserved:
             raise UsageError(f"undo actions are not served: {unserved}; pass them in actions=")
         self.check_workflows = [c for a in self.actions for c in check_workflows(a)]
@@ -124,8 +135,10 @@ class Endpoint:
                 protocol=PROTOCOL_VERSION,
                 sdk=SdkInfo(name="mz-agents-python", version=_sdk_version()),
                 code_version=self.code_version,
-                workflows=[w.decl(actions=self.actions, tools=self.tools, children=self.children_of(w))
-                           for w in [*self.workflows, *self.check_workflows]],
+                workflows=[
+                    w.decl(actions=self.actions, tools=self.tools, children=self.children_of(w))
+                    for w in [*self.workflows, *self.check_workflows]
+                ],
                 views=self.relations,
                 actions=[a.decl() for a in self.actions],
                 tools=[t.decl() for t in self.tools],
@@ -149,7 +162,12 @@ def _text(model: Any) -> str:
 def build_app(endpoint: Endpoint) -> Starlette:
     def gate(request: Request) -> JSONResponse | None:
         if request.headers.get(PROTOCOL_HEADER) not in {str(v) for v in SUPPORTED_VERSIONS}:
-            return _error(426, "protocol_version", f"send {PROTOCOL_HEADER}: {PROTOCOL_VERSION}", supported=list(SUPPORTED_VERSIONS))
+            return _error(
+                426,
+                "protocol_version",
+                f"send {PROTOCOL_HEADER}: {PROTOCOL_VERSION}",
+                supported=list(SUPPORTED_VERSIONS),
+            )
         if endpoint.secret is not None:
             given = request.headers.get("authorization", "")
             if not hmac.compare_digest(given, f"Bearer {endpoint.secret}"):
@@ -195,13 +213,15 @@ def build_app(endpoint: Endpoint) -> Starlette:
     async def healthz(request: Request) -> JSONResponse:
         return JSONResponse({"ok": True})
 
-    return Starlette(routes=[
-        Route("/manifest", handler(manifest), methods=["GET"]),
-        Route("/invoke", handler(invoke), methods=["POST"]),
-        Route("/tool", handler(tool), methods=["POST"]),
-        Route("/act", handler(act), methods=["POST"]),
-        Route("/healthz", healthz, methods=["GET"]),
-    ])
+    return Starlette(
+        routes=[
+            Route("/manifest", handler(manifest), methods=["GET"]),
+            Route("/invoke", handler(invoke), methods=["POST"]),
+            Route("/tool", handler(tool), methods=["POST"]),
+            Route("/act", handler(act), methods=["POST"]),
+            Route("/healthz", healthz, methods=["GET"]),
+        ]
+    )
 
 
 class _BadRequest(Exception):

@@ -36,9 +36,11 @@ class RolloutRefused(Exception):
     """`apply` would undo committed work. `plan` says which. Pass `force=True` to apply anyway."""
 
     def __init__(self, plan: RolloutPlan) -> None:
-        super().__init__(f"rolling {plan.workflow} out to {plan.to} undoes {plan.committed_effects_undone} and "
-                         f"revisits {plan.committed_effects_revisited} committed effects; pass force=True to "
-                         f"apply it anyway\n{plan}")
+        super().__init__(
+            f"rolling {plan.workflow} out to {plan.to} undoes {plan.committed_effects_undone} and "
+            f"revisits {plan.committed_effects_revisited} committed effects; pass force=True to "
+            f"apply it anyway\n{plan}"
+        )
         self.plan = plan
 
 
@@ -102,16 +104,18 @@ class RolloutPlan:
 
     def __str__(self) -> str:
         lines = [f"rollout {self.workflow} -> {self.to}: {self.open_cases} open cases move"]
-        for n, what in ((self.unchanged, "unchanged"),
-                        (self.requests_withdrawn, "requests withdrawn"),
-                        (self.requests_asked, "requests asked"),
-                        (self.effects_declared, "effects declared"),
-                        (self.model_calls_reasked, "model calls asked again"),
-                        (self.committed_effects_undone, "committed effects undone"),
-                        (self.committed_effects_revisited, "committed effects sent to revisit"),
-                        (self.conflicts, "conflicts"),
-                        (self.sealed_steps_kept, "finished steps kept"),
-                        (self.failed, "cases the new code fails")):
+        for n, what in (
+            (self.unchanged, "unchanged"),
+            (self.requests_withdrawn, "requests withdrawn"),
+            (self.requests_asked, "requests asked"),
+            (self.effects_declared, "effects declared"),
+            (self.model_calls_reasked, "model calls asked again"),
+            (self.committed_effects_undone, "committed effects undone"),
+            (self.committed_effects_revisited, "committed effects sent to revisit"),
+            (self.conflicts, "conflicts"),
+            (self.sealed_steps_kept, "finished steps kept"),
+            (self.failed, "cases the new code fails"),
+        ):
             lines.append(f"{n:8d}  {what}")
         return "\n".join(lines)
 
@@ -154,8 +158,14 @@ Case = tuple[str, str]
 
 
 class _Planner:
-    def __init__(self, conn: psycopg.AsyncConnection, endpoint: EndpointClient, workflow: str, to: str,
-                 models: Mapping[str, str] | None) -> None:
+    def __init__(
+        self,
+        conn: psycopg.AsyncConnection,
+        endpoint: EndpointClient,
+        workflow: str,
+        to: str,
+        models: Mapping[str, str] | None,
+    ) -> None:
         self.conn, self.endpoint, self.workflow, self.to = conn, endpoint, workflow, to
         self.manifest: Manifest = endpoint.manifest  # type: ignore[assignment]
         self.models = dict(models) if models is not None else None
@@ -175,15 +185,22 @@ class _Planner:
     async def _load(self) -> None:
         wf = self.workflow
         if self.models is None:
-            self.models = dict(await self.rows(
-                "SELECT DISTINCT ON (request ->> 'model') request ->> 'model', request ->> 'model_version' "
-                "FROM requests WHERE kind = 'model' ORDER BY request ->> 'model', at DESC", []))
+            self.models = dict(
+                await self.rows(
+                    "SELECT DISTINCT ON (request ->> 'model') request ->> 'model', request ->> 'model_version' "
+                    "FROM requests WHERE kind = 'model' ORDER BY request ->> 'model', at DESC",
+                    [],
+                )
+            )
         for case, run_id, read_at in await self.rows(
-                "SELECT case_id, run_id, read_at::text FROM latest WHERE workflow = %s", [wf]):
+            "SELECT case_id, run_id, read_at::text FROM latest WHERE workflow = %s", [wf]
+        ):
             self.cells[case] = _Cell(run_id=run_id, read_at=int(read_at))
         for case, key, val, ref in await self.rows(
-                "SELECT l.case_id, i.key, i.val::text, i.ref FROM latest l JOIN intents i USING (run_id) "
-                "WHERE i.kind = 'read' AND l.workflow = %s", [wf]):
+            "SELECT l.case_id, i.key, i.val::text, i.ref FROM latest l JOIN intents i USING (run_id) "
+            "WHERE i.kind = 'read' AND l.workflow = %s",
+            [wf],
+        ):
             cell = self.cells.setdefault(case, _Cell())
             for k in (key, ref or ""):  # A race reads its call's result through `ref`.
                 if k.startswith("result:") and not k.startswith("result:case:"):
@@ -194,26 +211,26 @@ class _Planner:
                 cell.values[key] = wire.loads(val)
         # Held declarations are left out: the case's latest run already omits them, whatever version runs.
         for case, kind, ref, val, via in await self.rows(
-                "SELECT case_id, kind, ref, val::text, via FROM owned WHERE workflow = %s AND NOT held", [wf]):
+            "SELECT case_id, kind, ref, val::text, via FROM owned WHERE workflow = %s AND NOT held", [wf]
+        ):
             cell = self.cells.setdefault(case, _Cell())
             if kind == "effect":
                 cell.effects[ref] = via
             else:
                 v = wire.loads(val)
                 cell.children[(v["workflow"], v["case_id"])] = via
-        for case, scope in await self.rows(
-                "SELECT case_id, scope FROM reached WHERE workflow = %s AND NOT held", [wf]):
+        for case, scope in await self.rows("SELECT case_id, scope FROM reached WHERE workflow = %s AND NOT held", [wf]):
             self.cells.setdefault(case, _Cell()).reached.add(scope)
         for case, scope, fire_at in await self.rows(
-                "SELECT case_id, scope, fire_at::text FROM seal_state WHERE workflow = %s AND state = 'sealed' "
-                "AND scope LIKE 'timer:%%'", [wf]):
+            "SELECT case_id, scope, fire_at::text FROM seal_state WHERE workflow = %s AND state = 'sealed' "
+            "AND scope LIKE 'timer:%%'",
+            [wf],
+        ):
             if case in self.cells:
                 self.cells[case].timers[scope.removeprefix("timer:")] = int(fire_at)
-        self.kinds = dict(await self.rows(
-            "SELECT DISTINCT fingerprint, kind FROM requests WHERE workflow = %s", [wf]))
+        self.kinds = dict(await self.rows("SELECT DISTINCT fingerprint, kind FROM requests WHERE workflow = %s", [wf]))
         self.undo_actions = {a for (a,) in await self.rows("SELECT action FROM undo_actions", [])}
-        self.revisited = bool(await self.rows(
-            "SELECT 1 FROM revisit_handlers WHERE workflow = %s", [self.workflow]))
+        self.revisited = bool(await self.rows("SELECT 1 FROM revisit_handlers WHERE workflow = %s", [self.workflow]))
         self.now = int((await self.rows(READ_AT_SQL, []))[0][0])
 
     async def current(self, keys: list[str]) -> dict[str, Any]:
@@ -233,10 +250,20 @@ class _Planner:
         absent.discard(vkey)
         values[vkey] = self.to
         read_at = cell.read_at if cell.read_at is not None else self.now
-        req, res = await invoke_rounds(self.endpoint.invoke, self.current, workflow=wf, case_id=case_id,
-                                       code_version=self.to, reason="rollout plan", read_at=read_at,
-                                       values=values, absent=absent, timers=cell.timers, models=self.models or {},
-                                       max_rounds=MAX_ROUNDS)
+        req, res = await invoke_rounds(
+            self.endpoint.invoke,
+            self.current,
+            workflow=wf,
+            case_id=case_id,
+            code_version=self.to,
+            reason="rollout plan",
+            read_at=read_at,
+            values=values,
+            absent=absent,
+            timers=cell.timers,
+            models=self.models or {},
+            max_rounds=MAX_ROUNDS,
+        )
         problems = verify_invoke(self.manifest, req, res)
         if problems:
             raise ValueError(f"{wf}/{case_id}: the {self.to} endpoint answered wrongly: {problems}")
@@ -252,8 +279,11 @@ class _Planner:
                 continue
             if r.key.startswith("checkpoint:"):  # Every iteration of the loop that the case reaches.
                 loop = parse_key(r.key).components[2]
-                reaches |= {sealed_key(wf, case_id, scope) for scope in cell.reached
-                            if (it := loop_of(scope)) is not None and it[0] == loop}
+                reaches |= {
+                    sealed_key(wf, case_id, scope)
+                    for scope in cell.reached
+                    if (it := loop_of(scope)) is not None and it[0] == loop
+                }
             else:
                 reaches.add(r.key)
         before = {sealed_key(wf, case_id, scope) for scope in cell.reached}
@@ -263,45 +293,57 @@ class _Planner:
             d.changed = True
         await self.compare(case_id, cell, res, d, lambda via: sealed_key(wf, case_id, via) in reaches)
 
-    async def compare(self, case_id: str, cell: _Cell, res: InvokeResponse, d: CaseDiff,
-                      kept: Any) -> None:
+    async def compare(self, case_id: str, cell: _Cell, res: InvokeResponse, d: CaseDiff, kept: Any) -> None:
         """Adds to `d` what `res` declares and asks that the case does not, and the other way round.
         `kept(via)` says whether the new code still reaches the sealed scope `via`."""
         new_effects = {e.effect_id: e for e in res.effects}
         new_children = {(c.workflow, c.case_id) for c in res.children}
         declared = [e for e in new_effects if e not in cell.effects]
         if declared:  # An effect already past the gate is not new work.
-            known = {e for (e,) in await self.rows(
-                "SELECT effect_id FROM effect_state WHERE effect_id = ANY(%s::text[]) AND state <> 'released'",
-                [declared])}
+            known = {
+                e
+                for (e,) in await self.rows(
+                    "SELECT effect_id FROM effect_state WHERE effect_id = ANY(%s::text[]) AND state <> 'released'",
+                    [declared],
+                )
+            }
             declared = [e for e in declared if e not in known]
-        withdrawn = sorted(e for e, via in cell.effects.items()
-                           if e not in new_effects and not (via is not None and kept(via)))
-        gone_children = sorted(c for c, via in cell.children.items()
-                               if c not in new_children and not (via is not None and kept(via)))
+        withdrawn = sorted(
+            e for e, via in cell.effects.items() if e not in new_effects and not (via is not None and kept(via))
+        )
+        gone_children = sorted(
+            c for c, via in cell.children.items() if c not in new_children and not (via is not None and kept(via))
+        )
 
         asked_before = {fp for fp in cell.awaited if self.kinds.get(fp) == "person"}
         asking = {a.fingerprint for a in res.approvals}
         d.requests_withdrawn += sorted(asked_before - asking)
         d.requests_asked += sorted(asking - asked_before)
-        d.model_calls_reasked += sorted(c.fingerprint for c in res.calls
-                                        if c.kind == "model" and c.fingerprint not in self.kinds)
+        d.model_calls_reasked += sorted(
+            c.fingerprint for c in res.calls if c.kind == "model" and c.fingerprint not in self.kinds
+        )
         d.effects_declared += declared
         d.effects_withdrawn += withdrawn
         if declared:
             held = await self.rows(
                 "SELECT action, key, effect_id FROM key_holders WHERE action = ANY(%s::text[]) "
                 "AND key = ANY(%s::text[])",
-                [[new_effects[e].action for e in declared], [new_effects[e].key for e in declared]])
+                [[new_effects[e].action for e in declared], [new_effects[e].key for e in declared]],
+            )
             holders = {(a, k): e for a, k, e in held}
-            d.conflicts += [e for e in declared
-                            if holders.get((new_effects[e].action, new_effects[e].key), e) != e]
+            d.conflicts += [e for e in declared if holders.get((new_effects[e].action, new_effects[e].key), e) != e]
         started = new_children - set(cell.children)
         d.children_started += sorted(f"{w}/{c}" for w, c in started)
         d.children_withdrawn += [f"{w}/{c}" for w, c in gone_children]
         await self.committed(case_id, withdrawn, gone_children, d)
-        if declared or withdrawn or gone_children or started or asked_before != asking \
-                or any(c.fingerprint not in self.kinds for c in res.calls):
+        if (
+            declared
+            or withdrawn
+            or gone_children
+            or started
+            or asked_before != asking
+            or any(c.fingerprint not in self.kinds for c in res.calls)
+        ):
             d.changed = True
 
     async def committed(self, case_id: str, withdrawn: list[str], gone: list[Case], d: CaseDiff) -> None:
@@ -312,27 +354,32 @@ class _Planner:
         removed: set[Case] = set(gone)
         if gone:
             for w, c, aw, ac in await self.rows(
-                    "SELECT workflow, case_id, anc_workflow, anc_case FROM ancestors WHERE anc_case = ANY(%s::text[])",
-                    [[g[1] for g in gone]]):
+                "SELECT workflow, case_id, anc_workflow, anc_case FROM ancestors WHERE anc_case = ANY(%s::text[])",
+                [[g[1] for g in gone]],
+            ):
                 if (aw, ac) in gone:
                     removed.add((w, c))
         candidates = set(withdrawn)
         if removed:
             for ref, w, c in await self.rows(
-                    "SELECT ref, workflow, case_id FROM owned WHERE kind = 'effect' AND case_id = ANY(%s::text[])",
-                    [[r[1] for r in removed]]):
+                "SELECT ref, workflow, case_id FROM owned WHERE kind = 'effect' AND case_id = ANY(%s::text[])",
+                [[r[1] for r in removed]],
+            ):
                 if (w, c) in removed:
                     candidates.add(ref)
         if not candidates:
             return
         owners: dict[str, set[Case]] = {}
         for ref, w, c in await self.rows(
-                "SELECT ref, workflow, case_id FROM owned WHERE kind = 'effect' AND ref = ANY(%s::text[])",
-                [sorted(candidates)]):
+            "SELECT ref, workflow, case_id FROM owned WHERE kind = 'effect' AND ref = ANY(%s::text[])",
+            [sorted(candidates)],
+        ):
             owners.setdefault(ref, set()).add((w, c))
         for ref, action in await self.rows(
-                "SELECT effect_id, action FROM effect_state WHERE effect_id = ANY(%s::text[]) "
-                "AND state = 'confirmed' AND compensates IS NULL ORDER BY effect_id", [sorted(candidates)]):
+            "SELECT effect_id, action FROM effect_state WHERE effect_id = ANY(%s::text[]) "
+            "AND state = 'confirmed' AND compensates IS NULL ORDER BY effect_id",
+            [sorted(candidates)],
+        ):
             others = owners.get(ref, set()) - removed - {(self.workflow, case_id)}
             if others:
                 continue
@@ -347,8 +394,7 @@ def _done(value: Any) -> bool:
     return isinstance(value, dict) and value.get("status") == "done"
 
 
-async def _moving(conn: psycopg.AsyncConnection, workflow: str, to: str, canary_percent: int,
-                  drain: bool) -> list[str]:
+async def _moving(conn: psycopg.AsyncConnection, workflow: str, to: str, canary_percent: int, drain: bool) -> list[str]:
     """The open cases the proposed rollout row assigns `to` and that do not run it now."""
     cur = await conn.execute(
         "SELECT c.case_id, a.version, crc32(c.case_id) %% 100, l.code_version FROM cases c "
@@ -357,7 +403,9 @@ async def _moving(conn: psycopg.AsyncConnection, workflow: str, to: str, canary_
         "           WHERE workflow = %s ORDER BY workflow, case_id, at DESC) l "
         "  ON l.workflow = c.workflow AND l.case_id = c.case_id "
         "WHERE c.workflow = %s AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = c.workflow "
-        "AND f.case_id = c.case_id) ORDER BY c.case_id", [workflow, workflow])
+        "AND f.case_id = c.case_id) ORDER BY c.case_id",
+        [workflow, workflow],
+    )
     out = []
     for case_id, version, bucket, ran in await cur.fetchall():
         if drain and ran is not None:
@@ -377,9 +425,16 @@ async def _ready(endpoint: EndpointClient, workflow: str, to: str) -> None:
         raise ValueError(f"the endpoint at {endpoint.url} does not serve {workflow}")
 
 
-async def plan_rollout(conn: psycopg.AsyncConnection, endpoint: EndpointClient | None, workflow: str, to: str, *,
-                       canary_percent: int = 0, drain: bool = False,
-                       models: Mapping[str, str] | None = None) -> RolloutPlan:
+async def plan_rollout(
+    conn: psycopg.AsyncConnection,
+    endpoint: EndpointClient | None,
+    workflow: str,
+    to: str,
+    *,
+    canary_percent: int = 0,
+    drain: bool = False,
+    models: Mapping[str, str] | None = None,
+) -> RolloutPlan:
     """Previews moving `workflow`'s open cases to `to`, served by `endpoint`, without writing anything.
     `canary_percent` and `drain` are those of the rollout row the plan previews. `models` maps each model
     alias to the version the runtime runs, by default the version of each alias's newest recorded call.
@@ -392,8 +447,10 @@ async def plan_rollout(conn: psycopg.AsyncConnection, endpoint: EndpointClient |
     if not roots:
         return plan
     if endpoint is None:
-        raise ValueError(f"{len(roots)} open cases of {workflow} move to {to}: pass the endpoint serving {to} "
-                         f"to preview them, or force=True")
+        raise ValueError(
+            f"{len(roots)} open cases of {workflow} move to {to}: pass the endpoint serving {to} "
+            f"to preview them, or force=True"
+        )
     await _ready(endpoint, workflow, to)
     planner = _Planner(conn, endpoint, workflow, to, models)
     await planner.load()
@@ -404,9 +461,17 @@ async def plan_rollout(conn: psycopg.AsyncConnection, endpoint: EndpointClient |
     return plan
 
 
-async def apply_rollout(conn: psycopg.AsyncConnection, endpoint: EndpointClient | None, workflow: str, to: str, *,
-                        canary_percent: int = 0, drain: bool = False, force: bool = False,
-                        models: Mapping[str, str] | None = None) -> RolloutPlan | None:
+async def apply_rollout(
+    conn: psycopg.AsyncConnection,
+    endpoint: EndpointClient | None,
+    workflow: str,
+    to: str,
+    *,
+    canary_percent: int = 0,
+    drain: bool = False,
+    force: bool = False,
+    models: Mapping[str, str] | None = None,
+) -> RolloutPlan | None:
     """Writes the rollout row that moves `workflow` to `to`: every case, or with `canary_percent` that
     percent of cases chosen by case ID while the rest keep the current live version. With `drain`, cases
     that have run keep the version they ran.
@@ -416,8 +481,9 @@ async def apply_rollout(conn: psycopg.AsyncConnection, endpoint: EndpointClient 
     _check_percent(canary_percent)
     plan = None
     if not force:
-        plan = await plan_rollout(conn, endpoint, workflow, to, canary_percent=canary_percent, drain=drain,
-                                  models=models)
+        plan = await plan_rollout(
+            conn, endpoint, workflow, to, canary_percent=canary_percent, drain=drain, models=models
+        )
         if plan.refused:
             raise RolloutRefused(plan)
     live, canary = to, None
@@ -428,9 +494,11 @@ async def apply_rollout(conn: psycopg.AsyncConnection, endpoint: EndpointClient 
             raise ValueError(f"{workflow} has no live version for a canary to run beside")
         live, canary = row[0], to
     at = str(await logical_now(conn))
-    await conn.execute("INSERT INTO rollout (workflow, live, canary, canary_percent, drain, at) "
-                       "VALUES (%s, %s, %s, %s, %s, %s::text::mz_timestamp)",
-                       [workflow, live, canary, canary_percent, drain, at])
+    await conn.execute(
+        "INSERT INTO rollout (workflow, live, canary, canary_percent, drain, at) "
+        "VALUES (%s, %s, %s, %s, %s, %s::text::mz_timestamp)",
+        [workflow, live, canary, canary_percent, drain, at],
+    )
     return plan
 
 

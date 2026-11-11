@@ -31,8 +31,10 @@ def sim() -> Iterator[Simulation]:
 
 
 def intent_rows(sim: Simulation, case_id: str) -> int:
-    ((n,),) = sim._query("SELECT count(*) FROM intents i JOIN runs r USING (run_id) "
-                         "WHERE r.workflow = %s AND r.case_id = %s", [s5.chat.name, case_id])
+    ((n,),) = sim._query(
+        "SELECT count(*) FROM intents i JOIN runs r USING (run_id) WHERE r.workflow = %s AND r.case_id = %s",
+        [s5.chat.name, case_id],
+    )
     return n
 
 
@@ -49,7 +51,7 @@ def test_s5_rows_flat(sim: Simulation) -> None:
         sim.settle()
         rows.append(intent_rows(sim, "flat"))
     per_message = [b - a for a, b in itertools.pairwise(rows)]
-    first = sum(per_message[1:WINDOW + 1]) / WINDOW
+    first = sum(per_message[1 : WINDOW + 1]) / WINDOW
     last = sum(per_message[-WINDOW:]) / WINDOW
     assert abs(last - first) <= 0.1 * first, per_message
     assert len(sim.model.calls(ModelTurn)) == MESSAGES  # Every turn answered once.
@@ -60,8 +62,10 @@ PAGES = 200
 
 def statement_page(customer_id: str, cursor: str | None) -> InvoicePage:
     n = 0 if cursor is None else int(cursor)
-    return InvoicePage(invoices=[Invoice(invoice_id=f"i{n}", currency="USD" if n % 2 else "EUR", total_cents=100)],
-                       next_cursor=None if n + 1 == PAGES else str(n + 1))
+    return InvoicePage(
+        invoices=[Invoice(invoice_id=f"i{n}", currency="USD" if n % 2 else "EUR", total_cents=100)],
+        next_cursor=None if n + 1 == PAGES else str(n + 1),
+    )
 
 
 PHASE_8_SECONDS = 106.0  # s6_200_pages_seconds in docs/reviews/2026-11-09-kernel-and-api/baseline.json.
@@ -79,11 +83,19 @@ def statement() -> dict:
         assert result is not None and result.output == {"pages": PAGES, "totals_cents": {"EUR": half, "USD": half}}
         ((runs, first, last),) = sim._query(
             "SELECT count(*), min(at)::text::bigint, max(at)::text::bigint FROM runs "
-            "WHERE workflow = %s AND case_id = %s", [s6.wf.name, "linear:2026-10"])
-        ((rows,),) = sim._query("SELECT count(*) FROM intents i JOIN runs r USING (run_id) "
-                                "WHERE r.workflow = %s AND r.case_id = %s", [s6.wf.name, "linear:2026-10"])
-        return {"runs": runs, "rows": rows, "seconds": (last - first) / 1000,
-                "fetched": len(sim.tool(s6.list_page).calls())}
+            "WHERE workflow = %s AND case_id = %s",
+            [s6.wf.name, "linear:2026-10"],
+        )
+        ((rows,),) = sim._query(
+            "SELECT count(*) FROM intents i JOIN runs r USING (run_id) WHERE r.workflow = %s AND r.case_id = %s",
+            [s6.wf.name, "linear:2026-10"],
+        )
+        return {
+            "runs": runs,
+            "rows": rows,
+            "seconds": (last - first) / 1000,
+            "fetched": len(sim.tool(s6.list_page).calls()),
+        }
 
 
 def test_s6_linear(statement: dict) -> None:
@@ -96,8 +108,11 @@ def test_s6_linear(statement: dict) -> None:
     assert statement["fetched"] == PAGES, statement
 
 
-@pytest.mark.xfail(strict=True, reason="missed: about 90 s against 26.5 s. An inline page still costs about 0.4 s, "
-                   "a fresh read of `current` and two commits, see docs/sql-deltas.md D19")
+@pytest.mark.xfail(
+    strict=True,
+    reason="missed: about 90 s against 26.5 s. An inline page still costs about 0.4 s, "
+    "a fresh read of `current` and two commits, see docs/sql-deltas.md D19",
+)
 def test_eager_calls_cut_hops(statement: dict) -> None:
     """The runtime answers a run's new tool call inline and runs the case
     again at once, so 200 pages take under a quarter of the phase 8 time."""
@@ -128,10 +143,14 @@ RETENTION = timedelta(seconds=1)
 
 def resident(sim: Simulation) -> tuple[int, int]:
     """The COPY text bytes of every engine table but the archive, and the keys in `current`."""
-    tables = [t for (t,) in sim._query(
-        "SELECT t.name FROM mz_tables t JOIN mz_schemas s ON s.id = t.schema_id "
-        "JOIN mz_databases d ON d.id = s.database_id "
-        "WHERE s.name = 'agents' AND d.name = current_database() AND t.name NOT LIKE 'archive_%'")]
+    tables = [
+        t
+        for (t,) in sim._query(
+            "SELECT t.name FROM mz_tables t JOIN mz_schemas s ON s.id = t.schema_id "
+            "JOIN mz_databases d ON d.id = s.database_id "
+            "WHERE s.name = 'agents' AND d.name = current_database() AND t.name NOT LIKE 'archive_%'"
+        )
+    ]
     size = 0
     for t in tables:
         buf = io.BytesIO()
@@ -147,11 +166,12 @@ def finish(sim: Simulation, first: int, n: int) -> None:
     """Starts `n` cases that finish at once, each reading its own item, and archives them."""
     ids = [f"f-{i}" for i in range(first, first + n)]
     rows = ", ".join(["(%s, %s)"] * n)
-    sim._sql(f"INSERT INTO shop.items (item_id, price) VALUES {rows}",
-             [v for i in ids for v in (i, Jsonb(1))])
+    sim._sql(f"INSERT INTO shop.items (item_id, price) VALUES {rows}", [v for i in ids for v in (i, Jsonb(1))])
     starts = ", ".join(["(%s, %s, 'start', %s, now())"] * n)
-    sim._sql(f"INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES {starts}",
-             [v for i in ids for v in (order.name, i, Jsonb({"item_id": i, "wait": False}))])
+    sim._sql(
+        f"INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES {starts}",
+        [v for i in ids for v in (order.name, i, Jsonb({"item_id": i, "wait": False}))],
+    )
     sim.settle(timedelta(minutes=10))
     ((done,),) = sim._query("SELECT count(*) FROM finished WHERE case_id = ANY(%s::text[])", [ids])
     assert done == n

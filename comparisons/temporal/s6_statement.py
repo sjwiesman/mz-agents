@@ -56,9 +56,7 @@ class StatementWorkflow:
     @workflow.run
     async def run(self, state: StatementState) -> dict[str, int]:
         for _ in range(PAGES_PER_RUN):
-            page = await workflow.execute_activity(
-                fetch_page_totals, args=[state.customer_id, state.cursor], **SHORT
-            )
+            page = await workflow.execute_activity(fetch_page_totals, args=[state.customer_id, state.cursor], **SHORT)
             for currency, cents in page.totals.items():
                 state.totals[currency] = state.totals.get(currency, 0) + cents
             state.cursor = page.next_cursor

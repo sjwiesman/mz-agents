@@ -56,8 +56,15 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.BOOKINGS.clear()
     app.NOTICES.clear()
     fake = FakeModel(answer)
-    async with running_demo("rebooking", app.ENDPOINT, SETUP, [Model("default", "fake-1", fake)],
-                            keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo(
+        "rebooking",
+        app.ENDPOINT,
+        SETUP,
+        [Model("default", "fake-1", fake)],
+        keep=keep,
+        quiet=quiet,
+        time_scale=time_scale,
+    ) as demo:
         await story_of_c7(demo, fake)
         await story_of_c8(demo)
 
@@ -68,11 +75,14 @@ async def story_of_c7(demo: Demo, fake: FakeModel) -> None:
     demo.sql("INSERT INTO logistics.alerts VALUES ('case-7', 'C-7', 'S-1', now())")
     demo.say("   S-1 slips to Nov 21; an alert opens case-7")
 
-    req = await demo.until(lambda: next((a for a in demo.client.approvals("ops") if a.case_id == "case-7"), None),
-                           "the ops approval")
+    req = await demo.until(
+        lambda: next((a for a in demo.client.approvals("ops") if a.case_id == "case-7"), None), "the ops approval"
+    )
     assert req.show == {"to": "S-2", "cost_cents": 240000}, req.show
-    demo.say(f"   the agent picked S-2 (arrives Nov 15); the quote is ${req.show['cost_cents'] // 100}, "
-             f"over the $1500 limit, so it asks ops")
+    demo.say(
+        f"   the agent picked S-2 (arrives Nov 15); the quote is ${req.show['cost_cents'] // 100}, "
+        f"over the $1500 limit, so it asks ops"
+    )
 
     demo.sql("UPDATE logistics.sailings SET free_teu = 0 WHERE sailing_id = 'S-2'")
     demo.say("   another shipper takes the last space on S-2 while the request waits...")
@@ -100,8 +110,9 @@ async def story_of_c8(demo: Demo) -> None:
     demo.sql("UPDATE logistics.sailings SET eta = '2026-11-25 00:00+00' WHERE sailing_id = 'S-4'")
     app.QUOTES["S-5"] = 200000
     demo.sql("INSERT INTO logistics.alerts VALUES ('case-8', 'C-8', 'S-4', now())")
-    await demo.until(lambda: next((a for a in demo.client.approvals("ops") if a.case_id == "case-8"), None),
-                     "the ops approval")
+    await demo.until(
+        lambda: next((a for a in demo.client.approvals("ops") if a.case_id == "case-8"), None), "the ops approval"
+    )
     demo.say("   S-4 slips to Nov 25; the agent wants S-5 for $2000 and asks ops")
     demo.sql("UPDATE logistics.sailings SET eta = '2026-11-21 00:00+00' WHERE sailing_id = 'S-4'")
     res = await demo.until(lambda: demo.client.result("container_exception", "case-8"), "case-8 to finish")

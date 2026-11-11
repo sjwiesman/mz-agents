@@ -77,10 +77,12 @@ class Watch:
 
     def check(self, args: Ship, idempotency_key: str) -> None:
         with self.lock:
-            (target,) = self.conn.execute("SELECT compensates FROM effect_state WHERE effect_id = %s",
-                                          [idempotency_key]).fetchone()
-            owners = self.conn.execute("SELECT workflow, case_id, held FROM owned WHERE kind = 'effect' AND ref = %s",
-                                       [target]).fetchall()
+            (target,) = self.conn.execute(
+                "SELECT compensates FROM effect_state WHERE effect_id = %s", [idempotency_key]
+            ).fetchone()
+            owners = self.conn.execute(
+                "SELECT workflow, case_id, held FROM owned WHERE kind = 'effect' AND ref = %s", [target]
+            ).fetchall()
             self.undone.append(target)
             if owners:
                 self.violations.append(f"undo of {target} ({args.order}) ran while owned by {owners}")
@@ -96,21 +98,37 @@ def sim() -> Iterator[tuple[Simulation, Watch]]:
 
 
 CASES = ("c0", "c1")
-OPS = st.lists(st.one_of(
-    st.tuples(st.just("flip"), st.sampled_from(CASES), st.sampled_from((0, 1, 2))),
-    st.tuples(st.just("approve"), st.sampled_from(CASES), st.sampled_from(("approved", "rejected"))),
-    st.tuples(st.just("restart"), st.just(""), st.just(0)),
-), min_size=1, max_size=6)
+OPS = st.lists(
+    st.one_of(
+        st.tuples(st.just("flip"), st.sampled_from(CASES), st.sampled_from((0, 1, 2))),
+        st.tuples(st.just("approve"), st.sampled_from(CASES), st.sampled_from(("approved", "rejected"))),
+        st.tuples(st.just("restart"), st.just(""), st.just(0)),
+    ),
+    min_size=1,
+    max_size=6,
+)
 _examples = itertools.count()
 
 
 # Each example takes seconds against the emulator, so the run is bounded and a
 # failure is reported as found, without shrinking.
-@settings(max_examples=8, deadline=None, phases=(Phase.explicit, Phase.reuse, Phase.generate),
-          suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(
+    max_examples=8,
+    deadline=None,
+    phases=(Phase.explicit, Phase.reuse, Phase.generate),
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
 @given(ops=OPS)
-@example(ops=[("restart", "", 0), ("flip", "c0", 1), ("flip", "c0", 2), ("flip", "c0", 1), ("restart", "", 0),
-              ("restart", "", 0)])
+@example(
+    ops=[
+        ("restart", "", 0),
+        ("flip", "c0", 1),
+        ("flip", "c0", 2),
+        ("flip", "c0", 1),
+        ("restart", "", 0),
+        ("restart", "", 0),
+    ]
+)
 def test_no_compensation_while_owned(sim: tuple[Simulation, Watch], ops: list[tuple[str, str, object]]) -> None:
     s, watch = sim
     k = next(_examples)
@@ -144,6 +162,11 @@ def test_no_compensation_while_owned(sim: tuple[Simulation, Watch], ops: list[tu
     # Every shipment of an order the case no longer wants has been undone.
     for c in CASES:
         unwanted = [f"{case[c]}-a"] * (flag[c] != 1) + [f"{case[c]}-b"] * (flag[c] != 2)
-        live = [o for (o,) in s._query("SELECT args ->> 'order' FROM effect_state "
-                                        "WHERE action = 'prop.ship' AND state = 'confirmed'") if o in unwanted]
+        live = [
+            o
+            for (o,) in s._query(
+                "SELECT args ->> 'order' FROM effect_state WHERE action = 'prop.ship' AND state = 'confirmed'"
+            )
+            if o in unwanted
+        ]
         assert live == [], f"{case[c]} with flag {flag[c]} still has shipments {live}"

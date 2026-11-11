@@ -55,7 +55,9 @@ def test_identity_hash(v: dict) -> None:
 @pytest.mark.parametrize("v", V["model_call_fingerprint"] + V["tool_call_fingerprint"], ids=lambda v: v["fingerprint"])
 def test_call_fingerprints(v: dict) -> None:
     model = ModelCallRequest if v["request"]["kind"] == "model" else ToolCallRequest
-    assert call_fingerprint(v["workflow"], v["case"], model.model_validate(v["request"]), v["scope"]) == v["fingerprint"]
+    assert (
+        call_fingerprint(v["workflow"], v["case"], model.model_validate(v["request"]), v["scope"]) == v["fingerprint"]
+    )
 
 
 def test_fresh_for_is_not_identity() -> None:

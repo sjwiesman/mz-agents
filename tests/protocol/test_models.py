@@ -26,21 +26,27 @@ def test_status_rules() -> None:
     with pytest.raises(ValidationError, match="output"):
         resp(status="pending", output={"x": 1})
     with pytest.raises(ValidationError, match="only reads"):
-        resp(status="failed", error={"type": "E"},
-             effects=[{"effect_id": FP, "action": "a", "key": "[1]", "args": {}}])
+        resp(status="failed", error={"type": "E"}, effects=[{"effect_id": FP, "action": "a", "key": "[1]", "args": {}}])
     resp(status="failed", error={"type": "ValueError", "message": "boom"}, reads=[{"key": "row:t/1/f"}])
 
 
 def test_calls_and_approvals_must_be_awaited() -> None:
-    call = {"fingerprint": FP, "kind": "model",
-            "request": {"kind": "model", "model": "default", "model_version": "m1", "messages": []}}
+    call = {
+        "fingerprint": FP,
+        "kind": "model",
+        "request": {"kind": "model", "model": "default", "model_version": "m1", "messages": []},
+    }
     with pytest.raises(ValidationError, match="not read"):
         resp(status="pending", calls=[call], suspended_on=["row:t/1/f"], reads=[{"key": "row:t/1/f"}])
     resp(status="pending", calls=[call], reads=[{"key": f"result:{FP}"}], suspended_on=[f"result:{FP}"])
     # A race read whose ref is the result also counts as awaiting it.
     approval = {"fingerprint": FP, "name": "refund", "queue": "q", "show": {}, "material": {}}
-    resp(status="pending", approvals=[approval], suspended_on=["race:wf/c/refund"],
-         reads=[{"key": "race:wf/c/refund", "fire_at": 5, "ref": f"result:{FP}"}])
+    resp(
+        status="pending",
+        approvals=[approval],
+        suspended_on=["race:wf/c/refund"],
+        reads=[{"key": "race:wf/c/refund", "fire_at": 5, "ref": f"result:{FP}"}],
+    )
 
 
 def test_suspended_on_goes_with_pending() -> None:
@@ -83,11 +89,11 @@ def test_virtual_workflows_are_named_for_what_they_mark() -> None:
 def test_manifest_references() -> None:
     base = {"protocol": 1, "sdk": {"name": "s", "version": "1"}, "code_version": "v"}
     with pytest.raises(ValidationError, match="undeclared action"):
-        Manifest.model_validate({**base, "workflows": [
-            {"name": "w", "uses": {"actions": ["x"]}}]})
+        Manifest.model_validate({**base, "workflows": [{"name": "w", "uses": {"actions": ["x"]}}]})
     with pytest.raises(ValidationError, match="case relation"):
-        Manifest.model_validate({**base, "workflows": [
-            {"name": "w", "cases": {"relation": "s.t", "key": "id", "columns": ["a"]}}]})
+        Manifest.model_validate(
+            {**base, "workflows": [{"name": "w", "cases": {"relation": "s.t", "key": "id", "columns": ["a"]}}]}
+        )
 
 
 def test_unknown_fields_rejected() -> None:

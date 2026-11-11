@@ -198,14 +198,23 @@ def test_return_seals_case(sim: Simulation) -> None:
 
 def sealed(sim: Simulation, workflow: str, case_id: str, prefix: str) -> list[str]:
     """The sealed steps and iterations of a case whose scope starts with `prefix`."""
-    return [r[0] for r in sim._query("SELECT scope FROM seal_state WHERE workflow = %s AND case_id = %s "
-                                     "AND state = 'sealed' AND scope LIKE %s ORDER BY scope",
-                                     [workflow, case_id, prefix + "%"])]
+    return [
+        r[0]
+        for r in sim._query(
+            "SELECT scope FROM seal_state WHERE workflow = %s AND case_id = %s "
+            "AND state = 'sealed' AND scope LIKE %s ORDER BY scope",
+            [workflow, case_id, prefix + "%"],
+        )
+    ]
 
 
 def reached(sim: Simulation, workflow: str, case_id: str) -> list[str]:
-    return [r[0] for r in sim._query("SELECT scope FROM reached WHERE workflow = %s AND case_id = %s "
-                                     "ORDER BY scope", [workflow, case_id])]
+    return [
+        r[0]
+        for r in sim._query(
+            "SELECT scope FROM reached WHERE workflow = %s AND case_id = %s ORDER BY scope", [workflow, case_id]
+        )
+    ]
 
 
 def orphaned(sim: Simulation) -> set[str]:
@@ -278,12 +287,16 @@ def test_two_runtimes_agree_on_each_latest_run(mz: str) -> None:
             two.table(gates).insert({"id": f"d{i}", "open": True})
             two.start(stepper, f"d{i}", {"flag": f"d{i}", "gate": f"d{i}"})
         assert [two.case(stepper, f"d{i}").result(WAIT).output for i in range(3)] == [0, 2, 4]
-        assert two._query("SELECT workflow, case_id FROM latest GROUP BY workflow, case_id "
-                          "HAVING count(*) > 1") == []
+        assert two._query("SELECT workflow, case_id FROM latest GROUP BY workflow, case_id HAVING count(*) > 1") == []
         assert two._query("SELECT count(*) FROM finished WHERE workflow = 'stepper'") == [(3,)]
         # Each scope a runtime sealed is sealed by one run.
-        assert two._query("SELECT case_id, scope FROM seals WHERE workflow = 'stepper' AND state = 'sealed' "
-                          "GROUP BY case_id, scope HAVING count(DISTINCT run_id) > 1") == []
+        assert (
+            two._query(
+                "SELECT case_id, scope FROM seals WHERE workflow = 'stepper' AND state = 'sealed' "
+                "GROUP BY case_id, scope HAVING count(DISTINCT run_id) > 1"
+            )
+            == []
+        )
 
 
 def test_each_settles_iterations(sim: Simulation) -> None:
@@ -306,9 +319,11 @@ def test_each_settles_iterations(sim: Simulation) -> None:
     assert sorted(m.id for m in sim.action(mail).applied()) == ["e1/0", "e1/1"]
 
     # An iteration's reads are only what its loop body read: not the events the loop runs over.
-    reads = sim._query("SELECT i.key FROM intents i JOIN runs r USING (run_id) "
-                       "WHERE r.workflow = 'chat' AND r.case_id = 'e1' AND i.kind = 'read' "
-                       "AND i.scope LIKE 'each:turns:%%'")
+    reads = sim._query(
+        "SELECT i.key FROM intents i JOIN runs r USING (run_id) "
+        "WHERE r.workflow = 'chat' AND r.case_id = 'e1' AND i.kind = 'read' "
+        "AND i.scope LIKE 'each:turns:%%'"
+    )
     assert reads and not [k for (k,) in reads if k.startswith("events:")]
 
 
@@ -384,13 +399,16 @@ def test_a_run_that_cannot_see_its_case_waits_for_its_input(sim: Simulation) -> 
     invoker = Invoker(r.db, r.pool, r.registry, r.models)
     asyncio.run_coroutine_threadsafe(invoker.handle(("echo", "v1", "new case")), sim._loop).result(30)
     assert sim._query("SELECT status FROM runs WHERE workflow = 'echo' AND case_id = 'v1'") == [("pending",)]
-    assert sim._query("SELECT i.kind, i.key, i.val FROM intents i JOIN runs r USING (run_id) "
-                      "WHERE r.workflow = 'echo' AND r.case_id = 'v1' ORDER BY 2") \
-        == [("read", "input:echo/v1", None), ("read", "version:echo/v1", None)]
+    assert sim._query(
+        "SELECT i.kind, i.key, i.val FROM intents i JOIN runs r USING (run_id) "
+        "WHERE r.workflow = 'echo' AND r.case_id = 'v1' ORDER BY 2"
+    ) == [("read", "input:echo/v1", None), ("read", "version:echo/v1", None)]
 
     assert sim.start(echo, "v1", {"v": 1}).result(WAIT).output == {"v": 1}
-    assert sim._query("SELECT DISTINCT i.val -> 'input' FROM intents i JOIN runs r USING (run_id) "
-                      "WHERE r.workflow = 'echo' AND r.case_id = 'v1' AND i.kind = 'scope'") == [({"args": [{"v": 1}]},)]
+    assert sim._query(
+        "SELECT DISTINCT i.val -> 'input' FROM intents i JOIN runs r USING (run_id) "
+        "WHERE r.workflow = 'echo' AND r.case_id = 'v1' AND i.kind = 'scope'"
+    ) == [({"args": [{"v": 1}]},)]
 
 
 def test_a_case_started_without_input_runs_on_none(sim: Simulation) -> None:

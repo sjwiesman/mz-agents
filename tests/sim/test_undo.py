@@ -47,13 +47,11 @@ async def cancel_flight(args: Cancel, idempotency_key: str) -> None: ...
 async def cancel_hotel(args: Cancel, idempotency_key: str) -> None: ...
 
 
-@action("undo.book_flight", key=("trip",), undo=cancel_flight,
-        undo_args=lambda b, ref: Cancel(trip=b.trip, ref=ref))
+@action("undo.book_flight", key=("trip",), undo=cancel_flight, undo_args=lambda b, ref: Cancel(trip=b.trip, ref=ref))
 async def book_flight(args: Booking, idempotency_key: str) -> str: ...
 
 
-@action("undo.book_hotel", key=("trip",), undo=cancel_hotel,
-        undo_args=lambda b, ref: Cancel(trip=b.trip, ref=ref))
+@action("undo.book_hotel", key=("trip",), undo=cancel_hotel, undo_args=lambda b, ref: Cancel(trip=b.trip, ref=ref))
 async def book_hotel(args: Booking, idempotency_key: str) -> str: ...
 
 
@@ -247,10 +245,19 @@ async def trip_body(ctx: Ctx, inp: dict) -> str:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(saga, shipper, watch, stepper, looper, seater, trip, asker,
-                    actions=[book_flight, book_hotel, book_car, cancel_flight, cancel_hotel, ship, recall, notify,
-                             assign, release],
-                    views=[flags, items], time_scale=1800) as s:
+    with Simulation(
+        saga,
+        shipper,
+        watch,
+        stepper,
+        looper,
+        seater,
+        trip,
+        asker,
+        actions=[book_flight, book_hotel, book_car, cancel_flight, cancel_hotel, ship, recall, notify, assign, release],
+        views=[flags, items],
+        time_scale=1800,
+    ) as s:
         s.action(book_flight).runs(lambda b, key: f"FL-{b.trip}")
         s.action(book_hotel).runs(lambda b, key: f"HO-{b.trip}")
         s.action(book_car).fails()
@@ -265,8 +272,7 @@ def test_saga_undo(sim: Simulation) -> None:
     assert cancelled == ["hotel HO-t1", "flight FL-t1"]  # Newest first, the step's booking included.
     assert len(sim.action(cancel_flight).calls()) == 1 and len(sim.action(cancel_hotel).calls()) == 1
     states = dict(sim._query("SELECT action, state FROM effect_state WHERE action LIKE 'undo.book_%%'"))
-    assert states == {"undo.book_flight": "compensated", "undo.book_hotel": "compensated",
-                      "undo.book_car": "failed"}
+    assert states == {"undo.book_flight": "compensated", "undo.book_hotel": "compensated", "undo.book_car": "failed"}
 
 
 def test_each_target_gets_its_own_undo(sim: Simulation) -> None:
@@ -279,8 +285,9 @@ def test_each_target_gets_its_own_undo(sim: Simulation) -> None:
     shipped = sim.action(ship).applied()
     recalls = [key for _, key, ok in sim.action(recall).log if ok]
     assert len(shipped) == 2 and len(set(recalls)) == 2
-    assert sim._query("SELECT count(*) FROM effect_state WHERE action = 'undo.ship' AND state = 'compensated'") \
-        == [(2,)]
+    assert sim._query("SELECT count(*) FROM effect_state WHERE action = 'undo.ship' AND state = 'compensated'") == [
+        (2,)
+    ]
 
 
 def ships(sim: Simulation, order: str) -> list[str]:
@@ -293,8 +300,9 @@ def recalls(sim: Simulation, order: str) -> list[str]:
 
 
 def deciding(sim: Simulation, workflow: str, case_id: str) -> object:
-    rows = sim._query("SELECT output FROM latest WHERE workflow = %s AND case_id = %s AND status = 'done'",
-                      [workflow, case_id])
+    rows = sim._query(
+        "SELECT output FROM latest WHERE workflow = %s AND case_id = %s AND status = 'done'", [workflow, case_id]
+    )
     return rows[0][0] if rows else None
 
 
@@ -336,8 +344,9 @@ def test_reached_again_after_undo_runs_the_step_fresh(sim: Simulation) -> None:
     sim.table(flags).update("s1", n=0)
     sim.settle()
     assert deciding(sim, "stepper", "s1") == "idle" and len(recalls(sim, "s1")) == 1
-    assert sim._query("SELECT scope FROM voided WHERE workflow = 'stepper' AND case_id = 's1'") \
-        == [(step_scope(send, ["s1"]),)]
+    assert sim._query("SELECT scope FROM voided WHERE workflow = 'stepper' AND case_id = 's1'") == [
+        (step_scope(send, ["s1"]),)
+    ]
 
     sim.table(flags).update("s1", n=1)
     sim.settle()
@@ -345,8 +354,9 @@ def test_reached_again_after_undo_runs_the_step_fresh(sim: Simulation) -> None:
     first, second = ships(sim, "s1")
     assert first != second  # A new effect, so a new idempotency key.
     assert [a.text for a in sim.action(notify).calls() if a.order == "s1"] == ["sent"]
-    assert sim._query("SELECT scope FROM reached WHERE workflow = 'stepper' AND case_id = 's1'") \
-        == [(step_scope(send, ["s1"], generation=1),)]
+    assert sim._query("SELECT scope FROM reached WHERE workflow = 'stepper' AND case_id = 's1'") == [
+        (step_scope(send, ["s1"], generation=1),)
+    ]
     assert sim._query("SELECT state FROM orphans WHERE args ->> 'order' = 's1'") == []
 
 
@@ -384,8 +394,9 @@ def test_first_winner_undone_hands_the_key_to_the_next(sim: Simulation) -> None:
     sim.settle()
     assert [a.who for a in sim.action(release).applied() if a.seat == "12A"] == ["p1"]
     assert [a.who for a in sim.action(assign).applied() if a.seat == "12A"] == ["p1", "p2"]
-    assert sim._query("SELECT state FROM effect_state WHERE action = 'undo.assign' AND args ->> 'who' = 'p2'") \
-        == [("confirmed",)]
+    assert sim._query("SELECT state FROM effect_state WHERE action = 'undo.assign' AND args ->> 'who' = 'p2'") == [
+        ("confirmed",)
+    ]
 
 
 def test_cancel_undoes_a_kept_open_case(sim: Simulation) -> None:
@@ -428,8 +439,9 @@ def test_suspended_run_holds_its_omitted_effect_until_it_returns(sim: Simulation
     sim.settle()
     assert len(ships(sim, "q1-b")) == 1 and recalls(sim, "q1-b") == []
     assert sim._query("SELECT status FROM latest WHERE workflow = 'asker' AND case_id = 'q1'") == [("pending",)]
-    assert sim._query("SELECT held FROM owned WHERE kind = 'effect' AND workflow = 'asker' AND case_id = 'q1'") \
-        == [(True,)]
+    assert sim._query("SELECT held FROM owned WHERE kind = 'effect' AND workflow = 'asker' AND case_id = 'q1'") == [
+        (True,)
+    ]
 
     (ask,) = [a for a in sim.approvals() if a.case_id.startswith("q1/")]
     sim.respond(ask, "rejected")

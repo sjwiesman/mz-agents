@@ -190,7 +190,7 @@ def parse_key(key: str) -> ParsedKey:
     Accepts exactly the keys docs/keys.abnf accepts and raises InvalidKey for anything else."""
     for prefix in PREFIXES:
         if key.startswith(prefix):
-            parts = key[len(prefix):].split("/")
+            parts = key[len(prefix) :].split("/")
             if len(parts) != _ARITY[prefix]:
                 raise InvalidKey(f"{key!r}: {prefix} takes {_ARITY[prefix]} components")
             for p in parts:

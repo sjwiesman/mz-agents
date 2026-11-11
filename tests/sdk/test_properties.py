@@ -98,8 +98,9 @@ async def run(ctx: Ctx, inp: dict) -> list:
         elif k == "all":
             out.append([to_json(x) for x in await ctx.all(*(ctx.model(p) for p in op["prompts"]))])
         elif k == "act":
-            handle = ctx.act(do, {"id": op["id"], "n": op["n"]},
-                             timeout=timedelta(minutes=5) if op["timeout"] else None)
+            handle = ctx.act(
+                do, {"id": op["id"], "n": op["n"]}, timeout=timedelta(minutes=5) if op["timeout"] else None
+            )
             if op["wait"]:
                 try:
                     await handle
@@ -107,8 +108,12 @@ async def run(ctx: Ctx, inp: dict) -> list:
                 except EffectError as e:
                     out.append(type(e).__name__)
         elif k == "approve":
-            d = await ctx.approval(op["name"], show={"amount": op["amount"], "note": "x"}, material=("amount",),
-                                   timeout=timedelta(hours=1) if op["timeout"] else None)
+            d = await ctx.approval(
+                op["name"],
+                show={"amount": op["amount"], "note": "x"},
+                material=("amount",),
+                timeout=timedelta(hours=1) if op["timeout"] else None,
+            )
             out.append(d.outcome)
         elif k == "sleep":
             await ctx.sleep(timedelta(seconds=op["seconds"]), name=op["name"])
@@ -132,13 +137,13 @@ MANIFEST = ENDPOINT.manifest()
 names = st.text(alphabet=st.characters(exclude_categories=("Cs",)), min_size=1, max_size=6)
 small = st.integers(0, 3)
 ops = st.one_of(
-    st.fixed_dictionaries({"op": st.just("read"), "id": names,
-                           "fields": st.sampled_from([["a"], ["b"], ["a", "b"]])}),
+    st.fixed_dictionaries({"op": st.just("read"), "id": names, "fields": st.sampled_from([["a"], ["b"], ["a", "b"]])}),
     st.fixed_dictionaries({"op": st.just("model"), "prompt": names, "typed": st.booleans()}),
     st.fixed_dictionaries({"op": st.just("tool"), "arg": names}),
     st.fixed_dictionaries({"op": st.just("all"), "prompts": st.lists(names, min_size=1, max_size=3)}),
-    st.fixed_dictionaries({"op": st.just("act"), "id": names, "n": small, "wait": st.booleans(),
-                           "timeout": st.booleans()}),
+    st.fixed_dictionaries(
+        {"op": st.just("act"), "id": names, "n": small, "wait": st.booleans(), "timeout": st.booleans()}
+    ),
     st.fixed_dictionaries({"op": st.just("approve"), "name": names, "amount": small, "timeout": st.booleans()}),
     st.fixed_dictionaries({"op": st.just("sleep"), "name": names, "seconds": st.integers(1, 10_000)}),
     st.fixed_dictionaries({"op": st.just("events"), "name": names}),
@@ -149,13 +154,19 @@ ops = st.one_of(
 programs = st.lists(ops, min_size=1, max_size=8)
 
 ANSWERS = [
-    {"result": {"kind": "k"}, "error": None}, {"result": "text", "error": None}, {"result": 3, "error": None},
+    {"result": {"kind": "k"}, "error": None},
+    {"result": "text", "error": None},
+    {"result": 3, "error": None},
     {"result": None, "error": "boom"},
-    *({"result": {"outcome": o, "note": None, "approver": "a", "edited": e}, "error": None}
-      for o, e in (("approved", None), ("rejected", None), ("edited", {"amount": 2, "note": "y"}))),
+    *(
+        {"result": {"outcome": o, "note": None, "approver": "a", "edited": e}, "error": None}
+        for o, e in (("approved", None), ("rejected", None), ("edited", {"amount": 2, "note": "y"}))
+    ),
 ]
-OUTCOMES = [{"state": s, "result": None, "error": None if s == "confirmed" else "boom"}
-            for s in ("confirmed", "failed", "unknown", "superseded")]
+OUTCOMES = [
+    {"state": s, "result": None, "error": None if s == "confirmed" else "boom"}
+    for s in ("confirmed", "failed", "unknown", "superseded")
+]
 
 
 def value_for(key: str, data: st.DataObject) -> Any:
@@ -174,9 +185,18 @@ def value_for(key: str, data: st.DataObject) -> Any:
 
 
 def request(values: dict, absent: list, rnd: int, invocation: str) -> InvokeRequest:
-    return InvokeRequest(protocol=1, invocation_id=invocation, round=rnd, code_version="prop", workflow="prop",
-                         case_id="c-1", reason="property", read_at=T0,
-                         snapshot=Snapshot(values=values, absent=absent), models={"default": "m1"})
+    return InvokeRequest(
+        protocol=1,
+        invocation_id=invocation,
+        round=rnd,
+        code_version="prop",
+        workflow="prop",
+        case_id="c-1",
+        reason="property",
+        read_at=T0,
+        snapshot=Snapshot(values=values, absent=absent),
+        models={"default": "m1"},
+    )
 
 
 # --- the main property -------------------------------------------------------------
@@ -234,9 +254,18 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
         return ctx.read(THINGS, "", fields=("a",))
 
     ep = Endpoint([w], views=[THINGS], code_version="v")
-    req = InvokeRequest(protocol=1, invocation_id=str(uuid.UUID(int=0)), round=1, code_version="v", workflow="empty",
-                        case_id="c", reason="t", read_at=T0, models={},
-                        snapshot=Snapshot(values={input_key("empty", "c"): {}}))
+    req = InvokeRequest(
+        protocol=1,
+        invocation_id=str(uuid.UUID(int=0)),
+        round=1,
+        code_version="v",
+        workflow="empty",
+        case_id="c",
+        reason="t",
+        read_at=T0,
+        models={},
+        snapshot=Snapshot(values={input_key("empty", "c"): {}}),
+    )
     assert handle_invoke(ep, req).status == "failed"
 
 
@@ -257,8 +286,18 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
 
     ep = Endpoint([w], actions=[bump], code_version="v")
     base = {input_key("flags", "c"): {}}
-    req = InvokeRequest(protocol=1, invocation_id=str(uuid.UUID(int=0)), round=1, code_version="v", workflow="flags",
-                        case_id="c", reason="t", read_at=T0, models={}, snapshot=Snapshot(values=base))
+    req = InvokeRequest(
+        protocol=1,
+        invocation_id=str(uuid.UUID(int=0)),
+        round=1,
+        code_version="v",
+        workflow="flags",
+        case_id="c",
+        reason="t",
+        read_at=T0,
+        models={},
+        snapshot=Snapshot(values=base),
+    )
     res = handle_invoke(ep, req)
     assert res.status == "done"
     assert verify_invoke(ep.manifest(), req, res) == []
@@ -271,13 +310,21 @@ def test_ms_is_exact(n: int) -> None:
 
 
 def _in_subprocess(code: str, env: dict[str, str]) -> str:
-    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
-                          env={**os.environ, **env}, cwd=os.getcwd()).stdout.strip()
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, **env},
+        cwd=os.getcwd(),
+    ).stdout.strip()
 
 
 def test_aware_sleep_until_is_host_independent() -> None:
-    code = ("from datetime import datetime, UTC; from mz_agents.sdk.ctx import ms_of; "
-            "print(ms_of(datetime(2026, 11, 17, tzinfo=UTC)))")
+    code = (
+        "from datetime import datetime, UTC; from mz_agents.sdk.ctx import ms_of; "
+        "print(ms_of(datetime(2026, 11, 17, tzinfo=UTC)))"
+    )
     assert len({_in_subprocess(code, {"TZ": tz}) for tz in ("UTC", "America/New_York")}) == 1
     assert int(_in_subprocess(code, {})) == int(datetime(2026, 11, 17, tzinfo=UTC).timestamp() * 1000)
 
@@ -294,8 +341,9 @@ class _Model(BaseModel):
 _wrappers = st.sampled_from([lambda v: [v], lambda v: (v,), lambda v: {"k": v}, _Box, lambda v: _Model(inner=v)])
 
 
-@given(st.sets(st.text(max_size=3), max_size=3) | st.frozensets(st.integers(), max_size=3),
-       st.lists(_wrappers, max_size=4))
+@given(
+    st.sets(st.text(max_size=3), max_size=3) | st.frozensets(st.integers(), max_size=3), st.lists(_wrappers, max_size=4)
+)
 def test_to_json_rejects_sets_at_any_depth(s: Any, wrappers: list) -> None:
     value = s
     for wrap in wrappers:

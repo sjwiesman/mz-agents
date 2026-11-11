@@ -68,7 +68,11 @@ class Engine:
 
     def now(self) -> int:
         """mz_now() as epoch ms, from a read that touches an engine table (a bare mz_now() runs elsewhere)."""
-        return int(self.query("SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true")[0][0])
+        return int(
+            self.query("SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true")[
+                0
+            ][0]
+        )
 
     def record_run(
         self,
@@ -110,14 +114,21 @@ class Engine:
             cur.execute(
                 "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, reason,"
                 f" read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at})",
-                [run_id, workflow, case_id, version, status, finished,
-                 None if output is None else Jsonb(output)],
+                [run_id, workflow, case_id, version, status, finished, None if output is None else Jsonb(output)],
             )
             for a in approvals or []:
-                request = {"case": case_id, "name": a["name"], "queue": a["queue"], "show": a["show"],
-                           "material": a["material"]}
-                cur.execute("INSERT INTO requests (workflow, fingerprint, kind, request, at)"
-                            f" VALUES (%s, %s, 'person', %s, {at})", [workflow, a["fingerprint"], Jsonb(request)])
+                request = {
+                    "case": case_id,
+                    "name": a["name"],
+                    "queue": a["queue"],
+                    "show": a["show"],
+                    "material": a["material"],
+                }
+                cur.execute(
+                    "INSERT INTO requests (workflow, fingerprint, kind, request, at)"
+                    f" VALUES (%s, %s, 'person', %s, {at})",
+                    [workflow, a["fingerprint"], Jsonb(request)],
+                )
             rows: list[tuple] = []
             tags = scopes or {}
             for key, val in (reads or {}).items():
@@ -126,14 +137,32 @@ class Engine:
                 rows.append(("read", key, seen[0] if seen else ABSENT, ref, str(fire_at), None, tags.get(key)))
             for e in effects or []:
                 val = {"action": e["action"], "key": e["key"], "args": e["args"]}
-                rows.append(("effect", f"effect:{e['effect_id']}", val, e["effect_id"], None, str(e["ready_at"]),
-                             e.get("scope")))
+                rows.append(
+                    (
+                        "effect",
+                        f"effect:{e['effect_id']}",
+                        val,
+                        e["effect_id"],
+                        None,
+                        str(e["ready_at"]),
+                        e.get("scope"),
+                    )
+                )
             for c in children or []:
                 val = {k: c[k] for k in ("workflow", "case_id", "input")}
                 rows.append(("child", f"child:{c['workflow']}/{c['case_id']}", val, None, None, None, c.get("scope")))
             for d in scopes_done or []:
-                rows.append(("scope", f"scope:{d['scope']}", {"output": d["output"], "input": d["input"]}, None, None,
-                             None, d["scope"]))
+                rows.append(
+                    (
+                        "scope",
+                        f"scope:{d['scope']}",
+                        {"output": d["output"], "input": d["input"]},
+                        None,
+                        None,
+                        None,
+                        d["scope"],
+                    )
+                )
             for kind, key, val, ref, fire_at, ready_at, scope in rows:
                 cur.execute(
                     "INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at, scope)"
@@ -144,8 +173,14 @@ class Engine:
                 cur.execute(
                     "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at)"
                     f" VALUES (%s, %s, %s, %s, %s, %s, 'sealed', 'test', {at})",
-                    [workflow, case_id, seal_scope, run_id, None if output is None else Jsonb(output),
-                     None if input is None else Jsonb(input)],
+                    [
+                        workflow,
+                        case_id,
+                        seal_scope,
+                        run_id,
+                        None if output is None else Jsonb(output),
+                        None if input is None else Jsonb(input),
+                    ],
                 )
 
     def current(self, key: str) -> Any:
@@ -190,7 +225,12 @@ def fresh_deployed(manifests: list[Manifest], setup_sql: str = "", schema: str =
 
 
 WF = "order_exception"
-TICKETS, ORDERS, PAYMENTS, POLICY = "support.open_tickets", "support.orders", "payments.payment_state", "support.refund_policy"
+TICKETS, ORDERS, PAYMENTS, POLICY = (
+    "support.open_tickets",
+    "support.orders",
+    "payments.payment_state",
+    "support.refund_policy",
+)
 
 SETUP = """
 CREATE SCHEMA support;
@@ -201,9 +241,13 @@ CREATE TABLE payments.payment_state (order_id text, refunded_cents int, open_cha
 CREATE TABLE support.refund_policy (auto_limit_cents int);
 """
 
-_SMS = {"name": "sms.send", "key": ["case_id"], "idempotency": {"kind": "not_idempotent"},
-        "args_schema": {"properties": {"case_id": {"type": "string"}}},
-        "budget": {"rate_count": 1, "rate_ms": 3_600_000}}
+_SMS = {
+    "name": "sms.send",
+    "key": ["case_id"],
+    "idempotency": {"kind": "not_idempotent"},
+    "args_schema": {"properties": {"case_id": {"type": "string"}}},
+    "budget": {"rate_count": 1, "rate_ms": 3_600_000},
+}
 
 
 def manifest(extra: bool = False) -> Manifest:
@@ -247,8 +291,13 @@ def refunded_key(order: str) -> str:
 
 def refund(order: str, eid: str, ready_at: int = 0, amount: int = 4000) -> dict:
     """A refund effect. The default ready_at (epoch) means already settled."""
-    return {"effect_id": eid, "action": "payments.refund", "key": json.dumps([order]),
-            "args": {"order_id": order, "amount_cents": amount}, "ready_at": ready_at}
+    return {
+        "effect_id": eid,
+        "action": "payments.refund",
+        "key": json.dumps([order]),
+        "args": {"order_id": order, "amount_cents": amount},
+        "ready_at": ready_at,
+    }
 
 
 def admissible(e: Engine, *eids: str, view: str = "eligible") -> set[str]:
@@ -257,16 +306,26 @@ def admissible(e: Engine, *eids: str, view: str = "eligible") -> set[str]:
 
 
 def outbox(e: Engine, eff: dict, state: str, at: str = "now()", result: Any = None) -> None:
-    e.execute("INSERT INTO outbox (workflow, effect_id, action, key, args, state, result, at) "
-              f"VALUES (%s, %s, %s, %s, %s, %s, %s, {at})",
-              [WF, eff["effect_id"], eff["action"], eff["key"], Jsonb(eff["args"]), state,
-               None if result is None else Jsonb(result)])
+    e.execute(
+        "INSERT INTO outbox (workflow, effect_id, action, key, args, state, result, at) "
+        f"VALUES (%s, %s, %s, %s, %s, %s, %s, {at})",
+        [
+            WF,
+            eff["effect_id"],
+            eff["action"],
+            eff["key"],
+            Jsonb(eff["args"]),
+            state,
+            None if result is None else Jsonb(result),
+        ],
+    )
 
 
 def eligible_row(e: Engine, eid: str) -> tuple:
     """The row the runtime's `eligible` subscription would hand to Effects.handle."""
-    (row,) = e.query("SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE effect_id = %s",
-                     [eid])
+    (row,) = e.query(
+        "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE effect_id = %s", [eid]
+    )
     return row
 
 

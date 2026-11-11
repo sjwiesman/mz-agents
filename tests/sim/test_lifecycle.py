@@ -233,12 +233,26 @@ async def keep(ctx: Ctx, inp: dict) -> int:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(app.wf, app.fraud_review, shipping, errand, flagged, pool, courier, dispatch, brittle, careful,
-                    slow, impatient, counter, keeper,
-                    actions=[app.refund, app.reship, app.send_email, ship, recall, post], tools=[app.track],
-                    views=[app.orders, app.payments, app.policy, app.signals, decisions, flags, pool_wants,
-                           dispatch_flags],
-                    maintenance_every=timedelta(seconds=0.3)) as sim:
+    with Simulation(
+        app.wf,
+        app.fraud_review,
+        shipping,
+        errand,
+        flagged,
+        pool,
+        courier,
+        dispatch,
+        brittle,
+        careful,
+        slow,
+        impatient,
+        counter,
+        keeper,
+        actions=[app.refund, app.reship, app.send_email, ship, recall, post],
+        tools=[app.track],
+        views=[app.orders, app.payments, app.policy, app.signals, decisions, flags, pool_wants, dispatch_flags],
+        maintenance_every=timedelta(seconds=0.3),
+    ) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
         sim.model.on(app.Intent, app.Intent(kind="damaged", claims=["broken"]))
         sim.model.on(str, "Thanks for writing in.")
@@ -251,8 +265,15 @@ def order(sim: Simulation, order_id: str, total: int = 40000) -> None:
 
 
 def ticket(sim: Simulation, case_id: str, order_id: str) -> None:
-    sim.cases(app.wf).insert({"case_id": case_id, "order_id": order_id, "customer_id": "cust-1",
-                              "channel": "email", "body": "it arrived broken"})
+    sim.cases(app.wf).insert(
+        {
+            "case_id": case_id,
+            "order_id": order_id,
+            "customer_id": "cust-1",
+            "channel": "email",
+            "body": "it arrived broken",
+        }
+    )
 
 
 def latest_output(sim: Simulation, workflow: Workflow, case_id: str) -> object:
@@ -306,6 +327,7 @@ def test_shared_effect_not_orphaned_while_another_case_declares_it(sim: Simulati
 def test_child_effect_held_while_parent_redecides(sim: Simulation) -> None:
     """A parent re-run that suspends before reaching its child keeps the child, but
     the child's effect may not pass the gate until the parent reaches it again."""
+
     def posted() -> list:
         return [a for a in sim.action(post).calls() if a.id == "p15"]
 
@@ -343,8 +365,10 @@ def test_child_timeout_and_a_sealed_parent_keeps_its_child(sim: Simulation) -> N
     assert sim.result(impatient, "p3").output == "timed out"
 
     deadline = time.monotonic() + 10
-    while sim._query("SELECT count(*) FROM retired_runs r JOIN runs USING (run_id) "
-                     "WHERE runs.workflow = 'impatient' AND runs.case_id = 'p3'") == [(0,)]:
+    while sim._query(
+        "SELECT count(*) FROM retired_runs r JOIN runs USING (run_id) "
+        "WHERE runs.workflow = 'impatient' AND runs.case_id = 'p3'"
+    ) == [(0,)]:
         assert time.monotonic() < deadline, "the parent's run never retired"
         time.sleep(0.1)
     time.sleep(1)  # Maintenance runs every 0.3 s.
@@ -406,11 +430,14 @@ def test_a_restart_recovers_effects_left_mid_flight(sim: Simulation) -> None:
     """An attempt that may have run is retried with the same key if the action is
     idempotent, and goes to an operator otherwise. A reservation whose effect no
     longer holds is released."""
+
     def plant(effect_id: str, action: str, key: str, args: dict, *states: str) -> None:
         for state in states:
-            sim.conn.execute("INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) "
-                             "VALUES ('order_exception', %s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp)",
-                             [effect_id, action, key, json.dumps(args), state, str(sim._now())])
+            sim.conn.execute(
+                "INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) "
+                "VALUES ('order_exception', %s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp)",
+                [effect_id, action, key, json.dumps(args), state, str(sim._now())],
+            )
 
     def state(effect_id: str) -> str:
         return sim.conn.execute("SELECT state FROM effect_state WHERE effect_id = %s", [effect_id]).fetchone()[0]
@@ -418,14 +445,21 @@ def test_a_restart_recovers_effects_left_mid_flight(sim: Simulation) -> None:
     refund_id, email_id, gone_id = "a" * 32, "b" * 32, "c" * 32
     refund_args = {"order_id": "o-mid", "amount_cents": 700}
     plant(refund_id, app.refund.name, '["o-mid"]', refund_args, "admitted", "attempting")
-    plant(email_id, app.send_email.name, '["mid","resolution"]',
-          {"case_id": "mid", "purpose": "resolution", "customer_id": "c", "body": "hi"}, "admitted", "attempting")
+    plant(
+        email_id,
+        app.send_email.name,
+        '["mid","resolution"]',
+        {"case_id": "mid", "purpose": "resolution", "customer_id": "c", "body": "hi"},
+        "admitted",
+        "attempting",
+    )
     plant(gone_id, app.refund.name, '["o-gone"]', {"order_id": "o-gone", "amount_cents": 1}, "admitted")
 
     sim.restart()
     sim.settle()
     assert [(args.order_id, k) for args, k, _ in sim.action(app.refund).log if args.order_id == "o-mid"] == [
-        ("o-mid", refund_id)]
+        ("o-mid", refund_id)
+    ]
     assert state(email_id) == "unknown" and not [a for a in sim.action(app.send_email).calls() if a.case_id == "mid"]
     assert state(gone_id) == "released"
 
@@ -477,12 +511,16 @@ def test_child_retain_expires(sim: Simulation) -> None:
     key = child_result_key("counter", "retained")
     assert sim._query("SELECT val ->> 'output' FROM current WHERE key = %s", [key]) == [("1",)]
     lifetime = round(RETAIN / sim.time_scale / timedelta(milliseconds=1))
-    assert sim._query("SELECT expires_at::text::bigint - at::text::bigint FROM finished "
-                      "WHERE workflow = 'counter' AND case_id = 'retained'") == [(lifetime,)]
+    assert sim._query(
+        "SELECT expires_at::text::bigint - at::text::bigint FROM finished "
+        "WHERE workflow = 'counter' AND case_id = 'retained'"
+    ) == [(lifetime,)]
     sim.advance(RETAIN)
     deadline = time.monotonic() + 30
-    while (sim._query("SELECT 1 FROM current WHERE key = %s", [key])
-           or sim._query("SELECT 1 FROM archive_runs WHERE workflow = 'counter' AND case_id = 'retained'") == []):
+    while (
+        sim._query("SELECT 1 FROM current WHERE key = %s", [key])
+        or sim._query("SELECT 1 FROM archive_runs WHERE workflow = 'counter' AND case_id = 'retained'") == []
+    ):
         assert time.monotonic() < deadline, "the expired child was not archived"
         time.sleep(0.1)
     assert sim.start(keeper, "k2").result(timedelta(seconds=30)).output == 2

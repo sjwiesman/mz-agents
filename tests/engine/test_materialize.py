@@ -22,8 +22,10 @@ def test_multi_table_write_transaction_is_atomic(engine: Engine, ns: str) -> Non
     with pytest.raises(psycopg.Error), engine.conn.transaction():
         engine.execute(RUN, [f"{ns}-r"])
         engine.execute(INTENT, [f"{ns}-r"])
-        engine.execute("INSERT INTO requests (workflow, fingerprint, kind, request) VALUES ('w', %s, 'model', %s)",
-                       [hexid(ns, "fp"), Jsonb({})])
+        engine.execute(
+            "INSERT INTO requests (workflow, fingerprint, kind, request) VALUES ('w', %s, 'model', %s)",
+            [hexid(ns, "fp"), Jsonb({})],
+        )
         engine.execute("INSERT INTO no_such_table VALUES (1)")
     assert engine.query("SELECT 1 FROM runs WHERE run_id = %s", [f"{ns}-r"]) == []
     assert engine.query("SELECT 1 FROM intents WHERE run_id = %s", [f"{ns}-r"]) == []

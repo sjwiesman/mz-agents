@@ -126,7 +126,9 @@ async def run(ctx: WorkflowContext, ticket: Ticket) -> str:
     remedy = await ctx.run_typed("decide remedy", llm.remedy, ticket=ticket, order=order, payment=payment)
 
     if remedy.kind == "reply_only":
-        await notify(ctx, ticket.customer_id, "About your request", "We looked into your ticket and replied in the thread.")
+        await notify(
+            ctx, ticket.customer_id, "About your request", "We looked into your ticket and replied in the thread."
+        )
         return "replied"
 
     approved = not await needs_approval(ctx, remedy) or await ask_reviewer(ctx, ticket, remedy)

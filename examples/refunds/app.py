@@ -165,7 +165,9 @@ async def refund(args: Refund, idempotency_key: str) -> None:
     SENT.append(("payments.refund", args.model_dump(), idempotency_key))
 
 
-@action("carrier.reship", key=("order_id",), settle=timedelta(seconds=2), idempotency=Idempotent(ttl=timedelta(hours=24)))
+@action(
+    "carrier.reship", key=("order_id",), settle=timedelta(seconds=2), idempotency=Idempotent(ttl=timedelta(hours=24))
+)
 async def reship(args: Reship, idempotency_key: str) -> None:
     SENT.append(("carrier.reship", args.model_dump(), idempotency_key))
 
@@ -207,8 +209,13 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
         ctx.model(classify_prompt(ticket), output=Intent),
         ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10)) if order.tracking_no else None,
     )
-    return Evidence(order_id=ticket.order_id, customer_id=ticket.customer_id, total_cents=order.total_cents,
-                    intent=intent, tracking=tracking.status if tracking else None)
+    return Evidence(
+        order_id=ticket.order_id,
+        customer_id=ticket.customer_id,
+        total_cents=order.total_cents,
+        intent=intent,
+        tracking=tracking.status if tracking else None,
+    )
 
 
 @wf.step
@@ -222,14 +229,16 @@ async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     # Large refunds get a fraud review: a child case keyed by customer, so several
     # tickets from one customer share one review.
     if remedy.kind == "refund" and remedy.amount_cents > rules.fraud_review_over_cents:
-        verdict = await ctx.child(fraud_review, ev.customer_id, FraudInput(customer_id=ev.customer_id),
-                                  output=FraudVerdict)
+        verdict = await ctx.child(
+            fraud_review, ev.customer_id, FraudInput(customer_id=ev.customer_id), output=FraudVerdict
+        )
         if verdict.risk != "low":
             return Remedy(kind="escalate", rationale=f"fraud review: {verdict.risk}")
 
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
-        decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"), queue="refunds",
-                                      timeout=timedelta(hours=4))
+        decision = await ctx.approval(
+            "refund", show=remedy, material=("kind", "amount_cents"), queue="refunds", timeout=timedelta(hours=4)
+        )
         if decision.outcome == "edited":
             return guard(Remedy.model_validate(decision.edited), ev, pay)
         if decision.outcome != "approved":
@@ -248,10 +257,8 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
             remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
     elif remedy.kind == "reship":
         await ctx.act(reship, Reship(order_id=ev.order_id))
-    body = await ctx.model(f"Write a short reply. channel={ticket.channel} remedy={remedy.kind} "
-                           f"why={remedy.rationale}")
-    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id,
-                                    body=body))
+    body = await ctx.model(f"Write a short reply. channel={ticket.channel} remedy={remedy.kind} why={remedy.rationale}")
+    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id, body=body))
     return remedy
 
 
@@ -270,5 +277,10 @@ async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
     return FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes))
 
 
-ENDPOINT = Endpoint([wf, fraud_review], actions=[refund, reship, send_email], tools=[track],
-                    views=[tickets, orders, payments, policy, signals], code_version="refunds-1")
+ENDPOINT = Endpoint(
+    [wf, fraud_review],
+    actions=[refund, reship, send_email],
+    tools=[track],
+    views=[tickets, orders, payments, policy, signals],
+    code_version="refunds-1",
+)

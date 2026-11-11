@@ -201,8 +201,11 @@ class Manifest(_Model):
     sdk: SdkInfo
     code_version: Name
     workflows: list[WorkflowDecl]
-    views: list[ViewDecl] = Field(default=[], description="Every relation the workflows read, one entry per "
-                                  "relation with the union of the columns read, case relations included")
+    views: list[ViewDecl] = Field(
+        default=[],
+        description="Every relation the workflows read, one entry per "
+        "relation with the union of the columns read, case relations included",
+    )
     actions: list[ActionDecl] = []
     tools: list[ToolDecl] = []
 
@@ -225,8 +228,10 @@ class Manifest(_Model):
             if w.cases is not None:
                 v = self.view(w.cases.relation)
                 if v is None or v.key != w.cases.key or not set(w.cases.columns) <= set(v.columns):
-                    raise ValueError(f"workflow {w.name}: case relation {w.cases.relation} is not in views "
-                                     f"with key {w.cases.key!r} and its columns")
+                    raise ValueError(
+                        f"workflow {w.name}: case relation {w.cases.relation} is not in views "
+                        f"with key {w.cases.key!r} and its columns"
+                    )
             if w.check is not None and w.check.action not in actions:
                 raise ValueError(f"check workflow {w.name} names undeclared action {w.check.action!r}")
         return self
@@ -439,8 +444,12 @@ class InvokeResponse(_Model):
     def _shape_matches_status(self) -> InvokeResponse:
         s = self.status
         emissions = {
-            "reads": self.reads, "calls": self.calls, "approvals": self.approvals,
-            "effects": self.effects, "children": self.children, "logs": self.logs,
+            "reads": self.reads,
+            "calls": self.calls,
+            "approvals": self.approvals,
+            "effects": self.effects,
+            "children": self.children,
+            "logs": self.logs,
             "scopes_done": self.scopes_done,
         }
         if s == "needs":
@@ -548,9 +557,7 @@ class HttpErrorInfo(_Model):
     """The body of a non-2xx endpoint response. `supported` lists the accepted protocol versions on a
     `protocol_version` error."""
 
-    type: Literal[
-        "protocol_version", "bad_request", "not_found", "code_version", "unauthorized"
-    ]
+    type: Literal["protocol_version", "bad_request", "not_found", "code_version", "unauthorized"]
     message: str = ""
     supported: list[int] | None = None
 

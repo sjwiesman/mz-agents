@@ -24,8 +24,11 @@ from mz_agents.sdk import Ctx, Retry, Workflow, tool
 MAX_TURNS = 8
 IDLE = timedelta(days=30)  # How long a conversation without a `closed` event stays open.
 FALLBACK = "Sorry, I could not work that out. A person will follow up."
-SYSTEM = ChatMessage(role="user", content="You are a store's support assistant. Tools: lookup_order(order_id), "
-                                          "track_shipment(tracking_no). Answer, or ask for one tool.")
+SYSTEM = ChatMessage(
+    role="user",
+    content="You are a store's support assistant. Tools: lookup_order(order_id), "
+    "track_shipment(tracking_no). Answer, or ask for one tool.",
+)
 
 
 class Conversation(BaseModel):
@@ -64,8 +67,16 @@ async def converse(ctx: Ctx, c: Conversation) -> int:
     async for turn in turns:
         history = [*turn.state, ChatMessage(role="user", content=turn.item["text"])]
         reply = await agent(ctx, c.customer_id, history)
-        ctx.act(send_mail, Email(ref=conversation, purpose=f"reply:{turn.index}", customer_id=c.customer_id,
-                                 subject="Re: your question", body=reply))
+        ctx.act(
+            send_mail,
+            Email(
+                ref=conversation,
+                purpose=f"reply:{turn.index}",
+                customer_id=c.customer_id,
+                subject="Re: your question",
+                body=reply,
+            ),
+        )
         turn.state = [*history, ChatMessage(role="assistant", content=reply)]
     if not ctx.events("closed"):
         ctx.keep_open(IDLE)  # Stay open for the next message.

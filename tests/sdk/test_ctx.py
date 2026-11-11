@@ -115,13 +115,29 @@ def build(root: Any) -> Endpoint:
     return Endpoint([wf, kid], actions=[do, done], tools=[look], views=[THINGS, FLAGS], code_version=CODE)
 
 
-def invoke(endpoint: Endpoint, *, values: dict | None = None, absent: list[str] = (),
-           timers: dict | None = None, models: dict | None = None, read_at: int = T0) -> InvokeResponse:
+def invoke(
+    endpoint: Endpoint,
+    *,
+    values: dict | None = None,
+    absent: list[str] = (),
+    timers: dict | None = None,
+    models: dict | None = None,
+    read_at: int = T0,
+) -> InvokeResponse:
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
     req = InvokeRequest(
-        protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
-        reason="test", read_at=read_at, snapshot=Snapshot(values=values, absent=list(absent)),
-        timers=timers or {}, models={"default": "m1"} if models is None else models)
+        protocol=1,
+        invocation_id=str(uuid.uuid4()),
+        round=1,
+        code_version=CODE,
+        workflow="w",
+        case_id="c1",
+        reason="test",
+        read_at=read_at,
+        snapshot=Snapshot(values=values, absent=list(absent)),
+        timers=timers or {},
+        models={"default": "m1"} if models is None else models,
+    )
     res = handle_invoke(endpoint, req)
     assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
     return res
@@ -194,9 +210,18 @@ def test_absent_input_suspends_without_running_the_body() -> None:
 
     ep = build(root)
     req = InvokeRequest(
-        protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="w", case_id="c1",
-        reason="test", read_at=T0, snapshot=Snapshot(absent=[input_key("w", "c1")]), timers={},
-        models={"default": "m1"})
+        protocol=1,
+        invocation_id=str(uuid.uuid4()),
+        round=1,
+        code_version=CODE,
+        workflow="w",
+        case_id="c1",
+        reason="test",
+        read_at=T0,
+        snapshot=Snapshot(absent=[input_key("w", "c1")]),
+        timers={},
+        models={"default": "m1"},
+    )
     res = handle_invoke(ep, req)
     assert verify_invoke(ep.manifest(), req, res) == []
     assert res.status == "pending" and keys(res) == [input_key("w", "c1")]
@@ -308,6 +333,7 @@ def test_approval_identity_is_material_only() -> None:
     def root_for(rationale: str):
         async def root(ctx: Ctx, inp: Any) -> Any:
             return await ctx.approval("refund", show={"amount": 3, "why": rationale}, material=("amount",))
+
         return root
 
     fps = set()
@@ -338,6 +364,7 @@ def test_approval_timeout_and_answer() -> None:
 def test_suspended_on_names_what_the_body_waits_for() -> None:
     """A pending run reports the keys whose values made it wait: every awaited answer of a gather, the race
     key of a timed wait, and the row of a `get`, never the keys it merely read."""
+
     async def gathered(ctx: Ctx, inp: Any) -> Any:
         ctx.read(THINGS, "k1")
         return await ctx.all(ctx.tool(look, "a"), ctx.approval("ok", show={"n": 1}, timeout=timedelta(hours=1)))
@@ -431,8 +458,9 @@ def test_permanent_exception_types() -> None:
     ep = Endpoint([], actions=[sell], code_version=CODE)
     args = {"id": "k1", "n": 1}
     eid = effect_id("act.sell", effect_key(["id"], args), args)
-    req = ActRequest(protocol=1, workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args,
-                     attempt=1)
+    req = ActRequest(
+        protocol=1, workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args, attempt=1
+    )
     assert asyncio.run(run_act(ep, req)).error_class == "permanent"
 
 
@@ -480,18 +508,20 @@ def test_tool_call_request() -> None:
     assert invoke(ep, values={missing[0]: {"result": None, "error": "down"}}).error.type == "ToolError"
 
 
-
 def test_sets_fail_the_run() -> None:
     """Sets serialize in hash order, which differs between processes, so an
     identity built from one would change on restart (review issue 1)."""
+
     def tool_arg() -> Any:
         async def root(ctx: Ctx, inp: Any) -> Any:
             return await ctx.tool(look, {"a", "b"})
+
         return root
 
     def output() -> Any:
         async def root(ctx: Ctx, inp: Any) -> Any:
             return {"tags": frozenset({"a"})}
+
         return root
 
     for make in (tool_arg, output):
@@ -502,14 +532,17 @@ def test_sets_fail_the_run() -> None:
 def test_values_without_a_json_form_fail_the_run() -> None:
     """NaN in a response would make the endpoint answer 500, which the runtime
     retries forever (review issue 3)."""
+
     def output() -> Any:
         async def root(ctx: Ctx, inp: Any) -> Any:
             return {"score": float("nan")}
+
         return root
 
     def log() -> Any:
         async def root(ctx: Ctx, inp: Any) -> Any:
             ctx.log("scored", score=float("inf"))
+
         return root
 
     for make in (output, log):
@@ -538,8 +571,10 @@ def test_materialize_timestamps_become_rfc3339() -> None:
         return ctx.read(THINGS, "k1", fields=("a",)).a
 
     ep = build(root)
-    assert invoke(ep, values={row_key("s.things", "k1", "a"): "2026-11-17 00:00:00+00"}).output == \
-        "2026-11-17T00:00:00+00:00"
+    assert (
+        invoke(ep, values={row_key("s.things", "k1", "a"): "2026-11-17 00:00:00+00"}).output
+        == "2026-11-17T00:00:00+00:00"
+    )
 
 
 # --- review issue 2: checks read views merged from several workflows ---------------
@@ -583,10 +618,20 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
 
     def run(values: dict, absent: list[str] = ()) -> InvokeResponse:
         req = InvokeRequest(
-            protocol=1, invocation_id=str(uuid.uuid4()), round=1, code_version=CODE, workflow="hold:ship.send",
-            case_id=eid, reason="test", read_at=T0,
-            snapshot=Snapshot(values={input_key("hold:ship.send", eid): {"effect_id": eid, "args": {"id": "s-1"}},
-                                      **values}, absent=list(absent)), models={})
+            protocol=1,
+            invocation_id=str(uuid.uuid4()),
+            round=1,
+            code_version=CODE,
+            workflow="hold:ship.send",
+            case_id=eid,
+            reason="test",
+            read_at=T0,
+            snapshot=Snapshot(
+                values={input_key("hold:ship.send", eid): {"effect_id": eid, "args": {"id": "s-1"}}, **values},
+                absent=list(absent),
+            ),
+            models={},
+        )
         res = handle_invoke(ep, req)
         assert verify_invoke(ep.manifest(), req, res) == []
         return res
@@ -673,6 +718,7 @@ def test_unresolvable_annotations_fail_at_startup() -> None:
             x: int
 
         async def root(ctx: Ctx, inp: Local) -> Any: ...
+
         return root
 
     with pytest.raises(UsageError, match="annotations"):
@@ -781,8 +827,9 @@ def test_calls_and_approvals_in_a_step_are_its_own() -> None:
     assert [(a.scope, a.fingerprint) for a in res.approvals] == list(zip(scopes, approvals, strict=True))
     answered = {result_key(fp): {"result": {"outcome": "approved"}, "error": None} for fp in approvals}
     calls = [call_fingerprint("w", "c1", model_request("same", model_version="m1"), s) for s in scopes]
-    res = invoke(ep, values=answered, absent=[*(sealed_key("w", "c1", s) for s in scopes),
-                                              *(result_key(fp) for fp in calls)])
+    res = invoke(
+        ep, values=answered, absent=[*(sealed_key("w", "c1", s) for s in scopes), *(result_key(fp) for fp in calls)]
+    )
     assert sorted(c.fingerprint for c in res.calls) == sorted(calls) and len(set(calls)) == 2
 
 
@@ -792,8 +839,7 @@ def test_first_returns_the_earliest_resolved_wait_and_its_seal() -> None:
     wait would return it, without reading the waits."""
 
     async def root(ctx: Ctx, inp: Any) -> Any:
-        i, v = await ctx.first(ctx.approval("ok", show={"n": 1}), ctx.child("kid", "k", output=Ref),
-                               name="pick")
+        i, v = await ctx.first(ctx.approval("ok", show={"n": 1}), ctx.child("kid", "k", output=Ref), name="pick")
         return [i, v.outcome if i == 0 else v.ref]
 
     ep = build(root)
@@ -804,7 +850,10 @@ def test_first_returns_the_earliest_resolved_wait_and_its_seal() -> None:
     res = invoke(ep, absent=[seal, result_key(fp), child])
     assert res.status == "pending" and set(res.suspended_on) == {result_key(fp), child}
     assert {r.key: r.scope for r in res.reads if r.key in (seal, result_key(fp), child)} == {
-        seal: scope, result_key(fp): scope, child: scope}
+        seal: scope,
+        result_key(fp): scope,
+        child: scope,
+    }
     assert [c.scope for c in res.children] == [scope]
 
     done = {"status": "done", "output": {"ref": "r1"}, "error": None, "input": None}
@@ -844,6 +893,7 @@ def test_keyed_model_call_is_identified_by_its_key() -> None:
     def root_for(prompt: str) -> Any:
         async def root(ctx: Ctx, inp: Any) -> Any:
             return await ctx.model(prompt, key="summary")
+
         return root
 
     fp = keyed_call_fingerprint("w", "c1", "summary")
@@ -890,6 +940,7 @@ def test_each_runs_iterations_inline_and_resumes_after_the_newest_seal() -> None
     """Every iteration without a seal runs in the case's run and ends as a scope.
     A later run reads seals from the last item down and starts after the first
     it finds, with the state it holds."""
+
     async def root(ctx: Ctx, inp: Any) -> Any:
         loop = ctx.each("turns", ["a", "b"], init=0)
         async for it in loop:
@@ -903,10 +954,16 @@ def test_each_runs_iterations_inline_and_resumes_after_the_newest_seal() -> None
     res = invoke(ep, absent=[k0, k1])
     assert (res.status, res.output) == ("done", 3)
     d0, d1 = res.scopes_done
-    assert (d0.scope, d0.output, d0.input) == ("each:turns:0", 1, {"chain": _chain("a"), "prev": None,
-                                                                   "seed": _chain()})
-    assert (d1.scope, d1.output, d1.input) == ("each:turns:1", 3, {"chain": _chain("a", "b"), "prev": "each:turns:0",
-                                                                   "seed": _chain()})
+    assert (d0.scope, d0.output, d0.input) == (
+        "each:turns:0",
+        1,
+        {"chain": _chain("a"), "prev": None, "seed": _chain()},
+    )
+    assert (d1.scope, d1.output, d1.input) == (
+        "each:turns:1",
+        3,
+        {"chain": _chain("a", "b"), "prev": "each:turns:0", "seed": _chain()},
+    )
     res = invoke(ep, values={k0: {"status": "done", "output": 5, "input": d0.input}}, absent=[k1])
     assert res.output == 7 and [d.scope for d in res.scopes_done] == ["each:turns:1"]
     res = invoke(ep, values={k1: {"status": "done", "output": 9, "input": d1.input}})
@@ -928,6 +985,7 @@ def test_each_with_changed_items_raises() -> None:
 def test_each_tags_reads_with_their_iteration() -> None:
     """What the loop body reads is the iteration's. What code outside the loop
     reads is the body's, so it never counts against an iteration's seal."""
+
     async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.read(THINGS, "outer")
         loop = ctx.each("turns", list(ctx.events("msg")), init=0)
@@ -939,9 +997,13 @@ def test_each_tags_reads_with_their_iteration() -> None:
         return loop.state
 
     k0, k1 = sealed_key("w", "c1", "each:turns:0"), sealed_key("w", "c1", "each:turns:1")
-    values = {row_key("s.things", "outer", "a"): 0, row_key("s.things", "outer", "b"): 0,
-              events_key("w", "c1", "msg"): ["k1", "k2"], row_key("s.things", "k2", "a"): 4,
-              k0: {"status": "done", "output": 3, "input": {"chain": _chain("k1"), "prev": None}}}
+    values = {
+        row_key("s.things", "outer", "a"): 0,
+        row_key("s.things", "outer", "b"): 0,
+        events_key("w", "c1", "msg"): ["k1", "k2"],
+        row_key("s.things", "k2", "a"): 4,
+        k0: {"status": "done", "output": 3, "input": {"chain": _chain("k1"), "prev": None}},
+    }
     res = invoke(_looping(root), values=values, absent=[k1])
     assert (res.status, res.output) == ("done", 7)
     scopes = {r.key: r.scope for r in res.reads}
@@ -974,6 +1036,7 @@ def test_each_name_reached_twice_fails() -> None:
 def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> None:
     """Over `ctx.events`, a run reads the loop's checkpoint and only the
     events after the newest sealed iteration, never the whole list."""
+
     async def root(ctx: Ctx, inp: Any) -> Any:
         loop = ctx.each("turns", ctx.events("msg"), init=0)
         async for it in loop:
@@ -981,8 +1044,11 @@ def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> N
         return loop.state
 
     ep = _looping(root)
-    cp, tail0, tail1 = (checkpoint_key("w", "c1", "each:turns"), events_since_key("w", "c1", "msg", 0),
-                        events_since_key("w", "c1", "msg", 1))
+    cp, tail0, tail1 = (
+        checkpoint_key("w", "c1", "each:turns"),
+        events_since_key("w", "c1", "msg", 0),
+        events_since_key("w", "c1", "msg", 1),
+    )
     assert invoke(ep).missing == [cp]
     assert invoke(ep, absent=[cp]).missing == [tail0]
     res = invoke(ep, absent=[cp], values={tail0: ["a", "bb"]})
@@ -993,8 +1059,10 @@ def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> N
     sealed = {"status": "done", "index": 0, "output": 1, "input": d0.input}
     res = invoke(ep, values={cp: sealed, tail1: ["bb", "ccc"]})
     assert (res.status, res.output) == ("done", 14)
-    assert [d.input for d in res.scopes_done] == [d1.input, {"chain": _chain("a", "bb", "ccc"),
-                                                              "prev": "each:turns:1", "seed": _chain()}]
+    assert [d.input for d in res.scopes_done] == [
+        d1.input,
+        {"chain": _chain("a", "bb", "ccc"), "prev": "each:turns:1", "seed": _chain()},
+    ]
     scopes = {r.key: r.scope for r in res.reads}
     assert scopes == {input_key("w", "c1"): None, cp: "each:turns:1", tail1: None}
     res = invoke(ep, values={cp: {**sealed, "input": {**d0.input, "seed": "other"}}, tail1: []})
@@ -1058,7 +1126,8 @@ def test_loop_runs_until_stop_and_resumes_after_its_checkpoint() -> None:
     assert [(d.scope, d.output, d.input) for d in res.scopes_done] == [
         ("loop:pages:0", {"state": 1, "stop": False}, {"seed": _chain(), "prev": None}),
         ("loop:pages:1", {"state": 3, "stop": False}, {"seed": _chain(), "prev": "loop:pages:0"}),
-        ("loop:pages:2", {"state": 6, "stop": True}, {"seed": _chain(), "prev": "loop:pages:1"})]
+        ("loop:pages:2", {"state": 6, "stop": True}, {"seed": _chain(), "prev": "loop:pages:1"}),
+    ]
     assert {r.key: r.scope for r in res.reads}[cp] == "loop:pages:0"
     d0 = res.scopes_done[0]
     sealed = {"status": "done", "index": 0, "output": {"state": 10, "stop": False}, "input": d0.input}
@@ -1070,8 +1139,12 @@ def test_loop_runs_until_stop_and_resumes_after_its_checkpoint() -> None:
 
 def test_a_stopped_loop_runs_no_iteration() -> None:
     cp = checkpoint_key("w", "c1", "loop:pages")
-    stopped = {"status": "done", "index": 4, "output": {"state": 9, "stop": True},
-               "input": {"seed": _chain(), "prev": "loop:pages:3"}}
+    stopped = {
+        "status": "done",
+        "index": 4,
+        "output": {"state": 9, "stop": True},
+        "input": {"seed": _chain(), "prev": "loop:pages:3"},
+    }
     res = invoke(_paging(2), values={cp: stopped})
     assert (res.status, res.output, res.scopes_done) == ("done", 9, [])
     assert {r.key: r.scope for r in res.reads}[cp] is None
@@ -1079,16 +1152,24 @@ def test_a_stopped_loop_runs_no_iteration() -> None:
 
 def test_loop_with_changed_input_raises() -> None:
     cp = checkpoint_key("w", "c1", "loop:pages")
-    sealed = {"status": "done", "index": 0, "output": {"state": 1, "stop": False},
-              "input": {"seed": "other", "prev": None}}
+    sealed = {
+        "status": "done",
+        "index": 0,
+        "output": {"state": 1, "stop": False},
+        "input": {"seed": "other", "prev": None},
+    }
     res = invoke(_paging(2), values={cp: sealed, **_page_rows(3)})
     assert res.status == "failed" and res.error.type == "StepInputChangedError"
 
 
 def test_a_voided_loop_runs_afresh_under_its_next_generation() -> None:
     cp0, cp1 = checkpoint_key("w", "c1", "loop:pages"), checkpoint_key("w", "c1", "loop:pages~1")
-    voided = {"status": "voided", "index": 1, "output": {"state": 3, "stop": False},
-              "input": {"seed": _chain(), "prev": "loop:pages:0"}}
+    voided = {
+        "status": "voided",
+        "index": 1,
+        "output": {"state": 3, "stop": False},
+        "input": {"seed": _chain(), "prev": "loop:pages:0"},
+    }
     res = invoke(_paging(0), values={cp0: voided, **_page_rows(1)}, absent=[cp1])
     assert (res.status, res.output, [d.scope for d in res.scopes_done]) == ("done", 1, ["loop:pages~1:0"])
 
@@ -1190,6 +1271,7 @@ def test_tool_timeout_races_its_answer() -> None:
 def test_iteration_waiting_outside_the_loop_records_what_it_read() -> None:
     """A run that waits before it reaches its loop records what it read, as the
     body's, so the key appearing runs it again."""
+
     async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.get(THINGS, "gate")
         loop = ctx.each("turns", ["k1"], init=0)
@@ -1249,8 +1331,10 @@ def test_undo_declares_one_undo_at_a_time_newest_first() -> None:
     ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
     k = "undoable:w/c1"
     assert invoke(ep, absent=[k]).output == "undone"
-    entries = [{"effect_id": "a" * 32, "action": "act.book", "args": {"id": "b", "n": 1}, "result": {"n": 7}},
-               {"effect_id": "b" * 32, "action": "act.book", "args": {"id": "a", "n": 1}, "result": {"n": 8}}]
+    entries = [
+        {"effect_id": "a" * 32, "action": "act.book", "args": {"id": "b", "n": 1}, "result": {"n": 7}},
+        {"effect_id": "b" * 32, "action": "act.book", "args": {"id": "a", "n": 1}, "result": {"n": 8}},
+    ]
     args = {"id": "b", "n": 7}
     eid = effect_id("act.cancel", effect_key(["id"], args, "a" * 32), args)
     first = invoke(ep, values={k: entries}, absent=[outcome_key(eid)])
@@ -1307,14 +1391,24 @@ def test_changes_lint() -> None:
     ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
     paid = row_key("s.payments", "o1", "refunded_cents")
     res = invoke(ep, values={input_key("w", "c1"): {"in_step": False, "order": "o1"}, paid: 0})
-    assert res.status == "failed" and res.error.message == "reads refunded_cents that act.refund changes: " \
-                                                           "decide inside a step"
-    other = invoke(ep, values={input_key("w", "c1"): {"in_step": False, "order": "o2"},
-                               row_key("s.payments", "o2", "refunded_cents"): 0})
+    assert (
+        res.status == "failed"
+        and res.error.message == "reads refunded_cents that act.refund changes: decide inside a step"
+    )
+    other = invoke(
+        ep,
+        values={
+            input_key("w", "c1"): {"in_step": False, "order": "o2"},
+            row_key("s.payments", "o2", "refunded_cents"): 0,
+        },
+    )
     assert other.status == "done"  # Another row: no lint.
 
-    inside = invoke(ep, values={input_key("w", "c1"): {"in_step": True}, paid: 0},
-                    absent=[sealed_key("w", "c1", step_scope(decide, ["o1"]))])
+    inside = invoke(
+        ep,
+        values={input_key("w", "c1"): {"in_step": True}, paid: 0},
+        absent=[sealed_key("w", "c1", step_scope(decide, ["o1"]))],
+    )
     assert inside.status == "done"  # The same read inside a step passes.
 
 
@@ -1388,5 +1482,6 @@ def test_step_identity_ignores_defaults() -> None:
     async def ship(ctx: Ctx, s: Any) -> str:
         return "ok"
 
-    assert step_scope(ship, [ShipV1(order_id="o1", to=Address(city="Oslo"))]) == \
-        step_scope(ship, [ShipV2(order_id="o1", to=Address(city="Oslo"))])
+    assert step_scope(ship, [ShipV1(order_id="o1", to=Address(city="Oslo"))]) == step_scope(
+        ship, [ShipV2(order_id="o1", to=Address(city="Oslo"))]
+    )

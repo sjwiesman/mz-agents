@@ -41,8 +41,16 @@ class _NoLock:
 _NO_LOCK = _NoLock()
 
 
-async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, owner: str | None, *,
-                  error: str | None = None, result: Any = None, at: int | None = None) -> int:
+async def _outbox(
+    conn: psycopg.AsyncConnection,
+    eff: dict,
+    state: str,
+    owner: str | None,
+    *,
+    error: str | None = None,
+    result: Any = None,
+    at: int | None = None,
+) -> int:
     """Writes one outbox row stamped `at`, by default the logical time now, and returns the stamp. Pass `at`
     inside a write transaction, which cannot read the time."""
     if at is None:
@@ -50,8 +58,19 @@ async def _outbox(conn: psycopg.AsyncConnection, eff: dict, state: str, owner: s
     await conn.execute(
         "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, result, compensates, owner, at) "
         "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::text::mz_timestamp)",
-        [eff["workflow"], eff["effect_id"], eff["action"], eff["key"], wire.dumps(eff["args"]), state, error,
-         None if result is None else wire.dumps(result), eff.get("compensates"), owner, str(at)],
+        [
+            eff["workflow"],
+            eff["effect_id"],
+            eff["action"],
+            eff["key"],
+            wire.dumps(eff["args"]),
+            state,
+            error,
+            None if result is None else wire.dumps(result),
+            eff.get("compensates"),
+            owner,
+            str(at),
+        ],
     )
     return at
 
@@ -63,16 +82,23 @@ async def _confirm(conn: psycopg.AsyncConnection, eff: dict, result: Any, owner:
     if eff.get("compensates"):
         cur = await conn.execute(
             "SELECT workflow, effect_id, action, key, args::text, result::text FROM effect_state "
-            "WHERE effect_id = %s AND state NOT IN ('released', 'compensated')", [eff["compensates"]])
+            "WHERE effect_id = %s AND state NOT IN ('released', 'compensated')",
+            [eff["compensates"]],
+        )
         target = await cur.fetchone()
     at = await logical_now(conn)
     async with conn.transaction():
         await _outbox(conn, eff, "confirmed", owner, result=result, at=at)
         if target is not None:
             workflow, effect_id, action, key, args, original = target
-            await _outbox(conn, {"workflow": workflow, "effect_id": effect_id, "action": action, "key": key,
-                                 "args": wire.loads(args)},
-                          "compensated", owner, result=None if original is None else wire.loads(original), at=at)
+            await _outbox(
+                conn,
+                {"workflow": workflow, "effect_id": effect_id, "action": action, "key": key, "args": wire.loads(args)},
+                "compensated",
+                owner,
+                result=None if original is None else wire.loads(original),
+                at=at,
+            )
 
 
 # After releasing a reservation that another runtime's reservation contended, a runtime waits before its key
@@ -85,14 +111,22 @@ CONTENTION_CAP = 8.0
 # Each query is a lookup in one index, which Materialize answers without building a dataflow.
 _ADMISSIBLE_SQL = "SELECT 1 FROM admissible WHERE effect_id = %s"
 _HOLDERS_SQL = "SELECT effect_id, owner, state FROM key_holders WHERE action = %s AND key = %s"
-_ELIGIBLE_SQL = "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE action = %s AND key = %s"
+_ELIGIBLE_SQL = (
+    "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE action = %s AND key = %s"
+)
 _ATTEMPTS_SQL = "SELECT at::text FROM outbox WHERE effect_id = %s AND state = 'attempting'"
 
 
 def _effect(row: tuple) -> dict:
     effect_id, action, key, args_text, workflow, compensates = row
-    return {"effect_id": effect_id, "action": action, "key": key, "args": wire.loads(args_text),
-            "workflow": workflow, "compensates": compensates}
+    return {
+        "effect_id": effect_id,
+        "action": action,
+        "key": key,
+        "args": wire.loads(args_text),
+        "workflow": workflow,
+        "compensates": compensates,
+    }
 
 
 class Effects:
@@ -139,8 +173,7 @@ class Effects:
                 s.set_attribute("mz_agents.admitted", admissible and not others)
                 if not admissible or others:
                     await _outbox(conn, eff, "released", self.owner)
-                    why = ("another reservation or holder of its key" if admissible
-                           else "invalidated before admission")
+                    why = "another reservation or holder of its key" if admissible else "invalidated before admission"
                     log.info("effect %s %s released: %s", eff["action"], eff["key"], why)
         k = (eff["action"], eff["key"])
         rivals = [owner or "" for state, owner in others if state == "admitted"]
@@ -162,8 +195,11 @@ class Effects:
         cur = await conn.execute(_ADMISSIBLE_SQL, [eff["effect_id"]])
         admissible = await cur.fetchone() is not None
         cur = await conn.execute(_HOLDERS_SQL, [eff["action"], eff["key"]])
-        others = {(state, owner) for effect_id, owner, state in await cur.fetchall()
-                  if (effect_id, owner) != (eff["effect_id"], self.owner)}
+        others = {
+            (state, owner)
+            for effect_id, owner, state in await cur.fetchall()
+            if (effect_id, owner) != (eff["effect_id"], self.owner)
+        }
         return admissible, others
 
     async def execute(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
@@ -198,13 +234,19 @@ class Effects:
             attempt += 1
             at = await _outbox(conn, eff, "attempting", self.owner)
             first = at if first is None else first
-            with span("act", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"],
-                      attempt=attempt) as s:
+            with span("act", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"], attempt=attempt) as s:
                 try:
-                    res = await client.act(ActRequest(protocol=PROTOCOL_VERSION, workflow=eff["workflow"],
-                                                      action=eff["action"], effect_id=eff["effect_id"],
-                                                      idempotency_key=eff["effect_id"], args=eff["args"],
-                                                      attempt=attempt))
+                    res = await client.act(
+                        ActRequest(
+                            protocol=PROTOCOL_VERSION,
+                            workflow=eff["workflow"],
+                            action=eff["action"],
+                            effect_id=eff["effect_id"],
+                            idempotency_key=eff["effect_id"],
+                            args=eff["args"],
+                            attempt=attempt,
+                        )
+                    )
                     if isinstance(res, Ok):
                         s.set_attribute("mz_agents.outcome", "ok")
                         await _confirm(conn, eff, res.result, self.owner)
@@ -224,15 +266,18 @@ class Effects:
         Every `admitted` or `attempting` effect is adopted, whichever runtime wrote it: a starting runtime
         assumes the runtimes before it have stopped. A failure on one effect is logged and does not stop the
         others."""
-        await self._adopt("SELECT effect_id, action, key, args::text, workflow, compensates, state, owner "
-                          "FROM effect_state WHERE state IN ('admitted', 'attempting')")
+        await self._adopt(
+            "SELECT effect_id, action, key, args::text, workflow, compensates, state, owner "
+            "FROM effect_state WHERE state IN ('admitted', 'attempting')"
+        )
 
     async def sweep(self) -> None:
         """Adopts the effects in `stuck_effects` that no task of this runtime is working on, as `recover`
         does. Call it periodically: it finishes an effect whose task failed after reserving or attempting,
         and one whose runtime stopped, without waiting for a restart."""
-        await self._adopt("SELECT effect_id, action, key, args::text, workflow, compensates, state, owner "
-                          "FROM stuck_effects")
+        await self._adopt(
+            "SELECT effect_id, action, key, args::text, workflow, compensates, state, owner FROM stuck_effects"
+        )
 
     async def _adopt(self, query: str) -> None:
         async with self.pool.connection() as conn:
@@ -246,8 +291,9 @@ class Effects:
                 try:
                     await self._recover_one(conn, eff, state, owner)
                 except Exception:  # one effect must not stop the others
-                    log.exception("could not recover effect %s %s; stuck_effects will show it",
-                                  eff["action"], eff["key"])
+                    log.exception(
+                        "could not recover effect %s %s; stuck_effects will show it", eff["action"], eff["key"]
+                    )
                 finally:
                     self._live.discard(eff["effect_id"])
 

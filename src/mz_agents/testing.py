@@ -106,7 +106,6 @@ __all__ = [
 ]
 
 
-
 def _url_for(url: str, db: str) -> str:
     return re.sub(r"/[^/?]*(\?|$)", f"/{db}\\1", url, count=1)
 
@@ -125,8 +124,11 @@ class Table:
         data = to_json(row)
         cols = [c for c in data if c == self.view.key or c in self.view.columns]
         vals = [row_id_text(data[c]) if c == self.view.key else Jsonb(data[c]) for c in cols]
-        self.sim._sql(f"INSERT INTO {relation(self.view.relation)} ({', '.join(ident(c) for c in cols)}) "
-                      f"VALUES ({', '.join(['%s'] * len(cols))})", vals)
+        self.sim._sql(
+            f"INSERT INTO {relation(self.view.relation)} ({', '.join(ident(c) for c in cols)}) "
+            f"VALUES ({', '.join(['%s'] * len(cols))})",
+            vals,
+        )
 
     def update(self, key: Any, **fields: Any) -> None:
         """Sets `fields` on the row with this key (any key, for a single-row view)."""
@@ -144,8 +146,9 @@ class Table:
         if self.view.key is None:
             self.sim._sql(f"DELETE FROM {relation(self.view.relation)}")
         else:
-            self.sim._sql(f"DELETE FROM {relation(self.view.relation)} WHERE {ident(self.view.key)} = %s",
-                          [row_id_text(key)])
+            self.sim._sql(
+                f"DELETE FROM {relation(self.view.relation)} WHERE {ident(self.view.key)} = %s", [row_id_text(key)]
+            )
 
 
 class ModelScript:
@@ -292,12 +295,14 @@ def _succeed(apply: Callable[[Any], Any] | None) -> Callable[[Any, str], Any]:
             result = apply(args)
             if inspect.isawaitable(result):
                 await result
+
     return body
 
 
 def _raise(error: Exception) -> Callable[[Any, str], Any]:
     def body(args: Any, idempotency_key: str) -> None:
         raise error
+
     return body
 
 
@@ -336,8 +341,9 @@ class _FaultTransport(httpx.AsyncBaseTransport):
             await (await inner.handle_async_request(request)).aread()
         if fault.timeout:
             raise httpx.ReadTimeout("injected timeout", request=request)
-        return httpx.Response(fault.status or 503, json={"error": {"type": "Injected", "message": "injected"}},
-                              request=request)
+        return httpx.Response(
+            fault.status or 503, json={"error": {"type": "Injected", "message": "injected"}}, request=request
+        )
 
 
 class Simulation:
@@ -375,10 +381,21 @@ class Simulation:
     during a rolling deploy.
     """
 
-    def __init__(self, *workflows: Workflow, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
-                 views: Sequence[View] = (), url: str | None = None, time_scale: float = 600.0, model_aliases: Sequence[str] = ("default",),
-                 maintenance_every: timedelta | None = None, retention: timedelta = DEFAULT_RETENTION,
-                 max_rounds: int = 8, runtimes: int = 1, eager_calls: int = 4) -> None:
+    def __init__(
+        self,
+        *workflows: Workflow,
+        actions: Sequence[Action] = (),
+        tools: Sequence[Tool] = (),
+        views: Sequence[View] = (),
+        url: str | None = None,
+        time_scale: float = 600.0,
+        model_aliases: Sequence[str] = ("default",),
+        maintenance_every: timedelta | None = None,
+        retention: timedelta = DEFAULT_RETENTION,
+        max_rounds: int = 8,
+        runtimes: int = 1,
+        eager_calls: int = 4,
+    ) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
         self.time_scale = time_scale
@@ -420,14 +437,22 @@ class Simulation:
         self._start_runtime()
 
     def _start_runtime(self) -> None:
-        self.runtimes = [Runtime(RuntimeConfig(
-            url=self.url, maintenance_every=self._maintenance_every, retention=self._retention,
-            max_rounds=self._max_rounds,
-            eager_calls=self._eager_calls,
-            sweep=timedelta(minutes=1) / self.time_scale, error_retry=timedelta(minutes=5) / self.time_scale,
-            endpoints=[EndpointClient(f"http://{host}", transport=self._transport) for host in self._endpoints],
-            models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
-        )) for _ in range(self._runtime_count)]
+        self.runtimes = [
+            Runtime(
+                RuntimeConfig(
+                    url=self.url,
+                    maintenance_every=self._maintenance_every,
+                    retention=self._retention,
+                    max_rounds=self._max_rounds,
+                    eager_calls=self._eager_calls,
+                    sweep=timedelta(minutes=1) / self.time_scale,
+                    error_retry=timedelta(minutes=5) / self.time_scale,
+                    endpoints=[EndpointClient(f"http://{host}", transport=self._transport) for host in self._endpoints],
+                    models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
+                )
+            )
+            for _ in range(self._runtime_count)
+        ]
         self.runtime = self.runtimes[0]
         self._tasks: list[asyncio.Task] = asyncio.run_coroutine_threadsafe(self._spawn(), self._loop).result()
         deadline = time.monotonic() + 30
@@ -437,8 +462,14 @@ class Simulation:
                 raise TimeoutError("the runtime did not start")
             time.sleep(0.05)
 
-    def _serve(self, workflows: Sequence[Workflow], actions: Sequence[Action], tools: Sequence[Tool],
-               views: Sequence[View], code_version: str) -> Endpoint:
+    def _serve(
+        self,
+        workflows: Sequence[Workflow],
+        actions: Sequence[Action],
+        tools: Sequence[Tool],
+        views: Sequence[View],
+        code_version: str,
+    ) -> Endpoint:
         """An endpoint of `workflows` at `code_version`, routed by the transport.
         Its tools and actions are copies whose bodies are the scripts, which
         every code version shares by name."""
@@ -449,15 +480,23 @@ class Simulation:
         tool_copies = [t.with_body(self._tools[t.name]._run) for t in tools]
         action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
         with scaled(self._factor):
-            endpoint = Endpoint(list(workflows), actions=action_copies, tools=tool_copies, views=views,
-                                code_version=code_version)
+            endpoint = Endpoint(
+                list(workflows), actions=action_copies, tools=tool_copies, views=views, code_version=code_version
+            )
         host = "sim" if not self._endpoints else f"sim-{code_version}"
         self._endpoints[host] = endpoint
         self._transport.inners[host] = httpx.ASGITransport(app=endpoint.app())
         return endpoint
 
-    def deploy(self, *workflows: Workflow, code_version: str, actions: Sequence[Action] = (),
-               tools: Sequence[Tool] = (), views: Sequence[View] = (), replace: bool = False) -> None:
+    def deploy(
+        self,
+        *workflows: Workflow,
+        code_version: str,
+        actions: Sequence[Action] = (),
+        tools: Sequence[Tool] = (),
+        views: Sequence[View] = (),
+        replace: bool = False,
+    ) -> None:
         """Serves `workflows` at `code_version` beside the code already served, as
         a second endpoint process would, then redeploys the engine and restarts
         the runtime. Its actions and tools share the scripts of those already
@@ -518,8 +557,16 @@ class Simulation:
             self._client = Client(self.url)
         return self._client
 
-    def rollout(self, workflow: Workflow | str, to: str, *, plan: bool = False, canary_percent: int = 0,
-                drain: bool = False, force: bool = False) -> RolloutPlan | None:
+    def rollout(
+        self,
+        workflow: Workflow | str,
+        to: str,
+        *,
+        plan: bool = False,
+        canary_percent: int = 0,
+        drain: bool = False,
+        force: bool = False,
+    ) -> RolloutPlan | None:
         """Moves the open cases of `workflow` to the code version `to` that this
         Simulation serves, as `Client.rollout` does with its endpoint. Settle
         afterwards to let the moved cases re-run.
@@ -541,10 +588,25 @@ class Simulation:
                 models = {alias: "sim" for alias in self._model_aliases}
                 try:
                     if plan:
-                        return await plan_rollout(conn, endpoint, name_of(workflow), to,
-                                                  canary_percent=canary_percent, drain=drain, models=models)
-                    return await apply_rollout(conn, endpoint, name_of(workflow), to, canary_percent=canary_percent,
-                                               drain=drain, force=force, models=models)
+                        return await plan_rollout(
+                            conn,
+                            endpoint,
+                            name_of(workflow),
+                            to,
+                            canary_percent=canary_percent,
+                            drain=drain,
+                            models=models,
+                        )
+                    return await apply_rollout(
+                        conn,
+                        endpoint,
+                        name_of(workflow),
+                        to,
+                        canary_percent=canary_percent,
+                        drain=drain,
+                        force=force,
+                        models=models,
+                    )
                 finally:
                     await conn.close()
                     await endpoint.close()
@@ -559,8 +621,9 @@ class Simulation:
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
         self._start_runtime()
 
-    def fail_requests(self, path: str, *, status: int = 503, timeout: bool = False, after_running: bool = False,
-                      times: int = 1) -> None:
+    def fail_requests(
+        self, path: str, *, status: int = 503, timeout: bool = False, after_running: bool = False, times: int = 1
+    ) -> None:
         """Makes the next `times` runtime requests to `path` (`/invoke`, `/tool`,
         `/act`) fail: with HTTP `status`, or with a timeout when `timeout` is set.
         With `after_running`, the endpoint handles the request first and only the
@@ -582,9 +645,11 @@ class Simulation:
                 for c in v.columns:
                     if c != v.key and c not in prior.columns:
                         self.conn.execute(f"ALTER TABLE {relation(v.relation)} ADD COLUMN {ident(c)} jsonb")
-                self._views[v.relation] = ViewDecl(relation=v.relation, key=v.key,
-                                                   columns=prior.columns + [c for c in v.columns
-                                                                            if c not in prior.columns])
+                self._views[v.relation] = ViewDecl(
+                    relation=v.relation,
+                    key=v.key,
+                    columns=prior.columns + [c for c in v.columns if c not in prior.columns],
+                )
                 continue
             if "." in v.relation:
                 self.conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(v.relation.split('.')[0])}")
@@ -629,9 +694,11 @@ class Simulation:
             assert sim.start(napper, "n-1").result(timedelta(seconds=10)).output == "rested"
         """
         check_case_id(case_id)
-        self._sql("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', %s, "
-                  "%s::text::mz_timestamp)",
-                  [name_of(workflow), case_id, None if input is None else Jsonb(to_json(input)), str(self._now())])
+        self._sql(
+            "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', %s, "
+            "%s::text::mz_timestamp)",
+            [name_of(workflow), case_id, None if input is None else Jsonb(to_json(input)), str(self._now())],
+        )
         return CaseHandle(name_of(workflow), case_id, self)
 
     def case(self, workflow: Workflow | str, case_id: str) -> CaseHandle:
@@ -643,8 +710,10 @@ class Simulation:
         """Cancels a case, however it was started and whether or not it has
         finished (as Client.cancel)."""
         check_case_id(case_id)
-        self._sql("INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'cancel', %s::text::mz_timestamp)",
-                  [name_of(workflow), case_id, str(self._now())])
+        self._sql(
+            "INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'cancel', %s::text::mz_timestamp)",
+            [name_of(workflow), case_id, str(self._now())],
+        )
 
     def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
         """Where a case stands and what it waits for (as Client.describe). Settle first to describe a
@@ -653,9 +722,11 @@ class Simulation:
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event to a case (as Client.send)."""
-        self._sql("INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', %s, %s, "
-                  "%s::text::mz_timestamp)",
-                  [name_of(workflow), case_id, name, Jsonb(to_json(payload)), str(self._now())])
+        self._sql(
+            "INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', %s, %s, "
+            "%s::text::mz_timestamp)",
+            [name_of(workflow), case_id, name, Jsonb(to_json(payload)), str(self._now())],
+        )
 
     def tool(self, tool: Tool) -> ToolScript:
         """The script of a served tool."""
@@ -693,8 +764,11 @@ class Simulation:
             time.sleep(0.05)
 
     def _now(self) -> int:
-        return int(self._query(
-            "SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true")[0][0])
+        return int(
+            self._query(
+                "SELECT mz_now()::text::bigint FROM (SELECT 1 FROM runs LIMIT 0) RIGHT JOIN (SELECT 1) ON true"
+            )[0][0]
+        )
 
     async def _caught_up(self, t: int) -> bool:
         return all(w.frontier > t for r in self.runtimes for w in r.watchers)
@@ -715,8 +789,10 @@ class Simulation:
 
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
         """How the case ended, or None while it is still running (as Client.result)."""
-        rows = self._query("SELECT status, output, error FROM case_results WHERE workflow = %s AND case_id = %s",
-                           [name_of(workflow), case_id])
+        rows = self._query(
+            "SELECT status, output, error FROM case_results WHERE workflow = %s AND case_id = %s",
+            [name_of(workflow), case_id],
+        )
         return CaseResult(*rows[0]) if rows else None
 
     def _await_result(self, workflow: str, case_id: str, timeout: timedelta | None) -> CaseResult:
@@ -732,8 +808,15 @@ class Simulation:
                 return res
             time.sleep(0.02)
 
-    def output(self, workflow: Workflow | str, case_id: str, step: StepFn[Any] | None = None, *args: Any,
-               key: Any = None, scope: str | None = None) -> Any:
+    def output(
+        self,
+        workflow: Workflow | str,
+        case_id: str,
+        step: StepFn[Any] | None = None,
+        *args: Any,
+        key: Any = None,
+        scope: str | None = None,
+    ) -> Any:
         """What a case returned, as JSON, once it is sealed, else None. With
         `step`, what the step `ctx.step(step, *args, key=key)` of the case
         returned once its scope is sealed. With `scope`, the sealed output of
@@ -746,11 +829,15 @@ class Simulation:
         if step is not None:
             scope = step_scope(step, args, key)
         if scope is None:
-            rows = self._query("SELECT output FROM finished WHERE workflow = %s AND case_id = %s",
-                               [name_of(workflow), case_id])
+            rows = self._query(
+                "SELECT output FROM finished WHERE workflow = %s AND case_id = %s", [name_of(workflow), case_id]
+            )
         else:
-            rows = self._query("SELECT output FROM seal_state WHERE workflow = %s AND case_id = %s AND scope = %s "
-                               "AND state = 'sealed'", [name_of(workflow), case_id, scope])
+            rows = self._query(
+                "SELECT output FROM seal_state WHERE workflow = %s AND case_id = %s AND scope = %s "
+                "AND state = 'sealed'",
+                [name_of(workflow), case_id, scope],
+            )
         return rows[0][0] if rows else None
 
     def approvals(self, queue: str | None = None) -> list[ApprovalRequest]:
@@ -760,27 +847,47 @@ class Simulation:
         rows = self._query(f"SELECT {APPROVAL_COLUMNS} FROM approvals{where} ORDER BY case_id, scope, name", params)
         return [approval_request(r) for r in rows]
 
-    def respond(self, approval: ApprovalRequest | str, outcome: Response, *, approver: str = "sim",
-                note: str | None = None, edited: Any = None, shown: Any = None) -> None:
+    def respond(
+        self,
+        approval: ApprovalRequest | str,
+        outcome: Response,
+        *,
+        approver: str = "sim",
+        note: str | None = None,
+        edited: Any = None,
+        shown: Any = None,
+    ) -> None:
         """Answers an approval request (as Client.respond, with approver "sim")."""
         check_response(outcome)
-        self._sql("INSERT INTO approval_responses (fingerprint, outcome, note, approver, shown, edited, at) "
-                  "VALUES (%s, %s, %s, %s, %s, %s, %s::text::mz_timestamp)",
-                  [fingerprint_of(approval), outcome, note, approver, Jsonb(to_json(shown)), Jsonb(to_json(edited)),
-                   str(self._now())])
+        self._sql(
+            "INSERT INTO approval_responses (fingerprint, outcome, note, approver, shown, edited, at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s::text::mz_timestamp)",
+            [
+                fingerprint_of(approval),
+                outcome,
+                note,
+                approver,
+                Jsonb(to_json(shown)),
+                Jsonb(to_json(edited)),
+                str(self._now()),
+            ],
+        )
 
     def effects(self, action: Action) -> list[dict]:
         """Every effect of `action` ever declared, with its status: emitted (wanted,
         not yet admitted), dropped (no longer wanted, never admitted), or its outbox
         state (admitted, attempting, confirmed, failed, unknown)."""
-        rows = self._query("""
+        rows = self._query(
+            """
             SELECT e.effect_id, e.args,
                    coalesce(s.state, CASE WHEN v.effect_id IS NOT NULL THEN 'emitted' ELSE 'dropped' END)
             FROM (SELECT DISTINCT ref AS effect_id, val -> 'args' AS args FROM intents
                   WHERE kind = 'effect' AND val ->> 'action' = %s) e
             LEFT JOIN effect_state s ON s.effect_id = e.effect_id AND s.state <> 'released'
             LEFT JOIN versions v ON v.effect_id = e.effect_id
-            ORDER BY e.effect_id""", [action.name])
+            ORDER BY e.effect_id""",
+            [action.name],
+        )
         return [{"effect_id": r[0], "args": r[1], "status": r[2]} for r in rows]
 
     def close(self) -> None:

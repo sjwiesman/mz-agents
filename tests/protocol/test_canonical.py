@@ -40,20 +40,25 @@ def test_structure_and_sorting() -> None:
 
 
 def test_string_escapes() -> None:
-    assert canonical("a\"b\\c\n\u0001\u007f€") == '"a\\"b\\\\c\\n\\u0001\u007f€"'
+    assert canonical('a"b\\c\n\u0001\u007f€') == '"a\\"b\\\\c\\n\\u0001\u007f€"'
 
 
-@pytest.mark.parametrize("bad", [Decimal("0.10000000000000000001"), float("nan"), float("inf"), 2**53 + 1, {1: "x"}, {1, 2}])
+@pytest.mark.parametrize(
+    "bad", [Decimal("0.10000000000000000001"), float("nan"), float("inf"), 2**53 + 1, {1: "x"}, {1, 2}]
+)
 def test_rejects(bad: object) -> None:
     with pytest.raises(CanonicalizationError):
         canonical(bad)
 
 
-@pytest.mark.parametrize("tag, doc, jcs", [
-    ("call", {}, '["call",1,{}]'),
-    ("effect", {}, '["effect",1,{}]'),
-    ("effect", {"b": [1.5, None], "a": "\u00e9"}, '["effect",1,{"a":"\u00e9","b":[1.5,null]}]'),
-])
+@pytest.mark.parametrize(
+    "tag, doc, jcs",
+    [
+        ("call", {}, '["call",1,{}]'),
+        ("effect", {}, '["effect",1,{}]'),
+        ("effect", {"b": [1.5, None], "a": "\u00e9"}, '["effect",1,{"a":"\u00e9","b":[1.5,null]}]'),
+    ],
+)
 def test_identity_hash_is_sha256_of_tagged_jcs(tag: str, doc: object, jcs: str) -> None:
     """An oracle independent of canonical(): the JCS text is written by hand."""
     assert identity_hash(tag, doc) == hashlib.sha256(jcs.encode()).hexdigest()[:32]

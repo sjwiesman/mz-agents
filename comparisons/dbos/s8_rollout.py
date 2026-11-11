@@ -111,6 +111,7 @@ async def poke_waiting_cases() -> int:
     """Run once by the operator after the rolling restart. Returns how many cases it poked."""
     waiting = await pending_approvals()
     for row in waiting:
-        await DBOS.send_async(row["workflow_id"], {"recheck": True}, APPROVAL_TOPIC,
-                              idempotency_key="recheck-gold-tier-limit")
+        await DBOS.send_async(
+            row["workflow_id"], {"recheck": True}, APPROVAL_TOPIC, idempotency_key="recheck-gold-tier-limit"
+        )
     return len(waiting)

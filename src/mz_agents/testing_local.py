@@ -248,18 +248,30 @@ def _endpoint_for(wf: Workflow, views: Sequence[View[Any]], keys: Sequence[Any])
     except UsageError:
         # Declarations elsewhere in the module that cannot share an endpoint: serve only what the run names.
         named = [k for k in keys if isinstance(k, Action)]
-        return Endpoint([wf], actions=[*named, *(a.undo for a in named if a.undo is not None)],
-                        tools=[k for k in keys if isinstance(k, Tool)],
-                        views=list(dict.fromkeys([*views, *cases[:1]])), code_version="local")
+        return Endpoint(
+            [wf],
+            actions=[*named, *(a.undo for a in named if a.undo is not None)],
+            tools=[k for k in keys if isinstance(k, Tool)],
+            views=list(dict.fromkeys([*views, *cases[:1]])),
+            code_version="local",
+        )
 
 
 class _Memory:
     """The keys of one in-memory case tree, answered from a LocalWorld and `answers`, and the cases of it
     that ran."""
 
-    def __init__(self, endpoint: Endpoint, world: LocalWorld, answers: Mapping[Any, Any],
-                 events: Mapping[str, Sequence[Any]], now: int, models: Sequence[str],
-                 root: tuple[str, str], effects_answered: bool) -> None:
+    def __init__(
+        self,
+        endpoint: Endpoint,
+        world: LocalWorld,
+        answers: Mapping[Any, Any],
+        events: Mapping[str, Sequence[Any]],
+        now: int,
+        models: Sequence[str],
+        root: tuple[str, str],
+        effects_answered: bool,
+    ) -> None:
         self.endpoint, self.world, self.now = endpoint, world, now
         self.answers = {_name(k): v for k, v in answers.items()}
         self.events = {n: to_json(list(v)) for n, v in events.items()}
@@ -373,11 +385,21 @@ class _Memory:
         for _ in range(MAX_ANSWERS):
             warm = self.warm.get(case, [])
             known = self.fetch(warm)
-            _, res = run_sync(invoke_rounds(
-                lambda req: handle_invoke(self.endpoint, req, self.stand_ins.get(case)), self.fetch,
-                workflow=workflow, case_id=case_id,
-                code_version=self.endpoint.code_version, reason="local", read_at=self.now, values=known,
-                absent=[k for k in warm if k not in known], models=self.models, max_rounds=MAX_ROUNDS))
+            _, res = run_sync(
+                invoke_rounds(
+                    lambda req: handle_invoke(self.endpoint, req, self.stand_ins.get(case)),
+                    self.fetch,
+                    workflow=workflow,
+                    case_id=case_id,
+                    code_version=self.endpoint.code_version,
+                    reason="local",
+                    read_at=self.now,
+                    values=known,
+                    absent=[k for k in warm if k not in known],
+                    models=self.models,
+                    max_rounds=MAX_ROUNDS,
+                )
+            )
             for r in res.reads:
                 if r.fire_at is not None:
                     self.timers.setdefault(r.key, r.fire_at)
@@ -419,8 +441,12 @@ class _Memory:
             self.inputs[ref] = child.input
             wf = self.endpoint.workflow(child.workflow)
             if wf is not None and child.workflow in self.answers:
-                self.sealed[ref] = {"status": "done", "output": to_json(self.answers[child.workflow]),
-                                    "error": None, "input": child.input}
+                self.sealed[ref] = {
+                    "status": "done",
+                    "output": to_json(self.answers[child.workflow]),
+                    "error": None,
+                    "input": child.input,
+                }
                 progressed = True
                 continue
             if wf is None:
@@ -431,8 +457,12 @@ class _Memory:
                 progressed = True
             elif out.status == "failed":
                 err = out.error
-                self.failed[ref] = {"status": "failed", "output": None, "input": child.input,
-                                    "error": None if err is None else f"{err.type}: {err.message}"}
+                self.failed[ref] = {
+                    "status": "failed",
+                    "output": None,
+                    "input": child.input,
+                    "error": None if err is None else f"{err.type}: {err.message}",
+                }
                 progressed = True
         if self.effects_answered:
             declared = {e.effect_id: e for e in res.effects}
@@ -461,8 +491,11 @@ class _Memory:
             ans = self.answers[req.tool]
             if _is_answer_fn(ans):
                 ans = ans(*(req.args if isinstance(req.args, list) else [req.args]))
-        val: dict[str, Any] = ({"result": None, "error": str(ans)} if isinstance(ans, Exception)
-                               else {"result": to_json(ans), "error": None})
+        val: dict[str, Any] = (
+            {"result": None, "error": str(ans)}
+            if isinstance(ans, Exception)
+            else {"result": to_json(ans), "error": None}
+        )
         if c.key is not None:
             val["digest"] = c.digest
         return val
@@ -497,8 +530,11 @@ class _Memory:
         for r in res.reads:
             if r.key.startswith("checkpoint:"):  # Every sealed iteration of the loop.
                 loop = parse_key(r.key).components[2]
-                todo += [sealed_key(*case, scope) for (wf, cid, scope) in self.seals
-                         if (wf, cid) == case and (it := loop_of(scope)) is not None and it[0] == loop]
+                todo += [
+                    sealed_key(*case, scope)
+                    for (wf, cid, scope) in self.seals
+                    if (wf, cid) == case and (it := loop_of(scope)) is not None and it[0] == loop
+                ]
         while todo:
             scope = parse_key(todo.pop()).components[2]
             seal = self.seals.get((*case, scope))
@@ -544,9 +580,18 @@ class _Memory:
                     continue
                 seen.add(e.effect_id)
                 a = self.endpoint.action(e.action)
-                out.append(LocalEffect(action=e.action, args=e.args if a is None else a.decode_args(e.args),
-                                       effect_id=e.effect_id, key=e.key, workflow=wf, case_id=case,
-                                       issue=e.issue, compensates=e.compensates))
+                out.append(
+                    LocalEffect(
+                        action=e.action,
+                        args=e.args if a is None else a.decode_args(e.args),
+                        effect_id=e.effect_id,
+                        key=e.key,
+                        workflow=wf,
+                        case_id=case,
+                        issue=e.issue,
+                        compensates=e.compensates,
+                    )
+                )
         return out
 
     def requests(self, root: tuple[str, str]) -> list[LocalRequest]:
@@ -566,16 +611,32 @@ class _Memory:
     def step_run(self, case: tuple[str, str]) -> StepRun:
         res = self.ran[case]
         err = res.error
-        return StepRun(status=res.status, output=res.output,  # type: ignore[arg-type]
-                       error=None if err is None else f"{err.type}: {err.message}",
-                       effects=self.effects(case), requests=self.requests(case), reads=[r.key for r in res.reads],
-                       logs=list(res.logs), finished=res.finished)
+        return StepRun(
+            status=res.status,
+            output=res.output,  # type: ignore[arg-type]
+            error=None if err is None else f"{err.type}: {err.message}",
+            effects=self.effects(case),
+            requests=self.requests(case),
+            reads=[r.key for r in res.reads],
+            logs=list(res.logs),
+            finished=res.finished,
+        )
 
 
-def _setup(fn: Workflow | StepFn[Any], args: tuple[Any, ...], *, rows: Rows, answers: Mapping[Any, Any],
-           events: Mapping[str, Sequence[Any]], now: datetime | None, endpoint: Endpoint | None,
-           case_id: str, model_aliases: Sequence[str], apply_keys: Sequence[Any] = (),
-           effects_answered: bool) -> tuple[_Memory, tuple[str, str]]:
+def _setup(
+    fn: Workflow | StepFn[Any],
+    args: tuple[Any, ...],
+    *,
+    rows: Rows,
+    answers: Mapping[Any, Any],
+    events: Mapping[str, Sequence[Any]],
+    now: datetime | None,
+    endpoint: Endpoint | None,
+    case_id: str,
+    model_aliases: Sequence[str],
+    apply_keys: Sequence[Any] = (),
+    effects_answered: bool,
+) -> tuple[_Memory, tuple[str, str]]:
     if isinstance(fn, Workflow):
         wf = fn
         if len(args) != 1:
@@ -614,10 +675,17 @@ def _stand_in(step: StepFn[Any], args: tuple[Any, ...]) -> Workflow:
     return stand_in
 
 
-def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows | None = None, answers: Mapping[Any, Any] = {},
-             now: datetime | None = None, events: Mapping[str, Sequence[Any]] = {},
-             endpoint: Endpoint | None = None, case_id: str = ROOT_CASE,
-             model_aliases: Sequence[str] = ("default",)) -> StepRun:
+def run_step(
+    fn: Workflow | StepFn[Any],
+    *args: Any,
+    rows: Rows | None = None,
+    answers: Mapping[Any, Any] = {},
+    now: datetime | None = None,
+    events: Mapping[str, Sequence[Any]] = {},
+    endpoint: Endpoint | None = None,
+    case_id: str = ROOT_CASE,
+    model_aliases: Sequence[str] = ("default",),
+) -> StepRun:
     """Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in memory.
 
         run = run_step(triage, ticket, rows={orders: {"o-1": order}},
@@ -652,8 +720,18 @@ def run_step(fn: Workflow | StepFn[Any], *args: Any, rows: Rows | None = None, a
 
     Raises TypeError for something other than a Workflow or a step, and RuntimeError when the code reads
     more than MAX_ROUNDS rounds of keys or nests more than MAX_DEPTH children."""
-    mem, case = _setup(fn, args, rows={} if rows is None else rows, answers=answers, events=events, now=now, endpoint=endpoint,
-                       case_id=case_id, model_aliases=model_aliases, effects_answered=True)
+    mem, case = _setup(
+        fn,
+        args,
+        rows={} if rows is None else rows,
+        answers=answers,
+        events=events,
+        now=now,
+        endpoint=endpoint,
+        case_id=case_id,
+        model_aliases=model_aliases,
+        effects_answered=True,
+    )
     mem.run(*case)
     return mem.step_run(case)
 
@@ -695,11 +773,19 @@ def _declarations(mem: _Memory, case: tuple[str, str], run: InvokeResponse) -> d
     return out
 
 
-def check_stable(wf: Workflow, input: Any, world: Rows, answers: Mapping[Any, Any] = {},
-                 apply: Mapping[Action[Any, Any] | str, Callable[[LocalWorld, Any], Any]] = {}, *,
-                 events: Mapping[str, Sequence[Any]] = {}, endpoint: Endpoint | None = None,
-                 case_id: str = ROOT_CASE, now: datetime | None = None,
-                 model_aliases: Sequence[str] = ("default",)) -> StepRun:
+def check_stable(
+    wf: Workflow,
+    input: Any,
+    world: Rows,
+    answers: Mapping[Any, Any] = {},
+    apply: Mapping[Action[Any, Any] | str, Callable[[LocalWorld, Any], Any]] = {},
+    *,
+    events: Mapping[str, Sequence[Any]] = {},
+    endpoint: Endpoint | None = None,
+    case_id: str = ROOT_CASE,
+    now: datetime | None = None,
+    model_aliases: Sequence[str] = ("default",),
+) -> StepRun:
     """Checks that the effects a workflow's body declares do not change its mind once they happen.
 
     Runs the body on `input` against `world` as `run_step` does, then lets every effect it declared
@@ -716,9 +802,19 @@ def check_stable(wf: Workflow, input: Any, world: Rows, answers: Mapping[Any, An
     call, a step or child) that a run no longer makes after effects happened, with the reads that changed,
     and when the body fails. An effect whose answer in `answers` is an exception fails instead of
     happening. Returns the last run. The other arguments are those of `run_step`."""
-    mem, case = _setup(wf, (input,), rows=world, answers=answers, events=events, now=now, endpoint=endpoint,
-                       case_id=case_id, model_aliases=model_aliases, apply_keys=list(apply),
-                       effects_answered=False)
+    mem, case = _setup(
+        wf,
+        (input,),
+        rows=world,
+        answers=answers,
+        events=events,
+        now=now,
+        endpoint=endpoint,
+        case_id=case_id,
+        model_aliases=model_aliases,
+        apply_keys=list(apply),
+        effects_answered=False,
+    )
     applies = {_name(k): v for k, v in apply.items()}
     before: dict[tuple[str, str], dict[tuple[str, str], None]] = {}
     values: dict[tuple[str, str], dict[str, Any]] = {}
@@ -733,19 +829,24 @@ def check_stable(wf: Workflow, input: Any, world: Rows, answers: Mapping[Any, An
             if res.status == "failed" and (cell == case or cell in before):
                 err = res.error
                 after = f" once {', '.join(happened)} happened" if happened else ""
-                raise AssertionError(f"check_stable: {label} fails{after}: "
-                                     f"{'' if err is None else f'{err.type}: {err.message}'}")
+                raise AssertionError(
+                    f"check_stable: {label} fails{after}: {'' if err is None else f'{err.type}: {err.message}'}"
+                )
             now_decl = _declarations(mem, cell, res)
             for d in before.get(cell, {}):
                 if d not in now_decl:
-                    changed = [k for k, v in mem.read_values[cell].items()
-                               if k in values.get(cell, {}) and values[cell][k] != v]
+                    changed = [
+                        k
+                        for k, v in mem.read_values[cell].items()
+                        if k in values.get(cell, {}) and values[cell][k] != v
+                    ]
                     world_keys = [k for k in changed if k.startswith(("row:", "events:"))]
                     raise AssertionError(
                         f"check_stable: once {', '.join(happened)} happened, {label} no longer declares "
                         f"{_describe(mem, d, known)}. It read {world_keys or changed or 'nothing'} "
                         f"that changed. Decide it inside a step, which is fixed once it returns, or base it only "
-                        f"on facts the effect leaves unchanged")
+                        f"on facts the effect leaves unchanged"
+                    )
             before[cell] = now_decl
             values[cell] = mem.read_values[cell]
         new = [e for e in mem.effects(case) if e.effect_id not in mem.outcomes]

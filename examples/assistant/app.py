@@ -69,8 +69,12 @@ async def search(query: str) -> list[Hit]:
     return hits[:2]
 
 
-@action("chat.send", key=("conversation", "turn"), settle=timedelta(milliseconds=500),
-        idempotency=Idempotent(ttl=timedelta(hours=1)))
+@action(
+    "chat.send",
+    key=("conversation", "turn"),
+    settle=timedelta(milliseconds=500),
+    idempotency=Idempotent(ttl=timedelta(hours=1)),
+)
 async def send(args: Message, idempotency_key: str) -> None:
     OUTBOX.append(args.model_dump())
 
@@ -81,8 +85,10 @@ GOODBYES = ("bye", "thanks, bye")
 @wf.run
 async def converse(ctx: Ctx, convo: Conversation) -> dict:
     conversation = ctx.key
-    system = {"role": "system", "content": f"You help {convo.user} with orders. "
-                                           "Search the knowledge base before answering."}
+    system = {
+        "role": "system",
+        "content": f"You help {convo.user} with orders. Search the knowledge base before answering.",
+    }
     turns = ctx.each("turns", ctx.events("message"), init=[system])
     async for turn in turns:
         transcript = [*turn.state, {"role": "user", "content": turn.item["text"]}]

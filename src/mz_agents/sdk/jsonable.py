@@ -98,8 +98,7 @@ def _value(v: Any) -> Any:
     if v is None or isinstance(v, (str, bool, int, float)):
         return v
     if isinstance(v, Mapping):
-        return {k if isinstance(k, str) else next(iter(to_jsonable_python({k: None}))): _value(x)
-                for k, x in v.items()}
+        return {k if isinstance(k, str) else next(iter(to_jsonable_python({k: None}))): _value(x) for k, x in v.items()}
     if _is_sequence(v):
         return [_value(x) for x in v]
     if isinstance(v, BaseModel):
@@ -111,8 +110,10 @@ def _value(v: Any) -> Any:
 
 def _reject_sets(value: Any) -> None:
     if isinstance(value, (set, frozenset)):
-        raise UsageError(f"sets are not allowed in workflow values (their order is not deterministic); "
-                       f"use a list or sorted(...) instead: {value!r}")
+        raise UsageError(
+            f"sets are not allowed in workflow values (their order is not deterministic); "
+            f"use a list or sorted(...) instead: {value!r}"
+        )
     if isinstance(value, (str, bytes, int, float, bool)) or value is None:
         return
     if isinstance(value, Mapping):

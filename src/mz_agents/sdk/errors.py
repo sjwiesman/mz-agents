@@ -71,8 +71,9 @@ class EffectUndoneError(EffectFailedError):
     `result` is what the action body returned the first time. Its ID never runs
     again: `ctx.act(..., reissue=e)` declares it anew."""
 
-    def __init__(self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0,
-                 result: object = None) -> None:
+    def __init__(
+        self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0, result: object = None
+    ) -> None:
         super().__init__(effect_id, state, message, issue=issue)
         self.result = result
 

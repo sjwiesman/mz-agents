@@ -1,6 +1,6 @@
 """Four stories of the refund agent, narrated and checked.
 
-    python -m examples.refunds.demo [--keep]
+python -m examples.refunds.demo [--keep]
 """
 
 from __future__ import annotations
@@ -39,15 +39,26 @@ def answer(req: ModelCallRequest) -> Any:
         if "tracking=delivered" in text and "not_received" in text:
             return {"kind": "reply_only", "rationale": "the carrier shows it delivered"}
         amount = re.search(r"refund \$(\d+)", text)
-        return {"kind": "refund", "amount_cents": int(amount.group(1)) * 100 if amount else 0,
-                "rationale": "damaged on arrival"}
+        return {
+            "kind": "refund",
+            "amount_cents": int(amount.group(1)) * 100 if amount else 0,
+            "rationale": "damaged on arrival",
+        }
     if text.startswith("Assess refund risk"):
         return {"risk": "low", "reason": "long-standing customer"}
     return f"Dear customer: {text.split('why=', 1)[-1]}."
 
 
-def ticket(demo: Demo, case: str, order: str, body: str, total_cents: int, *, customer: str = "cust-1",
-           tracking: str | None = None) -> None:
+def ticket(
+    demo: Demo,
+    case: str,
+    order: str,
+    body: str,
+    total_cents: int,
+    *,
+    customer: str = "cust-1",
+    tracking: str | None = None,
+) -> None:
     demo.sql("INSERT INTO support.orders VALUES (%s, %s, %s)", [order, total_cents, tracking])
     demo.sql("INSERT INTO payments.payment_state VALUES (%s, 0, false)", [order])
     demo.sql("INSERT INTO support.open_tickets VALUES (%s, %s, %s, 'email', %s)", [case, order, customer, body])
@@ -77,14 +88,21 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.SENT.clear()
     app.CARRIER.clear()
     fake = FakeModel(answer)
-    async with running_demo("refunds", app.ENDPOINT, SETUP, [Model("default", "fake-1", fake)],
-                            keep=keep, quiet=quiet, time_scale=time_scale) as demo:
-
+    async with running_demo(
+        "refunds",
+        app.ENDPOINT,
+        SETUP,
+        [Model("default", "fake-1", fake)],
+        keep=keep,
+        quiet=quiet,
+        time_scale=time_scale,
+    ) as demo:
         demo.say("\n1. A cracked lid: a $40 refund goes through on its own")
         ticket(demo, "case-1", "o-1", "The lid arrived cracked, please refund $40", 9000)
         out = await done(demo, "case-1")
         assert out["kind"] == "refund" and sent("payments.refund", order_id="o-1") == [
-            {"order_id": "o-1", "amount_cents": 4000}]
+            {"order_id": "o-1", "amount_cents": 4000}
+        ]
         demo.say(f"   refunded {sent('payments.refund', order_id='o-1')}, emailed the customer")
 
         demo.say("\n2. A $300 refund waits for a person; a chargeback withdraws it")
@@ -102,6 +120,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
         demo.sql("INSERT INTO risk.customer_signals VALUES ('cust-7', 0, 2400)")
         ticket(demo, "case-3", "o-3", "Both speakers dead, refund $1500", 150000, customer="cust-7")
         ticket(demo, "case-4", "o-4", "TV screen cracked, refund $1200", 120000, customer="cust-7")
+
         def both() -> list | None:
             queue = demo.client.approvals("refunds")
             found = asked_by("case-3", queue) + asked_by("case-4", queue)

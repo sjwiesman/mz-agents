@@ -74,7 +74,10 @@ class ReshipWorkflow:
         if delivered:
             subject, body = "How did we do?", f"Your replacement ({tracking_no}) arrived. Tell us how it went."
         else:
-            subject, body = "Sorry for the delay", f"Your replacement ({tracking_no}) has not arrived yet. We are on it."
+            subject, body = (
+                "Sorry for the delay",
+                f"Your replacement ({tracking_no}) has not arrived yet. We are on it.",
+            )
         await workflow.execute_activity(acts.send_email, args=[customer_id, subject, body], **SHORT)
         return delivered
 

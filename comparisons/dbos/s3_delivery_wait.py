@@ -32,9 +32,7 @@ async def reship_and_follow_up(ticket_id: str, order_id: str, customer_id: str) 
     wf = DBOS.workflow_id
     assert wf is not None
     # Registers the wait with the poller.
-    await DBOS.update_workflow_attributes_async(
-        wf, {"watch_delivery": True, "tracking_no": tracking_no}, merge=True
-    )
+    await DBOS.update_workflow_attributes_async(wf, {"watch_delivery": True, "tracking_no": tracking_no}, merge=True)
     delivered = await DBOS.recv_async(DELIVERED_TOPIC, timeout_seconds=DELIVERY_TIMEOUT_S)
     if delivered:
         await send_mail(customer_id, "How did we do?", "Your replacement arrived. Tell us how we did.")

@@ -102,23 +102,37 @@ class Runtime:
 
         caller = Caller(self.pool, self.registry, self.models, error_retry=cfg.error_retry)
         # The pool has more connections than invocations run at once, so inline calls can record results.
-        invoker = Invoker(self.db, self.pool, self.registry, self.models, max_rounds=cfg.max_rounds,
-                          max_hold=cfg.max_hold, max_keys=cfg.max_keys, owner=self.owner, caller=caller,
-                          eager_calls=cfg.eager_calls, eager_seconds=cfg.eager_time.total_seconds())
+        invoker = Invoker(
+            self.db,
+            self.pool,
+            self.registry,
+            self.models,
+            max_rounds=cfg.max_rounds,
+            max_hold=cfg.max_hold,
+            max_keys=cfg.max_keys,
+            owner=self.owner,
+            caller=caller,
+            eager_calls=cfg.eager_calls,
+            eager_seconds=cfg.eager_time.total_seconds(),
+        )
         due = Watcher(self.db, "due", "SELECT workflow, case_id, reason FROM due")
-        calls = Watcher(self.db, "open_calls",
-                        "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls")
-        eligible = Watcher(self.db, "eligible",
-                           "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible")
+        calls = Watcher(
+            self.db, "open_calls", "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls"
+        )
+        eligible = Watcher(
+            self.db, "eligible", "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible"
+        )
         sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output, input, scope FROM sealing")
         queues = [
             WorkQueue("invoke", due, lambda r: r[:3], invoker.handle, db=self.db, concurrency=cfg.concurrency),
             WorkQueue("call", calls, lambda r: r[1], caller.handle, db=self.db, concurrency=cfg.concurrency),
             # One task per (action, key): versions of one key are never admitted concurrently.
-            WorkQueue("effect", eligible, lambda r: (r[1], r[2]), effects.handle, db=self.db,
-                      concurrency=cfg.concurrency),
-            WorkQueue("seal", sealing, lambda r: (r[0], r[1], r[5]), sealer.handle, db=self.db,
-                      concurrency=cfg.concurrency),
+            WorkQueue(
+                "effect", eligible, lambda r: (r[1], r[2]), effects.handle, db=self.db, concurrency=cfg.concurrency
+            ),
+            WorkQueue(
+                "seal", sealing, lambda r: (r[0], r[1], r[5]), sealer.handle, db=self.db, concurrency=cfg.concurrency
+            ),
         ]
         watchers = (due, calls, eligible, sealing)
         self.queues, self.watchers = queues, watchers
@@ -169,7 +183,9 @@ class Runtime:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 "SELECT DISTINCT ON (workflow) workflow, live, canary FROM rollout WHERE workflow = ANY(%s::text[]) "
-                "ORDER BY workflow, at DESC", [list(single)])
+                "ORDER BY workflow, at DESC",
+                [list(single)],
+            )
             rows = {w: (live, canary) for w, live, canary in await cur.fetchall()}
             stale = [w for w, v in sorted(single.items()) if rows.get(w) != (v, None)]
             if not stale:
@@ -179,8 +195,9 @@ class Runtime:
             params: list = []
             for w in stale:
                 params += [w, single[w], at]
-            await conn.execute(f"INSERT INTO rollout (workflow, live, canary, canary_percent, drain, at) "
-                               f"VALUES {values}", params)
+            await conn.execute(
+                f"INSERT INTO rollout (workflow, live, canary, canary_percent, drain, at) VALUES {values}", params
+            )
             log.info("rollout moved to the one version served: %s", {w: single[w] for w in stale})
 
     async def _sweep(self, effects: Effects) -> None:

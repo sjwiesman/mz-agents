@@ -43,8 +43,10 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
         main(["deploy", "--url", url, str(manifest)])
         main(["deploy", "--url", url, str(manifest)])  # Deploying again is a no-op for state.
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("INSERT INTO agents.facts (workflow, case_id, kind, payload, at) "
-                         "VALUES ('w', 'c', 'start', '{}', now())")
+            conn.execute(
+                "INSERT INTO agents.facts (workflow, case_id, kind, payload, at) "
+                "VALUES ('w', 'c', 'start', '{}', now())"
+            )
             assert conn.execute("SELECT workflow, case_id FROM agents.due").fetchall() == [("w", "c")]
         main(["maintain", "--url", url, str(manifest)])
     finally:
@@ -68,11 +70,15 @@ def test_cancel_writes_a_cancel(tmp_path: Path) -> None:
     try:
         main(["deploy", "--url", url, str(manifest)])
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("INSERT INTO agents.facts (workflow, case_id, kind, payload, at) "
-                         "VALUES ('w', 'c', 'start', '{}', now())")
+            conn.execute(
+                "INSERT INTO agents.facts (workflow, case_id, kind, payload, at) "
+                "VALUES ('w', 'c', 'start', '{}', now())"
+            )
             assert conn.execute("SELECT case_id FROM agents.cases").fetchall() == [("c",)]
             main(["cancel", "--url", url, "w", "c"])
-            assert conn.execute("SELECT workflow, case_id FROM agents.facts WHERE kind = 'cancel'").fetchall() == [("w", "c")]
+            assert conn.execute("SELECT workflow, case_id FROM agents.facts WHERE kind = 'cancel'").fetchall() == [
+                ("w", "c")
+            ]
             assert conn.execute("SELECT case_id FROM agents.cases").fetchall() == []
             assert conn.execute("SELECT * FROM agents.due").fetchall() == []
     finally:
@@ -99,13 +105,16 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
         main(["rollout", "apply", "--url", url, "w", "--to", "v1"])  # No open case: nothing to preview.
         assert "0 open cases move" in capsys.readouterr().out
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("INSERT INTO agents.facts (workflow, case_id, kind, payload, at) "
-                         "VALUES ('w', 'c', 'start', '{}', now())")
+            conn.execute(
+                "INSERT INTO agents.facts (workflow, case_id, kind, payload, at) "
+                "VALUES ('w', 'c', 'start', '{}', now())"
+            )
             with pytest.raises(SystemExit, match="pass the endpoint serving v2"):
                 main(["rollout", "plan", "--url", url, "w", "--to", "v2"])
             main(["rollout", "apply", "--url", url, "w", "--to", "v2", "--canary", "50", "--force"])
-            assert conn.execute("SELECT live, canary, canary_percent FROM agents.rollouts").fetchall() == \
-                [("v1", "v2", 50)]
+            assert conn.execute("SELECT live, canary, canary_percent FROM agents.rollouts").fetchall() == [
+                ("v1", "v2", 50)
+            ]
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
             admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
@@ -117,9 +126,14 @@ def test_dev_starts() -> None:
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(f"CREATE DATABASE {db}")
     url = _url_for(MZ_URL, db)
-    proc = subprocess.Popen([sys.executable, "-m", "mz_agents.cli", "dev", "tests.engine.dev_app:ENDPOINT", "--url", url],
-                            cwd=Path(__file__).parents[2], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "mz_agents.cli", "dev", "tests.engine.dev_app:ENDPOINT", "--url", url],
+        cwd=Path(__file__).parents[2],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+    )
     lines: queue.Queue[str] = queue.Queue()
     threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
     try:
@@ -135,7 +149,9 @@ def test_dev_starts() -> None:
         with urllib.request.urlopen(endpoint + "/healthz", timeout=5) as resp:
             assert resp.status == 200
         with Client(url) as client:
-            assert client.start("dev_echo", "c-1", {"n": 1}).result(timedelta(seconds=30)) == CaseResult("done", {"n": 1})
+            assert client.start("dev_echo", "c-1", {"n": 1}).result(timedelta(seconds=30)) == CaseResult(
+                "done", {"n": 1}
+            )
     finally:
         proc.terminate()
         try:

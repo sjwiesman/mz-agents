@@ -50,11 +50,36 @@ FP = "0123456789abcdef0123456789abcdef"
 # Canonical JSON (RFC 8785). Numbers are IEEE doubles; floats are given as their
 # shortest round-trip repr. Integers must be within 2**53.
 CANONICAL = [
-    None, True, False, 0, -1, 9007199254740991, "", "a\"b\\c\n\u0001\u007f€", "\U0001f600",
-    0.0, -0.0, 1.0, 4.5, 0.002, 0.000001, 1e-7, 1.5e-7, 333333333.3333333, 1e21, 1e23, 1e30,
-    123456789012345680000.0, -5e-324, 1.7976931348623157e308,
-    2**53, -1152921504606847000,  # integers beyond 2**53 written as JCS writes a double
-    [], {}, [1, [2, [3]]], {"b": 1, "a": 2, "aa": 3, "A": 4},
+    None,
+    True,
+    False,
+    0,
+    -1,
+    9007199254740991,
+    "",
+    'a"b\\c\n\u0001\u007f€',
+    "\U0001f600",
+    0.0,
+    -0.0,
+    1.0,
+    4.5,
+    0.002,
+    0.000001,
+    1e-7,
+    1.5e-7,
+    333333333.3333333,
+    1e21,
+    1e23,
+    1e30,
+    123456789012345680000.0,
+    -5e-324,
+    1.7976931348623157e308,
+    2**53,
+    -1152921504606847000,  # integers beyond 2**53 written as JCS writes a double
+    [],
+    {},
+    [1, [2, [3]]],
+    {"b": 1, "a": 2, "aa": 3, "A": 4},
     {"דּ": 1, "\U0001f600": 2},  # UTF-16 code unit order
     {"nested": {"z": [True, None], "y": {"x": 1.5}}},
 ]
@@ -62,15 +87,19 @@ CANONICAL = [
 # Values with no canonical form: an implementation must refuse them.
 NOT_CANONICAL = [
     {"description": "integer that is not a double", "json": "9007199254740993"},
-    {"description": "2**60 written out exactly (JCS writes that double as 1152921504606847000)",
-     "json": "1152921504606846976"},
+    {
+        "description": "2**60 written out exactly (JCS writes that double as 1152921504606847000)",
+        "json": "1152921504606846976",
+    },
     {"description": "10**21 as an integer (JCS writes that double as 1e+21)", "json": "1000000000000000000000"},
     {"description": "NaN", "json": "NaN"},
     {"description": "Infinity", "json": "Infinity"},
 ]
 
 HASH = [
-    ("call", {}), ("effect", {}), ("approval", {"material": None}),
+    ("call", {}),
+    ("effect", {}),
+    ("approval", {"material": None}),
     ("call", {"workflow": "w", "case": "c", "request": {"kind": "model"}}),
 ]
 
@@ -82,10 +111,15 @@ MODEL_CALLS = [
     ("order_exception", "case-4", {"prompt": "Classify: broken lid"}),
     ("order_exception", "case-3", {"prompt": "Classify: broken lid", "scope": SCOPE}),
     ("order_exception", "case-3", {"prompt": "Classify: broken lid", "scope": f"each:turns:0/{SCOPE}"}),
-    ("assistant", "conv/1", {"messages": [{"role": "system", "content": "Be brief."},
-                                          {"role": "user", "content": "Hi"}],
-                             "params": {"effort": "high", "max_tokens": 1024},
-                             "output_schema": {"type": "object", "properties": {"kind": {"type": "string"}}}}),
+    (
+        "assistant",
+        "conv/1",
+        {
+            "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}],
+            "params": {"effort": "high", "max_tokens": 1024},
+            "output_schema": {"type": "object", "properties": {"kind": {"type": "string"}}},
+        },
+    ),
 ]
 
 TOOL_CALLS = [
@@ -125,8 +159,13 @@ EFFECTS = [
     ("payments.refund", ["order_id"], {"order_id": "o-3", "amount_cents": 30000}, 0, None),
     ("payments.refund", ["order_id"], {"amount_cents": 30000, "order_id": "o-3"}, 0, None),  # same
     ("payments.refund", ["order_id"], {"order_id": "o-3", "amount_cents": 30000}, 1, None),  # superseding issue
-    ("email.send", ["case_id", "purpose"], {"case_id": "case-3", "purpose": "resolution", "customer_id": "k",
-                                            "body": "Hello"}, 0, None),
+    (
+        "email.send",
+        ["case_id", "purpose"],
+        {"case_id": "case-3", "purpose": "resolution", "customer_id": "k", "body": "Hello"},
+        0,
+        None,
+    ),
     ("ledger.post", ["account", "day"], {"account": 42, "day": "2026-11-05", "amount": 1.25, "memo": None}, 0, None),
     ("payments.reverse", ["order_id"], {"order_id": "o-3"}, 0, FP),  # compensates the effect FP
 ]
@@ -151,23 +190,56 @@ KEYS = [
     ("events_since", ["assistant", "conv-1", "message", "12"]),
 ]
 BUILDERS = {
-    "row": row_key, "input": input_key, "result": result_key,
-    "child_result": child_result_key, "after": after_key, "race": race_key,
-    "outcome": outcome_key, "events": events_key, "version": version_key, "undoable": undoable_key,
-    "sealed": sealed_key, "checkpoint": checkpoint_key, "events_since": events_since_key,
+    "row": row_key,
+    "input": input_key,
+    "result": result_key,
+    "child_result": child_result_key,
+    "after": after_key,
+    "race": race_key,
+    "outcome": outcome_key,
+    "events": events_key,
+    "version": version_key,
+    "undoable": undoable_key,
+    "sealed": sealed_key,
+    "checkpoint": checkpoint_key,
+    "events_since": events_since_key,
 }
 
 INVALID_KEYS = [
-    "", "row:", "row:a/b", "row:a//c", "row:a/b/c/d", "row:a/b|c/d", "row:a/%zz/c", "row:a/%2f/c",
-    "ROW:a/b/c", "nope:a", "result:", "result:XYZ", f"result:{FP.upper()}", f"result:{FP}0",
-    "output:w/c", "after:w/c/", "after:w/c/s/n", "result:case:w", "before:w/c/n", "orphans:w/c",
-    "sealed:w/c", "sealed:w/c/step:a/b", "checkpoint:w/c", "events_since:w/c/n", "events_since:w/c/n/x",
+    "",
+    "row:",
+    "row:a/b",
+    "row:a//c",
+    "row:a/b/c/d",
+    "row:a/b|c/d",
+    "row:a/%zz/c",
+    "row:a/%2f/c",
+    "ROW:a/b/c",
+    "nope:a",
+    "result:",
+    "result:XYZ",
+    f"result:{FP.upper()}",
+    f"result:{FP}0",
+    "output:w/c",
+    "after:w/c/",
+    "after:w/c/s/n",
+    "result:case:w",
+    "before:w/c/n",
+    "orphans:w/c",
+    "sealed:w/c",
+    "sealed:w/c/step:a/b",
+    "checkpoint:w/c",
+    "events_since:w/c/n",
+    "events_since:w/c/n/x",
 ]
 
 # SQL ::text renderings of key column values, the row-id component of a row key.
 ROW_ID_TEXT = [
-    {"json": True, "text": "true"}, {"json": False, "text": "false"}, {"json": 42, "text": "42"},
-    {"json": -7, "text": "-7"}, {"json": "o-3", "text": "o-3"},
+    {"json": True, "text": "true"},
+    {"json": False, "text": "false"},
+    {"json": 42, "text": "42"},
+    {"json": -7, "text": "-7"},
+    {"json": "o-3", "text": "o-3"},
 ]
 
 
@@ -182,42 +254,87 @@ def _chains(seed: str, items: list[Any]) -> list[str]:
 def build() -> dict[str, Any]:
     return {
         "description": "Test vectors for the mz-agents runtime <-> SDK protocol, version 1. See docs/protocol.md "
-                       "(§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
+        "(§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
         "protocol": 1,
         "canonical_json": [{"value": v, "canonical": canonical(v)} for v in CANONICAL],
         "not_canonical": NOT_CANONICAL,
         "identity_hash": [{"tag": t, "doc": d, "hash": identity_hash(t, d)} for t, d in HASH],
         "model_call_fingerprint": [
-            {"workflow": w, "case": c, "scope": r.get("scope"),
-             "request": (req := ModelCallRequest(kind="model", model="default", model_version="claude-opus-5-5@medium",
-                                                 messages=r.get("messages") or [{"role": "user", "content": r["prompt"]}],
-                                                 output_schema=r.get("output_schema"), params=r.get("params", {}),
-                                                 salt=r.get("salt"))).model_dump(mode="json"),
-             "fingerprint": call_fingerprint(w, c, req, r.get("scope"))}
-            for w, c, r in MODEL_CALLS],
+            {
+                "workflow": w,
+                "case": c,
+                "scope": r.get("scope"),
+                "request": (
+                    req := ModelCallRequest(
+                        kind="model",
+                        model="default",
+                        model_version="claude-opus-5-5@medium",
+                        messages=r.get("messages") or [{"role": "user", "content": r["prompt"]}],
+                        output_schema=r.get("output_schema"),
+                        params=r.get("params", {}),
+                        salt=r.get("salt"),
+                    )
+                ).model_dump(mode="json"),
+                "fingerprint": call_fingerprint(w, c, req, r.get("scope")),
+            }
+            for w, c, r in MODEL_CALLS
+        ],
         "tool_call_fingerprint": [
-            {"workflow": w, "case": c, "scope": None,
-             "request": (req := ToolCallRequest(kind="tool", tool=t, version=v, args=a, fresh_for_ms=f)
-                         ).model_dump(mode="json"),
-             "fingerprint": call_fingerprint(w, c, req)}
-            for w, c, t, v, a, f in TOOL_CALLS],
+            {
+                "workflow": w,
+                "case": c,
+                "scope": None,
+                "request": (req := ToolCallRequest(kind="tool", tool=t, version=v, args=a, fresh_for_ms=f)).model_dump(
+                    mode="json"
+                ),
+                "fingerprint": call_fingerprint(w, c, req),
+            }
+            for w, c, t, v, a, f in TOOL_CALLS
+        ],
         "keyed_call_fingerprint": [
-            {"workflow": w, "case": c, "key": k, "scope": (scope := rest[0] if rest else None),
-             "fingerprint": keyed_call_fingerprint(w, c, k, scope)}
-            for w, c, k, *rest in KEYED_CALLS],
+            {
+                "workflow": w,
+                "case": c,
+                "key": k,
+                "scope": (scope := rest[0] if rest else None),
+                "fingerprint": keyed_call_fingerprint(w, c, k, scope),
+            }
+            for w, c, k, *rest in KEYED_CALLS
+        ],
         "step_args_hash": [{"args": a, "hash": step_args_hash(a)} for a in STEP_ARGS],
         "each_chain": [
-            {"input": i, "init": init, "items": items, "seed": (seed := each_seed(i, init)),
-             "chains": _chains(seed, items)}
-            for i, init, items in EACH_CHAINS],
+            {
+                "input": i,
+                "init": init,
+                "items": items,
+                "seed": (seed := each_seed(i, init)),
+                "chains": _chains(seed, items),
+            }
+            for i, init, items in EACH_CHAINS
+        ],
         "approval_fingerprint": [
-            {"workflow": w, "case": c, "name": n, "material": m, "scope": (scope := rest[0] if rest else None),
-             "fingerprint": approval_fingerprint(w, c, n, m, scope)}
-            for w, c, n, m, *rest in APPROVALS],
+            {
+                "workflow": w,
+                "case": c,
+                "name": n,
+                "material": m,
+                "scope": (scope := rest[0] if rest else None),
+                "fingerprint": approval_fingerprint(w, c, n, m, scope),
+            }
+            for w, c, n, m, *rest in APPROVALS
+        ],
         "effect": [
-            {"action": a, "key_fields": k, "args": args, "issue": i, "compensates": comp,
-             "key": (key := effect_key(k, args, comp)), "effect_id": effect_id(a, key, args, i)}
-            for a, k, args, i, comp in EFFECTS],
+            {
+                "action": a,
+                "key_fields": k,
+                "args": args,
+                "issue": i,
+                "compensates": comp,
+                "key": (key := effect_key(k, args, comp)),
+                "effect_id": effect_id(a, key, args, i),
+            }
+            for a, k, args, i, comp in EFFECTS
+        ],
         "keys": [{"kind": kind, "components": comps, "key": BUILDERS[kind](*comps)} for kind, comps in KEYS],
         "invalid_keys": INVALID_KEYS,
         "row_id_text": ROW_ID_TEXT,

@@ -82,8 +82,15 @@ class AnthropicModel:
     the call's error.
     """
 
-    def __init__(self, model: str = DEFAULT_MODEL, *, effort: str = "medium", max_tokens: int = 16000,
-                 fallbacks: bool = True, client: anthropic.AsyncAnthropic | None = None) -> None:
+    def __init__(
+        self,
+        model: str = DEFAULT_MODEL,
+        *,
+        effort: str = "medium",
+        max_tokens: int = 16000,
+        fallbacks: bool = True,
+        client: anthropic.AsyncAnthropic | None = None,
+    ) -> None:
         self.model = model
         self.effort = effort
         self.max_tokens = max_tokens

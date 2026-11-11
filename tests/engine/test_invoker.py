@@ -16,16 +16,19 @@ from tests.engine.harness import Engine, manifest
 
 def test_a_response_that_fails_verification_records_nothing(engine: Engine, ns: str) -> None:
     case = f"{ns}-bad"
-    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
-                   [case])
+    engine.execute(
+        "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+        [case],
+    )
     served = manifest().model_dump(mode="json", by_alias=True)
 
     def endpoint(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/manifest":
             return httpx.Response(200, content=wire.dumps(served))
         # A read of a key the runtime never sent: the response cannot be trusted.
-        return httpx.Response(200, json={"protocol": 1, "status": "done", "reads": [{"key": "row:nowhere/x/y"}],
-                                         "output": "ok"})
+        return httpx.Response(
+            200, json={"protocol": 1, "status": "done", "reads": [{"key": "row:nowhere/x/y"}], "output": "ok"}
+        )
 
     async def run() -> None:
         registry = Registry([EndpointClient("http://endpoint", transport=httpx.MockTransport(endpoint))])

@@ -234,8 +234,9 @@ und.revisit(recall_all)
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(flip, fin, dl, chain_wf, echo, parent, kid, par, amt, und,
-                    actions=[ship, recall, pay, unpay], views=VIEWS) as sim:
+    with Simulation(
+        flip, fin, dl, chain_wf, echo, parent, kid, par, amt, und, actions=[ship, recall, pay, unpay], views=VIEWS
+    ) as sim:
         sim.model.on(str, "answer")
         yield sim
 
@@ -243,8 +244,9 @@ def sim() -> Iterator[Simulation]:
 def latest(sim: Simulation, workflow: Workflow, case_id: str) -> tuple:
     """The (status, output, error) of the case's latest run: what it currently
     decides, sealed or not."""
-    (row,) = sim._query("SELECT status, output, error FROM latest WHERE workflow = %s AND case_id = %s",
-                          [workflow.name, case_id])
+    (row,) = sim._query(
+        "SELECT status, output, error FROM latest WHERE workflow = %s AND case_id = %s", [workflow.name, case_id]
+    )
     return row
 
 
@@ -286,9 +288,11 @@ def test_t3_deadline_fixed(sim: Simulation) -> None:
     sim.settle()
     sim.table(dl_flags).update("d1", n=1)
     sim.settle()
-    rows = sim._query("SELECT r.version, i.fire_at::text FROM runs r "
-                      "JOIN intents i ON i.run_id = r.run_id AND i.kind = 'read' AND i.key LIKE 'after:%%' "
-                      "WHERE r.workflow = 'dl' AND r.case_id = 'd1' ORDER BY r.version")
+    rows = sim._query(
+        "SELECT r.version, i.fire_at::text FROM runs r "
+        "JOIN intents i ON i.run_id = r.run_id AND i.kind = 'read' AND i.key LIKE 'after:%%' "
+        "WHERE r.workflow = 'dl' AND r.case_id = 'd1' ORDER BY r.version"
+    )
     assert len(rows) >= 2
     assert len({fire_at for _, fire_at in rows}) == 1, rows
 

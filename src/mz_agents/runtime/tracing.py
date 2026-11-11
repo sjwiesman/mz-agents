@@ -39,7 +39,8 @@ def span(name: str, **attributes: str | int | bool | None) -> AbstractContextMan
     if _tracer is None:
         return _NO_SPAN
     return _tracer.start_as_current_span(
-        name, attributes={f"mz_agents.{k}": v for k, v in attributes.items() if v is not None})
+        name, attributes={f"mz_agents.{k}": v for k, v in attributes.items() if v is not None}
+    )
 
 
 def annotate(**attributes: str | int | bool) -> None:

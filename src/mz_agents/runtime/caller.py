@@ -34,8 +34,9 @@ INLINE_MEMORY = 4096  # Inline answers remembered, so a stale `open_calls` row d
 class Caller:
     """Answers one open call per `handle` and records the result in `results`."""
 
-    def __init__(self, pool: Pool, registry: Registry, models: dict[str, Model], *,
-                 error_retry: timedelta = timedelta(minutes=5)) -> None:
+    def __init__(
+        self, pool: Pool, registry: Registry, models: dict[str, Model], *, error_retry: timedelta = timedelta(minutes=5)
+    ) -> None:
         self.pool = pool
         self.registry = registry
         self.models = models
@@ -158,9 +159,17 @@ class Caller:
         error = "no attempt made"
         for attempt in range(1, decl.retry.max_attempts + 1):
             try:
-                res = await client.tool(ToolRequest(protocol=PROTOCOL_VERSION, workflow=workflow, tool=req.tool,
-                                                    version=req.version, args=req.args, fingerprint=fingerprint,
-                                                    attempt=attempt))
+                res = await client.tool(
+                    ToolRequest(
+                        protocol=PROTOCOL_VERSION,
+                        workflow=workflow,
+                        tool=req.tool,
+                        version=req.version,
+                        args=req.args,
+                        fingerprint=fingerprint,
+                        attempt=attempt,
+                    )
+                )
             except httpx.HTTPError as e:
                 error = f"{type(e).__name__}: {e}"
             else:
@@ -174,14 +183,20 @@ class Caller:
         return None, error, None
 
 
-async def record_result(conn: psycopg.AsyncConnection, fingerprint: str, result: Any, error: str | None,
-                        expires_in: int | None) -> None:
+async def record_result(
+    conn: psycopg.AsyncConnection, fingerprint: str, result: Any, error: str | None, expires_in: int | None
+) -> None:
     """Inserts the answer for call `fingerprint`, stamped with the logical time now. With an `error`, `result`
     is ignored and stored as NULL. The answer expires `expires_in` ms after its stamp, and never when None."""
     at = await logical_now(conn)
     await conn.execute(
         "INSERT INTO results (fingerprint, result, error, at, expires_at) "
         "VALUES (%s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp)",
-        [fingerprint, None if error else wire.dumps(result), error, str(at),
-         None if expires_in is None else str(at + expires_in)],
+        [
+            fingerprint,
+            None if error else wire.dumps(result),
+            error,
+            str(at),
+            None if expires_in is None else str(at + expires_in),
+        ],
     )

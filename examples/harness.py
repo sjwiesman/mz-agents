@@ -50,7 +50,9 @@ class Demo:
 
     def endpoint(self, code_version: str) -> EndpointClient:
         """A client of the endpoint serving `code_version`, for `Client.rollout`."""
-        return EndpointClient(f"http://{code_version}", transport=httpx.ASGITransport(app=self.apps[code_version].app()))
+        return EndpointClient(
+            f"http://{code_version}", transport=httpx.ASGITransport(app=self.apps[code_version].app())
+        )
 
     def say(self, text: str) -> None:
         if not self.quiet:
@@ -80,8 +82,16 @@ class Demo:
 
 
 @asynccontextmanager
-async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup_sql: str, models: Sequence[Model],
-                       *, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> AsyncIterator[Demo]:
+async def running_demo(
+    name: str,
+    endpoint: Endpoint | Sequence[Endpoint],
+    setup_sql: str,
+    models: Sequence[Model],
+    *,
+    keep: bool = False,
+    quiet: bool = False,
+    time_scale: float = 1.0,
+) -> AsyncIterator[Demo]:
     """Runs a demo in the database `demo_<name>`, dropped and recreated first:
     runs `setup_sql`, deploys the engine from the endpoints' manifests, and
     drives them with an in-process runtime answering models with `models`.
@@ -107,12 +117,17 @@ async def running_demo(name: str, endpoint: Endpoint | Sequence[Endpoint], setup
         with scaled(factor):
             deploy(conn, EngineSchema.from_manifests([e.manifest() for e in endpoints]))
         conn.execute("SET search_path = agents, public")
-        runtime = Runtime(RuntimeConfig(
-            url=url,
-            endpoints=[EndpointClient(f"http://{name}-{i}", transport=httpx.ASGITransport(app=e.app()))
-                       for i, e in enumerate(endpoints)],
-            models=models, maintenance_every=None,
-        ))
+        runtime = Runtime(
+            RuntimeConfig(
+                url=url,
+                endpoints=[
+                    EndpointClient(f"http://{name}-{i}", transport=httpx.ASGITransport(app=e.app()))
+                    for i, e in enumerate(endpoints)
+                ],
+                models=models,
+                maintenance_every=None,
+            )
+        )
         with scaled(factor):  # The runtime's tasks, and the endpoint calls they make, inherit the scale.
             task = asyncio.create_task(runtime.run())
         try:

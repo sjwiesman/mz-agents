@@ -110,8 +110,12 @@ def test_describe_summarizes_steps(sim: Simulation, capsys: pytest.CaptureFixtur
     assert d.notes[d.waiting_on[0]] == "approval 'ok' in queue default, in step decide"
     assert d.pending_requests == ["ok"]  # Asked inside the step, listed on the root.
     (child,) = d.children
-    assert (child.workflow, child.case_id, child.status, child.pending_requests) == \
-        ("why_stepped", f"s1/{scope}", "waiting", ["ok"])
+    assert (child.workflow, child.case_id, child.status, child.pending_requests) == (
+        "why_stepped",
+        f"s1/{scope}",
+        "waiting",
+        ["ok"],
+    )
     assert child.waiting_on == d.waiting_on
 
     main(["why", "--url", sim.url, "--schema", "agents", "why_stepped", "s1"])
@@ -138,8 +142,9 @@ def test_describe_open_held_and_cancelled(sim: Simulation) -> None:
 
     sim.table(flags).update("h1", n=2)
     sim.settle()
-    ((eid, key),) = sim._query("SELECT effect_id, key FROM effect_state WHERE action = 'why.pay' "
-                               "AND args ->> 'order' = 'h1'")
+    ((eid, key),) = sim._query(
+        "SELECT effect_id, key FROM effect_state WHERE action = 'why.pay' AND args ->> 'order' = 'h1'"
+    )
     d = h.describe()
     assert d.status == "waiting" and d.pending_requests == ["again"]
     assert d.held_effects == [("why.pay", key, "held by a waiting run")]

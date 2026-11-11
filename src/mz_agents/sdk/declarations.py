@@ -56,8 +56,9 @@ def _hints(fn: Callable) -> dict[str, Any]:
     try:
         return typing.get_type_hints(fn)
     except Exception as e:
-        raise UsageError(f"{fn.__qualname__}: cannot resolve its annotations ({e}); "
-                         f"define the types they name at module level") from e
+        raise UsageError(
+            f"{fn.__qualname__}: cannot resolve its annotations ({e}); define the types they name at module level"
+        ) from e
 
 
 @functools.cache
@@ -147,7 +148,9 @@ class Budget:
         return BudgetDecl(
             rate_count=None if self.rate is None else self.rate.count,
             rate_ms=None if self.rate is None else ms(self.rate.per),
-            value_limit=self.value_limit, value_ms=None if self.value_limit is None else ms(self.window))
+            value_limit=self.value_limit,
+            value_ms=None if self.value_limit is None else ms(self.window),
+        )
 
 
 @dataclass(frozen=True)
@@ -202,8 +205,9 @@ class Changes:
 
     def __post_init__(self) -> None:
         if self.field not in self.view.columns:
-            raise UsageError(f"Changes: {self.field!r} is not a field of {self.view.relation} "
-                             f"{list(self.view.columns)}")
+            raise UsageError(
+                f"Changes: {self.field!r} is not a field of {self.view.relation} {list(self.view.columns)}"
+            )
 
 
 class Action(Generic[A, R]):
@@ -212,12 +216,23 @@ class Action(Generic[A, R]):
     type and `R` what the body returns. Calling the action runs its body
     directly, for tests."""
 
-    def __init__(self, fn: Callable[[A, str], Any], name: str, *, key: Sequence[str], args: Any,
-                 settle: timedelta, idempotency: Idempotent | NotIdempotent,
-                 retry: Retry, budget: Budget | None = None,
-                 permanent: tuple[type[BaseException], ...] = (),
-                 on_conflict: Literal["hold", "first"] = "hold", undo: Action[Any, Any] | None = None,
-                 undo_args: Callable[[A, R], Any] | None = None, changes: Sequence[Changes] = ()) -> None:
+    def __init__(
+        self,
+        fn: Callable[[A, str], Any],
+        name: str,
+        *,
+        key: Sequence[str],
+        args: Any,
+        settle: timedelta,
+        idempotency: Idempotent | NotIdempotent,
+        retry: Retry,
+        budget: Budget | None = None,
+        permanent: tuple[type[BaseException], ...] = (),
+        on_conflict: Literal["hold", "first"] = "hold",
+        undo: Action[Any, Any] | None = None,
+        undo_args: Callable[[A, R], Any] | None = None,
+        changes: Sequence[Changes] = (),
+    ) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self._args = args
@@ -383,11 +398,21 @@ def action(
     """
 
     def wrap(fn: Callable[[Any, str], Any]) -> Action[Any, Any]:
-        return Action(fn, name, key=key, args=args, settle=settle,
-                      idempotency=NotIdempotent() if idempotency is None else idempotency,
-                      retry=Retry() if retry is None else retry,
-                      budget=budget, permanent=permanent, on_conflict=on_conflict, undo=undo,
-                      undo_args=undo_args, changes=changes)
+        return Action(
+            fn,
+            name,
+            key=key,
+            args=args,
+            settle=settle,
+            idempotency=NotIdempotent() if idempotency is None else idempotency,
+            retry=Retry() if retry is None else retry,
+            budget=budget,
+            permanent=permanent,
+            on_conflict=on_conflict,
+            undo=undo,
+            undo_args=undo_args,
+            changes=changes,
+        )
 
     return wrap  # type: ignore[return-value]
 
@@ -536,8 +561,9 @@ class Workflow:
     workflow served by the same endpoint.
     """
 
-    def __init__(self, name: str, *, cases: View[Any] | None = None,
-                 children: Sequence[str | Workflow] | None = None) -> None:
+    def __init__(
+        self, name: str, *, cases: View[Any] | None = None, children: Sequence[str | Workflow] | None = None
+    ) -> None:
         if cases is not None and cases.key is None:
             raise UsageError(f"{name}: cases= must be a view with a key, the case ID column")
         self.name = name
@@ -585,8 +611,9 @@ class Workflow:
     def body(self) -> Body:
         """The one body. Raises UsageError when there is none, or more than one."""
         if len(self._bodies) != 1:
-            raise UsageError(f"workflow {self.name} must have exactly one @{self.name}.run body, "
-                             f"found {len(self._bodies)}")
+            raise UsageError(
+                f"workflow {self.name} must have exactly one @{self.name}.run body, found {len(self._bodies)}"
+            )
         return self._bodies[0]
 
     @property
@@ -648,8 +675,9 @@ class Workflow:
             return list(self._children)
         return [w.name for w in served if w is not self]
 
-    def decl(self, *, actions: Sequence[Action[Any, Any]], tools: Sequence[Tool[..., Any]],
-             children: Sequence[str]) -> WorkflowDecl:
+    def decl(
+        self, *, actions: Sequence[Action[Any, Any]], tools: Sequence[Tool[..., Any]], children: Sequence[str]
+    ) -> WorkflowDecl:
         _ = self.body
         cv = self.cases
         if self.is_check:

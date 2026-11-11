@@ -38,13 +38,22 @@ def check_reachable(url: str) -> None:
         psycopg.connect(url, connect_timeout=3).close()
     except psycopg.Error as e:
         reason = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
-        raise Unreachable(f"Materialize is not reachable at {url} ({reason}). "
-                          f"Start one with: {START_MATERIALIZE}") from e
+        raise Unreachable(
+            f"Materialize is not reachable at {url} ({reason}). Start one with: {START_MATERIALIZE}"
+        ) from e
 
 
-async def run_dev(endpoint: Endpoint, *, url: str, schema: str = DEFAULT_SCHEMA, models: Sequence[Model] = (),
-                  secret: str | None = None, host: str = "127.0.0.1", port: int = 0,
-                  ready: Callable[[str], None] = print) -> None:
+async def run_dev(
+    endpoint: Endpoint,
+    *,
+    url: str,
+    schema: str = DEFAULT_SCHEMA,
+    models: Sequence[Model] = (),
+    secret: str | None = None,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    ready: Callable[[str], None] = print,
+) -> None:
     """Serves `endpoint` on `host:port` (port 0 picks a free one), then runs a
     runtime against it that deploys the engine first. Calls `ready(endpoint_url)`
     once the runtime has started. Returns when the server stops (for example on
@@ -66,8 +75,15 @@ async def run_dev(endpoint: Endpoint, *, url: str, schema: str = DEFAULT_SCHEMA,
             if serving.done():
                 return await serving
             await asyncio.sleep(0.02)
-        runtime = Runtime(RuntimeConfig(url=url, schema=schema, deploy=True, models=list(models),
-                                        endpoints=[EndpointClient(endpoint_url, secret=secret)]))
+        runtime = Runtime(
+            RuntimeConfig(
+                url=url,
+                schema=schema,
+                deploy=True,
+                models=list(models),
+                endpoints=[EndpointClient(endpoint_url, secret=secret)],
+            )
+        )
         running = asyncio.create_task(runtime.run())
         started = asyncio.create_task(runtime.started.wait())
         done, _ = await asyncio.wait({started, running, serving}, return_when=asyncio.FIRST_COMPLETED)

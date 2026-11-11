@@ -21,4 +21,3 @@ def test_handle_invoke_matches_fixture(path: Path) -> None:
     got = handle_invoke(ENDPOINT, request)
     assert got.model_dump(mode="json") == expected.model_dump(mode="json")
     assert verify_invoke(ENDPOINT.manifest(), request, got) == []
-

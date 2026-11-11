@@ -63,7 +63,7 @@ async def lookup(conn: psycopg.AsyncConnection, select: str, column: str, values
     where `= ANY(array)` would build a dataflow for each query."""
     rows: list[tuple] = []
     for i in range(0, len(values), LOOKUP_CHUNK):
-        chunk = values[i:i + LOOKUP_CHUNK]
+        chunk = values[i : i + LOOKUP_CHUNK]
         cur = await conn.execute(f"{select} WHERE {column} IN ({', '.join(['%s'] * len(chunk))})", chunk)
         rows += await cur.fetchall()
     return rows
@@ -84,8 +84,9 @@ async def current_text(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[s
                 found[k] = v
     tails = {k: events_since_source(k) for k in keys if k not in found and k.startswith("events_since:")}
     if tails:
-        rows = await lookup(conn, "SELECT key, val::text FROM current", "key",
-                            sorted({source for source, _ in tails.values()}))
+        rows = await lookup(
+            conn, "SELECT key, val::text FROM current", "key", sorted({source for source, _ in tails.values()})
+        )
         events = {k: wire.loads(v) for k, v in rows if v is not None}
         for k, (source, start) in tails.items():
             rest = events.get(source, [])[start:]
@@ -115,9 +116,21 @@ class Invoker:
     Its connection pool must have more connections than invocations run at once, since an invocation
     holds one while its inline calls record their results on others."""
 
-    def __init__(self, db: Database, pool: Pool, registry: Registry, models: dict[str, Model], *,
-                 max_rounds: int = 8, max_hold: float = 5.0, max_keys: int = 10_000, owner: str = "",
-                 caller: Caller | None = None, eager_calls: int = 4, eager_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        db: Database,
+        pool: Pool,
+        registry: Registry,
+        models: dict[str, Model],
+        *,
+        max_rounds: int = 8,
+        max_hold: float = 5.0,
+        max_keys: int = 10_000,
+        owner: str = "",
+        caller: Caller | None = None,
+        eager_calls: int = 4,
+        eager_seconds: float = 30.0,
+    ) -> None:
         self.db = db
         self.owner = owner
         self.pool = pool
@@ -145,8 +158,9 @@ class Invoker:
         try:
             async with lock, self.pool.connection() as conn:
                 if stale:
-                    cur = await conn.execute("SELECT reason FROM due WHERE workflow = %s AND case_id = %s",
-                                             [workflow, case_id])
+                    cur = await conn.execute(
+                        "SELECT reason FROM due WHERE workflow = %s AND case_id = %s", [workflow, case_id]
+                    )
                     still = await cur.fetchone()
                     if still is None:
                         return
@@ -195,18 +209,19 @@ class Invoker:
                     return runs > 1
                 calls_left -= len(calls)
                 tasks = [self.caller.answer_inline(c) for c in calls]
-                done, running = await asyncio.wait(tasks,
-                                                   timeout=self.eager_seconds - (time.monotonic() - started))
+                done, running = await asyncio.wait(tasks, timeout=self.eager_seconds - (time.monotonic() - started))
                 failed = [t for t in done if t.exception() is not None]
                 if running or failed:
                     for t in failed:
-                        log.warning("%s/%s: an inline call failed, leaving it open: %r", workflow, case_id,
-                                    t.exception())
+                        log.warning(
+                            "%s/%s: an inline call failed, leaving it open: %r", workflow, case_id, t.exception()
+                        )
                     return runs > 1
                 reason = f"read {res.suspended_on[0]}"
 
-    async def run(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str,
-                  budget: int = 0) -> tuple[InvokeResponse, list[tuple]]:
+    async def run(
+        self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str, budget: int = 0
+    ) -> tuple[InvokeResponse, list[tuple]]:
         """Runs one case to a recorded run. Returns the run's response and, when the run waits only on
         model and tool calls it requested for the first time and there are at most `budget` of them, those
         calls as `open_calls` rows, reserved with the `Caller` before the run commits.
@@ -226,13 +241,16 @@ class Invoker:
                 read_at = await self.db.now(conn)
                 cur = await conn.execute(
                     "SELECT run_id, version FROM runs WHERE workflow = %s AND case_id = %s "
-                    "ORDER BY version DESC, run_id DESC LIMIT 1", [workflow, case_id])
+                    "ORDER BY version DESC, run_id DESC LIMIT 1",
+                    [workflow, case_id],
+                )
                 prev = await cur.fetchone()
                 prev_reads: list[str] = []
                 prev_ready: dict[str, int] = {}
                 if prev is not None:
                     cur = await conn.execute(
-                        "SELECT kind, key, ref, ready_at::text FROM intents WHERE run_id = %s", [prev[0]])
+                        "SELECT kind, key, ref, ready_at::text FROM intents WHERE run_id = %s", [prev[0]]
+                    )
                     for kind, key, ref, ready_at in await cur.fetchall():
                         if kind == "read":
                             prev_reads.append(key)
@@ -240,7 +258,9 @@ class Invoker:
                             prev_ready[ref] = int(ready_at)
                 cur = await conn.execute(
                     "SELECT scope, fire_at::text FROM seal_state "
-                    "WHERE workflow = %s AND case_id = %s AND scope LIKE 'timer:%%'", [workflow, case_id])
+                    "WHERE workflow = %s AND case_id = %s AND scope LIKE 'timer:%%'",
+                    [workflow, case_id],
+                )
                 timers = {scope.removeprefix(TIMER): int(fire_at) for scope, fire_at in await cur.fetchall()}
                 version = (prev[1] if prev else 0) + 1
 
@@ -256,9 +276,16 @@ class Invoker:
                 progressed = False
                 for rnd in range(1, self.max_rounds + 1):
                     req = InvokeRequest(
-                        protocol=PROTOCOL_VERSION, invocation_id=invocation_id, round=rnd,
-                        code_version=endpoint.manifest.code_version, workflow=workflow, case_id=case_id,
-                        reason=reason, read_at=read_at, snapshot=snap.wire(), timers=timers,
+                        protocol=PROTOCOL_VERSION,
+                        invocation_id=invocation_id,
+                        round=rnd,
+                        code_version=endpoint.manifest.code_version,
+                        workflow=workflow,
+                        case_id=case_id,
+                        reason=reason,
+                        read_at=read_at,
+                        snapshot=snap.wire(),
+                        timers=timers,
                         models={m.alias: m.version for m in self.models.values()},
                     )
                     res = await endpoint.invoke(req)
@@ -281,8 +308,9 @@ class Invoker:
                 existing: dict[str, Any] = {}
                 asked = [c.fingerprint for c in res.calls] + [a.fingerprint for a in res.approvals]
                 newest: dict[str, int] = {}
-                for fp, request, at in await lookup(conn, "SELECT fingerprint, request::text, at::text::bigint "
-                                                    "FROM requests", "fingerprint", asked):
+                for fp, request, at in await lookup(
+                    conn, "SELECT fingerprint, request::text, at::text::bigint FROM requests", "fingerprint", asked
+                ):
                     if at >= newest.get(fp, at):
                         newest[fp], existing[fp] = at, wire.loads(request)
 
@@ -301,14 +329,29 @@ class Invoker:
                     self.caller.release(c[1])
                 raise
             for entry in res.logs:
-                log.log(logging.getLevelName(entry.level.upper()), "%s/%s: %s %s", workflow, case_id,
-                        entry.msg, entry.fields)
+                log.log(
+                    logging.getLevelName(entry.level.upper()),
+                    "%s/%s: %s %s",
+                    workflow,
+                    case_id,
+                    entry.msg,
+                    entry.fields,
+                )
             return res, calls
 
-    async def _record(self, conn: psycopg.AsyncConnection, endpoint: EndpointClient, req: InvokeRequest,
-                      res: InvokeResponse, snap: _Snapshot, version: int, prev_ready: dict[str, int],
-                      existing: dict[str, Any], timers: dict[str, int],
-                      extra_reads: list[str] = ()) -> None:
+    async def _record(
+        self,
+        conn: psycopg.AsyncConnection,
+        endpoint: EndpointClient,
+        req: InvokeRequest,
+        res: InvokeResponse,
+        snap: _Snapshot,
+        version: int,
+        prev_ready: dict[str, int],
+        existing: dict[str, Any],
+        timers: dict[str, int],
+        extra_reads: list[str] = (),
+    ) -> None:
         """Writes the run, its intents (the steps and iterations that ended in it among them), logs, moved
         deadlines and new requests in one transaction, stamped with the logical time read just before it. `existing`
         maps each request fingerprint already recorded to its newest request. A model or tool request is
@@ -327,8 +370,16 @@ class Invoker:
             settle = manifest.action(e.action).settle_ms
             # The settle window runs from the first of an unbroken series of runs emitting this effect.
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)
-            val = wire.dumps({"action": e.action, "key": e.key, "args": e.args, "issue": e.issue,
-                              "value": e.value, "compensates": e.compensates})
+            val = wire.dumps(
+                {
+                    "action": e.action,
+                    "key": e.key,
+                    "args": e.args,
+                    "issue": e.issue,
+                    "value": e.value,
+                    "compensates": e.compensates,
+                }
+            )
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at, e.scope))
         for c in res.children:
             retain = {} if c.retain_ms is None else {"retain_ms": c.retain_ms}
@@ -343,8 +394,14 @@ class Invoker:
             if c.fingerprint not in existing:
                 new_requests.append((c.fingerprint, c.kind, _call_request(req, c)))
         for a in res.approvals:
-            request = {"case": req.case_id, "name": a.name, "queue": a.queue, "show": a.show,
-                       "material": a.material, **({} if a.scope is None else {"scope": a.scope})}
+            request = {
+                "case": req.case_id,
+                "name": a.name,
+                "queue": a.queue,
+                "show": a.show,
+                "material": a.material,
+                **({} if a.scope is None else {"scope": a.scope}),
+            }
             if existing.get(a.fingerprint) != request:
                 new_requests.append((a.fingerprint, "person", request))
         at = str(await logical_now(conn))
@@ -353,47 +410,73 @@ class Invoker:
                 "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, error, reason,"
                 " suspended_on, read_at, at, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,"
                 " %s::jsonb, %s::text::mz_timestamp, %s::text::mz_timestamp, %s)",
-                [run_id, req.workflow, req.case_id, version, res.status, res.finished,
-                 None if res.status != "done" else wire.dumps(res.output),
-                 None if res.error is None else f"{res.error.type}: {res.error.message}", req.reason,
-                 wire.dumps(res.suspended_on) if res.suspended_on else None,
-                 str(req.read_at), at, req.code_version],
+                [
+                    run_id,
+                    req.workflow,
+                    req.case_id,
+                    version,
+                    res.status,
+                    res.finished,
+                    None if res.status != "done" else wire.dumps(res.output),
+                    None if res.error is None else f"{res.error.type}: {res.error.message}",
+                    req.reason,
+                    wire.dumps(res.suspended_on) if res.suspended_on else None,
+                    str(req.read_at),
+                    at,
+                    req.code_version,
+                ],
             )
             if rows:
-                values = ", ".join(["(%s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp, %s)"]
-                                   * len(rows))
+                values = ", ".join(
+                    ["(%s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp, %s)"] * len(rows)
+                )
                 params: list[Any] = []
                 for kind, key, val, ref, fire_at, ready_at, scope in rows:
-                    params += [run_id, kind, key, val, ref, None if fire_at is None else str(fire_at),
-                               None if ready_at is None else str(ready_at), scope]
-                await conn.execute("INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at, scope) "
-                                   f"VALUES {values}", params)
+                    params += [
+                        run_id,
+                        kind,
+                        key,
+                        val,
+                        ref,
+                        None if fire_at is None else str(fire_at),
+                        None if ready_at is None else str(ready_at),
+                        scope,
+                    ]
+                await conn.execute(
+                    f"INSERT INTO intents (run_id, kind, key, val, ref, fire_at, ready_at, scope) VALUES {values}",
+                    params,
+                )
             if res.logs:
                 values = ", ".join(["(%s, %s, %s, %s, %s, %s::jsonb, %s::text::mz_timestamp)"] * len(res.logs))
                 params = []
                 for entry in res.logs:
-                    params += [run_id, req.workflow, req.case_id, entry.level, entry.msg,
-                               wire.dumps(entry.fields), at]
-                await conn.execute(f"INSERT INTO logs (run_id, workflow, case_id, level, msg, fields, at) "
-                                   f"VALUES {values}", params)
+                    params += [run_id, req.workflow, req.case_id, entry.level, entry.msg, wire.dumps(entry.fields), at]
+                await conn.execute(
+                    f"INSERT INTO logs (run_id, workflow, case_id, level, msg, fields, at) VALUES {values}", params
+                )
             # A deadline is fixed when a run first records it. `sleep_until` computes its own, so a run that
             # records a different one replaces it.
             moved = [r for r in res.reads if r.fire_at is not None and timers.get(r.key) != r.fire_at]
             if moved:
-                values = ", ".join(["(%s, %s, %s, %s, 'sealed', %s, %s::text::mz_timestamp, %s::text::mz_timestamp)"]
-                                   * len(moved))
+                values = ", ".join(
+                    ["(%s, %s, %s, %s, 'sealed', %s, %s::text::mz_timestamp, %s::text::mz_timestamp)"] * len(moved)
+                )
                 params = []
                 for r in moved:
                     params += [req.workflow, req.case_id, TIMER + r.key, run_id, self.owner, str(r.fire_at), at]
-                await conn.execute(f"INSERT INTO seals (workflow, case_id, scope, run_id, state, owner, fire_at, at) "
-                                   f"VALUES {values}", params)
+                await conn.execute(
+                    f"INSERT INTO seals (workflow, case_id, scope, run_id, state, owner, fire_at, at) VALUES {values}",
+                    params,
+                )
             if new_requests:
                 values = ", ".join(["(%s, %s, %s, %s::jsonb, %s::text::mz_timestamp, %s)"] * len(new_requests))
                 params = []
                 for fp, kind, request in new_requests:
                     params += [req.workflow, fp, kind, wire.dumps(request), at, req.code_version]
-                await conn.execute(f"INSERT INTO requests (workflow, fingerprint, kind, request, at, code_version) "
-                                   f"VALUES {values}", params)
+                await conn.execute(
+                    f"INSERT INTO requests (workflow, fingerprint, kind, request, at, code_version) VALUES {values}",
+                    params,
+                )
         log.debug("%s/%s v%d: %s", req.workflow, req.case_id, version, res.status)
 
 
@@ -412,5 +495,7 @@ def _new_calls(req: InvokeRequest, res: InvokeResponse, existing: dict[str, Any]
     calls = {result_key(c.fingerprint): c for c in res.calls if c.fingerprint not in existing}
     if any(k not in calls for k in res.suspended_on):
         return []
-    return [(req.workflow, c.fingerprint, c.kind, wire.dumps(_call_request(req, c)), req.code_version)
-            for c in (calls[k] for k in res.suspended_on)]
+    return [
+        (req.workflow, c.fingerprint, c.kind, wire.dumps(_call_request(req, c)), req.code_version)
+        for c in (calls[k] for k in res.suspended_on)
+    ]

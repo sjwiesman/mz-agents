@@ -22,8 +22,9 @@ def _where(workflow: str, case_id: str, scope: str | None) -> dict[str, Any]:
     return doc
 
 
-def call_fingerprint(workflow: str, case_id: str, request: ModelCallRequest | ToolCallRequest,
-                     scope: str | None = None) -> str:
+def call_fingerprint(
+    workflow: str, case_id: str, request: ModelCallRequest | ToolCallRequest, scope: str | None = None
+) -> str:
     """Fingerprint of a model or tool call, which is also its `result:` key component.
 
     Hashes the request with every field present (defaults included), minus `fresh_for_ms`, which only sets

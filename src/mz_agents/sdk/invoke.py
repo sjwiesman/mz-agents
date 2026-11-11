@@ -87,14 +87,16 @@ def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
             continue
         args = to_json(a.decode_args(e.args))  # Fields at their default are not in e.args.
         for c in a.changes:
-            if isinstance(args, dict) and c.key_arg in args and \
-                    row_key(c.view.relation, row_id_text(args[c.key_arg]), c.field) in reads:
+            if (
+                isinstance(args, dict)
+                and c.key_arg in args
+                and row_key(c.view.relation, row_id_text(args[c.key_arg]), c.field) in reads
+            ):
                 raise UsageError(f"reads {c.field} that {a.name} changes: decide inside a step")
 
 
 def _error(e: BaseException) -> ErrorInfo:
-    return ErrorInfo(type=type(e).__name__, message=str(e),
-                     traceback="".join(traceback.format_exception(e)))
+    return ErrorInfo(type=type(e).__name__, message=str(e), traceback="".join(traceback.format_exception(e)))
 
 
 def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow | None = None) -> InvokeResponse:
@@ -120,8 +122,9 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
         if inspect.iscoroutine(result):
             result = _drive(result)
         if unawaited := ctx._unawaited():
-            raise UsageError("never awaited, so it did nothing: "
-                             + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited))
+            raise UsageError(
+                "never awaited, so it did nothing: " + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited)
+            )
         output = to_json(result)
     except NeedKeys as e:
         return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(e.keys)))
@@ -217,7 +220,8 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         try:
             return Ok(status="ok", result=to_json(result, allow_sets=True))
         except Exception:
-            log.warning("action %s succeeded but its result has no JSON form; recording null", action.name,
-                        exc_info=True)
+            log.warning(
+                "action %s succeeded but its result has no JSON form; recording null", action.name, exc_info=True
+            )
             return Ok(status="ok", result=None)
     return ActFailure(status="error", error_class=cls, error=_error(err))

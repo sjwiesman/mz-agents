@@ -37,9 +37,12 @@ TABLES = ("runs", "intents", "outbox", "seals")
 
 def _columns(conn: psycopg.Connection, schema: str, table: str) -> list[tuple[str, str]]:
     """The columns of `schema.table` in order, with their types."""
-    cur = conn.execute("SELECT column_name, data_type FROM information_schema.columns "
-                       "WHERE table_catalog = current_database() AND table_schema = %s AND table_name = %s "
-                       "ORDER BY ordinal_position", [schema, table])
+    cur = conn.execute(
+        "SELECT column_name, data_type FROM information_schema.columns "
+        "WHERE table_catalog = current_database() AND table_schema = %s AND table_name = %s "
+        "ORDER BY ordinal_position",
+        [schema, table],
+    )
     return [(name, kind) for name, kind in cur.fetchall()]
 
 
@@ -49,19 +52,29 @@ def _rows(conn: psycopg.Connection, schema: str, table: str, since: int) -> Iter
     columns = _columns(conn, schema, table)
     names = [name for name, _ in columns]
     select = sql.SQL(", ").join(
-        sql.SQL("t.{}::text").format(sql.Identifier(name)) if kind == "mz_timestamp"
+        sql.SQL("t.{}::text").format(sql.Identifier(name))
+        if kind == "mz_timestamp"
         else sql.SQL("t.{}").format(sql.Identifier(name))
-        for name, kind in columns)
+        for name, kind in columns
+    )
     where = _where(schema, table, since)
     stamps = {name for name, kind in columns if kind == "mz_timestamp"}
     for source, archived in ((table, False), (f"archive_{table}", True)):
         extra = sql.SQL(", t.archived_at::text") if archived else sql.SQL(", NULL::text")
         order = sql.SQL(" ORDER BY t.archived_at") if archived else sql.SQL("")
         query = sql.SQL("SELECT {cols}{extra} FROM {schema}.{source} t WHERE {where}{order}").format(
-            cols=select, extra=extra, schema=sql.Identifier(schema), source=sql.Identifier(source), where=where,
-            order=order)
+            cols=select,
+            extra=extra,
+            schema=sql.Identifier(schema),
+            source=sql.Identifier(source),
+            where=where,
+            order=order,
+        )
         for values in conn.execute(query).fetchall():
-            row = {name: (int(v) if name in stamps and v is not None else v) for name, v in zip(names, values, strict=False)}
+            row = {
+                name: (int(v) if name in stamps and v is not None else v)
+                for name, v in zip(names, values, strict=False)
+            }
             archived_at = values[-1]
             yield (None if archived_at is None else int(archived_at)), row
 
@@ -71,9 +84,10 @@ def _where(schema: str, table: str, since: int) -> sql.Composable:
     at = sql.SQL("{}::text::mz_timestamp").format(sql.Literal(str(since)))
     if table != "intents":
         return sql.SQL("t.at >= {}").format(at)
-    return sql.SQL("t.run_id IN (SELECT run_id FROM {s}.runs WHERE at >= {at} "
-                   "UNION SELECT run_id FROM {s}.archive_runs WHERE at >= {at})").format(
-        s=sql.Identifier(schema), at=at)
+    return sql.SQL(
+        "t.run_id IN (SELECT run_id FROM {s}.runs WHERE at >= {at} "
+        "UNION SELECT run_id FROM {s}.archive_runs WHERE at >= {at})"
+    ).format(s=sql.Identifier(schema), at=at)
 
 
 def export(conn: psycopg.Connection, out: IO[str], since: int, schema: str = DEFAULT_SCHEMA) -> int:

@@ -41,8 +41,13 @@ def triage(e: Engine, ns: str, version: int = 1, reads: dict | None = None, **kw
     case = f"{ns}-c"
     if version == 1:
         ticket(e, case, f"{ns}-o")
-    e.record_run(f"{ns}-t{version}", case, version=version, reads={row_key(TICKETS, case, "body"): "broken", **(reads or {})},
-                 **kw)
+    e.record_run(
+        f"{ns}-t{version}",
+        case,
+        version=version,
+        reads={row_key(TICKETS, case, "body"): "broken", **(reads or {})},
+        **kw,
+    )
     return case
 
 
@@ -54,8 +59,10 @@ def stale_runs(e: Engine, ns: str) -> str:
 
 
 def call(e: Engine, case: str, fp: str, at: str = "now()") -> None:
-    e.execute(f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {at})",
-              [WF, fp, Jsonb({"case": case})])
+    e.execute(
+        f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {at})",
+        [WF, fp, Jsonb({"case": case})],
+    )
     e.execute(f"INSERT INTO results (fingerprint, result, at) VALUES (%s, %s, {at})", [fp, Jsonb({"at": at})])
 
 
@@ -69,8 +76,16 @@ def stale_results(e: Engine, ns: str) -> str:
 
 def retired_runs(e: Engine, ns: str) -> str:
     eff = refund(f"{ns}-o", hexid(ns))
-    triage(e, ns, status="done", finished=True, sealed=True, output={}, effects=[eff],
-           reads={row_key("payments.payment_state", f"{ns}-o", "refunded_cents"): 0})
+    triage(
+        e,
+        ns,
+        status="done",
+        finished=True,
+        sealed=True,
+        output={},
+        effects=[eff],
+        reads={row_key("payments.payment_state", f"{ns}-o", "refunded_cents"): 0},
+    )
     outbox(e, eff, "confirmed")
     return f"SELECT 1 FROM intents WHERE run_id = '{ns}-t1' AND kind <> 'effect'"
 
@@ -78,15 +93,23 @@ def retired_runs(e: Engine, ns: str) -> str:
 def revisit(e: Engine, ns: str, handled: bool) -> str:
     """The body dropped its admitted email and the case finished. The revisit handler has run when `handled`."""
     case = f"{ns}-p"
-    e.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())", [case])
-    eff = {"effect_id": hexid(ns), "action": "email.send", "key": json.dumps([case, "x"]), "args": {"case_id": case},
-           "ready_at": 0}
+    e.execute(
+        "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+        [case],
+    )
+    eff = {
+        "effect_id": hexid(ns),
+        "action": "email.send",
+        "key": json.dumps([case, "x"]),
+        "args": {"case_id": case},
+        "ready_at": 0,
+    }
     e.record_run(f"{ns}-n1", case, workflow="price_check", status="done", output={}, effects=[eff])
     outbox(e, eff, "confirmed")
-    e.record_run(f"{ns}-n2", case, workflow="price_check", version=2, status="done", finished=True,
-                 output={})
-    e.record_run(f"{ns}-n3", case, workflow="price_check", version=3, status="done", finished=True,
-                 sealed=True, output={})
+    e.record_run(f"{ns}-n2", case, workflow="price_check", version=2, status="done", finished=True, output={})
+    e.record_run(
+        f"{ns}-n3", case, workflow="price_check", version=3, status="done", finished=True, sealed=True, output={}
+    )
     assert e.due(case) == {case: "new case"}
     if handled:
         e.record_run(f"{ns}-h1", case, workflow="revisit:price_check", status="done", output={})
@@ -102,7 +125,10 @@ def revisit_handled(e: Engine, ns: str) -> str:
 
 
 ARMS = [
-    stale_runs, stale_results, revisit_pending, revisit_handled,
+    stale_runs,
+    stale_results,
+    revisit_pending,
+    revisit_handled,
     retired_runs,
 ]
 
@@ -125,30 +151,51 @@ def maintained(e: Engine) -> None:
 
 
 def email(case: str, eid: str) -> dict:
-    return {"effect_id": eid, "action": "email.send", "key": json.dumps([case, "x"]), "args": {"case_id": case},
-            "ready_at": 0}
+    return {
+        "effect_id": eid,
+        "action": "email.send",
+        "key": json.dumps([case, "x"]),
+        "args": {"case_id": case},
+        "ready_at": 0,
+    }
 
 
 def started(e: Engine, case: str, at: str = OLD, workflow: str = PRICE) -> None:
-    e.execute(f"INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', '{{}}', {at})",
-              [workflow, case])
+    e.execute(
+        f"INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', '{{}}', {at})",
+        [workflow, case],
+    )
 
 
 def finished(e: Engine, ns: str, at: str = OLD, **kw) -> str:
     """A code-started price_check case whose one run finished and sealed it at `at`."""
     case = f"{ns}-p"
     started(e, case, at)
-    e.record_run(f"{ns}-r1", case, workflow=PRICE, status="done", finished=True, sealed=True, output={"ok": 1},
-                 reads={input_key(PRICE, case): {}}, at=at, **kw)
+    e.record_run(
+        f"{ns}-r1",
+        case,
+        workflow=PRICE,
+        status="done",
+        finished=True,
+        sealed=True,
+        output={"ok": 1},
+        reads={input_key(PRICE, case): {}},
+        at=at,
+        **kw,
+    )
     return case
 
 
 def hot(e: Engine, case: str) -> list[int]:
     """The case's runs, intents and seals in the hot tables."""
-    return [e.query(sql, [case])[0][0] for sql in (
-        "SELECT count(*) FROM runs WHERE case_id = %s",
-        "SELECT count(*) FROM intents i JOIN runs r USING (run_id) WHERE r.case_id = %s",
-        "SELECT count(*) FROM seals WHERE case_id = %s")]
+    return [
+        e.query(sql, [case])[0][0]
+        for sql in (
+            "SELECT count(*) FROM runs WHERE case_id = %s",
+            "SELECT count(*) FROM intents i JOIN runs r USING (run_id) WHERE r.case_id = %s",
+            "SELECT count(*) FROM seals WHERE case_id = %s",
+        )
+    ]
 
 
 def test_archive_moves_a_settled_case(engine: Engine, ns: str) -> None:
@@ -163,27 +210,43 @@ def test_archive_moves_a_settled_case(engine: Engine, ns: str) -> None:
     outbox(e, eff, "admitted", at=OLD)
     outbox(e, eff, "confirmed", at=OLD, result={"sent": True})
     fp = hexid(ns, "call")
-    e.execute(f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {OLD})",
-              [PRICE, fp, Jsonb({"case": case})])
+    e.execute(
+        f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {OLD})",
+        [PRICE, fp, Jsonb({"case": case})],
+    )
     e.execute(f"INSERT INTO results (fingerprint, result, at) VALUES (%s, '{{}}', {OLD})", [fp])
-    e.execute(f"INSERT INTO logs (run_id, workflow, case_id, level, msg, at) VALUES (%s, %s, %s, 'info', 'x', {OLD})",
-              [f"{ns}-r1", PRICE, case])
-    e.execute(f"INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', 'n', '{{}}', {OLD})",
-              [PRICE, case])
+    e.execute(
+        f"INSERT INTO logs (run_id, workflow, case_id, level, msg, at) VALUES (%s, %s, %s, 'info', 'x', {OLD})",
+        [f"{ns}-r1", PRICE, case],
+    )
+    e.execute(
+        f"INSERT INTO facts (workflow, case_id, kind, name, payload, at) VALUES (%s, %s, 'event', 'n', '{{}}', {OLD})",
+        [PRICE, case],
+    )
     outcome = e.current(outcome_key(eff["effect_id"]))
     assert hot(e, case) == [1, 2, 1]
 
     maintained(e)
     assert hot(e, case) == [0, 0, 0]
-    assert [e.query(f"SELECT count(*) FROM archive_{t} WHERE {c} = %s", [v])[0][0] for t, c, v in (
-        ("runs", "case_id", case), ("intents", "run_id", f"{ns}-r1"), ("seals", "case_id", case),
-        ("outbox", "effect_id", eff["effect_id"]))] == [1, 1, 1, 2]
+    assert [
+        e.query(f"SELECT count(*) FROM archive_{t} WHERE {c} = %s", [v])[0][0]
+        for t, c, v in (
+            ("runs", "case_id", case),
+            ("intents", "run_id", f"{ns}-r1"),
+            ("seals", "case_id", case),
+            ("outbox", "effect_id", eff["effect_id"]),
+        )
+    ] == [1, 1, 1, 2]
     assert e.query("SELECT count(*) FROM facts WHERE case_id = %s", [case]) == [(0,)]
-    assert e.query("SELECT count(*) FROM requests WHERE fingerprint = %s UNION ALL "
-                   "SELECT count(*) FROM results WHERE fingerprint = %s UNION ALL "
-                   "SELECT count(*) FROM logs WHERE case_id = %s", [fp, fp, case]) == [(0,), (0,), (0,)]
+    assert e.query(
+        "SELECT count(*) FROM requests WHERE fingerprint = %s UNION ALL "
+        "SELECT count(*) FROM results WHERE fingerprint = %s UNION ALL "
+        "SELECT count(*) FROM logs WHERE case_id = %s",
+        [fp, fp, case],
+    ) == [(0,), (0,), (0,)]
     assert e.query("SELECT state, retired FROM outbox WHERE effect_id = %s", [eff["effect_id"]]) == [
-        ("confirmed", True)]
+        ("confirmed", True)
+    ]
     assert e.query("SELECT 1 FROM claims WHERE action = 'email.send' AND key = %s", [eff["key"]]) == [(1,)]
     assert e.query("SELECT 1 FROM orphans WHERE effect_id = %s", [eff["effect_id"]]) == []
     assert e.query("SELECT workflow FROM cases WHERE case_id = %s", [case]) == []
@@ -218,8 +281,9 @@ def test_archive_waits_for_unsettled_cases(engine: Engine, ns: str) -> None:
     dropped = email(orphaned, hexid(ns, "d"))
     e.record_run(f"{ns}d-r1", orphaned, workflow=PRICE, status="done", output={}, effects=[dropped], at=OLD)
     outbox(e, dropped, "confirmed", at=OLD)
-    e.record_run(f"{ns}d-r2", orphaned, workflow=PRICE, version=2, status="done", finished=True, sealed=True,
-                 output={}, at=OLD)
+    e.record_run(
+        f"{ns}d-r2", orphaned, workflow=PRICE, version=2, status="done", finished=True, sealed=True, output={}, at=OLD
+    )
     cases = (recent, inflight, parent, orphaned)
     maintained(e)
     # Runs and seals stay. The delete arms may drop reads of a finished case.
@@ -233,22 +297,44 @@ def test_named_case_keeps_its_seal(engine: Engine, ns: str) -> None:
     e = engine
     ticketed = f"{ns}-t"
     ticket(e, ticketed, f"{ns}-o")
-    e.record_run(f"{ns}-t1", ticketed, status="done", finished=True, sealed=True, output={},
-                 reads={row_key(TICKETS, ticketed, "body"): "broken"}, at=OLD)
+    e.record_run(
+        f"{ns}-t1",
+        ticketed,
+        status="done",
+        finished=True,
+        sealed=True,
+        output={},
+        reads={row_key(TICKETS, ticketed, "body"): "broken"},
+        at=OLD,
+    )
     child = f"{ns}-k"
-    e.record_run(f"{ns}-k1", child, workflow="fraud_review", status="done", finished=True, sealed=True,
-                 output={"fraud": False}, at=OLD)
+    e.record_run(
+        f"{ns}-k1",
+        child,
+        workflow="fraud_review",
+        status="done",
+        finished=True,
+        sealed=True,
+        output={"fraud": False},
+        at=OLD,
+    )
     parent = f"{ns}-p"
     started(e, parent, "now()")
-    e.record_run(f"{ns}-p1", parent, workflow=PRICE, status="pending",
-                 reads={child_result_key("fraud_review", child): ABSENT},
-                 children=[{"workflow": "fraud_review", "case_id": child, "input": None}])
+    e.record_run(
+        f"{ns}-p1",
+        parent,
+        workflow=PRICE,
+        status="pending",
+        reads={child_result_key("fraud_review", child): ABSENT},
+        children=[{"workflow": "fraud_review", "case_id": child, "input": None}],
+    )
     result = e.current(child_result_key("fraud_review", child))
     assert result != ABSENT
     maintained(e)
     assert hot(e, ticketed) == hot(e, child) == [0, 0, 1]
-    assert e.query("SELECT case_id FROM finished WHERE case_id = ANY(%s::text[]) ORDER BY 1",
-                   [[ticketed, child]]) == sorted([(child,), (ticketed,)])
+    assert e.query(
+        "SELECT case_id FROM finished WHERE case_id = ANY(%s::text[]) ORDER BY 1", [[ticketed, child]]
+    ) == sorted([(child,), (ticketed,)])
     assert e.due(ticketed, child) == {}
     assert e.current(child_result_key("fraud_review", child)) == result
 
@@ -275,8 +361,10 @@ def test_freed_claims_move(engine: Engine, ns: str) -> None:
     assert admissible(e, released["effect_id"]) == eligible
 
 
-RUN_COLUMNS = ("run_id, workflow, case_id, version, status, finished, output, error, reason, suspended_on, "
-               "read_at, at, code_version")
+RUN_COLUMNS = (
+    "run_id, workflow, case_id, version, status, finished, output, error, reason, suspended_on, "
+    "read_at, at, code_version"
+)
 
 
 def exported(e: Engine, ns: str, since: str, tmp_path: Path) -> dict[str, list[dict]]:
@@ -306,8 +394,7 @@ def test_export_roundtrip(engine: Engine, ns: str, tmp_path: Path) -> None:
     started(e, live, "now()")
     e.record_run(f"{ns}-l1", live, workflow=PRICE, status="pending", reads={input_key(PRICE, live): {}})
     maintained(e)
-    e.execute(f"INSERT INTO archive_runs SELECT {RUN_COLUMNS}, now() FROM archive_runs WHERE run_id = %s",
-              [f"{ns}-r1"])
+    e.execute(f"INSERT INTO archive_runs SELECT {RUN_COLUMNS}, now() FROM archive_runs WHERE run_id = %s", [f"{ns}-r1"])
     (sealed_at,) = e.query("SELECT at::text::bigint FROM archive_seals WHERE case_id = %s", [case])[0]
 
     week = (datetime.now(UTC) - timedelta(days=9)).isoformat()
@@ -318,12 +405,18 @@ def test_export_roundtrip(engine: Engine, ns: str, tmp_path: Path) -> None:
     assert archived["output"] == {"ok": 1} and archived["status"] == "done" and isinstance(archived["at"], int)
     # The finished case's read was deleted before it was archived: only its effect remains.
     assert sorted((i["row"]["run_id"], i["row"]["kind"], i["archived_at"] is not None) for i in lines["intents"]) == [
-        (f"{ns}-l1", "read", False), (f"{ns}-r1", "effect", True)]
-    assert sorted((o["row"]["state"], bool(o["row"]["retired"]), o["archived_at"] is not None)
-                  for o in lines["outbox"]) == [("admitted", False, True), ("confirmed", False, True),
-                                                ("confirmed", True, False)]
-    assert [(s["row"]["scope"], s["row"]["state"], s["row"]["at"]) for s in lines["seals"]] == [("", "sealed", sealed_at)]
+        (f"{ns}-l1", "read", False),
+        (f"{ns}-r1", "effect", True),
+    ]
+    assert sorted(
+        (o["row"]["state"], bool(o["row"]["retired"]), o["archived_at"] is not None) for o in lines["outbox"]
+    ) == [("admitted", False, True), ("confirmed", False, True), ("confirmed", True, False)]
+    assert [(s["row"]["scope"], s["row"]["state"], s["row"]["at"]) for s in lines["seals"]] == [
+        ("", "sealed", sealed_at)
+    ]
 
     lines = exported(e, ns, str(e.now() - 3_600_000), tmp_path)
     assert {t: [r["row"].get("run_id") or r["row"]["effect_id"] for r in rows] for t, rows in lines.items()} == {
-        "runs": [f"{ns}-l1"], "intents": [f"{ns}-l1"]}
+        "runs": [f"{ns}-l1"],
+        "intents": [f"{ns}-l1"],
+    }

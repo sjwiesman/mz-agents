@@ -25,11 +25,21 @@ async def _maybe(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
-async def invoke_rounds(invoke: Callable[[InvokeRequest], Any], fetch: Callable[[list[str]], Any], *,
-                        workflow: str, case_id: str, code_version: str, reason: str, read_at: int,
-                        values: Mapping[str, Any] = {}, absent: Iterable[str] = (),
-                        timers: Mapping[str, int] = {}, models: Mapping[str, str] = {},
-                        max_rounds: int = 16) -> tuple[InvokeRequest, InvokeResponse]:
+async def invoke_rounds(
+    invoke: Callable[[InvokeRequest], Any],
+    fetch: Callable[[list[str]], Any],
+    *,
+    workflow: str,
+    case_id: str,
+    code_version: str,
+    reason: str,
+    read_at: int,
+    values: Mapping[str, Any] = {},
+    absent: Iterable[str] = (),
+    timers: Mapping[str, int] = {},
+    models: Mapping[str, str] = {},
+    max_rounds: int = 16,
+) -> tuple[InvokeRequest, InvokeResponse]:
     """Invokes one case until it answers with something other than `needs`, and returns the last request
     and its response. `fetch(keys)` returns the present values of the keys it is given, and every key it
     leaves out is absent. `values` and `absent` are the keys known before the first round, and are not
@@ -38,10 +48,19 @@ async def invoke_rounds(invoke: Callable[[InvokeRequest], Any], fetch: Callable[
     known, gone = dict(values), set(absent)
     invocation = str(uuid.uuid4())
     for rnd in range(1, max_rounds + 1):
-        req = InvokeRequest(protocol=PROTOCOL_VERSION, invocation_id=invocation, round=rnd,
-                            code_version=code_version, workflow=workflow, case_id=case_id, reason=reason,
-                            read_at=read_at, snapshot=Snapshot(values=known, absent=sorted(gone)),
-                            timers=dict(timers), models=dict(models))
+        req = InvokeRequest(
+            protocol=PROTOCOL_VERSION,
+            invocation_id=invocation,
+            round=rnd,
+            code_version=code_version,
+            workflow=workflow,
+            case_id=case_id,
+            reason=reason,
+            read_at=read_at,
+            snapshot=Snapshot(values=known, absent=sorted(gone)),
+            timers=dict(timers),
+            models=dict(models),
+        )
         res: InvokeResponse = await _maybe(invoke(req))
         if res.status != "needs":
             return req, res

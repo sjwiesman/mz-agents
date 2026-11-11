@@ -62,13 +62,25 @@ def booked(kind: str, fails_for: str = "t7-fail"):
         if b.trip_id == fails_for:
             raise PermanentFailure(f"no {kind} available")
         return f"{kind.upper()}-{b.trip_id}"
+
     return body
 
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(s1.wf, s2.wf, s3.wf, s4.wf, s4.fraud_review, s5.chat, s6.wf, s7.wf, actions=ACTIONS,
-                    tools=[s5.track_shipment, s6.list_page], views=VIEWS) as s:
+    with Simulation(
+        s1.wf,
+        s2.wf,
+        s3.wf,
+        s4.wf,
+        s4.fraud_review,
+        s5.chat,
+        s6.wf,
+        s7.wf,
+        actions=ACTIONS,
+        tools=[s5.track_shipment, s6.list_page],
+        views=VIEWS,
+    ) as s:
         s.table(s1.policy).insert({"auto_limit_cents": LIMIT})
         s.model.on(Remedy, remedy)
         s.model.on(s4.FraudVerdict, s4.FraudVerdict(risk="low"))
@@ -80,8 +92,9 @@ def sim() -> Iterator[Simulation]:
 
 
 def order(sim: Simulation, order_id: str, customer_id: str, total_cents: int = 100_000) -> None:
-    sim.table(s1.orders).insert({"order_id": order_id, "customer_id": customer_id, "total_cents": total_cents,
-                                 "tracking_no": None})
+    sim.table(s1.orders).insert(
+        {"order_id": order_id, "customer_id": customer_id, "total_cents": total_cents, "tracking_no": None}
+    )
     sim.table(s1.payment_state).insert({"order_id": order_id, "refunded_cents": 0, "open_chargeback": False})
 
 
@@ -257,8 +270,10 @@ PAGES = 8
 
 def page(customer_id: str, cursor: str | None) -> InvoicePage:
     n = 0 if cursor is None else int(cursor)
-    return InvoicePage(invoices=[Invoice(invoice_id=f"i{n}", currency="USD" if n % 2 else "EUR", total_cents=100)],
-                       next_cursor=None if n + 1 == PAGES else str(n + 1))
+    return InvoicePage(
+        invoices=[Invoice(invoice_id=f"i{n}", currency="USD" if n % 2 else "EUR", total_cents=100)],
+        next_cursor=None if n + 1 == PAGES else str(n + 1),
+    )
 
 
 def test_s6_a_restart_refetches_no_page(sim: Simulation) -> None:
@@ -308,8 +323,10 @@ def test_cancel_unwinds_sealed_saga(sim: Simulation) -> None:
     for _ in range(3):  # Each cancellation waits for the newer one, then for its settle window.
         sim.advance(SETTLE)
     assert order == ["car", "hotel", "flight"]
-    refs = {kind: [c.ref for c in sim.action(book.undo).calls() if c.trip_id == "t7-cancel"]
-            for kind, book in s7.BOOK.items()}
+    refs = {
+        kind: [c.ref for c in sim.action(book.undo).calls() if c.trip_id == "t7-cancel"]
+        for kind, book in s7.BOOK.items()
+    }
     assert refs == {kind: [f"{kind.upper()}-t7-cancel"] for kind in s7.BOOK}
 
 
@@ -319,8 +336,9 @@ def test_cancel_unwinds_sealed_saga(sim: Simulation) -> None:
 GOLD, STANDARD, DONE = 4, 4, 2
 
 
-def waiting_cases(sim: Simulation, gold: int = GOLD, standard: int = STANDARD,
-                  done: int = DONE) -> dict[str, list[str]]:
+def waiting_cases(
+    sim: Simulation, gold: int = GOLD, standard: int = STANDARD, done: int = DONE
+) -> dict[str, list[str]]:
     sim.table(s1.policy).insert({"auto_limit_cents": LIMIT})
     sim.model.on(Remedy, remedy)
     cases: dict[str, list[str]] = {"gold": [], "standard": [], "done": []}
@@ -328,8 +346,9 @@ def waiting_cases(sim: Simulation, gold: int = GOLD, standard: int = STANDARD,
         for i in range(n):
             case = f"{kind}-{i}"
             order(sim, case, f"k-{case}")
-            sim.table(s8.customers).insert({"customer_id": f"k-{case}",
-                                            "tier": "gold" if kind == "gold" else "standard"})
+            sim.table(s8.customers).insert(
+                {"customer_id": f"k-{case}", "tier": "gold" if kind == "gold" else "standard"}
+            )
             sim.start(s1.wf, case, ticket(case, case, f"k-{case}", f"Broken, please refund ${amount}"))
             cases[kind].append(case)
     for case in cases["done"]:
@@ -365,13 +384,21 @@ def rolled_out(sim: Simulation, cases: dict[str, list[str]]) -> None:
 
 def s8_sim() -> Simulation:
     # Slow enough that the four-hour approvals outlast the redeploy.
-    return Simulation(s1.wf, actions=[s1.refund, s1.reverse_refund, s1.send_mail],
-                      views=[s1.orders, s1.payment_state, s1.policy, s8.customers], time_scale=60)
+    return Simulation(
+        s1.wf,
+        actions=[s1.refund, s1.reverse_refund, s1.send_mail],
+        views=[s1.orders, s1.payment_state, s1.policy, s8.customers],
+        time_scale=60,
+    )
 
 
 def deploy_v2(sim: Simulation) -> None:
-    sim.deploy(s8.wf, code_version="v2", actions=[s1.refund, s1.reverse_refund, s1.send_mail],
-               views=[s1.orders, s1.payment_state, s1.policy, s8.customers])
+    sim.deploy(
+        s8.wf,
+        code_version="v2",
+        actions=[s1.refund, s1.reverse_refund, s1.send_mail],
+        views=[s1.orders, s1.payment_state, s1.policy, s8.customers],
+    )
 
 
 def test_s8_rollout_moves_cases_started_beside_the_new_version() -> None:
@@ -400,8 +427,13 @@ def test_plan_counts() -> None:
         runs = sim._query("SELECT count(*) FROM runs")
         plan = sim.rollout(s1.wf, "v2", plan=True)
         assert (plan.open_cases, plan.unchanged, plan.requests_withdrawn, plan.effects_declared) == (20, 12, 8, 8)
-        assert (plan.requests_asked, plan.model_calls_reasked, plan.committed_effects_undone, plan.conflicts,
-                plan.failed) == (0, 0, 0, 0, 0)
+        assert (
+            plan.requests_asked,
+            plan.model_calls_reasked,
+            plan.committed_effects_undone,
+            plan.conflicts,
+            plan.failed,
+        ) == (0, 0, 0, 0, 0)
         assert sorted(d.case_id for d in plan.cases if d.changed) == sorted(cases["gold"])
         assert sim._query("SELECT count(*) FROM runs") == runs
         assert len(sim.approvals()) == 20 and sim._query("SELECT live FROM rollouts") == [("sim",)]

@@ -108,8 +108,11 @@ class ChargebackAwareRefundWorkflow:
         while True:
             if self._chargeback:
                 if not notified_chargeback:
-                    await self._send(ticket, f"About order {ticket.order_id}",
-                                     "A chargeback is in progress, so we cannot refund this order right now.")
+                    await self._send(
+                        ticket,
+                        f"About order {ticket.order_id}",
+                        "A chargeback is in progress, so we cannot refund this order right now.",
+                    )
                     notified_chargeback = True
                 self._stage = "held_for_chargeback"
                 try:
@@ -149,8 +152,11 @@ class ChargebackAwareRefundWorkflow:
         await workflow.execute_activity(
             acts.reverse_refund, args=[ticket.order_id, remedy.amount_cents, f"reverse:{key}"], **SHORT
         )
-        await self._send(ticket, f"About order {ticket.order_id}",
-                         "A chargeback was opened, so we reversed our refund to avoid paying twice.")
+        await self._send(
+            ticket,
+            f"About order {ticket.order_id}",
+            "A chargeback was opened, so we reversed our refund to avoid paying twice.",
+        )
         return RefundOutcome(remedy, refunded=False, reason="reversed_after_chargeback")
 
     async def _wait_for_approval(self) -> Decision | None:

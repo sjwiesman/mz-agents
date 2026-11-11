@@ -58,4 +58,3 @@ async def ticket(ctx: Ctx, t: Ticket) -> str:
         return "refund_failed"
     ctx.act(send_mail, outcome_mail(t, "refunded", choice.amount_cents))
     return "refunded"
-

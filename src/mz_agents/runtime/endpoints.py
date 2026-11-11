@@ -43,8 +43,14 @@ class EndpointClient:
     as they come, and ValueError (bad JSON or a pydantic ValidationError) for a malformed body. `manifest` is None until
     load_manifest."""
 
-    def __init__(self, url: str, *, secret: str | None = None, transport: httpx.AsyncBaseTransport | None = None,
-                 timeout: float = 60.0) -> None:
+    def __init__(
+        self,
+        url: str,
+        *,
+        secret: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout: float = 60.0,
+    ) -> None:
         headers = {PROTOCOL_HEADER: str(PROTOCOL_VERSION)}
         if secret:
             headers["Authorization"] = f"Bearer {secret}"
@@ -54,8 +60,9 @@ class EndpointClient:
 
     async def _send(self, method: str, path: str, body: Any = None) -> Any:
         content = None if body is None else wire.dumps(body)
-        r = await self._http.request(method, path, content=content,
-                                     headers=None if body is None else {"content-type": "application/json"})
+        r = await self._http.request(
+            method, path, content=content, headers=None if body is None else {"content-type": "application/json"}
+        )
         if 400 <= r.status_code < 500:
             raise EndpointError(r.status_code, r.text)
         r.raise_for_status()  # 5xx: the caller decides whether to retry.

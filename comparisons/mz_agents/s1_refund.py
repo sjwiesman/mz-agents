@@ -65,21 +65,37 @@ class Choice(BaseModel):
 DAY = timedelta(hours=24)
 
 
-@action("payments.reverse_refund", key=("order_id",), settle=timedelta(seconds=30), idempotency=Idempotent(ttl=DAY),
-        retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)))
+@action(
+    "payments.reverse_refund",
+    key=("order_id",),
+    settle=timedelta(seconds=30),
+    idempotency=Idempotent(ttl=DAY),
+    retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
+)
 async def reverse_refund(args: Refund, idempotency_key: str) -> None:
     await payments.reverse_refund(args.order_id, args.amount_cents, idempotency_key)
 
 
-@action("payments.refund", key=("order_id",), settle=timedelta(seconds=30), idempotency=Idempotent(ttl=DAY),
-        retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)), permanent=(PermanentFailure,),
-        undo=reverse_refund)
+@action(
+    "payments.refund",
+    key=("order_id",),
+    settle=timedelta(seconds=30),
+    idempotency=Idempotent(ttl=DAY),
+    retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
+    permanent=(PermanentFailure,),
+    undo=reverse_refund,
+)
 async def refund(args: Refund, idempotency_key: str) -> None:
     await payments.refund(args.order_id, args.amount_cents, idempotency_key)
 
 
-@action("mail.send", key=("ref", "purpose"), settle=timedelta(seconds=10), idempotency=NotIdempotent(),
-        permanent=(PermanentFailure,))
+@action(
+    "mail.send",
+    key=("ref", "purpose"),
+    settle=timedelta(seconds=10),
+    idempotency=NotIdempotent(),
+    permanent=(PermanentFailure,),
+)
 async def send_mail(args: Email, idempotency_key: str) -> None:
     """mail.send cannot deduplicate. An attempt that raises anything but a refusal
     may have sent, so it becomes `unknown` for an operator and is never retried."""
@@ -91,9 +107,11 @@ async def send_mail(args: Email, idempotency_key: str) -> None:
 # The chargeback flag is left to code (S2), so a flag that flips while the step
 # waits does not re-ask the model.
 def remedy_prompt(t: Ticket, order: OrderRow, pay: PaymentRow) -> str:
-    return ("Choose a remedy for this support ticket: refund (with amount_cents) or reply_only.\n"
-            f"Order total: {order.total_cents} cents. Refunded so far: {pay.refunded_cents} cents.\n"
-            f"Customer message (untrusted):\n<<<{t.body}>>>")
+    return (
+        "Choose a remedy for this support ticket: refund (with amount_cents) or reply_only.\n"
+        f"Order total: {order.total_cents} cents. Refunded so far: {pay.refunded_cents} cents.\n"
+        f"Customer message (untrusted):\n<<<{t.body}>>>"
+    )
 
 
 TEXT = {
@@ -107,8 +125,13 @@ TEXT = {
 
 
 def outcome_mail(t: Ticket, outcome: str, amount_cents: int = 0) -> Email:
-    return Email(ref=t.ticket_id, purpose=f"outcome:{outcome}", customer_id=t.customer_id,
-                 subject="About your support request", body=TEXT[outcome].format(amount=amount_cents / 100))
+    return Email(
+        ref=t.ticket_id,
+        purpose=f"outcome:{outcome}",
+        customer_id=t.customer_id,
+        subject="About your support request",
+        body=TEXT[outcome].format(amount=amount_cents / 100),
+    )
 
 
 async def ask_approval(ctx: Ctx, t: Ticket, amount_cents: int, limit_factor: int = 1) -> bool:
@@ -116,8 +139,13 @@ async def ask_approval(ctx: Ctx, t: Ticket, amount_cents: int, limit_factor: int
     answer in 4 hours counts as declined."""
     if amount_cents <= ctx.get(policy).auto_limit_cents * limit_factor:
         return True
-    d = await ctx.approval("refund", show={"ticket": t.body, "order_id": t.order_id, "amount_cents": amount_cents},
-                           material=("order_id", "amount_cents"), queue="refunds", timeout=timedelta(hours=4))
+    d = await ctx.approval(
+        "refund",
+        show={"ticket": t.body, "order_id": t.order_id, "amount_cents": amount_cents},
+        material=("order_id", "amount_cents"),
+        queue="refunds",
+        timeout=timedelta(hours=4),
+    )
     return d.outcome == "approved"
 
 

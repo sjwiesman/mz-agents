@@ -141,8 +141,9 @@ async def resolve(ctx: Ctx, ticket: Ticket) -> Remedy:
 
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         ctx.log("awaiting approval", amount_cents=remedy.amount_cents)
-        decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"), queue="refunds",
-                                      timeout=timedelta(hours=4))
+        decision = await ctx.approval(
+            "refund", show=remedy, material=("kind", "amount_cents"), queue="refunds", timeout=timedelta(hours=4)
+        )
         if decision.outcome != "approved":
             remedy = Remedy(kind="reply_only", amount_cents=0, rationale=decision.note or "not approved")
 
@@ -155,5 +156,6 @@ async def resolve(ctx: Ctx, ticket: Ticket) -> Remedy:
     return remedy
 
 
-ENDPOINT = Endpoint([wf], actions=[refund, send_email], tools=[track], views=[orders, payments, policy],
-                    code_version=CODE_VERSION)
+ENDPOINT = Endpoint(
+    [wf], actions=[refund, send_email], tools=[track], views=[orders, payments, policy], code_version=CODE_VERSION
+)

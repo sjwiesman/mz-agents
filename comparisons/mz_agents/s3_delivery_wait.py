@@ -37,14 +37,21 @@ class Reship(BaseModel):
     order_id: str
 
 
-@action("carrier.reship", key=("order_id",), settle=timedelta(seconds=30), idempotency=Idempotent(ttl=DAY),
-        retry=Retry(max_attempts=5, backoff=timedelta(seconds=2)))
+@action(
+    "carrier.reship",
+    key=("order_id",),
+    settle=timedelta(seconds=30),
+    idempotency=Idempotent(ttl=DAY),
+    retry=Retry(max_attempts=5, backoff=timedelta(seconds=2)),
+)
 async def reship(args: Reship, idempotency_key: str) -> str:
     return await carrier.reship(args.order_id, idempotency_key)
 
 
-TEXT = {"survey": ("How did we do?", "Your replacement arrived. Tell us how we did."),
-        "apology": ("Sorry for the delay", "Your replacement is late. We are on it.")}
+TEXT = {
+    "survey": ("How did we do?", "Your replacement arrived. Tell us how we did."),
+    "apology": ("Sorry for the delay", "Your replacement is late. We are on it."),
+}
 
 wf = Workflow("s3_delivery_wait")
 

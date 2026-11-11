@@ -57,7 +57,9 @@ async def on_message(ctx: ObjectContext, msg: UserMessage) -> str:
 
     history.append(ChatMessage("assistant", reply))
     ctx.set("history", [asdict(m) for m in history])
-    await ctx.run_typed("email reply", mail.send, to_customer_id=msg.customer_id, subject="Re: your question", body=reply)
+    await ctx.run_typed(
+        "email reply", mail.send, to_customer_id=msg.customer_id, subject="Re: your question", body=reply
+    )
     return reply
 
 

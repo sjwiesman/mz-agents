@@ -125,8 +125,12 @@ async def resend(ctx: Ctx, inp: dict) -> str:
     return await ctx.act(reship, Reship(order_id=ctx.key))
 
 
-@action("t.window", key=("id",), idempotency=Idempotent(ttl=timedelta(minutes=10)),
-        retry=Retry(max_attempts=50, backoff=timedelta(minutes=1)))
+@action(
+    "t.window",
+    key=("id",),
+    idempotency=Idempotent(ttl=timedelta(minutes=10)),
+    retry=Retry(max_attempts=50, backoff=timedelta(minutes=1)),
+)
 def window(args: Args, idempotency_key: str) -> None: ...
 
 
@@ -160,8 +164,12 @@ async def go(ctx: Ctx, job: Job) -> object:
 # Per case ID, the outcome of each successive call: ok, retryable, permanent,
 # unknown, or boom (an exception the action does not classify).
 OUTCOMES: dict[str, list[str]] = {}
-ERRORS = {"retryable": RetryableError, "permanent": PermanentError, "unknown": OutcomeUnknownError,
-          "boom": RuntimeError}
+ERRORS = {
+    "retryable": RetryableError,
+    "permanent": PermanentError,
+    "unknown": OutcomeUnknownError,
+    "boom": RuntimeError,
+}
 
 
 def scripted(args: Args, idempotency_key: str) -> None:
@@ -173,8 +181,9 @@ def scripted(args: Args, idempotency_key: str) -> None:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(wf, reships, actions=[*ACTIONS.values(), reship], tools=[lookup],
-                    views=[health, noise, ledger]) as sim:
+    with Simulation(
+        wf, reships, actions=[*ACTIONS.values(), reship], tools=[lookup], views=[health, noise, ledger]
+    ) as sim:
         for a in (idem, once, window):
             sim.action(a).runs(scripted)
         sim.action(reship).runs(lambda args, key: "TRK-1")
@@ -196,17 +205,20 @@ def output(sim: Simulation, case: str) -> object:
     return None if res is None else res.output
 
 
-@pytest.mark.parametrize("mode, outcomes, attempts, final", [
-    ("idem", ["retryable", "ok"], 2, "confirmed"),
-    ("idem", ["retryable"], 3, "failed"),
-    ("idem", ["permanent"], 1, "failed"),
-    ("idem", ["unknown", "ok"], 2, "confirmed"),
-    ("idem", ["unknown"], 3, "unknown"),
-    ("idem", ["boom", "ok"], 2, "confirmed"),
-    ("once", ["retryable", "ok"], 2, "confirmed"),
-    ("once", ["unknown"], 1, "unknown"),
-    ("once", ["boom"], 1, "unknown"),
-])
+@pytest.mark.parametrize(
+    "mode, outcomes, attempts, final",
+    [
+        ("idem", ["retryable", "ok"], 2, "confirmed"),
+        ("idem", ["retryable"], 3, "failed"),
+        ("idem", ["permanent"], 1, "failed"),
+        ("idem", ["unknown", "ok"], 2, "confirmed"),
+        ("idem", ["unknown"], 3, "unknown"),
+        ("idem", ["boom", "ok"], 2, "confirmed"),
+        ("once", ["retryable", "ok"], 2, "confirmed"),
+        ("once", ["unknown"], 1, "unknown"),
+        ("once", ["boom"], 1, "unknown"),
+    ],
+)
 def test_action_outcomes(sim: Simulation, mode: str, outcomes: list[str], attempts: int, final: str) -> None:
     """Retries reuse the idempotency key. A not-idempotent action whose outcome is
     unknown is never called again."""
@@ -219,14 +231,18 @@ def test_action_outcomes(sim: Simulation, mode: str, outcomes: list[str], attemp
     assert output(sim, case) == final
 
 
-@pytest.mark.parametrize("case, mode, fault, calls_made, final", [
-    ("lost-request", "idem", {"status": 503}, 1, "confirmed"),
-    ("lost-response", "idem", {"timeout": True, "after_running": True}, 2, "confirmed"),
-    ("ran-then-503", "once", {"status": 503, "after_running": True}, 1, "unknown"),
-    ("timed-out", "once", {"timeout": True}, 0, "unknown"),
-])
-def test_act_transport_faults_are_unknown(sim: Simulation, case: str, mode: str, fault: dict, calls_made: int,
-                                          final: str) -> None:
+@pytest.mark.parametrize(
+    "case, mode, fault, calls_made, final",
+    [
+        ("lost-request", "idem", {"status": 503}, 1, "confirmed"),
+        ("lost-response", "idem", {"timeout": True, "after_running": True}, 2, "confirmed"),
+        ("ran-then-503", "once", {"status": 503, "after_running": True}, 1, "unknown"),
+        ("timed-out", "once", {"timeout": True}, 0, "unknown"),
+    ],
+)
+def test_act_transport_faults_are_unknown(
+    sim: Simulation, case: str, mode: str, fault: dict, calls_made: int, final: str
+) -> None:
     """A 5xx or timeout on /act may or may not have run the body: an idempotent
     action is retried with the same key, any other is final `unknown`."""
     sim.fail_requests("/act", **fault)
@@ -270,8 +286,12 @@ def test_endpoint_refusals_park_until_restart(sim: Simulation, path: str, mode: 
 
 def attempts(sim: Simulation, case: str) -> list[int]:
     """The logical times of the `attempting` rows of the effect of `case`."""
-    return [int(r[0]) for r in sim._query(
-        "SELECT at::text FROM outbox WHERE state = 'attempting' AND args ->> 'id' = %s ORDER BY at", [case])]
+    return [
+        int(r[0])
+        for r in sim._query(
+            "SELECT at::text FROM outbox WHERE state = 'attempting' AND args ->> 'id' = %s ORDER BY at", [case]
+        )
+    ]
 
 
 def test_restart_does_not_extend_window(sim: Simulation) -> None:
@@ -299,9 +319,11 @@ def test_sweep_recovers_stuck_effects_without_a_restart(sim: Simulation) -> None
     old = str(sim._now() - 10 * 60 * 1000)
 
     def plant(effect_id: str, action: object, case: str, state: str) -> None:
-        sim._sql("INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) "
-                 "VALUES ('jobs', %s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp)",
-                 [effect_id, action.name, f'["{case}"]', f'{{"id": "{case}", "amount": 0}}', state, old])
+        sim._sql(
+            "INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) "
+            "VALUES ('jobs', %s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp)",
+            [effect_id, action.name, f'["{case}"]', f'{{"id": "{case}", "amount": 0}}', state, old],
+        )
 
     def state(effect_id: str) -> str:
         return sim._query("SELECT state FROM effect_state WHERE effect_id = %s", [effect_id])[0][0]
@@ -351,8 +373,10 @@ def test_rate_and_value_budgets(sim: Simulation) -> None:
         start(sim, f"ping-{i}", "ping")
         start(sim, f"pay-{i}", "pay", 100)
     sim.settle()
+
     def admitted(a: object) -> int:
         return sum(e["status"] == "confirmed" for e in sim.effects(a))
+
     assert (admitted(ping), admitted(pay)) == (2, 2)
 
     sim.advance(timedelta(hours=2))  # The rate window passes. The value window (a day) does not.
@@ -422,8 +446,9 @@ def test_numerics_keep_every_digit(sim: Simulation) -> None:
     start(sim, "acct", "debit")
     sim.settle()
     assert set(SEEN) == {Decimal("12345678901234567.01")} and all(isinstance(b, Decimal) for b in SEEN)
-    assert sim.client.conn.execute("SELECT val FROM world_rows WHERE key = 'row:s.ledger/acct/balance'"
-                                   ).fetchone()["val"] == Decimal("12345678901234567.01")
+    assert sim.client.conn.execute("SELECT val FROM world_rows WHERE key = 'row:s.ledger/acct/balance'").fetchone()[
+        "val"
+    ] == Decimal("12345678901234567.01")
 
 
 twin = Workflow("twin")

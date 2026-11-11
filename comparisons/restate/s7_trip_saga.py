@@ -54,9 +54,7 @@ async def run(ctx: WorkflowContext, traveller_id: str) -> dict[str, str]:
             compensations.append((name, cancel, ref))
     except TerminalError:
         for name, cancel, ref in reversed(compensations):
-            await ctx.run_typed(
-                f"cancel {name}", cancel, restate.RunOptions(), ref, f"{trip_id}:cancel:{name}"
-            )
+            await ctx.run_typed(f"cancel {name}", cancel, restate.RunOptions(), ref, f"{trip_id}:cancel:{name}")
         await ctx.run_typed(
             "email failure",
             mail.send,

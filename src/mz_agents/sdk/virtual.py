@@ -39,10 +39,12 @@ def merge_views(views: Sequence[ViewDecl]) -> list[ViewDecl]:
             merged[v.relation] = v
             continue
         if prior.key != v.key:
-            raise UsageError(f"{v.relation} is declared with key {prior.key!r} and with key {v.key!r}; "
-                             f"a relation has one key")
-        merged[v.relation] = ViewDecl(relation=v.relation, key=v.key,
-                                      columns=prior.columns + [c for c in v.columns if c not in prior.columns])
+            raise UsageError(
+                f"{v.relation} is declared with key {prior.key!r} and with key {v.key!r}; a relation has one key"
+            )
+        merged[v.relation] = ViewDecl(
+            relation=v.relation, key=v.key, columns=prior.columns + [c for c in v.columns if c not in prior.columns]
+        )
     return list(merged.values())
 
 
@@ -108,8 +110,12 @@ def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> 
 
     def committed(e: Any) -> CommittedEffect[Any]:
         a = actions.get(e["action"])
-        return CommittedEffect(effect_id=e["effect_id"], action=e["action"], state=e["state"],
-                               args=e["args"] if a is None else a.decode_args(e["args"]))
+        return CommittedEffect(
+            effect_id=e["effect_id"],
+            action=e["action"],
+            state=e["state"],
+            args=e["args"] if a is None else a.decode_args(e["args"]),
+        )
 
     h = Workflow(f"revisit:{wf.name}", children=wf._children)
     h._revisit_of = RevisitDecl(workflow=wf.name)

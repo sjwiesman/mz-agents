@@ -18,11 +18,18 @@ SAFE_INT = 2**53 - 1
 
 # JSON values with an exact canonical form: integers within 2**53, finite floats
 # small enough to round-trip through a parser, any text, nested arrays and objects.
-scalars = (st.none() | st.booleans() | st.integers(-SAFE_INT, SAFE_INT)
-           | st.floats(allow_nan=False, allow_infinity=False, min_value=-(2.0**53 - 1), max_value=2.0**53 - 1)
-           | st.text())
-json_values = st.recursive(scalars, lambda children: st.lists(children, max_size=4)
-                           | st.dictionaries(st.text(max_size=6), children, max_size=4), max_leaves=20)
+scalars = (
+    st.none()
+    | st.booleans()
+    | st.integers(-SAFE_INT, SAFE_INT)
+    | st.floats(allow_nan=False, allow_infinity=False, min_value=-(2.0**53 - 1), max_value=2.0**53 - 1)
+    | st.text()
+)
+json_values = st.recursive(
+    scalars,
+    lambda children: st.lists(children, max_size=4) | st.dictionaries(st.text(max_size=6), children, max_size=4),
+    max_leaves=20,
+)
 
 # Key components as users produce them: any text, including the escape characters.
 components = st.text(alphabet=st.characters(exclude_categories=("Cs",)), min_size=1, max_size=12)
@@ -74,18 +81,21 @@ def test_escape_round_trips_and_leaves_no_separators(raw: str) -> None:
 
 @given(components, components, components)
 def test_built_keys_match_the_grammar_and_parse_back(a: str, b: str, c: str) -> None:
-    for key, parts in ((row_key(a, b, c), (a, b, c)), (input_key(a, b), (a, b)),
-                       (after_key(a, b, c), (a, b, c))):
+    for key, parts in ((row_key(a, b, c), (a, b, c)), (input_key(a, b), (a, b)), (after_key(a, b, c), (a, b, c))):
         assert matches("key", key), key
         assert parse_key(key).components == parts
 
 
 # --- wire JSON ------------------------------------------------------------------------
 
-wire_scalars = (st.none() | st.booleans() | st.integers() | st.text()
-                | st.decimals(allow_nan=False, allow_infinity=False))
-wire_values = st.recursive(wire_scalars, lambda children: st.lists(children, max_size=4)
-                           | st.dictionaries(st.text(max_size=6), children, max_size=4), max_leaves=20)
+wire_scalars = (
+    st.none() | st.booleans() | st.integers() | st.text() | st.decimals(allow_nan=False, allow_infinity=False)
+)
+wire_values = st.recursive(
+    wire_scalars,
+    lambda children: st.lists(children, max_size=4) | st.dictionaries(st.text(max_size=6), children, max_size=4),
+    max_leaves=20,
+)
 
 
 @given(wire_values)

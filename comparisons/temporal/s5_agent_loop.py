@@ -77,9 +77,7 @@ class ConversationWorkflow:
     async def run(self, state: ConversationState) -> None:
         state = self._state  # the instance the signal handler mutates
         while True:
-            await workflow.wait_condition(
-                lambda: bool(state.pending) or workflow.info().is_continue_as_new_suggested()
-            )
+            await workflow.wait_condition(lambda: bool(state.pending) or workflow.info().is_continue_as_new_suggested())
             if workflow.info().is_continue_as_new_suggested() and not state.pending:
                 # Every model call stores the whole history as activity input,
                 # so history grows quadratically with conversation length. A

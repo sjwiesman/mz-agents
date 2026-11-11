@@ -84,9 +84,7 @@ class RefundWorkflow:
                 outcome = RefundOutcome(remedy, refunded=False, reason="declined")
 
         self._stage = "emailing"
-        await workflow.execute_activity(
-            acts.send_email, args=[ticket.customer_id, *_email(ticket, outcome)], **SHORT
-        )
+        await workflow.execute_activity(acts.send_email, args=[ticket.customer_id, *_email(ticket, outcome)], **SHORT)
         self._stage = "done"
         return outcome
 

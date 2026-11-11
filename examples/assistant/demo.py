@@ -1,6 +1,6 @@
 """A conversation with the assistant, showing what each message costs.
 
-    python -m examples.assistant.demo [--keep]
+python -m examples.assistant.demo [--keep]
 """
 
 from __future__ import annotations
@@ -33,16 +33,16 @@ async def say_and_wait(demo: Demo, fake: FakeModel, text: str, turn: int) -> int
     reply = next(m for m in app.OUTBOX if m["turn"] == turn)
     cost = len(fake.calls) - before
     demo.say(f"assistant: {reply['text']}")
-    demo.say(f"           ({cost} model call{'s' if cost != 1 else ''} for this message; "
-             f"earlier turns are fixed)")
+    demo.say(f"           ({cost} model call{'s' if cost != 1 else ''} for this message; earlier turns are fixed)")
     return cost
 
 
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.OUTBOX.clear()
     fake = FakeModel(answer)
-    async with running_demo("assistant", app.ENDPOINT, "", [Model("default", "fake-1", fake)],
-                            keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo(
+        "assistant", app.ENDPOINT, "", [Model("default", "fake-1", fake)], keep=keep, quiet=quiet, time_scale=time_scale
+    ) as demo:
         demo.client.start("assistant", "conv-1", {"user": "Dana"})
         assert await say_and_wait(demo, fake, "How long do I have to return a blender?", 0) == 2
         assert await say_and_wait(demo, fake, "Do you ship to Canada?", 1) == 2

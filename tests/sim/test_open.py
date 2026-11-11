@@ -134,15 +134,13 @@ WORKFLOWS = [chargeback, watcher, raiser, waiter, listener, asker]
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(*WORKFLOWS, actions=[refund, mark], tools=[lookup], views=[pays, flags],
-                    time_scale=1800) as s:
+    with Simulation(*WORKFLOWS, actions=[refund, mark], tools=[lookup], views=[pays, flags], time_scale=1800) as s:
         s.action(refund).runs(lambda args, key: f"RF-{args.order}")
         yield s
 
 
 def latest_output(sim: Simulation, workflow: str, case_id: str) -> object:
-    rows = sim._query("SELECT status, output FROM latest WHERE workflow = %s AND case_id = %s",
-                      [workflow, case_id])
+    rows = sim._query("SELECT status, output FROM latest WHERE workflow = %s AND case_id = %s", [workflow, case_id])
     return rows[0] if rows else None
 
 

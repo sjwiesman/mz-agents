@@ -205,8 +205,16 @@ def _timed_out(val: Any) -> bool:
 
 
 class _Call(Pending[Any]):
-    def __init__(self, ctx: Ctx, what: str, request: ModelCallRequest | ToolCallRequest, output: Any,
-                 error: type[Exception], key: str | None = None, timeout: timedelta | None = None) -> None:
+    def __init__(
+        self,
+        ctx: Ctx,
+        what: str,
+        request: ModelCallRequest | ToolCallRequest,
+        output: Any,
+        error: type[Exception],
+        key: str | None = None,
+        timeout: timedelta | None = None,
+    ) -> None:
         super().__init__(ctx, what)
         self.request = request
         self.output = output
@@ -229,9 +237,17 @@ class _Call(Pending[Any]):
                 raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
         if val is _ABSENT:
             # Only an unanswered call is emitted: an answered one is already in the ledger.
-            ctx._calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request,
-                                           key=self.key, digest=None if self.key is None else digest,
-                                           scope=ctx._scope))
+            ctx._calls.setdefault(
+                fp,
+                Call(
+                    fingerprint=fp,
+                    kind=self.request.kind,
+                    request=self.request,
+                    key=self.key,
+                    digest=None if self.key is None else digest,
+                    scope=ctx._scope,
+                ),
+            )
             raise Suspend([awaited])
         if self.key is not None and val.get("digest") != digest:
             raise StepInputChangedError(f"model call with key {self.key!r}", digest, val.get("digest"))
@@ -241,8 +257,9 @@ class _Call(Pending[Any]):
 
 
 class _Approval(Pending[Decision]):
-    def __init__(self, ctx: Ctx, name: str, show: Any, material: Sequence[str] | None, queue: str,
-                 timeout: timedelta | None) -> None:
+    def __init__(
+        self, ctx: Ctx, name: str, show: Any, material: Sequence[str] | None, queue: str, timeout: timedelta | None
+    ) -> None:
         super().__init__(ctx, "ctx.approval")
         self.name, self.show, self.material, self.queue, self.timeout = name, show, material, queue, timeout
         self._type = Decision
@@ -253,10 +270,12 @@ class _Approval(Pending[Decision]):
         fp = approval_fingerprint(ctx.workflow.name, ctx.key, self.name, material, ctx._scope)
         prior = ctx._approvals.get((ctx._scope, self.name))
         if prior is not None and prior.fingerprint != fp:
-            raise UsageError(f"approval {self.name!r} asked twice in one run with different material; "
-                             f"use distinct names")
-        ctx._approvals[(ctx._scope, self.name)] = Approval(fingerprint=fp, name=self.name, queue=self.queue,
-                                                           show=show, material=material, scope=ctx._scope)
+            raise UsageError(
+                f"approval {self.name!r} asked twice in one run with different material; use distinct names"
+            )
+        ctx._approvals[(ctx._scope, self.name)] = Approval(
+            fingerprint=fp, name=self.name, queue=self.queue, show=show, material=material, scope=ctx._scope
+        )
         if self.timeout is None:
             awaited = result_key(fp)
             val = ctx._get(awaited)
@@ -280,8 +299,9 @@ class EffectHandle(Pending[R]):
 
     _must_await = False
 
-    def __init__(self, ctx: Ctx, effect_id: str, action: str, issue: int, result_type: Any,
-                 timeout: timedelta | None) -> None:
+    def __init__(
+        self, ctx: Ctx, effect_id: str, action: str, issue: int, result_type: Any, timeout: timedelta | None
+    ) -> None:
         super().__init__(ctx, "ctx.act")
         self.effect_id, self.action, self.issue = effect_id, action, issue
         self.result_type, self.timeout = result_type, timeout
@@ -297,16 +317,22 @@ class EffectHandle(Pending[R]):
             awaited = ctx._race_key(confirm_race_name(eid))
             val = ctx._get_race(confirm_race_name(eid), key, self.timeout)
             if _timed_out(val):
-                raise EffectTimeoutError(eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}",
-                                         issue=self.issue)
+                raise EffectTimeoutError(
+                    eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}", issue=self.issue
+                )
         if val is _ABSENT:
             raise Suspend([awaited])
         state = val.get("state")
         if state == "confirmed":
             return from_json(self.result_type, val.get("result"))
         if state == "compensated":
-            raise EffectUndoneError(eid, state, f"effect {eid} was undone", issue=self.issue,
-                                    result=from_json(self.result_type, val.get("result")))
+            raise EffectUndoneError(
+                eid,
+                state,
+                f"effect {eid} was undone",
+                issue=self.issue,
+                result=from_json(self.result_type, val.get("result")),
+            )
         cls = {"unknown": EffectUnknownError, "superseded": EffectSupersededError}.get(state, EffectFailedError)
         error = val.get("error")
         raise cls(eid, state, None if error is None else f"effect {eid} is {state}: {error}", issue=self.issue)
@@ -330,8 +356,9 @@ class _Sleep(Pending[None]):
 
 
 class _Until(Pending[Any]):
-    def __init__(self, ctx: Ctx, view: View[Any], key: Any, predicate: Any, timeout: timedelta | None,
-                 name: str | None) -> None:
+    def __init__(
+        self, ctx: Ctx, view: View[Any], key: Any, predicate: Any, timeout: timedelta | None, name: str | None
+    ) -> None:
         super().__init__(ctx, "ctx.until")
         self.view, self.key, self.predicate, self.timeout = view, key, predicate, timeout
         self._type = view.row | None
@@ -381,16 +408,26 @@ class _Undo(Pending[None]):
         for e in [] if val is _ABSENT else val:  # Newest confirmed first.
             action = ctx._actions.get(e["action"])
             if action is None or action.undo is None:
-                raise UsageError(f"effect {e['effect_id']} of {e['action']} has an undo, but this endpoint does "
-                                 f"not serve {e['action']} with undo=")
+                raise UsageError(
+                    f"effect {e['effect_id']} of {e['action']} has an undo, but this endpoint does "
+                    f"not serve {e['action']} with undo="
+                )
             handle = ctx.act(action.undo, action.undo_of(e["args"], e["result"]), compensates=e["effect_id"])
             handle._awaited = True
             handle._resolve(ctx)  # One at a time: waits here until this undo confirms.
 
 
 class _Child(Pending[Any]):
-    def __init__(self, ctx: Ctx, workflow: str, case_id: str, input: Any, output: Any,
-                 timeout: timedelta | None, retain: timedelta | None) -> None:
+    def __init__(
+        self,
+        ctx: Ctx,
+        workflow: str,
+        case_id: str,
+        input: Any,
+        output: Any,
+        timeout: timedelta | None,
+        retain: timedelta | None,
+    ) -> None:
         super().__init__(ctx, "ctx.child")
         self.workflow, self.case_id, self.input, self.output = workflow, case_id, input, output
         self.timeout, self.retain = timeout, retain
@@ -400,8 +437,9 @@ class _Child(Pending[Any]):
         if self.workflow not in ctx._allowed_children:
             raise UsageError(f"{ctx.workflow.name} may not start {self.workflow}; add it to Workflow(children=...)")
         inp = to_json(self.input)
-        val = ctx._await_child(self.workflow, self.case_id, inp, self.timeout,
-                               None if self.retain is None else ms(self.retain))
+        val = ctx._await_child(
+            self.workflow, self.case_id, inp, self.timeout, None if self.retain is None else ms(self.retain)
+        )
         if val.get("input") != inp:
             raise ChildInputMismatchError(self.workflow, self.case_id, inp, val.get("input"))
         if val.get("status") == "failed":
@@ -455,8 +493,7 @@ def _drive(coro: Coroutine[Any, Any, Any]) -> Any:
 
 
 class _Step(Pending[Any]):
-    def __init__(self, ctx: Ctx, step: StepFn[Any], args: tuple[Any, ...], key: Any,
-                 timeout: timedelta | None) -> None:
+    def __init__(self, ctx: Ctx, step: StepFn[Any], args: tuple[Any, ...], key: Any, timeout: timedelta | None) -> None:
         super().__init__(ctx, "ctx.step")
         self.step, self.args, self.key, self.timeout = step, args, key, timeout
 
@@ -480,8 +517,11 @@ class _Step(Pending[Any]):
             if val.get("status") != "voided":
                 if val.get("input") != inp:
                     got = val.get("input")
-                    raise StepInputChangedError(f"step {fn.name} with key {self.key!r}", inp["args"],
-                                                got.get("args") if isinstance(got, dict) else got)
+                    raise StepInputChangedError(
+                        f"step {fn.name} with key {self.key!r}",
+                        inp["args"],
+                        got.get("args") if isinstance(got, dict) else got,
+                    )
                 return from_json(fn.result_type, val.get("output"))
             generation += 1
         args = [from_json(t, to_json(a)) for t, a in zip(fn.param_types, self.args, strict=False)]
@@ -562,8 +602,10 @@ class _First(Pending[tuple[int, Any]]):
                 out = val.get("output") or {}
                 index = out.get("index")
                 if not isinstance(index, int) or not 0 <= index < len(self.waits):
-                    raise UsageError(f"ctx.first({self.name!r}) was sealed with wait {index}, and this run "
-                                     f"passes {len(self.waits)} waits")
+                    raise UsageError(
+                        f"ctx.first({self.name!r}) was sealed with wait {index}, and this run "
+                        f"passes {len(self.waits)} waits"
+                    )
                 return index, from_json(self.waits[index]._type, out.get("value"))
             generation += 1
         if scope in ctx._firsts:
@@ -797,8 +839,9 @@ class Each(Generic[T, S]):
         if it._stop:
             raise UsageError(f"ctx.each({self._name!r}) ends when its items run out; stop() ends a ctx.loop")
         scope, out = ctx._scope, to_json(it.state)
-        ctx._scopes_done[scope] = ScopeDone(scope=scope, output=out,
-                                            input={"chain": self._open_chain, "prev": self._prev, "seed": self._seed})
+        ctx._scopes_done[scope] = ScopeDone(
+            scope=scope, output=out, input={"chain": self._open_chain, "prev": self._prev, "seed": self._seed}
+        )
         ctx._leave()
         self._state = _decode_like(self._init, out)
         self._chain, self._prev, self._next, self._open = self._open_chain, scope, it.index + 1, None
@@ -895,8 +938,14 @@ class Ctx:
     check (`@action.hold_while`) may only read: anything else raises UsageError.
     """
 
-    def __init__(self, workflow: Workflow, request: InvokeRequest, allowed_children: Sequence[str],
-                 views: Collection[View[Any]] = (), actions: Mapping[str, Action[Any, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        workflow: Workflow,
+        request: InvokeRequest,
+        allowed_children: Sequence[str],
+        views: Collection[View[Any]] = (),
+        actions: Mapping[str, Action[Any, Any]] | None = None,
+    ) -> None:
         self.workflow = workflow
         self._actions = dict(actions or {})
         self._views = set(views)
@@ -989,8 +1038,9 @@ class Ctx:
         common = _common_scope(prior.scope, scope)
         return prior if common == prior.scope else prior.model_copy(update={"scope": common})
 
-    def _await_child(self, workflow: str, case_id: str, inp: Any, timeout: timedelta | None,
-                     retain_ms: int | None) -> Any:
+    def _await_child(
+        self, workflow: str, case_id: str, inp: Any, timeout: timedelta | None, retain_ms: int | None
+    ) -> Any:
         """Declares the child (workflow, case_id) with `inp`, its result kept `retain_ms` after it seals,
         and returns its `result:case:` value. Suspends while it is absent, and raises
         ChildTimeoutError once `timeout` passes first. Declared twice in one run, the child keeps the
@@ -1054,8 +1104,10 @@ class Ctx:
         (`Endpoint(views=...)`), a field is not a field of its row model, or the
         key is missing or superfluous."""
         if view not in self._views:
-            raise UsageError(f"view {view.relation} ({view.row.__name__}) is not registered on the endpoint; "
-                             f"pass it to Endpoint(views=...)")
+            raise UsageError(
+                f"view {view.relation} ({view.row.__name__}) is not registered on the endpoint; "
+                f"pass it to Endpoint(views=...)"
+            )
         if view.key is None:
             if key is not None:
                 raise UsageError(f"{view.relation} is a single-row view; read it without a key")
@@ -1108,18 +1160,49 @@ class Ctx:
             raise UsageError(f"a check may only read; it cannot {what}")
 
     @overload
-    def model(self, prompt: str | list[Any], *, output: None = None, model: str = "default",
-              params: dict[str, Any] | None = None, salt: str | None = None, key: str | None = None) -> Pending[str]: ...
+    def model(
+        self,
+        prompt: str | list[Any],
+        *,
+        output: None = None,
+        model: str = "default",
+        params: dict[str, Any] | None = None,
+        salt: str | None = None,
+        key: str | None = None,
+    ) -> Pending[str]: ...
     @overload
-    def model(self, prompt: str | list[Any], *, output: type[T], model: str = "default",
-              params: dict[str, Any] | None = None, salt: str | None = None, key: str | None = None) -> Pending[T]: ...
+    def model(
+        self,
+        prompt: str | list[Any],
+        *,
+        output: type[T],
+        model: str = "default",
+        params: dict[str, Any] | None = None,
+        salt: str | None = None,
+        key: str | None = None,
+    ) -> Pending[T]: ...
     @overload
-    def model(self, prompt: str | list[Any], *, output: Any, model: str = "default",
-              params: dict[str, Any] | None = None, salt: str | None = None, key: str | None = None) -> Pending[Any]: ...
+    def model(
+        self,
+        prompt: str | list[Any],
+        *,
+        output: Any,
+        model: str = "default",
+        params: dict[str, Any] | None = None,
+        salt: str | None = None,
+        key: str | None = None,
+    ) -> Pending[Any]: ...
 
-    def model(self, prompt: str | list[Any], *, output: Any = None, model: str = "default",
-              params: dict[str, Any] | None = None, salt: str | None = None,
-              key: str | None = None) -> Pending[Any]:
+    def model(
+        self,
+        prompt: str | list[Any],
+        *,
+        output: Any = None,
+        model: str = "default",
+        params: dict[str, Any] | None = None,
+        salt: str | None = None,
+        key: str | None = None,
+    ) -> Pending[Any]:
         """Asks a model. Await it for the answer: text, or with `output=Type` the
         answer validated into Type (the runtime checks it against Type's JSON
         schema).
@@ -1152,8 +1235,9 @@ class Ctx:
         req = model_request(prompt, output=output, model=model, model_version=version, params=params, salt=salt)
         return _Call(self, "ctx.model", req, output, ModelError, key)
 
-    def tool(self, tool: Tool[..., T], *args: Any, fresh_for: timedelta | None = None,
-             timeout: timedelta | None = None) -> Pending[T]:
+    def tool(
+        self, tool: Tool[..., T], *args: Any, fresh_for: timedelta | None = None, timeout: timedelta | None = None
+    ) -> Pending[T]:
         """Calls a declared tool with positional `args`. Await it for the result,
         validated into the tool's return annotation.
 
@@ -1171,12 +1255,24 @@ class Ctx:
         The deadline is fixed when the body first awaits the call, and an
         answer recorded after it is ignored."""
         self._no_check("call a tool")
-        req = ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=[to_identity_json(a) for a in args],
-                              fresh_for_ms=None if fresh_for is None else ms(fresh_for))
+        req = ToolCallRequest(
+            kind="tool",
+            tool=tool.name,
+            version=tool.version,
+            args=[to_identity_json(a) for a in args],
+            fresh_for_ms=None if fresh_for is None else ms(fresh_for),
+        )
         return _Call(self, f"ctx.tool({tool.name})", req, tool.result_type, ToolError, timeout=timeout)
 
-    def approval(self, name: str, *, show: Any, material: Sequence[str] | None = None, queue: str = "default",
-                 timeout: timedelta | None = None) -> Pending[Decision]:
+    def approval(
+        self,
+        name: str,
+        *,
+        show: Any,
+        material: Sequence[str] | None = None,
+        queue: str = "default",
+        timeout: timedelta | None = None,
+    ) -> Pending[Decision]:
         """Asks a person for a decision. Await it for a Decision.
 
         `name` identifies the request within the case. `show` is what the
@@ -1202,14 +1298,38 @@ class Ctx:
         return _Approval(self, name, show, material, queue, timeout)
 
     @overload
-    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: None = None,
-              timeout: timedelta | None = None, retain: timedelta | None = None) -> Pending[Any]: ...
+    def child(
+        self,
+        workflow: Workflow | str,
+        key: Any,
+        input: Any = None,
+        *,
+        output: None = None,
+        timeout: timedelta | None = None,
+        retain: timedelta | None = None,
+    ) -> Pending[Any]: ...
     @overload
-    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: type[T],
-              timeout: timedelta | None = None, retain: timedelta | None = None) -> Pending[T]: ...
+    def child(
+        self,
+        workflow: Workflow | str,
+        key: Any,
+        input: Any = None,
+        *,
+        output: type[T],
+        timeout: timedelta | None = None,
+        retain: timedelta | None = None,
+    ) -> Pending[T]: ...
 
-    def child(self, workflow: Workflow | str, key: Any, input: Any = None, *, output: Any = None,
-              timeout: timedelta | None = None, retain: timedelta | None = None) -> Pending[Any]:
+    def child(
+        self,
+        workflow: Workflow | str,
+        key: Any,
+        input: Any = None,
+        *,
+        output: Any = None,
+        timeout: timedelta | None = None,
+        retain: timedelta | None = None,
+    ) -> Pending[Any]:
         """Starts, or joins, the case `key` of another workflow. Await it for the
         child's result: what its body returned,
         validated into `output`.
@@ -1322,8 +1442,9 @@ class Ctx:
     def _claim(self, kind: str, name: str) -> None:
         """Checks that a `ctx.each` or `ctx.loop` named `name` may start here, once per run."""
         if self._scope is not None or self.workflow.is_check or not self.workflow.seals:
-            raise UsageError(f"ctx.{kind} runs only in a workflow body, not in a step, an iteration, a check "
-                             f"or a handler")
+            raise UsageError(
+                f"ctx.{kind} runs only in a workflow body, not in a step, an iteration, a check or a handler"
+            )
         if (kind, name) in self._loops:
             raise UsageError(f"ctx.{kind}({name!r}) reached twice in one run; give each loop its own name")
         self._loops.add((kind, name))
@@ -1366,8 +1487,9 @@ class Ctx:
     @overload
     def all(self, a: Pending[T1], b: Pending[T2], c: Pending[T3], /) -> Pending[tuple[T1, T2, T3]]: ...
     @overload
-    def all(self, a: Pending[T1], b: Pending[T2], c: Pending[T3], d: Pending[T4], /
-            ) -> Pending[tuple[T1, T2, T3, T4]]: ...
+    def all(
+        self, a: Pending[T1], b: Pending[T2], c: Pending[T3], d: Pending[T4], /
+    ) -> Pending[tuple[T1, T2, T3, T4]]: ...
     @overload
     def all(self, *items: Pending[T]) -> Pending[tuple[T, ...]]: ...
     @overload
@@ -1454,8 +1576,9 @@ class Ctx:
         self._no_check("undo")
         return _Undo(self)
 
-    def keep_open(self, duration: timedelta | None = None, *, until: datetime | None = None,
-                  name: str = "watch") -> None:
+    def keep_open(
+        self, duration: timedelta | None = None, *, until: datetime | None = None, name: str = "watch"
+    ) -> None:
         """Keeps the case reactive after the body returns, until `duration` has
         passed since the first run that called this, or until the aware datetime
         `until`. Returning then does not end the case: the returned value is
@@ -1479,15 +1602,23 @@ class Ctx:
         if (duration is None) == (until is None):
             raise UsageError("keep_open takes a duration or until=, exactly one of them")
         if self._scope is not None or not self.workflow.seals:
-            raise UsageError("ctx.keep_open runs only in a workflow body, not in a step, an iteration, a check "
-                             "or a handler")
+            raise UsageError(
+                "ctx.keep_open runs only in a workflow body, not in a step, an iteration, a check or a handler"
+            )
         key = after_key(self.workflow.name, self.key, f"keep_open:{name}")
         fire_at = ms_of(until) if until is not None else self._timers.get(key, self._read_at + ms(duration))
         if self._get(key, fire_at=fire_at) is _ABSENT:
             self._open = True
 
-    def until(self, view: View[T], key: Any, predicate: Callable[[T], bool], *,
-              timeout: timedelta | None = None, name: str | None = None) -> Pending[T | None]:
+    def until(
+        self,
+        view: View[T],
+        key: Any,
+        predicate: Callable[[T], bool],
+        *,
+        timeout: timedelta | None = None,
+        name: str | None = None,
+    ) -> Pending[T | None]:
         """Waits until the row `key` of `view` exists and `predicate(row)` holds.
         Await it for the row. With `timeout`, it returns None once the
         deadline passes first. The deadline is fixed when the body first waits,
@@ -1519,9 +1650,15 @@ class Ctx:
         self._no_check("wait")
         return _Signal(self, name, timeout)
 
-    def act(self, action: Action[A, R], args: A | Mapping[str, Any], *,
-            timeout: timedelta | None = None, reissue: EffectFailedError | None = None,
-            compensates: str | None = None) -> EffectHandle[R]:
+    def act(
+        self,
+        action: Action[A, R],
+        args: A | Mapping[str, Any],
+        *,
+        timeout: timedelta | None = None,
+        reissue: EffectFailedError | None = None,
+        compensates: str | None = None,
+    ) -> EffectHandle[R]:
         """Declares an effect of `action` and returns its handle. Nothing runs
         here: the effect waits for the gate, which admits it once it has been
         declared continuously for the action's settle window and no pause, check,
@@ -1589,8 +1726,9 @@ class Ctx:
         issue = 0
         if reissue is not None:
             if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):
-                raise UsageError(f"{action.name}: reissue= is the error of effect {reissue.effect_id}, "
-                                 f"not of this action and args")
+                raise UsageError(
+                    f"{action.name}: reissue= is the error of effect {reissue.effect_id}, not of this action and args"
+                )
             issue = reissue.issue + 1
         eid = effect_id(action.name, key, args_json, issue)
         if reissue is None and compensates is None:
@@ -1604,9 +1742,20 @@ class Ctx:
             if not math.isfinite(value):
                 raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
         prior = self._effects.get(eid)
-        self._effects[eid] = (Effect(effect_id=eid, action=action.name, key=key, args=args_json, issue=issue,
-                                     value=value, compensates=compensates, scope=self._scope)
-                              if prior is None else self._tagged(prior, self._scope))
+        self._effects[eid] = (
+            Effect(
+                effect_id=eid,
+                action=action.name,
+                key=key,
+                args=args_json,
+                issue=issue,
+                value=value,
+                compensates=compensates,
+                scope=self._scope,
+            )
+            if prior is None
+            else self._tagged(prior, self._scope)
+        )
         return EffectHandle(self, eid, action.name, issue, action.result_type, timeout)
 
     def log(self, msg: str, *, level: LogLevel = "info", **fields: Any) -> None:

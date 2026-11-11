@@ -194,14 +194,21 @@ async def run(ctx: WorkflowContext, ticket: Ticket) -> str:
     order, payment = await load(ctx, ticket)
     remedy = await ctx.run_typed("decide remedy", llm.remedy, ticket=ticket, order=order, payment=payment)
     if remedy.kind == "reply_only":
-        await notify(ctx, ticket.customer_id, "About your request", "We looked into your ticket and replied in the thread.")
+        await notify(
+            ctx, ticket.customer_id, "About your request", "We looked into your ticket and replied in the thread."
+        )
         return "replied"
 
     ctx.object_send(start, key=ticket.ticket_id, arg=WatchStart(ticket.order_id, payment.open_chargeback))
     outcome = await clear_to_refund(ctx, ticket, remedy, payment.open_chargeback)
     if outcome == "chargeback":
         ctx.object_send(stop, key=ticket.ticket_id, arg=None)
-        await notify(ctx, ticket.customer_id, "About your refund", "A chargeback is in progress for this order, so we have not refunded it.")
+        await notify(
+            ctx,
+            ticket.customer_id,
+            "About your refund",
+            "A chargeback is in progress for this order, so we have not refunded it.",
+        )
         return "chargeback"
     if outcome == "declined":
         ctx.object_send(stop, key=ticket.ticket_id, arg=None)
@@ -211,7 +218,11 @@ async def run(ctx: WorkflowContext, ticket: Ticket) -> str:
     key = f"refund:{ticket.ticket_id}"
     try:
         await ctx.run_typed(
-            "issue refund", issue_refund, order_id=ticket.order_id, amount_cents=remedy.amount_cents, idempotency_key=key
+            "issue refund",
+            issue_refund,
+            order_id=ticket.order_id,
+            amount_cents=remedy.amount_cents,
+            idempotency_key=key,
         )
     except TerminalError:
         ctx.object_send(stop, key=ticket.ticket_id, arg=None)

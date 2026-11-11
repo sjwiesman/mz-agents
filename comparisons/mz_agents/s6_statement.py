@@ -68,6 +68,14 @@ async def build(ctx: Ctx, req: StatementRequest) -> Statement:
             it.stop()
     done = pages.state
     lines = "\n".join(f"{currency}: {cents / 100:.2f}" for currency, cents in sorted(done.totals_cents.items()))
-    ctx.act(send_mail, Email(ref=ctx.key, purpose="statement", customer_id=req.customer_id,
-                             subject=f"Your statement for {req.month}", body=lines))
+    ctx.act(
+        send_mail,
+        Email(
+            ref=ctx.key,
+            purpose="statement",
+            customer_id=req.customer_id,
+            subject=f"Your statement for {req.month}",
+            body=lines,
+        ),
+    )
     return Statement(pages=done.pages, totals_cents=done.totals_cents)

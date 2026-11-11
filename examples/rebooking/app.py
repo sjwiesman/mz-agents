@@ -116,16 +116,22 @@ async def rebook(args: Rebook, idempotency_key: str) -> None:
     BOOKINGS.append(args.model_dump())
 
 
-@action("email.notify", key=("customer_id", "case_id", "kind"), settle=timedelta(seconds=1),
-        idempotency=Idempotent(ttl=timedelta(hours=24)))
+@action(
+    "email.notify",
+    key=("customer_id", "case_id", "kind"),
+    settle=timedelta(seconds=1),
+    idempotency=Idempotent(ttl=timedelta(hours=24)),
+)
 async def notify(args: Notice, idempotency_key: str) -> None:
     NOTICES.append(args.model_dump())
 
 
 def plan_prompt(reefer: bool, deliver_by: datetime, late_eta: datetime, options: list[list[str]]) -> str:
-    return (f"A {'refrigerated' if reefer else 'dry'} container must arrive by {deliver_by.date()}; its sailing "
-            f"now arrives {late_eta.date()}. Sailings with space that arrive in time: {options}. "
-            f"Answer rebook with the sailing to move it to, or hold.")
+    return (
+        f"A {'refrigerated' if reefer else 'dry'} container must arrive by {deliver_by.date()}; its sailing "
+        f"now arrives {late_eta.date()}. Sailings with space that arrive in time: {options}. "
+        f"Answer rebook with the sailing to move it to, or hold."
+    )
 
 
 @wf.run
@@ -147,28 +153,52 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
     plan = await ctx.model(plan_prompt(box.reefer, deliver_by, late_eta, options), output=Plan)
     to = plan.to
     if plan.kind == "hold" or to is None or to not in [o[0] for o in options]:
-        ctx.act(notify, Notice(customer_id=box.customer_id, case_id=ctx.key, kind="hold",
-                               text=f"Your container is delayed to {late_eta.date()}."))
+        ctx.act(
+            notify,
+            Notice(
+                customer_id=box.customer_id,
+                case_id=ctx.key,
+                kind="hold",
+                text=f"Your container is delayed to {late_eta.date()}.",
+            ),
+        )
         return {"action": "hold"}
 
     q = await ctx.tool(quote, alert.container_id, to, fresh_for=timedelta(minutes=15))
     limit = need(ctx.read(policy), "rebook policy").auto_limit_cents
     if q.cost_cents > limit:
-        decision = await ctx.approval("rebook", show={"to": to, "cost_cents": q.cost_cents}, queue="ops",
-                                      timeout=timedelta(hours=6))
+        decision = await ctx.approval(
+            "rebook", show={"to": to, "cost_cents": q.cost_cents}, queue="ops", timeout=timedelta(hours=6)
+        )
         if decision.outcome != "approved":
-            ctx.act(notify, Notice(customer_id=box.customer_id, case_id=ctx.key, kind="declined",
-                                   text=f"Your container is delayed to {late_eta.date()}."))
+            ctx.act(
+                notify,
+                Notice(
+                    customer_id=box.customer_id,
+                    case_id=ctx.key,
+                    kind="declined",
+                    text=f"Your container is delayed to {late_eta.date()}.",
+                ),
+            )
             return {"action": "declined"}
 
     try:
         await ctx.act(rebook, Rebook(container_id=alert.container_id, to=to))
     except EffectError as e:
         return {"action": "rebook_failed", "state": e.state}
-    ctx.act(notify, Notice(customer_id=box.customer_id, case_id=ctx.key, kind="rebooked",
-                           text=f"Your container moved to sailing {to}."))
+    ctx.act(
+        notify,
+        Notice(
+            customer_id=box.customer_id, case_id=ctx.key, kind="rebooked", text=f"Your container moved to sailing {to}."
+        ),
+    )
     return {"rebooked_to": to, "cost_cents": q.cost_cents}
 
 
-ENDPOINT = Endpoint([wf], actions=[rebook, notify], tools=[quote],
-                    views=[alerts, containers, sailings, routes, policy], code_version="rebooking-1")
+ENDPOINT = Endpoint(
+    [wf],
+    actions=[rebook, notify],
+    tools=[quote],
+    views=[alerts, containers, sailings, routes, policy],
+    code_version="rebooking-1",
+)

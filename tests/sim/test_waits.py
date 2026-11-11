@@ -83,8 +83,9 @@ chooser = Workflow("chooser")
 
 @chooser.run
 async def choose(ctx: Ctx, inp: dict) -> dict:
-    winner, decision = await ctx.first(ctx.approval("go", show={"case": ctx.key}),
-                                       ctx.sleep(timedelta(hours=1), name="wait"), name="go_or_wait")
+    winner, decision = await ctx.first(
+        ctx.approval("go", show={"case": ctx.key}), ctx.sleep(timedelta(hours=1), name="wait"), name="go_or_wait"
+    )
     await ctx.signal("finish")
     return {"winner": winner, "outcome": None if decision is None else decision.outcome}
 
@@ -98,9 +99,19 @@ def unavailable(request: object) -> Verdict:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(app.wf, app.fraud_review, napper, alarm, watch, asker, chooser,
-                    actions=[app.refund, app.reship, app.send_email], tools=[app.track, status],
-                    views=[app.orders, app.payments, app.policy, app.signals, alarm_times], time_scale=1800) as sim:
+    with Simulation(
+        app.wf,
+        app.fraud_review,
+        napper,
+        alarm,
+        watch,
+        asker,
+        chooser,
+        actions=[app.refund, app.reship, app.send_email],
+        tools=[app.track, status],
+        views=[app.orders, app.payments, app.policy, app.signals, alarm_times],
+        time_scale=1800,
+    ) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
         sim.model.on(app.Intent, app.Intent(kind="damaged", claims=["broken"]))
         sim.model.on(str, "Thanks for writing in.")
@@ -115,8 +126,15 @@ def order(sim: Simulation, order_id: str, total: int = 40000) -> None:
 
 
 def ticket(sim: Simulation, case_id: str, order_id: str) -> None:
-    sim.cases(app.wf).insert({"case_id": case_id, "order_id": order_id, "customer_id": "cust-1",
-                              "channel": "email", "body": "it arrived broken"})
+    sim.cases(app.wf).insert(
+        {
+            "case_id": case_id,
+            "order_id": order_id,
+            "customer_id": "cust-1",
+            "channel": "email",
+            "body": "it arrived broken",
+        }
+    )
 
 
 def refunded(sim: Simulation, order_id: str) -> list[int]:
@@ -158,11 +176,18 @@ def test_a_rerun_keeps_the_approval_deadline(sim: Simulation) -> None:
     assert remedy(sim, "rerun") == "reply_only"
 
 
-@pytest.mark.parametrize("answer, kind, refunds", [
-    pytest.param({"outcome": "rejected", "note": "not eligible"}, "reply_only", [], id="rejected"),
-    pytest.param({"outcome": "edited", "edited": app.Remedy(kind="refund", amount_cents=25000, rationale="partial")},
-                 "refund", [25000], id="edited"),
-])
+@pytest.mark.parametrize(
+    "answer, kind, refunds",
+    [
+        pytest.param({"outcome": "rejected", "note": "not eligible"}, "reply_only", [], id="rejected"),
+        pytest.param(
+            {"outcome": "edited", "edited": app.Remedy(kind="refund", amount_cents=25000, rationale="partial")},
+            "refund",
+            [25000],
+            id="edited",
+        ),
+    ],
+)
 def test_a_reviewer_can_reject_or_edit(sim: Simulation, answer: dict, kind: str, refunds: list[int]) -> None:
     case = answer["outcome"]
     ask_for_approval(sim, case, f"o-{case}")
@@ -215,7 +240,9 @@ def test_handle_send_and_cancel(sim: Simulation) -> None:
     handle.cancel()
     sim.advance(timedelta(hours=1))
     assert sim.result(napper, "h-5") is None
-    assert sim._query("SELECT name, payload FROM facts WHERE case_id = 'h-5' AND kind = 'event'") == [("poke", {"n": 1})]
+    assert sim._query("SELECT name, payload FROM facts WHERE case_id = 'h-5' AND kind = 'event'") == [
+        ("poke", {"n": 1})
+    ]
 
 
 def asked(sim: Simulation, case_id: str) -> list:
@@ -243,8 +270,7 @@ def test_first_is_sealed(sim: Simulation) -> None:
     sim.respond(request, "approved")
     sim.settle()
     sim.send(chooser, "first-2", "finish")
-    assert sim.case(chooser, "first-2").result(timedelta(seconds=30)).output == {"winner": 0,
-                                                                                 "outcome": "approved"}
+    assert sim.case(chooser, "first-2").result(timedelta(seconds=30)).output == {"winner": 0, "outcome": "approved"}
 
 
 def test_time_scale_parameter() -> None:
@@ -282,8 +308,12 @@ def test_fresh_for_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation) ->
     STATUS["T1"] = "delivered"
     sim.advance(timedelta(hours=2))
     assert sim._query("SELECT output FROM latest WHERE workflow = 'watch' AND case_id = 'w-1'") == [("delivered",)]
-    logged = [r[0] for r in sim.conn.execute(
-        "SELECT fields ->> 'status' FROM logs WHERE case_id = 'w-1' AND msg = 'tracked' ORDER BY at").fetchall()]
+    logged = [
+        r[0]
+        for r in sim.conn.execute(
+            "SELECT fields ->> 'status' FROM logs WHERE case_id = 'w-1' AND msg = 'tracked' ORDER BY at"
+        ).fetchall()
+    ]
     assert logged == ["in_transit", "delivered"]  # The same answer re-ran nothing.
 
 

@@ -22,12 +22,16 @@ from tests.engine.harness import (
 )
 
 
-def decide(e: Engine, case: str, order: str, *effects: dict, run: str | None = None, version: int = 1,
-           **kw) -> None:
+def decide(e: Engine, case: str, order: str, *effects: dict, run: str | None = None, version: int = 1, **kw) -> None:
     """A pending triage run of `case` that read the order's payment state and declared `effects`."""
-    e.record_run(run or f"{case}-r{version}", case, version=version, effects=list(effects),
-                 reads={chargeback_key(order): False, refunded_key(order): 0, **kw.pop("reads", {})},
-                 **kw)
+    e.record_run(
+        run or f"{case}-r{version}",
+        case,
+        version=version,
+        effects=list(effects),
+        reads={chargeback_key(order): False, refunded_key(order): 0, **kw.pop("reads", {})},
+        **kw,
+    )
 
 
 def refund_case(e: Engine, ns: str, name: str = "c") -> tuple[str, str, dict]:
@@ -91,8 +95,15 @@ def test_budget_admits_one_of_two_concurrent_effects(engine: Engine, ns: str) ->
     effs = []
     for name in ("a", "b"):
         case, order, _ = refund_case(engine, ns, name)
-        effs.append({"effect_id": hexid(case, "sms"), "action": "sms.send", "key": json.dumps([case]),
-                     "args": {"case_id": case}, "ready_at": 0})
+        effs.append(
+            {
+                "effect_id": hexid(case, "sms"),
+                "action": "sms.send",
+                "key": json.dumps([case]),
+                "args": {"case_id": case},
+                "ready_at": 0,
+            }
+        )
         decide(engine, case, order, effs[-1])
     rows = [eligible_row(engine, e["effect_id"]) for e in effs]
     assert len(admit(engine, *rows)) == 1

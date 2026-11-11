@@ -84,11 +84,15 @@ async def run(ctx: WorkflowContext, ticket: Ticket) -> str:
     return outcome
 
 
-async def handle(ctx: WorkflowContext, ticket: Ticket) -> Literal["replied", "declined", "duplicate", "refunded", "refused"]:
+async def handle(
+    ctx: WorkflowContext, ticket: Ticket
+) -> Literal["replied", "declined", "duplicate", "refunded", "refused"]:
     order, payment = await load(ctx, ticket)
     remedy = await ctx.run_typed("decide remedy", llm.remedy, ticket=ticket, order=order, payment=payment)
     if remedy.kind == "reply_only":
-        await notify(ctx, ticket.customer_id, "About your request", "We looked into your ticket and replied in the thread.")
+        await notify(
+            ctx, ticket.customer_id, "About your request", "We looked into your ticket and replied in the thread."
+        )
         return "replied"
 
     if remedy.amount_cents > FRAUD_REVIEW_ABOVE_CENTS:

@@ -68,8 +68,11 @@ def test_single_endpoint_redeploy_reruns() -> None:
     waiting case on it. The defaulted field changes no effect ID, so nothing is
     notified twice and no approval is asked again."""
     with Simulation(waiter("v1"), actions=[notify], time_scale=600) as sim:
-        sim._sql("INSERT INTO facts (workflow, case_id, kind, payload, at) SELECT 'waiter', 'c-' || g::text, "
-                 "'start', NULL::jsonb, %s::text::mz_timestamp FROM generate_series(1, %s) g", [str(sim._now()), WAITING])
+        sim._sql(
+            "INSERT INTO facts (workflow, case_id, kind, payload, at) SELECT 'waiter', 'c-' || g::text, "
+            "'start', NULL::jsonb, %s::text::mz_timestamp FROM generate_series(1, %s) g",
+            [str(sim._now()), WAITING],
+        )
         until(sim, lambda: len(sim.approvals()) == WAITING, "every case to ask")
         effects = {e["effect_id"] for e in sim.effects(notify)}
         asked = {a.fingerprint for a in sim.approvals()}
@@ -181,8 +184,7 @@ def test_apply_refuses_undo() -> None:
 
 
 def ran_on(sim: Simulation, workflow_like: str) -> set[str]:
-    return {v for (v,) in sim._query("SELECT DISTINCT code_version FROM runs WHERE workflow LIKE %s",
-                                      [workflow_like])}
+    return {v for (v,) in sim._query("SELECT DISTINCT code_version FROM runs WHERE workflow LIKE %s", [workflow_like])}
 
 
 def split(code: str) -> Workflow:
@@ -222,8 +224,11 @@ def test_canary_steps_follow_their_root() -> None:
         def shown() -> dict[str, str]:
             return {a.case_id.split("/")[0]: a.show["version"] for a in sim.approvals()}
 
-        until(sim, lambda: shown() == {c: "v1" if v == "sim" else "v2" for c, v in roots.items()},
-              "steps to follow their roots")
+        until(
+            sim,
+            lambda: shown() == {c: "v1" if v == "sim" else "v2" for c, v in roots.items()},
+            "steps to follow their roots",
+        )
         assert assigned(sim, "split%") == roots  # No case but the roots has a version of its own.
 
 

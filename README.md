@@ -10,10 +10,10 @@ what may commit, what must be undone) is a query you can run.
 ```python
 @wf.run
 async def ticket(ctx: Ctx, t: Ticket) -> str:
-    ctx.keep_open(timedelta(days=120))                 # stay reactive to chargebacks
+    ctx.keep_open(timedelta(days=120))  # stay reactive to chargebacks
     if ctx.get(payments, t.order_id).open_chargeback:
-        return "chargeback"                            # a refund already made is reversed by its undo
-    remedy = await ctx.step(choose, t)                 # model and approval, fixed once chosen
+        return "chargeback"  # a refund already made is reversed by its undo
+    remedy = await ctx.step(choose, t)  # model and approval, fixed once chosen
     await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents))
     return "refunded"
 ```

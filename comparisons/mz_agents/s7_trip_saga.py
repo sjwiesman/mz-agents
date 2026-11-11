@@ -36,27 +36,39 @@ class Cancellation(BaseModel):
     ref: str
 
 
-def booking(kind: str, book: Callable[[str, str], Awaitable[str]],
-            cancel: Callable[[str, str], Awaitable[None]]) -> Action[Booking, str]:
+def booking(
+    kind: str, book: Callable[[str, str], Awaitable[str]], cancel: Callable[[str, str], Awaitable[None]]
+) -> Action[Booking, str]:
     """The booking action for `kind`, whose undo is its cancellation."""
-    options: dict = {"key": ("trip_id",), "settle": timedelta(seconds=5), "idempotency": Idempotent(ttl=DAY),
-                     "retry": Retry(max_attempts=5, backoff=timedelta(seconds=2))}
+    options: dict = {
+        "key": ("trip_id",),
+        "settle": timedelta(seconds=5),
+        "idempotency": Idempotent(ttl=DAY),
+        "retry": Retry(max_attempts=5, backoff=timedelta(seconds=2)),
+    }
 
     @action(f"travel.cancel_{kind}", **options)
     async def undo(args: Cancellation, idempotency_key: str) -> None:
         await cancel(args.ref, idempotency_key)
 
-    @action(f"travel.book_{kind}", **options, permanent=(PermanentFailure,), undo=undo,
-            undo_args=lambda b, ref: Cancellation(trip_id=b.trip_id, ref=ref))
+    @action(
+        f"travel.book_{kind}",
+        **options,
+        permanent=(PermanentFailure,),
+        undo=undo,
+        undo_args=lambda b, ref: Cancellation(trip_id=b.trip_id, ref=ref),
+    )
     async def do(args: Booking, idempotency_key: str) -> str:
         return await book(args.trip_id, idempotency_key)
 
     return do
 
 
-BOOK = {"flight": booking("flight", travel.book_flight, travel.cancel_flight),
-        "hotel": booking("hotel", travel.book_hotel, travel.cancel_hotel),
-        "car": booking("car", travel.book_car, travel.cancel_car)}
+BOOK = {
+    "flight": booking("flight", travel.book_flight, travel.cancel_flight),
+    "hotel": booking("hotel", travel.book_hotel, travel.cancel_hotel),
+    "car": booking("car", travel.book_car, travel.cancel_car),
+}
 
 wf = Workflow("s7_trip_saga")
 
@@ -69,10 +81,26 @@ async def trip(ctx: Ctx, t: Trip) -> dict[str, str] | None:
             refs[kind] = await ctx.act(book, Booking(trip_id=t.trip_id))
     except EffectFailedError:
         await ctx.undo()  # A cancellation that fails raises here, and the case waits for an operator.
-        ctx.act(send_mail, Email(ref=t.trip_id, purpose="not-booked", customer_id=t.traveller_id,
-                                 subject="We could not book your trip", body="One of the bookings failed."))
+        ctx.act(
+            send_mail,
+            Email(
+                ref=t.trip_id,
+                purpose="not-booked",
+                customer_id=t.traveller_id,
+                subject="We could not book your trip",
+                body="One of the bookings failed.",
+            ),
+        )
         return None
     itinerary = ", ".join(f"{kind} {ref}" for kind, ref in refs.items())
-    ctx.act(send_mail, Email(ref=t.trip_id, purpose="itinerary", customer_id=t.traveller_id,
-                             subject="Your trip is booked", body=itinerary))
+    ctx.act(
+        send_mail,
+        Email(
+            ref=t.trip_id,
+            purpose="itinerary",
+            customer_id=t.traveller_id,
+            subject="Your trip is booked",
+            body=itinerary,
+        ),
+    )
     return refs

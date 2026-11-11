@@ -75,7 +75,9 @@ def cmd_deploy(args: argparse.Namespace) -> None:
     with _connect(args) as conn:
         deploy(conn, engine, args.schema)
         n = len(engine_views(conn, args.schema))
-    print(f"deployed {len(engine.workflows)} workflows, {len(engine.relations)} relations, {n} views into {args.schema}")
+    print(
+        f"deployed {len(engine.workflows)} workflows, {len(engine.relations)} relations, {n} views into {args.schema}"
+    )
 
 
 def cmd_maintain(args: argparse.Namespace) -> None:
@@ -153,9 +155,16 @@ def cmd_rollout(args: argparse.Namespace) -> None:
         sys.exit("error: pass --url or set MZ_URL")
     with Client(args.url, args.schema) as client:
         try:
-            plan = client.rollout(args.workflow, args.to, plan=args.action == "plan", canary_percent=args.canary,
-                                  drain=args.drain, force=getattr(args, "force", False), endpoint=args.endpoint,
-                                  secret=os.environ.get("MZ_AGENTS_SECRET"))
+            plan = client.rollout(
+                args.workflow,
+                args.to,
+                plan=args.action == "plan",
+                canary_percent=args.canary,
+                drain=args.drain,
+                force=getattr(args, "force", False),
+                endpoint=args.endpoint,
+                secret=os.environ.get("MZ_AGENTS_SECRET"),
+            )
         except (RolloutRefused, ValueError) as e:
             sys.exit(f"error: {e}")
     if plan is not None:
@@ -186,7 +195,9 @@ def cmd_serve(args: argparse.Namespace) -> None:
     endpoint = _endpoint(args.target)
     if secret := os.environ.get("MZ_AGENTS_SECRET"):
         endpoint.secret = secret
-    print(f"serving {[w.name for w in endpoint.workflows]} at {endpoint.code_version} on http://{args.host}:{args.port}")
+    print(
+        f"serving {[w.name for w in endpoint.workflows]} at {endpoint.code_version} on http://{args.host}:{args.port}"
+    )
     serve(endpoint, host=args.host, port=args.port)
 
 
@@ -233,7 +244,10 @@ def cmd_run(args: argparse.Namespace) -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)  # One line per request is too much at INFO.
     secret = os.environ.get("MZ_AGENTS_SECRET")
     config = RuntimeConfig(
-        url=args.url, schema=args.schema, deploy=args.deploy, concurrency=args.concurrency,
+        url=args.url,
+        schema=args.schema,
+        deploy=args.deploy,
+        concurrency=args.concurrency,
         endpoints=[EndpointClient(u, secret=secret) for u in args.endpoint],
         models=[_model(m) for m in args.model] + [_claude(c) for c in args.claude],
     )
@@ -260,12 +274,24 @@ def cmd_dev(args: argparse.Namespace) -> None:
     models = [_model(m) for m in args.model] + [_claude(c) for c in args.claude]
 
     def ready(endpoint_url: str) -> None:
-        print(f"serving {[w.name for w in endpoint.workflows]} at {endpoint_url}, engine in schema {args.schema} "
-              f"of {url}", flush=True)
+        print(
+            f"serving {[w.name for w in endpoint.workflows]} at {endpoint_url}, engine in schema {args.schema} "
+            f"of {url}",
+            flush=True,
+        )
 
     try:
-        asyncio.run(run_dev(endpoint, url=url, schema=args.schema, models=models, port=args.port,
-                            secret=os.environ.get("MZ_AGENTS_SECRET"), ready=ready))
+        asyncio.run(
+            run_dev(
+                endpoint,
+                url=url,
+                schema=args.schema,
+                models=models,
+                port=args.port,
+                secret=os.environ.get("MZ_AGENTS_SECRET"),
+                ready=ready,
+            )
+        )
     except KeyboardInterrupt:
         pass
 
@@ -282,10 +308,20 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("manifests", nargs="+", metavar="MANIFEST", help="manifest JSON file or SDK endpoint URL")
 
     def models(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--model", action="append", default=[], metavar="ALIAS@VERSION=module:attr",
-                       help="a model backend: an object with async complete(request), or a factory for one")
-        p.add_argument("--claude", action="append", default=[], metavar="ALIAS[=MODEL[@EFFORT]]",
-                       help="a Claude backend, e.g. default=claude-opus-5-5@medium (credentials from the environment)")
+        p.add_argument(
+            "--model",
+            action="append",
+            default=[],
+            metavar="ALIAS@VERSION=module:attr",
+            help="a model backend: an object with async complete(request), or a factory for one",
+        )
+        p.add_argument(
+            "--claude",
+            action="append",
+            default=[],
+            metavar="ALIAS[=MODEL[@EFFORT]]",
+            help="a Claude backend, e.g. default=claude-opus-5-5@medium (credentials from the environment)",
+        )
 
     p = sub.add_parser("sql", help="print the engine SQL for the given manifests")
     p.add_argument("--part", choices=["tables", "views", "maintenance", "all"], default="all")
@@ -298,15 +334,24 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("maintain", help="run the maintenance once: deletes, and archiving of sealed cases")
     common(p)
-    p.add_argument("--retention-days", type=float, default=7.0,
-                   help="archive a settled case this many days after it sealed (default 7)")
+    p.add_argument(
+        "--retention-days",
+        type=float,
+        default=7.0,
+        help="archive a settled case this many days after it sealed (default 7)",
+    )
     p.set_defaults(fn=cmd_maintain)
 
-    p = sub.add_parser("export", help="write the runs, intents, outbox rows and seals since a time, hot and "
-                                      "archived, as JSON lines")
+    p = sub.add_parser(
+        "export", help="write the runs, intents, outbox rows and seals since a time, hot and archived, as JSON lines"
+    )
     common(p, manifests=False)
-    p.add_argument("--since", required=True, metavar="TIME",
-                   help="epoch milliseconds or an ISO 8601 time (UTC when it names no zone)")
+    p.add_argument(
+        "--since",
+        required=True,
+        metavar="TIME",
+        help="epoch milliseconds or an ISO 8601 time (UTC when it names no zone)",
+    )
     p.add_argument("--out", metavar="FILE", help="write to FILE instead of standard output")
     p.set_defaults(fn=cmd_export)
 
@@ -329,15 +374,22 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("rollout", help="preview or apply moving a workflow's open cases to another code version")
     rollout = p.add_subparsers(dest="action", required=True)
-    for action, help_ in (("plan", "show what moving the open cases would change, writing nothing"),
-                          ("apply", "move the open cases, refusing when that undoes committed effects")):
+    for action, help_ in (
+        ("plan", "show what moving the open cases would change, writing nothing"),
+        ("apply", "move the open cases, refusing when that undoes committed effects"),
+    ):
         q = rollout.add_parser(action, help=help_)
         common(q, manifests=False)
         q.add_argument("workflow", metavar="WORKFLOW")
         q.add_argument("--to", required=True, metavar="VERSION", help="the code version to move to")
         q.add_argument("--endpoint", help="URL of the endpoint serving VERSION (secret from $MZ_AGENTS_SECRET)")
-        q.add_argument("--canary", type=int, default=0, metavar="PERCENT",
-                       help="move only this percent of cases, picked by case ID")
+        q.add_argument(
+            "--canary",
+            type=int,
+            default=0,
+            metavar="PERCENT",
+            help="move only this percent of cases, picked by case ID",
+        )
         q.add_argument("--drain", action="store_true", help="cases that have run keep their version")
         if action == "apply":
             q.add_argument("--force", action="store_true", help="apply without planning, even if it undoes work")

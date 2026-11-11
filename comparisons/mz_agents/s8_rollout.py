@@ -78,5 +78,9 @@ async def ticket(ctx: Ctx, t: Ticket) -> str:
     return await resolve(ctx, t, await ctx.step(choose, t))
 
 
-ENDPOINT = Endpoint([wf], actions=[refund, reverse_refund, send_mail], views=[orders, payment_state, policy, customers],
-                    code_version="comparisons-2")
+ENDPOINT = Endpoint(
+    [wf],
+    actions=[refund, reverse_refund, send_mail],
+    views=[orders, payment_state, policy, customers],
+    code_version="comparisons-2",
+)

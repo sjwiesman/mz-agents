@@ -90,7 +90,8 @@ class EngineSchema:
                 rel = relations[name] = Relation(name, key)
             elif rel.key != key:
                 raise SchemaError(
-                    f"relation {name}: key {key!r} (from {by}) disagrees with {rel.key!r} (from {rel.declared_by})")
+                    f"relation {name}: key {key!r} (from {by}) disagrees with {rel.key!r} (from {rel.declared_by})"
+                )
             rel.declared_by.append(by)
             rel.columns.extend(c for c in columns if c not in rel.columns)
 
@@ -157,13 +158,17 @@ class EngineSchema:
         def num(v: Any) -> str:
             return "NULL" if v is None else repr(v)
 
-        rows = [f"({lit(n)}::text, {num(b.rate_count)}::int, {num(b.rate_ms)}::bigint, "
-                f"{num(b.value_limit)}::numeric, {num(b.value_ms)}::bigint)" for n, b in sorted(actions.items())]
+        rows = [
+            f"({lit(n)}::text, {num(b.rate_count)}::int, {num(b.rate_ms)}::bigint, "
+            f"{num(b.value_limit)}::numeric, {num(b.value_ms)}::bigint)"
+            for n, b in sorted(actions.items())
+        ]
         if not rows:
-            return ("SELECT NULL::text AS action, NULL::int AS rate_count, NULL::bigint AS rate_ms, "
-                    "NULL::numeric AS value_limit, NULL::bigint AS value_ms WHERE false")
-        return ("SELECT * FROM (VALUES " + ", ".join(rows) +
-                ") AS t(action, rate_count, rate_ms, value_limit, value_ms)")
+            return (
+                "SELECT NULL::text AS action, NULL::int AS rate_count, NULL::bigint AS rate_ms, "
+                "NULL::numeric AS value_limit, NULL::bigint AS value_ms WHERE false"
+            )
+        return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(action, rate_count, rate_ms, value_limit, value_ms)"
 
     def _first_actions(self) -> str:
         policy: dict[str, str] = {}
@@ -200,7 +205,8 @@ class EngineSchema:
                 # check's verdict. It ends once the effect is past the gate.
                 "          AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref\n"
                 "                          AND s.state NOT IN ('admitted', 'released'))\n"
-                "        UNION")
+                "        UNION"
+            )
         return "\n".join(arms)
 
     def _world_columns(self, name: str, source: str) -> list[str]:
@@ -208,9 +214,12 @@ class EngineSchema:
         rel = self.relations[name]
         row_id = lit(SINGLE_ROW_ID) if rel.key is None else esc(f"{ident(rel.key)}::text")
         prefix = lit(f"row:{escape(name)}/")
-        return [f"          SELECT {prefix} || {row_id} || {lit(f'/{escape(col)}')} AS key,\n"
-                f"                 coalesce(to_jsonb({ident(col)}), 'null'::jsonb) AS val\n"
-                f"          FROM {source}" for col in rel.columns]
+        return [
+            f"          SELECT {prefix} || {row_id} || {lit(f'/{escape(col)}')} AS key,\n"
+            f"                 coalesce(to_jsonb({ident(col)}), 'null'::jsonb) AS val\n"
+            f"          FROM {source}"
+            for col in rel.columns
+        ]
 
     def _world_rows(self) -> str:
         arms = []
@@ -244,8 +253,10 @@ class EngineSchema:
             if wf.cases is None:
                 continue
             key = ident(wf.cases.key)
-            arms.append(f"SELECT {lit(wf.name)}::text AS workflow, ({key})::text AS case_id "
-                        f"FROM {relation(wf.cases.relation)} WHERE {key} IS NOT NULL")
+            arms.append(
+                f"SELECT {lit(wf.name)}::text AS workflow, ({key})::text AS case_id "
+                f"FROM {relation(wf.cases.relation)} WHERE {key} IS NOT NULL"
+            )
         if not arms:
             return "SELECT NULL::text AS workflow, NULL::text AS case_id WHERE false"
         return "\n    UNION ALL ".join(arms)
