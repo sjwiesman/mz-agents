@@ -31,8 +31,10 @@ from mz_agents.protocol.identity import (
 )
 from mz_agents.protocol.keys import (
     after_key,
+    checkpoint_key,
     child_result_key,
     events_key,
+    events_since_key,
     input_key,
     outcome_key,
     race_key,
@@ -847,8 +849,10 @@ def test_each_runs_iterations_inline_and_resumes_after_the_newest_seal() -> None
     res = invoke(ep, absent=[k0, k1])
     assert (res.status, res.output) == ("done", 3)
     d0, d1 = res.scopes_done
-    assert (d0.scope, d0.output, d0.input) == ("each:turns:0", 1, {"chain": _chain("a"), "prev": None})
-    assert (d1.scope, d1.output, d1.input) == ("each:turns:1", 3, {"chain": _chain("a", "b"), "prev": "each:turns:0"})
+    assert (d0.scope, d0.output, d0.input) == ("each:turns:0", 1, {"chain": _chain("a"), "prev": None,
+                                                                   "seed": _chain()})
+    assert (d1.scope, d1.output, d1.input) == ("each:turns:1", 3, {"chain": _chain("a", "b"), "prev": "each:turns:0",
+                                                                   "seed": _chain()})
     res = invoke(ep, values={k0: {"status": "done", "output": 5, "input": d0.input}}, absent=[k1])
     assert res.output == 7 and [d.scope for d in res.scopes_done] == ["each:turns:1"]
     res = invoke(ep, values={k1: {"status": "done", "output": 9, "input": d1.input}})
@@ -872,7 +876,7 @@ def test_each_tags_reads_with_their_iteration() -> None:
     reads is the body's, so it never counts against an iteration's seal."""
     async def root(ctx: Ctx, inp: Any) -> Any:
         ctx.read(THINGS, "outer")
-        loop = ctx.each("turns", ctx.events("msg"), init=0)
+        loop = ctx.each("turns", list(ctx.events("msg")), init=0)
         async for it in loop:
             assert ctx.key == "c1"
             it.state = it.state + ctx.read(THINGS, it.item, fields=("a",)).a
@@ -911,6 +915,144 @@ def test_each_name_reached_twice_fails() -> None:
                 pass
 
     assert invoke(_looping(root)).error.type == "UsageError"
+
+
+def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> None:
+    """Over `ctx.events`, a run reads the loop's checkpoint and only the
+    events after the newest sealed iteration, never the whole list."""
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        loop = ctx.each("turns", ctx.events("msg"), init=0)
+        async for it in loop:
+            it.state += len(it.item) * (it.index + 1)
+        return loop.state
+
+    ep = _looping(root)
+    cp, tail0, tail1 = (checkpoint_key("w", "c1", "each:turns"), events_since_key("w", "c1", "msg", 0),
+                        events_since_key("w", "c1", "msg", 1))
+    assert invoke(ep).missing == [cp]
+    assert invoke(ep, absent=[cp]).missing == [tail0]
+    res = invoke(ep, absent=[cp], values={tail0: ["a", "bb"]})
+    assert (res.status, res.output) == ("done", 5)
+    d0, d1 = res.scopes_done
+    assert d0.input == {"chain": _chain("a"), "prev": None, "seed": _chain()}
+    assert d1.input == {"chain": _chain("a", "bb"), "prev": "each:turns:0", "seed": _chain()}
+    sealed = {"status": "done", "index": 0, "output": 1, "input": d0.input}
+    res = invoke(ep, values={cp: sealed, tail1: ["bb", "ccc"]})
+    assert (res.status, res.output) == ("done", 14)
+    assert [d.input for d in res.scopes_done] == [d1.input, {"chain": _chain("a", "bb", "ccc"),
+                                                              "prev": "each:turns:1", "seed": _chain()}]
+    scopes = {r.key: r.scope for r in res.reads}
+    assert scopes == {input_key("w", "c1"): None, cp: "each:turns:1", tail1: None}
+    res = invoke(ep, values={cp: {**sealed, "input": {**d0.input, "seed": "other"}}, tail1: []})
+    assert res.status == "failed" and res.error.type == "StepInputChangedError"
+
+
+def test_each_over_events_falls_back_to_every_event_when_an_iteration_was_voided() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        loop = ctx.each("turns", ctx.events("msg"), init=0)
+        async for it in loop:
+            it.state += 1
+        return loop.state
+
+    cp, ev = checkpoint_key("w", "c1", "each:turns"), events_key("w", "c1", "msg")
+    voided = {"status": "voided", "index": 0, "output": 1, "input": {}}
+    res = invoke(_looping(root), values={cp: voided, ev: ["a"]})
+    assert res.status == "needs" and res.missing == [sealed_key("w", "c1", "each:turns:0")]
+
+
+def test_events_are_read_when_used() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.events("unused")
+        pings = ctx.events("ping")
+        return [len(pings), pings == ["p"], list(pings), pings]
+
+    res = invoke(_looping(root), values={events_key("w", "c1", "ping"): ["p"]})
+    assert (res.status, res.output) == ("done", [1, True, ["p"], ["p"]])
+    assert keys(res) == [input_key("w", "c1"), events_key("w", "c1", "ping")]
+
+
+# --- ctx.loop ------------------------------------------------------------------------------
+
+
+def _paging(stop_at: int) -> Endpoint:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        pages = ctx.loop("pages", init=0)
+        async for it in pages:
+            it.state += ctx.read(THINGS, f"p{it.index}", fields=("a",)).a
+            if it.index == stop_at:
+                it.stop()
+        return pages.state
+
+    return _looping(root)
+
+
+def _page_rows(n: int) -> dict[str, Any]:
+    return {row_key("s.things", f"p{i}", "a"): i + 1 for i in range(n)}
+
+
+def test_loop_runs_until_stop_and_resumes_after_its_checkpoint() -> None:
+    """Every iteration without a seal runs in the case's run and ends as a
+    scope. A later run reads the loop's checkpoint, the newest sealed
+    iteration, and starts after it with the state it holds. Its read is the
+    first iteration's that the run runs, so a seal of that iteration never
+    rolls the run back."""
+    ep = _paging(2)
+    cp = checkpoint_key("w", "c1", "loop:pages")
+    assert invoke(ep).missing == [cp]
+    res = invoke(ep, absent=[cp], values=_page_rows(3))
+    assert (res.status, res.output) == ("done", 6)
+    assert [(d.scope, d.output, d.input) for d in res.scopes_done] == [
+        ("loop:pages:0", {"state": 1, "stop": False}, {"seed": _chain(), "prev": None}),
+        ("loop:pages:1", {"state": 3, "stop": False}, {"seed": _chain(), "prev": "loop:pages:0"}),
+        ("loop:pages:2", {"state": 6, "stop": True}, {"seed": _chain(), "prev": "loop:pages:1"})]
+    assert {r.key: r.scope for r in res.reads}[cp] == "loop:pages:0"
+    d0 = res.scopes_done[0]
+    sealed = {"status": "done", "index": 0, "output": {"state": 10, "stop": False}, "input": d0.input}
+    res = invoke(ep, values={cp: sealed, **_page_rows(3)})
+    assert (res.output, [d.scope for d in res.scopes_done]) == (15, ["loop:pages:1", "loop:pages:2"])
+    scopes = {r.key: r.scope for r in res.reads}
+    assert row_key("s.things", "p0", "a") not in scopes and scopes[cp] == "loop:pages:1"
+
+
+def test_a_stopped_loop_runs_no_iteration() -> None:
+    cp = checkpoint_key("w", "c1", "loop:pages")
+    stopped = {"status": "done", "index": 4, "output": {"state": 9, "stop": True},
+               "input": {"seed": _chain(), "prev": "loop:pages:3"}}
+    res = invoke(_paging(2), values={cp: stopped})
+    assert (res.status, res.output, res.scopes_done) == ("done", 9, [])
+    assert {r.key: r.scope for r in res.reads}[cp] is None
+
+
+def test_loop_with_changed_input_raises() -> None:
+    cp = checkpoint_key("w", "c1", "loop:pages")
+    sealed = {"status": "done", "index": 0, "output": {"state": 1, "stop": False},
+              "input": {"seed": "other", "prev": None}}
+    res = invoke(_paging(2), values={cp: sealed, **_page_rows(3)})
+    assert res.status == "failed" and res.error.type == "StepInputChangedError"
+
+
+def test_a_voided_loop_runs_afresh_under_its_next_generation() -> None:
+    cp0, cp1 = checkpoint_key("w", "c1", "loop:pages"), checkpoint_key("w", "c1", "loop:pages~1")
+    voided = {"status": "voided", "index": 1, "output": {"state": 3, "stop": False},
+              "input": {"seed": _chain(), "prev": "loop:pages:0"}}
+    res = invoke(_paging(0), values={cp0: voided, **_page_rows(1)}, absent=[cp1])
+    assert (res.status, res.output, [d.scope for d in res.scopes_done]) == ("done", 1, ["loop:pages~1:0"])
+
+
+def test_each_iteration_rejects_stop_and_loop_names_are_unique() -> None:
+    async def stops(ctx: Ctx, inp: Any) -> Any:
+        async for it in ctx.each("turns", ["a"], init=0):
+            it.stop()
+
+    async def twice(ctx: Ctx, inp: Any) -> Any:
+        for _ in range(2):
+            async for it in ctx.loop("pages", init=0):
+                it.stop()
+
+    k0 = sealed_key("w", "c1", "each:turns:0")
+    assert invoke(_looping(stops), absent=[k0]).error.type == "UsageError"
+    res = invoke(_looping(twice), absent=[checkpoint_key("w", "c1", "loop:pages")])
+    assert res.error.type == "UsageError"
 
 
 # --- keep_open, until, signal and timeouts -----------------------------------------

@@ -12,7 +12,8 @@
 
 key              = row-key / input-key / result-key / child-result-key
                  / after-key / race-key / outcome-key
-                 / events-key / version-key / undoable-key / sealed-key
+                 / events-key / events-since-key / version-key / undoable-key
+                 / sealed-key / checkpoint-key
 
 ; One field of one row of a relation a workflow declares.
 row-key          = %s"row:" relation "/" row-id "/" field
@@ -37,6 +38,10 @@ outcome-key      = %s"outcome:" fingerprint
 ; Events sent to a case.
 events-key       = %s"events:" workflow "/" case-id "/" name
 
+; The events of a name sent to a case after the first `count`.
+events-since-key = %s"events_since:" workflow "/" case-id "/" name "/" count
+count            = 1*( %x30-39 )
+
 ; The code version a rollout assigns a case.
 version-key      = %s"version:" workflow "/" case-id
 
@@ -46,6 +51,10 @@ undoable-key     = %s"undoable:" workflow "/" case-id
 ; The seal of a step or iteration of a case (protocol §6.4). The scope is one
 ; component, so the "/" between nested scopes is escaped.
 sealed-key       = %s"sealed:" workflow "/" case-id "/" scope
+
+; The newest sealed iteration of a loop. The loop is an iteration's scope
+; without its index, such as "loop:pages", as one component.
+checkpoint-key   = %s"checkpoint:" workflow "/" case-id "/" loop
 
 ; A relation as the manifest names it (for example "support.orders").
 relation         = component
@@ -59,6 +68,7 @@ workflow         = component
 case-id          = component
 name             = component
 scope            = component
+loop             = component
 
 ; A non-empty, escaped component: any character except "%", "/" and "|", or one
 ; of the three escapes. Escapes are uppercase.

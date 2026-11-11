@@ -32,7 +32,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_agents.protocol.keys import SINGLE_ROW_ID, parse_key, result_key, row_id_text, sealed_key
+from mz_agents.protocol.keys import (
+    SINGLE_ROW_ID,
+    events_since_source,
+    loop_of,
+    parse_key,
+    result_key,
+    row_id_text,
+    sealed_key,
+)
 from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeResponse, LogEntry, ModelCallRequest
 from mz_agents.protocol.rounds import invoke_rounds, run_sync
 from mz_agents.runtime.models import prompt_text
@@ -306,11 +314,29 @@ class _Memory:
             if (c[0], c[1]) == self.root and self.events.get(c[2]):
                 return self.events[c[2]]
             return _ABSENT
+        if p.prefix == "events_since:":
+            source, start = events_since_source(key)
+            events = self.value(source)
+            return _ABSENT if events is _ABSENT or not events[start:] else events[start:]
+        if p.prefix == "checkpoint:":
+            return self.checkpoint(c[0], c[1], c[2])
         if p.prefix == "undoable:":
             return self.undoable(c[0], c[1])
         if p.prefix == "sealed:":
             return self.seals.get((c[0], c[1], c[2]), _ABSENT)
         return _ABSENT
+
+    def checkpoint(self, workflow: str, case_id: str, loop: str) -> Any:
+        """The newest sealed iteration of `loop`, as its `checkpoint:` key holds it."""
+        top = None
+        for (wf, case, scope), seal in self.seals.items():
+            it = loop_of(scope)
+            mine = (wf, case) == (workflow, case_id) and it is not None and it[0] == loop
+            if mine and it is not None and (top is None or it[1] > top[0]):
+                top = (it[1], seal)
+        if top is None:
+            return _ABSENT
+        return {"status": "done", "index": top[0], "output": top[1]["output"], "input": top[1]["input"]}
 
     def undoable(self, workflow: str, case_id: str) -> Any:
         """The confirmed effects with an undo that the case, or a step or iteration it reaches,
@@ -467,6 +493,11 @@ class _Memory:
         out = _Parts(list(res.effects), list(res.children), list(res.approvals), list(res.calls), list(res.reads))
         seen: set[str] = set()
         todo = [r.key for r in res.reads if r.key.startswith("sealed:")]
+        for r in res.reads:
+            if r.key.startswith("checkpoint:"):  # Every sealed iteration of the loop.
+                loop = parse_key(r.key).components[2]
+                todo += [sealed_key(*case, scope) for (wf, cid, scope) in self.seals
+                         if (wf, cid) == case and (it := loop_of(scope)) is not None and it[0] == loop]
         while todo:
             scope = parse_key(todo.pop()).components[2]
             seal = self.seals.get((*case, scope))

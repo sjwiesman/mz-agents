@@ -99,13 +99,43 @@ JOIN effect_state u ON u.compensates = c.effect_id AND u.state = 'confirmed'
 WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
   AND (u.workflow LIKE 'undo:%' OR u.workflow LIKE 'revisit:%');
 
+-- The sealed iterations of the loops of `ctx.loop` and `ctx.each`, with their
+-- loop (the scope without its index, generation suffix included), their index
+-- and their loop's `checkpoint:` key. `loop_voided` marks every iteration of
+-- a loop one of whose iterations an automatic undo voided.
+CREATE VIEW loop_seals AS
+WITH iterations AS (
+    SELECT workflow, case_id, scope, run_id, output, input, at, m[1] AS loop, m[2]::int AS idx
+    FROM (SELECT workflow, case_id, scope, run_id, output, input, at,
+                 regexp_match(scope, '^((?:loop|each):[^/]*):([0-9]+)$') AS m
+          FROM seal_state
+          WHERE state = 'sealed' AND (scope LIKE 'loop:%' OR scope LIKE 'each:%')) s
+    WHERE m IS NOT NULL
+)
+SELECT i.workflow, i.case_id, i.scope, i.run_id, i.output, i.input, i.at, i.loop, i.idx,
+       'checkpoint:' || ESC(i.workflow) || '/' || ESC(i.case_id) || '/' || ESC(i.loop) AS key,
+       v.loop IS NOT NULL AS loop_voided
+FROM iterations i
+LEFT JOIN (SELECT DISTINCT t.workflow, t.case_id, t.loop
+           FROM iterations t
+           JOIN voided x ON x.workflow = t.workflow AND x.case_id = t.case_id AND x.scope = t.scope) v
+       ON v.workflow = i.workflow AND v.case_id = i.case_id AND v.loop = i.loop;
+
+-- Indexed so `reached` and `current` share one dataflow of it.
+CREATE INDEX loop_seals_key ON loop_seals (key);
+
 -- The sealed steps and iterations each case reaches, each with the run that
 -- sealed it. A scope is reached when an owning run read its `sealed:` key,
--- when the run that sealed a reached scope read the key of a scope under it,
--- or when it is the iteration before a reached iteration (the `prev` its seal
--- names). A voided seal is never reached. A scope only held runs reach is
--- `held`. `via` is the scope whose key the owning run read. The explicit
--- `LIKE 'sealed:%'` keeps every other read out of its arrangements.
+-- when it is an iteration of a loop whose `checkpoint:` key an owning run read
+-- and none of whose iterations was voided, when the run that sealed a reached
+-- scope read the key of a scope under it, or when it is the iteration before a
+-- reached iteration (the `prev` its seal names). A voided seal is never
+-- reached. A scope only held runs reach is `held`. `via` is the scope whose
+-- key the owning run read, or the iteration itself for a checkpoint. An
+-- iteration reached through its checkpoint is not `chained`: its loop's
+-- iterations are all reached directly, so following `prev` from each would
+-- only add a row per pair of iterations. The explicit `LIKE` keeps every other
+-- read out of its arrangements.
 CREATE VIEW reached AS
 WITH MUTUALLY RECURSIVE
     seal (workflow text, case_id text, scope text, run_id text, prev text, key text) AS (
@@ -116,22 +146,31 @@ WITH MUTUALLY RECURSIVE
           AND NOT EXISTS (SELECT FROM voided v
                           WHERE v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope)
     ),
-    reach (workflow text, case_id text, scope text, run_id text, held bool, via text) AS (
-        SELECT s.workflow, s.case_id, s.scope, s.run_id, o.held, s.scope
+    reach (workflow text, case_id text, scope text, run_id text, held bool, via text, chained bool) AS (
+        SELECT s.workflow, s.case_id, s.scope, s.run_id, o.held, s.scope, true
         FROM seal s
         JOIN owning_runs o ON o.workflow = s.workflow AND o.case_id = s.case_id
         JOIN intents i ON i.run_id = o.run_id AND i.kind = 'read' AND i.key LIKE 'sealed:%' AND i.key = s.key
         UNION
-        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via
+        SELECT l.workflow, l.case_id, l.scope, l.run_id, c.held, l.scope, false
+        FROM loop_seals l
+        JOIN (SELECT DISTINCT o.workflow, o.case_id, o.held, i.key
+              FROM owning_runs o
+              JOIN intents i ON i.run_id = o.run_id AND i.kind = 'read' AND i.key LIKE 'checkpoint:%') c
+          ON c.workflow = l.workflow AND c.case_id = l.case_id AND c.key = l.key
+        WHERE NOT l.loop_voided
+        UNION
+        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via, true
         FROM reach r
         JOIN intents i ON i.run_id = r.run_id AND i.kind = 'read' AND i.key LIKE 'sealed:%'
                       AND substr(i.scope, 1, length(r.scope) + 1) = r.scope || '/'
         JOIN seal t ON t.workflow = r.workflow AND t.case_id = r.case_id AND t.key = i.key
         UNION
-        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via
+        SELECT t.workflow, t.case_id, t.scope, t.run_id, r.held, r.via, true
         FROM reach r
         JOIN seal p ON p.workflow = r.workflow AND p.case_id = r.case_id AND p.scope = r.scope
         JOIN seal t ON t.workflow = r.workflow AND t.case_id = r.case_id AND t.scope = p.prev
+        WHERE r.chained
     )
 SELECT DISTINCT ON (workflow, case_id, scope) workflow, case_id, scope, run_id, held, via
 FROM reach

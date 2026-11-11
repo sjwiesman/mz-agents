@@ -68,11 +68,13 @@ FROM (
         JOIN workflows w ON w.workflow = c.workflow
         WHERE NOT EXISTS (SELECT FROM runs r WHERE r.workflow = c.workflow AND r.case_id = c.case_id)
         UNION ALL
-        -- A case whose latest run was rolled back, naming a read that changed.
+        -- A case whose latest run was rolled back, naming a live read that
+        -- changed. A read made in a sealed scope is never named, so a seal
+        -- never changes the reason of a case already due.
         SELECT l.workflow, l.case_id, 'read ' || rd.key
         FROM rollback rb
         JOIN latest l USING (run_id)
-        JOIN intents rd ON rd.run_id = rb.run_id AND rd.kind = 'read'
+        JOIN live_intents rd ON rd.run_id = rb.run_id AND rd.kind = 'read'
         LEFT JOIN current cur ON cur.key = rd.key
         WHERE cur.val IS DISTINCT FROM rd.val
     ) arms

@@ -10,9 +10,11 @@ import pytest
 from mz_agents.client import Client
 from mz_agents.protocol.keys import (
     after_key,
+    checkpoint_key,
     child_result_key,
     sealed_key,
     events_key,
+    events_since_key,
     input_key,
     outcome_key,
     race_key,
@@ -358,6 +360,62 @@ def test_a_step_seal_holds_only_while_reached(engine: Engine, ns: str) -> None:
         ("revisit:price_check",)]
     assert engine.query("SELECT effect_id FROM orphans WHERE effect_id = %s", [eff["effect_id"]]) == [
         (eff["effect_id"],)]
+
+
+def test_a_loop_checkpoint_reaches_every_sealed_iteration(engine: Engine, ns: str) -> None:
+    """`checkpoint:` holds a loop's newest sealed iteration. A run that read it
+    reaches every sealed iteration of the loop, so the effects of the first
+    stay owned when only the newest is read, and its read in the iteration
+    that sealed next never rolls it back."""
+    case = f"{ns}-l"
+    cp = checkpoint_key("price_check", case, "loop:pages")
+    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+                   [case])
+
+    def page(i: int, seen: object) -> None:
+        scope = f"loop:pages:{i}"
+        eff = {"effect_id": hexid(ns, str(i)), "action": "email.send", "key": f'["{case}","{i}"]',
+               "args": {"case_id": case}, "ready_at": 0, "scope": scope}
+        waits = result_key(hexid(ns, f"w{i}"))
+        engine.record_run(f"{ns}-l{i}", case, workflow="price_check", version=i + 1, effects=[eff],
+                          reads={cp: seen, waits: ABSENT}, scopes={cp: scope, waits: f"loop:pages:{i + 1}"},
+                          scopes_done=[{"scope": scope, "output": {"state": i, "stop": False},
+                                        "input": {"seed": "s", "prev": None if i == 0 else f"loop:pages:{i - 1}"}}])
+        ((run, out, inp),) = engine.wait_for(lambda: engine.query(
+            "SELECT run_id, output, input FROM sealing WHERE case_id = %s AND scope = %s", [case, scope]))
+        engine.execute("INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) "
+                       "VALUES ('price_check', %s, %s, %s, %s::jsonb, %s::jsonb, 'sealed', 'test', now())",
+                       [case, scope, run, out, inp])
+
+    page(0, ABSENT)
+    first = engine.current(cp)
+    assert first == {"status": "done", "index": 0, "output": {"state": 0, "stop": False},
+                     "input": {"seed": "s", "prev": None}}
+    page(1, first)
+    assert engine.current(cp)["index"] == 1
+    assert engine.due(case) == {}
+    assert sorted(engine.query("SELECT scope FROM reached WHERE case_id = %s", [case])) == [
+        ("loop:pages:0",), ("loop:pages:1",)]
+    assert engine.query("SELECT count(*) FROM owned WHERE case_id = %s AND kind = 'effect'", [case]) == [(2,)]
+
+
+def test_events_since_is_the_tail_a_run_read(engine: Engine, ns: str) -> None:
+    case = f"{ns}-e"
+    engine.execute("INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+                   [case])
+    for text in ("a", "b", "c"):
+        engine.execute("INSERT INTO facts (workflow, case_id, kind, name, payload, at) "
+                       "VALUES ('price_check', %s, 'event', 'msg', %s, now())", [case, f'"{text}"'])
+    tail = events_since_key("price_check", case, "msg", 1)
+    assert engine.current(tail) is ABSENT  # No run read it yet: the runtime slices it from `events:`.
+    assert engine.current(events_key("price_check", case, "msg")) == ["a", "b", "c"]
+    engine.record_run(f"{ns}-e1", case, workflow="price_check", reads={tail: ["b", "c"]})
+    assert engine.current(tail) == ["b", "c"]
+    assert engine.due(case) == {}
+    engine.execute("INSERT INTO facts (workflow, case_id, kind, name, payload, at) "
+                   "VALUES ('price_check', %s, 'event', 'msg', '\"d\"', now())", [case])
+    assert engine.current(tail) == ["b", "c", "d"]
+    assert engine.due(case) == {case: f"read {tail}"}
 
 
 def test_one_version_recorded_twice_resolves_to_the_larger_run_id(engine: Engine, ns: str) -> None:

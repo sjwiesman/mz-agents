@@ -5,7 +5,7 @@ Baseline: the Notion doc "Durable Workflows as SQL", vendored verbatim as
 unchanged into Materialize v26.47.0.
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status. All of D1–D17 are **done** in `src/mz_agents/runtime/sql/`
+change has a status. All of D1–D18 are **done** in `src/mz_agents/runtime/sql/`
 (tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
@@ -394,7 +394,7 @@ workflows: `derived_workflows`, the `step` seal scope and the derived arms of
   run, done or pending, of a settled case that is not finished, not sealed yet,
   whose reads made in it and in the scopes under it are still current. An
   iteration also waits for the seal of the iteration before it (`input ->>
-  'prev'`). The Sealer reserves, rechecks and seals per `(case, scope)`, and the
+  'prev'`). The Sealer rechecks and seals per `(case, scope)` (D18), and the
   `due` exclusion applies to case seals only. `finished` is case seals only.
 - **`sealed:<wf>/<case>/<scope>`** is an arm of `current_base` from
   `seal_state`: `{status, output, input}`, with status `voided` once an
@@ -427,3 +427,52 @@ workflows: `derived_workflows`, the `step` seal scope and the derived arms of
 - **Retention.** `stale_runs` keeps a run that sealed a scope, and a run since
   the newest done run that reads a `sealed:` key no newer run reads. Maintenance
   never deletes reads of `sealed:` keys. `approvals` gains `scope`.
+
+### D18. Loop checkpoints and the events tail (done)
+
+`ctx.loop` iterations are scopes `loop:<name>:<i>`, and a run of a loop or of
+`ctx.each` over `ctx.events` reads one checkpoint and the events its sealed
+iterations have not consumed, so the rows a run writes stay constant as the
+loop grows.
+
+- **`loop_seals`** lists the sealed iterations of top-level loops, `loop:` and
+  `each:` scopes, with their loop (the scope without its index, generation
+  suffix included), their index, their loop's `checkpoint:` key, and
+  `loop_voided` when any iteration of the loop is voided. It is indexed on the
+  key, since `reached` and `current` both read it.
+- **`checkpoint:<wf>/<case>/<loop>`** is an arm of `current_base`: the newest
+  iteration of `loop_seals` per key, `{status, index, output, input}`, with
+  status `voided` when the loop is. A run reads it in the scope of the
+  iteration after the one it names, or in the body once that iteration
+  stopped the loop. The seal of that next iteration moves the checkpoint and,
+  in the same timestamp, takes the read out of `live_intents`, so a seal never
+  rolls back the run that read the checkpoint.
+- **Reaching through a checkpoint.** `reached` has a third base arm: every
+  iteration in `loop_seals` whose key an owning run read, while its loop is not
+  voided, with `via` the iteration itself. Joining each iteration directly,
+  instead of the newest and its `prev` chain, keeps the recursion one step
+  deep when the checkpoint moves.
+- **`events_since:<wf>/<case>/<name>/<n>`** is the `events:` array after its
+  first n elements. The arm covers the keys live runs read, sliced with
+  `jsonb_array_elements ... WITH ORDINALITY` from the same aggregate as the
+  `events:` arm, so the two agree on order. A key no run read yet is not in
+  `current`: the runtime's fetch slices it from the `events:` key
+  (`invoker.current_text`). An empty tail is absent.
+- **Retention.** `stale_runs` keeps a run since the newest done run that reads
+  a `checkpoint:` key no newer run reads, and maintenance never deletes reads
+  of `checkpoint:` keys, as for `sealed:`.
+- **Sealing scopes keeps up with the runs.** A page of S6 arrives about as
+  fast as a seal lands, so a seal must not cost a run or a release:
+  - `due` names a changed read from `live_intents`, not `intents`. A read made
+    in a sealed scope never names the reason, so a seal never changes the
+    reason of a case already due, which the runtime's work queue would take for
+    new work and run twice.
+  - The Sealer seals a step or iteration with no reservation: it rechecks
+    `sealable`, then writes `sealed`, and a failed recheck writes nothing. A
+    reservation does not shorten the window between the recheck and the seal,
+    and each write is one more timestamp every engine dataflow processes. Case
+    seals keep reserve-then-recheck.
+  - The recheck of a step or iteration accepts any sealable run that ended the
+    scope with the same output and input, and the seal names that run. A run
+    that re-ran the scope before its seal landed is the latest run by the time
+    of the recheck, and would otherwise release the seal every page.

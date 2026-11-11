@@ -19,10 +19,10 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 | S3 wait for a data condition | 2 | **1** | 33 / 25 | 46 / 35 |
 | S4 shared review, deduplicated refund | 2 | 2 | 44 / 29 | 65 / 48 |
 | S5 agent loop with tools | 3 | **2** | 49 / 38 | 73 / 53 |
-| S6 200-page accumulation | 3 | 3 | 42 / 31 | 44 / 32 |
+| S6 200-page accumulation | 3 | **2** | 45 / 36 | 44 / 32 |
 | S7 saga across three bookings | 3 | **1** | 49 / 39 | 79 / 67 |
 | S8 code change, 1,000 waiting | 2 | **1** | 44 / 19 | none |
-| Sum | 20 | 13 | | |
+| Sum | 20 | 12 | | |
 
 "Before" is the reconciled review's score for the step-chain implementation (S2 is 3 there, not the 2 this file once gave, for the three wrong behaviors listed under S2 below). Both line counts are taken the same way, from the files as they are and as they were. S1 holds what S2 to S8 share, so its count grew while theirs shrank.
 
@@ -62,13 +62,13 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 - **Difficulty:** 2
 - **How it works:** `ctx.each("turns", ctx.events("message"), init=[])` runs each user message as one iteration: the agent loop of up to eight model turns, `lookup_order` as a read of `support.orders` restricted to the customer, `track_shipment` as a `@tool`, and the reply mail keyed by (conversation, `reply:<index>`). Each iteration runs inline as a sealed scope of the conversation's case and is fixed once it ends, with the history so far as its state. The body calls `ctx.keep_open` until a `closed` event arrives.
-- **Gaps and workarounds:** A run reads one seal for the turns before it, so the intent rows per message stay flat (`tests/examples/test_cost.py`). Each iteration's seal holds the history as its state, so storage still grows with the square of the conversation's length. Each model or tool hop is at least one engine cycle, which is slow for interactive chat.
+- **Gaps and workarounds:** A run reads the loop's checkpoint and only the messages after the newest sealed turn (`events_since:`), so the intent rows per message stay flat and no run reads the whole conversation (`tests/examples/test_cost.py`). Each iteration's seal holds the history as its state, so storage still grows with the square of the conversation's length. Each model or tool hop is at least one engine cycle, which is slow for interactive chat.
 
 ## S6. Paginated accumulation
 
-- **Difficulty:** 3
-- **How it works:** The body waits for the month to close (`ctx.sleep_until`), then loops `await ctx.tool(list_page, customer, cursor)`. Each unanswered page ends the run, and the next run replays every earlier page from the ledger and re-folds the totals. A crash at page 150 fetches nothing again.
-- **Gaps and workarounds:** Unchanged by the one-body API. The cost is quadratic in pages: 200 pages took 157 s and 20,854 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase12.json`, 106 s in the phase 8 baseline). `ctx.each` needs the items up front, and the pages are only known one at a time. A checkpointed loop is what this needs.
+- **Difficulty:** 2
+- **How it works:** The body waits for the month to close (`ctx.sleep_until`), then runs `ctx.loop("pages", init=Running())`. Each iteration awaits `ctx.tool(list_page, customer, cursor)`, folds the page into the running totals it leaves as its state, and calls `it.stop()` on the last page. A sealed iteration is a checkpoint: the run for page 150 starts from the totals of page 149 and reads nothing of the pages before it. A crash at page 150 fetches nothing again.
+- **Gaps and workarounds:** Each page is still one engine cycle: the tool call is answered between runs, and the iteration's seal is one more write per page. 200 pages took 133 s, 202 runs and 1,562 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase16-2.json`), against 107 s and 20,931 rows when every run replayed every page. `test_s6_linear` holds the rows per page constant. Answering calls inside the invoke loop is what makes it fast.
 
 ## S7. Saga across three bookings
 
@@ -94,6 +94,6 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 ## Pains
 
-1. **Long sequential loops are quadratic.** S6 replays every recorded page on every page. It waits on a checkpointed loop.
+1. **Long sequential loops are slow.** S6 costs one engine cycle per page, and the runs per page and rows per run are constant, but 200 cycles still take minutes where a replaying framework takes seconds.
 2. **Rollout reaches only cases that read their version.** S8 works when two versions are always served, and silently does nothing for cases started on one endpoint. Nothing previews what a rollout will re-decide.
 3. **Some rules still live in the author's head.** Returning withdraws and waiting holds (S2). Code before a `ctx.each` loop must be cheap and reach the loop on every run (S5). An approval asked inside a step is listed as `<case>/<scope>`, as in `t-1/step:choose:<hash>`, with `scope` beside it, so a reviewer's tooling must map it back to the ticket.

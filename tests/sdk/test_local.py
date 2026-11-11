@@ -120,6 +120,35 @@ def test_run_step_runs_one_step() -> None:
                               "row:t.orders/o-1/total_cents", "row:t.payments/o-1/refunded_cents"}
 
 
+pager = Workflow("pager", cases=tickets)
+
+
+@tool("pages.get")
+async def get_page(n: int) -> int:
+    return n
+
+
+@pager.run
+async def paging(ctx: Ctx, t: Ticket) -> int:
+    pages = ctx.loop("pages", init=0)
+    async for it in pages:
+        n = await ctx.tool(get_page, it.index)
+        ctx.act(send, Note(case_id=f"{ctx.key}/{it.index}", text=str(n)))
+        it.state += n
+        if it.index == 3:
+            it.stop()
+    return pages.state
+
+
+def test_run_step_resumes_a_loop_from_its_checkpoint() -> None:
+    """Each run starts after the newest sealed iteration, and the effects of
+    every sealed iteration stay the case's."""
+    run = run_step(pager, Ticket(order_id="o-1"), answers={get_page: lambda n: n * 10})
+    assert (run.status, run.output) == ("done", 60)
+    assert [n.text for n in run.effects_of(send)] == ["0", "10", "20", "30"]
+    assert len([k for k in run.reads if k.startswith("result:")]) == 1  # The last page alone.
+
+
 def test_check_stable_catches_own_write() -> None:
     with pytest.raises(AssertionError, match=r"no longer declares effect pay.refund .*row:t.payments/o-1/refunded_cents"):
         check_stable(unstable, Ticket(order_id="o-1"), WORLD, apply={refund: refunded})

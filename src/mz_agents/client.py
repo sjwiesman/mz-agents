@@ -604,7 +604,9 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
     def note(key: str, fire_at: int | None) -> str:
         where = in_run.get(key)
         text = what(key, fire_at)
-        return text if where is None or key.startswith("sealed:") else f"{text}, in {_scope_label(where)}"
+        if where is None or key.startswith(("sealed:", "checkpoint:")):
+            return text
+        return f"{text}, in {_scope_label(where)}"
 
     def what(key: str, fire_at: int | None) -> str:
         if key.startswith("sealed:"):
@@ -634,6 +636,12 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             return f"timer {name}{when}"
         if key.startswith("events:"):
             return f"event {parse_key(key).components[-1]!r}"
+        if key.startswith("events_since:"):
+            name, start = parse_key(key).components[2:]
+            return f"event {name!r} after the first {start}"
+        if key.startswith("checkpoint:"):
+            kind, _, name = parse_key(key).components[2].partition(":")
+            return f"the newest iteration of {unescape(name.split('~', 1)[0])!r}"
         if key.startswith("input:"):
             return "the case's input"
         if key.startswith("row:"):
@@ -723,7 +731,7 @@ def _scope_label(scope: str) -> str:
     kind, _, rest = scope.rsplit("/", 1)[-1].partition(":")
     name, _, label = rest.rpartition(":")
     name = unescape(name.split("~", 1)[0])
-    if kind == "each":
+    if kind in ("each", "loop"):
         return f"iteration {label} of {name!r}"
     return f"step {name}"
 

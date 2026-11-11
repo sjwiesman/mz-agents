@@ -18,7 +18,7 @@ import psycopg
 
 from mz_agents.protocol import wire
 from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
-from mz_agents.protocol.keys import input_key, row_key, version_key
+from mz_agents.protocol.keys import events_since_source, input_key, row_key, version_key
 from mz_agents.protocol.models import WorkflowDecl
 from mz_agents.runtime.db import Database, Pool, logical_now
 from mz_agents.runtime.endpoints import EndpointClient, Registry
@@ -45,6 +45,27 @@ class _Snapshot:
 
     def wire(self) -> Snapshot:
         return Snapshot(values={k: wire.loads(v) for k, v in self.text.items()}, absent=sorted(self.absent))
+
+
+async def current_text(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[str, str]:
+    """The present values of `keys` in `current`, as text. An `events_since:` key that no run has read
+    yet is not in `current`, so it is sliced from its `events:` key, as `current` will hold it once a run
+    reads it."""
+    found: dict[str, str] = {}
+    cur = await conn.execute("SELECT key, val::text FROM current WHERE key = ANY(%s::text[])", [keys])
+    for k, v in await cur.fetchall():
+        if v is not None:
+            found[k] = v
+    tails = {k: events_since_source(k) for k in keys if k not in found and k.startswith("events_since:")}
+    if tails:
+        cur = await conn.execute("SELECT key, val::text FROM current WHERE key = ANY(%s::text[])",
+                                 [sorted({source for source, _ in tails.values()})])
+        events = {k: wire.loads(v) for k, v in await cur.fetchall() if v is not None}
+        for k, (source, start) in tails.items():
+            rest = events.get(source, [])[start:]
+            if rest:
+                found[k] = wire.dumps(rest)
+    return found
 
 
 def input_keys(wf: WorkflowDecl, case_id: str) -> list[str]:
@@ -84,10 +105,7 @@ class Invoker:
         keys = [k for k in dict.fromkeys(keys) if not snap.knows(k)]
         if not keys:
             return
-        found: dict[str, str] = {}
-        cur = await conn.execute("SELECT key, val::text FROM current WHERE key = ANY(%s::text[])", [keys])
-        for k, v in await cur.fetchall():
-            found[k] = v
+        found = await current_text(conn, keys)
         for k in keys:
             if k in found and found[k] is not None:
                 snap.text[k] = found[k]

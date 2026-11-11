@@ -78,12 +78,12 @@ WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
   AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.key);
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
--- case, and the latest done run, which `declarations` reads. It
--- keeps a run newer than the latest done run that declares an effect or child,
--- or reads a step or iteration's seal, that no newer run does: `declarations`
--- holds it. It keeps a run that sealed a
--- step or iteration: what the scope declared, and the seals it read, are that
--- run's intents. It also keeps a run that
+-- case, and the latest done run, which `declarations` reads. It keeps a run
+-- newer than the latest done run that declares an effect or child, or reads a
+-- step or iteration's seal or a loop's checkpoint, that no newer run does:
+-- `declarations` holds it. It keeps a run that sealed a step or iteration:
+-- what the scope declared, and the seals it read, are that run's intents. It
+-- also keeps a run that
 -- declared an effect now past the gate whose action has no undo, for a
 -- workflow with a revisit handler: the revisit case is found through that
 -- run's intents, so deleting them would cancel the revisit.
@@ -102,7 +102,9 @@ WHERE EXISTS (SELECT FROM runs n
                  AND n.version > r.version AND n.status = 'done')
        OR NOT EXISTS (
           SELECT FROM intents i
-          WHERE i.run_id = r.run_id AND (i.kind IN ('effect', 'child') OR (i.kind = 'read' AND i.key LIKE 'sealed:%'))
+          WHERE i.run_id = r.run_id
+            AND (i.kind IN ('effect', 'child')
+                 OR (i.kind = 'read' AND (i.key LIKE 'sealed:%' OR i.key LIKE 'checkpoint:%')))
             AND NOT EXISTS (SELECT FROM runs n
                             JOIN intents j ON j.run_id = n.run_id
                             WHERE n.workflow = r.workflow AND n.case_id = r.case_id

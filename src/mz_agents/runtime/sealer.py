@@ -4,9 +4,10 @@ A body that returns ends its case only once the case seal is written, and only w
 The `sealing` subscription can be stale, so sealing is reserve-then-recheck, as admission is. Write a `reserved` seal row, which takes the case out of `sealing`. Then read `sealable`, which under strict
 serializability sees every invalidation committed before the reservation. If the run is still the latest done
 run of its case and still valid, write `sealed` with its output, which finishes the case. Otherwise write
-`released`, and the case runs on. A step or iteration that ended in a run is sealed the same way, under its
-scope, once the reads made in it are still current: the views keep its seal while some run of the case
-reaches it.
+`released`, and the case runs on. A step or iteration that ended in a run is sealed under its scope once a
+recheck finds the reads made in it still current, with no reservation: the window between the recheck and
+the seal is the same either way, and two runtimes that both seal it write the same output and input. The
+views keep its seal while some run of the case reaches it.
 
 Several runtimes may try to seal one case at once. A `sealed` row is final: a later `released` from another
 runtime does not reopen the case.
@@ -43,19 +44,27 @@ class Sealer:
     async def handle(self, row: tuple) -> None:
         """Seals or releases one `sealing` row `(workflow, case_id, run_id, output, input, scope)`, where
         `output` is the run's output and `input` the case's input, as JSON text, and `scope` the seal to
-        write: '' for a case seal, else the step or iteration's scope.
+        write: '' for a case seal, else the step or iteration's scope. A step or iteration is sealed on its
+        recheck alone, with no reservation, and a failed recheck writes nothing.
 
         Raises when the database fails. A reservation left behind keeps the case out of `sealing` until
         `recover` rechecks it on the next start."""
         workflow, case_id, run_id, output, input, scope = row
         async with self.pool.connection() as conn:
+            if scope != "":
+                sealer = await self._sealable(conn, workflow, case_id, scope, run_id, output, input)
+                if sealer is not None:
+                    await _seal(conn, workflow, case_id, scope, sealer, output, input, "sealed", self.owner)
+                    log.debug("%s/%s %s sealed by run %s", workflow, case_id, scope, sealer)
+                return
             await _seal(conn, workflow, case_id, scope, run_id, output, input, "reserved", self.owner)
             await self._settle(conn, workflow, case_id, scope, run_id, output, input)
 
     async def _settle(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, scope: str, run_id: str,
                       output: str | None, input: str | None) -> None:
-        if await self._sealable(conn, workflow, case_id, scope, run_id):
-            await _seal(conn, workflow, case_id, scope, run_id, output, input, "sealed", self.owner)
+        sealer = await self._sealable(conn, workflow, case_id, scope, run_id, output, input)
+        if sealer is not None:
+            await _seal(conn, workflow, case_id, scope, sealer, output, input, "sealed", self.owner)
             log.info("%s/%s %ssealed by run %s", workflow, case_id, f"{scope} " if scope else "", run_id)
         else:
             await _seal(conn, workflow, case_id, scope, run_id, None, None, "released", self.owner)
@@ -63,11 +72,21 @@ class Sealer:
                      f"{scope} " if scope else "", run_id)
 
     async def _sealable(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, scope: str,
-                        run_id: str) -> bool:
+                        run_id: str, output: str | None, input: str | None) -> str | None:
+        """The run to seal with, or None when the seal no longer holds. A case seal holds while `run_id` is
+        sealable. A step or iteration's seal also holds when a newer run ended the scope with the same output
+        and input, as a run that re-ran it before the seal landed does: the seal then names that run."""
         # Strictly after the reservation, so it sees every invalidation committed before it.
-        cur = await conn.execute("SELECT 1 FROM sealable WHERE run_id = %s AND workflow = %s AND case_id = %s "
-                                 "AND scope = %s", [run_id, workflow, case_id, scope])
-        return await cur.fetchone() is not None
+        if scope == "":
+            cur = await conn.execute("SELECT run_id FROM sealable WHERE run_id = %s AND workflow = %s "
+                                     "AND case_id = %s AND scope = ''", [run_id, workflow, case_id])
+        else:
+            cur = await conn.execute(
+                "SELECT run_id FROM sealable WHERE workflow = %s AND case_id = %s AND scope = %s "
+                "AND output IS NOT DISTINCT FROM %s::jsonb AND input IS NOT DISTINCT FROM %s::jsonb "
+                "ORDER BY run_id = %s DESC, at DESC LIMIT 1", [workflow, case_id, scope, output, input, run_id])
+        row = await cur.fetchone()
+        return None if row is None else row[0]
 
     async def recover(self) -> None:
         """Rechecks every reserved case, step and iteration seal, whichever runtime reserved it, and seals or

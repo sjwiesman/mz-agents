@@ -5,7 +5,18 @@ Workflow code imports from here (or from `mz_agents`). `Client` (application
 side) and `Simulation` (tests) live in `mz_agents.client` and `mz_agents.testing`.
 """
 
-from mz_agents.sdk.ctx import ApprovalOutcome, Ctx, Decision, Each, EffectHandle, Iteration, LogLevel, Pending
+from mz_agents.sdk.ctx import (
+    ApprovalOutcome,
+    Ctx,
+    Decision,
+    Each,
+    EffectHandle,
+    Events,
+    Iteration,
+    LogLevel,
+    Loop,
+    Pending,
+)
 from mz_agents.sdk.declarations import (
     Action,
     Budget,
@@ -53,7 +64,7 @@ __all__ = [
     "Workflow", "StepFn", "View", "view", "action", "Action", "tool", "Tool",
     "Changes", "Retry", "Idempotent", "NotIdempotent", "Budget", "Rate",
     # Inside a body
-    "Ctx", "Pending", "Decision", "Each", "Iteration", "ApprovalOutcome", "LogLevel", "EffectHandle",
+    "Ctx", "Pending", "Decision", "Each", "Loop", "Events", "Iteration", "ApprovalOutcome", "LogLevel", "EffectHandle",
     "Revisit", "CommittedEffect", "EffectState",
     # Serving
     "Endpoint", "serve",

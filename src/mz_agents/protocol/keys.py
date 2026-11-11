@@ -23,9 +23,11 @@ PREFIXES = (
     "race:",
     "outcome:",
     "events:",
+    "events_since:",
     "version:",
     "undoable:",
     "sealed:",
+    "checkpoint:",
 )
 
 # The number of components each prefix takes.
@@ -38,9 +40,11 @@ _ARITY = {
     "race:": 3,
     "outcome:": 1,
     "events:": 3,
+    "events_since:": 4,
     "version:": 2,
     "undoable:": 2,
     "sealed:": 3,
+    "checkpoint:": 3,
 }
 
 # Keys whose reads carry `fire_at`. `race:` reads also carry `ref`.
@@ -130,6 +134,20 @@ def events_key(workflow: str, case_id: str, name: str) -> str:
     return _build("events:", workflow, case_id, name)
 
 
+def events_since_key(workflow: str, case_id: str, name: str, start: int) -> str:
+    """The key of the events `name` sent to the case after the first `start`, oldest first."""
+    return _build("events_since:", workflow, case_id, name, str(start))
+
+
+def events_since_source(key: str) -> tuple[str, int]:
+    """The `events:` key an `events_since:` key is a tail of, and how many events the tail skips.
+    Raises InvalidKey for any other key."""
+    p = parse_key(key)
+    if p.prefix != "events_since:":
+        raise InvalidKey(f"{key!r} is not an events_since: key")
+    return events_key(*p.components[:3]), int(p.components[3])
+
+
 def version_key(workflow: str, case_id: str) -> str:
     return _build("version:", workflow, case_id)
 
@@ -142,6 +160,22 @@ def undoable_key(workflow: str, case_id: str) -> str:
 def sealed_key(workflow: str, case_id: str, scope: str) -> str:
     """The key of a step or iteration's seal: its output and input once its scope is sealed."""
     return _build("sealed:", workflow, case_id, scope)
+
+
+def checkpoint_key(workflow: str, case_id: str, loop: str) -> str:
+    """The key of a loop's newest sealed iteration. `loop` is an iteration's scope without its index,
+    `loop:<name>` or `each:<name>`, as `loop_of` returns it."""
+    return _build("checkpoint:", workflow, case_id, loop)
+
+
+_ITERATION = re.compile(r"((?:loop|each):[^/]*):([0-9]+)")
+
+
+def loop_of(scope: str) -> tuple[str, int] | None:
+    """The loop and index of a scope that is an iteration of a body's `ctx.loop` or `ctx.each`, as
+    (`loop:<name>`, i) for `loop:<name>:<i>`, else None. A generation suffix stays in the loop."""
+    m = _ITERATION.fullmatch(scope)
+    return None if m is None else (m[1], int(m[2]))
 
 
 @dataclass(frozen=True)
@@ -164,6 +198,8 @@ def parse_key(key: str) -> ParsedKey:
                     raise InvalidKey(f"{key!r}: component {p!r} is empty, or has a raw '|' or a bad escape")
             if prefix in _FINGERPRINT_PREFIXES and _FINGERPRINT.fullmatch(parts[0]) is None:
                 raise InvalidKey(f"{key!r}: {prefix} takes a fingerprint (32 lowercase hex digits)")
+            if prefix == "events_since:" and not (parts[3].isascii() and parts[3].isdigit()):
+                raise InvalidKey(f"{key!r}: events_since: ends with a count of events")
             return ParsedKey(prefix, tuple(unescape(p) for p in parts))
     raise InvalidKey(f"{key!r} has no known prefix")
 

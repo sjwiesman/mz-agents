@@ -759,6 +759,25 @@
         "each:turns~1:4/step:look:o%2F3"
       ],
       "key": "sealed:assistant/conv-1/each:turns~1:4%2Fstep:look:o%252F3"
+    },
+    {
+      "kind": "checkpoint",
+      "components": [
+        "s6_statement",
+        "cust-1:2026-10",
+        "loop:pages"
+      ],
+      "key": "checkpoint:s6_statement/cust-1:2026-10/loop:pages"
+    },
+    {
+      "kind": "events_since",
+      "components": [
+        "assistant",
+        "conv-1",
+        "message",
+        "12"
+      ],
+      "key": "events_since:assistant/conv-1/message/12"
     }
   ],
   "invalid_keys": [
@@ -783,7 +802,10 @@
     "before:w/c/n",
     "orphans:w/c",
     "sealed:w/c",
-    "sealed:w/c/step:a/b"
+    "sealed:w/c/step:a/b",
+    "checkpoint:w/c",
+    "events_since:w/c/n",
+    "events_since:w/c/n/x"
   ],
   "row_id_text": [
     {

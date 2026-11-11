@@ -16,11 +16,11 @@ DELETE FROM results WHERE (fingerprint, at) IN (
 -- after every effect they declare has its key claimed. Effect intents stay:
 -- `orphans` tells an effect the case still declares from one nothing declares
 -- by them. A child not yet case-sealed is owned by the finished case, and runs
--- to its end. Reads of `sealed:` keys stay: they are what reaches the steps
--- and iterations whose effects the case owns.
+-- to its end. Reads of `sealed:` and `checkpoint:` keys stay: they are what
+-- reaches the steps and iterations whose effects the case owns.
 DELETE FROM intents
 WHERE run_id IN (SELECT run_id FROM retired_runs)
-  AND ((kind = 'read' AND key NOT LIKE 'sealed:%')
+  AND ((kind = 'read' AND key NOT LIKE 'sealed:%' AND key NOT LIKE 'checkpoint:%')
        OR (kind = 'child' AND (val ->> 'workflow', val ->> 'case_id') IN (SELECT workflow, case_id FROM finished)));
 
 -- Retention: the requests and results, logs and event facts of cases finished over 7 days ago. Logs

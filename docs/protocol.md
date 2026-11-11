@@ -213,7 +213,7 @@ version.
   body declares the undo action with `compensates` set to `effect_id`. A
   runtime serving it from several endpoints uses the first.
 - **Steps and iterations are scopes.** A step (`ctx.step`) and each iteration
-  of a `ctx.each` loop run inline, in the case's own run, as a *scope* of the
+  of a `ctx.each` or `ctx.loop` loop run inline, in the case's own run, as a *scope* of the
   case (§5.5). They are not workflows and have no cases.
 
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
@@ -446,15 +446,17 @@ each idempotency key once.
 
 ### 5.5 Steps and iterations
 
-A step and an iteration of `ctx.each` run in the case's own run, as a scope of
-the case. A scope is named by segments joined by `/`, a segment for each step or
+A step and an iteration of `ctx.each` or `ctx.loop` run in the case's own run,
+as a scope of the case. A scope is named by segments joined by `/`, a segment for each step or
 iteration it is nested in, so a component of a segment is escaped (§6.1):
 
 | Segment | For |
 |---|---|
 | `step:<fn>:<label>` | `ctx.step(fn, *args, key=)`. `label` is `key`'s row-ID text (§6), else `step_args_hash(args)` (§7.4) |
 | `each:<name>:<index>` | iteration `index` of `ctx.each(name, ...)`. Loops are never nested in a scope |
+| `loop:<name>:<index>` | iteration `index` of `ctx.loop(name, ...)` |
 | `step:<fn>~<g>:<label>`, `each:<name>~<g>:<index>` | the same, reached again after an automatic undo voided its seal `g` times |
+| `loop:<name>~<g>:<index>` | iteration `index` of a `ctx.loop` reached again after an automatic undo voided one of its iterations, `g` times |
 
 - **Reads and declarations.** What the body reads, calls, asks and declares
   inside a scope carries the scope (§5.2). Calls and approvals made in a scope
@@ -462,7 +464,8 @@ iteration it is nested in, so a component of a segment is escaped (§6.1):
   Timers and races made in a scope are named `<scope>/<name>` (§6.3).
 - **Seal.** A scope that ends is listed in `scopes_done`. The runtime seals it
   under its scope, with its `output` and `input`, once a strictly later recheck
-  finds the run the latest run of a settled case that is not finished, and every
+  finds the run, or a newer one that ended the scope with the same `output` and
+  `input`, the latest run of a settled case that is not finished, and every
   read made in the scope, or in a scope under it, still current. An iteration is
   sealed only once the iteration before it is. The seal is the
   `sealed:<wf>/<case>/<scope>` key (§6.2). Reads made in a sealed scope stop
@@ -471,14 +474,29 @@ iteration it is nested in, so a component of a segment is escaped (§6.1):
   sealed scope answers from its seal and is not run: a step returns `output`,
   and a loop starts after its newest sealed iteration with that iteration's
   `output` as the state. A keyed step whose sealed `input` (`{"args": [...]}`)
-  differs fails with `StepInputChangedError`. An iteration's `input` is
-  `{"chain", "prev"}`: `chain` is `each_chain` over its items (§7.4) and `prev`
-  the scope of the iteration before it. A loop reads the seals of its items from
+  differs fails with `StepInputChangedError`. An iteration of `ctx.each` has
+  `input` `{"chain", "prev", "seed"}`: `chain` is `each_chain` over its items
+  (§7.4), `prev` the scope of the iteration before it and `seed` the loop's
+  `each_seed`. Over a plain sequence, the loop reads the seals of its items from
   the last down to the first that is sealed, and fails with
-  `StepInputChangedError` when that seal's `chain` differs.
+  `StepInputChangedError` when that seal's `chain` differs. Over `ctx.events`,
+  it reads the loop's `checkpoint:` key instead, then the
+  `events_since:<wf>/<case>/<name>/<n>` key for the events after the `n`
+  iterations sealed, and fails with `StepInputChangedError` when the
+  checkpoint's `seed` differs. Once the checkpoint is `voided`, it reads the
+  `events:` key and the seals as over a plain sequence.
+- **Checkpoints.** An iteration of `ctx.loop` has `output` `{"state", "stop"}`
+  and `input` `{"seed", "prev"}`. The loop reads its `checkpoint:` key (§6.2),
+  the newest sealed iteration, and starts after it, or skips the loop when its
+  `stop` is true. A `voided` checkpoint moves the loop to its next generation.
+  The checkpoint read carries the scope of the iteration after the newest
+  sealed one, or the body's once the loop stopped, so a seal that moves the
+  checkpoint never rolls back the run that read it.
 - **Ownership.** A case reaches a sealed scope when one of its owning runs (its
   newest run, and while that is not done, every run since its newest done run)
-  read the scope's `sealed:` key, when the run that sealed a reached scope read
+  read the scope's `sealed:` key, when the scope is an iteration of a loop whose
+  `checkpoint:` key an owning run read and none of whose iterations is
+  voided, when the run that sealed a reached scope read
   the key of a scope under it, or when the scope is the `prev` of a reached
   iteration. The case declares what a scope it reaches declared in the run that
   sealed it, held when only held runs reach it. A scope no owning run reaches
@@ -522,10 +540,12 @@ change S5).
 | `result:<fp>` | `{"result": ..., "error": ...}`, plus `"digest"` for a keyed call (§7.1) | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed | `ctx.child` |
 | `sealed:<wf>/<case>/<scope>` | `{"status": "done" \| "voided", "output": <json>, "input": <json>}`: the output and input of the step or iteration's seal (§5.5). `voided` once an automatic undo voided it | Scope not sealed | `ctx.step`, `ctx.each` |
+| `checkpoint:<wf>/<case>/<loop>` | `{"status": "done" \| "voided", "index": <int>, "output": <json>, "input": <json>}`: the seal of the newest sealed iteration of `<loop>`, an iteration's scope without its index (`loop:<name>`, `each:<name>`, generation suffix included). `voided` once an automatic undo voided any iteration of the loop | No iteration sealed | `ctx.loop`, `ctx.each` over `ctx.events` |
 | `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.keep_open`, `ctx.until(timeout=)` |
 | `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
+| `events_since:<wf>/<case>/<name>/<n>` | The payloads of `events:<wf>/<case>/<name>` after the first `n`, oldest first. `current` holds the keys live runs read, and the runtime slices any other from the `events:` key | Fewer than `n + 1` events | `ctx.each` over `ctx.events` |
 | `version:<wf>/<case>` | The assigned code version (§4.3) | No rollout row assigns the case | runtime only |
 | `undoable:<wf>/<case>` | Array of `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case, those of the steps and iterations it still reaches included. Compensating effects are not listed | No such effect | `ctx.undo` |
 
@@ -689,6 +709,9 @@ input is `{"args": [...]}` in the same form. An iteration's chain is
 each_seed  = H("each_seed", [input, init])     -- the body's input and the loop's init, as JSON
 chain(i)   = H("each", [chain(i - 1), item_i])  -- chain(-1) = each_seed
 ```
+
+An iteration of `ctx.loop` has no item and no chain. Its seal's `seed` is the
+loop's `each_seed`.
 
 A child exists while some live case declares it. A pending or failed parent run
 that stops declaring it holds it: the child keeps running but commits nothing

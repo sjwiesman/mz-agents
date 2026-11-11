@@ -78,9 +78,14 @@ def _without_defaults(v: Any) -> Any:
         return out
     if isinstance(v, Mapping):
         return {k: _without_defaults(x) for k, x in v.items()}
-    if isinstance(v, (list, tuple)):
+    if _is_sequence(v):
         return [_without_defaults(x) for x in v]
     return v
+
+
+def _is_sequence(v: Any) -> bool:
+    """Whether `v` is a JSON array: a list, a tuple or another sequence such as `ctx.events`, but not text."""
+    return isinstance(v, Sequence) and not isinstance(v, (str, bytes, bytearray))
 
 
 def _value(v: Any) -> Any:
@@ -95,7 +100,7 @@ def _value(v: Any) -> Any:
     if isinstance(v, Mapping):
         return {k if isinstance(k, str) else next(iter(to_jsonable_python({k: None}))): _value(x)
                 for k, x in v.items()}
-    if isinstance(v, (list, tuple)):
+    if _is_sequence(v):
         return [_value(x) for x in v]
     if isinstance(v, BaseModel):
         return _value(v.model_dump(mode="python", by_alias=True))
@@ -114,7 +119,7 @@ def _reject_sets(value: Any) -> None:
         for k, v in value.items():
             _reject_sets(k)
             _reject_sets(v)
-    elif isinstance(value, (list, tuple)):
+    elif _is_sequence(value):
         for v in value:
             _reject_sets(v)
     elif isinstance(value, BaseModel):

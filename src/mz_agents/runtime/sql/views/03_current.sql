@@ -93,13 +93,38 @@ FROM (SELECT DISTINCT ON (c.workflow, c.case_id) c.workflow, c.case_id, r.live A
 -- before the deadline can win a race in `current`. The after: arm is a temporal
 -- filter on the read's fire_at.
 CREATE VIEW current_base AS
+WITH events AS (
+    SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC(name) AS key,
+           jsonb_agg(payload ORDER BY at) AS val, min(at) AS since
+    FROM facts
+    WHERE kind = 'event'
+    GROUP BY workflow, case_id, name
+)
           SELECT w.key, w.val, NULL::mz_timestamp AS since
           FROM world w
-UNION ALL SELECT 'events:' || ESC(workflow) || '/' || ESC(case_id) || '/' || ESC(name),
-                 jsonb_agg(payload ORDER BY at), min(at)
-          FROM facts
-          WHERE kind = 'event'
-          GROUP BY workflow, case_id, name
+UNION ALL SELECT key, val, since
+          FROM events
+-- `events_since:<wf>/<case>/<name>/<n>`, the events after the first n, for the
+-- keys live runs read: the runtime slices a key no run read yet from its
+-- `events:` key, and this arm keeps it current. An empty tail is absent.
+UNION ALL SELECT t.key, jsonb_agg(e.value ORDER BY e.n), NULL::mz_timestamp
+          FROM (SELECT DISTINCT key, m[1] AS events, m[2]::int AS skip
+                FROM (SELECT key, regexp_match(key, '^events_since:(.*)/([0-9]+)$') AS m
+                      FROM live_intents
+                      WHERE kind = 'read' AND key LIKE 'events_since:%') r) t
+          JOIN events v ON v.key = 'events:' || t.events,
+               jsonb_array_elements(v.val) WITH ORDINALITY AS e(value, n)
+          WHERE e.n > t.skip
+          GROUP BY t.key
+-- `checkpoint:<wf>/<case>/<loop>`: the newest sealed iteration of a loop,
+-- `{status, index, output, input}`, with status `voided` once an automatic
+-- undo voided one of its iterations.
+UNION ALL SELECT c.key,
+                 jsonb_build_object('status', CASE WHEN c.loop_voided THEN 'voided' ELSE 'done' END,
+                                    'index', c.idx, 'output', c.output, 'input', c.input), c.at
+          FROM (SELECT DISTINCT ON (key) key, idx, output, input, at, loop_voided
+                FROM loop_seals
+                ORDER BY key, idx DESC) c
 -- A keyed call's answer also carries its request's digest.
 UNION ALL SELECT 'result:' || r.fingerprint,
                  jsonb_build_object('result', r.result, 'error', r.error)

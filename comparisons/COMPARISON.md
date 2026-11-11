@@ -14,7 +14,7 @@ Seven scenarios from one support-system domain (`README.md`), implemented in eac
 
 ## Scores
 
-Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does not provide). The last column is mz-agents after its one-body API (`@wf.run`, settled steps, `ctx.keep_open`, `ctx.until`, `ctx.each`, `undo=` and `ctx.undo()`). `mz_agents/NOTES.md` has the detail behind it, and the sections below describe the first mz-agents column.
+Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does not provide). The last column is mz-agents after its one-body API (`@wf.run`, settled steps, `ctx.keep_open`, `ctx.until`, `ctx.each`, `ctx.loop`, `undo=` and `ctx.undo()`). `mz_agents/NOTES.md` has the detail behind it, and the sections below describe the first mz-agents column.
 
 | Scenario | Temporal | Restate | DBOS | mz-agents | mz-agents, one body |
 |---|---|---|---|---|---|
@@ -23,7 +23,7 @@ Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does n
 | S3 wait for a data condition | 3 | 3 | 3 | 2 | **1** |
 | S4 shared review, deduplicated refund | 4 | 2 | 2 | 2 | 2 |
 | S5 agent loop with tools | 2 | **1** | 2 | 3 | 2 |
-| S6 200-page accumulation | 2 | **1** | **1** | 3 | 3 |
+| S6 200-page accumulation | 2 | **1** | **1** | 3 | 2 |
 | S7 saga across three bookings | 2 | 2 | **1** | 3 | **1** |
 | S8 code change, 1,000 waiting | 4† | 4† | 3† | not scored | **1** |
 
@@ -40,7 +40,7 @@ Lines of code, excluding imports and blank lines:
 | S3 | 58 | 36 | 39 | 40 | **25** |
 | S4 | 126 | 72 | 56 | 48 | **29** |
 | S5 | 92 | **34** | 42 | 53 | 38 |
-| S6 | 58 | 32 | **20** | 32 | 31 |
+| S6 | 58 | 32 | **20** | 32 | 36 |
 | S7 | 65 | 47 | **34** | 73 | 39 |
 | S8 | | | | | 19 |
 

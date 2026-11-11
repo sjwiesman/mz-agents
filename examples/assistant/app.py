@@ -81,10 +81,9 @@ GOODBYES = ("bye", "thanks, bye")
 @wf.run
 async def converse(ctx: Ctx, convo: Conversation) -> dict:
     conversation = ctx.key
-    messages = ctx.events("message")
     system = {"role": "system", "content": f"You help {convo.user} with orders. "
                                            "Search the knowledge base before answering."}
-    turns = ctx.each("turns", messages, init=[system])
+    turns = ctx.each("turns", ctx.events("message"), init=[system])
     async for turn in turns:
         transcript = [*turn.state, {"role": "user", "content": turn.item["text"]}]
         for _ in range(MAX_HOPS):
@@ -99,9 +98,11 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
             ctx.act(send, Message(conversation=conversation, turn=turn.index, text=decision.text))
             break
         turn.state = transcript
-    if not messages or messages[-1]["text"].strip().lower() not in GOODBYES:
+    # The loop's state holds the conversation. Reading every message instead would cost each run all of it.
+    said = [m["content"] for m in turns.state if m["role"] == "user"]
+    if not said or said[-1].strip().lower() not in GOODBYES:
         ctx.keep_open(timedelta(days=1), name="conversation")  # Wait for the next message.
-    return {"turns": len(messages)}
+    return {"turns": len(said)}
 
 
 ENDPOINT = Endpoint([wf], actions=[send], tools=[search], code_version="assistant-1")

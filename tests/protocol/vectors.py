@@ -30,7 +30,9 @@ from mz_agents.protocol.identity import (
 from mz_agents.protocol.keys import (
     after_key,
     child_result_key,
+    checkpoint_key,
     events_key,
+    events_since_key,
     input_key,
     outcome_key,
     race_key,
@@ -145,19 +147,21 @@ KEYS = [
     ("undoable", ["trip", "t-1"]),
     ("sealed", ["order_exception", "case-3", SCOPE]),
     ("sealed", ["assistant", "conv-1", f"each:turns~1:4/step:look:{'o%2F3'}"]),
+    ("checkpoint", ["s6_statement", "cust-1:2026-10", "loop:pages"]),
+    ("events_since", ["assistant", "conv-1", "message", "12"]),
 ]
 BUILDERS = {
     "row": row_key, "input": input_key, "result": result_key,
     "child_result": child_result_key, "after": after_key, "race": race_key,
     "outcome": outcome_key, "events": events_key, "version": version_key, "undoable": undoable_key,
-    "sealed": sealed_key,
+    "sealed": sealed_key, "checkpoint": checkpoint_key, "events_since": events_since_key,
 }
 
 INVALID_KEYS = [
     "", "row:", "row:a/b", "row:a//c", "row:a/b/c/d", "row:a/b|c/d", "row:a/%zz/c", "row:a/%2f/c",
     "ROW:a/b/c", "nope:a", "result:", "result:XYZ", f"result:{FP.upper()}", f"result:{FP}0",
     "output:w/c", "after:w/c/", "after:w/c/s/n", "result:case:w", "before:w/c/n", "orphans:w/c",
-    "sealed:w/c", "sealed:w/c/step:a/b",
+    "sealed:w/c", "sealed:w/c/step:a/b", "checkpoint:w/c", "events_since:w/c/n", "events_since:w/c/n/x",
 ]
 
 # SQL ::text renderings of key column values, the row-id component of a row key.

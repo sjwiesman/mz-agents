@@ -21,13 +21,15 @@ from typing import Any
 import psycopg
 
 from mz_agents.protocol import InvokeResponse, verify_invoke, wire
-from mz_agents.protocol.keys import parse_key, sealed_key, version_key
+from mz_agents.protocol.keys import loop_of, parse_key, sealed_key, version_key
 from mz_agents.protocol.models import Manifest
 from mz_agents.protocol.rounds import invoke_rounds
 from mz_agents.runtime.db import READ_AT_SQL, logical_now
 from mz_agents.runtime.endpoints import EndpointClient
+from mz_agents.runtime.invoker import current_text
 
 MAX_ROUNDS = 16  # `needs` rounds of one dry invocation.
+SEALS = ("sealed:", "checkpoint:")  # Keys a dry invocation reads as they stand, not as the latest run read them.
 
 
 class RolloutRefused(Exception):
@@ -217,17 +219,16 @@ class _Planner:
     async def current(self, keys: list[str]) -> dict[str, Any]:
         if not keys:
             return {}
-        return {k: wire.loads(v) for k, v in await self.rows(
-            "SELECT key, val::text FROM current WHERE key = ANY(%s::text[])", [keys]) if v is not None}
+        return {k: wire.loads(v) for k, v in (await current_text(self.conn, keys)).items()}
 
     async def diff(self, case_id: str, d: CaseDiff) -> None:
         """Dry-runs one case on the new code, fetching from `current` the keys it asks for that its latest
         run did not read, and adds what changes to `d`."""
         wf = self.workflow
         cell = self.cells.get(case_id, _Cell())
-        # A seal is read as it stands: a scope sealed since the latest run ran answers from its seal.
-        values = {k: v for k, v in cell.values.items() if not k.startswith("sealed:")}
-        absent = {k for k in cell.absent if not k.startswith("sealed:")}
+        # A seal or checkpoint is read as it stands: a scope sealed since the latest run ran answers from its seal.
+        values = {k: v for k, v in cell.values.items() if not k.startswith(SEALS)}
+        absent = {k for k in cell.absent if not k.startswith(SEALS)}
         vkey = version_key(wf, case_id)
         absent.discard(vkey)
         values[vkey] = self.to
@@ -245,7 +246,16 @@ class _Planner:
             return
         # The sealed scopes the new code reaches, and those the case reaches now.
         seen = req.snapshot.values
-        reaches = {r.key for r in res.reads if _done(seen.get(r.key))}
+        reaches = set()
+        for r in res.reads:
+            if not _done(seen.get(r.key)):
+                continue
+            if r.key.startswith("checkpoint:"):  # Every iteration of the loop that the case reaches.
+                loop = parse_key(r.key).components[2]
+                reaches |= {sealed_key(wf, case_id, scope) for scope in cell.reached
+                            if (it := loop_of(scope)) is not None and it[0] == loop}
+            else:
+                reaches.add(r.key)
         before = {sealed_key(wf, case_id, scope) for scope in cell.reached}
         for k in sorted(reaches):
             d.sealed_steps_kept.append(f"{wf}/{case_id}/{parse_key(k).components[2]}")
@@ -333,7 +343,7 @@ class _Planner:
 
 
 def _done(value: Any) -> bool:
-    """Whether a `sealed:` value is a seal the scope's result is taken from."""
+    """Whether a `sealed:` or `checkpoint:` value is a seal the scope's result is taken from."""
     return isinstance(value, dict) and value.get("status") == "done"
 
 
