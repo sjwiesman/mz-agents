@@ -128,3 +128,23 @@ It also shows effects held at the gate or held by a run that waits, the undos
 running for a cancelled case, a case kept open by `ctx.keep_open` and the timer
 that ends it, and steps an undo voided. `CaseHandle.describe()` returns the same
 as a `CaseDescription`.
+
+## Exporting an audit trail
+
+`mz-agents export --since <time>` writes the runs, intents, outbox rows and
+seals stamped at or after `<time>` as JSON lines, from the engine's tables and
+from the archive tables that maintenance moves finished cases to. `<time>` is
+epoch milliseconds or an ISO 8601 time, UTC when it names no zone:
+
+```
+$ uv run mz-agents export --url $MZ_URL --since 2026-11-01 --out audit.jsonl
+exported 5120 rows
+$ head -1 audit.jsonl
+{"table":"runs","archived_at":1762981200000,"row":{"run_id":"5f29...","workflow":"order_exception",...}}
+```
+
+`archived_at` is null for a row maintenance has not moved. A row is written
+once even when two maintenance passes both archived it. Calls, approvals,
+logs and events are deleted after the retention period, not archived, so the
+export does not hold them, and a finished case keeps only the effects,
+children and steps of its latest run, not its reads.

@@ -48,9 +48,10 @@ CREATE INDEX seal_state_case ON seal_state (workflow, case_id);
 -- A case is finished once its case seal is sealed: it never runs again, its
 -- reads stop counting, and it exists whatever its sources say. The seal holds
 -- the case's result, the output of the run that finished it, and the input it
--- ran on.
+-- ran on. A retained child's result expires at `expires_at`, and the case
+-- stays finished until maintenance archives it.
 CREATE VIEW finished AS
-SELECT workflow, case_id, run_id, output, input, at
+SELECT workflow, case_id, run_id, output, input, at, expires_at
 FROM seal_state
 WHERE scope = '' AND state = 'sealed';
 

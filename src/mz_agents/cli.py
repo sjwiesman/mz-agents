@@ -3,6 +3,7 @@
     mz-agents sql      [--part tables|views|maintenance|all] MANIFEST...
     mz-agents deploy   [--url URL] [--schema agents] MANIFEST...
     mz-agents maintain [--url URL] [--schema agents] [--retention-days N] MANIFEST...
+    mz-agents export   [--url URL] [--schema agents] --since TIME [--out FILE]
     mz-agents reset    [--url URL] [--schema agents] --yes
     mz-agents cancel   [--url URL] [--schema agents] WORKFLOW CASE
     mz-agents why      [--url URL] [--schema agents] WORKFLOW CASE
@@ -84,6 +85,35 @@ def cmd_maintain(args: argparse.Namespace) -> None:
     with _connect(args) as conn:
         maintain(conn, engine, args.schema, timedelta(days=args.retention_days))
     print("maintenance done")
+
+
+def parse_since(text: str) -> int:
+    """An instant as epoch milliseconds: digits are epoch milliseconds, anything else an ISO 8601 date or
+    time, UTC when it names no zone."""
+    from datetime import UTC, datetime
+
+    if text.isdigit():
+        return int(text)
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        sys.exit(f"error: --since takes epoch milliseconds or an ISO 8601 time, not {text!r}")
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return int(when.timestamp() * 1000)
+
+
+def cmd_export(args: argparse.Namespace) -> None:
+    from mz_agents.runtime.audit import export
+
+    since = parse_since(args.since)
+    with _connect(args) as conn:
+        if args.out is None:
+            n = export(conn, sys.stdout, since, args.schema)
+        else:
+            with open(args.out, "w") as out:
+                n = export(conn, out, since, args.schema)
+    print(f"exported {n} rows", file=sys.stderr)
 
 
 def cmd_reset(args: argparse.Namespace) -> None:
@@ -271,6 +301,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--retention-days", type=float, default=7.0,
                    help="archive a settled case this many days after it sealed (default 7)")
     p.set_defaults(fn=cmd_maintain)
+
+    p = sub.add_parser("export", help="write the runs, intents, outbox rows and seals since a time, hot and "
+                                      "archived, as JSON lines")
+    common(p, manifests=False)
+    p.add_argument("--since", required=True, metavar="TIME",
+                   help="epoch milliseconds or an ISO 8601 time (UTC when it names no zone)")
+    p.add_argument("--out", metavar="FILE", help="write to FILE instead of standard output")
+    p.set_defaults(fn=cmd_export)
 
     p = sub.add_parser("reset", help="drop the engine schema and all state")
     common(p, manifests=False)

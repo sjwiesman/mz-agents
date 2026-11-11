@@ -427,6 +427,7 @@
     },
     "Child": {
       "additionalProperties": false,
+      "description": "A child case the run declares. `retain_ms` is how long the child's result stays after its case seal,\nNone to keep it while anything names the child.",
       "properties": {
         "case_id": {
           "minLength": 1,
@@ -436,6 +437,20 @@
         "input": {
           "$ref": "#/$defs/JsonValue",
           "default": null
+        },
+        "retain_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retain Ms"
         },
         "scope": {
           "anyOf": [

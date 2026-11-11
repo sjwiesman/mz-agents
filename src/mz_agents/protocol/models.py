@@ -374,9 +374,13 @@ class Effect(_Model):
 
 
 class Child(_Model):
+    """A child case the run declares. `retain_ms` is how long the child's result stays after its case seal,
+    None to keep it while anything names the child."""
+
     workflow: Name
     case_id: Name
     input: JsonValue = None
+    retain_ms: Ms | None = None
     scope: Scope | None = None
 
 

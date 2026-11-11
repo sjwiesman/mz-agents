@@ -276,7 +276,8 @@ class EngineSchema:
         return _ESC_CALL.sub(lambda m: esc(m.group(1)), sql)
 
     def maintenance_sql(self, retention: timedelta = DEFAULT_RETENTION) -> str:
-        """The maintenance statements, archiving sealed cases `retention` after they sealed."""
+        """The maintenance statements, archiving sealed cases `retention` after they sealed, or once their
+        retained result expired."""
         sql = _sql_file("maintenance.sql")
         for marker, text in (
             ("CASE_RELATIONS", self._case_relations()),

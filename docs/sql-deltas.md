@@ -594,3 +594,44 @@ ever ran or every row of the user relations.
 - **Limits.** A confirmed effect's claim is permanent, so each one keeps one
   outbox row. Two maintenance passes that overlap may archive a row twice. A
   case cancelled before it sealed is not archived.
+
+### D21. Audit export, retained children and `ctx.first` (done)
+
+- **Export.** `mz-agents export --since <time>` (`runtime/audit.py`) writes
+  the runs, intents, outbox rows and seals stamped at or after `<time>` as
+  JSON lines `{table, archived_at, row}`, the hot table first and then its
+  archive, timestamps as epoch milliseconds. An intent goes with its run. A
+  row identical in every column but `archived_at` is written once, so a row
+  two overlapping maintenance passes both archived, or one a pass left in
+  both tables, appears once. A retired outbox copy and its archived original
+  share an `effect_id` and differ in `at` and `retired`, so both appear.
+  Superseded runs, the reads of a finished case's latest run, calls,
+  approvals, answers, logs and events are deleted rather than archived, so
+  the export never holds them.
+- **Retained children.** `Child.retain_ms` is recorded in the child intent's
+  `val`. When the Sealer seals a case, it reads the child intents naming it
+  through the `intents_key` index, and when there are some and every one
+  carries `retain_ms`, it writes the case seal with `expires_at`, the seal's
+  time plus the longest. `finished` carries `expires_at`, and the `done` arm
+  of `result:case:` is a temporal filter, `mz_now() < coalesce(expires_at,
+  max)`, so the key disappears at the instant and a live parent that read it
+  rolls back and waits. The case stays finished until maintenance archives
+  it: a case whose seal expired is archived whatever names it, and the
+  calls, approvals, answers, logs and events of every archived case are
+  deleted with the snapshot, so a new case under the same ID asks its
+  questions afresh. Deleting those by the snapshot rather than by the
+  retention arms closes a gap: a pass whose retention arms ran before the
+  expiry and whose snapshot ran after it would leave the calls of a case no
+  longer in `finished`. The next declarer starts a new case under the ID.
+  Effects keep their identity across it, so a confirmed one is not repeated.
+- **`ctx.first`.** Scope `first:<name>` (`first:<name>~<g>` after a voiding
+  undo). The waits resolve in the scope, in argument order, and the first that
+  resolves ends it with `output` `{index, value}` and `input` null. Its seal
+  needs no new view: the `sealable` scope arm, `reached`, `live_intents` and
+  the approvals queue treat every scope that is not a timer alike, and the
+  seal moves to the archive with the case's other seals.
+- **Cost.** No view was added. The `result:case:` arm gains one temporal
+  filter. A hop took 0.485 s (`baseline-phase17-2.json`, 55 views, hydration
+  2.56 s). Alternating runs of the parent commit and this one over 60 pages
+  measured 0.47 to 0.64 s and 0.51 to 0.55 s a hop, so the hop is unchanged
+  within the emulator's noise.

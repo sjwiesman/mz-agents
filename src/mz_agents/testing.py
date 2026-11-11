@@ -344,7 +344,8 @@ class Simulation:
 
     `maintenance_every` runs the engine's maintenance on that schedule (real
     time, not scaled), and `maintain` runs it once. By default maintenance does
-    not run. It archives a settled case `retention` (real time) after it sealed. `max_rounds`
+    not run. It archives a settled case `retention` (real time) after it sealed, or once its
+    retained result expired (scaled, as `ctx.child(retain=)` is). `max_rounds`
     bounds the rounds of one invocation, and `eager_calls` the calls it
     answers inline, as in RuntimeConfig. `runtimes` runs
     that many runtimes against the one engine, each with its own owner, as

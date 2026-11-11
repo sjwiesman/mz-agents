@@ -6,6 +6,7 @@ also checks that maintenance never changes an outcome.
 
 from __future__ import annotations
 
+import itertools
 import json
 import time
 from collections.abc import Callable, Iterator
@@ -25,6 +26,7 @@ from mz_agents.sdk import (
     action,
     view,
 )
+from mz_agents.protocol.keys import child_result_key
 from mz_agents.runtime.sealer import Sealer
 from mz_agents.testing import Simulation
 
@@ -206,10 +208,33 @@ async def ask_slow(ctx: Ctx, inp: dict) -> str:
         return "timed out"
 
 
+class Count(BaseModel):
+    n: int
+
+
+# A child whose result its parents keep for an hour, six seconds at the
+# module's time scale. Each run of its body asks the model for a new count.
+counter = Workflow("counter")
+
+
+@counter.run
+async def count(ctx: Ctx, inp: None) -> int:
+    return (await ctx.model("count", output=Count)).n
+
+
+RETAIN = timedelta(hours=1)
+keeper = Workflow("keeper")
+
+
+@keeper.run
+async def keep(ctx: Ctx, inp: dict) -> int:
+    return await ctx.child(counter, "retained", output=int, retain=RETAIN)
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(app.wf, app.fraud_review, shipping, errand, flagged, pool, courier, dispatch, brittle, careful,
-                    slow, impatient,
+                    slow, impatient, counter, keeper,
                     actions=[app.refund, app.reship, app.send_email, ship, recall, post], tools=[app.track],
                     views=[app.orders, app.payments, app.policy, app.signals, decisions, flags, pool_wants,
                            dispatch_flags],
@@ -440,6 +465,28 @@ def test_seal_recovered_after_restart(sim: Simulation, monkeypatch: pytest.Monke
     sim.settle()
     assert sim.result(flagged, "s2").output == {"flag": 7}
     assert sim._query(reserved) == [(0,)]
+
+
+def test_child_retain_expires(sim: Simulation) -> None:
+    """A child declared with `retain=` keeps its result for that long after it sealed. Then its
+    `result:case:` key disappears, maintenance archives it, and the next parent that declares it runs it
+    again."""
+    counts = itertools.count(1)
+    sim.model.on(Count, lambda req: Count(n=next(counts)))
+    assert sim.start(keeper, "k1").result(timedelta(seconds=30)).output == 1
+    key = child_result_key("counter", "retained")
+    assert sim._query("SELECT val ->> 'output' FROM current WHERE key = %s", [key]) == [("1",)]
+    lifetime = round(RETAIN / sim.time_scale / timedelta(milliseconds=1))
+    assert sim._query("SELECT expires_at::text::bigint - at::text::bigint FROM finished "
+                      "WHERE workflow = 'counter' AND case_id = 'retained'") == [(lifetime,)]
+    sim.advance(RETAIN)
+    deadline = time.monotonic() + 30
+    while (sim._query("SELECT 1 FROM current WHERE key = %s", [key])
+           or sim._query("SELECT 1 FROM archive_runs WHERE workflow = 'counter' AND case_id = 'retained'") == []):
+        assert time.monotonic() < deadline, "the expired child was not archived"
+        time.sleep(0.1)
+    assert sim.start(keeper, "k2").result(timedelta(seconds=30)).output == 2
+    assert sim.result(keeper, "k1").output == 1
 
 
 def test_maintenance_runs(sim: Simulation) -> None:

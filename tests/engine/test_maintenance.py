@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from psycopg.types.json import Jsonb
 
+from mz_agents.cli import main
 from mz_agents.protocol.keys import child_result_key, input_key, outcome_key, result_key, row_key
 from mz_agents.runtime.deploy import maintain
 from mz_agents.runtime.schema import EngineSchema
@@ -270,3 +273,57 @@ def test_freed_claims_move(engine: Engine, ns: str) -> None:
         assert e.query("SELECT count(*) FROM outbox WHERE effect_id = %s", [eff["effect_id"]]) == [(0,)]
         assert e.query("SELECT count(*) FROM archive_outbox WHERE effect_id = %s", [eff["effect_id"]]) == [(rows,)]
     assert admissible(e, released["effect_id"]) == eligible
+
+
+RUN_COLUMNS = ("run_id, workflow, case_id, version, status, finished, output, error, reason, suspended_on, "
+               "read_at, at, code_version")
+
+
+def exported(e: Engine, ns: str, since: str, tmp_path: Path) -> dict[str, list[dict]]:
+    """`mz-agents export --since <since>`, the lines about `ns`'s rows by table, each without its table."""
+    out = tmp_path / f"audit-{since[:10]}.jsonl"
+    main(["export", "--url", e.url, "--schema", e.schema, "--since", since, "--out", str(out)])
+    lines: dict[str, list[dict]] = {}
+    for text in out.read_text().splitlines():
+        line = json.loads(text)
+        row = line["row"]
+        if str(row.get("run_id") or row.get("case_id") or "").startswith(ns) or row.get("effect_id") == hexid(ns):
+            lines.setdefault(line.pop("table"), []).append(line)
+    return lines
+
+
+def test_export_roundtrip(engine: Engine, ns: str, tmp_path: Path) -> None:
+    """`mz-agents export` writes the runs, intents, outbox rows and seals at or after `--since`, from the hot
+    and the archive tables, as JSON lines with timestamps in epoch milliseconds. A row two maintenance passes
+    both archived is written once."""
+    e = engine
+    case = f"{ns}-p"
+    eff = email(case, hexid(ns))
+    finished(e, ns, effects=[eff])
+    outbox(e, eff, "admitted", at=OLD)
+    outbox(e, eff, "confirmed", at=OLD, result={"sent": True})
+    live = f"{ns}-l"
+    started(e, live, "now()")
+    e.record_run(f"{ns}-l1", live, workflow=PRICE, status="pending", reads={input_key(PRICE, live): {}})
+    maintained(e)
+    e.execute(f"INSERT INTO archive_runs SELECT {RUN_COLUMNS}, now() FROM archive_runs WHERE run_id = %s",
+              [f"{ns}-r1"])
+    (sealed_at,) = e.query("SELECT at::text::bigint FROM archive_seals WHERE case_id = %s", [case])[0]
+
+    week = (datetime.now(UTC) - timedelta(days=9)).isoformat()
+    lines = exported(e, ns, week, tmp_path)
+    runs = {(r["row"]["run_id"], r["archived_at"] is not None) for r in lines["runs"]}
+    assert len(lines["runs"]) == 2 and runs == {(f"{ns}-r1", True), (f"{ns}-l1", False)}
+    archived = next(r["row"] for r in lines["runs"] if r["row"]["run_id"] == f"{ns}-r1")
+    assert archived["output"] == {"ok": 1} and archived["status"] == "done" and isinstance(archived["at"], int)
+    # The finished case's read was deleted before it was archived: only its effect remains.
+    assert sorted((i["row"]["run_id"], i["row"]["kind"], i["archived_at"] is not None) for i in lines["intents"]) == [
+        (f"{ns}-l1", "read", False), (f"{ns}-r1", "effect", True)]
+    assert sorted((o["row"]["state"], bool(o["row"]["retired"]), o["archived_at"] is not None)
+                  for o in lines["outbox"]) == [("admitted", False, True), ("confirmed", False, True),
+                                                ("confirmed", True, False)]
+    assert [(s["row"]["scope"], s["row"]["state"], s["row"]["at"]) for s in lines["seals"]] == [("", "sealed", sealed_at)]
+
+    lines = exported(e, ns, str(e.now() - 3_600_000), tmp_path)
+    assert {t: [r["row"].get("run_id") or r["row"]["effect_id"] for r in rows] for t, rows in lines.items()} == {
+        "runs": [f"{ns}-l1"], "intents": [f"{ns}-l1"]}

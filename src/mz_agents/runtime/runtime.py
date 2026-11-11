@@ -42,9 +42,9 @@ log = logging.getLogger("mz_agents.runtime")
 class RuntimeConfig:
     """`concurrency` caps in-flight handlers per work queue. `max_rounds` and `max_hold` (seconds) bound one
     invocation's read transaction, and `max_keys` the distinct keys it may learn. `maintenance_every` of None
-    disables the maintenance timer. Maintenance archives a sealed case `retention` after it sealed, once its
-    effects are settled: keep `retention` longer than every budget window and every wait a reader of its
-    result may have. Every `sweep`, effects in `stuck_effects` that no task of this runtime
+    disables the maintenance timer. Maintenance archives a sealed case `retention` after it sealed, or once
+    its retained result expired (`ctx.child(retain=)`), when its effects are settled: keep `retention` longer
+    than every budget window and every wait a reader of its result may have. Every `sweep`, effects in `stuck_effects` that no task of this runtime
     is working on are recovered. A model or tool error result expires after `error_retry`, and the call
     opens again while a run still awaits it. When a run waits only on model and tool calls it made for
     the first time, its invocation answers them inline and runs the case again at once, up to

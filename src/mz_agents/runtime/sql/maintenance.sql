@@ -50,11 +50,12 @@ DELETE FROM logs WHERE (workflow, case_id) IN (
 DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
     SELECT workflow, case_id FROM finished WHERE at < now() - /*@RETENTION@*/);
 
--- Archiving. A case is archived once it sealed over the retention period ago
--- and is settled: every effect it owns has its key claimed or was compensated,
--- none it declared is reserved, in flight or unknown, or still counts against
--- a budget window, no orphan it declared awaits its undo or its workflow's
--- revisit handler, and every child it declares is finished. Its runs, intents
+-- Archiving. A case is archived once it sealed over the retention period ago,
+-- or its retained result expired, and is settled: every effect it owns has its
+-- key claimed or was compensated, none it declared is reserved, in flight or
+-- unknown, or still counts against a budget window, no orphan it declared
+-- awaits its undo or its workflow's revisit handler, and every child it
+-- declares is finished. Its runs, intents
 -- and seals move to the archive, and its `start` facts are deleted, so its ID
 -- is free again. A `cancel` fact stays, so a cancelled case never comes back.
 --
@@ -62,7 +63,9 @@ DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
 -- case relation, a declaration as a child of a case not archived, a live read
 -- of its `result:case:` key, or the effect a `hold:` or `undo:` case or the
 -- orphans a revisit handler's case is about. Its case seal then stays, so it
--- stays finished with its result, and moves once nothing names it.
+-- stays finished with its result, and moves once nothing names it. A case
+-- whose retained result expired is never named: its seal moves, so the next
+-- parent that declares it runs it afresh.
 --
 -- The snapshot is a temporary table, so every statement below moves the same
 -- cases, whatever the earlier statements change in the views.
@@ -70,7 +73,8 @@ DROP TABLE IF EXISTS archiving_cases;
 CREATE TEMPORARY TABLE archiving_cases (workflow text, case_id text, named bool);
 INSERT INTO archiving_cases
 SELECT f.workflow, f.case_id,
-       (f.workflow, f.case_id) IN (/*@CASE_RELATIONS@*/)
+       (f.expires_at IS NULL OR f.expires_at > now())
+       AND ((f.workflow, f.case_id) IN (/*@CASE_RELATIONS@*/)
        OR EXISTS (SELECT FROM owned o
                   WHERE o.kind = 'child' AND o.val ->> 'workflow' = f.workflow AND o.val ->> 'case_id' = f.case_id)
        OR EXISTS (SELECT FROM live_intents i
@@ -80,9 +84,9 @@ SELECT f.workflow, f.case_id,
        OR EXISTS (SELECT FROM revisit_handlers h
                   JOIN effect_declarers x ON x.workflow = h.workflow
                   JOIN orphans s ON s.effect_id = x.effect_id
-                  WHERE h.handler = f.workflow AND x.case_id = f.case_id)
+                  WHERE h.handler = f.workflow AND x.case_id = f.case_id))
 FROM finished f
-WHERE f.at < now() - /*@RETENTION@*/
+WHERE (f.at < now() - /*@RETENTION@*/ OR f.expires_at <= now())
   AND NOT EXISTS (
       SELECT FROM owned o
       WHERE o.workflow = f.workflow AND o.case_id = f.case_id AND o.kind = 'effect'
@@ -113,6 +117,27 @@ WHERE f.at < now() - /*@RETENTION@*/
       WHERE o.workflow = f.workflow AND o.case_id = f.case_id AND o.kind = 'child'
         AND NOT EXISTS (SELECT FROM finished g
                         WHERE g.workflow = o.val ->> 'workflow' AND g.case_id = o.val ->> 'case_id'));
+
+-- The calls, approvals and their answers, logs and event facts of the cases
+-- archived, whatever the retention arms above saw, so a case that runs again
+-- under an archived ID asks its questions afresh.
+DELETE FROM approval_responses WHERE fingerprint IN (
+    SELECT c.fingerprint
+    FROM requests c
+    JOIN archiving_cases a ON a.workflow = c.workflow AND a.case_id = c.request ->> 'case'
+    WHERE c.kind = 'person');
+
+DELETE FROM requests WHERE fingerprint IN (
+    SELECT c.fingerprint
+    FROM requests c
+    JOIN archiving_cases a ON a.workflow = c.workflow AND a.case_id = c.request ->> 'case');
+
+DELETE FROM results r
+WHERE NOT EXISTS (SELECT FROM requests c WHERE c.fingerprint = r.fingerprint);
+
+DELETE FROM logs WHERE (workflow, case_id) IN (SELECT workflow, case_id FROM archiving_cases);
+
+DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (SELECT workflow, case_id FROM archiving_cases);
 
 -- The effects to compact, each with its state and its newest outbox row's
 -- time: those archived cases declared that no other case's runs declare and

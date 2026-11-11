@@ -110,7 +110,10 @@ CREATE TABLE IF NOT EXISTS outbox (
 -- output and identity input of the run that ended it, once a later recheck finds the reads made in
 -- it still current. It holds while some run of the case reaches it. Scope
 -- `timer:<read key>` is a deadline, `sealed` with its `fire_at` when a run first
--- records the timed read, and again whenever a run records a different one.
+-- records the timed read, and again whenever a run records a different one. A
+-- case seal of a child that every parent declares with `retain=` has
+-- `expires_at`: from then on its `result:case:` key is absent, and maintenance
+-- archives the case.
 CREATE TABLE IF NOT EXISTS seals (
     workflow text,
     case_id  text,
@@ -122,7 +125,8 @@ CREATE TABLE IF NOT EXISTS seals (
     state    text,              -- reserved | sealed | released
     owner    text,              -- the runtime that wrote the row
     fire_at  mz_timestamp,      -- timer scopes only
-    at       mz_timestamp
+    at       mz_timestamp,
+    expires_at mz_timestamp     -- sealed case scope of a retained child only
 );
 
 CREATE TABLE IF NOT EXISTS pauses (workflow text, action text);
@@ -224,6 +228,7 @@ CREATE TABLE IF NOT EXISTS archive_seals (
     owner       text,
     fire_at     mz_timestamp,
     at          mz_timestamp,
+    expires_at  mz_timestamp,
     archived_at mz_timestamp
 );
 

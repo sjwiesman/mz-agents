@@ -786,6 +786,60 @@ def test_calls_and_approvals_in_a_step_are_its_own() -> None:
     assert sorted(c.fingerprint for c in res.calls) == sorted(calls) and len(set(calls)) == 2
 
 
+def test_first_returns_the_earliest_resolved_wait_and_its_seal() -> None:
+    """`ctx.first` runs its waits in scope `first:<name>`, returns the earliest in argument order that
+    resolved, and ends the scope with its index and value. A sealed one answers from its seal, decoded as its
+    wait would return it, without reading the waits."""
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        i, v = await ctx.first(ctx.approval("ok", show={"n": 1}), ctx.child("kid", "k", output=Ref),
+                               name="pick")
+        return [i, v.outcome if i == 0 else v.ref]
+
+    ep = build(root)
+    scope = "first:pick"
+    seal = sealed_key("w", "c1", scope)
+    fp = approval_fingerprint("w", "c1", "ok", {"n": 1}, scope)
+    child = child_result_key("kid", "k")
+    res = invoke(ep, absent=[seal, result_key(fp), child])
+    assert res.status == "pending" and set(res.suspended_on) == {result_key(fp), child}
+    assert {r.key: r.scope for r in res.reads if r.key in (seal, result_key(fp), child)} == {
+        seal: scope, result_key(fp): scope, child: scope}
+    assert [c.scope for c in res.children] == [scope]
+
+    done = {"status": "done", "output": {"ref": "r1"}, "error": None, "input": None}
+    res = invoke(ep, values={child: done}, absent=[seal, result_key(fp)])
+    assert res.output == [1, "r1"]
+    assert res.scopes_done == [ScopeDone(scope=scope, output={"index": 1, "value": {"ref": "r1"}})]
+
+    approved = {"result": {"outcome": "approved"}, "error": None}
+    res = invoke(ep, values={child: done, result_key(fp): approved}, absent=[seal])
+    assert res.output == [0, "approved"]
+
+    sealed = {"status": "done", "output": {"index": 0, "value": {"outcome": "rejected"}}, "input": None}
+    res = invoke(ep, values={seal: sealed})
+    assert (res.output, res.scopes_done, keys(res)[-1]) == ([0, "rejected"], [], seal)
+
+
+def test_first_needs_a_unique_name() -> None:
+    async def twice(ctx: Ctx, inp: Any) -> Any:
+        await ctx.first(ctx.sleep(timedelta(0), name="a"), name="x")
+        return await ctx.first(ctx.sleep(timedelta(0), name="b"), name="x")
+
+    seal = sealed_key("w", "c1", "first:x")
+    fired = {after_key("w", "c1", f"first:x/{n}"): {"fired_at": T0} for n in "ab"}
+    res = invoke(build(twice), values=fired, absent=[seal], timers={k: T0 for k in fired})
+    assert res.status == "failed" and res.error.type == "UsageError" and "reached twice" in res.error.message
+
+
+def test_child_retain_is_declared() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.child("kid", "k", retain=timedelta(hours=1))
+
+    res = invoke(build(root), absent=[child_result_key("kid", "k")])
+    assert [(c.workflow, c.case_id, c.retain_ms) for c in res.children] == [("kid", "k", 3_600_000)]
+
+
 def test_keyed_model_call_is_identified_by_its_key() -> None:
     def root_for(prompt: str) -> Any:
         async def root(ctx: Ctx, inp: Any) -> Any:

@@ -170,11 +170,13 @@ UNION ALL SELECT 'outcome:' || s.effect_id,
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
           WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded', 'compensated')
--- A child's result: `done` with the output and input its seal holds, or
--- `failed` with the error of a latest run that failed and the case's input.
+-- A child's result: `done` with the output and input its seal holds, until
+-- the seal's `expires_at`, or `failed` with the error of a latest run that
+-- failed and the case's input.
 UNION ALL SELECT 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id),
                  jsonb_build_object('status', 'done', 'output', f.output, 'error', NULL, 'input', f.input), f.at
           FROM finished f
+          WHERE mz_now() < coalesce(f.expires_at, 18446744073709551615::mz_timestamp)
 UNION ALL SELECT 'result:case:' || ESC(x.workflow) || '/' || ESC(x.case_id),
                  jsonb_build_object('status', 'failed', 'output', NULL, 'error', x.error, 'input', c.input), x.at
           FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE status = 'failed'

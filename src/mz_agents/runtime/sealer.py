@@ -13,6 +13,9 @@ iterations costs one seal write.
 
 Several runtimes may try to seal one case at once. A `sealed` row is final: a later `released` from another
 runtime does not reopen the case.
+
+A child that every recorded declaration of it declares with `retain=` gets a case seal with `expires_at`, the
+seal's time plus the longest retention, after which its result expires.
 """
 
 from __future__ import annotations
@@ -27,21 +30,36 @@ log = logging.getLogger("mz_agents.runtime")
 
 
 async def _seal(conn: psycopg.AsyncConnection, workflow: str, case_id: str, scope: str, run_id: str,
-                output: str | None, input: str | None, state: str, owner: str) -> None:
-    await _seal_all(conn, workflow, case_id, [(scope, run_id, output, input)], state, owner)
+                output: str | None, input: str | None, state: str, owner: str, retain_ms: int | None = None) -> None:
+    await _seal_all(conn, workflow, case_id, [(scope, run_id, output, input)], state, owner, retain_ms)
 
 
 async def _seal_all(conn: psycopg.AsyncConnection, workflow: str, case_id: str,
-                    seals: list[tuple[str, str, str | None, str | None]], state: str, owner: str) -> None:
-    """Writes one seal row in `state` per `(scope, run_id, output, input)`, in one statement."""
-    at = str(await logical_now(conn))
+                    seals: list[tuple[str, str, str | None, str | None]], state: str, owner: str,
+                    retain_ms: int | None = None) -> None:
+    """Writes one seal row in `state` per `(scope, run_id, output, input)`, in one statement, each expiring
+    `retain_ms` after it is written when that is set."""
+    at = await logical_now(conn)
+    expires_at = None if retain_ms is None else str(at + retain_ms)
     params: list = []
     for scope, run_id, output, input in seals:
-        params += [workflow, case_id, scope, run_id, output, input, state, owner, at]
-    values = ", ".join(["(%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s::text::mz_timestamp)"] * len(seals))
+        params += [workflow, case_id, scope, run_id, output, input, state, owner, str(at), expires_at]
+    values = ", ".join(["(%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s::text::mz_timestamp, "
+                        "%s::text::mz_timestamp)"] * len(seals))
     await conn.execute(
-        f"INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) VALUES {values}",
-        params)
+        "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at, expires_at) "
+        f"VALUES {values}", params)
+
+
+async def retained_for(conn: psycopg.AsyncConnection, workflow: str, case_id: str) -> int | None:
+    """How long the result of the case stays after its case seal, in milliseconds: the longest `retain_ms`
+    of the recorded declarations of it as a child, None when there are none or one has no `retain_ms`."""
+    cur = await conn.execute("SELECT val -> 'retain_ms' FROM intents WHERE key = %s AND kind = 'child'",
+                             [f"child:{workflow}/{case_id}"])
+    retains = [r[0] for r in await cur.fetchall()]
+    if not retains or any(r is None for r in retains):
+        return None
+    return max(int(r) for r in retains)
 
 
 class Sealer:
@@ -77,7 +95,8 @@ class Sealer:
                       output: str | None, input: str | None) -> None:
         sealer = await self._sealable(conn, workflow, case_id, scope, run_id, output, input)
         if sealer is not None:
-            await _seal(conn, workflow, case_id, scope, sealer, output, input, "sealed", self.owner)
+            retain = await retained_for(conn, workflow, case_id) if scope == "" else None
+            await _seal(conn, workflow, case_id, scope, sealer, output, input, "sealed", self.owner, retain)
             log.info("%s/%s %ssealed by run %s", workflow, case_id, f"{scope} " if scope else "", run_id)
         else:
             await _seal(conn, workflow, case_id, scope, run_id, None, None, "released", self.owner)

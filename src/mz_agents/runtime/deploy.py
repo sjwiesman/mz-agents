@@ -60,7 +60,8 @@ def deploy(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT
 
 def maintain(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT_SCHEMA,
              retention: timedelta = DEFAULT_RETENTION) -> None:
-    """Runs the maintenance once, archiving the cases sealed over `retention` ago that are settled.
+    """Runs the maintenance once, archiving the settled cases sealed over `retention` ago or whose retained
+    result expired.
     `conn` must be in autocommit mode, and is left with `search_path` set to `schema`."""
     use_schema(conn, schema)
     _execute_all(conn, engine.maintenance_sql(retention))

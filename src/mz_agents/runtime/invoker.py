@@ -328,7 +328,8 @@ class Invoker:
                               "value": e.value, "compensates": e.compensates})
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at, e.scope))
         for c in res.children:
-            val = wire.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input})
+            retain = {} if c.retain_ms is None else {"retain_ms": c.retain_ms}
+            val = wire.dumps({"workflow": c.workflow, "case_id": c.case_id, "input": c.input, **retain})
             rows.append(("child", f"child:{c.workflow}/{c.case_id}", val, None, None, None, c.scope))
         for d in res.scopes_done:
             val = wire.dumps({"output": d.output, "input": d.input})

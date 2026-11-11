@@ -76,6 +76,19 @@ async def ask(ctx: Ctx, inp: dict) -> str:
     return "answered"
 
 
+# Waits for whichever comes first, an approval or an hour, then for a "finish"
+# event, so the case stays live after the first wait resolved.
+chooser = Workflow("chooser")
+
+
+@chooser.run
+async def choose(ctx: Ctx, inp: dict) -> dict:
+    winner, decision = await ctx.first(ctx.approval("go", show={"case": ctx.key}),
+                                       ctx.sleep(timedelta(hours=1), name="wait"), name="go_or_wait")
+    await ctx.signal("finish")
+    return {"winner": winner, "outcome": None if decision is None else decision.outcome}
+
+
 STATUS = {"T1": "in_transit"}
 
 
@@ -85,7 +98,7 @@ def unavailable(request: object) -> Verdict:
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(app.wf, app.fraud_review, napper, alarm, watch, asker,
+    with Simulation(app.wf, app.fraud_review, napper, alarm, watch, asker, chooser,
                     actions=[app.refund, app.reship, app.send_email], tools=[app.track, status],
                     views=[app.orders, app.payments, app.policy, app.signals, alarm_times], time_scale=1800) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
@@ -203,6 +216,35 @@ def test_handle_send_and_cancel(sim: Simulation) -> None:
     sim.advance(timedelta(hours=1))
     assert sim.result(napper, "h-5") is None
     assert sim._query("SELECT name, payload FROM facts WHERE case_id = 'h-5' AND kind = 'event'") == [("poke", {"n": 1})]
+
+
+def asked(sim: Simulation, case_id: str) -> list:
+    """The case's open approvals. One asked in a scope has the case ID `<case>/<scope>`."""
+    return [a for a in sim.approvals() if a.case_id.partition("/")[0] == case_id]
+
+
+def test_first_is_sealed(sim: Simulation) -> None:
+    """`ctx.first` returns the index and value of the wait that resolved first, sealed as scope
+    `first:<name>`: once the timer won, a late approval leaves the queue and does not change the result."""
+    sim.start(chooser, "first-1")
+    sim.settle()
+    (request,) = asked(sim, "first-1")
+    sim.advance(timedelta(hours=1))
+    assert sim.output(chooser, "first-1", scope="first:go_or_wait") == {"index": 1, "value": None}
+    assert asked(sim, "first-1") == []
+    sim.respond(request, "approved")
+    sim.settle()
+    sim.send(chooser, "first-1", "finish")
+    assert sim.case(chooser, "first-1").result(timedelta(seconds=30)).output == {"winner": 1, "outcome": None}
+
+    sim.start(chooser, "first-2")
+    sim.settle()
+    (request,) = asked(sim, "first-2")
+    sim.respond(request, "approved")
+    sim.settle()
+    sim.send(chooser, "first-2", "finish")
+    assert sim.case(chooser, "first-2").result(timedelta(seconds=30)).output == {"winner": 0,
+                                                                                 "outcome": "approved"}
 
 
 def test_time_scale_parameter() -> None:
