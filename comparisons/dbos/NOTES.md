@@ -74,6 +74,19 @@ Two caveats that apply to every scenario:
 - **How it works:** Plain `try`/`except` around three booking steps, each with key `<trip_id>-<step>`. Bookings retry transient errors and stop immediately on `PermanentFailure` (`should_retry`). Each success pushes its cancel step on a list. On failure the list is unwound in reverse, with generous retries on the cancels, and the traveller is emailed. Replay rebuilds the list after a crash because the booking results are checkpoints.
 - **Gaps and workarounds:** A step that exhausts its retries raises `DBOSMaxStepRetriesExceeded`, which the saga also treats as permanent. In that case the booking may have succeeded on an attempt whose response was lost, and there is no reference to cancel it with. That is a property of the travel API, not of DBOS.
 
+## S8. The code changes while 1,000 cases wait
+
+- **LOC:** 79 / 54. It reuses S1's steps, inbox query and keys, and restates the workflow and the approval wait.
+- **Difficulty:** 3
+- **How it works:** `s8_rollout.py` is version 2 of `s1.handle_ticket`, replacing the S1 function under the same workflow name and the same pinned `application_version`, so a restarted process recovers the waiting cases onto it. The rule sits behind `await DBOS.patch_async("gold-tier-limit")` where S1 loads the limit, so new cases take it and a recovered case, whose history has another checkpoint there, keeps the old branch. A waiting case has already passed that point, so `poke_waiting_cases` sends every case in the reviewer inbox a `{"recheck": true}` message on the approval topic. Version 2 reads it as "check again": a gold case now under the doubled limit approves itself and refunds, and any other case waits again. The model is not asked again, because its step replays from its checkpoint.
+- **What the operator runs:** a rolling restart of every process onto the new code, which recovers the pending workflows of the pinned version, then `poke_waiting_cases()` once. Later, `DBOS.deprecate_patch` and then deleting the old branch.
+- **Gaps and workarounds:**
+  - The poke must go out only after every process runs version 2 and has recovered its cases. A version 1 process reads the message as a decision, finds no `approved` field and fails the workflow.
+  - The second wait needs the first wait's deadline, which version 1 never recorded. `seconds_left` counts from the workflow's creation time, a few seconds before the wait began, so the deadline does not restart but ends slightly early.
+  - `DBOS.fork_workflow(id, start_step, application_version=...)` is the other documented way to move a case. It re-runs the case from a step on new code under a new workflow ID and needs the original cancelled. It would re-run the approval wait with a fresh four-hour timeout, which S8 forbids, so it is not used.
+  - Nothing previews what the change does to the waiting cases.
+- **Sources:** [Upgrading workflow code](https://docs.dbos.dev/python/tutorials/upgrading-workflows) for `patch`, `patch_async`, `deprecate_patch`, application versions and recovery by version. [DBOS methods and variables](https://docs.dbos.dev/python/reference/contexts) for `recv_async`, `send_async` with `idempotency_key`, `fork_workflow`, `get_workflow_status_async` and `WorkflowStatus.created_at`.
+
 ## Strengths
 
 1. **Built-in deduplication everywhere.** Workflow IDs, queue deduplication IDs with `return-existing`, per-destination send idempotency keys and partitioned queues made S4 and S5 short, with no custom objects or tables.

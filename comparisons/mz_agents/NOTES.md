@@ -17,12 +17,12 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 | S1 refund with approval | 2 | **1** | 103 / 82 | 112 / 89 |
 | S2 react to a chargeback | 3 | **2** | 39 / 23 | 88 / 58 |
 | S3 wait for a data condition | 2 | **1** | 33 / 25 | 46 / 35 |
-| S4 shared review, deduplicated refund | 2 | 2 | 44 / 29 | 65 / 48 |
+| S4 shared review, deduplicated refund | 2 | **1** | 45 / 29 | 65 / 48 |
 | S5 agent loop with tools | 3 | **2** | 49 / 38 | 73 / 53 |
 | S6 200-page accumulation | 3 | **2** | 45 / 36 | 44 / 32 |
 | S7 saga across three bookings | 3 | **1** | 49 / 39 | 79 / 67 |
 | S8 code change, 1,000 waiting | 2 | **1** | 44 / 19 | none |
-| Sum | 20 | 12 | | |
+| Sum | 20 | 11 | | |
 
 "Before" is the reconciled review's score for the step-chain implementation (S2 is 3 there, not the 2 this file once gave, for the three wrong behaviors listed under S2 below). Both line counts are taken the same way, from the files as they are and as they were. S1 holds what S2 to S8 share, so its count grew while theirs shrank.
 
@@ -51,10 +51,9 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 ## S4. Shared child work and deduplicated effects
 
-- **Difficulty:** 2
-- **How it works:** Inside `choose`, a refund over $200 awaits `ctx.child(fraud_review, customer_id, customer_id, timeout=1h)`. The child is named by (workflow, key), so every ticket of the customer joins one review. A refund's identity is (action, key fields, args), not the case, so two tickets that choose the same amount for one order declare one effect, admitted once.
+- **Difficulty:** 1
+- **How it works:** Inside `choose`, a refund over $200 awaits `ctx.child(fraud_review, customer_id, customer_id, timeout=1h, retain=30 days)`. The child is named by (workflow, key), so every ticket of the customer joins one review. `retain=` expires the verdict 30 days after the review ends, so a later ticket starts a fresh one. A refund's identity is (action, key fields, args), not the case, so two tickets that choose the same amount for one order declare one effect, admitted once.
 - **Gaps and workarounds:**
-  - The review is keyed by customer forever, so a ticket next year reuses this year's verdict, until child results can expire.
   - Each ticket over the limit opens its own approval for the same refund.
   - Different amounts for one order are a conflict the gate holds for an operator, or `on_conflict="first"` admits the earlier one.
 
@@ -95,5 +94,5 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 ## Pains
 
 1. **Long sequential loops are slow.** S6 costs a run and a fresh read per page, and the runs per page and rows per run are constant, but 200 pages still take a minute and a half where a replaying framework takes seconds.
-2. **Rollout reaches only cases that read their version.** S8 works when two versions are always served, and silently does nothing for cases started on one endpoint. Nothing previews what a rollout will re-decide.
+2. **One runtime, no failover.** The runtime is one process per engine schema. A restart recovers everything, but while it is down nothing runs, and several runtimes against one schema can invoke one case twice and call one model twice. A single endpoint redeployed with new code moves every open case without the rollout guard.
 3. **Some rules still live in the author's head.** Returning withdraws and waiting holds (S2). Code before a `ctx.each` loop must be cheap and reach the loop on every run (S5). An approval asked inside a step is listed as `<case>/<scope>`, as in `t-1/step:choose:<hash>`, with `scope` beside it, so a reviewer's tooling must map it back to the ticket.

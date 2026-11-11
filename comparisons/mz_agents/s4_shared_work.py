@@ -8,7 +8,8 @@ Both requirements come from identity rather than coordination code:
 
 - A child case is named by (workflow, key). Every ticket of a customer that
   needs a review starts or joins the case keyed by that customer, and all of
-  them wait on its one result.
+  them wait on its one result. `retain=` lets the verdict expire 30 days after
+  the review ends, so a ticket after that starts a fresh review.
 - An effect is named by (action, key fields, args), not by case. Two tickets
   that declare a refund of the same amount for the same order declare the same
   effect, which the gate admits once under one idempotency key. Different
@@ -54,7 +55,7 @@ async def choose(ctx: Ctx, t: Ticket) -> Choice:
     if remedy.amount_cents > FRAUD_REVIEW_OVER_CENTS:
         try:  # Parents pass equal input: the customer, which names the work.
             verdict = await ctx.child(fraud_review, t.customer_id, t.customer_id, output=FraudVerdict,
-                                      timeout=timedelta(hours=1))
+                                      timeout=timedelta(hours=1), retain=timedelta(days=30))
         except ChildTimeoutError:
             return Choice(kind="declined", amount_cents=remedy.amount_cents)
         if verdict.risk != "low":

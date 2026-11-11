@@ -87,6 +87,10 @@ class db:
     @staticmethod
     async def auto_limit_cents() -> int: ...
 
+    @staticmethod
+    async def customer_tier(customer_id: str) -> Literal["standard", "gold"] | None:
+        """`customers.tier`, the table S8 adds."""
+
 
 class llm:
     @staticmethod

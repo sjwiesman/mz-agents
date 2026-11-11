@@ -936,9 +936,9 @@ Spec: decisions 13 and 14, section 8.
 - Modify: `comparisons/COMPARISON.md`: final scores and line counts with the phase 16 measurements, and S8 for all four frameworks.
 - Modify: `PLAN.md`: mark phase 18 done.
 
-- [ ] **Step 1:** Grep check: `rg -n "ctx.finish|ctx.confirmed|after=|Writes|on_effect_failed|confirm_when|admitted_writes|finishes|wants" docs README.md examples` returns nothing outside `docs/reviews` and dated plans.
-- [ ] **Step 2:** Check that the docs contain no em-dashes: `rg -n "—" docs/papers README.md comparisons/COMPARISON.md` returns nothing.
-- [ ] **Step 3:** Commit: `Describe the built kernel and position on the narrow claim`.
+- [x] **Step 1:** Grep check: `rg -n "ctx.finish|ctx.confirmed|after=|Writes|on_effect_failed|confirm_when|admitted_writes|finishes|wants" docs README.md examples` returns nothing outside `docs/reviews` and dated plans.
+- [x] **Step 2:** Check that the docs contain no em-dashes: `rg -n "—" docs/papers README.md comparisons/COMPARISON.md` returns nothing.
+- [x] **Step 3:** Commit: `Describe the built kernel and position on the narrow claim`.
 
 ---
 

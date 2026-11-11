@@ -61,6 +61,18 @@ A caveat that applies to every scenario: `ctx.run` journals a result after the a
 - **How it works:** Plain code: after each booking succeeds, push its cancel onto a list. On `TerminalError`, run the cancels in reverse (each in its own `ctx.run` with its own idempotency key), email the traveller and re-raise. Transient errors are retried by `ctx.run` and never reach the handler. Cancelling the invocation also raises `TerminalError` at the next await, so an operator cancel compensates the same way.
 - **Gaps and workarounds:** No saga primitive. The pattern is a documented idiom, and it is short. The compensation is registered after the booking because a refusal means nothing was booked and transient failures retry forever. If `max_attempts` were set on the booking, a timed-out booking might have succeeded, and the compensation would need registering first, with the cancel re-looking up the reference through the idempotent booking call.
 
+## S8. The code changes while 1,000 cases wait
+
+- **LOC:** 63 / 43. It reuses S1's loading, approval, refund and mail helpers, and restates the main handler.
+- **Difficulty:** 3
+- **How it works:** `s8_rollout.py` is a new deployment of `RefundWorkflow` whose main handler applies the gold rule, plus a shared handler only it has, `apply_tier_rule`. New tickets go to the newest deployment and take the rule. The 1,000 waiting invocations stay pinned to the deployment they started on. They decided the old limit before suspending, so the rule reaches them only through a new invocation, which Restate routes to the newest deployment. `poke_waiting_cases` lists the reviewers' inbox and calls `apply_tier_rule` once per case over the ingress. The handler loads the tier and the limit and, when the refund is now under the limit, resolves the case's `approval` promise with `True`. The old code then wakes from its `select`, withdraws the inbox item and refunds. A case still over the limit is not touched, so its promise, any answer and its timer stay.
+- **What the operator runs:** serve the new code at a new URL, `restate deployments register http://refunds-v2:9080`, run `poke_waiting_cases()` once, and keep the old deployment up until its invocations drain (four hours at most here), then `restate deployments remove <id>`.
+- **Gaps and workarounds:**
+  - The rule runs in a side handler, not in the waiting code. The amount comes from the inbox item because version 1 keeps no state a handler can read, and the case reports an approval no person gave.
+  - The poke script lives outside the framework, and nothing previews what it will do.
+  - Moving the waiting invocations themselves onto the new code (`restate invocations pause` and `resume --deployment`) replays their journal against it, which is safe only if the new code issues the same journal entries in the same order up to the wait. The new rule adds a `ctx.run` before the wait, so it is not used here.
+- **Sources:** [Versioning](https://docs.restate.dev/operate/versioning) for immutable deployments, routing of new invocations, draining and pause and resume. [External events](https://docs.restate.dev/develop/python/external-events.md) for resolving a workflow promise from a shared handler. [HTTP invocation](https://docs.restate.dev/invoke/http.md) for the `/restate/call/<Workflow>/<id>/<handler>` URLs. `WorkflowSharedContext` inherits `run_typed` from `Context` in the SDK source ([`restate/context.py`](https://github.com/restatedev/sdk-python/blob/main/python/restate/context.py)).
+
 ## Strengths
 
 1. **Virtual objects.** Keyed, single-writer state with a per-key queue turned S4's shared review and refund dedupe, and S5's per-conversation serialization, into a few lines each, with no locks or extra tables.

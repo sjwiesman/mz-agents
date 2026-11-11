@@ -56,6 +56,18 @@ All seven were smoke-tested with stubbed services: S1, S2 and S4 on the local de
 - **How it works:** Book in order with keys `{workflow_id}:book:{step}`, pushing each reference onto a list. `PermanentFailure` is listed in `non_retryable_error_types`, so a refusal surfaces at once as an `ActivityError`. The handler cancels the booked steps in reverse with retries that never give up, then emails the traveller.
 - **Gaps and workarounds:** A booking that hits its 15 minute overall deadline has an unknown outcome and no reference, so it cannot be compensated automatically. The idempotency key is what support uses to find it. Plain Python control flow is the whole saga, with no framework helper needed.
 
+## S8. The code changes while 1,000 cases wait
+
+- **LOC:** 108. It restates S1's whole workflow class, because the new version replaces the old one under the same workflow type.
+- **Difficulty:** 3
+- **How it works:** `s8_rollout.py` is version 2 of `RefundWorkflow`, registered on the worker in place of the S1 class. The new rule sits behind `workflow.patched("gold-tier-limit")` where S1 decides whether to ask, so new cases take it and a waiting case replays to the old branch, since its history has no marker there. A waiting case has already passed that line, so a new signal, `tier_rule_changed`, wakes it. The approval wait becomes a loop: on the signal it loads the customer's tier with a new activity, approves itself when the refund is now under the doubled limit, and otherwise waits again for what is left of the deadline its first wait fixed. The first wait is S1's single timer of the full timeout, so replay matches. The model is not asked again, because replay reads its answer from history.
+- **What the operator runs:** a rolling restart of every worker onto the new code, then one batch signal, `temporal workflow signal --name tier_rule_changed --query 'WorkflowType="RefundWorkflow" AND ExecutionStatus="Running" AND AwaitingApproval=true' --reason "gold tier limit" --yes`. Later, once no case started on version 1 is open, `workflow.deprecate_patch` and then deleting the old branch.
+- **Gaps and workarounds:**
+  - The signal must go out only after every worker runs version 2. A version 1 worker that processes it has no handler and produces no commands, and a version 2 worker that later replays that history produces a cancelled timer and an activity there, which fails the task with a nondeterminism error.
+  - Nothing previews what the change does to the waiting cases. Replay tests against exported histories (`Replayer`) check that it is deterministic, not what it decides.
+  - The author writes three mechanisms for one rule change: a patch, a signal handler and a deadline loop.
+- **Sources:** [Versioning, Python SDK](https://docs.temporal.io/develop/python/versioning) for `workflow.patched` and `workflow.deprecate_patch`. [`temporal workflow` CLI reference](https://docs.temporal.io/cli/workflow) for `signal` with `--query`, `--reason` and `--yes`.
+
 ## Strengths
 
 1. **Ordinary code is the durable state.** Loops, `try/except`, local lists and `asyncio` tasks survive crashes because the event history replays them. S5, S6 and S7 read like non-durable code with activity calls swapped in.

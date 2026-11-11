@@ -260,6 +260,9 @@ Steps and iterations are sealed scopes in one cell, and `ctx.loop` iterations ar
 ### Phase 17: retention and operations, done (2026-11-11)
 Maintenance moves a settled case sealed `RuntimeConfig.retention` ago to the `archive_` tables, which no view reads, and compacts the claims of retired effects. World arms keep only the keys live runs read. `mz-agents export --since` writes runs, intents, outbox rows and seals from the hot and archive tables as JSONL. `ctx.child(retain=)` gives a child's result an expiry, and `ctx.first(*waits, name=)` seals the first wait to resolve. With the `otel` extra, the runtime emits `invoke`, `admit`, `act` and `seal` spans. Runtime failover is out of scope by the user's decision. Against 17.2, in `docs/reviews/2026-11-09-kernel-and-api/baseline-phase17-3.json`: 0.498 s per hop against 0.485 s, 55 views, hydration 2.98 s against 2.56 s.
 
+### Phase 18: paper, positioning and re-score, done (2026-11-11)
+`docs/papers/mz-agents.md` describes the built kernel: six primitives, rules K1 to K8, case, step, iteration, checkpoint and `first` seals, ownership, the gate, compensation, archiving and tracing, with the phase 17 measurements and the single-runtime limits. `README.md` states the narrow claim, the rows mz-agents concedes, a five-minute start with `mz-agents dev`, operations and limitations. Temporal, Restate and DBOS each have an S8 (`s8_rollout.py`) checked against their current documentation and scored 3. S4 uses `retain=` and scores 1. Final sums in `comparisons/COMPARISON.md`: Temporal 22, Restate 18, DBOS 17, mz-agents 11.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes
