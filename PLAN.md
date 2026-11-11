@@ -254,6 +254,9 @@ Identity JSON leaves out fields equal to their declared default, at any depth, k
 ### Phase 15: engine simplification, done (2026-11-10)
 A cell is `(workflow, case_id)`. `runs`, `logs`, `approvals` and `due` have no step column, the step graph views are gone, `after:` and `race:` keys are `<wf>/<case>/<name>`, and approval fingerprints drop the step. A pending `InvokeResponse` names `suspended_on`, which runs record and `describe` reports as `waiting_on`. Client writes are rows of `facts`, kind `start`, `event` or `cancel`. Nine single-use views folded into their reader. Against the phase 8 baseline, in `docs/reviews/2026-11-09-kernel-and-api/baseline-phase15.json`: 52 views against 44, hydration 2.73 s against 2.73 s.
 
+### Phase 16: cost, done (2026-11-11)
+Steps and iterations are sealed scopes in one cell, and `ctx.loop` iterations are checkpoints a run reads instead of every earlier page. `events_since:` gives a run the events its sealed iterations have not consumed. A run that waits only on model and tool calls it asked for the first time has them answered inside the invoke loop, up to `RuntimeConfig.eager_calls` (4) calls and `eager_time` (30 s) per invocation, and the case runs again at once. The Sealer seals the consecutive iterations one run ended in one write. Against 16.2, in `docs/reviews/2026-11-09-kernel-and-api/baseline-phase16-3.json`: S6 at 200 pages 95 s against 133 s, 0.50 s per hop against 0.71 s. The target of 26.5 s, a quarter of phase 8, is missed (`docs/sql-deltas.md` D19).
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes

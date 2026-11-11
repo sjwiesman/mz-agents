@@ -164,5 +164,6 @@ CREATE INDEX IF NOT EXISTS runs_case ON runs (workflow, case_id);
 CREATE INDEX IF NOT EXISTS intents_run_id ON intents (run_id);
 CREATE INDEX IF NOT EXISTS intents_key ON intents (key);
 CREATE INDEX IF NOT EXISTS logs_case ON logs (workflow, case_id);
+CREATE INDEX IF NOT EXISTS requests_fingerprint ON requests (fingerprint);
 CREATE INDEX IF NOT EXISTS outbox_effect_id ON outbox (effect_id);
 CREATE INDEX IF NOT EXISTS outbox_action_key ON outbox (action, key);

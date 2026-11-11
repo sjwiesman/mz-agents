@@ -344,14 +344,16 @@ class Simulation:
 
     `maintenance_every` runs the engine's maintenance deletes on that schedule
     (real time, not scaled). By default maintenance does not run. `max_rounds`
-    bounds the rounds of one invocation, as in RuntimeConfig. `runtimes` runs
+    bounds the rounds of one invocation, and `eager_calls` the calls it
+    answers inline, as in RuntimeConfig. `runtimes` runs
     that many runtimes against the one engine, each with its own owner, as
     during a rolling deploy.
     """
 
     def __init__(self, *workflows: Workflow, actions: Sequence[Action] = (), tools: Sequence[Tool] = (),
                  views: Sequence[View] = (), url: str | None = None, time_scale: float = 600.0, model_aliases: Sequence[str] = ("default",),
-                 maintenance_every: timedelta | None = None, max_rounds: int = 8, runtimes: int = 1) -> None:
+                 maintenance_every: timedelta | None = None, max_rounds: int = 8, runtimes: int = 1,
+                 eager_calls: int = 4) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
         self.time_scale = time_scale
@@ -359,6 +361,7 @@ class Simulation:
         self._model_aliases = tuple(model_aliases)
         self._maintenance_every = maintenance_every
         self._max_rounds = max_rounds
+        self._eager_calls = eager_calls
         self._runtime_count = runtimes
         self._lock = threading.Lock()
         self.model = ModelScript()
@@ -393,6 +396,7 @@ class Simulation:
     def _start_runtime(self) -> None:
         self.runtimes = [Runtime(RuntimeConfig(
             url=self.url, maintenance_every=self._maintenance_every, max_rounds=self._max_rounds,
+            eager_calls=self._eager_calls,
             sweep=timedelta(minutes=1) / self.time_scale, error_retry=timedelta(minutes=5) / self.time_scale,
             endpoints=[EndpointClient(f"http://{host}", transport=self._transport) for host in self._endpoints],
             models=[Model(alias, "sim", self.model) for alias in self._model_aliases],

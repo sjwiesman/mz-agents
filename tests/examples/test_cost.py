@@ -58,10 +58,12 @@ def statement_page(customer_id: str, cursor: str | None) -> InvoicePage:
                        next_cursor=None if n + 1 == PAGES else str(n + 1))
 
 
-def test_s6_linear() -> None:
-    """A statement of 200 pages costs about one run and a constant number of
-    intent rows per page: a run reads the newest checkpoint, not every page
-    before it."""
+PHASE_8_SECONDS = 106.0  # s6_200_pages_seconds in docs/reviews/2026-11-09-kernel-and-api/baseline.json.
+
+
+@pytest.fixture(scope="module")
+def statement() -> dict:
+    """S6 over 200 pages: its runs, intent rows and seconds from its first run to its last."""
     with Simulation(s6.wf, actions=[s1.send_mail], tools=[s6.list_page]) as sim:
         sim.tool(s6.list_page).returns(statement_page)
         sim.start(s6.wf, "linear:2026-10", s6.StatementRequest(customer_id="linear", month="2026-10"))
@@ -69,9 +71,28 @@ def test_s6_linear() -> None:
         result = sim.result(s6.wf, "linear:2026-10")
         half = 100 * PAGES // 2
         assert result is not None and result.output == {"pages": PAGES, "totals_cents": {"EUR": half, "USD": half}}
-        ((runs,),) = sim._query("SELECT count(*) FROM runs WHERE workflow = %s AND case_id = %s",
-                                [s6.wf.name, "linear:2026-10"])
+        ((runs, first, last),) = sim._query(
+            "SELECT count(*), min(at)::text::bigint, max(at)::text::bigint FROM runs "
+            "WHERE workflow = %s AND case_id = %s", [s6.wf.name, "linear:2026-10"])
         ((rows,),) = sim._query("SELECT count(*) FROM intents i JOIN runs r USING (run_id) "
                                 "WHERE r.workflow = %s AND r.case_id = %s", [s6.wf.name, "linear:2026-10"])
-        assert runs <= PAGES + 5, runs
-        assert rows <= 10 * PAGES, rows
+        return {"runs": runs, "rows": rows, "seconds": (last - first) / 1000,
+                "fetched": len(sim.tool(s6.list_page).calls())}
+
+
+def test_s6_linear(statement: dict) -> None:
+    """A statement of 200 pages costs about one run and a constant number of
+    intent rows per page: a run reads the newest checkpoint, not every page
+    before it. Each page is fetched once. The statement's time is not checked
+    here: in the full suite it took twice as long as alone."""
+    assert statement["runs"] <= PAGES + 5, statement
+    assert statement["rows"] <= 10 * PAGES, statement
+    assert statement["fetched"] == PAGES, statement
+
+
+@pytest.mark.xfail(strict=True, reason="missed: about 90 s against 26.5 s. An inline page still costs about 0.4 s, "
+                   "a fresh read of `current` and two commits, see docs/sql-deltas.md D19")
+def test_eager_calls_cut_hops(statement: dict) -> None:
+    """The runtime answers a run's new tool call inline and runs the case
+    again at once, so 200 pages take under a quarter of the phase 8 time."""
+    assert statement["seconds"] < 0.25 * PHASE_8_SECONDS, statement

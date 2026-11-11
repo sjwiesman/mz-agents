@@ -822,7 +822,9 @@ Spec: section 7 phase 8 (the parts phase 7 did not do).
 
 ---
 
-## Phase 16. Cost
+## Phase 16. Cost, done (2026-11-11)
+
+Done. Task 16.3 missed its target: S6 at 200 pages took 95 s against 26.5 s (`docs/sql-deltas.md` D19), and `test_eager_calls_cut_hops` is a strict xfail.
 
 Spec: section 7 phase 9, S5 and S6.
 

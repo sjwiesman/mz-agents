@@ -3,7 +3,10 @@
     due          -> Invoker  (run a case's body)
     open_calls   -> Caller   (answer a model or tool call)
     eligible     -> Effects  (admit and execute an effect)
-    sealing      -> Sealer   (seal a case whose finishing run still holds)
+    sealing      -> Sealer   (seal a case, step or iteration whose run still holds)
+
+The Invoker also answers, through the Caller, the new calls a run waits on, and
+runs the case again without waiting for `open_calls` and `due`.
 
 It decides nothing. Materialize's views decide, and the runtime moves rows between
 them and the endpoints. Several runtimes may run against one engine: each has
@@ -40,7 +43,10 @@ class RuntimeConfig:
     invocation's read transaction, and `max_keys` the distinct keys it may learn. `maintenance_every` of None
     disables the maintenance timer. Every `sweep`, effects in `stuck_effects` that no task of this runtime
     is working on are recovered. A model or tool error result expires after `error_retry`, and the call
-    opens again while a run still awaits it."""
+    opens again while a run still awaits it. When a run waits only on model and tool calls it made for
+    the first time, its invocation answers them inline and runs the case again at once, up to
+    `eager_calls` calls and `eager_time` per invocation. `eager_calls=0` leaves every call to the
+    `open_calls` loop."""
 
     url: str
     endpoints: Sequence[EndpointClient]
@@ -52,6 +58,8 @@ class RuntimeConfig:
     maintenance_every: timedelta | None = timedelta(minutes=5)
     sweep: timedelta = timedelta(seconds=60)
     error_retry: timedelta = timedelta(minutes=5)
+    eager_calls: int = 4
+    eager_time: timedelta = timedelta(seconds=30)
     max_keys: int = 10_000
     deploy: bool = False  # Deploy the engine from the endpoints' manifests on start.
     extra: dict = field(default_factory=dict)
@@ -88,9 +96,11 @@ class Runtime:
         sealer = Sealer(self.pool, self.owner)
         await sealer.recover()
 
-        invoker = Invoker(self.db, self.pool, self.registry, self.models, max_rounds=cfg.max_rounds,
-                          max_hold=cfg.max_hold, max_keys=cfg.max_keys, owner=self.owner)
         caller = Caller(self.pool, self.registry, self.models, error_retry=cfg.error_retry)
+        # The pool has more connections than invocations run at once, so inline calls can record results.
+        invoker = Invoker(self.db, self.pool, self.registry, self.models, max_rounds=cfg.max_rounds,
+                          max_hold=cfg.max_hold, max_keys=cfg.max_keys, owner=self.owner, caller=caller,
+                          eager_calls=cfg.eager_calls, eager_seconds=cfg.eager_time.total_seconds())
         due = Watcher(self.db, "due", "SELECT workflow, case_id, reason FROM due")
         calls = Watcher(self.db, "open_calls",
                         "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls")
@@ -124,6 +134,7 @@ class Runtime:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await caller.close()
             await self.pool.close()
             await self.registry.close()
 

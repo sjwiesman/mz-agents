@@ -1,0 +1,22 @@
+{
+  "seconds_per_hop": 0.495,
+  "s6_200_pages_seconds": 95.1,
+  "s6_intent_rows": 1846,
+  "bytes_per_waiting_case": 17320,
+  "view_count": 54,
+  "hydration_seconds": 3.73,
+  "bytes_per_waiting_case_logical": 4050,
+  "s6_runs": 202,
+  "redeploy_ddl_seconds": 5.99,
+  "recorded_at": "2026-11-11T14:40:21+00:00",
+  "methods": {
+    "seconds_per_hop": "Mean of runs.at of the case's next run minus requests.at, over the first 50 list_page calls of the S6 case.",
+    "s6_200_pages_seconds": "S6 over 200 pages of 20 invoices: max(runs.at) minus min(runs.at) for the case, so it excludes Simulation startup.",
+    "s6_intent_rows": "count(*) of intents joined to the case's runs, with maintenance off.",
+    "bytes_per_waiting_case": "Sum of mz_storage_usage.size_bytes over the engine schema's tables at the first collection after 1000 S1 cases were waiting on an approval, divided by 1000.",
+    "bytes_per_waiting_case_logical": "COPY ... TO STDOUT text size of every engine table with 1000 S1 cases waiting, divided by 1000.",
+    "view_count": "Views and materialized views in the engine schema (mz_objects).",
+    "hydration_seconds": "Runtime stopped, engine views dropped and recreated over the 1000 waiting cases, then wall time from the last DDL statement until every index in the engine schema reports hydrated in mz_internal.mz_hydration_statuses.",
+    "redeploy_ddl_seconds": "Wall time of that redeploy's DDL (deploy()), before hydration is timed."
+  }
+}

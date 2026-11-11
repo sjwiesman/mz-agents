@@ -7,7 +7,9 @@ run of its case and still valid, write `sealed` with its output, which finishes 
 `released`, and the case runs on. A step or iteration that ended in a run is sealed under its scope once a
 recheck finds the reads made in it still current, with no reservation: the window between the recheck and
 the seal is the same either way, and two runtimes that both seal it write the same output and input. The
-views keep its seal while some run of the case reaches it.
+views keep its seal while some run of the case reaches it. The iterations after a sealed one that the same
+run ended and the same recheck passes are sealed in the same write, in order, so a run that ended several
+iterations costs one seal write.
 
 Several runtimes may try to seal one case at once. A `sealed` row is final: a later `released` from another
 runtime does not reopen the case.
@@ -26,11 +28,20 @@ log = logging.getLogger("mz_agents.runtime")
 
 async def _seal(conn: psycopg.AsyncConnection, workflow: str, case_id: str, scope: str, run_id: str,
                 output: str | None, input: str | None, state: str, owner: str) -> None:
-    at = await logical_now(conn)
+    await _seal_all(conn, workflow, case_id, [(scope, run_id, output, input)], state, owner)
+
+
+async def _seal_all(conn: psycopg.AsyncConnection, workflow: str, case_id: str,
+                    seals: list[tuple[str, str, str | None, str | None]], state: str, owner: str) -> None:
+    """Writes one seal row in `state` per `(scope, run_id, output, input)`, in one statement."""
+    at = str(await logical_now(conn))
+    params: list = []
+    for scope, run_id, output, input in seals:
+        params += [workflow, case_id, scope, run_id, output, input, state, owner, at]
+    values = ", ".join(["(%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s::text::mz_timestamp)"] * len(seals))
     await conn.execute(
-        "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) "
-        "VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s::text::mz_timestamp)",
-        [workflow, case_id, scope, run_id, output, input, state, owner, str(at)])
+        f"INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at) VALUES {values}",
+        params)
 
 
 class Sealer:
@@ -45,17 +56,19 @@ class Sealer:
         """Seals or releases one `sealing` row `(workflow, case_id, run_id, output, input, scope)`, where
         `output` is the run's output and `input` the case's input, as JSON text, and `scope` the seal to
         write: '' for a case seal, else the step or iteration's scope. A step or iteration is sealed on its
-        recheck alone, with no reservation, and a failed recheck writes nothing.
+        recheck alone, with no reservation, and a failed recheck writes nothing. The iterations that follow
+        it, each naming the one before as `prev`, are sealed with it while the recheck finds them sealable.
 
         Raises when the database fails. A reservation left behind keeps the case out of `sealing` until
         `recover` rechecks it on the next start."""
         workflow, case_id, run_id, output, input, scope = row
         async with self.pool.connection() as conn:
             if scope != "":
-                sealer = await self._sealable(conn, workflow, case_id, scope, run_id, output, input)
-                if sealer is not None:
-                    await _seal(conn, workflow, case_id, scope, sealer, output, input, "sealed", self.owner)
-                    log.debug("%s/%s %s sealed by run %s", workflow, case_id, scope, sealer)
+                chain = await self._chain(conn, workflow, case_id, scope, run_id, output, input)
+                if chain:
+                    await _seal_all(conn, workflow, case_id, chain, "sealed", self.owner)
+                    log.debug("%s/%s %s sealed by run %s", workflow, case_id,
+                              ", ".join(c[0] for c in chain), chain[0][1])
                 return
             await _seal(conn, workflow, case_id, scope, run_id, output, input, "reserved", self.owner)
             await self._settle(conn, workflow, case_id, scope, run_id, output, input)
@@ -87,6 +100,31 @@ class Sealer:
                 "ORDER BY run_id = %s DESC, at DESC LIMIT 1", [workflow, case_id, scope, output, input, run_id])
         row = await cur.fetchone()
         return None if row is None else row[0]
+
+    async def _chain(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, scope: str, run_id: str,
+                     output: str | None, input: str | None) -> list[tuple[str, str, str | None, str | None]]:
+        """The seals to write for step or iteration `scope`, as `(scope, run_id, output, input)`: `scope`
+        when its recheck holds, then each sealable iteration whose `prev` is the one before it in the list.
+        Empty when the recheck of `scope` fails. As in `_sealable`, the seal of `scope` names `run_id` when
+        that run is sealable, else the newest run that ended it with the same output and input."""
+        # Strictly after the `sealing` row was read, so it sees every invalidation committed before it.
+        cur = await conn.execute(
+            "SELECT scope, run_id, output::text, input::text, input ->> 'prev', "
+            "output IS NOT DISTINCT FROM %s::jsonb AND input IS NOT DISTINCT FROM %s::jsonb "
+            "FROM sealable WHERE workflow = %s AND case_id = %s AND scope <> '' "
+            "ORDER BY run_id = %s DESC, at DESC", [output, input, workflow, case_id, run_id])
+        rows = await cur.fetchall()
+        first = next(((s, r, o, i) for s, r, o, i, _, same in rows if s == scope and same), None)
+        if first is None:
+            return []
+        after: dict[str, tuple[str, str, str | None, str | None]] = {}
+        for s, r, o, i, prev, _ in rows:
+            if prev is not None:
+                after.setdefault(prev, (s, r, o, i))
+        chain = [first]
+        while chain[-1][0] in after and len(chain) <= len(rows):
+            chain.append(after[chain[-1][0]])
+        return chain
 
     async def recover(self) -> None:
         """Rechecks every reserved case, step and iteration seal, whichever runtime reserved it, and seals or

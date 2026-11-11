@@ -68,7 +68,7 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 - **Difficulty:** 2
 - **How it works:** The body waits for the month to close (`ctx.sleep_until`), then runs `ctx.loop("pages", init=Running())`. Each iteration awaits `ctx.tool(list_page, customer, cursor)`, folds the page into the running totals it leaves as its state, and calls `it.stop()` on the last page. A sealed iteration is a checkpoint: the run for page 150 starts from the totals of page 149 and reads nothing of the pages before it. A crash at page 150 fetches nothing again.
-- **Gaps and workarounds:** Each page is still one engine cycle: the tool call is answered between runs, and the iteration's seal is one more write per page. 200 pages took 133 s, 202 runs and 1,562 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase16-2.json`), against 107 s and 20,931 rows when every run replayed every page. `test_s6_linear` holds the rows per page constant. Answering calls inside the invoke loop is what makes it fast.
+- **Gaps and workarounds:** The runtime answers each page's tool call inside the invoke loop and runs the case again at once, and the Sealer seals the iterations one run ended in one write. A page still costs a run, a result and a fresh read, about 0.4 s on the emulator, and every fifth page waits for the subscriptions. 200 pages took 95 s, 202 runs and 1,846 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase16-3.json`), against 133 s with every call answered between runs. `test_s6_linear` holds the rows per page constant and each page fetched once. The phase 16 target of 26.5 s is missed.
 
 ## S7. Saga across three bookings
 
@@ -94,6 +94,6 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 
 ## Pains
 
-1. **Long sequential loops are slow.** S6 costs one engine cycle per page, and the runs per page and rows per run are constant, but 200 cycles still take minutes where a replaying framework takes seconds.
+1. **Long sequential loops are slow.** S6 costs a run and a fresh read per page, and the runs per page and rows per run are constant, but 200 pages still take a minute and a half where a replaying framework takes seconds.
 2. **Rollout reaches only cases that read their version.** S8 works when two versions are always served, and silently does nothing for cases started on one endpoint. Nothing previews what a rollout will re-decide.
 3. **Some rules still live in the author's head.** Returning withdraws and waiting holds (S2). Code before a `ctx.each` loop must be cheap and reach the loop on every run (S5). An approval asked inside a step is listed as `<case>/<scope>`, as in `t-1/step:choose:<hash>`, with `scope` beside it, so a reviewer's tooling must map it back to the ticket.

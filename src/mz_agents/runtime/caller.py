@@ -2,12 +2,18 @@
 
 A call stays in `open_calls` until a result lands, so a crash between making the
 call and recording its answer makes the call again. Tools must be safe to repeat.
+
+The Invoker may answer a call inline, as soon as it records the run that made it
+(`answer_inline`). The `open_calls` row such a call may briefly show is then
+dispatched to a `handle` that waits for the inline answer instead of calling
+again.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from datetime import timedelta
 from typing import Any
 
@@ -23,6 +29,8 @@ from mz_agents.runtime.models import Model
 
 log = logging.getLogger("mz_agents.runtime")
 
+INLINE_MEMORY = 4096  # Inline answers remembered, so a stale `open_calls` row does not call again.
+
 
 class Caller:
     """Answers one open call per `handle` and records the result in `results`."""
@@ -33,6 +41,63 @@ class Caller:
         self.registry = registry
         self.models = models
         self.error_retry_ms = round(error_retry / timedelta(milliseconds=1))
+        # Per reserved fingerprint: True once its inline answer is recorded, False if there is none, or the
+        # exception the inline answer raised.
+        self._inline: OrderedDict[str, asyncio.Future[bool]] = OrderedDict()
+        self._tasks: set[asyncio.Task] = set()
+
+    def reserve(self, fingerprint: str) -> None:
+        """Claims a call for an inline answer before the run that requests it commits, since `open_calls`
+        may list the call before that commit returns. A `handle` of the call then waits for
+        `answer_inline` or `release`."""
+        self._inline[fingerprint] = asyncio.get_running_loop().create_future()
+        self._inline.move_to_end(fingerprint)
+        while len(self._inline) > INLINE_MEMORY and next(iter(self._inline.values())).done():
+            self._inline.popitem(last=False)
+
+    def release(self, fingerprint: str) -> None:
+        """Gives up a reservation without an inline answer: a waiting `handle` answers the call itself."""
+        claim = self._inline.pop(fingerprint, None)
+        if claim is not None and not claim.done():
+            claim.set_result(False)
+
+    def answer_inline(self, row: tuple) -> asyncio.Task:
+        """Starts answering `row`, shaped as `handle` takes it and reserved first, as a task of its own,
+        and returns the task. It records exactly what `handle` would and raises what `handle` would. A
+        `handle` of the same fingerprint, while the task runs or once after it ended, waits for it instead
+        of calling again: it re-raises the task's exception, so a refused call parks as through `handle`,
+        and answers the call itself when the task was cancelled."""
+        fingerprint = row[1]
+        claim = self._inline.get(fingerprint)
+        if claim is None or claim.done():
+            self.reserve(fingerprint)
+            claim = self._inline[fingerprint]
+        task = asyncio.create_task(self._answer(row), name=f"inline:{fingerprint}")
+        self._tasks.add(task)
+
+        def settle(t: asyncio.Task) -> None:
+            self._tasks.discard(t)
+            if claim.done():
+                return
+            if t.cancelled():
+                claim.set_result(False)
+            elif t.exception() is not None:  # Retrieved here: the Invoker logs it, and `handle` re-raises it.
+                claim.set_exception(t.exception())
+                claim.add_done_callback(lambda c: c.exception())
+            else:
+                claim.set_result(True)
+
+        task.add_done_callback(settle)
+        return task
+
+    async def close(self) -> None:
+        """Cancels the inline answers still running and drops every reservation. Their calls stay open."""
+        running = list(self._tasks)
+        for t in running:
+            t.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        for fingerprint in list(self._inline):
+            self.release(fingerprint)
 
     async def handle(self, row: tuple) -> None:
         """Answers an `open_calls` row `(workflow, fingerprint, kind, request, code_version)`.
@@ -42,6 +107,18 @@ class Caller:
         open, when the call names a model version this runtime does not run (RuntimeError), when the endpoint
         refuses a tool request with a 4xx (EndpointError, which parks the call), and on registry lookup and
         database errors."""
+        claim = self._inline.get(row[1])
+        if claim is not None:
+            try:
+                answered = await asyncio.shield(claim)
+            finally:
+                if self._inline.get(row[1]) is claim:
+                    del self._inline[row[1]]
+            if answered:
+                return
+        await self._answer(row)
+
+    async def _answer(self, row: tuple) -> None:
         workflow, fingerprint, kind, request_text, _code_version = row
         request = wire.loads(request_text)
         for field in ("case", "scope", "key", "digest"):

@@ -6,9 +6,9 @@
 -- else of the case is due while one exists. A step or iteration: one that
 -- ended in the latest run, done or pending, of a settled case not finished,
 -- not sealed yet, whose reads made in it, and in the scopes under it not
--- sealed, are still current. An iteration also waits for the iteration
--- before it. The Sealer's recheck reads this view after writing its
--- reservation.
+-- sealed, are still current. The Sealer's recheck reads this view after
+-- writing its reservation, and seals an iteration only with or after the
+-- iteration before it (`input ->> 'prev'`).
 CREATE VIEW sealable AS
 SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at, '' AS scope
 FROM latest l
@@ -35,16 +35,14 @@ WHERE l.status IN ('done', 'pending')
                     AND NOT EXISTS (SELECT FROM seal_state s
                                     WHERE s.workflow = l.workflow AND s.case_id = l.case_id AND s.state = 'sealed'
                                       AND (rd.scope = s.scope
-                                           OR substr(rd.scope, 1, length(s.scope) + 1) = s.scope || '/')))
-  AND (d.val -> 'input' ->> 'prev' IS NULL
-       OR EXISTS (SELECT FROM seal_state p
-                  WHERE p.workflow = l.workflow AND p.case_id = l.case_id
-                    AND p.scope = d.val -> 'input' ->> 'prev' AND p.state = 'sealed'));
+                                           OR substr(rd.scope, 1, length(s.scope) + 1) = s.scope || '/')));
 
 CREATE INDEX sealable_run_id ON sealable (run_id);
 
 -- What the runtime's Sealer may try to seal: one sealable run per case and
--- scope, the newest, while that seal has no reservation.
+-- scope, the newest, while that seal has no reservation, and for an
+-- iteration once the iteration before it is sealed. The Sealer seals the
+-- sealable iterations after it in the same write.
 CREATE VIEW sealing AS
 SELECT DISTINCT ON (s.workflow, s.case_id, s.scope) s.workflow, s.case_id, s.run_id, s.output::text AS output,
        s.input::text AS input, s.scope
@@ -52,6 +50,10 @@ FROM sealable s
 WHERE NOT EXISTS (SELECT FROM seal_state x
                   WHERE x.workflow = s.workflow AND x.case_id = s.case_id AND x.scope = s.scope
                     AND x.state = 'reserved')
+  AND (s.scope = '' OR s.input ->> 'prev' IS NULL
+       OR EXISTS (SELECT FROM seal_state p
+                  WHERE p.workflow = s.workflow AND p.case_id = s.case_id
+                    AND p.scope = s.input ->> 'prev' AND p.state = 'sealed'))
 ORDER BY s.workflow, s.case_id, s.scope, s.at DESC, s.run_id;
 
 -- One row per case that needs a run, with one reason. An unsettled child case

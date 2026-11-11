@@ -4,12 +4,18 @@ One invocation holds one read transaction for all its rounds, so every value it 
 `read_at`. Materialize does not let reads and writes share a transaction, so the run is recorded afterwards
 in a separate write transaction. If an input changed in between, the recorded run is already rolled back and
 the case is simply due again.
+
+A run that waits only on tool or model calls it made for the first time is answered inline: the invoker
+records the run and its requests, answers the calls through the `Caller`, which records their results as it
+would for an `open_calls` row, and runs the case again at a fresh `read_at` without waiting for `due`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
+from collections import OrderedDict
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,8 +24,9 @@ import psycopg
 
 from mz_agents.protocol import wire
 from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke
-from mz_agents.protocol.keys import events_since_source, input_key, row_key, version_key
-from mz_agents.protocol.models import WorkflowDecl
+from mz_agents.protocol.keys import events_since_source, input_key, result_key, row_key, version_key
+from mz_agents.protocol.models import Call, WorkflowDecl
+from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.db import Database, Pool, logical_now
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.models import Model
@@ -27,6 +34,7 @@ from mz_agents.runtime.models import Model
 log = logging.getLogger("mz_agents.runtime")
 
 TIMER = "timer:"  # The seal scope prefix of a deadline, followed by its timed read key.
+CONTINUED_MEMORY = 4096  # Cases run inline again remembered, so a stale `due` row for one is checked first.
 
 
 class ProtocolViolation(Exception):
@@ -47,20 +55,33 @@ class _Snapshot:
         return Snapshot(values={k: wire.loads(v) for k, v in self.text.items()}, absent=sorted(self.absent))
 
 
+LOOKUP_CHUNK = 1000  # Values in one `IN` list.
+
+
+async def lookup(conn: psycopg.AsyncConnection, select: str, column: str, values: list[str]) -> list[tuple]:
+    """The rows of `select` whose `column` is one of `values`. A literal `IN` list is an index lookup
+    where `= ANY(array)` would build a dataflow for each query."""
+    rows: list[tuple] = []
+    for i in range(0, len(values), LOOKUP_CHUNK):
+        chunk = values[i:i + LOOKUP_CHUNK]
+        cur = await conn.execute(f"{select} WHERE {column} IN ({', '.join(['%s'] * len(chunk))})", chunk)
+        rows += await cur.fetchall()
+    return rows
+
+
 async def current_text(conn: psycopg.AsyncConnection, keys: list[str]) -> dict[str, str]:
     """The present values of `keys` in `current`, as text. An `events_since:` key that no run has read
     yet is not in `current`, so it is sliced from its `events:` key, as `current` will hold it once a run
     reads it."""
     found: dict[str, str] = {}
-    cur = await conn.execute("SELECT key, val::text FROM current WHERE key = ANY(%s::text[])", [keys])
-    for k, v in await cur.fetchall():
+    for k, v in await lookup(conn, "SELECT key, val::text FROM current", "key", keys):
         if v is not None:
             found[k] = v
     tails = {k: events_since_source(k) for k in keys if k not in found and k.startswith("events_since:")}
     if tails:
-        cur = await conn.execute("SELECT key, val::text FROM current WHERE key = ANY(%s::text[])",
-                                 [sorted({source for source, _ in tails.values()})])
-        events = {k: wire.loads(v) for k, v in await cur.fetchall() if v is not None}
+        rows = await lookup(conn, "SELECT key, val::text FROM current", "key",
+                            sorted({source for source, _ in tails.values()}))
+        events = {k: wire.loads(v) for k, v in rows if v is not None}
         for k, (source, start) in tails.items():
             rest = events.get(source, [])[start:]
             if rest:
@@ -82,10 +103,16 @@ class Invoker:
     `max_rounds` bounds the `needs` rounds of one read transaction, and `max_hold` (seconds) bounds how long
     one is held open. Hitting either restarts at a fresh `read_at`, keeping every key learned so far, for as
     long as each transaction learns a key the invocation did not know. `max_keys` bounds the distinct keys
-    one invocation may learn. `owner` names this runtime on the timer seals it writes."""
+    one invocation may learn. `owner` names this runtime on the timer seals it writes.
+
+    With a `caller`, one invocation answers up to `eager_calls` new calls inline, spending at most
+    `eager_seconds` on them, and runs the case again after each answer. 0 calls answers none inline.
+    Its connection pool must have more connections than invocations run at once, since an invocation
+    holds one while its inline calls record their results on others."""
 
     def __init__(self, db: Database, pool: Pool, registry: Registry, models: dict[str, Model], *,
-                 max_rounds: int = 8, max_hold: float = 5.0, max_keys: int = 10_000, owner: str = "") -> None:
+                 max_rounds: int = 8, max_hold: float = 5.0, max_keys: int = 10_000, owner: str = "",
+                 caller: Caller | None = None, eager_calls: int = 4, eager_seconds: float = 30.0) -> None:
         self.db = db
         self.owner = owner
         self.pool = pool
@@ -94,11 +121,40 @@ class Invoker:
         self.max_rounds = max_rounds
         self.max_hold = max_hold
         self.max_keys = max_keys
+        self.caller = caller
+        self.eager_calls = eager_calls if caller is not None else 0
+        self.eager_seconds = eager_seconds
+        self._cases: dict[tuple[str, str], tuple[asyncio.Lock, list[int]]] = {}  # Lock and handlers using it.
+        self._continued: OrderedDict[tuple[str, str], None] = OrderedDict()
 
     async def handle(self, row: tuple) -> None:
+        """Runs a `due` row `(workflow, case_id, reason)`. One case runs one invocation at a time in this
+        invoker. A row for a case another invocation was running, or that an invocation ran again inline,
+        may predate those runs, so the case runs only if `due` still lists it."""
         workflow, case_id, reason = row
-        async with self.pool.connection() as conn:
-            await self.invoke(conn, workflow, case_id, reason)
+        cell = (workflow, case_id)
+        lock, users = self._cases.setdefault(cell, (asyncio.Lock(), [0]))
+        users[0] += 1
+        stale = lock.locked() or cell in self._continued
+        self._continued.pop(cell, None)
+        try:
+            async with lock, self.pool.connection() as conn:
+                if stale:
+                    cur = await conn.execute("SELECT reason FROM due WHERE workflow = %s AND case_id = %s",
+                                             [workflow, case_id])
+                    still = await cur.fetchone()
+                    if still is None:
+                        return
+                    reason = still[0]
+                if await self.invoke(conn, workflow, case_id, reason):
+                    self._continued[cell] = None
+                    self._continued.move_to_end(cell)
+                    while len(self._continued) > CONTINUED_MEMORY:
+                        self._continued.popitem(last=False)
+        finally:
+            users[0] -= 1
+            if users[0] == 0:
+                del self._cases[cell]
 
     async def _fetch(self, conn: psycopg.AsyncConnection, snap: _Snapshot, keys: list[str]) -> None:
         """Adds the keys `snap` does not know yet, as present or absent."""
@@ -112,8 +168,40 @@ class Invoker:
             else:
                 snap.absent.add(k)
 
-    async def invoke(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str) -> None:
-        """Runs one case to a recorded run.
+    async def invoke(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str) -> bool:
+        """Runs one case to a recorded run, then, while that run waits only on calls it made for the first
+        time and the invocation's inline budget covers them, answers them inline and runs the case again.
+        Returns whether it ran the case again.
+
+        A call answered inline is recorded as the `Caller` records any call. When an inline call raises,
+        or the budget's time runs out before every call is answered, the invocation ends: a call still
+        running records its result when it ends, and one that raised stays open for the `Caller`. Errors
+        are those of `run`."""
+        started = time.monotonic()
+        calls_left = self.eager_calls
+        continued = False
+        while True:
+            budget = calls_left if time.monotonic() - started < self.eager_seconds else 0
+            res, calls = await self.run(conn, workflow, case_id, reason, budget)
+            if not calls:
+                return continued
+            calls_left -= len(calls)
+            tasks = [self.caller.answer_inline(c) for c in calls]
+            done, running = await asyncio.wait(tasks, timeout=self.eager_seconds - (time.monotonic() - started))
+            failed = [t for t in done if t.exception() is not None]
+            if running or failed:
+                for t in failed:
+                    log.warning("%s/%s: an inline call failed, leaving it open: %r", workflow, case_id,
+                                t.exception())
+                return continued
+            reason = f"read {res.suspended_on[0]}"
+            continued = True
+
+    async def run(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str,
+                  budget: int = 0) -> tuple[InvokeResponse, list[tuple]]:
+        """Runs one case to a recorded run. Returns the run's response and, when the run waits only on
+        model and tool calls it requested for the first time and there are at most `budget` of them, those
+        calls as `open_calls` rows, reserved with the `Caller` before the run commits.
 
         The warm snapshot holds the case's input keys, every key the previous run of the case read
         and the case's `version:` key, which picks the endpoint and is recorded as a read, so a rollout that
@@ -184,24 +272,35 @@ class Invoker:
 
                 existing: dict[str, Any] = {}
                 asked = [c.fingerprint for c in res.calls] + [a.fingerprint for a in res.approvals]
-                if asked:
-                    cur = await conn.execute(
-                        "SELECT DISTINCT ON (fingerprint) fingerprint, request::text FROM requests "
-                        "WHERE fingerprint = ANY(%s::text[]) ORDER BY fingerprint, at DESC", [asked])
-                    existing = {fp: wire.loads(request) for fp, request in await cur.fetchall()}
+                newest: dict[str, int] = {}
+                for fp, request, at in await lookup(conn, "SELECT fingerprint, request::text, at::text::bigint "
+                                                    "FROM requests", "fingerprint", asked):
+                    if at >= newest.get(fp, at):
+                        newest[fp], existing[fp] = at, wire.loads(request)
 
             problems = verify_invoke(endpoint.manifest, req, res)
             if problems:
                 raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
-            await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, [vkey])
+            calls = _new_calls(req, res, existing)
+            if len(calls) > budget:
+                calls = []
+            for c in calls:
+                self.caller.reserve(c[1])
+            try:
+                await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, [vkey])
+            except BaseException:
+                for c in calls:
+                    self.caller.release(c[1])
+                raise
             for entry in res.logs:
                 log.log(logging.getLevelName(entry.level.upper()), "%s/%s: %s %s", workflow, case_id,
                         entry.msg, entry.fields)
-            return
+            return res, calls
 
     async def _record(self, conn: psycopg.AsyncConnection, endpoint: EndpointClient, req: InvokeRequest,
                       res: InvokeResponse, snap: _Snapshot, version: int, prev_ready: dict[str, int],
-                      existing: dict[str, Any], timers: dict[str, int], extra_reads: list[str] = ()) -> None:
+                      existing: dict[str, Any], timers: dict[str, int],
+                      extra_reads: list[str] = ()) -> None:
         """Writes the run, its intents (the steps and iterations that ended in it among them), logs, moved
         deadlines and new requests in one transaction, stamped with the logical time read just before it. `existing`
         maps each request fingerprint already recorded to its newest request. A model or tool request is
@@ -233,10 +332,7 @@ class Invoker:
         new_requests: list[tuple[str, str, Any]] = []
         for c in res.calls:
             if c.fingerprint not in existing:
-                keyed = {} if c.key is None else {"key": c.key, "digest": c.digest}
-                scoped = {} if c.scope is None else {"scope": c.scope}
-                new_requests.append((c.fingerprint, c.kind,
-                                     {"case": req.case_id, **scoped, **c.request.model_dump(), **keyed}))
+                new_requests.append((c.fingerprint, c.kind, _call_request(req, c)))
         for a in res.approvals:
             request = {"case": req.case_id, "name": a.name, "queue": a.queue, "show": a.show,
                        "material": a.material, **({} if a.scope is None else {"scope": a.scope})}
@@ -290,3 +386,22 @@ class Invoker:
                 await conn.execute(f"INSERT INTO requests (workflow, fingerprint, kind, request, at, code_version) "
                                    f"VALUES {values}", params)
         log.debug("%s/%s v%d: %s", req.workflow, req.case_id, version, res.status)
+
+
+def _call_request(req: InvokeRequest, c: Call) -> dict[str, Any]:
+    """The `requests` row of a model or tool call."""
+    keyed = {} if c.key is None else {"key": c.key, "digest": c.digest}
+    scoped = {} if c.scope is None else {"scope": c.scope}
+    return {"case": req.case_id, **scoped, **c.request.model_dump(), **keyed}
+
+
+def _new_calls(req: InvokeRequest, res: InvokeResponse, existing: dict[str, Any]) -> list[tuple]:
+    """The `open_calls` rows of the calls a pending run waits on, when every key it waits on is the result
+    of a model or tool call it requests for the first time. Otherwise none."""
+    if res.status != "pending":
+        return []
+    calls = {result_key(c.fingerprint): c for c in res.calls if c.fingerprint not in existing}
+    if any(k not in calls for k in res.suspended_on):
+        return []
+    return [(req.workflow, c.fingerprint, c.kind, wire.dumps(_call_request(req, c)), req.code_version)
+            for c in (calls[k] for k in res.suspended_on)]

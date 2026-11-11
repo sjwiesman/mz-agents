@@ -5,7 +5,7 @@ Baseline: the Notion doc "Durable Workflows as SQL", vendored verbatim as
 unchanged into Materialize v26.47.0.
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status. All of D1–D18 are **done** in `src/mz_agents/runtime/sql/`
+change has a status. All of D1–D19 are **done** in `src/mz_agents/runtime/sql/`
 (tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
@@ -476,3 +476,67 @@ loop grows.
     scope with the same output and input, and the seal names that run. A run
     that re-ran the scope before its seal landed is the latest run by the time
     of the recheck, and would otherwise release the seal every page.
+
+### D19. Calls answered inside the invoke loop (done)
+
+A run that waits only on model and tool calls it asked for the first time
+does not wait for `open_calls` and `due`: its invocation answers them and runs
+the case again at once.
+
+- **When.** The response is `pending`, and every key in `suspended_on` is the
+  `result:` key of a model or tool call whose request the run wrote. A call
+  whose request an earlier run wrote is being answered elsewhere and is left to
+  `open_calls`. So is everything when a run also waits on an approval, a timer,
+  a child or a race.
+- **How.** The invoker reserves the calls with the `Caller`, records the run
+  and its requests as always, hands the calls to the `Caller` as `open_calls`
+  rows (`answer_inline`), and once every
+  answer is recorded starts a new read transaction at a fresh `read_at` with
+  reason `read result:<fp>`, which is the reason `due` would give. An
+  invocation answers at most `RuntimeConfig.eager_calls` calls (default 4) and
+  spends at most `eager_time` (default 30 s) on them. `eager_calls=0` turns it
+  off.
+- **Same records.** The `Caller` records an inline answer exactly as one from
+  `open_calls`: the request row the run wrote, a result row stamped when it
+  lands, the tool's Retry policy, and an error result that expires after
+  `error_retry`.
+- **Failures and crashes.** An answer still running when the time runs out
+  records its result when it ends. One that raises, such as a model version
+  this runtime does not run, leaves the call open, and the invocation ends. A
+  runtime that stops mid-call leaves the run pending on a call with a request
+  and no result, which `open_calls` lists, so the next runtime answers it.
+- **No double work.** `open_calls` may list an inline call between its request
+  and its result, even before the commit of the run that asks for it returns
+  to the invoker. The reservation is made before that commit, so the `Caller`
+  hands the row to the inline answer instead of calling again. It raises what
+  the inline answer raised, so a refused tool request parks as it would
+  through `open_calls`, and answers the call itself only when the inline answer
+  never ran. One invoker runs one invocation of a case at a
+  time, and a `due` row for a case it was running, or ran again inline, runs
+  the case only if `due` still lists it when read directly.
+- **Iterations sealed together.** `sealing` lists an iteration once the one
+  before it is sealed, and `sealable` no longer waits for it. The Sealer seals
+  the iteration and, in the same write, each iteration after it that the same
+  recheck finds sealable, following `input ->> 'prev'`.
+- **Index lookups.** The invoker reads `current` and `requests` with literal
+  `IN` lists, which Materialize answers from an index without building a
+  dataflow. `requests` has an index on `fingerprint`.
+- **Cost.** S6 at 200 pages took 95 s, against 133 s with every call answered
+  through `open_calls` (`baseline-phase16-3.json` and `baseline-phase16-2.json`
+  in `docs/reviews/2026-11-09-kernel-and-api/`). The target of a quarter of phase 8's
+  106 s, 26.5 s, is missed: a page answered inline still costs about 0.3 to
+  0.4 s on the emulator.
+  - A fresh read of `current` after the result landed, 50 to 110 ms, while
+    the engine's dataflows take in the write.
+  - A second round for the next call's absent `result:` key, about 20 ms.
+  - Reading the previous run, its intents and its timer seals, about 60 ms.
+  - Two commits, the run with its requests and then the result, 35 to 70 ms
+    each.
+  - About one commit in ten stalls for a second under the engine's load.
+  - Every fifth page waits for `open_calls` and `due`, once an invocation's
+    four calls are spent.
+
+  Reaching the target would take writing fewer runs or reading less freshly:
+  not recording the runs between inline answers, or answering from the
+  previous snapshot. Both give up run history or the one-`read_at` guarantee,
+  and neither is done.

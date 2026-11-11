@@ -824,9 +824,12 @@ appears.
    response is `needs` again. Round 3 sends it as `absent`. Response: `pending`,
    with `calls = [{7c1e, model, …}]` and a read of `result:7c1e`. The runtime
    records run v1.
-4. **`open_calls`** lists `7c1e`. The runtime calls the fake backend and inserts the
-   answer into `results`. `result:7c1e` now has a value, so run v1 is rolled back and
-   the case is due with reason `read result:7c1e`.
+4. **The call is answered inline.** Run v1 waits on nothing but `7c1e`, a call it
+   asked for the first time, so the invoker calls the fake backend itself and inserts
+   the answer into `results`. `result:7c1e` now has a value, so run v1 is rolled back,
+   and the invoker runs the case again at once with reason `read result:7c1e`. Had the
+   invocation stopped first, `open_calls` would have listed `7c1e`, and the runtime's
+   call loop would have answered it the same way.
 5. **The body re-runs from the top.** The classify call is a ledger hit. It reads
    payments and policy (two more rounds) and asks the model for a remedy, whose
    result is absent: `pending` with the decide call.
