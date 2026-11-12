@@ -165,6 +165,7 @@ A **key** names one readable value. The view `current` gives each key its value 
 | events not yet consumed | `events_since:<wf>/<case>/<name>/<n>` | application code | on each send |
 | its code version | `version:<wf>/<case>` | a rollout | when the case is moved |
 | what it may undo | `undoable:<wf>/<case>` | the gate | as its undoable effects confirm or are compensated |
+| an operator's decision | `decision:<effect_id>` | an operator, once | once, when the operator decides on an `unknown` effect |
 
 **Model and tool calls** are reads of `result:<fp>`. The fingerprint hashes the full request (model alias and version, messages, output schema, parameters, salt, or tool name, tool version and arguments) and the case. An unanswered call is also a request: the Caller sees it in the `open_calls` view and writes the answer to `results`. An answered call is a plain read, so memoization is what a keyed read is. A call made with `key=` is identified by that name instead, and its answer carries the request's digest, so a changed request under the same name raises `StepInputChangedError`. An error result expires after `RuntimeConfig.error_retry` (default 5 minutes), so a failed call opens again.
 
@@ -233,7 +234,7 @@ Four levels say how far a case is committed. Each is one condition added to the 
 
 A decided case stands, a case that stands is settled, and a settled case exists. The word *settled* names this level only. The *settle window* of Section 3.7 is a delay at the gate and is unrelated.
 
-**K4 Hold.** Nothing commits for a case that does not stand. A commit is an `attempting` row written for an idle effect or an idle undo, a request shown to a person, or an acceptance. Each commit is taken at a read of the level it needs, in a transaction strictly after the run was recorded. An undo also waits until every case that asked for its target, itself or through a child, and still exists, is decided. An effect declared in a sealed scope commits under the same rule as one declared in the body.
+**K4 Hold.** Nothing commits for a case that does not stand. A commit is an `attempting` row written for an idle effect or an idle undo, a request shown to a person, or an acceptance. Each commit is taken at a read of the level it needs, in a transaction strictly after the run was recorded. An undo also waits until every case that asked for its target, itself or through a child, and still exists, is decided. A case that asks for the undo itself, by the latest run it stands on, is left out of that wait (Section 3.8). An effect declared in a sealed scope commits under the same rule as one declared in the body.
 
 Three consequences shape how a body behaves.
 
@@ -276,7 +277,7 @@ Three facts qualify an `attempting` effect. It is **fresh** when this runtime pr
 | Not paused | `blocked_commits` | An operator can stop a class of writes |
 | Cleared by `hold_while` | `blocked_commits` | A circuit breaker that fails closed |
 | Under budget | `blocked_commits`, `over_budget` | Rate and value limits per action, as temporal filters that drain on their own |
-| For an undo: its target is admissible for undo | `undo_waits` | Section 3.8. This condition stands in for validity and conflict |
+| For an undo: its target is admissible for undo, or its owners ask for the undo | `undo_waits`, `asked_undo` | Section 3.8. This condition stands in for validity and conflict |
 
 The settle window is a stabilization delay. Inputs arrive asynchronously, and a decision made at `read_at` may be about to be rolled back by an input in flight. The write commits only after it has been declared for the whole window, with `ready_at` carried forward across re-runs that declare the same effect. It is a heuristic and carries no guarantee. An input that arrives after the commit still rolls the run back, and the consequence is compensation.
 
@@ -305,15 +306,17 @@ The settle window is a stabilization delay. Inputs arrive asynchronously, and a 
    | `retryable`, attempt left | a `retryable` row: the effect is `idle` | no row: the effect stays uncertain |
    | `retryable`, no attempt left | `failed` | `unknown` |
    | `permanent` | `failed` | `unknown` |
+   | `unknown`, attempt left | no row: the effect is uncertain | no row: the effect stays uncertain |
+   | `unknown`, no attempt left | `unknown` | `unknown` |
 
-   A refusal says nothing about an earlier request: it may come from a gateway that never reached the target's deduplication. So a refusal that follows an uncertain attempt never writes `failed` and never makes the effect idle.
-3. **Count and window.** `max_attempts` is the number of `attempting` rows after which a `retryable` refusal ends the effect. It counts over the whole life of the effect ID and never restarts. It is read only when a `retryable` refusal arrives, never before a request. The **window** bounds how long an uncertain effect is sent again. It opens at the first `attempting` row after the newest `retryable` row, and it is open while less than the action's `ttl` minus one request timeout has passed since. It is read only in the uncertain case of step 1. The idempotency class of an action is the length of its window: `Idempotent(ttl=)` has a window of `ttl`, and `NotIdempotent` has a window of 0, so an uncertain effect of a `NotIdempotent` action ends `unknown` at once.
+   A refusal says nothing about an earlier request: it may come from a gateway that never reached the target's deduplication. So a refusal that follows an uncertain attempt never writes `failed` and never makes the effect idle. The answer `unknown` says that this request may have written. It is what an action body answers when it raises `OutcomeUnknownError` or an exception it does not classify. It is not a refusal: it never writes `failed` or `retryable`, and the next request for the effect is the uncertain case of step 1. Unlike a lost response it reached the runtime, so it is read against `max_attempts`.
+3. **Count and window.** `max_attempts` is the number of `attempting` rows after which a `retryable` refusal ends the effect. It counts over the whole life of the effect ID and never restarts. It is read only when a `retryable` refusal or an `unknown` answer arrives, never before a request. The **window** bounds how long an uncertain effect is sent again. It opens at the first `attempting` row after the newest `retryable` row, and it is open while less than the action's `ttl` minus one request timeout has passed since. It is read only in the uncertain case of step 1. The idempotency class of an action is the length of its window: `Idempotent(ttl=)` has a window of `ttl`, and `NotIdempotent` has a window of 0, so an uncertain effect of a `NotIdempotent` action ends `unknown` at once.
 4. **Lock.** An effect holds its business key while its state is `attempting`, `confirmed`, `failed` or `unknown`. A `retryable` row gives the business key back, and so does the `confirmed` row of its undo. A `failed` or an `unknown` effect yields its business key to its reissue, and to no other effect, while a valid run declares that reissue. Only an `idle` effect is admissible, so a `failed` or an `unknown` effect is never sent again, whether or not it yielded.
 5. **One handler.** One handler works on a business key at a time, and each step reads the outbox state it acts on while it holds the in-process lock of the business key. The read of `admissible` and the `attempting` row that follows are one step of that handler. The gate writes no reservation row.
 
 **What the body sees.** `outcome:<effect_id>` carries the state, the result and the error. `await ctx.act(...)` returns the result of a `confirmed` effect, so the reference a booking returns is a value the body reads. It raises `EffectFailedError` for `failed`, `EffectUnknownError` for `unknown` and `EffectUndoneError` for `compensated`. It raises `EffectSupersededError` for an idle effect whose business key another version holds in a final state. A compensated effect is not idle, so it never runs again under its ID: a body that declares it without awaiting gets no error and no write.
 
-**Reissue.** A body that sees an effect fail decides whether its business key is used again. Passing the error as `reissue=` declares the effect under its next issue, which is a different effect ID and so a different idempotency key, and records which effect it reissues. The failed effect yields its business key to that reissue alone. No other version of the business key runs in its place, whatever a case wants and whatever an operator resolved. An `unknown` effect may have written, so its reissue is an operator's choice: the body declares the reissue only after it reads the operator's decision, and passes that decision with the error. The original stays `unknown`, and the two effects may both have written. A compensated effect holds no business key, and passing its `EffectUndoneError` as `reissue=` declares the effect anew.
+**Reissue.** A body that sees an effect fail decides whether its business key is used again. Passing the error as `reissue=` declares the effect under its next issue, which is a different effect ID and so a different idempotency key, and records which effect it reissues. The failed effect yields its business key to that reissue alone. No other version of the business key runs in its place, whatever a case wants and whatever an operator resolved. An `unknown` effect may have written, so what happens next is an operator's choice, and the choice is a key: `decision:<effect_id>`. The body reads it with `ctx.decision(error)`. With no decision the read is absent and the run is pending, like any wait. The operator writes one of three choices, once, with `Client.decide`. On `reissue` the body declares the reissue by passing the decision as `reissue=`, which takes a decision and not the `EffectUnknownError`, so no body reissues an `unknown` effect without the read. The original stays `unknown`, and the two effects may both have written. On `done` the operator found the write at the target, and the body goes on with the result the operator recorded. On `abandon` the body takes its failure path. In both, the effect stays `unknown`, keeps its business key, and is never undone. The gate reads no decision: it reads the valid declaration of the reissue. A compensated effect holds no business key, and passing its `EffectUndoneError` as `reissue=` declares the effect anew.
 
 **The unit of commit is the effect, not the run.** A run that declares a refund and an email has not declared an atomic write set. The email can commit while the refund waits on a budget, and a withdrawal between the two leaves one committed and one withdrawn. External systems offer no two-phase commit across a payment provider and a mail server.
 
@@ -329,6 +332,7 @@ The undo order and the undo wait read the stored table `declared`, which has one
 - An orphan **has an undo case** when it is `confirmed`, its action declares `undo=`, and no related orphan with a declared undo is in flight or was confirmed later.
 - The **askers** of an effect are the cases with an effect row in `declared` for it, and every case with a child row for an asker, to any depth.
 - An orphan is **admissible for undo** when it has an undo case and every asker that still exists is decided.
+- A case **asks for the undo** of an effect when it stands and its latest run declares that undo.
 
 The undo case is a case of the derived workflow `undo:<action>`, keyed by the effect ID, with input `{effect_id, args, result}`. Its body declares the undo action with `compensates=<effect_id>` and arguments `undo_args(args, result)`. The undo passes the gate like any effect, and its `admissible` reads "admissible for undo" of its target in place of validity and conflict. So an idle undo, before its first request or between two attempts, is not sent while a case owns its target again, while an asker is not decided, or out of the undo order. It is sent once the condition holds again. A clean `retryable` refusal of an undo is a `retryable` row and counts toward `max_attempts`, and an uncertain undo is sent again inside its window, like any effect.
 
@@ -336,7 +340,16 @@ An orphan behind a related orphan whose undo ended `failed` or `unknown` waits, 
 
 An orphan whose action declares no undo goes to the workflow's `@wf.revisit` handler, a derived `revisit:<wf>` case whose input lists the orphans. The handler is a full body with its own reads and effects, and it decides what "unwanted" means. An effect it declares with `compensates=` waits for the askers of its target like a derived undo. The handler may not declare the effect ID of an orphan it was given: the SDK raises `UsageError`. Without a handler, the orphan stays in the `orphans` view for an operator.
 
-`ctx.undo()` is the explicit form, for sagas. It reads `undoable:<wf>/<case>`, the confirmed effects with a declared undo that the case owns, those of the scopes it reaches included, newest confirmed first, and declares each undo in turn with `compensates=`. Its target is owned and is no orphan, so the conditions above do not apply: the undo is a declaration of the calling case and commits while that case stands. A compensated effect, awaited again, raises `EffectUndoneError`, a subclass of `EffectFailedError` that carries the original result. A saga whose `except EffectFailedError` calls `ctx.undo()` therefore reaches it again on every later run and finds nothing left.
+`ctx.undo()` is the explicit form, for sagas. It reads `undoable:<wf>/<case>`, the confirmed effects with a declared undo that the case owns, those of the scopes it reaches included, newest confirmed first. It declares the undo of the first with `compensates=` and awaits its outcome, so each run declares one undo and the next run reads the list again. The undo it declares is the effect an undo case would declare for the same target: the ID hashes the undo action, the target and the arguments, and no case. One effect, one business key and one set of outbox rows serve both forms, so a target is undone at most once.
+
+The target of an asked undo is owned, so it is no orphan, and the run that awaits the undo is pending, so its case is not decided. The undo therefore has a second way to be admissible. **Its owners ask for it** when all of the following hold.
+
+- The target is `confirmed`.
+- Every existing case that owns the target asks for the undo. Effects are shared, so a saga does not undo a booking that another case still owns: it waits until that case asks too or no longer owns it.
+- Every other asker that still exists is decided. A case that asks is left out of this wait. So is a parent that is an asker only through children that ask: such a child stands, so the parent's latest run declares it.
+- No effect with a declared undo that an asking case owns is `attempting` or was confirmed later than the target.
+
+The bar for the asking case is that it stands, and not that it is decided, because the undo is a declaration of its latest run like any effect, where the undo of an orphan is inferred from an omission. A run that is rolled back before the undo's `attempting` row withdraws the request at no cost. After that row the undo runs to its end. A compensated effect, awaited again, raises `EffectUndoneError`, a subclass of `EffectFailedError` that carries the original result. A saga whose `except EffectFailedError` calls `ctx.undo()` therefore reaches it again on every later run and finds nothing left. A body that wants the effect after all passes the error as `reissue=`. `ctx.undo()` undoes confirmed effects only: an owned effect that is `unknown` is left for an operator.
 
 ### 3.9 Acceptance and seals
 
@@ -435,7 +448,7 @@ async def send_email(args: Email, idempotency_key: str) -> None:
     await mail.send(args.customer_id, args.body)
 ```
 
-The action body classifies the outcome of each request. Returning is `ok`, and the return value is recorded with the confirmed effect. `RetryableError` and `PermanentError`, or a type listed in `permanent=`, are refusals: they say that this request did not write. `OutcomeUnknownError`, any other exception, a timeout and a transport failure are a lost response: the request may have written, and the effect is uncertain. The idempotency class is the length of the window in which an uncertain effect is sent again with the same idempotency key. `Idempotent(ttl=)` promises that the target deduplicates by idempotency key and replays the first result for at least `ttl` plus one request timeout. `NotIdempotent` promises nothing, and its window is 0. `Retry(max_attempts=)` bounds the requests of one effect ID over its whole life. An undo action is an action like any other and takes the same parameters. An undo with `max_attempts` of 1 leaves its target in place after one transient refusal.
+The action body classifies the outcome of each request. Returning is `ok`, and the return value is recorded with the confirmed effect. `RetryableError` and `PermanentError`, or a type listed in `permanent=`, are refusals: they say that this request did not write. `OutcomeUnknownError` and any other exception are the answer `unknown`, for every idempotency class: the request may have written, and the effect is uncertain. The SDK cannot do better, because it sees the body start and end and nothing of the requests the body sends. An author who knows that a failure wrote nothing says so: a body raises `PermanentError` for a failure in its own code before its first request. An effect whose body answers `unknown` is sent again with the same idempotency key inside its window, at most `max_attempts` times, and then ends `unknown`. It never ends `failed`. A timeout and a transport failure between the runtime and the endpoint are a lost response, which leaves the effect uncertain and is not counted. The idempotency class is the length of the window in which an uncertain effect is sent again with the same idempotency key. `Idempotent(ttl=)` promises that the target deduplicates by idempotency key and replays the first result for at least `ttl` plus one request timeout. `NotIdempotent` promises nothing, and its window is 0. `Retry(max_attempts=)` bounds the requests of one effect ID over its whole life. An undo action is an action like any other and takes the same parameters. An undo with `max_attempts` of 1 leaves its target in place after one transient refusal.
 
 ```python
 ENDPOINT = Endpoint([wf, fraud_review], actions=[refund, reverse, send_email], tools=[track],
@@ -515,7 +528,8 @@ Prompts are memo keys. A recorded model answer is read back only while its promp
 | `await ctx.model(prompt, output=T, key=)` | `T` | `result:<fp>`, and a request if unanswered |
 | `await ctx.tool(tool, *args, fresh_for=, timeout=)` | the tool's result | `result:<fp>`, or a `race:` key with a timeout |
 | `await ctx.approval(name, show=, material=, queue=, timeout=)` | a `Decision` | `result:<fp>`, or a `race:` key with a timeout |
-| `await ctx.act(action, args, timeout=, reissue=, decision=, compensates=)` | the action's result | `outcome:<id>`, and declares the effect. Unawaited, fire and forget |
+| `await ctx.act(action, args, timeout=, reissue=, compensates=)` | the action's result | `outcome:<id>`, and declares the effect. Unawaited, fire and forget |
+| `await ctx.decision(error)` | an `EffectDecision` | `decision:<id>` of the `unknown` effect |
 | `await ctx.step(fn, *args, key=, timeout=)` | the step's result | `sealed:` once sealed, else the step's own reads |
 | `await ctx.child(workflow, key, input, output=T, timeout=, retain=)` | the child's result | `result:case:`, and declares the child |
 | `async for it in ctx.each(name, items, init=)` | one iteration per item, with state | `checkpoint:` and the iterations after it |
@@ -525,7 +539,7 @@ Prompts are memo keys. A recorded model answer is read back only while its promp
 | `await ctx.sleep(duration, name=)`, `ctx.sleep_until(when, name=)` | `None` at the deadline | `after:`, with a fixed deadline |
 | `await ctx.signal(name, timeout=)` | the first event's payload | `events:`, or a `race:` key with a timeout |
 | `ctx.events(name)` | every payload sent under `name`, oldest first | `events:` |
-| `await ctx.undo()` | `None` once every undo confirmed | `undoable:`, and declares the undos |
+| `await ctx.undo()` | `None` once every undo confirmed | `undoable:`, and declares the undo of its newest entry |
 | `ctx.keep_open(duration, until=, name=)` | nothing | an `after:` timer |
 | `ctx.now`, `ctx.key`, `ctx.log(msg, **fields)` | `read_at` as a datetime, the case ID, a log row | |
 
@@ -533,20 +547,22 @@ Awaiting a `Pending` is what records its declaration and looks its key up. If th
 
 Errors are typed. `EffectFailedError`, `EffectUndoneError(EffectFailedError)`, `EffectUnknownError` and `EffectSupersededError` come from awaited effects. `ChildFailedError`, `ChildInputMismatchError` and `StepInputChangedError` come from identity checks. `ChildTimeoutError`, `ToolTimeoutError`, `SignalTimeoutError` and `EffectTimeoutError` come from deadlines, and a `ctx.step` timeout raises `ChildTimeoutError`.
 
-`reissue=` takes the error of the effect it reissues. For an `EffectFailedError` or an `EffectUndoneError` that is all. For an `EffectUnknownError` the call must also pass, as `decision=`, the operator's decision the body read: an approval answer or a row of a view. Without one the SDK raises `UsageError`.
+`reissue=` takes the error of the effect it reissues, an `EffectFailedError` or an `EffectUndoneError`. For an `unknown` effect it takes the operator's decision instead, and the SDK raises `UsageError` for an `EffectUnknownError` or for a decision whose choice is not `reissue`. `ctx.decision(error)` is a read of `decision:<effect_id>`. Until an operator decides, the run is pending on it.
 
 ```python
 try:
     receipt = await ctx.act(refund, args)
 except EffectUnknownError as e:
-    decision = await ctx.approval("reissue-refund", show=Doubt(effect_id=e.effect_id, order_id=args.order_id),
-                                  material=("effect_id",), queue="payments-ops")
-    if decision.outcome != "approved":
+    decision = await ctx.decision(e)           # pending until an operator decides
+    if decision.choice == "reissue":           # the refund may be paid twice
+        receipt = await ctx.act(refund, args, reissue=decision)
+    elif decision.choice == "done":            # the operator found the refund at the provider
+        receipt = decision.result_as(RefundReceipt)
+    else:                                      # "abandon"
         return Remedy(kind="escalate", rationale="the refund's outcome is unknown")
-    receipt = await ctx.act(refund, args, reissue=e, decision=decision)
 ```
 
-The operator who approves accepts that the refund may be paid twice.
+The operator who chooses `reissue` accepts that the refund may be paid twice. A body that does not catch `EffectUnknownError` fails its run, and the case holds what it owns.
 
 ### 4.4 A worked trace
 
@@ -582,7 +598,7 @@ Each is a workflow the SDK derives and lists in the manifest. `revisit:<wf>` is 
 
 ### 4.6 Applications, operators and tests
 
-Application code talks to the engine with SQL, wrapped by `Client`. `client.start(wf, key, input)` returns a `CaseHandle` with `result(timeout=)`, `send(name, payload)`, `cancel()` and `describe()`. `client.approvals(queue)` and `client.respond(request, outcome, approver=)` serve a reviewers' UI. `client.pause`, `client.resume` and `client.resolve_conflict` act on the gate. `client.rollout(wf, to, plan=True)` previews a code change (Section 5.9). Every write is a row that the runtime sees as soon as Materialize ingests it, and none of these calls waits for the workflow to react. The client sets `transaction_isolation = 'strict serializable'` on its connection.
+Application code talks to the engine with SQL, wrapped by `Client`. `client.start(wf, key, input)` returns a `CaseHandle` with `result(timeout=)`, `send(name, payload)`, `cancel()` and `describe()`. `client.approvals(queue)` and `client.respond(request, outcome, approver=)` serve a reviewers' UI. `client.pause`, `client.resume` and `client.resolve_conflict` act on the gate. `client.unknown_effects()` lists the effects that ended `unknown`, and `client.decide(effect_id, choice, by=, result=)` records the one decision of an effect as `reissue`, `done` or `abandon`. It refuses an effect that is not `unknown` and an effect that has a decision. `client.rollout(wf, to, plan=True)` previews a code change (Section 5.9). Every write is a row that the runtime sees as soon as Materialize ingests it, and none of these calls waits for the workflow to react. The client sets `transaction_isolation = 'strict serializable'` on its connection.
 
 `mz-agents why <workflow> <case>` prints what a case waits on, including the steps, iterations and children under it, the approvals it asks, the effects that wait at the gate with the first reason each waits, the effects it holds, the undos that run or wait for it, and the timer that ends a `keep_open`.
 
@@ -695,7 +711,7 @@ SELECT s.workflow, s.case_id
 FROM standing s JOIN base b ON b.workflow = s.workflow AND b.case_id = s.case_id AND b.run_id = s.run_id;
 ```
 
-`held_effects` lists the effects no case in `standing` names through its latest run, for body and sealed-scope effects alike. `undo_waits` lists the effects whose askers include an existing case that is not in `decided`. Askers are a positive recursion over the stored table `declared`, so the view adds no negation to the recursion of `cases`.
+`held_effects` lists the effects no case in `standing` names through its latest run, for body and sealed-scope effects alike. `undo_waits` lists the effects whose askers include an existing case that is not in `decided`. Askers are a positive recursion over the stored table `declared`, so the view adds no negation to the recursion of `cases`. `asked_undo` lists the confirmed effects whose owners ask for the undo, by the conditions of Section 3.8.
 
 **Scheduling.** `due` is the Invoker's work queue: an existing, unfinished case that never ran or whose latest run is in `rollback`, with the first changed key as its reason. `acceptable` is the Settler's queue: for scope `''`, the cases in `standing` and not in `decided` whose latest run is done, and for a step, iteration or choice, the scopes of settled cases whose reads are current, an iteration once the iteration before it is sealed.
 
@@ -709,7 +725,10 @@ JOIN effect_state s ON s.effect_id = c.effect_id AND s.state = 'idle'
 WHERE mz_now() >= c.ready_at
   AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = c.effect_id)
   AND NOT EXISTS (SELECT FROM blocked_commits b WHERE b.effect_id = c.effect_id)
-  AND NOT EXISTS (SELECT FROM undo_waits w WHERE w.effect_id = c.compensates)
+  AND (c.compensates IS NULL
+       OR EXISTS (SELECT FROM asked_undo a WHERE a.effect_id = c.compensates)
+       OR (EXISTS (SELECT FROM orphans o WHERE o.effect_id = c.compensates)
+           AND NOT EXISTS (SELECT FROM undo_waits w WHERE w.effect_id = c.compensates)))
   AND NOT EXISTS (SELECT FROM key_holders k
                   WHERE k.action = c.action AND k.key = c.key AND k.effect_id <> c.effect_id
                     AND NOT (k.state IN ('failed', 'unknown') AND c.reissue_of = k.effect_id));
@@ -784,7 +803,7 @@ The endpoint serves five routes. `GET /manifest` returns the declarations. `POST
 
 **Values and identity.** Values are JSON exactly as Materialize's `jsonb` renders them, with numbers parsed as arbitrary-precision decimals. Identities are hashes over canonical JSON (RFC 8785 [12]): `H(tag, doc)` is the first 32 hex characters of `sha256(JCS([tag, 1, doc]))`, where the tag separates kinds of identity and `1` is the protocol version. A conformance vector file lets an SDK in any language check its hashing.
 
-**Act.** `POST /act` carries the action, effect ID, idempotency key (equal to the effect ID), arguments and attempt number. The response is `ok` with a result, or an error classified `retryable`, `permanent` or `unknown`. An `unknown` error, a timeout and a transport failure are a lost response.
+**Act.** `POST /act` carries the action, effect ID, idempotency key (equal to the effect ID), arguments and attempt number. The response is `ok` with a result, or an error classified `retryable`, `permanent` or `unknown`. The gate writes each by the table of Section 3.7. A timeout and a transport failure are a lost response.
 
 ### 5.7 Recovery
 
@@ -828,11 +847,11 @@ The guarantees below are properties of the execution model of Section 3, under t
 | H2 | At most one runtime process runs against an engine schema. A restarted runtime starts after the one before it has stopped. Nothing in the system enforces this: whoever supervises the runtime must. |
 | H3 | A body is a function of its snapshot, `ctx.now` and the code version. It does no I/O outside `ctx`, reads no other clock and uses no randomness. The SDK enforces what it can and documents the rest. |
 | H4 | A tool may be called more than once. |
-| H5 | An action body classifies the outcome of a request honestly. `ok` means the write happened. `retryable` and `permanent` mean that this request did not write. A lost response means either. A refusal says nothing about an earlier request for the same effect: a target, or a gateway in front of it, may refuse a request for an effect it already wrote. The target of an action with a window deduplicates by idempotency key, and replays the first result, for at least `ttl` plus one request timeout. |
+| H5 | An action body classifies the outcome of a request honestly. `ok` means the write happened. `retryable` and `permanent` mean that this request did not write. `unknown` means either, and an exception the body does not classify is `unknown`. A lost response, where no answer reaches the runtime, also means either. A refusal says nothing about an earlier request for the same effect: a target, or a gateway in front of it, may refuse a request for an effect it already wrote. The target of an action with a window deduplicates by idempotency key, and replays the first result, for at least `ttl` plus one request timeout. |
 | H6 | Rows of one table that a view orders by `at` carry stamps in commit order. This holds because one runtime writes them and a write commits after every time already read. |
 | H7 | No handler case, undo case or descendant of one declares an effect that can be an orphan, and child nesting is acyclic. The SDK enforces the first for revisit handlers. The `cases` view fails with an error at a recursion limit otherwise. |
 | H8 | For liveness only: every runtime loop that has work takes its next step, a dead runtime restarts, the endpoint answers, the world's rows reach Materialize, and inputs change finitely often. |
-| H9 | A body declares the reissue of an `unknown` effect only after it reads an operator's decision to reissue that effect. The decision is never taken back. |
+| H9 | A body declares the reissue of an `unknown` effect only after it reads an operator's decision to reissue that effect. An effect has at most one decision, written while it is `unknown` and never taken back. The SDK enforces the first, because `reissue=` takes the decision, and `Client.decide` the second. |
 
 ### 6.2 Guarantees
 
@@ -849,23 +868,24 @@ Each guarantee carries the number of the property in `formal/MODEL.md` that stat
 
 - If an effect is an orphan and an existing case declared it, a run of that case that was valid omits it, and so does every later run (O2). A child that was declared and has stopped existing was dropped by a run of its parent that was valid, and by every later run (O3). So a run that was never valid withdraws nothing.
 - An `attempting` row is written for an idle effect only if the newest run of a settled case names it, is valid and did not fail (O4). This covers the first request and every retry after a clean refusal.
-- An `attempting` row is written for an idle undo only if every case that asked for its target, itself or through a child, and still exists, is decided (O5).
+- An `attempting` row is written for an idle undo only if every case that asked for its target, itself or through a child, and still exists, is decided. A case does not count when its newest run names the undo, is valid and did not fail, and the case is settled. A parent does not count when it is an asker only through such cases (O5).
+- An `attempting` row is written for an idle undo while an existing case owns its target only if the newest run of every such case names the undo, is valid and did not fail, and the case is settled. So an undo is never sent for an effect another case still owns, and never on the word of a run that was rolled back before the row (O6).
 - The levels nest (X1), and the base of a case only moves to a newer run (X2).
 
 **The gate.** Every property holds for effects and undos alike. An `unknown` effect is *replaced* once its reissue is not idle.
 
 - A write happens at a target only for an effect that is not idle and has an `attempting` row (G1). The write of an effect with a window of 0 happens at most once (G2). The write of an effect with a window happens at most once, under H5 (G3).
 - At most one effect of a business key is `attempting`, `confirmed` or `unknown`, not counting a replaced effect. No effect gets an `attempting` row while another effect of its business key is idle between two attempts, valid and without a conflict (G4). Of the effects of one business key, at most one is written and not compensated, not counting a replaced effect (G5).
-- A `confirmed` or `compensated` effect was written, and a `failed` effect was not, against a target that may refuse a request for an effect it already wrote (G6). An effect is `unknown` only after an attempt whose outcome the runtime did not see as clean (G8). An effect with a window is final only after a request for it was sent, or its window closed (G9).
+- A `confirmed` or `compensated` effect was written, and a `failed` effect was not, against a target that may refuse a request for an effect it already wrote and an action body that answers `unknown` after a write (G6). An effect is `unknown` only after an attempt whose outcome the runtime did not see as clean (G8). An `unknown` answer with no attempt left ends the effect `unknown` (G16). An effect with a window is final only after a request for it was sent, or its window closed (G9).
 - A `confirmed`, `failed` or `unknown` row never changes, and a compensated effect stays compensated (G7). A `failed` or an `unknown` effect is never admissible or sent again, whether or not it yielded its business key to a reissue (G12).
 - No request is sent for an effect that the runtime knows did not write and that is not admissible. For an undo, no retry is sent after its target is owned again or an asker stopped being decided (G10).
 - An `attempting` row is written for an idle effect only if no existing case wants another version of its business key that is idle, or an operator chose it (G11).
-- A request starts for an effect while another effect of its business key is `failed` only if it is the reissue of that effect, and no conflict resolution opens the business key to another version (G15). A request starts for an effect while another effect of its business key is `unknown` only if it is the reissue of that effect and an operator chose the reissue (G13).
+- A request starts for an effect while another effect of its business key is `failed` only if it is the reissue of that effect, and no conflict resolution opens the business key to another version (G15). A request starts for an effect while another effect of its business key is `unknown` only if it is the reissue of that effect and the operator's decision is `reissue` (G13).
 - A clean `retryable` refusal with an attempt left never ends an effect or an undo `failed` (G14).
 
 **Compensation and maintenance.**
 
-- An `attempting` row is written for an idle undo only if no orphan that one case declared with its target is in flight or was confirmed later (U1).
+- An `attempting` row is written for an idle undo of a target no case owns only if no orphan that one case declared with its target is in flight or was confirmed later. For a target a case owns, only if no effect with an undo that a case asking for the undo owns is in flight or was confirmed later (U1).
 - Only a confirmed effect is undone. Its target is compensated exactly when the undo is confirmed, and the undo writes at most once (U2).
 - Deleting a stale run changes no relation of Section 3 (M1).
 - Under H7 the recursion of `cases` has one fixpoint, reached in a number of rounds bounded by the nesting depth (R1).
@@ -878,8 +898,9 @@ Each guarantee carries the number of the property in `formal/MODEL.md` that stat
 - No effect and no undo stays `attempting`, and none stays admissible between two attempts (L4).
 - An idle effect that is valid, has no conflict, and whose business key is free or held only by the `failed` or `unknown` effect it reissues, is attempted (L5).
 - An orphan with an undo whose askers are decided is compensated, unless its undo ended `failed` or `unknown` (L6).
+- An undo reaches a final state when every case that owns its target stands on a run that names the undo, every other asker is decided, and the target is next in the undo order. So a run that awaits `ctx.undo()` does not stay pending on it (L7).
 
-L5 and L6 state exactly what is attempted and undone. They promise nothing for an effect that is held, contended or blocked, or for an undo whose asker is not decided (Section 6.4).
+L5, L6 and L7 state exactly what is attempted and undone. They promise nothing for an effect that is held, contended or blocked, for an undo whose asker is not decided, or for an asked undo whose target another case owns (Section 6.4).
 
 **Contracts outside the model.** The following are contracts of the SDK and the protocol. The model takes them as given and checks none of them. The same invocation request produces the same response, and a round that reports `needs` records nothing. Equal (action, business key, arguments, issue) from any number of cases is one effect ID. An approval answer counts only for the material fields hashed into its fingerprint. A conforming SDK keeps the deadline of a named sleep, a timeout and a `keep_open` duration as the first run fixed it. The runtime does not check a deadline an endpoint reports.
 
@@ -887,36 +908,40 @@ L5 and L6 state exactly what is attempted and undone. They promise nothing for a
 
 Two artifacts check the model. Both are transcribed from the rules by hand.
 
-**One TLA+ specification, checked by TLC.** `formal/spec/Model.tla` [33, 34] states the dynamic rules as one transition system: input changes, invocations that snapshot and record later, revalidation and rollback, acceptance with the case seal and a step seal through one Settler handler per case, ownership with withdrawal and hold across a parent and a child, the gate with its two steps, business keys, conflicts and an operator's resolution, attempts with refusals, lost responses, retries and the window for effects and undos alike, both reissues, undo with its wait, its order and its retries, maintenance as a deletion, and crash and restart. The spec has two cases, a root and one child, and four effects, three on one business key and one on its own. A scenario config sets what each body declares for each input value. Every config runs the one spec with every rule on.
+**One TLA+ specification, checked by TLC.** `formal/spec/Model.tla` [33, 34] states the dynamic rules as one transition system: input changes, invocations that snapshot and record later, revalidation and rollback, acceptance with the case seal and a step seal through one Settler handler per case, ownership with withdrawal and hold across a parent and a child, the gate with its two steps, business keys, conflicts and an operator's resolution, attempts with refusals, `unknown` answers, lost responses, retries and the window for effects and undos alike, the reissue of a failed effect, an operator's decision on an `unknown` effect with its three choices, undo with its wait, its order and its retries for an orphan and for a target its owners ask to undo, maintenance as a deletion, and crash and restart. The spec has two cases, a root and one child, and four effects, three on one business key and one on its own. A scenario config sets what each body declares for each input value. Every config runs the one spec with every rule on.
 
-TLC checks 41 properties in one run: the 30 invariants and 5 action properties of Section 6.2 for safety, and the 6 liveness properties. Weak fairness is assumed for each loop and for the restart. Input changes, window expiry, crashes, lost responses, operator resolutions and maintenance are not fair and stop at their bounds. Every config allows 3 runs per case, except `Deep` with 4.
+TLC checks 44 properties in one run: the 32 invariants and 5 action properties of Section 6.2 for safety, and the 7 liveness properties. Weak fairness is assumed for each loop and for the restart. Input changes, window expiry, crashes, lost responses, `unknown` answers, operator resolutions, operator decisions and maintenance are not fair and stop at their bounds. Every config allows 3 runs per case, except `Deep` with 4.
 
 | Config | It exercises | Input changes | Crashes | Properties | Distinct states |
 |---|---|---|---|---|---|
-| `Tree` | conflict, withdrawal, undo, a failed effect that keeps its business key, a child dropped and declared again | 2 | 1 | all 41 | 140,614 |
-| `Await` | pending and failed runs, outcome keys, both reissues | 2 | 1 | all 41 | 458,904 |
-| `Order` | the undo order, acceptances that are not case seals | 2 | 1 | all 41 | 335,680 |
-| `Step` | the step seal, the case seal, acceptance | 3 | 1 | all 41 | 300,498 |
-| `Pend` | a child settled by a pending parent | 2 | 1 | all 41 | 645,401 |
-| `Operator` | `Tree` with an operator's resolution and an undo refused until it fails | 2 | 0 | all 41 | 144,990 |
-| `Reissue` | a business key yielded to the reissue alone | 1 | 1 | all 41 | 169,180 |
-| `Deep` | `Tree` with more input changes, runs and crashes | 3 | 2 | safety 35 | 1,665,472 |
-| `Stale` | `Tree` where an invocation may start for a case that is not due | 2 | 0 | safety 35 | 632,348 |
-| `Full` | every feature at once | 2 | 0 | safety 35 | 156,153 |
+| `Tree` | conflict, withdrawal, undo, a failed effect that keeps its business key, a child dropped and declared again | 2 | 1 | all 44 | 141,518 |
+| `Await` | pending and failed runs, outcome keys, both reissues, the three choices of an operator's decision | 2 | 1 | all 44 | 507,654 |
+| `Order` | the undo order, acceptances that are not case seals | 2 | 1 | all 44 | 335,680 |
+| `Step` | the step seal, the case seal, acceptance | 3 | 1 | all 44 | 303,242 |
+| `Pend` | a child settled by a pending parent | 2 | 1 | all 44 | 657,801 |
+| `Operator` | `Tree` with an operator's resolution and an undo refused until it fails | 2 | 0 | all 44 | 144,990 |
+| `Reissue` | a business key yielded to the reissue alone | 1 | 1 | all 44 | 190,956 |
+| `Saga` | a child saga that awaits `ctx.undo()`, an effect its parent also owns, the order behind an effect in flight | 2 | 0 | all 44 | 256,592 |
+| `SagaRoot` | a root saga, and the wait for another asker that is undecided | 3 | 0 | all 44 | 124,090 |
+| `SagaPend` | a saga that ends while its parent stays pending | 0 | 0 | all 44 | 1,800 |
+| `Deep` | `Tree` with more input changes, runs and crashes | 3 | 2 | safety 37 | 1,693,588 |
+| `Stale` | `Tree` where an invocation may start for a case that is not due | 2 | 0 | safety 37 | 632,348 |
+| `Full` | every feature at once but the saga | 2 | 0 | safety 37 | 156,153 |
+| `SagaCrash` | `Saga` with a crash, a lost response and an `unknown` answer | 2 | 1 | safety 37 | 4,458,643 |
 
-Every result is "holds". `max_attempts` is 2, except 1 in `Full`. Lost responses are bounded at 1, and at 0 in `Order`, `Stale` and `Full`. The runs used TLC 2.19 on 16 cores, and the longest, `Pend`, took 394 seconds.
+Every result is "holds". `max_attempts` is 2, except 1 in `Full`. Lost responses and `unknown` answers are bounded at 1 together, and at 0 in `Order`, `Stale`, `Full` and the three saga configs checked for liveness. The runs used TLC 2.19 on 12 cores, and the longest, `SagaCrash`, took 920 seconds.
 
-**Mutations show that each rule is needed.** 34 mutation configs each switch one rule off on the scenario where it matters. Each must violate a named property, and each does. Examples: with acceptance written at the record, or read as a view over the valid runs, a run that was never valid withdraws (`Mut_A2`, `Mut_A2V`, property O2). With the undo wait off, or reduced to cases that stand, or without the parents of a declarer, an undo runs while an asker is undecided (`Mut_C1`, `Mut_L2`, `Mut_C3`, property O5). With the count read before an uncertain effect is sent again, an effect with a window ends without a request (`Mut_F3`, property G9). With a refusal after an uncertain attempt ending `failed`, a `failed` effect wrote (`Mut_U`, property G6). With the window off, an effect with a window of 0 writes twice (`Mut_W`, property G2). With maintenance free to delete the run a scope seal names, a seal changes (`Mut_M2`, property S1). Three mutations violate a liveness property: an admission that needs `decided` and not `stands`, and a `failed` or an `unknown` effect that does not yield to its reissue, each leave an entitled effect unattempted (`Mut_L1`, `Mut_F1`, `Mut_F8`, property L5).
+**Mutations show that each rule is needed.** 44 mutation configs each switch one rule off on the scenario where it matters. Each must violate a named property, and each does. Examples: with acceptance written at the record, or read as a view over the valid runs, a run that was never valid withdraws (`Mut_A2`, `Mut_A2V`, property O2). With the undo wait off, or reduced to cases that stand, or without the parents of a declarer, an undo runs while an asker is undecided (`Mut_C1`, `Mut_L2`, `Mut_C3`, property O5). With the count read before an uncertain effect is sent again, an effect with a window ends without a request (`Mut_F3`, property G9). With a refusal after an uncertain attempt ending `failed`, a `failed` effect wrote (`Mut_U`, property G6). With the window off, an effect with a window of 0 writes twice (`Mut_W`, property G2). With maintenance free to delete the run a scope seal names, a seal changes (`Mut_M2`, property S1). With an `unknown` answer read as a `retryable` refusal, an effect that wrote is idle (`Mut_UK`, property G1). With a body that reissues an `unknown` effect without the decision, a request starts that no operator chose (`Mut_H9`, property G13). With an undo sent on the word of one owner, or of a run that no longer stands, an undo starts for an effect a case owns and did not ask to undo (`Mut_E3`, `Mut_E4`, property O6). Six mutations violate a liveness property. An admission that needs `decided` and not `stands`, and a `failed` or an `unknown` effect that does not yield to its reissue, each leave an entitled effect unattempted (`Mut_L1`, `Mut_F1`, `Mut_F8`, property L5). Without the rule for an asked undo, with the wait of an orphan applied to the case that asks, or with the parent of that case waited for, a saga that awaits `ctx.undo()` stays pending for good (`Mut_E0`, `Mut_E1`, `Mut_E2`, property L7).
 
-**Witnesses show that the properties are not vacuous.** 59 witnesses each name a behavior a config must reach, and TLC finds a trace for each. They include a compensated effect, two compensated effects, an undo that waits, a held confirmed effect, a `failed` effect that keeps its business key from a valid version, a reissue of a failed and of an `unknown` effect, an effect and its reissue that both wrote, a step sealed for a run whose body is rolled back and never accepted, a finished child that its parent dropped with its effect still confirmed, and a case that stands on a pending run and is not decided.
+**Witnesses show that the properties are not vacuous.** 82 witnesses each name a behavior a config must reach, and TLC finds a trace for each. They include a compensated effect, two compensated effects, an undo that waits, a held confirmed effect, a `failed` effect that keeps its business key from a valid version, a reissue of a failed and of an `unknown` effect, an effect and its reissue that both wrote, a step sealed for a run whose body is rolled back and never accepted, a finished child that its parent dropped with its effect still confirmed, a case that stands on a pending run and is not decided, a saga finished after its undo, an asked undo that waits because another case owns its target, one undo effect asked for by a case and then sent for the target as an orphan, a run that waits for an operator's decision, and a case finished on the decision `done`.
 
-**Lean proofs of the rules that do not depend on time.** `formal/lean/Model.lean` [35] defines the relations of Section 3 over one state and proves 57 theorems in Lean 4.31.0 with no `sorry` and no axiom beyond the three of Lean core. They hold for every state of the Lean model and not only for bounded instances. They cover the nesting of the levels, ownership of a finished case, the invisibility of a run recorded after a case seal, the undo wait over `declared` for declarers and parents at any depth, the undo order, maintenance, the conflict rule, the lock with the reissue exception, the attempt step as a function of the outbox state, the answer table for all inputs, and the convergence of `cases` under H7. Three rules are proved in Lean and not checked by TLC: the `on_conflict="first"` policy, because the spec has no clock, the hold of an effect declared in a sealed scope, because the spec has no such effect, and the convergence of the recursion.
+**Lean proofs of the rules that do not depend on time.** `formal/lean/Model.lean` [35] defines the relations of Section 3 over one state and proves 73 theorems in Lean 4.31.0 with no `sorry` and no axiom beyond the three of Lean core. They hold for every state of the Lean model and not only for bounded instances. They cover the nesting of the levels, ownership of a finished case, the invisibility of a run recorded after a case seal, the undo wait over `declared` for declarers and parents at any depth, the undo order, maintenance, the conflict rule, the lock with the reissue exception, the attempt step as a function of the outbox state, the answer table for all inputs with the answer `unknown`, the rule for an asked undo with its wait, and the read of an operator's decision, and the convergence of `cases` under H7. Three rules are proved in Lean and not checked by TLC: the `on_conflict="first"` policy, because the spec has no clock, the hold of an effect declared in a sealed scope, because the spec has no such effect, and the convergence of the recursion.
 
 **Limits.** These are the limits of the evidence.
 
 - The model checks are bounded. They cover two cases, one child, nesting depth one, one step, at most four runs per case and the bounds of the table. A violation that needs a larger instance is not excluded.
 - The spec has no clock. The settle window, timers, budgets, pauses, checks and the `first` policy are not in it. Each only removes admissions.
-- The spec does not model loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and model calls (an answer is an input change), revisit handlers, `ctx.undo()`, or a child's result read by its parent. No property of Section 6.2 is checked for these features.
+- The spec does not model loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and model calls (an answer is an input change), revisit handlers, a body that passes `compensates=` without `ctx.undo()`, or a child's result read by its parent. A parent that awaits its child is stood in for by a parent that stays pending on an effect of its own. No property of Section 6.2 is checked for these features.
 - One statement is one step. The spec builds the gate's one-handler rule into its steps and does not model a second task that acts on a stale row.
 - Two facts about reachable states are checked by TLC alone: an accepted run is done, and acceptances are written in run-number order. The retention of the run a scope seal names is also TLC's alone.
 - The spec and the Lean file are transcriptions by hand. Nothing ties either to the SQL views or to the Python runtime. The refinement map in `formal/MODEL.md` names, per rule, the tables, views and loops that implement it. Validating recorded traces of the insert-only tables against the spec [38] would narrow this gap and has not been done.
@@ -926,10 +951,12 @@ The accurate summary is: model-checked at small bounds, and proved for a hand-wr
 
 ### 6.4 What is not guaranteed
 
-- **The residue after a read.** An `attempting` row and an acceptance each stand on a read. A change committed after the read does not stop the write that follows, and a change after an `attempting` row does not stop its request. An undo whose request started before a case owns its target again runs to its end.
+- **The residue after a read.** An `attempting` row and an acceptance each stand on a read. A change committed after the read does not stop the write that follows, and a change after an `attempting` row does not stop its request. An undo whose request started before a case owns its target again runs to its end. So does an undo a case asked for whose request started before the run that asked was rolled back.
 - **A re-run between the acceptance of an ending run and the end of its case.** They are one row. A run that asked to end and passed its recheck finishes its case, also when an input changes between the recheck and the write.
 - **First through the gate.** A version that does not exist yet cannot contend. Of two versions declared at different times, the first to get its `attempting` row takes the business key.
 - **Liveness under hold.** A case that stays pending, failed or rolled back keeps what it holds, keeps a contended business key contended, and keeps the undos of what it asked for waiting. This includes a case that waits on an approval unrelated to the effect, and a parent of a child that was dropped.
+- **A saga under a shared effect.** `ctx.undo()` waits while another case owns the target, while another asker is undecided, and behind a newer effect of its case that is in flight.
+- **What `ctx.undo()` leaves in place.** It undoes confirmed effects. An owned effect that is `unknown`, also one an operator took as `done`, is not undone. An effect declared without an await that confirms after the case finished is not undone either.
 - **A business key after a failure.** A `failed` effect keeps its business key for good against every version but its reissue. A case that wants another version of the business key declares it as the reissue, or uses another business key.
 - **One write per business key after the reissue of an `unknown` effect.** The effect and its reissue may both have written. The operator who decides the reissue accepts that.
 - **An undo that ends `failed` or `unknown`.** Its target stays `confirmed` and keeps its business key. An `unknown` undo may have written, so the target may be undone at its system while the outbox says `confirmed`. An operator decides from `stuck_compensations`.
@@ -959,13 +986,13 @@ This paper reports no performance measurements. The costs below follow from the 
 
 **Acceptance is a step of its own.** A done run withdraws nothing until the Settler accepts it, which is one more recheck and one more write per done run. A run that executed a step afresh while another run's execution of that step was sealed re-runs once, also when the two agree.
 
-**Liveness under hold.** Holding is safe and it is not free. A case that stays pending, failed or rolled back keeps every effect it holds from being undone and keeps a contended business key contended. An undo waits until every case that asked for its target is decided. A case that withdrew an effect and then waits four hours on an approval that has nothing to do with the effect keeps the reversal of that effect waiting for four hours. While a parent is pending or rolled back, no effect that a child it dropped committed is undone. With the weaker bar, a case that merely stands, every other property of Section 6.2 holds at the bounds of three of the scenario configs, so this cost is the cost of the one guarantee that no undo runs for a case that has not decided.
+**Liveness under hold.** Holding is safe and it is not free. A case that stays pending, failed or rolled back keeps every effect it holds from being undone and keeps a contended business key contended. An undo waits until every case that asked for its target is decided. A case that withdrew an effect and then waits four hours on an approval that has nothing to do with the effect keeps the reversal of that effect waiting for four hours. While a parent is pending or rolled back, no effect that a child it dropped committed is undone. A saga that calls `ctx.undo()` is not held by its own pending run, and it waits while another case owns the effect. With the weaker bar, a case that merely stands, every other property of Section 6.2 holds at the bounds of three of the scenario configs, so this cost is the cost of the one guarantee that no undo runs for a case that has not decided.
 
 **A failed effect keeps its business key.** A `failed` effect did not write, and no property about writes needs its lock. The hold is a decision about what an author sees after a failure: the body that awaits the effect sees `failed` and decides, by `reissue=`, whether the business key is used again. Until it does, no other version of the business key runs, and a conflict resolution does not change that.
 
 **The attempt budget lasts an effect's whole life.** `max_attempts` counts every `attempting` row of an effect ID and never restarts. An effect that was refused, dropped and declared again continues its count. A fresh budget needs another effect ID, which a reissue provides.
 
-**Uncertainty ends at an operator.** An uncertain effect is sent again only while its window is open, and the window closes one request timeout before the target's `ttl`. A `NotIdempotent` effect whose runtime crashed between the `attempting` row and the request ends `unknown` without having been sent. An undo that ends `failed` or `unknown` is not started again. Each of these needs a person.
+**Uncertainty ends at an operator.** An uncertain effect is sent again only while its window is open, and the window closes one request timeout before the target's `ttl`. A `NotIdempotent` effect whose runtime crashed between the `attempting` row and the request ends `unknown` without having been sent. An undo that ends `failed` or `unknown` is not started again. An action body that raises an exception it does not classify ends its effect `unknown`, also when the exception was a bug raised before any request, because nothing but the body's own classification tells the two apart. Each of these needs a person, and a case that awaits an `unknown` effect waits on `ctx.decision` until that person decides.
 
 **Retention.** Maintenance keeps the owning runs of every case, so a case whose latest run stays pending keeps every run since its base. It keeps every run a scope seal names, because the seal's output is read from that run: a loop of n sealed iterations keeps up to n runs until the case is archived. Each iteration's record stores the loop state, so a loop that accumulates, such as a transcript, stores bytes quadratic in its length. Rows of `declared` and `accepted` live until their case is archived. Each confirmed effect keeps one retired outbox row for as long as the engine runs.
 

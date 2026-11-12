@@ -10,9 +10,10 @@ SAFETY="TypeOK CaseSealOwns SealedEffectsKept SealedRunIsLive NoLateOwner StepSe
 SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldCommit NoUndoWhileUndecided
 AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive RetryKeepsKey OneWritePerKey
 OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
-UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest"
+UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest
+NoUnaskedUndo UnknownIsCounted"
 ACTION="SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
-LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone"
+LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds"
 
 cfg() {
     name=$1; spec=$2; over=$3; props=$4
@@ -24,6 +25,7 @@ cfg() {
                  'NonIdem = {"f"}' 'HasUndo = {"f", "e", "e2"}' 'FlipKeys = {}' \
                  'StaleDispatch = FALSE' 'MaxFlips = 2' 'MaxRuns = 3' 'MaxCrashes = 1' \
                  'MaxAttempts = 2' 'MaxLost = 1' 'MaxUndoFails = 0' 'MaxResolves = 0' 'MaxPermits = 0' \
+                 'Choices = {"reissue", "done", "abandon"}' 'Saga = {}' 'UndoVals = {}' \
                  'Off = {}'; do
             key=${d%% =*}
             val=$(printf '%s\n' "$over" | sed -n "s/^ *$key = //p" | tail -1)
@@ -108,6 +110,48 @@ FlipKeys = {"x", "y", "z"}
 MaxUndoFails = 1
 MaxResolves = 1'
 
+# The child is a saga. With z at 0 it declares "e2" and "e" and awaits "e".
+# When "e" fails it calls `ctx.undo()`. With z at 1 its whole body is
+# `ctx.undo()`. The parent declares "e2" as well once x is 1.
+SAGA='Effects = {"e", "e2"}
+PE1 = {"e2"}
+KidOn = {"0", "1"}
+CE0 = {"e", "e2"}
+AwaitC = "e"
+Saga = {"C"}
+UndoVals = {"1"}
+KeepOpen = {"P"}
+NonIdem = {"e"}
+FlipKeys = {"x", "z"}'
+
+# The saga under a parent that stays pending. The parent awaits "f", on the
+# key of "e". An operator resolves the conflict for "e", so "f" never commits.
+SAGAPEND='Effects = {"f", "e", "e2"}
+PE0 = {"f"}
+KidOn = {"0"}
+CE0 = {"e", "e2"}
+AwaitP = "f"
+AwaitC = "e"
+Saga = {"C"}
+KeepOpen = {"P"}
+NonIdem = {"e"}
+HasUndo = {"e2"}
+MaxCrashes = 0
+MaxLost = 0
+MaxResolves = 1'
+
+# The parent is the saga. It declares "e2", and with x at 1 its whole body is
+# `ctx.undo()`. The child declares "e2" as well while z is 0.
+SAGAROOT='Effects = {"e2"}
+PE0 = {"e2"}
+KidOn = {"0", "1"}
+CE0 = {"e2"}
+Saga = {"P"}
+UndoVals = {"1"}
+KeepOpen = {"P", "C"}
+NonIdem = {}
+FlipKeys = {"x", "z"}'
+
 # Every property, safety and liveness, per scenario.
 cfg Tree LiveSpec "$TREE
 MaxUndoFails = 1"
@@ -127,8 +171,22 @@ MaxResolves = 1"
 # of its key is declared, and may resolve the conflict.
 cfg Reissue LiveSpec "$REISSUE
 MaxUndoFails = 1"
+# A saga that awaits `ctx.undo()`.
+cfg Saga LiveSpec "$SAGA
+MaxCrashes = 0
+MaxLost = 0
+MaxUndoFails = 1"
+cfg SagaPend LiveSpec "$SAGAPEND"
+cfg SagaRoot LiveSpec "$SAGAROOT
+MaxFlips = 3
+MaxCrashes = 0
+MaxLost = 0
+MaxUndoFails = 1"
 
 # Safety only.
+# The saga with a crash, a lost response and an `unknown` answer.
+cfg SagaCrash Spec "$SAGA
+MaxUndoFails = 1"
 # More input changes, runs and crashes.
 cfg Deep Spec "$TREE
 MaxFlips = 3
@@ -250,4 +308,35 @@ Off = {\"UF3\"}" "IdemFinalWasSent"
 cfg Mut_UF6 Spec "$TREE
 MaxUndoFails = 1
 Off = {\"UF6\"}" "UnknownIsHonest"
+# The undo a case asks for. E0 off is the rule without the asked arm: the
+# saga never ends. E1 off is the asked arm with the wait of an orphan.
+SAGA1='MaxFlips = 0
+MaxCrashes = 0
+MaxLost = 0'
+cfg Mut_E0 LiveSpec "$SAGA
+$SAGA1
+Off = {\"E0\"}" "SagaEnds"
+cfg Mut_E1 LiveSpec "$SAGA
+$SAGA1
+Off = {\"E1\"}" "SagaEnds"
+cfg Mut_E2 LiveSpec "$SAGAPEND
+Off = {\"E2\"}" "SagaEnds"
+cfg Mut_E3 Spec "$SAGA
+Off = {\"E3\"}" "NoUnaskedUndo"
+cfg Mut_E4 Spec "$SAGA
+Off = {\"E4\"}" "NoUnaskedUndo"
+cfg Mut_E5 Spec "$SAGA
+Off = {\"E5\"}" "UndoNewestFirst"
+cfg Mut_E6 Spec "$SAGAROOT
+MaxFlips = 3
+Off = {\"E6\"}" "NoUndoWhileUndecided"
+# The answer `unknown`.
+cfg Mut_UK Spec "$TREE
+Off = {\"UK\"}" "AppliedIsRecorded OutcomeTruth"
+cfg Mut_UC Spec "$TREE
+Off = {\"UC\"}" "UnknownIsCounted"
+# The operator's decision.
+cfg Mut_H9 Spec "$AWAIT
+MaxFlips = 0
+Off = {\"H9\"}" "UnknownReissueIsChosen"
 exit 0

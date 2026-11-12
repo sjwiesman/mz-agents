@@ -59,3 +59,26 @@ Pend W_Unsettled an unsettled child
 Pend W_ChildSealed a sealed child
 Pend W_Compensated a compensated effect
 Pend W_StandsUndecided a case that stands on a pending run and is not decided
+Tree W_UnknownAnswered a clean effect that ends `unknown` at an `unknown` answer with no attempt left
+Await W_UnknownAnswered a clean effect that ends `unknown` at an `unknown` answer with no attempt left
+Await W_AwaitsDecision a case that stands on a run that waits for the operator's decision
+Await W_DecidedDone a case finished by a run that read the decision `done` for an `unknown` effect
+Await W_DecidedAbandon a run that failed on the decision `abandon`
+Saga W_SagaPending a case that stands on a run pending on an undo it asked for
+Saga W_AskedUndoSent an undo attempted while a case owns its target
+Saga W_SagaSealed a saga finished by a run that found nothing left to undo, with a compensated effect
+Saga W_Compensated a compensated effect
+Saga W_TwoCompensated two compensated effects
+Saga W_AskedHeldByOwner an asked undo that waits because another case owns its target
+Saga W_AskedOrderWaits an asked undo that waits for a newer effect of its case that is in flight
+Saga W_AskedWithdrawn an idle asked undo that stops being admissible before its first request
+Saga W_AskedThenOrphan an undo a case asked for that is attempted for its target as an orphan
+Saga W_SagaUndoFailed a run that awaited its undo and saw it `failed` or `unknown`
+Saga W_UndoRetriedDone an undo that confirms on a later attempt
+Saga W_UndoWaits an orphan's undo that waits
+SagaRoot W_SagaEnded a decided saga whose latest run found nothing left to undo, with an effect it declared compensated
+SagaRoot W_AskedUndoSent an undo attempted while a case owns its target
+SagaRoot W_AskedHeldByOwner an asked undo that waits because another case owns its target
+SagaRoot W_AskedWaits an asked undo that waits for another asker that is undecided
+SagaPend W_SagaEndedParentPending a saga that ended while its parent is pending
+SagaPend W_Resolved a resolution

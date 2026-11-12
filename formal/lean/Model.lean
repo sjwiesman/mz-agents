@@ -21,7 +21,9 @@ What this file adds to the record files:
 * `yields`, `blocks`, `admissible`: the key as a lock that a failed or an unknown effect gives
   up to its reissue and to no other effect (F1, and the reissue of an unknown effect).
 * `attempt`, `answer`: the two steps of the gate as functions of the outbox state, which an
-  undo takes like any other effect.
+  undo takes like any other effect. An `unknown` answer is not a refusal.
+* `Asks`, `Waited`, `AskedUndo`: the undo of an effect that its owners ask for.
+* `onUnknown`: the read of an operator's decision on an `unknown` effect.
 * `prune`: maintenance deletes the runs that are not owning runs and changes no relation.
 * `Accept`, `sealOf`: a seal is a row of `accepted`, and its output is read from its run.
 -/
@@ -723,18 +725,26 @@ def attempt (adm window : Bool) : Outbox → Outbox
   | .attempting => if window then .attempting else .unknown
   | s => s
 
-/-- What the target answered. A lost answer writes no row. -/
+/-- What the action body answered. `unknown` says that the request may have written: the body
+raised `OutcomeUnknownError` or an exception it did not classify. A lost answer writes no
+row. -/
 inductive Answer where
-  | ok | retryable | permanent
+  | ok | retryable | permanent | unknown
+
+/-- An answer is a refusal when it says that its request did not write. -/
+def Answer.refusal : Answer → Bool
+  | .retryable | .permanent => true
+  | _ => false
 
 /-- The send step: the state after an answered request. `dirty`: an earlier request of the
-effect has no answer. `left`: the attempt count is below `max_attempts`. -/
+effect has no clean answer. `left`: the attempt count is below `max_attempts`. -/
 def answer (dirty left : Bool) : Answer → Outbox
   | .ok => .confirmed
   | .retryable =>
     if left then (if dirty then .attempting else .idle)
     else (if dirty then .unknown else .failed)
   | .permanent => if dirty then .unknown else .failed
+  | .unknown => if left then .attempting else .unknown
 
 /-- No `attempting` row is written for an idle effect unless it is admissible. The first
 request and every retry are this one case. -/
@@ -761,12 +771,36 @@ theorem attempt_keeps_final (adm window : Bool) (s : Outbox) (h : s ≠ .idle) (
   cases s <;> simp [attempt] at h h' ⊢
 
 /-- `unknown` is honest: an answered request ends an effect `unknown` only when an earlier
-request has no answer. -/
+request has no clean answer, or when its own answer is `unknown`. -/
 theorem unknown_needs_dirty (dirty left : Bool) (a : Answer) (h : answer dirty left a = .unknown) :
-    dirty = true := by
+    dirty = true ∨ a = .unknown := by
   cases dirty
-  · cases a <;> cases left <;> simp [answer] at h
+  · cases a <;> cases left <;> simp [answer] at h ⊢
+  · exact Or.inl rfl
+
+/-- A refusal ends an effect `unknown` only when an earlier request has no clean answer. -/
+theorem refusal_unknown_needs_dirty (dirty left : Bool) (a : Answer) (hr : a.refusal = true)
+    (h : answer dirty left a = .unknown) : dirty = true := by
+  cases dirty
+  · cases a <;> cases left <;> simp [answer, Answer.refusal] at h hr
   · rfl
+
+/-- An `unknown` answer is not a refusal: it never writes `failed`, never makes the effect
+idle and never confirms it, whatever came before. -/
+theorem unknown_answer_keeps_doubt (dirty left : Bool) :
+    answer dirty left .unknown ≠ .failed ∧ answer dirty left .unknown ≠ .idle ∧
+      answer dirty left .unknown ≠ .confirmed := by
+  cases left <;> simp [answer]
+
+/-- An `unknown` answer counts: with no attempt left it ends the effect `unknown`, and with
+one left the effect stays `attempting`, which the attempt step reads as uncertain. -/
+theorem unknown_answer_is_counted (dirty left : Bool) :
+    answer dirty left .unknown = if left then .attempting else .unknown := rfl
+
+/-- An effect ends `failed` only on a refusal with every earlier request cleanly answered. -/
+theorem failed_needs_clean_refusal (dirty left : Bool) (a : Answer)
+    (h : answer dirty left a = .failed) : dirty = false ∧ a.refusal = true := by
+  cases dirty <;> cases a <;> cases left <;> simp [answer, Answer.refusal] at h ⊢
 
 /-- A refusal says nothing about an earlier request with no answer. After one, no refusal
 writes `failed` and none makes the effect idle. -/
@@ -803,6 +837,162 @@ theorem undo_retry_newest_first (d : Declared) (s : State) (os : List Undo.Orpha
   cases adm
   · rfl
   · exact absurd (hadm rfl) (undo_newest_first d s os o n hn hne hu hr hl)
+
+/-! ## The undo a case asks for (K6, DD26) -/
+
+/-- Case `c` asks for undo `u`: it stands, and its latest run names `u`. -/
+def Asks (s : State) (u c : Nat) : Prop := Stands s c ∧ newest (world s) c (·.names u) = true
+
+/-- The cases the undo `u` of effect `e` waits for when its owners ask for it: a case that
+declared `e` and does not ask, and every case with a child row for one that does not ask
+either. -/
+inductive Waited (d : Declared) (s : State) (u e : Nat) : Nat → Prop
+  | direct {c : Nat} : .effect e c ∈ d → ¬ Asks s u c → Waited d s u e c
+  | parent {p c : Nat} : .child p c ∈ d → ¬ Asks s u p → Waited d s u e c → Waited d s u e p
+
+/-- No effect of `os` with an undo that a case asking for `u` owns is in flight or was
+confirmed later than `o`. -/
+def AskedOrder (s : State) (u : Nat) (os : List Undo.Orphan) (o : Undo.Orphan) : Prop :=
+  ∀ n ∈ os, n.id ≠ o.id → n.hasUndo = true →
+    (∃ c ∈ s.ids, Asks s u c ∧ owned s c n.id = true) → n.confirmed = true ∧ n.later o = false
+
+/-- The undo `u` of the confirmed effect `o` may be admitted at the request of its owners:
+some case asks for it, every case that exists and owns `o` asks for it, every other asker
+that exists is decided, and `o` is next in the order of the cases that ask. -/
+def AskedUndo (d : Declared) (s : State) (u : Nat) (os : List Undo.Orphan) (o : Undo.Orphan) :
+    Prop :=
+  o.confirmed = true ∧ (∃ c ∈ s.ids, Asks s u c) ∧
+    (∀ c ∈ s.ids, Cases s c → owned s c o.id = true → Asks s u c) ∧
+    (∀ c ∈ s.ids, Waited d s u o.id c → Cases s c → Decided s c) ∧ AskedOrder s u os o
+
+/-- K4 for an asked undo: some settled case names the undo in its latest run, and that run
+did not fail and is not rolled back. -/
+theorem asked_undo_needs_standing_asker (d : Declared) (s : State) (u : Nat)
+    (os : List Undo.Orphan) (o : Undo.Orphan) (h : AskedUndo d s u os o) :
+    ∃ c ∈ s.ids, Settled s c ∧ ∃ n rest, caseRuns s c = n :: rest ∧
+      n.status ≠ .failed ∧ n.rolledBack = false ∧ n.names u = true := by
+  obtain ⟨c, hc, ⟨hs, hn⟩, hu⟩ := h.2.1
+  refine ⟨c, hc, hs, ?_⟩
+  unfold newest at hn hu
+  simp only [world] at hn hu
+  cases hr : caseRuns s c with
+  | nil => simp [hr] at hn
+  | cons n rest =>
+    simp [hr] at hn hu
+    exact ⟨n, rest, rfl, hn.1, hn.2, hu⟩
+
+/-- No undo is admitted at the request of one owner while another case that exists owns the
+target and does not ask for the undo. -/
+theorem no_asked_undo_while_other_owns (d : Declared) (s : State) (u : Nat)
+    (os : List Undo.Orphan) (o : Undo.Orphan) (c : Nat) (hc : c ∈ s.ids) (hl : Cases s c)
+    (ho : owned s c o.id = true) (hn : ¬ Asks s u c) : ¬ AskedUndo d s u os o :=
+  fun h => hn (h.2.2.1 c hc hl ho)
+
+/-- A case whose latest run is rolled back or failed does not ask: an undo is not admitted
+on the word of a run that no longer stands. -/
+theorem rolled_back_does_not_ask (s : State) (u c : Nat)
+    (h : newest (world s) c (fun n => n.status != .failed && !n.rolledBack) = false) :
+    ¬ Asks s u c := by
+  intro ha
+  rw [ha.1.2] at h
+  cases h
+
+/-- The wait of an asked undo: no undo while a case that asked for the target, does not ask
+for the undo and still exists is undecided. -/
+theorem no_asked_undo_while_other_asker_undecided (d : Declared) (s : State) (u : Nat)
+    (os : List Undo.Orphan) (o : Undo.Orphan) (c : Nat) (hc : c ∈ s.ids)
+    (hw : Waited d s u o.id c) (hl : Cases s c) (hu : ¬ Decided s c) : ¬ AskedUndo d s u os o :=
+  fun h => hu (h.2.2.2.1 c hc hw hl)
+
+/-- A case that asks for the undo is not waited for, whatever it declared. A pending run that
+awaits its own undo does not hold that undo back. -/
+theorem asker_not_waited (d : Declared) (s : State) (u e c : Nat) (ha : Asks s u c) :
+    ¬ Waited d s u e c := by
+  intro h
+  cases h with
+  | direct _ hn => exact hn ha
+  | parent _ hn _ => exact hn ha
+
+/-- The wait of an asked undo is a part of the wait of an orphan's undo. -/
+theorem waited_is_asker (d : Declared) (s : State) (u e c : Nat) (h : Waited d s u e c) :
+    Asker d e c := by
+  induction h with
+  | direct hd _ => exact Asker.direct hd
+  | parent hk _ _ ih => exact Asker.parent hk ih
+
+/-- When every case that declared the target asks for the undo, the undo waits for no case:
+not for a declarer, and not for a parent of one, pending or not. -/
+theorem all_declarers_ask_no_wait (d : Declared) (s : State) (u e : Nat)
+    (hall : ∀ c, .effect e c ∈ d → Asks s u c) (c : Nat) : ¬ Waited d s u e c := by
+  intro h
+  induction h with
+  | direct hd hn => exact hn (hall _ hd)
+  | parent _ _ _ ih => exact ih
+
+/-- Newest first for an asked undo: it waits for every effect with an undo that an asking
+case owns and that is in flight or was confirmed later. -/
+theorem asked_undo_newest_first (d : Declared) (s : State) (u : Nat) (os : List Undo.Orphan)
+    (o n : Undo.Orphan) (hn : n ∈ os) (hne : n.id ≠ o.id) (hu : n.hasUndo = true)
+    (c : Nat) (hc : c ∈ s.ids) (ha : Asks s u c) (ho : owned s c n.id = true)
+    (hl : n.confirmed = false ∨ n.later o = true) : ¬ AskedUndo d s u os o := by
+  intro h
+  have := h.2.2.2.2 n hn hne hu ⟨c, hc, ha, ho⟩
+  cases hl with
+  | inl hf => rw [hf] at this; cases this.1
+  | inr ht => rw [ht] at this; cases this.2
+
+/-- An orphan has no owner among the cases that exist, so the two arms of the undo rule
+never hold for one target on the word of one owner. -/
+theorem orphan_has_no_owner (s : State) (e c : Nat) (h : Orphaned s e) (hc : c ∈ s.ids)
+    (hl : Cases s c) : owned s c e = false :=
+  h.2 c hc hl
+
+/-- The `admissible` of an undo is one of the two arms, at every attempt step. So no
+`attempting` row is written for an idle undo, first request or retry, while a case that
+exists owns its target and does not ask for the undo. -/
+theorem undo_of_owned_needs_every_owner (d : Declared) (s : State) (u : Nat)
+    (os : List Undo.Orphan) (o : Undo.Orphan) (c : Nat) (hc : c ∈ s.ids) (hl : Cases s c)
+    (ho : owned s c o.id = true) (hn : ¬ Asks s u c) (adm window : Bool)
+    (hadm : adm = true → UndoAdmissible d s os o ∨ AskedUndo d s u os o) :
+    attempt adm window .idle = .idle := by
+  cases adm
+  · rfl
+  · cases hadm rfl with
+    | inl h => rw [orphan_has_no_owner s o.id c h.1 hc hl] at ho; cases ho
+    | inr h => exact absurd h (no_asked_undo_while_other_owns d s u os o c hc hl ho hn)
+
+/-! ## The operator's decision on an `unknown` effect (H9, DD28) -/
+
+/-- What an operator decides for an `unknown` effect. -/
+inductive Choice where
+  | reissue | done | abandon
+  deriving DecidableEq
+
+/-- What a body does after it reads the decision key of an `unknown` effect it awaited. -/
+inductive Step where
+  | wait | reissue | proceed | fail
+  deriving DecidableEq
+
+/-- The read of the decision key. No decision: the body waits. -/
+def onUnknown : Option Choice → Step
+  | none => .wait
+  | some .reissue => .reissue
+  | some .done => .proceed
+  | some .abandon => .fail
+
+/-- H9 by construction: the body declares the reissue of an `unknown` effect only when the
+decision it read is `reissue`. -/
+theorem reissue_needs_decision (d : Option Choice) (h : onUnknown d = .reissue) :
+    d = some .reissue := by
+  cases d with
+  | none => cases h
+  | some c => cases c <;> first | rfl | cases h
+
+/-- Without a decision the body waits, and with one it does not. -/
+theorem undecided_waits (d : Option Choice) : onUnknown d = .wait ↔ d = none := by
+  cases d with
+  | none => simp [onUnknown]
+  | some c => cases c <;> simp [onUnknown]
 
 /-! ## Seals, and the recursion of `cases` restated from Recursion.lean -/
 
