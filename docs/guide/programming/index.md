@@ -1,0 +1,55 @@
+# Programming guide
+
+This guide shows you how to write workflows with the mz-agents Python SDK, one task per page. It is for Python developers who have read [Getting started](../getting-started.md) and want to build real workflows and agents.
+
+Every page is a worked how-to with complete code. The examples share one system: a support agent that reads tickets, decides on a remedy, refunds orders and emails customers. The pages link to the [concepts](../concepts/index.md) that explain why the engine behaves as it does, and to the [reference](../reference/index.md) for every parameter.
+
+## The shape of a workflow
+
+A workflow is an ordinary `async def` function, called the **body**. The engine runs the body for each **case**, from the top, against one consistent snapshot of the data. Each execution is a **run**. When anything the body read changes, the engine runs it again. The body never does I/O itself. It reads through `ctx`, asks models, tools and people through `ctx`, and declares external writes, called **effects**, with `ctx.act`. Effects commit through a **gate**, once per business key, and effects that a later run omits are withdrawn or undone.
+
+```python
+@wf.run
+async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
+    ev = await ctx.step(triage, ticket)              # a step: fixed once it returns
+    remedy = await ctx.step(choose, ev)              # a model and maybe a person
+    if remedy.kind == "refund":
+        await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
+    return remedy                                    # returning ends the case
+```
+
+## Tasks
+
+| Page | You learn to |
+|---|---|
+| [Workflows and cases](workflows-and-cases.md) | Declare a workflow, start its cases from a table or from code, type the input, return a result, keep a case open |
+| [Reading data](reading-data.md) | Declare views, read rows with `ctx.read` and `ctx.get`, read only the fields you need, read events |
+| [Models and tools](models-and-tools.md) | Ask a model, call a tool, run calls in parallel, control memoization with prompts, `salt=` and `key=` |
+| [Asking people](approvals.md) | Request an approval, bind it to material fields, time it out, serve a reviewers' queue |
+| [Declaring effects](actions.md) | Write an action, choose its business key, settle window, idempotency class and retry policy, classify failures |
+| [Handling effect outcomes](effect-outcomes.md) | Await an effect, handle `failed` and `unknown`, reissue, use `on_unknown=` |
+| [Steps](steps.md) | Fix a decision once it is made, key a step, time it out |
+| [Loops](loops.md) | Iterate with `ctx.each` and `ctx.loop`, and choose between them |
+| [Choices and parallel waits](choices.md) | Take the first of several waits with `ctx.first`, wait for several with `ctx.all` |
+| [Child cases](child-cases.md) | Start or join another workflow's case, share it, retain its result |
+| [Timers and waiting on data](timers-and-waiting.md) | Sleep, wait for a row to satisfy a predicate, wait for an event, keep a case open |
+| [Sagas and `ctx.undo()`](sagas.md) | Declare undo actions, unwind a sequence of bookings |
+| [Revisit handlers](revisit-handlers.md) | Handle committed effects that have no undo action |
+| [The endpoint and code versions](endpoint-and-versions.md) | Serve your code, name a code version, roll out a change safely |
+| [Testing workflows](testing.md) | Unit test steps in memory, check stability, run the real engine, place a change at a chosen point of a case's life |
+
+## Rules every body keeps
+
+These follow from how the engine works. The [guarantees](../concepts/guarantees.md) page says what each one buys you.
+
+- **The body is a function of what it reads.** Use `ctx.now` for the time. Do no I/O, no randomness, and no reading of process state outside `ctx`. A body that awaits anything other than a `ctx` call fails with `UsageError`.
+- **Await every `Pending` you create.** A model call, approval or child that you create and never await fails the run. The one exception is the handle `ctx.act` returns, which you may leave unawaited to fire and forget.
+- **Return when you change your mind.** A run that returns lets the engine withdraw what it omits. A run that waits holds everything earlier runs declared. See [ownership](../concepts/ownership.md).
+- **Decide inside a step when your own effect changes what you read.** See [Steps](steps.md) and the `changes=` lint in [Declaring effects](actions.md).
+- **Put in a prompt only what the answer should depend on.** A prompt is the memo key of its answer. See [Models and tools](models-and-tools.md).
+
+## Where to go next
+
+- The [reference](../reference/index.md) lists every public name with its exact signature.
+- [Patterns](../patterns/index.md) shows larger designs built from these pieces.
+- [Operations](../operations/index.md) covers deploying, running and operating the engine.

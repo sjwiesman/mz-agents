@@ -1,0 +1,99 @@
+# Reading data
+
+This page shows how to read rows from your own tables, and events sent to a case. It is for anyone whose workflow decides on data other systems write.
+
+A read is a subscription. When a value the body read changes, the run is **rolled back** and the engine runs the body again on the new data. You write no poller and no change handler. See [Reacting to change](../concepts/reacting-to-change.md).
+
+## Declare a view
+
+A **view** binds a relation for point reads by one key column. Its row is a pydantic model, and the model's fields are the columns you can read.
+
+```python
+from pydantic import BaseModel
+from mz_agents import view
+
+
+class Order(BaseModel):
+    total_cents: int
+    tracking_no: str | None
+
+
+class Payment(BaseModel):
+    open_chargeback: bool
+    refunded_cents: int
+
+
+class Policy(BaseModel):
+    auto_limit_cents: int
+    fraud_review_over_cents: int
+
+
+orders = view("support.orders", key="order_id", row=Order)
+payments = view("payments.payment_state", key="order_id", row=Payment)
+policy = view("support.refund_policy", key=None, row=Policy)     # a single-row relation
+```
+
+- `relation` is the relation's name in Materialize, usually replicated from your operational database.
+- `key` is the column that identifies a row. `key=None` declares a relation of one row, such as a policy table.
+- `row` is a pydantic model with at least one field. Do not list the key column in it.
+
+Declare views once, at module level, and pass every view your workflows read to `Endpoint(views=[...])`. Several views may read one relation with different models, but a relation has one key.
+
+## Read a row
+
+`ctx.read(view, key)` returns the row as of the snapshot, or `None` if there is none. It returns at once.
+
+```python
+order = ctx.read(orders, ticket.order_id)
+if order is None:
+    return Remedy(kind="escalate", rationale="unknown order")
+rules = ctx.read(policy)                          # no key for a single-row view
+```
+
+`ctx.get(view, key)` reads the same way, but waits while the row is absent. The run ends **pending**, and the body runs again when the row appears.
+
+```python
+order = ctx.get(orders, ticket.order_id)          # waits for the order row
+```
+
+Use `ctx.get` when the row is sure to arrive, such as an order replicated a moment after its ticket. Use `ctx.read` when absence is a fact you act on.
+
+## Read only the fields you need
+
+Each field you read is its own key. A change to a column you did not read re-runs nothing. Pass `fields=` to read a subset:
+
+```python
+flag = ctx.get(payments, ticket.order_id, fields=("open_chargeback",))
+if flag.open_chargeback:
+    ...
+```
+
+The returned instance holds only those fields. Reading another raises `AttributeError`. This matters for rows that change often: a body that reads only `open_chargeback` does not re-run when `refunded_cents` changes.
+
+## What a read costs and what it buys
+
+Every read is recorded with the value seen. The engine compares recorded reads with current values continuously, so a run that read a value that has since changed is rolled back within one pass of the dataflow. Two consequences:
+
+- **Wide fan-out.** A change to a row many cases read, such as the single policy row, re-runs every case with a live read of it. Read such rows inside a [step](steps.md) to confine the fan-out to cases whose step is not yet fixed.
+- **Your own effects.** After an effect happens, your reads show the world as the effect left it. If you decide to refund because `refunded_cents` is zero, the refund itself changes that field and reverses your decision. Make such decisions inside a step. The `changes=` declaration on an action lets the SDK catch the mistake. See [Declaring effects](actions.md#declare-what-an-action-changes).
+
+## Read events
+
+Events are messages your application sends to one case with `Client.send(workflow, case_id, name, payload)`. `ctx.events(name)` returns every payload of that name, oldest first, as a read-only sequence.
+
+```python
+if not ctx.events("closed"):
+    ctx.keep_open(timedelta(days=30))
+```
+
+A new event re-runs the body, which sees the whole sequence again. Derive state from all of it, not from "the latest" event. To process each event once, iterate with [`ctx.each`](loops.md), which reads only the events its fixed iterations have not consumed. To wait for the first event of a name, use [`ctx.signal`](timers-and-waiting.md#wait-for-an-event).
+
+## Errors
+
+`ctx.read` and `ctx.get` raise `UsageError` when the view is not registered on the endpoint, when a field is not a field of the row model, or when the key is missing for a keyed view or given for a single-row view.
+
+## Related
+
+- [Runs and reads](../concepts/runs-and-reads.md)
+- [Reacting to change](../concepts/reacting-to-change.md)
+- [Reference: `view`](../reference/declarations.md#view-function), [`ctx.read`](../reference/ctx.md#ctxread), [`ctx.get`](../reference/ctx.md#ctxget), [`ctx.events`](../reference/ctx.md#ctxevents)

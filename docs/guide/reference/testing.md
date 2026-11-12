@@ -1,0 +1,341 @@
+# Testing
+
+This page is the reference for the testing tools in `mz_agents.testing`: `run_step` and `check_stable`, which run workflow code in memory, and `Simulation`, which runs the real engine and runtime on a compressed clock. For worked examples, see [Testing workflows](../programming/testing.md).
+
+```python
+from mz_agents.testing import Simulation, check_stable, run_step
+```
+
+`mz_agents.testing` exports `Simulation`, `Table`, `ModelScript`, `ToolScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` and `DEFAULT_URL`.
+
+## In memory
+
+`run_step` and `check_stable` run a body exactly as the endpoint runs it, with keys answered from memory instead of the engine. They need no Materialize. They do not model durations passing, the gate, or any write: an effect happens as soon as it is answered, and a timer fires only when its deadline is at or before `now`.
+
+### `run_step`
+
+```python
+def run_step(
+    fn: Workflow | StepFn[Any],
+    *args: Any,
+    rows: Mapping[View[Any], Any] | LocalWorld | None = None,
+    answers: Mapping[Any, Any] = {},
+    now: datetime | None = None,
+    events: Mapping[str, Sequence[Any]] = {},
+    endpoint: Endpoint | None = None,
+    case_id: str = "case",
+    model_aliases: Sequence[str] = ("default",),
+) -> StepRun
+```
+
+Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in memory, and returns what it did.
+
+| Parameter | Meaning |
+|---|---|
+| `fn` | A `StepFn`, or a `Workflow` to run its body |
+| `args` | The step's arguments, or the body's one input |
+| `rows` | Each view's rows, in any form [`LocalWorld`](#localworld) takes. A view with no entry has no rows. A workflow with a case relation reads its input as the row `case_id` of that relation |
+| `answers` | Answers to what the code waits on, by key. See below |
+| `now` | `ctx.now`. Default: the wall clock |
+| `events` | Event payloads by name, for `ctx.events` and `ctx.signal` |
+| `endpoint` | The endpoint that serves the code, for its views, `changes=` lint, `undo=` and children. Default: the one `Endpoint` at module level in the body's module that serves the workflow, else one built from that module's declarations |
+| `case_id` | The case ID |
+| `model_aliases` | The model aliases the runtime configures |
+
+**Answers**:
+
+| Waits on | Key | Value |
+|---|---|---|
+| A model call | Any string that occurs in the prompt's text. The longest such key wins | The answer, or a callable taking the prompt text |
+| A tool call | The `Tool` or its name | The result, or a callable taking the args |
+| An approval | Its name | A `Decision`, or `"approved"`, `"rejected"` or `"edited"` |
+| An awaited effect | The `Action` or its name | The action's result |
+| A child | The `Workflow` or its name | The child's output. Without an answer, a child the endpoint serves runs in memory |
+
+An answer that is an exception is an error result: the model or tool call raises, or the effect fails. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
+
+**Raises** `TypeError` for something other than a `Workflow` or a step, and `RuntimeError` when the code reads more than 64 rounds of keys or nests children deeper than 16.
+
+```python
+run = run_step(triage, ticket, rows={orders: {"o-1": order}},
+               answers={"Classify": Intent(kind="damaged", claims=[]), track: Tracking(status="lost")})
+assert run.status == "done" and run.effects == []
+```
+
+### `check_stable`
+
+```python
+def check_stable(
+    wf: Workflow,
+    input: Any,
+    world: Mapping[View[Any], Any] | LocalWorld,
+    answers: Mapping[Any, Any] = {},
+    apply: Mapping[Action[Any, Any] | str, Callable[[LocalWorld, Any], Any]] = {},
+    *,
+    events: Mapping[str, Sequence[Any]] = {},
+    endpoint: Endpoint | None = None,
+    case_id: str = "case",
+    now: datetime | None = None,
+    model_aliases: Sequence[str] = ("default",),
+) -> StepRun
+```
+
+Checks that the effects a body declares do not change its mind once they happen. It runs the body on `input` against `world` as `run_step` does, then lets every declared effect happen: `apply[action](world, args)` changes the world as the action would, and the effect is confirmed with what `apply` returned. An action without an entry changes nothing. It runs the body again, and repeats until a run declares no new effect. A step or iteration that finished keeps its result, as in the engine. Returns the last run.
+
+`apply` functions must be sync. An effect whose answer in `answers` is an exception fails instead of happening.
+
+**Raises** `AssertionError` naming the first declaration (an effect, an approval, an awaited model or tool call, a step or a child) that a run stops making after effects happened, with the reads that changed. Also when the body fails, and when the body still declares new effects after 32 passes. Raises `TypeError` if an `apply` function returns an awaitable.
+
+```python
+check_stable(wf, ticket, world={orders: {...}, payments: {...}}, answers={...},
+             apply={refund: lambda w, r: w.table(payments).update(r.order_id, refunded_cents=r.amount_cents)},
+             endpoint=ENDPOINT)
+```
+
+### `StepRun`
+
+```python
+@dataclass
+class StepRun:
+    status: Literal["done", "pending", "failed"]
+    output: Any = None
+    error: str | None = None
+    effects: list[LocalEffect] = []
+    requests: list[LocalRequest] = []
+    reads: list[str] = []
+    logs: list[LogEntry] = []
+    finished: bool = False
+
+    def effects_of(self, action: Action[Any, Any] | str) -> list[Any]
+```
+
+What one in-memory run did. `output` is what a done run returned, as JSON. `error` is why a failed run failed. `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the keys the run itself read. `finished` is whether the run ended its case, which is false for a body kept open. `effects_of(action)` returns the args of the declared effects of one action.
+
+### `LocalEffect`
+
+```python
+@dataclass(frozen=True)
+class LocalEffect:
+    action: str
+    args: Any
+    effect_id: str
+    key: str
+    workflow: str
+    case_id: str
+    issue: int = 0
+    compensates: str | None = None
+```
+
+An effect a run declared. `args` are decoded into the action's args type when the endpoint serves the action, else JSON. `key` is the business key text. `workflow` and `case_id` name the case that declared it.
+
+### `LocalRequest`
+
+```python
+@dataclass(frozen=True)
+class LocalRequest:
+    kind: Literal["person", "model", "tool"]
+    name: str
+    workflow: str
+    case_id: str
+    detail: Any = None
+```
+
+Something a run waits on that `answers` did not answer. `name` is the approval's name, the tool's name, or the model prompt's text. `detail` is what the approval shows, the tool's args, or the model request.
+
+### `LocalWorld`
+
+```python
+class LocalWorld:
+    views: list[View[Any]]
+    def __init__(self, rows: Mapping[View[Any], Any] | None = None) -> None
+    def add(self, view: View[Any], spec: Any) -> None
+    def table(self, view: View[Any]) -> LocalTable
+```
+
+The rows a body reads in memory, by relation. `rows` maps each view to its rows: a mapping from key to row, a sequence of rows that carry the view's key column, or one row for a single-row view. A row is a mapping, a pydantic model or a dataclass. `add` adds rows of a view in the same forms. `table` returns the view's rows to read and change.
+
+**Raises** `ValueError` when a single-row view is given more than one row.
+
+### `LocalTable`
+
+```python
+class LocalTable:
+    def get(self, key: Any = None) -> Any
+    def insert(self, row: Any, key: Any = None) -> None
+    def update(self, key: Any = None, **fields: Any) -> None
+    def delete(self, key: Any = None) -> None
+```
+
+One relation of a `LocalWorld`. Keys are Python values. A single-row view takes no key.
+
+- **`get(key)`** returns the row as the view's row model, or `None`.
+- **`insert(row, key=None)`** adds or replaces a row. Its key is `key`, else the row's key column. Raises `ValueError` when neither gives one.
+- **`update(key, **fields)`** sets fields on a row. Raises `KeyError` when there is no such row.
+- **`delete(key)`** removes the row, if there is one.
+
+## On the real engine
+
+### `Simulation`
+
+```python
+class Simulation:
+    def __init__(
+        self,
+        *workflows: Workflow,
+        actions: Sequence[Action] = (),
+        tools: Sequence[Tool] = (),
+        views: Sequence[View] = (),
+        url: str | None = None,
+        time_scale: float = 600.0,
+        model_aliases: Sequence[str] = ("default",),
+        maintenance_every: timedelta | None = None,
+        retention: timedelta = timedelta(days=7),
+        max_rounds: int = 8,
+        runtimes: int = 1,
+        eager_calls: int = 4,
+    ) -> None
+```
+
+Runs workflows on the real engine and runtime, for tests. It creates a scratch database on the Materialize at `url` (default `$MZ_URL`, else `DEFAULT_URL`, a local one), creates a table for every relation the views and case relations declare (the key column as text, every other column as jsonb), deploys the engine, serves the workflows in-process, and starts the runtime. Action and tool bodies are replaced by scripts. Every model alias in `model_aliases` is answered by `sim.model`. Use it as a context manager. `close()` stops the runtime and drops the database.
+
+| Parameter | Meaning |
+|---|---|
+| `workflows`, `actions`, `tools`, `views` | What to serve, as for `Endpoint`. The first code version is `"sim"` |
+| `url` | The Materialize to use |
+| `time_scale` | How many times faster than real time durations pass. At 600, ten minutes take one second |
+| `model_aliases` | The model aliases the runtime configures |
+| `maintenance_every` | Runs maintenance on this real-time schedule. Default: never. `maintain()` runs it once |
+| `retention` | Real time after which maintenance archives a finished case |
+| `max_rounds` | The rounds of one invocation, as in the runtime's configuration |
+| `runtimes` | Run this many runtimes against one engine |
+| `eager_calls` | The calls one invocation answers inline, as in the runtime's configuration |
+
+**Raises** `ValueError` for a `time_scale` that is not positive.
+
+Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call `settle` or `advance` before asserting on what the workflows did.
+
+**Time.** Materialize's clock cannot be stopped, so time is compressed: every duration the SDK uses (settle windows, sleeps, timeouts, `fresh_for`, budget windows, `retain`) is divided by `time_scale`. Absolute times are not scaled: `ctx.sleep_until` waits for the real wall-clock time. Deadlines fire up to about a second of real time late, so a scale that makes the durations a test cares about shorter than a second makes the test flaky.
+
+#### World and cases
+
+| Method | Meaning |
+|---|---|
+| `table(view) -> Table` | The world relation of `view`, to insert, update and delete rows |
+| `cases(workflow) -> Table` | The case relation of `workflow`. Inserting a row starts a case. Deleting it cancels the case unless it has finished. Raises `ValueError` if the workflow has none |
+| `start(workflow, case_id, input=None) -> CaseHandle` | As `Client.start`. The handle's `result(timeout)` settles while it waits |
+| `case(workflow, case_id) -> CaseHandle` | As `Client.case` |
+| `send(workflow, case_id, name, payload=None)` | As `Client.send` |
+| `cancel(workflow, case_id)` | As `Client.cancel` |
+
+#### Scripts
+
+| Method | Returns |
+|---|---|
+| `model` | The [`ModelScript`](#modelscript) answering every model alias |
+| `tool(tool) -> ToolScript` | The [script](#toolscript) of a served tool |
+| `action(action) -> ActionScript` | The [script](#actionscript) of a served action |
+
+#### Running
+
+| Method | Meaning |
+|---|---|
+| `settle(timeout=timedelta(seconds=30))` | Waits until the runtime has nothing left to do: no case due, no call open, no effect admissible or in flight, no case waiting to be accepted. Effects inside their settle window and timers not yet due wait for `advance`. Raises `TimeoutError` after `timeout` of real time, and re-raises the runtime's error if it crashed |
+| `advance(by)` | Lets `by` pass, scaled by `time_scale`, then settles |
+| `restart()` | Stops the runtime and starts a new one on the same database, as after a crash or a deploy. Work in flight is abandoned and recovered by the ordinary loops |
+| `fail_requests(path, *, status=503, timeout=False, after_running=False, times=1)` | Makes the next `times` runtime requests to `path` (`"/invoke"`, `"/tool"`, `"/act"`) fail with HTTP `status`, or with a timeout when `timeout` is set. With `after_running`, the endpoint handles the request first and only the response is lost, so an action body runs and the runtime cannot tell |
+| `maintain()` | Runs the engine's maintenance once, with the simulation's `retention` |
+
+#### Inspecting
+
+| Method | Meaning |
+|---|---|
+| `result(workflow, case_id) -> CaseResult \| None` | As `Client.result` |
+| `output(workflow, case_id, step=None, *args, key=None, scope=None) -> Any` | What a finished case returned, as JSON, else `None`. With `step`, the sealed output of `ctx.step(step, *args, key=key)`. With `scope`, the sealed output of that scope, such as `"each:turns:0"` |
+| `approvals(queue=None) -> list[ApprovalRequest]` | As `Client.approvals`, ordered by case and name |
+| `respond(approval, outcome, *, approver="sim", note=None, edited=None, shown=None)` | As `Client.respond` |
+| `describe(workflow, case_id) -> CaseDescription` | As `Client.describe`. Settle first to describe a case at rest |
+| `effects(action) -> list[dict]` | Every effect of `action` ever declared, as `{"effect_id", "args", "status"}`. `status` is `"emitted"` (declared and wanted, not yet attempted), `"dropped"` (withdrawn before any attempt), or the effect's state: `"attempting"`, `"confirmed"`, `"failed"`, `"unknown"` or `"compensated"` |
+| `client` | A `Client` on the simulation's database, for `unknown_effects`, `decide`, `pause`, `resume` and `resolve_conflict` |
+
+#### Code versions
+
+| Method | Meaning |
+|---|---|
+| `deploy(*workflows, code_version, actions=(), tools=(), views=(), replace=False)` | Serves `workflows` at `code_version` beside the code already served, redeploys the engine and restarts the runtime. Actions and tools share the scripts of those served under the same name. A workflow served by one version stays pinned to it until a rollout moves it. With `replace`, the new code replaces every served version, and every open case re-runs on it. Raises `ValueError` for a version already served |
+| `rollout(workflow, to, *, plan=False, canary_percent=0, drain=False, force=False) -> RolloutPlan \| None` | As `Client.rollout`, against the endpoint this simulation serves at `to`. Raises `ValueError` if it serves no such version. Settle afterwards |
+
+### `Table`
+
+```python
+class Table:
+    def insert(self, row: Any) -> None
+    def update(self, key: Any, **fields: Any) -> None
+    def delete(self, key: Any) -> None
+```
+
+A world relation of a `Simulation`, from `sim.table(view)` or `sim.cases(wf)`. Keys are Python values. Every other value is stored as jsonb.
+
+- **`insert(row)`** inserts a row, given as a mapping, a pydantic model or a dataclass. Only the key and declared columns are written.
+- **`update(key, **fields)`** sets fields on the row with this key. For a single-row view the key is ignored.
+- **`delete(key)`** deletes the row. Deleting the row of a running case cancels it. A finished case stays finished.
+
+### `ModelScript`
+
+```python
+class ModelScript:
+    requests: list[ModelCallRequest]
+    def on(self, output: Any, reply: Any) -> None
+    def calls(self, output: Any = None) -> list[ModelCallRequest]
+```
+
+Scripted model answers, as `sim.model`, matched by the call's `output=` type. A call no rule matches fails, so the body sees `ModelError`.
+
+- **`on(output, reply)`** answers calls whose `output=` is `output`, with `reply`, or with `reply(request)` if it is callable. Use `str` for text calls. Later rules win.
+- **`calls(output=None)`** returns the requests that reached the model, optionally for one output type. Answers read back from the ledger are not included, so this counts what a workflow paid for.
+
+```python
+sim.model.on(Intent, Intent(kind="damaged", claims=[]))
+sim.model.on(str, lambda req: "Dear customer, ...")
+```
+
+### `ToolScript`
+
+```python
+class ToolScript:
+    def returns(self, value: Any) -> ToolScript
+    def raises(self, error: Exception) -> ToolScript
+    def calls(self) -> list[tuple]
+```
+
+A tool's scripted body, from `sim.tool(tool)`. Unscripted, it returns `None`.
+
+- **`returns(value)`**: each call returns `value`, or `value(*args)` if it is callable.
+- **`raises(error)`**: each call raises `error`. `PermanentError` is recorded at once. Anything else is retried per the tool's `Retry` first.
+- **`calls()`**: the positional args of every call that reached the body, retries included.
+
+### `ActionScript`
+
+```python
+class ActionScript:
+    def succeeds(self, apply: Callable[[Any], Any] | None = None) -> ActionScript
+    def fails(self, *, permanent: bool = True) -> ActionScript
+    def unknown(self) -> ActionScript
+    def runs(self, body: Callable[[Any, str], Any]) -> ActionScript
+    def calls(self) -> list[Any]
+    def applied(self) -> list[Any]
+```
+
+An action's scripted body, from `sim.action(action)`. Unscripted, every call succeeds.
+
+- **`succeeds(apply=None)`**: each call succeeds. `apply(args)`, sync or async, writes the effect's consequence into the world, for example with `sim.table(...)`, which is how a later read sees it.
+- **`fails(permanent=True)`**: each call raises `PermanentError`, so the effect fails at once, or with `permanent=False`, `RetryableError`, so it is retried per its `Retry`.
+- **`unknown()`**: each call raises `OutcomeUnknownError`.
+- **`runs(body)`**: each call runs `body(args, idempotency_key)`, sync or async. Its return value is the result, and what it raises is classified like a real action body's exception.
+- **`calls()`**: the args of every attempt the target received, retries included.
+- **`applied()`**: what a deduplicating target would have done: the args of each distinct idempotency key with at least one call that returned normally.
+
+```python
+sim.action(refund).succeeds(lambda r: sim.table(payments).update(r.order_id, refunded_cents=r.amount_cents))
+sim.action(send_email).fails()
+sim.action(reship).runs(lambda args, key: f"TRK-{args.order_id}")
+```
