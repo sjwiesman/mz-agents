@@ -13,7 +13,9 @@ What this file adds to the record files:
 * `Decided`, `Asker`, `UndoAdmissible`: an undo waits for every live case that asked for its
   target, itself or through a child (C1 with C2, extended to parents).
 * `wants`, `pool`: a conflict counts what each live case wants for a key (D1, per case).
-* `holds`, `eligible`: the key as a lock that a failed effect gives up to its reissue (F1).
+* `yields`, `blocks`, `eligible`: the key as a lock that a failed or an unknown effect gives
+  up to its reissue and to no other effect (F1, and the reissue of an unknown effect).
+* `retryRow`: the retry recheck, which an undo takes like any other effect.
 * `prune`: maintenance deletes runs older than a completed run and changes no relation.
 -/
 import Kernel
@@ -104,6 +106,13 @@ theorem sealed_effect_not_orphan (s : State) (c : Nat) (r : Ownership.Run) (hc :
   have ho : ownRel fix (world s) c e = r.names e := sealed_owns s c r hs hd e
   rw [ho, he] at this
   cases this
+
+/-- A finished case exists whatever its parent declares, and whatever its parent records
+after: the case seal is a root. With `sealed_owns`, a parent that drops a finished child
+withdraws nothing of it. -/
+theorem finished_exists (s : State) (c : Nat) (r : Ownership.Run) (hs : s.sealed c = some r)
+    (hx : s.cancelled c = false) : Cases s c :=
+  ⟨0, by simp [liveN, World.base, world, hx, hs]⟩
 
 /-- Case `c` records one more run. -/
 def State.record (s : State) (c : Nat) (r : Ownership.Run) : State :=
@@ -411,57 +420,146 @@ def Outbox.isOpen : Outbox → Bool
   | .none | .released => true
   | _ => false
 
-/-- `key_holders`: an effect holds its key from its reservation on. A compensated effect has
-released it. A failed effect gives it up while a valid run declares its reissue. -/
-def holds (st : Nat → Outbox) (reissued : Nat → Bool) (f : Nat) : Bool :=
+/-- A `failed` or an `unknown` effect has given up: it may yield its key to a reissue. -/
+def Outbox.gaveUp : Outbox → Bool
+  | .failed | .unknown => true
+  | _ => false
+
+/-- `f` yields its key to `e`: `f` gave up, `e` is declared as the reissue of `f`, and a valid
+run declares `e`. For an `unknown` effect that declaration is the operator's choice. -/
+def yields (st : Nat → Outbox) (reissueOf : Nat → Option Nat) (valid : Nat → Bool) (f e : Nat) :
+    Bool :=
+  (st f).gaveUp && reissueOf e == some f && valid e
+
+/-- `key_holders`, as `e` reads it: `f` holds the key against `e` from its reservation on. A
+compensated effect has released it. An effect that gave up yields it to its reissue alone. -/
+def blocks (st : Nat → Outbox) (reissueOf : Nat → Option Nat) (valid : Nat → Bool) (f e : Nat) :
+    Bool :=
   match st f with
   | .none | .released | .compensated => false
-  | .failed => !reissued f
-  | _ => true
+  | _ => !yields st reissueOf valid f e
 
-/-- `eligible`: admissible, not yet through the gate, and no effect of `es` holds its key. -/
-def eligible (adm : Nat → Bool) (st : Nat → Outbox) (reissued : Nat → Bool) (keyOf : Nat → Nat)
-    (es : List Nat) (e : Nat) : Bool :=
-  adm e && (st e).isOpen && es.all fun f => !(keyOf f == keyOf e && holds st reissued f)
+/-- `eligible`: admissible, not yet through the gate, and no effect of `es` holds its key
+against it. -/
+def eligible (adm : Nat → Bool) (st : Nat → Outbox) (reissueOf : Nat → Option Nat)
+    (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat) (e : Nat) : Bool :=
+  adm e && (st e).isOpen &&
+    es.all fun f => !(keyOf f == keyOf e && blocks st reissueOf valid f e)
 
 /-- An effect that has been through the gate is never offered again, whether or not it still
-holds its key. A failed effect that gave its key to a reissue stays failed. -/
-theorem final_never_eligible (adm : Nat → Bool) (st : Nat → Outbox) (reissued : Nat → Bool)
-    (keyOf : Nat → Nat) (es : List Nat) (e : Nat) (h : (st e).isOpen = false) :
-    eligible adm st reissued keyOf es e = false := by
+holds its key. A failed or an unknown effect that gave its key to a reissue stays as it is. -/
+theorem final_never_eligible (adm : Nat → Bool) (st : Nat → Outbox) (reissueOf : Nat → Option Nat)
+    (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat) (e : Nat) (h : (st e).isOpen = false) :
+    eligible adm st reissueOf valid keyOf es e = false := by
   simp [eligible, h]
 
-/-- One holder per key: an effect is offered only when no effect holds its key. -/
-theorem eligible_key_free (adm : Nat → Bool) (st : Nat → Outbox) (reissued : Nat → Bool)
-    (keyOf : Nat → Nat) (es : List Nat) (e : Nat) (h : eligible adm st reissued keyOf es e = true)
-    (f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) : holds st reissued f = false := by
+/-- One holder per key: an effect is offered only when no effect holds its key against it. -/
+theorem eligible_key_free (adm : Nat → Bool) (st : Nat → Outbox) (reissueOf : Nat → Option Nat)
+    (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat) (e : Nat)
+    (h : eligible adm st reissueOf valid keyOf es e = true)
+    (f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) : blocks st reissueOf valid f e = false := by
   simp only [eligible, Bool.and_eq_true, List.all_eq_true] at h
   have := h.2 f hf
   simpa [hk] using this
 
-/-- A failed effect holds its key against everything but its reissue. -/
-theorem failed_holds (st : Nat → Outbox) (reissued : Nat → Bool) (f : Nat) (h : st f = .failed) :
-    holds st reissued f = !reissued f := by
-  simp [holds, h]
+/-- An effect that gave up holds its key against everything but its validly declared reissue. -/
+theorem gave_up_blocks (st : Nat → Outbox) (reissueOf : Nat → Option Nat) (valid : Nat → Bool)
+    (f e : Nat) (h : (st f).gaveUp = true) :
+    blocks st reissueOf valid f e = !(reissueOf e == some f && valid e) := by
+  unfold blocks yields
+  cases hst : st f <;> simp [hst, Outbox.gaveUp] at h ⊢
 
-/-- The reissue of a failed effect is offered when it is admissible, not yet through the gate,
-and every other effect of its key is open, compensated, or failed and reissued. -/
-theorem reissue_eligible (adm : Nat → Bool) (st : Nat → Outbox) (reissued : Nat → Bool)
-    (keyOf : Nat → Nat) (es : List Nat) (r : Nat) (ha : adm r = true) (ho : (st r).isOpen = true)
+/-- A reissue releases the key to the reissue alone. An effect that is not the reissue of `f`
+is never offered while `f` is past the gate and not compensated, whatever reissue of `f` is
+declared. So no other version of the key takes the place of an `unknown` effect. -/
+theorem not_reissue_blocked (adm : Nat → Bool) (st : Nat → Outbox) (reissueOf : Nat → Option Nat)
+    (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat) (e f : Nat) (hf : f ∈ es)
+    (hk : keyOf f = keyOf e) (ho : (st f).isOpen = false) (hc : st f ≠ .compensated)
+    (hr : reissueOf e ≠ some f) : eligible adm st reissueOf valid keyOf es e = false := by
+  have hb : blocks st reissueOf valid f e = true := by
+    unfold blocks yields
+    cases hst : st f <;> simp [hst, Outbox.isOpen, hr] at ho hc ⊢
+  cases h : eligible adm st reissueOf valid keyOf es e with
+  | false => rfl
+  | true =>
+    have := eligible_key_free adm st reissueOf valid keyOf es e h f hf hk
+    rw [hb] at this
+    cases this
+
+/-- Without a valid declaration of its reissue, an effect that gave up keeps its key. -/
+theorem gave_up_keeps_key (adm : Nat → Bool) (st : Nat → Outbox) (reissueOf : Nat → Option Nat)
+    (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat) (e f : Nat) (hf : f ∈ es)
+    (hk : keyOf f = keyOf e) (hg : (st f).gaveUp = true) (hv : valid e = false) :
+    eligible adm st reissueOf valid keyOf es e = false := by
+  have hb : blocks st reissueOf valid f e = true := by
+    rw [gave_up_blocks st reissueOf valid f e hg]
+    simp [hv]
+  cases h : eligible adm st reissueOf valid keyOf es e with
+  | false => rfl
+  | true =>
+    have := eligible_key_free adm st reissueOf valid keyOf es e h f hf hk
+    rw [hb] at this
+    cases this
+
+/-- The reissue of a failed or an unknown effect is offered when it is admissible, a valid run
+declares it, it is not yet through the gate, and every other effect of its key is open,
+compensated, or the effect it reissues, which gave up. -/
+theorem reissue_eligible (adm : Nat → Bool) (st : Nat → Outbox) (reissueOf : Nat → Option Nat)
+    (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat) (r : Nat) (ha : adm r = true)
+    (hv : valid r = true) (ho : (st r).isOpen = true)
     (hfree : ∀ f ∈ es, keyOf f = keyOf r →
-      (st f).isOpen = true ∨ st f = .compensated ∨ (st f = .failed ∧ reissued f = true)) :
-    eligible adm st reissued keyOf es r = true := by
+      (st f).isOpen = true ∨ st f = .compensated ∨
+        ((st f).gaveUp = true ∧ reissueOf r = some f)) :
+    eligible adm st reissueOf valid keyOf es r = true := by
   simp only [eligible, ha, ho, Bool.true_and, List.all_eq_true]
   intro f hf
   by_cases hk : keyOf f = keyOf r
   · rcases hfree f hf hk with h | h | ⟨h, hr⟩
-    · have : holds st reissued f = false := by
-        unfold holds
+    · have : blocks st reissueOf valid f r = false := by
+        unfold blocks
         cases hst : st f <;> simp [hst, Outbox.isOpen] at h ⊢
       simp [this]
-    · simp [holds, h]
-    · simp [holds, h, hr]
+    · simp [blocks, h]
+    · simp [gave_up_blocks st reissueOf valid f r h, hr, hv]
   · simp [hk]
+
+/-! ## An undo is an effect (K5.4, K6) -/
+
+/-- The retry recheck: the row the handler writes for a `retryable` effect. `adm` is what it
+read for `admissible`. -/
+def retryRow (adm : Bool) : Outbox := if adm then .attempting else .released
+
+/-- No request follows a clean refusal unless the effect is admissible at the retry recheck. -/
+theorem retry_needs_admissible (adm : Bool) (h : retryRow adm = .attempting) : adm = true := by
+  cases adm
+  · simp [retryRow] at h
+  · rfl
+
+/-- A retry that is not admissible releases the effect, and a released effect is open: it may
+pass the gate again from its reservation. -/
+theorem stale_retry_released (adm : Bool) (h : adm = false) : (retryRow adm).isOpen = true := by
+  simp [retryRow, h, Outbox.isOpen]
+
+/-- The `admissible` of an undo is `UndoAdmissible`, at its recheck and at every retry recheck.
+So the retry of an undo is released while a case that asked for its target, at any depth, and
+still exists is undecided. -/
+theorem undo_retry_waits (t : Declarers) (k : Parents) (s : State) (os : List Undo.Orphan)
+    (o : Undo.Orphan) (c : Nat) (hc : c ∈ s.ids) (ha : Asker t k o.id c) (hl : Cases s c)
+    (hu : ¬ Decided s c) (adm : Bool) (hadm : adm = true → UndoAdmissible t k s os o) :
+    retryRow adm = .released := by
+  cases adm
+  · rfl
+  · exact absurd (hadm rfl) (no_undo_while_asker_undecided t k s os o c hc ha hl hu)
+
+/-- The retry of an undo is released while an orphan one case declared with its target is in
+flight or was confirmed later. -/
+theorem undo_retry_newest_first (t : Declarers) (k : Parents) (s : State) (os : List Undo.Orphan)
+    (o n : Undo.Orphan) (hn : n ∈ os) (hne : n.id ≠ o.id) (hu : n.hasUndo = true)
+    (hr : Undo.relTable t n.id o.id = true) (hl : n.confirmed = false ∨ n.later o = true)
+    (adm : Bool) (hadm : adm = true → UndoAdmissible t k s os o) : retryRow adm = .released := by
+  cases adm
+  · rfl
+  · exact absurd (hadm rfl) (undo_newest_first t k s os o n hn hne hu hr hl)
 
 /-! ## Seals and the recursion of `cases`, restated from the record files -/
 

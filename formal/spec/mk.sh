@@ -9,9 +9,9 @@ cd "$(dirname "$0")" || exit 1
 SAFETY="TypeOK CaseSealOwns SealedEffectsKept SealedRunIsLive NoLateOwner StepSealRespected
 SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldCommit NoUndoWhileUndecided
 AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive OneWritePerKey OutcomeTruth
-UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit UndoNewestFirst
-UndoOnlyConfirmed"
-ACTION="SealFinal FinalIsStable MaintenanceInvisible"
+UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
+UnknownReissueIsChosen RetryableIsRetried UndoNewestFirst UndoOnlyConfirmed"
+ACTION="SealFinal FinalIsStable GivenUpIsDead MaintenanceInvisible"
 LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone"
 
 cfg() {
@@ -23,7 +23,8 @@ cfg() {
                  'AwaitC = "none"' 'UseReissue = FALSE' 'KeepOpen = {}' 'UseStep = FALSE' \
                  'NonIdem = {"f"}' 'HasUndo = {"f", "e", "e2"}' 'FlipKeys = {}' \
                  'StaleDispatch = FALSE' 'MaxFlips = 2' 'MaxRuns = 3' 'MaxCrashes = 1' \
-                 'MaxAttempts = 2' 'MaxLost = 1' 'MaxUndoFails = 0' 'MaxResolves = 0' 'Off = {}'; do
+                 'MaxAttempts = 2' 'MaxLost = 1' 'MaxUndoFails = 0' 'MaxResolves = 0' 'MaxPermits = 0' \
+                 'Off = {}'; do
             key=${d%% =*}
             val=$(printf '%s\n' "$over" | sed -n "s/^ *$key = //p" | tail -1)
             if [ -n "$val" ]; then echo "    $key = $val"; else echo "    $d"; fi
@@ -57,13 +58,29 @@ AwaitC = "e"
 UseReissue = TRUE
 KeepOpen = {"P"}
 NonIdem = {"e"}
-FlipKeys = {"x", "z"}'
+FlipKeys = {"x", "z"}
+MaxPermits = 1'
+
+# The child declares "e", awaits it and reissues it. The parent declares "f",
+# another version of the key, once x is 1.
+REISSUE='Effects = {"f", "e", "r"}
+PE1 = {"f"}
+KidOn = {"0", "1"}
+CE0 = {"e"}
+AwaitC = "e"
+UseReissue = TRUE
+KeepOpen = {"P"}
+NonIdem = {"e"}
+FlipKeys = {"x"}
+MaxFlips = 1
+MaxResolves = 1
+MaxPermits = 1'
 
 ORDER='Effects = {"e", "e2"}
 KidOn = {"0"}
 CE0 = {"e", "e2"}
 KeepOpen = {"P", "C"}
-NonIdem = {"e2"}
+NonIdem = {"e2", "ue2"}
 FlipKeys = {"x", "z"}'
 
 STEP='Effects = {"f"}
@@ -92,17 +109,24 @@ MaxUndoFails = 1
 MaxResolves = 1'
 
 # Every property, safety and liveness, per scenario.
-cfg Tree LiveSpec "$TREE"
+cfg Tree LiveSpec "$TREE
+MaxUndoFails = 1"
 cfg Await LiveSpec "$AWAIT"
-cfg Order LiveSpec "$ORDER"
+cfg Order LiveSpec "$ORDER
+MaxLost = 0
+MaxUndoFails = 1"
 cfg Step LiveSpec "$STEP
 MaxFlips = 3"
 cfg Pend LiveSpec "$PEND"
-# An operator resolves a conflict, and an undo may fail.
+# An operator resolves a conflict, and an undo may be refused until it fails.
 cfg Operator LiveSpec "$TREE
 MaxCrashes = 0
-MaxUndoFails = 1
+MaxUndoFails = 2
 MaxResolves = 1"
+# An operator chooses the reissue of an unknown effect while another version
+# of its key is declared, and may resolve the conflict.
+cfg Reissue LiveSpec "$REISSUE
+MaxUndoFails = 1"
 
 # Safety only.
 # More input changes, runs and crashes.
@@ -136,6 +160,8 @@ cfg Mut_A1 Spec "$SEAL
 Off = {\"A1\"}" "CaseSealOwns SealedEffectsKept"
 cfg Mut_A2 Spec "$TREE
 Off = {\"A2\"}" "WithdrawalDecided ChildDropDecided"
+cfg Mut_A4 Spec "$TREE
+Off = {\"A4\"}" "SealedEffectsKept SealedRunIsLive"
 cfg Mut_B1 Spec "$STEP1
 Off = {\"B1\"}" "StepSealRespected"
 cfg Mut_B2 Spec "$STEP1
@@ -144,6 +170,8 @@ cfg Mut_C1 Spec "$TREE
 Off = {\"C1\"}" "NoUndoWhileUndecided"
 cfg Mut_C2 Spec "$ORDER
 Off = {\"C2\"}" "UndoNewestFirst"
+cfg Mut_C3 Spec "$ORDER
+Off = {\"C3\"}" "NoUndoWhileUndecided"
 cfg Mut_D1 Spec "$TREE
 Off = {\"D1\"}" "NoContestedCommit"
 cfg Mut_F1 LiveSpec "$AWAIT
@@ -158,4 +186,31 @@ MaxAttempts = 1
 Off = {\"F3\"}" "IdemFinalWasSent"
 cfg Mut_F6 Spec "$TREE
 Off = {\"F6\"}" "UnknownIsHonest"
+# The reissue of an unknown effect.
+cfg Mut_F8 LiveSpec "$AWAIT
+MaxFlips = 0
+MaxLost = 0
+Off = {\"F8\"}" "EntitledIsAdmitted"
+cfg Mut_F9 Spec "$AWAIT
+MaxFlips = 0
+MaxCrashes = 0
+MaxLost = 0
+MaxResolves = 1
+Off = {\"F9\"}" "GivenUpIsDead"
+cfg Mut_F10 Spec "$REISSUE
+MaxLost = 0
+Off = {\"F10\"}" "UnknownReissueIsChosen"
+# The undo as an effect.
+cfg Mut_UR Spec "$TREE
+MaxUndoFails = 1
+Off = {\"UR\"}" "RetryableIsRetried"
+cfg Mut_UF2 Spec "$TREE
+MaxUndoFails = 1
+Off = {\"UF2\"}" "NoStaleRetry"
+cfg Mut_UF3 Spec "$TREE
+MaxAttempts = 1
+Off = {\"UF3\"}" "IdemFinalWasSent"
+cfg Mut_UF6 Spec "$TREE
+MaxUndoFails = 1
+Off = {\"UF6\"}" "UnknownIsHonest"
 exit 0

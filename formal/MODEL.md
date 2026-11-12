@@ -4,7 +4,7 @@ This is the definition of the execution model the engine is built to. It folds e
 
 - `formal/spec/Model.tla`: the dynamic rules, checked by TLC, safety and liveness together.
 - `formal/lean/Model.lean`: the static rules, proved for every state.
-- This file: the definition, the design decisions, the open questions and the refinement map.
+- This file: the definition, the design decisions and the refinement map.
 
 The models under `formal/tla/` and the other files under `formal/lean/` are the record of the bugs. They describe the engine as written and are unchanged.
 
@@ -26,6 +26,7 @@ The model guarantees its properties under these assumptions.
 | H6 | Rows of one table that a view orders by `at` carry stamps in commit order. This holds because one runtime writes them and a write commits after every time already read. |
 | H7 | No handler case, undo case or descendant of one declares an effect that can be an orphan, and child nesting is acyclic. The SDK enforces the first for revisit handlers. `cases` fails with an error at a recursion limit otherwise. |
 | H8 | For liveness only: every runtime loop that has work takes its next step, a dead runtime restarts, the endpoint answers, and inputs change finitely often. |
+| H9 | A body declares the reissue of an `unknown` effect only after it reads an operator's decision to reissue that effect. The decision is a fact: it is never taken back. |
 
 ## 2. State
 
@@ -40,7 +41,7 @@ All durable state is rows of insert-only tables, except where maintenance delete
 | **Seals** | `seal[c, scope]` is absent or `sealed(run, output)`. The scope `''` is the case seal. A case with a case seal is *finished*. |
 | **Acceptance** | `accepted` is a set of runs. The case seal accepts the run it names. |
 | **Declarer tables** | `effect_declarers`: (effect, case) for every effect a recorded run of the case declared. `case_declarers`: (parent, child) for every child a recorded run declared. Both are written when a run is recorded and deleted only when the case is archived. |
-| **Outbox** | `state[e]` for each effect: `none`, `admitted`, `released`, `attempting`, `retryable`, `confirmed`, `failed`, `unknown`, `compensated`. `attempts[e]` counts the `attempting` rows since the last `released` row. The idempotency window of `e` opens at the first of those rows. |
+| **Outbox** | `state[e]` for each effect: `none`, `admitted`, `released`, `attempting`, `retryable`, `confirmed`, `failed`, `unknown`, `compensated`. `attempts[e]` counts the `attempting` rows since the last `released` row. The idempotency window of `e` opens at the first of those rows. An undo is an effect and has the same rows. |
 | **Resolutions** | `resolution[key]` is the effect an operator chose for a contested key. |
 | **Requests** | A model call, a tool call or an approval is a read of a `result:` key plus a ledger row. An answer is a write to that key. |
 | **Time** | The logical clock of Materialize. No rule compares it with a process clock. |
@@ -58,7 +59,7 @@ Each is a function of the state at one timestamp. `formal/lean/Model.lean` defin
 | `owning(c)` | `latest(c)` and, while it is not completed, every visible run since the newest completed run, that one included. |
 | `live_reads(c)` | The reads of `latest(c)` of an unfinished case, except those made in a sealed scope. One exception to the exception: the read of a scope's own `sealed:` key, recorded absent, by a run the seal does not name, stays live. |
 | `rolled_back(c)` | Some live read of `c` differs from `current`. |
-| `cases` | A root, a finished case, or a child that an owning run of a case in `cases` declares. Derived undo and handler cases are roots. |
+| `cases` | A root, a finished case, or a child that an owning run of a case in `cases` declares. A finished case is in `cases` whatever its parent declares. Derived undo and handler cases are roots. |
 | `owned(c)` | For `c` in `cases`: the effects and children the runs of `owning(c)` declare, in the body or in a sealed scope the run reaches. |
 | `stands(c)` | `c` is in `cases` and settled, and `latest(c)` is neither failed nor rolled back. |
 | `settled(c)` | A root, a finished case, or a child that `latest(p)` declares for a parent `p` that stands. |
@@ -66,9 +67,10 @@ Each is a function of the state at one timestamp. `formal/lean/Model.lean` defin
 | `wants(c, k)` | The effects of key `k` that `latest(c)` names. When it names none: the effects of key `k` in `owned(c)`. |
 | `contended(e)` | Some case in `cases` wants another effect of `e`'s key whose state is `none` or `released`. |
 | `conflict(e)` | The key has a resolution that is not `e`, or it has none and `e` is contended. |
-| `holds(f)` | `state[f]` is not `none`, `released` or `compensated`, and not (`failed` while a valid effect is declared as the reissue of `f`). |
-| `admissible(e)` | `state[e]` is not final and not `compensated`, `valid(e)`, not `conflict(e)`, and no pause, check, budget or settle window blocks it. |
-| `eligible(e)` | `admissible(e)`, `state[e]` is `none` or `released`, and no effect holds its key. |
+| `yields(f, e)` | `state[f]` is `failed` or `unknown`, `e` is declared as the reissue of `f`, and `valid(e)`. |
+| `blocks(f, e)` | `f` is another effect of the key of `e`, `state[f]` is not `none`, `released` or `compensated`, and not `yields(f, e)`. |
+| `admissible(e)` | `state[e]` is not final and not `compensated`, `valid(e)`, not `conflict(e)`, and no pause, check, budget or settle window blocks it. For an undo, `undo_admissible` of its target stands in for `valid` and `conflict`. |
+| `eligible(e)` | `admissible(e)`, `state[e]` is `none` or `released`, and no effect blocks `e`. |
 | `orphaned(e)` | `state[e]` is `admitted`, `attempting`, `retryable` or `confirmed`, `e` compensates nothing, and no case in `cases` owns it. |
 | `related(a, b)` | `effect_declarers` has one case for both. |
 | `undo_case(e)` | `e` is an orphan, confirmed, with a declared undo, and no related orphan with an undo is in flight or was confirmed later. |
@@ -91,9 +93,9 @@ The eight rules of the paper, restated. Each names the fixes it folds in.
 
 **K2 Validate.** A run is valid while every live read of its case matches `current`. Validation never stops for an unfinished case. The engine re-runs a case in `due`. A run that executed a scope afresh is rolled back once another run's execution of that scope is sealed (B1), and its re-run reads the seal. This holds even when the two executions agree on the output, which costs one re-run.
 
-**K3 Own.** A case owns what the runs of `owning(c)` declare. A completed run withdraws what it omits. Any other run holds it: a pending run, a failed run, and a done run that no recheck has accepted (A2). A finished case owns exactly what its sealed run declared, whatever was recorded after the seal (A1).
+**K3 Own.** A case owns what the runs of `owning(c)` declare. A completed run withdraws what it omits. Any other run holds it: a pending run, a failed run, and a done run that no recheck has accepted (A2). A finished case owns exactly what its sealed run declared, whatever was recorded after the seal (A1). A parent that drops a finished child withdraws nothing of it: the child exists, is settled and keeps the effects of its sealed run.
 
-**K4 Hold.** Nothing commits for a case that does not stand. A commit is an admission, a request shown to a person, a seal, an acceptance, or the admission of an undo. Each commit is taken at a recheck that reads `stands`, in a transaction strictly after the run was recorded. An undo also waits until every case that asked for its target, itself or through a child, and still exists, is decided (C1). An effect declared in a sealed scope commits under the same rule as one declared in the body (A3).
+**K4 Hold.** Nothing commits for a case that does not stand. A commit is an admission, a request shown to a person, a seal, an acceptance, or the admission of an undo. Each commit is taken at a recheck that reads `stands`, in a transaction strictly after the run was recorded. An undo also waits until every case that asked for its target, itself or through a child, and still exists, is decided (C1). The wait holds while such a case is pending on anything, an approval that has nothing to do with the target included. An effect declared in a sealed scope commits under the same rule as one declared in the body (A3).
 
 **K5 Gate.** An effect commits once under its key.
 
@@ -102,10 +104,10 @@ The eight rules of the paper, restated. Each names the fixes it folds in.
 3. *Attempt.* The request is sent after its `attempting` row. `ok` writes `confirmed` with the result. `permanent` writes `failed`. `retryable` with an attempt left writes `retryable` (F6), else `failed`. After an uncertain attempt of the effect, a `retryable` refusal with an attempt left leaves it uncertain (step 5), and any other refusal ends it `unknown`, not `failed`.
 4. *Retry.* Before a retry from `retryable` the handler reads `admissible(e)`. If it does not hold, it writes `released` (F2). `attempts` restarts after a release (F2).
 5. *Uncertain attempt.* An `attempting` effect whose request this process did not send, or whose response was lost, is uncertain. An `Idempotent` effect inside its window is sent again with the same key, whatever its attempt count (F3). The window check uses `ttl` minus the request timeout (F7). Any other uncertain effect is written `unknown`.
-6. *Lock.* A final state keeps the key. `compensated` frees it. A `failed` effect gives it up while a valid run declares its reissue (F1). An effect that has been through the gate is never eligible again.
+6. *Lock.* A final state keeps the key. `compensated` frees it. A `failed` or an `unknown` effect yields it to its reissue, and to no other effect, while a valid run declares that reissue (F1). The reissue of an `unknown` effect is an operator's choice (H9), and the two effects may both have written. An effect that has been through the gate is never eligible again, so an effect that yielded its key is never sent again.
 7. *One handler.* One handler works on a key at a time, and every step reads the outbox state it acts on while it holds the key's in-process lock (F4, F5). Recovery and the sweep are the same steps, started from whatever the outbox says.
 
-**K6 Compensate.** A committed effect that no case owns is an orphan. An orphan with a declared undo gets an undo case while `undo_case` holds. The undo is an effect: it passes reserve and recheck, and its recheck reads `undo_admissible`. When it confirms, the same transaction writes `compensated` for its target. An undo that fails leaves its target confirmed with its key, and nothing retries it. Orphans one case declared are undone newest confirmed first, and the order reads `effect_declarers`, which maintenance does not delete (C2).
+**K6 Compensate.** A committed effect that no case owns is an orphan. An orphan with a declared undo gets an undo case while `undo_case` holds. The undo is an effect on a key of its own, and every step of K5 applies to it: reserve, recheck, the attempt count, the durable `retryable` row, the retry recheck, the window and the uncertain re-send. Its `admissible` is `undo_admissible`, at the recheck and at every retry recheck, so a retry of an undo whose target a case owns again, or whose askers are no longer decided, is released. A released undo is reserved again once `undo_admissible` holds again. When the undo confirms, the same transaction writes `compensated` for its target. An undo that ends `failed` or `unknown` leaves its target confirmed with its key, and nothing starts it again. Orphans one case declared are undone newest confirmed first, and the order reads `effect_declarers`, which maintenance does not delete (C2).
 
 **K7 Settle.** One Settler handler per case (B2) takes one of three jobs, each a recheck followed by a write.
 
@@ -131,8 +133,8 @@ S is safety, L is liveness. "TLC" names the property in `Model.tla`. "Lean" name
 |---|---|---|---|
 | S1 | S | **SealFinal.** A seal, once written, never changes. | TLC `SealFinal`. Lean `seal_is_final` |
 | S2 | S | **CaseSealOwns.** The owning run of a finished case is its sealed run and no other. | TLC. Lean `sealed_owning` |
-| S3 | S | **SealedEffectsKept.** No effect of a sealed run is an orphan. | TLC. Lean `sealed_effect_not_orphan`, `late_record_invisible` |
-| S4 | S | **SealedRunIsLive.** The effects that may commit for a finished case are exactly those of its sealed run. | TLC |
+| S3 | S | **SealedEffectsKept.** No effect of a sealed run is an orphan, whatever the parent of the finished case declares. | TLC. Lean `sealed_effect_not_orphan`, `late_record_invisible`, `finished_exists` |
+| S4 | S | **SealedRunIsLive.** A finished case stands, and the effects that may commit for it are exactly those of its sealed run. | TLC |
 | S5 | S | **NoLateOwner.** A run recorded after a seal it does not agree with never stands. | TLC |
 | S6 | S | **StepSealRespected.** The run that stands for a case computed with the sealed output of each of its sealed steps. | TLC |
 | S7 | S | **SealedWasValid.** A case seal names a run that was, at some instant after its record, the latest run, done, current, and of a settled case. | TLC |
@@ -144,31 +146,36 @@ S is safety, L is liveness. "TLC" names the property in `Model.tla`. "Lean" name
 | O1 | S | **AcceptedWasValid.** The same as S7 for every accepted run. | TLC |
 | O2 | S | **WithdrawalDecided.** If an effect is an orphan and a case that exists declared it, a run of that case that was valid omits it, and so does every later run. | TLC. Lean `orphan_only_if_decided`, `unaccepted_orphans_nothing` |
 | O3 | S | **ChildDropDecided.** A child that was declared and no longer exists was dropped by a run of its parent that was valid, and by every later run. | TLC |
-| O4 | S | **NoHeldCommit.** An effect passes its recheck only if the newest run of a settled case names it, is current and did not fail. | TLC. Lean `wanted_has_standing_owner`, `held_never_wanted` |
-| O5 | S | **NoUndoWhileUndecided.** An undo passes its recheck only if every case that asked for its target and still exists is decided. | TLC. Lean `no_undo_while_asker_undecided`, `no_undo_for_unsettled_declarer`, `no_undo_while_parent_redecides` |
+| O4 | S | **NoHeldCommit.** An effect passes its recheck or a retry recheck only if the newest run of a settled case names it, is current and did not fail. | TLC. Lean `wanted_has_standing_owner`, `held_never_wanted` |
+| O5 | S | **NoUndoWhileUndecided.** An undo passes its recheck or a retry recheck only if every case that asked for its target, itself or through a child, and still exists is decided. | TLC. Lean `no_undo_while_asker_undecided`, `no_undo_for_unsettled_declarer`, `no_undo_while_parent_redecides`, `undo_retry_waits` |
 
 ### Gate
+
+Every gate property is stated for effects and undos alike. An `unknown` effect is *replaced* once its reissue has left `none` and `released`.
 
 | # | Kind | Property | Checked |
 |---|---|---|---|
 | G1 | S | **AppliedIsRecorded.** A write happened at a target only for an effect the outbox records as attempted. | TLC |
 | G2 | S | **NonIdemAppliedOnce.** The write of a `NotIdempotent` effect happens at most once. | TLC |
 | G3 | S | **IdemAppliedOnce.** The write of an `Idempotent` effect happens at most once, under H5. | TLC |
-| G4 | S | **KeyExclusive.** At most one effect of a key is `admitted`, `attempting`, `retryable`, `confirmed` or `unknown`. | TLC. Lean `eligible_key_free` |
-| G5 | S | **OneWritePerKey.** Of the effects of one key, at most one is written and not compensated. | TLC |
+| G4 | S | **KeyExclusive.** At most one effect of a key is `admitted`, `attempting`, `retryable`, `confirmed` or `unknown`, not counting a replaced effect. | TLC. Lean `eligible_key_free` |
+| G5 | S | **OneWritePerKey.** Of the effects of one key, at most one is written and not compensated, not counting a replaced effect. | TLC |
 | G6 | S | **OutcomeTruth.** A `confirmed` or `compensated` effect was written. A `failed` effect was not. | TLC |
 | G7 | S | **FinalIsStable.** `failed`, `unknown` and `compensated` never change. `confirmed` changes only to `compensated`. | TLC. Lean `final_never_eligible` |
 | G8 | S | **UnknownIsHonest.** An effect is `unknown` only after an attempt whose outcome the runtime did not see as clean. | TLC |
 | G9 | S | **IdemFinalWasSent.** An `Idempotent` effect is final only after a request for it was sent, or its window closed. | TLC |
-| G10 | S | **NoStaleRetry, NoStaleResume.** No request is sent for an effect that the runtime knows did not run and that is no longer admissible. | TLC |
-| G11 | S | **NoContestedCommit.** An effect passes its recheck only if no case that exists wants another version of its key that has not been through the gate, or an operator chose it. | TLC. Lean `uncontested_safe`, `wants_latest` |
+| G10 | S | **NoStaleRetry, NoStaleResume.** No request is sent for an effect that the runtime knows did not run and that is no longer admissible. For an undo: no retry is sent after its target is owned again or an asker stopped being decided. | TLC. Lean `retry_needs_admissible`, `undo_retry_waits` |
+| G11 | S | **NoContestedCommit.** An effect passes its recheck or a retry recheck only if no case that exists wants another version of its key that has not been through the gate, or an operator chose it. | TLC. Lean `uncontested_safe`, `wants_latest` |
+| G12 | S | **GivenUpIsDead.** A `failed` or an `unknown` effect is never eligible, reserved or sent again, whether or not it yielded its key to a reissue. | TLC. Lean `final_never_eligible` |
+| G13 | S | **UnknownReissueIsChosen.** A request starts for an effect while another effect of its key is `unknown` only if it is the reissue of that effect and an operator chose the reissue. | TLC. Lean `not_reissue_blocked`, `gave_up_keeps_key` |
+| G14 | S | **RetryableIsRetried.** A clean `retryable` refusal with an attempt left never ends an effect or an undo `failed`. | TLC |
 
 ### Compensation and maintenance
 
 | # | Kind | Property | Checked |
 |---|---|---|---|
-| U1 | S | **UndoNewestFirst.** An undo passes its recheck only if no orphan that one case declared with its target is in flight or was confirmed later. | TLC. Lean `undo_newest_first`, `undo_one_at_a_time` |
-| U2 | S | **UndoOnlyConfirmed.** Only a confirmed effect is undone, and it is compensated at most once. | TLC |
+| U1 | S | **UndoNewestFirst.** An undo passes its recheck or a retry recheck only if no orphan that one case declared with its target is in flight or was confirmed later. | TLC. Lean `undo_newest_first`, `undo_one_at_a_time`, `undo_retry_newest_first` |
+| U2 | S | **UndoOnlyConfirmed.** Only a confirmed effect is undone. Its target is compensated exactly when the undo is confirmed, and the undo writes at most once (G2, G3). | TLC |
 | M1 | S | **MaintenanceInvisible.** Deleting a stale run changes no derived relation. | TLC. Lean `maintenance_invisible`, `Undo.maintenance_keeps_cases` |
 | R1 | S | **Convergence of `cases`.** Under H7 the recursion has one fixpoint, reached in a number of rounds bounded by the nesting depth. | Lean `cases_converges` |
 
@@ -183,9 +190,9 @@ All under H8. TLC checks each as "eventually always", after the bounded environm
 | L1 | L | **Converges.** Every loop runs out of work: no invocation, recheck, reservation, attempt or undo stays offered or in flight. | TLC |
 | L2 | L | **Reactive.** The newest run of every unfinished case that exists becomes current. | TLC |
 | L3 | L | **DoneIsDecided.** A done, current run of a settled case is accepted, and its case is sealed if it asked to end. A run that executed a step afresh and agrees with the seal another run's execution got is re-run once first (K2), so the property is stated for a case that has a run left under the model's bound. | TLC |
-| L4 | L | **Settles.** No effect stays `admitted`, `attempting` or `retryable`. | TLC |
-| L5 | L | **EntitledIsAdmitted.** An effect that is valid, uncontested, and whose key is free or held only by the failed effect it reissues, is admitted. | TLC. Lean `reissue_eligible` |
-| L6 | L | **OrphanIsUndone.** An orphan with an undo whose askers are decided is compensated, unless its undo failed. | TLC |
+| L4 | L | **Settles.** No effect and no undo stays `admitted`, `attempting` or `retryable`. | TLC |
+| L5 | L | **EntitledIsAdmitted.** An effect that is valid, uncontested, and whose key is free or held only by the `failed` or `unknown` effect it reissues, is admitted. | TLC. Lean `reissue_eligible` |
+| L6 | L | **OrphanIsUndone.** An orphan with an undo whose askers are decided is compensated, unless its undo ended `failed` or `unknown`. | TLC |
 
 ## 6. Design decisions
 
@@ -197,13 +204,17 @@ Each is a place where fixes from separate models overlap, conflict, or leave a c
 
 **DD3. Three levels of commitment, one predicate each.** `stands(c)` gates admissions, approvals, seals and acceptance. `completed(r)` gates withdrawal. `decided(c)` gates undo. A pending run may commit effects, because awaiting an outcome is how a body waits. It may not withdraw. A done run withdraws once accepted. An undo needs the case's *current* latest run to be accepted and valid, so an accepted withdrawal whose inputs have since changed waits for the re-run.
 
+`decided` is the bar for an undo, and nothing weaker is. A case that withdrew an effect and then waits on an approval that has nothing to do with that effect keeps the undo waiting until its run completes. The reason: an undo cannot be taken back, and a pending run is one the case has not committed to. This is the reading of the paper's 6.2 ("pending, failed or invalid"). The cost is the liveness under hold of section 11.
+
 **DD4. The undo wait covers parents (extends C1).** The proposal held an undo while a live declarer of its target was unsettled or rolled back. A child that an accepted parent run dropped is no longer live, so the proposal let the undo run while that parent was re-deciding. The wait now covers `askers(e)`: the declarers and, through the stored table `case_declarers`, every case that declared one of them. The closure reads stored tables only, so it is positive recursion. The wait is a conjunct of the gate and adds no edge to the recursion of `cases`.
+
+The wait covers parents, and `case_declarers` stays. The reason: a parent that is re-deciding may declare the dropped child again, and the child then owns the effect again. An undo sent in between undoes work the tree still wants (`Mut_C3`). The cost is liveness: while a parent is pending or rolled back, no effect that a child it dropped committed is undone.
 
 **DD5. A conflict counts what each case wants, not everything it owns (D1 with K3, A2 and F1).** Counting every owned declaration, as proposed, deadlocks a case against itself. A pending run that changes a version of an effect it awaits holds the old version, since only an accepted run withdraws, and a pending run is never accepted. The old and the new version then contend forever. The same happens to a reissue, whose run declares the failed effect and its reissue together. The rule: a case contends with what its latest run names for the key, and only when that run names nothing for the key, with what it holds. A version contends only while its state is `none` or `released`. Once a version is through the gate, the key's lock decides. The property the Lean file proves for the proposal still holds: admission does not depend on the validity of another case's runs.
 
 **DD6. An effect that has been through the gate is never eligible again (needed by F1).** Today a final effect is kept out of `eligible` by its own claim. F1 removes the claim of a failed effect while its reissue is declared, and the run that declares the reissue also declares the failed effect. Without an explicit state test the failed effect is offered again. `eligible` therefore requires `state[e]` to be `none` or `released`.
 
-**DD7. No reservation for a case seal.** With one runtime and one Settler handler per case, the `reserved` row excludes nobody. It creates the one stuck state a seal can have: a handler that fails after writing it leaves the case out of the seal queue until a restart. The intended model has no `reserved` and no seal recovery. The recheck must still be strictly later than the run's record, which any read after the record is.
+**DD7. No reservation for a case seal.** With one runtime and one Settler handler per case, the `reserved` row excludes nobody. It creates the one stuck state a seal can have: a handler that fails after writing it leaves the case out of the seal queue until a restart. The intended model has no `reserved` and no seal recovery. The recheck must still be strictly later than the run's record, which any read after the record is. A design with several runtimes needs an ownership protocol for seals. The Sealer model shows that the `reserved` row is not one, so keeping it buys nothing toward that design, which is out of scope (H2).
 
 **DD8. The gate handler is a state machine over the outbox (F4 with F5).** Both bugs come from a second code path, recovery and the sweep, that acts on a row it read earlier. The intended model has one path. Each step reads the state it acts on under the key's in-process lock, and recovery is the handler started at whatever state the outbox holds. A reservation found at a restart is rechecked, never released and reserved again, so the key is never free in between. With one runtime the owner token carries no rule.
 
@@ -215,16 +226,21 @@ Each is a place where fixes from separate models overlap, conflict, or leave a c
 
 **DD12. A scope seal requires a settled case.** K4 lists a seal as a commit. The step arm of `sealable` as written checks only the scope's reads. The intended arm adds `settled`. It does not add "the whole run is valid", since a step is fixed by its own reads.
 
+**DD13. An `unknown` effect may be reissued by an operator's choice, and a key is yielded to the reissue alone (extends F1).** An `unknown` effect may have written. It keeps its key so that nothing writes in its place unless a person decides so. `reissue=` carries that decision: the body declares the reissue only after it reads the operator's choice (H9), and the gate then treats the `unknown` effect as F1 treats a `failed` one. The original effect stays `unknown`. It is never eligible, reserved or sent again (G12), which DD6 already requires. The effect and its reissue may both have written, so G4 and G5 leave a replaced effect out. That is the cost the operator accepts.
+
+F1 as proposed left the effect out of `key_holders` for every reader. For an `unknown` effect that is unsafe: while the reissue is declared, another version of the key, declared by another case and chosen by a conflict resolution or by `on_conflict="first"`, takes the key of an effect that may have written, and no operator chose that (`Mut_F10`). So `blocks(f, e)` reads who asks, and a key is yielded to the reissue alone. The rule is the same for a `failed` effect, where it costs nothing: a `failed` effect locks its key against other versions whether or not a reissue is declared.
+
+**DD14. `on_conflict="first"` is proved in Lean and not checked by TLC.** The policy orders `wants` by `ready_at`. The Lean result `Conflict.fixed_first_safe` carries over to the pool of DD5. The TLA+ spec has no clock, so no config exercises the policy. The gap is accepted: the policy is a static rule over one state, which is what the Lean file covers.
+
+**DD15. An undo is an effect, with every rule of the gate.** A clean `retryable` refusal of an undo is retried under the attempt count and is durable as a `retryable` row (F6). An uncertain `Idempotent` undo is sent again inside its window (F3). Each retry rechecks `undo_admissible` (F2). The reasons: an undo with one attempt leaves a committed effect that nobody owns in place after one transient refusal (`Mut_UR`). A retry without the recheck is sent after a case owns the target again, or while an asker re-decides, which K4 forbids (`Mut_UF2`). A refusal kept only in memory is read as a crashed attempt after a restart (`Mut_UF6`). One path for effects and undos also makes the recovery of an undo the recovery of an effect (DD8). An undo that ends `failed` or `unknown` is not started again: its target keeps its key and an operator sees it in `stuck_compensations`.
+
+**DD16. A finished child keeps its effects when its parent drops it.** The case seal is permanent and names the run whose output the case reported as final. A finished case is therefore a root of `cases`: it exists, is settled, and owns the effects of its sealed run, whatever its parent declares afterwards (S3, S4). A parent's withdrawal reaches an unfinished child and nothing of a finished one. Without the rule a re-run of the parent undoes the committed work of a case whose result other cases may have read (`Mut_A4`).
+
+**DD17. The Invoker does not read `due` in its read transaction.** Safety does not need the read (config `Stale`): a run recorded for a case that is not due is recorded rolled back, or is never read. The read would save such runs and would add one view to the read transaction of every invocation. K1 keeps the smaller transaction.
+
 ## 7. Open questions
 
-1. **Parents in the undo wait (DD4).** The stricter rule costs liveness: while a parent is pending, no effect a dropped child committed is undone. If the weaker rule of the proposal is preferred, O5 quantifies over declarers only and `case_declarers` is not needed.
-2. **Is `decided` too strong for undo (DD3)?** It asks for an accepted latest run. A case that withdrew an effect and then waits on an unrelated approval blocks the undo until that run completes. The paper's 6.2 reads this way ("pending, failed or invalid"). The alternative is "the latest run is not rolled back and its case is settled".
-3. **Drop `reserved` (DD7)?** It is the right call for one runtime. A future design with several runtimes needs an ownership protocol for seals, and the Sealer model shows the existing reservation is not one.
-4. **May an `unknown` effect be reissued?** The model keeps its key forever, as the Gate model did.
-5. **`on_conflict="first"`.** The policy orders `wants` by `ready_at`. The Lean result `fixed_first_safe` carries over to the pool of DD5. TLC does not check it, because the spec has no clock.
-6. **Should a clean `retryable` outcome of an undo retry?** The spec gives an undo one attempt that succeeds or fails.
-7. **A finished child keeps its effects when its parent drops it.** This follows from "the case seal is a root". If a parent's withdrawal should reach a finished child, `cases` needs a different rule and S3 a different statement.
-8. **Should the Invoker read `due` in its read transaction?** Safety does not need it (config `Stale`). It saves runs that would be recorded rolled back or unread.
+None.
 
 ## 8. The counterexamples of the record models
 
@@ -268,7 +284,7 @@ For each rule: what implements it, and what in today's code changes. `views/` is
 - **Changes.**
   1. `_record` inserts one `effect_declarers` row per effect intent and one `case_declarers` row per child intent, in the transaction that records the run.
   2. `effect_declarers` in `views/02_cases.sql` stops being a view. The `undo:` arm, the revisit arm and the archiving guards read the table.
-  3. Optional: `Invoker.run` reads `due` for its case in the read transaction and records nothing when the case is not due.
+  3. `Invoker.run` reads no agenda view in its read transaction (DD17). No change.
 
 ### K2 Validate
 
@@ -291,7 +307,7 @@ For each rule: what implements it, and what in today's code changes. `views/` is
 - **Views.** `unsettled`, `valid_intents`, `held_effects`, `approvals`, `sealable`. New: `standing`, the cases that are settled with a latest run that is neither failed nor in `rollback`.
 - **Changes.**
   1. `held_effects` requires the owner to be in `standing`, for body and sealed-scope effects alike. `valid_intents` drops `fixed` rows of a case not in `standing`.
-  2. New view `undo_waits`: the effects whose askers include a case in `cases` that is unsettled, in `rollback`, or whose latest run has no acceptance. Askers are the positive closure of `effect_declarers` through `case_declarers`. `admissible` excludes an effect with `compensates = e` while `e` is in `undo_waits`.
+  2. New view `undo_waits`: the effects whose askers include a case in `cases` that is unsettled, in `rollback`, or whose latest run has no acceptance. Askers are the positive closure of `effect_declarers` through `case_declarers`. `admissible` excludes an effect with `compensates = e` while `e` is in `undo_waits`. The retry recheck of K5 reads `admissible`, so it reads `undo_waits` for an undo.
   3. The scope arms of `sealable` exclude unsettled cases.
 
 ### K5 Gate
@@ -301,7 +317,7 @@ For each rule: what implements it, and what in today's code changes. `views/` is
 - **Loop.** `Effects.handle`, `_admit`, `_recheck`, `execute`, `recover`, `sweep` in `rt/effects.py`.
 - **Changes.**
   1. `wanted_versions`: per case and key, the effects its latest run names, else the effects it owns, left out once their state is past `released`. The `first` arm of `candidates` and the `conflict` arm of `blocked_commits` read it. `versions` stays over `valid_intents`.
-  2. `claims` and `key_holders` leave out a `failed` effect while a valid run declares an effect of the same key with a higher issue. The intent row carries the issue.
+  2. `eligible` and the two rechecks leave out, among the holders of an effect's key, a `failed` or `unknown` effect whose reissue is the effect that asks, while that effect is in `valid_intents`. The intent row carries `reissue_of`, the effect ID it reissues. `claims` and `key_holders` keep the holder for every other reader.
   3. `eligible` requires the effect's state to be absent or `released`.
   4. `execute` writes a `retryable` row after a clean refusal with an attempt left. `effect_state`, `orphans`, `stuck_effects` and the tie-breaks treat it like `attempting`.
   5. `execute` reads `admissible` before a retry from `retryable` and writes `released` when it fails.
@@ -309,15 +325,17 @@ For each rule: what implements it, and what in today's code changes. `views/` is
   7. `execute` grants a resumed `Idempotent` effect one attempt inside its window, and compares the window against `ttl` minus the client timeout.
   8. Split `_admit` after its reservation. `_recover_one` sends an `admitted` effect straight to the recheck and writes no `released` row first.
   9. `_adopt` reads the effect's state again after `_live.add` and goes on only from that state.
+  10. `ctx.act` in `sdk/ctx.py` takes an `EffectUnknownError` as `reissue=` when the call also passes the operator's decision for that effect, an approval answer or an input fact the body read (H9). It raises `UsageError` without one. `EffectUnknownError` carries the issue.
 
 ### K6 Compensate
 
 - **Views.** `orphaned` and the `undo:` and revisit arms inside `cases`, `orphans`, `stuck_compensations`.
-- **Loop.** The undo case is an ordinary case. Its effect passes `Effects` like any other, and `_confirm` writes the two rows in one transaction.
+- **Loop.** The undo case is an ordinary case. Its effect passes `Effects.handle` and `execute` like any other, with the attempt count, the `retryable` row, the retry recheck and the window: changes 4 to 9 of K5 apply to it as they stand. `_confirm` writes the two rows in one transaction.
 - **Changes.**
   1. The `undo:` arm joins the table `effect_declarers`.
   2. `cases` gets `ERROR AT RECURSION LIMIT`.
   3. The SDK raises `UsageError` when a revisit handler declares an effect ID from its `Revisit`.
+  4. `stuck_compensations` in `views/06_operations.sql` lists an orphan whose undo is `failed` or `unknown`. No code path starts such an undo again.
 
 ### K7 Settle
 
@@ -344,9 +362,9 @@ For each rule: what implements it, and what in today's code changes. `views/` is
 
 ### TLA+: `formal/spec/Model.tla`
 
-Two cases, a root P and a child C that P declares. Bodies are functions of their snapshot and are set per config: which effects each declares for each input value, on which input P declares C, which effect a body awaits, whether a failed awaited effect is reissued, whether a case stays open, and whether P has a step. Effects `f`, `e` and `r` share one key and `e2` has its own. `r` is the reissue of `e`.
+Two cases, a root P and a child C that P declares. Bodies are functions of their snapshot and are set per config: which effects each declares for each input value, on which input P declares C, which effect a body awaits, whether a failed awaited effect is reissued, whether a case stays open, and whether P has a step. Effects `f`, `e` and `r` share one key and `e2` has its own. `r` is the reissue of `e`: a body that awaits `e` declares `r` when it sees `e` failed, and when it sees `e` unknown and reads the operator's decision to reissue. The undo of an effect is an effect of the spec, on a key of its own, and takes the gate's steps.
 
-The spec covers, in one transition system: input changes. Invocations that snapshot and record later. Revalidation and rollback, through inputs, outcomes and the step seal. Acceptance, case seals and a step seal through one Settler handler per case. Ownership with withdraw and hold across parent and child. The gate with reserve and recheck, keys, conflicts and an operator's resolution. Attempts with clean refusals, lost responses, retries, the idempotency classes and the window. Undo with its wait and its order. Maintenance as a deletion. Crash and restart.
+The spec covers, in one transition system: input changes. Invocations that snapshot and record later. Revalidation and rollback, through inputs, outcomes and the step seal. Acceptance, case seals and a step seal through one Settler handler per case. Ownership with withdraw and hold across parent and child. The gate with reserve and recheck, keys, conflicts and an operator's resolution. Attempts with clean refusals, lost responses, retries, the idempotency classes and the window, for effects and undos alike. The reissue of a failed effect, and of an unknown effect on an operator's decision. Undo with its wait, its order and its retries. Maintenance as a deletion. Crash and restart.
 
 **What the TLA+ spec abstracts.**
 
@@ -354,11 +372,13 @@ The spec covers, in one transition system: input changes. Invocations that snaps
 - The outbox is its newest state per effect with the attempt count. Insert-only history is not kept.
 - The gate's one-handler rule (K5.7) is built into the steps. The spec does not model a second task that acts on a stale row.
 - The window check and the request of a re-send are one step, which is H5 with its slack.
-- The undo effect has one attempt.
+- The undo case is not a case of the spec. Its one effect is, and `undo_admissible` stands in for "the undo case exists and stands".
+- The operator's decision to reissue `e` is one input key. It is set once, after `e` is `unknown`, and never taken back (H9).
+- The clean refusals of the undos are bounded per config, as lost responses are. The refusals of the other effects are bounded by `max_attempts` alone.
 - No clock: no settle window, timers, budgets or `first` policy. No pauses and checks. Each only removes admissions.
 - Not modelled: loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and model calls (an answer is an input change), revisit handlers, a child's result read by its parent, more than one child, depth above one.
 
-**Fairness.** Weak fairness of each loop: the Invoker's read and its record per case, the Settler per case, the gate per effect, the undo per effect, and the restart. Input changes, window expiry, crashes, lost responses, operator resolutions and maintenance are not fair. They stop at their bounds.
+**Fairness.** Weak fairness of each loop: the Invoker's read and its record per case, the Settler per case, the gate per effect and per undo, and the restart. Input changes, window expiry, crashes, lost responses, operator resolutions, the operator's decision to reissue and maintenance are not fair. They stop at their bounds.
 
 **Results.**
 
@@ -367,50 +387,70 @@ A scenario sets the two bodies. Every config runs the one spec with every rule o
 | Config | Scenario |
 |---|---|
 | `Tree` | P declares `f` when x is 0 and the child C when x is 1. C declares `e`, on the key of `f`, when z is 0. P stays open, C ends. It exercises conflict, withdrawal, undo, and a child dropped and declared again. |
-| `Await` | C declares `e` and awaits its outcome. A failed `e` is reissued as `r`. It exercises pending and failed runs, outcome keys, and the reissue. |
+| `Await` | C declares `e` and awaits its outcome. A failed `e` is reissued as `r`. An unknown `e` is reissued as `r` once an operator decides so. It exercises pending and failed runs, outcome keys, and both reissues. |
 | `Order` | C declares `e` and `e2`, on two keys. Both cases stay open. It exercises the undo order. |
 | `Step` | P has step S and declares `f`. P ends. It exercises the step seal, the case seal and acceptance. |
 | `Pend` | P declares `f` and C together and awaits `f`. C declares `e2`. It exercises a child settled by a pending parent. |
-| `Operator` | `Tree` where an operator may resolve the conflict and an undo may fail. |
+| `Operator` | `Tree` where an operator may resolve the conflict and an undo may be refused until it fails. |
+| `Reissue` | C declares `e`, awaits it and reissues it. P declares `f`, another version of the key, once x is 1. An operator may decide the reissue and may resolve the conflict. It exercises a key yielded to the reissue alone. |
 | `Deep` | `Tree` with more input changes, runs and crashes. |
 | `Stale` | `Tree` where an invocation may start for a case that is not due. |
 | `Full` | Every feature at once: the step, `f` and `e` on one key, `e2`, the child, the await and the reissue. |
 
-"All 34" is the 25 invariants and 3 action properties of section 5 (safety) and the 6 liveness properties, checked in one TLC run. "Safety 28" leaves the liveness properties out. Bounds: input changes over the named keys, runs per case, crashes, `max_attempts`, lost responses, failed undos, operator resolutions.
+"All 37" is the 27 invariants and 4 action properties of section 5 (safety) and the 6 liveness properties, checked in one TLC run. "Safety 31" leaves the liveness properties out. Bounds: input changes over the named keys, runs per case, crashes, `max_attempts`, lost responses, clean refusals of undos, operator resolutions, operator decisions to reissue.
 
-| Config | Input changes | Runs | Crashes | Attempts | Lost | Undo fails | Resolutions | Properties | Result | States | Depth |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| `Tree` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | all 34 | holds | 311,340 | 41 |
-| `Await` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | all 34 | holds | 597,658 | 40 |
-| `Order` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | all 34 | holds | 1,935,207 | 40 |
-| `Step` | 3 over x, y | 3 | 1 | 2 | 1 | 0 | 0 | all 34 | holds | 1,167,248 | 31 |
-| `Pend` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | all 34 | holds | 1,625,834 | 41 |
-| `Operator` | 2 over x, z | 3 | 0 | 2 | 1 | 1 | 1 | all 34 | holds | 408,479 | 40 |
-| `Deep` | 3 over x, z | 4 | 2 | 2 | 1 | 0 | 0 | safety 28 | holds | 6,572,065 | 49 |
-| `Stale` | 2 over x, z | 3 | 0 | 2 | 0 | 0 | 0 | safety 28 | holds | 9,700,025 | 49 |
-| `Full` | 2 over x, y, z | 3 | 0 | 1 | 0 | 0 | 0 | safety 28 | holds | 5,168,093 | 51 |
+| Config | Input changes | Runs | Crashes | Attempts | Lost | Undo refusals | Resolutions | Reissue decisions | Properties | Result | States | Depth |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Tree` | 2 over x, z | 3 | 1 | 2 | 1 | 1 | 0 | 0 | all 37 | holds | @Tree@ |
+| `Await` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | 1 | all 37 | holds | @Await@ |
+| `Order` | 2 over x, z | 3 | 1 | 2 | 0 | 1 | 0 | 0 | all 37 | holds | @Order@ |
+| `Step` | 3 over x, y | 3 | 1 | 2 | 1 | 0 | 0 | 0 | all 37 | holds | @Step@ |
+| `Pend` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | 0 | all 37 | holds | @Pend@ |
+| `Operator` | 2 over x, z | 3 | 0 | 2 | 1 | 2 | 1 | 0 | all 37 | holds | @Operator@ |
+| `Reissue` | 1 over x | 3 | 1 | 2 | 1 | 1 | 1 | 1 | all 37 | holds | @Reissue@ |
+| `Deep` | 3 over x, z | 4 | 2 | 2 | 1 | 0 | 0 | 0 | safety 31 | holds | @Deep@ |
+| `Stale` | 2 over x, z | 3 | 0 | 2 | 0 | 0 | 0 | 0 | safety 31 | holds | @Stale@ |
+| `Full` | 2 over x, y, z | 3 | 0 | 1 | 0 | 0 | 0 | 0 | safety 31 | holds | @Full@ |
 
-`Full` was shrunk to fit. With one crash, one lost response, one failed undo and one resolution its search held 2.3 million states at depth 21 with 0.9 million queued. With only the failed undo and the resolution it held 2.9 million at depth 24 with 1 million queued. Both were stopped. The environment of `Full` therefore only changes inputs, and crashes, lost responses, failed undos and resolutions are covered by the scenario configs. `Stale` was shrunk the same way: with one crash and one lost response it held 5.5 million states with the queue still at 0.7 million after 13 minutes. The liveness properties were not checked on `Full`: that run was stopped after 8 minutes at 1.2 million of its 5.2 million states. The whole set takes about 40 minutes on 16 cores, and no config more than 10.
+Bounds that were shrunk to keep a config under about 15 minutes:
+
+- `Order` has no lost response. With one lost response and one undo refusal its search held 1.0 million states at depth 25 with 0.17 million queued and the queue still growing, and was stopped. Lost responses of undos are covered by `Tree`, `Step` and `Pend`.
+- Undo refusals are allowed in `Tree`, `Order`, `Operator` and `Reissue` only. `Step` with one refusal passed 2.1 million states and was stopped. In the other configs an undo still takes every gate step, and is uncertain after a crash or a lost response.
+- `Full` and `Stale` have no crash and no lost response. `Full` with one crash held 2.6 million states at depth 29 with 0.5 million queued, and was stopped. The environment of `Full` therefore only changes inputs, and crashes, lost responses, refusals, resolutions and reissue decisions are covered by the scenario configs.
+- The liveness properties are not checked on `Deep`, `Stale` and `Full`.
+
+@TIMING@
 
 Mutations. Each switches one rule off (`Off`) on the scenario where it matters. Each must be violated.
 
 | Config | Rule off | Scenario | Property violated | States when found |
 |---|---|---|---|---|
-| `Mut_A1` | a finished case shows only its sealed run | one case, 3 changes of x | `CaseSealOwns` | 793 |
-| `Mut_A2` | only an accepted run is completed | `Tree` | `WithdrawalDecided` | 490 |
-| `Mut_B1` | the absent seal read stays live | one case with step S, 3 changes of y | `StepSealRespected` | 540 |
-| `Mut_B2` | one Settler handler per case | the same | `StepSealRespected` | 2,498 |
-| `Mut_C1` | the undo wait | `Tree` | `NoUndoWhileUndecided` | 16,818 |
-| `Mut_C2` | the undo order reads the stored table | `Order` | `UndoNewestFirst` | 378,397 |
-| `Mut_D1` | a conflict counts what every case wants | `Tree` | `NoContestedCommit` | 1,619 |
-| `Mut_F1` | a failed effect gives its key to its reissue | `Await`, no input change | `EntitledIsAdmitted` | 155 |
-| `Mut_F2` | the retry recheck | `Tree` | `NoStaleRetry` | 554 |
-| `Mut_F3` | an uncertain `Idempotent` effect is sent again whatever its count | `Tree`, `max_attempts` 1 | `IdemFinalWasSent` | 3,786 |
-| `Mut_F6` | the durable `retryable` row | `Tree` | `UnknownIsHonest` | 534 |
+| `Mut_A1` | a finished case shows only its sealed run | one case, 3 changes of x | `CaseSealOwns` | @Mut_A1@ |
+| `Mut_A2` | only an accepted run is completed | `Tree` | `WithdrawalDecided` | @Mut_A2@ |
+| `Mut_A4` | a finished case exists and is settled whatever its parent declares (DD16) | `Tree` | `SealedRunIsLive` | @Mut_A4@ |
+| `Mut_B1` | the absent seal read stays live | one case with step S, 3 changes of y | `StepSealRespected` | @Mut_B1@ |
+| `Mut_B2` | one Settler handler per case | the same | `StepSealRespected` | @Mut_B2@ |
+| `Mut_C1` | the undo wait | `Tree` | `NoUndoWhileUndecided` | @Mut_C1@ |
+| `Mut_C2` | the undo order reads the stored table | `Order` | `UndoNewestFirst` | @Mut_C2@ |
+| `Mut_C3` | the undo wait covers the parents of a declarer (DD4) | `Order` | `NoUndoWhileUndecided` | @Mut_C3@ |
+| `Mut_D1` | a conflict counts what every case wants | `Tree` | `NoContestedCommit` | @Mut_D1@ |
+| `Mut_F1` | a failed effect yields its key to its reissue | `Await`, no input change | `EntitledIsAdmitted` | @Mut_F1@ |
+| `Mut_F2` | the retry recheck | `Tree` | `NoStaleRetry` | @Mut_F2@ |
+| `Mut_F3` | an uncertain `Idempotent` effect is sent again whatever its count | `Tree`, `max_attempts` 1 | `IdemFinalWasSent` | @Mut_F3@ |
+| `Mut_F6` | the durable `retryable` row | `Tree` | `UnknownIsHonest` | @Mut_F6@ |
+| `Mut_F8` | an unknown effect yields its key to its reissue (DD13) | `Await`, no input change | `EntitledIsAdmitted` | @Mut_F8@ |
+| `Mut_F9` | an effect that has been through the gate is never eligible again (DD6) | `Await`, no input change, one resolution | `GivenUpIsDead` | @Mut_F9@ |
+| `Mut_F10` | a key is yielded to the reissue alone (DD13) | `Reissue` | `UnknownReissueIsChosen` | @Mut_F10@ |
+| `Mut_UR` | a `retryable` refusal of an undo is retried (DD15) | `Tree` | `RetryableIsRetried` | @Mut_UR@ |
+| `Mut_UF2` | the retry recheck of an undo (DD15) | `Tree` | `NoStaleRetry` | @Mut_UF2@ |
+| `Mut_UF3` | an uncertain `Idempotent` undo is sent again whatever its count (DD15) | `Tree`, `max_attempts` 1 | `IdemFinalWasSent` | @Mut_UF3@ |
+| `Mut_UF6` | the durable `retryable` row of an undo (DD15) | `Tree` | `UnknownIsHonest` | @Mut_UF6@ |
+
+With F9 off and no resolution the failed effect is still kept out, by the conflict rule: it contends with its own reissue. The state test of DD6 is what keeps it out once an operator resolved the key in its favor.
 
 A3, E1, F4, F5 and F7 have no mutation. A3 needs an effect declared in a sealed scope, which the spec does not have, and is proved in Lean. E1 is the Lean result on the recursion. F4 and F5 are excluded by the shape of the gate steps (K5.7), and F7 by assumption H5.
 
-Witnesses. `./wit.sh Tree W_Compensated ...` checks that a config reaches a behavior. On `Tree`, TLC reaches a compensated effect, two compensated effects, a sealed child, an `unknown`, a `failed` and a `released` effect, a deleted run, an undo withdrawn at its recheck, a contended effect, an undo that waits, a held confirmed effect and an unsettled child. On `Await` it reaches a confirmed reissue. On `Step` it reaches a sealed step and a sealed case. On `Operator` it reaches a resolution. On `Pend` it reaches an unsettled child, a sealed child and a compensated effect. So the properties are not vacuous over those behaviors.
+Witnesses. `./wit.sh Tree W_Compensated ...` checks that a config reaches a behavior. On `Tree`, TLC reaches a compensated effect, two compensated effects, a sealed child, an `unknown`, a `failed` and a `released` effect, a deleted run, an undo withdrawn at its recheck, a contended effect, an undo that waits, a held confirmed effect and an unsettled child. For the undo as an effect it reaches, on `Tree`: an undo retried after a `retryable` refusal, one that then confirms, a retry released at its recheck, an undo that ends `failed`, one that ends `unknown`, and an uncertain undo that is sent again and confirms. On `Tree` it also reaches a finished child that its parent dropped by an accepted run, with its effect still confirmed. On `Await` it reaches a confirmed reissue of a failed effect, a confirmed reissue of an `unknown` effect, and an effect and its reissue that both wrote. On `Reissue` it reaches the same two, a contended effect and a resolution. On `Step` it reaches a sealed step and a sealed case. On `Operator` it reaches a resolution and a failed undo. On `Order` it reaches two compensated effects, an undo that waits, an `unknown` undo and a retry of an undo released at its recheck. On `Pend` it reaches an unsettled child, a sealed child and a compensated effect. So the properties are not vacuous over those behaviors.
 
 Files: `Model.tla` is the spec. `mk.sh` writes the `.cfg` files, one entry per config. `check.sh` runs TLC on the named configs, or on all, and prints one line each. Run:
 
@@ -423,12 +463,13 @@ A `Mut_` config reports `VIOLATED`, which is the wanted result.
 
 ### Lean: `formal/lean/Model.lean`
 
-Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record files to `.build/` and checks `Model.lean` against them. No `sorry`. Axioms: `propext`, `Quot.sound` and, through `Conflict.fixed_hold_safe`, `Classical.choice`.
+Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record files to `.build/` and checks `Model.lean` against them. No `sorry`. Axioms: `propext`, `Quot.sound` and `Classical.choice`, the three of Lean core, and no other.
 
 | Theorem | Statement |
 |---|---|
 | `sealed_owning`, `sealed_owns` | A finished case's owning run is its sealed run, and it owns what that run names. |
 | `sealed_effect_not_orphan` | No effect of a sealed run is an orphan. |
+| `finished_exists` | A finished case exists whatever its parent declares or records (DD16). |
 | `late_record_invisible` | Recording a run for a finished case changes nothing the engine reads. |
 | `unaccepted_orphans_nothing` | No effect becomes an orphan when any case records a run without acceptance. |
 | `orphan_only_if_decided` | An orphan a visible run names was omitted by a newer done and accepted run and every run after. |
@@ -437,14 +478,19 @@ Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record f
 | `undo_newest_first`, `undo_one_at_a_time` | The undo order over the stored table. |
 | `maintenance_invisible` | Deleting the runs older than a completed run changes `owned`, `cases`, `settled`, `orphaned` and `decided` not at all. |
 | `wants_latest`, `wants_held`, `uncontested_safe` | The conflict rule of DD5. |
-| `final_never_eligible`, `eligible_key_free`, `failed_holds`, `reissue_eligible` | The key as a lock, with the reissue rule. |
+| `final_never_eligible`, `eligible_key_free` | The key as a lock. An effect past the gate is never offered again. |
+| `gave_up_blocks`, `gave_up_keeps_key`, `not_reissue_blocked`, `reissue_eligible` | The reissue rule of DD13. A `failed` or an `unknown` effect keeps its key against every effect but its validly declared reissue, and that reissue is offered. |
+| `retry_needs_admissible`, `stale_retry_released`, `undo_retry_waits`, `undo_retry_newest_first` | The retry recheck, and what it gives an undo (DD15): no retry of an undo while an asker is undecided or out of the undo order. |
 | `seal_is_final`, `cases_converges` | Restated from `Kernel.lean` and `Recursion.lean`. |
 
 ## 11. What the model does not guarantee
 
 - **The residue after a recheck.** An admission, an undo, a seal and an acceptance each stand on a recheck. A change committed after the recheck does not stop the write that follows. An undo admitted before a case owns its target again runs to its end.
 - **First through the gate.** A version that does not exist yet cannot contend. Of two versions declared at different times, the first to pass its recheck takes the key.
-- **Liveness under hold.** A case that stays pending, failed or rolled back keeps what it holds, keeps a contended key contended, and keeps the undos of what it asked for waiting. L5 and L6 state exactly what is admitted and undone.
+- **Liveness under hold.** A case that stays pending, failed or rolled back keeps what it holds, keeps a contended key contended, and keeps the undos of what it asked for waiting. This includes a case that waits on an approval unrelated to the effect, and a parent of a child that was dropped. L5 and L6 state exactly what is admitted and undone.
+- **One write per key after the reissue of an `unknown` effect.** The effect and its reissue may both have written. The operator who decides the reissue accepts that (H9, DD13).
+- **An undo that ends `failed` or `unknown`.** Its target stays `confirmed` and keeps its key. An `unknown` undo may have written, so the target may be undone at its system while the outbox says `confirmed`. An operator decides from `stuck_compensations`.
+- **An uncertain undo is sent again.** An `Idempotent` undo whose attempt is uncertain is sent again inside its window even when a case owns its target again. It may have run, so the gate finishes it (K5.5).
 - **`NotIdempotent` at least once.** A crash between the `attempting` row and the request cannot be told from one after it. The effect ends `unknown`.
 - **Atomic effects.** The effects of one run do not commit together.
 - **Several runtimes.** Every property assumes H2.

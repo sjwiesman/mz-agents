@@ -8,10 +8,13 @@ mkdir -p out
 for w in "$@"; do
     tmp=out/$cfg.$w.cfg
     awk '/^(INVARIANTS|PROPERTIES)/{exit} {print}' "$cfg.cfg" > "$tmp"
-    if [ "$w" = W_UndoWithdrawn ]; then echo "PROPERTIES $w" >> "$tmp"; else echo "INVARIANTS $w" >> "$tmp"; fi
+    case $w in
+        W_UndoWithdrawn|W_UndoRetryWithdrawn|W_UndoRetried) echo "PROPERTIES $w" >> "$tmp";;
+        *) echo "INVARIANTS $w" >> "$tmp";;
+    esac
     log=out/$cfg.$w.log
     rm -rf "states/$cfg.$w"
-    "$JAVA" -XX:+UseParallelGC -Xmx8g -cp ../.tools/tla2tools.jar tlc2.TLC -deadlock -workers auto \
+    "$JAVA" -XX:+UseParallelGC -Xmx8g -cp ../.tools/tla2tools.jar tlc2.TLC -deadlock -workers "${WORKERS:-auto}" \
         -config "$tmp" -metadir "states/$cfg.$w" Model.tla > "$log" 2>&1
     if grep -q "is violated" "$log"; then printf '%-20s reached, trace of %s states\n' "$w" "$(grep -c '^State [0-9]*: <' "$log")"
     elif grep -q "No error" "$log"; then printf '%-20s NOT REACHED\n' "$w"

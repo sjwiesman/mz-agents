@@ -7,7 +7,8 @@
 #   ./check.sh Tree Full     Tree.cfg and Full.cfg
 #
 # A config whose name starts with Mut_ switches one rule off and is expected
-# to be violated. HEAP sets the Java heap (default 12g).
+# to be violated. HEAP sets the Java heap (default 12g) and WORKERS the number
+# of TLC workers (default auto).
 cd "$(dirname "$0")" || exit 1
 JAVA=${JAVA:-/opt/homebrew/opt/openjdk/bin/java}
 JAR=../.tools/tla2tools.jar
@@ -20,7 +21,7 @@ for n in "${names[@]}"; do
     log=out/$n.log
     rm -rf "states/$n"
     start=$(date +%s)
-    "$JAVA" -XX:+UseParallelGC "-Xmx${HEAP:-12g}" -cp "$JAR" tlc2.TLC -deadlock -workers auto \
+    "$JAVA" -XX:+UseParallelGC "-Xmx${HEAP:-12g}" -cp "$JAR" tlc2.TLC -deadlock -workers "${WORKERS:-auto}" \
         -config "$n.cfg" -metadir "states/$n" Model.tla > "$log" 2>&1
     secs=$(( $(date +%s) - start ))
     if grep -q "No error has been found" "$log"; then verdict="holds"
