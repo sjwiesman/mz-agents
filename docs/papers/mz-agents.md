@@ -240,7 +240,7 @@ A compensating effect that ends `failed` or `unknown` leaves the original `confi
 
 **K8 Time.** Every timestamp a view compares comes from Materialize's logical clock.
 
-Runs, results, outbox rows, seals and facts are stamped with `mz_now()` read in the writing transaction or just before it. Settle windows, timers, budget windows, `fresh_for` expiry, error-result expiry and retained-child expiry are temporal filters over those stamps. No view compares a process clock with a logical one.
+Runs, results, outbox rows, seals and facts are stamped with `mz_now()` read in the writing transaction or just before it. Settle windows, timers, budget windows, `fresh_for` expiry, error-result expiry and retained-child expiry are temporal filters over those stamps. Maintenance reads one logical time before each pass and measures retention, expiry and `archived_at` against it, because Materialize rejects `mz_now()` in write statements. No view or maintenance statement compares a process clock with a logical one.
 
 ### 3.10 The model in five sentences
 
