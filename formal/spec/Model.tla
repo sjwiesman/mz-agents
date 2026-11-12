@@ -1,5 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
-(* The intended execution model of mz-agents, defined in ../MODEL.md.          *)
+(* The execution model of mz-agents, defined in ../MODEL.md.                   *)
 (*                                                                             *)
 (* One runtime process at a time, which may crash and restart. Two cases: a    *)
 (* root P and a child C that P declares. The bodies are functions of their     *)
@@ -31,20 +31,26 @@
 (* Abstractions, each argued in MODEL.md under "What the TLA+ spec abstracts": *)
 (*  - A step of the model is one database statement, read at one time.         *)
 (*  - An index of `runs[c]` is the run's version and its commit order.         *)
-(*  - The outbox is the state of its newest row per effect, with the count of  *)
-(*    `attempting` rows since the last `released` row.                         *)
+(*  - A deleted run keeps its place in `runs[c]` with the flag `gone`. No      *)
+(*    derived relation reads a run that is gone.                               *)
+(*  - The table `accepted` is its newest case-scope row per case, `base`, and  *)
+(*    its one row for step S, `sseal`. Acceptances of a case are written in    *)
+(*    version order (`BaseAdvances`), and no relation reads an older one.      *)
+(*  - The outbox is the state of each effect, with the count of its            *)
+(*    `attempting` rows. An effect with no row and an effect whose newest row  *)
+(*    is `retryable` are both "idle".                                          *)
 (*  - A read followed by a write that depends on nothing else is one step      *)
 (*    wherever a change between the two has the same effect as a change after  *)
 (*    the write. The two places where it does not, the Settler's recheck and   *)
 (*    its write, and an invocation's read and its record, are two steps.       *)
 (*  - The undo case of an orphan is not a case of the model. Its one effect,   *)
-(*    the undo, is: it passes every step of the gate, and `UndoAdmissible` is  *)
-(*    its `admissible`.                                                        *)
+(*    the undo, is: it takes both steps of the gate, and `UndoAdmissible` is   *)
+(*    what makes it wanted.                                                    *)
 (*  - No clock. The settle window, pauses, budgets, timers, loops, voiding,    *)
 (*    cancellation and requests to models and people are not modelled.         *)
 (*                                                                             *)
 (* `Off` names the rules switched off, for the mutation configs that show a    *)
-(* property is not vacuous. The intended model is `Off = {}`.                  *)
+(* property is not vacuous. The model is `Off = {}`.                           *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -57,7 +63,7 @@ CONSTANTS
     UseReissue,     \* TRUE: a body that sees "e" failed declares "r"
     KeepOpen,       \* the cases whose done runs do not ask to end the case
     UseStep,        \* TRUE: P has step S
-    NonIdem,        \* the effects and undos whose action is NotIdempotent
+    NonIdem,        \* the effects and undos whose window is empty (NotIdempotent)
     HasUndo,        \* the effects whose action declares an undo
     FlipKeys,       \* the input keys the environment may change
     StaleDispatch,  \* TRUE: an invocation may start for a case that is not due
@@ -67,22 +73,35 @@ CONSTANTS
     MaxPermits,     \* 1: an operator may choose to reissue "e" once it is `unknown`
     Off             \* the rules switched off, a set of the names below
 
-\* "A1":  a finished case shows only its sealed run
-\* "A2":  only an accepted run is completed
+\* "A1":  the latest run of a finished case is its sealed run
+\* "A2":  a run is accepted by a recheck, never at its record
+\* "A2V": acceptance is a stored row, not a view over `rollback`
 \* "A4":  a finished case exists and is settled whatever its parent declares
 \* "B1":  a run that executed a sealed step the seal does not name is rolled back
 \* "B2":  one Settler handler per case
 \* "C1":  an undo waits until every live case that asked for its target is decided
-\* "C2":  the undo order reads the stored table of declarers
+\* "C2":  the undo order reads the stored table `declared`
 \* "C3":  the undo wait covers every case that declared a declarer of the target
+\* "C3V": the parents of a declarer are read from `declared`, not from the kept runs
 \* "D1":  a conflict counts what every live case wants, valid or not
-\* "F1":  a failed effect gives up its key to a validly declared reissue
-\* "F2":  a retry after a clean refusal rechecks `admissible`
-\* "F3":  an uncertain Idempotent effect is sent again whatever its attempt count
+\* "D2":  a case whose latest run names nothing for a key wants what it holds
+\* "H":   only an effect a standing run names is admissible
+\* "K4":  an effect commits only for a case that stands, not for one that is only settled
+\* "L1":  an admission needs a case that stands, not one that is decided
+\* "L2":  an undo needs every asker decided, not only standing
+\* "L3":  an undo needs every asker decided, not only with its latest run accepted
+\* "M2":  maintenance keeps the run a scope acceptance names
+\* "K":   the key is a lock: no effect is admissible while another blocks it
+\* "FK":  a failed effect keeps its key against every effect but its reissue
+\* "F1":  a failed effect yields its key to a validly declared reissue
+\* "F2":  a request after a clean refusal needs `admissible` like the first one
+\* "F3":  the attempt count is not read before an uncertain effect is sent again
 \* "F6":  a clean refusal with an attempt left is a durable `retryable` row
-\* "F8":  an unknown effect gives up its key to a validly declared reissue
-\* "F9":  an effect that has been through the gate is never eligible again
-\* "F10": a failed or unknown effect gives up its key to its reissue alone
+\* "F8":  an unknown effect yields its key to a validly declared reissue
+\* "F9":  an effect that is not idle is never admissible
+\* "F10": a failed or unknown effect yields its key to its reissue alone
+\* "U":   a refusal after an uncertain attempt ends the effect `unknown`, not `failed`
+\* "W":   an uncertain effect is sent again only inside its window
 \* "UR":  a clean `retryable` refusal of an undo with an attempt left is retried
 \* "UF2", "UF3", "UF6": the rules F2, F3 and F6 for an undo
 On(n) == n \notin Off
@@ -90,34 +109,32 @@ On(n) == n \notin Off
 VARIABLES
     world,      \* input key -> value
     runs,       \* case -> sequence of recorded runs
-    cseal,      \* case -> the run its case seal names, 0 when not sealed
-    sseal,      \* the seal of P's step S: [run, out], run 0 when not sealed
-    decl,       \* table effect_declarers: <<effect, case>> pairs, insert only
-    kid,        \* table case_declarers: P has declared C
+    base,       \* table accepted, scope '': case -> the newest run accepted, 0 when none
+    sseal,      \* table accepted, scope S: the run of P whose execution of S was
+                \*   accepted, 0 when none
+    decl,       \* table declared: <<effect or child, case>> pairs, insert only
     st,         \* effect or undo -> outbox state
-    natt,       \* effect or undo -> `attempting` rows since its last `released` row
-    hasAtt,     \* the effects with an `attempting` row since their last release
-    expired,    \* the Idempotent effects whose window has closed
+    natt,       \* effect or undo -> its `attempting` rows, counted up to MaxAttempts
+    expired,    \* the effects with a nonempty window whose window has closed
     conf,       \* the confirmed effects, in the order they confirmed
     res,        \* key -> the effect an operator chose, or "none"
     up,         \* the runtime process is running
     inv,        \* case -> the invocation in flight
-    slr,        \* case -> slot -> the Settler handler in flight
+    slr,        \* case -> scope -> the run of the Settler verdict in flight, 0 when idle
     fresh,      \* in memory: effects whose `attempting` row this process wrote and has not sent
-    clean,      \* in memory, only without F6: effects whose last attempt was refused cleanly
     applied,    \* history: effect -> times its write happened at the target
     sent,       \* history: effects for which a request reached the target
-    dirty,      \* effects with an attempt whose outcome the runtime did not see as clean. It is
-                \*   a function of the outbox: an `attempting` row since the last release that
-                \*   is neither the newest row nor followed by a `retryable` row
+    dirty,      \* effects with an attempt whose outcome the runtime did not see. It is a
+                \*   function of the outbox: an `attempting` row that is neither the newest
+                \*   row nor followed by an answer row
     wasValid,   \* history: case -> runs that were, at some instant after their record,
                 \*   the latest run, done, current and of a live settled case
     bad,        \* history: names of the rule violations seen, see the properties
     flips, crashes, losts, ufails, resolves
 
-durable == <<runs, cseal, sseal, decl, kid>>
-outbox == <<st, natt, hasAtt, expired, conf>>
-memory == <<inv, slr, fresh, clean>>
+durable == <<runs, base, sseal, decl>>
+outbox == <<st, natt, expired, conf>>
+memory == <<inv, slr, fresh>>
 counts == <<flips, crashes, losts, ufails, resolves>>
 vars == <<world, durable, outbox, res, up, memory, applied, sent, dirty, wasValid, bad, counts>>
 
@@ -136,23 +153,26 @@ RuleOn(a, n, un) == IF a \in Undos THEN On(un) ELSE On(n)
 Other(v) == IF v = "0" THEN "1" ELSE "0"
 Max(S) == CHOOSE i \in S : \A j \in S : j <= i
 Bump(n) == IF n < 2 THEN n + 1 ELSE n
+Count(n) == IF n < MaxAttempts THEN n + 1 ELSE n
 
-MidFlight == {"admitted", "attempting", "retryable"}
+\* The outbox states. An `idle` effect has no request outstanding and every
+\* request sent for it was refused: its newest row is `retryable`, or it has
+\* no row. `compensated` is not stored: see `State`.
 Final == {"confirmed", "failed", "unknown"}
-Open == {"none", "released"}
+States == {"idle", "attempting"} \cup Final
 
 IdleInv == [st |-> "idle", v |-> "-", ss |-> "-", y |-> "-", oc |-> "-", d |-> "-"]
-IdleTask == [job |-> "idle", run |-> 0, out |-> "-"]
-Slots == {"case", "step"}
+\* The scopes of the Settler: the body of a run, and step S.
+Scopes == {"", "S"}
 
 ----------------------------------------------------------------------------
-(* The body, as functions of a run's snapshot. A run is [v, ss, y, oc, d] plus *)
-(* the flags `acc` (accepted), `gone` (deleted by maintenance) and `late`      *)
-(* (history). v is the value of the case's input key. ss is what `sealed:S`    *)
-(* held: "absent", an output, or "none" without a step. y is the value of y    *)
-(* read inside S, "none" when S did not execute. oc is the outcome read by     *)
-(* the await, "-" when the body awaited nothing. d is the operator's decision  *)
-(* on reissuing "e", "-" when the body did not read it.                        *)
+\* The body, as functions of a run's snapshot. A run is [v, ss, y, oc, d] plus
+\* the flags `gone` (deleted by maintenance) and `late` (history). v is the
+\* value of the case's input key. ss is what `sealed:S` held: "absent", an
+\* output, or "none" without a step. y is the value of y read inside S, "none"
+\* when S did not execute. oc is the outcome read by the await, "-" when the
+\* body awaited nothing. d is the operator's decision on reissuing "e", "-"
+\* when the body did not read it.
 
 InKey(c) == IF c = "P" THEN "x" ELSE "z"
 HasStep(c) == UseStep /\ c = "P"
@@ -177,52 +197,58 @@ Names(c, r) == (BodyEff(c, r.v) \cup (IF Reissues(c, r) THEN {"r"} ELSE {})) \ca
 Spawns(c, r) == c = "P" /\ r.v \in KidOn
 Ends(c, r) == Status(c, r) = "done" /\ c \notin KeepOpen
 
-\* The outcome key of an effect.
-Outcome(e) == IF st[e] \in Final \cup {"compensated"} THEN st[e] ELSE "absent"
+\* An effect is compensated when its undo is confirmed. The outcome key and
+\* every relation that asks for `compensated` read the state through `State`.
+Compensated(a) == a \in Effects \cap HasUndo /\ st[UndoOf(a)] = "confirmed"
+State(a) == IF Compensated(a) THEN "compensated" ELSE st[a]
+Outcome(e) == IF State(e) \in Final \cup {"compensated"} THEN State(e) ELSE "absent"
 
 ----------------------------------------------------------------------------
-(* The derived relations of MODEL.md.                                          *)
+\* The derived relations of MODEL.md.
 
-Finished(c) == cseal[c] # 0
 Kept(c) == {i \in 1..Len(runs[c]) : ~runs[c][i].gone}
-
-\* case_runs: the runs the engine reads. A finished case shows its sealed run.
-Vis(c) == IF Finished(c) /\ On("A1") THEN {cseal[c]} ELSE Kept(c)
-\* The newest run of a set of kept runs is nearly always the last one recorded.
-Newest(c) ==
+\* The newest kept run is nearly always the last one recorded.
+Top(c) ==
     LET n == Len(runs[c])
     IN  IF n = 0 \/ ~runs[c][n].gone THEN n ELSE IF Kept(c) = {} THEN 0 ELSE Max(Kept(c))
-Latest(c) == IF Finished(c) /\ On("A1") THEN cseal[c] ELSE Newest(c)
+
+\* The seal of step S is the acceptance of a run's execution of S. Its output
+\* is the output that run recorded for S.
+SSealRun == IF UseStep /\ sseal # 0 /\ ~runs["P"][sseal].gone THEN sseal ELSE 0
+SSealOut == IF SSealRun = 0 THEN "-" ELSE runs["P"][SSealRun].y
+
+\* A read of run i differs from the key's current value. A read made in a
+\* sealed scope does not count, except the absent read of the scope's own
+\* seal by a run the seal does not name (B1).
+Changed(c, i) ==
+    LET l == runs[c][i]
+    IN  \/ l.v # world[InKey(c)]
+        \/ l.oc # "-" /\ l.oc # Outcome(Awaited(c, l.v))
+        \/ l.d # "-" /\ l.d # world["u"]
+        \/ Executed(c, l) /\ SSealRun = 0 /\ l.y # world["y"]
+        \/ On("B1") /\ Executed(c, l) /\ SSealRun \notin {0, i}
+
+\* base: the newest accepted run. With A2V off acceptance is read from a view:
+\* the newest done run that is not the newest run with a changed read.
+Base(c) ==
+    IF On("A2V") THEN base[c]
+    ELSE LET D == {i \in Kept(c) : Status(c, runs[c][i]) = "done" /\ ~(i = Top(c) /\ Changed(c, i))}
+         IN  IF D = {} THEN 0 ELSE Max(D)
+
+\* The case seal is the acceptance of a run that asked to end the case.
+Finished(c) == Base(c) # 0 /\ Ends(c, runs[c][Base(c)])
+
+\* The runs the engine reads. A finished case shows its base run.
+Vis(c) == IF Finished(c) /\ On("A1") THEN {Base(c)} ELSE Kept(c)
+Latest(c) == IF Finished(c) /\ On("A1") THEN Base(c) ELSE Top(c)
 LRun(c) == runs[c][Latest(c)]
 
-\* A completed run bounds ownership. Acceptance is a row, or the case seal.
-Completed(c, i) == Status(c, runs[c][i]) = "done" /\ (On("A2") => runs[c][i].acc)
-
-\* owning_runs: the latest run and, while it is not completed, every run since
-\* the newest completed run, that one included.
-RECURSIVE NewestCompleted(_, _)
-NewestCompleted(c, i) ==
-    IF i = 0 THEN 0
-    ELSE IF ~runs[c][i].gone /\ Completed(c, i) THEN i
-    ELSE NewestCompleted(c, i - 1)
-OwningRuns(c) ==
-    IF Finished(c) /\ On("A1") THEN {cseal[c]}
-    ELSE LET from == NewestCompleted(c, Len(runs[c]))
-         IN  {i \in (IF from = 0 THEN 1 ELSE from)..Len(runs[c]) : ~runs[c][i].gone}
+\* owning_runs: the runs from the base to the latest.
+OwningRuns(c) == {i \in Kept(c) : Base(c) <= i /\ i <= Latest(c)}
 
 \* rollback: a live read of the latest run differs from the key's current
-\* value. Reads of a finished case are not live. Reads made in a sealed scope
-\* are not live, except the absent read of the scope's own seal by a run the
-\* seal does not name (B1).
-RolledBack(c) ==
-    /\ Latest(c) # 0
-    /\ ~Finished(c)
-    /\ LET l == LRun(c)
-       IN  \/ l.v # world[InKey(c)]
-           \/ l.oc # "-" /\ l.oc # Outcome(Awaited(c, l.v))
-           \/ l.d # "-" /\ l.d # world["u"]
-           \/ Executed(c, l) /\ sseal.run = 0 /\ l.y # world["y"]
-           \/ On("B1") /\ Executed(c, l) /\ sseal.run \notin {0, Latest(c)}
+\* value. Reads of a finished case are not live.
+RolledBack(c) == Latest(c) # 0 /\ ~Finished(c) /\ Changed(c, Latest(c))
 
 \* cases: P is a root. C exists while its seal or an owning run of P declares it.
 \* A finished case is a root (A4): it exists whatever its parent declares.
@@ -242,40 +268,50 @@ Settled(c) ==
 Owned(c) == IF Live(c) THEN UNION {Names(c, runs[c][i]) : i \in OwningRuns(c)} ELSE {}
 OwnedAny(e) == \E c \in Cases : e \in Owned(c)
 
-\* The latest run of a live settled case stands: neither failed nor rolled back.
-Stands(c) == Live(c) /\ Settled(c) /\ Latest(c) # 0 /\ ~RolledBack(c) /\ Status(c, LRun(c)) # "failed"
-ValidDecl(e) == \E c \in Cases : Stands(c) /\ e \in Names(c, LRun(c))
+\* The levels of commitment of a case, each a conjunct on the one before.
+\* It stands: settled, and its latest run is neither failed nor rolled back.
+\* It is decided: it stands, and its latest run is its base.
+Stands(c) == Settled(c) /\ Latest(c) # 0 /\ ~RolledBack(c) /\ Status(c, LRun(c)) # "failed"
+Decided(c) == Stands(c) /\ Base(c) = Latest(c)
+
+\* An admission needs a case that stands.
+Commits(c) ==
+    IF ~On("K4") THEN Settled(c) /\ Latest(c) # 0 ELSE IF ~On("L1") THEN Decided(c) ELSE Stands(c)
+ValidDecl(e) == \E c \in Cases : Commits(c) /\ e \in Names(c, LRun(c))
 
 \* What a live case wants for a key: what its latest run names for it, else
-\* what it still holds.
-Wants(c, k) ==
+\* what it still holds. `WantsOf(c, k, TRUE)` is the rule.
+WantsOf(c, k, held) ==
     IF ~Live(c) \/ Latest(c) = 0 THEN {}
     ELSE LET now == {e \in Names(c, LRun(c)) : KeyOf(e) = k}
-         IN  IF now # {} THEN now ELSE {e \in Owned(c) : KeyOf(e) = k}
+         IN  IF now # {} \/ ~held THEN now ELSE {e \in Owned(c) : KeyOf(e) = k}
 
-\* A version contends for its key while it has not been through the gate.
-Contended(e) ==
-    \E c \in Cases : \E e2 \in Wants(c, KeyOf(e)) \ {e} : st[e2] \in Open
+\* A version contends for its key while it is idle.
+ContendedBy(e, held) ==
+    \E c \in Cases : \E e2 \in WantsOf(c, KeyOf(e), held) \ {e} : st[e2] = "idle"
+Contended(e) == ContendedBy(e, On("D2"))
 ContendedValid(e) ==
-    \E e2 \in Effects \ {e} : KeyOf(e2) = KeyOf(e) /\ ValidDecl(e2) /\ st[e2] \in Open
+    \E e2 \in Effects \ {e} : KeyOf(e2) = KeyOf(e) /\ ValidDecl(e2) /\ st[e2] = "idle"
 Conflict(e) ==
     /\ res[KeyOf(e)] # e
     /\ \/ res[KeyOf(e)] # "none"
        \/ IF On("D1") THEN Contended(e) ELSE ContendedValid(e)
 
-\* key_holders: the key is a lock. A failed or an unknown effect f yields it
-\* to its reissue e, and to no other effect, while a valid run declares the
-\* reissue (F1, F8, F10). For an unknown effect that run read the operator's
-\* decision.
+\* The key is a lock that an effect takes with an `attempting` row and gives
+\* back with a `retryable` row. A final state keeps it, `compensated` frees
+\* it. A failed or an unknown effect f yields it to its reissue e, and to no
+\* other effect, while a valid run declares the reissue (F1, F8, F10). For an
+\* unknown effect that run read the operator's decision.
 Reissued(f) == \E r \in Effects : ReissueOf(r) = f /\ ValidDecl(r)
 GaveUp(f) == (st[f] = "failed" /\ On("F1")) \/ (st[f] = "unknown" /\ On("F8"))
 Yields(f, e) == GaveUp(f) /\ Reissued(f) /\ (On("F10") => ReissueOf(e) = f)
-Blocks(f, e) ==
-    f # e /\ KeyOf(f) = KeyOf(e) /\ st[f] \notin Open \cup {"compensated"} /\ ~Yields(f, e)
-KeyFree(e) == \A f \in All : ~Blocks(f, e)
+Holds(f) == State(f) \notin {"idle", "compensated"} /\ (On("FK") \/ st[f] # "failed")
+Blocks(f, e) == f # e /\ KeyOf(f) = KeyOf(e) /\ Holds(f) /\ ~Yields(f, e)
+KeyFree(e) == On("K") => \A f \in All : ~Blocks(f, e)
 
-\* orphaned: past the gate and no live case owns it, held declarations included.
-Orphaned(e) == st[e] \in MidFlight \cup {"confirmed"} /\ ~OwnedAny(e)
+\* orphaned: in flight or confirmed, and no live case owns it, held
+\* declarations included.
+Orphaned(e) == State(e) \in {"attempting", "confirmed"} /\ ~OwnedAny(e)
 
 \* Two effects are related when one case declared both. The table, or with C2
 \* off the runs maintenance has kept.
@@ -288,59 +324,61 @@ Later(n, o) == Pos(n) > Pos(o)
 \* The undo case of an orphan: confirmed, with a declared undo, and no related
 \* orphan with an undo is in flight or was confirmed later.
 UndoWanted(e) ==
-    /\ st[e] = "confirmed" /\ e \in HasUndo /\ Orphaned(e)
+    /\ State(e) = "confirmed" /\ e \in HasUndo /\ Orphaned(e)
     /\ \A n \in Effects \ {e} :
-        (n \in HasUndo /\ Orphaned(n) /\ Related(n, e)) => (st[n] = "confirmed" /\ ~Later(n, e))
+        (n \in HasUndo /\ Orphaned(n) /\ Related(n, e)) => (State(n) = "confirmed" /\ ~Later(n, e))
 
-\* A case is decided when it is settled and its latest run is accepted and not
-\* rolled back.
-Decided(c) == Settled(c) /\ Latest(c) # 0 /\ ~RolledBack(c) /\ LRun(c).acc
-\* Every case that asked for the effect, itself or through a child (C3).
+\* Every case that asked for the effect, itself or through a child (C3). The
+\* child rows of the table, or with C3V off the runs maintenance has kept.
 Declarers(e) == {c \in Cases : <<e, c>> \in decl}
-Askers(e) == Declarers(e) \cup (IF kid /\ <<e, "C">> \in decl THEN {"P"} ELSE {})
+Askers(e) == Declarers(e) \cup (IF <<"C", "P">> \in decl /\ <<e, "C">> \in decl THEN {"P"} ELSE {})
+ParentSeen ==
+    IF On("C3V") THEN <<"C", "P">> \in decl ELSE \E i \in Kept("P") : Spawns("P", runs["P"][i])
+Waited(e) ==
+    Declarers(e) \cup (IF On("C3") /\ ParentSeen /\ <<e, "C">> \in decl THEN {"P"} ELSE {})
 Quiet(e) == \A c \in Askers(e) : Live(c) => Decided(c)
-UndoWait(e) == \A c \in (IF On("C3") THEN Askers(e) ELSE Declarers(e)) : Live(c) => Decided(c)
+UndoWait(e) ==
+    \A c \in Waited(e) :
+        Live(c) => IF ~On("L2") THEN Stands(c) ELSE IF ~On("L3") THEN Base(c) = Latest(c) ELSE Decided(c)
 UndoAdmissible(e) == UndoWanted(e) /\ (On("C1") => UndoWait(e))
 
-\* admissible, eligible, and the recheck. An undo is an effect: its case
-\* exists and stands while `UndoAdmissible` holds for its target. An effect
-\* that has been through the gate is never eligible again (F9). With F9 off
-\* only its own claim on the key keeps it out.
-Wanted(a) == IF a \in Undos THEN UndoAdmissible(Target(a)) ELSE ValidDecl(a) /\ ~Conflict(a)
-Admissible(a) == st[a] \in Open \cup MidFlight /\ Wanted(a)
-Eligible(a) ==
-    /\ KeyFree(a) /\ Wanted(a)
-    /\ IF On("F9") THEN st[a] \in Open
-       ELSE st[a] \in Open \/ (st[a] \in {"failed", "unknown"} /\ GaveUp(a) /\ Reissued(a))
-RecheckOK(a) == Admissible(a) /\ KeyFree(a)
+\* admissible: the one test before a request for an effect known not to have
+\* written. An undo is an effect: its case exists and stands while
+\* `UndoAdmissible` holds for its target. An effect that is not idle is never
+\* admissible (F9).
+Wanted(a) ==
+    IF a \in Undos THEN UndoAdmissible(Target(a))
+    ELSE (On("H") => ValidDecl(a)) /\ ~Conflict(a)
+Ready(a) == st[a] = "idle" \/ (~On("F9") /\ GaveUp(a) /\ Reissued(a))
+Admissible(a) == Ready(a) /\ Wanted(a) /\ KeyFree(a)
 
-\* The agenda.
+\* An attempt whose request this process did not send or did not see answered.
+Uncertain(a) == st[a] = "attempting" /\ a \notin fresh
+\* The window of an effect. A NotIdempotent action has an empty one.
+InWindow(a) == a \notin NonIdem /\ a \notin expired
+
+\* The agenda. A finished case is decided, so only an unfinished case is
+\* acceptable. The conjunct is stated for the config with A1 off.
 Due(c) == Live(c) /\ ~Finished(c) /\ (Latest(c) = 0 \/ RolledBack(c))
-SealableCase(c) == Stands(c) /\ ~Finished(c) /\ Ends(c, LRun(c))
-Acceptable(c) == Stands(c) /\ ~Finished(c) /\ Status(c, LRun(c)) = "done" /\ ~LRun(c).acc
+Acceptable(c) == Stands(c) /\ ~Decided(c) /\ ~Finished(c) /\ Status(c, LRun(c)) = "done"
 SealableStep(c) ==
-    /\ HasStep(c) /\ Live(c) /\ Settled(c) /\ ~Finished(c) /\ Latest(c) # 0
-    /\ sseal.run = 0 /\ Executed(c, LRun(c)) /\ LRun(c).y = world["y"]
-Offered(c, job) ==
-    IF job = "seal" THEN SealableCase(c) ELSE IF job = "accept" THEN Acceptable(c) ELSE SealableStep(c)
+    /\ HasStep(c) /\ Settled(c) /\ ~Finished(c) /\ Latest(c) # 0
+    /\ SSealRun = 0 /\ Executed(c, LRun(c)) /\ LRun(c).y = world["y"]
+Offered(c, s) == IF s = "" THEN Acceptable(c) ELSE SealableStep(c)
 
-\* stale_runs: every run of a finished case but the sealed one, and every run
-\* older than a newer completed run.
-Stale(c, i) ==
-    /\ i \in Kept(c)
-    /\ \/ Finished(c) /\ i # cseal[c]
-       \/ \E j \in Kept(c) : j > i /\ Completed(c, j)
+\* stale_runs: the kept runs that are not owning runs. The run a scope
+\* acceptance names is kept: the seal's output is read from it (M2).
+Stale(c, i) == i \in Kept(c) \ OwningRuns(c) /\ (On("M2") => ~(c = "P" /\ i = sseal))
 
 ----------------------------------------------------------------------------
-(* What the properties mean, written from the base facts.                      *)
+\* What the properties mean, written from the base facts.
 
-Top(c) == Newest(c)
 \* Every read the run made matches now, and its step output is the sealed one.
 Current(c, r) ==
     /\ r.v = world[InKey(c)]
     /\ r.oc = "-" \/ r.oc = Outcome(Awaited(c, r.v))
     /\ r.d = "-" \/ r.d = world["u"]
-    /\ HasStep(c) => IF sseal.run # 0 THEN Sout(c, r) = sseal.out ELSE r.y = world["y"]
+    /\ HasStep(c) => IF SSealRun # 0 THEN Sout(c, r) = SSealOut ELSE r.y = world["y"]
 ValidNow(c) ==
     /\ Top(c) # 0 /\ ~Finished(c) /\ Live(c) /\ Settled(c)
     /\ Status(c, runs[c][Top(c)]) = "done" /\ Current(c, runs[c][Top(c)])
@@ -348,7 +386,7 @@ ValidNow(c) ==
 \* not fail. For a finished case the sealed run names it.
 TrulyWanted(e) ==
     \E c \in Cases :
-        IF Finished(c) THEN e \in Names(c, runs[c][cseal[c]])
+        IF Finished(c) THEN e \in Names(c, runs[c][Base(c)])
         ELSE /\ Live(c) /\ Settled(c) /\ Top(c) # 0
              /\ Current(c, runs[c][Top(c)])
              /\ Status(c, runs[c][Top(c)]) # "failed"
@@ -357,41 +395,47 @@ OutOfOrder(e) ==
     \E n \in Effects \ {e} :
         /\ Orphaned(n) /\ n \in HasUndo
         /\ \E c \in Cases : <<n, c>> \in decl /\ <<e, c>> \in decl
-        /\ ~(st[n] = "confirmed" /\ ~Later(n, e))
-\* What a request that starts now would break. For an undo: an asker of its
-\* target is undecided, or the order. For an effect: no standing run wants
-\* it, its key is contested, or another effect of its key is `unknown` and
-\* no operator chose this one as its reissue.
+        /\ ~(State(n) = "confirmed" /\ ~Later(n, e))
+\* What an `attempting` row written now for an idle effect would break. For
+\* an undo: an asker of its target is undecided, or the order. For an effect:
+\* no standing run wants it, its key is contested, another effect of its key
+\* is between two attempts and still valid and unconflicted, another effect
+\* of its key is `unknown` and no operator chose this one as its reissue, or
+\* another effect of its key is `failed` and this one is not its reissue.
 Breaks(a) ==
     IF a \in Undos
     THEN (IF Quiet(Target(a)) THEN {} ELSE {"undoUndecided"})
          \cup (IF OutOfOrder(Target(a)) THEN {"undoOrder"} ELSE {})
     ELSE (IF TrulyWanted(a) THEN {} ELSE {"heldCommit"})
-         \cup (IF res[KeyOf(a)] # a /\ Contended(a) THEN {"contested"} ELSE {})
+         \cup (IF res[KeyOf(a)] # a /\ ContendedBy(a, TRUE) THEN {"contested"} ELSE {})
+         \cup (IF \E g \in Effects \ {a} :
+                    /\ KeyOf(g) = KeyOf(a) /\ st[g] = "idle" /\ natt[g] > 0
+                    /\ ValidDecl(g) /\ ~Conflict(g)
+               THEN {"tookKey"} ELSE {})
          \cup (IF \E f \in Effects \ {a} :
                     /\ KeyOf(f) = KeyOf(a) /\ st[f] = "unknown"
                     /\ ~(ReissueOf(a) = f /\ world["u"] = "1")
                THEN {"unchosen"} ELSE {})
+         \cup (IF \E f \in Effects \ {a} :
+                    KeyOf(f) = KeyOf(a) /\ st[f] = "failed" /\ ReissueOf(a) # f
+               THEN {"failedKey"} ELSE {})
 
 ----------------------------------------------------------------------------
 Init ==
     /\ world = [k \in {"x", "y", "z", "u"} |-> "0"]
     /\ runs = [c \in Cases |-> <<>>]
-    /\ cseal = [c \in Cases |-> 0]
-    /\ sseal = [run |-> 0, out |-> "-"]
+    /\ base = [c \in Cases |-> 0]
+    /\ sseal = 0
     /\ decl = {}
-    /\ kid = FALSE
-    /\ st = [a \in All |-> "none"]
+    /\ st = [a \in All |-> "idle"]
     /\ natt = [a \in All |-> 0]
-    /\ hasAtt = {}
     /\ expired = {}
     /\ conf = <<>>
     /\ res = [k \in Keys |-> "none"]
     /\ up = TRUE
     /\ inv = [c \in Cases |-> IdleInv]
-    /\ slr = [c \in Cases |-> [s \in Slots |-> IdleTask]]
+    /\ slr = [c \in Cases |-> [s \in Scopes |-> 0]]
     /\ fresh = {}
-    /\ clean = {}
     /\ applied = [a \in All |-> 0]
     /\ sent = {}
     /\ dirty = {}
@@ -400,7 +444,7 @@ Init ==
     /\ flips = 0 /\ crashes = 0 /\ losts = 0 /\ ufails = 0 /\ resolves = 0
 
 ----------------------------------------------------------------------------
-(* The environment.                                                            *)
+\* The environment.
 
 \* The history of valid runs, kept by every step.
 Hist == wasValid' = [c \in Cases |-> wasValid[c] \cup (IF ValidNow(c)' THEN {Top(c)'} ELSE {})]
@@ -414,15 +458,14 @@ Flip(k) ==
                    crashes, losts, ufails, resolves>>
     /\ Hist
 
-\* The idempotency window of e closes. It is measured from the first
-\* `attempting` row since the last release. It does not close between a
-\* passed window check and the delivery of the request (assumption H5). The
-\* window of an effect in a final state is not modelled: no step reads it.
+\* The window of e closes. It opens at the first `attempting` row after the
+\* newest `retryable` row. It does not close between a passed window check
+\* and the delivery of the request (assumption H5). The window of an effect
+\* that is not `attempting` is not modelled: no step reads it.
 Expire(e) ==
-    /\ e \notin NonIdem /\ e \in hasAtt /\ e \notin expired /\ e \notin fresh
-    /\ st[e] \in MidFlight
+    /\ InWindow(e) /\ st[e] = "attempting" /\ e \notin fresh
     /\ expired' = expired \cup {e}
-    /\ UNCHANGED <<world, durable, st, natt, hasAtt, conf, res, up, memory, applied, sent,
+    /\ UNCHANGED <<world, durable, st, natt, conf, res, up, memory, applied, sent,
                    dirty, bad, counts>>
     /\ Hist
 
@@ -452,10 +495,9 @@ Crash ==
     /\ up' = FALSE
     /\ crashes' = crashes + 1
     /\ inv' = [c \in Cases |-> IdleInv]
-    /\ slr' = [c \in Cases |-> [s \in Slots |-> IdleTask]]
+    /\ slr' = [c \in Cases |-> [s \in Scopes |-> 0]]
     /\ dirty' = dirty \cup fresh
     /\ fresh' = {}
-    /\ clean' = {}
     /\ UNCHANGED <<world, durable, outbox, res, applied, sent, bad, flips, losts, ufails, resolves>>
     /\ Hist
 
@@ -468,14 +510,14 @@ Start ==
     /\ Hist
 
 ----------------------------------------------------------------------------
-(* K1 Record. The Invoker.                                                     *)
+\* K1 Record. The Invoker.
 
 \* The read transaction: one read_at, the case is due, and the snapshot.
 Begin(c) ==
     /\ up /\ inv[c].st = "idle" /\ Len(runs[c]) < MaxRuns
     /\ Due(c) \/ (StaleDispatch /\ Live(c) /\ ~Finished(c))
     /\ LET v == world[InKey(c)]
-           ss == IF ~HasStep(c) THEN "none" ELSE IF sseal.run # 0 THEN sseal.out ELSE "absent"
+           ss == IF ~HasStep(c) THEN "none" ELSE IF SSealRun # 0 THEN SSealOut ELSE "absent"
            aw == Awaited(c, v)
            oc == IF aw = "none" THEN "-" ELSE Outcome(aw)
        IN  inv' = [inv EXCEPT ![c] =
@@ -483,54 +525,51 @@ Begin(c) ==
                        y |-> IF ss = "absent" THEN world["y"] ELSE "none",
                        oc |-> oc,
                        d |-> IF Asks(c, v, oc) THEN world["u"] ELSE "-"]]
-    /\ UNCHANGED <<world, durable, outbox, res, up, slr, fresh, clean, applied, sent, dirty,
+    /\ UNCHANGED <<world, durable, outbox, res, up, slr, fresh, applied, sent, dirty,
                    bad, counts>>
     /\ Hist
 
-\* The write transaction: the run, its intents, and the rows of the two
-\* declarer tables. It reads nothing. `late` is history: the run is recorded
-\* after its case sealed, or after S sealed with an output it did not use.
+\* The write transaction: the run, its intents, and one row of `declared` per
+\* effect and per child. It reads nothing and accepts nothing. `late` is
+\* history: the run is recorded after its case sealed, or after S sealed with
+\* an output it did not use.
 Record(c) ==
     /\ up /\ inv[c].st = "run"
     /\ LET t == inv[c]
-           r == [v |-> t.v, ss |-> t.ss, y |-> t.y, oc |-> t.oc, d |-> t.d, acc |-> FALSE,
+           r == [v |-> t.v, ss |-> t.ss, y |-> t.y, oc |-> t.oc, d |-> t.d,
                  gone |-> FALSE, late |-> FALSE]
-           late == Finished(c) \/ (HasStep(c) /\ sseal.run # 0 /\ Sout(c, r) # sseal.out)
+           late == Finished(c) \/ (HasStep(c) /\ SSealRun # 0 /\ Sout(c, r) # SSealOut)
        IN  /\ runs' = [runs EXCEPT ![c] = Append(@, [r EXCEPT !.late = late])]
            /\ decl' = decl \cup {<<e, c>> : e \in Names(c, r)}
-           /\ kid' = (kid \/ Spawns(c, r))
+                           \cup (IF Spawns(c, r) THEN {<<"C", c>>} ELSE {})
+           /\ base' = IF ~On("A2") /\ ~Finished(c) /\ Status(c, r) = "done"
+                       THEN [base EXCEPT ![c] = Len(runs[c]) + 1] ELSE base
     /\ inv' = [inv EXCEPT ![c] = IdleInv]
-    /\ UNCHANGED <<world, cseal, sseal, outbox, res, up, slr, fresh, clean, applied, sent,
-                   dirty, bad, counts>>
+    /\ UNCHANGED <<world, sseal, outbox, res, up, slr, fresh, applied, sent, dirty, bad, counts>>
     /\ Hist
 
 ----------------------------------------------------------------------------
-(* K7 Seal and acceptance. The Settler, one handler per case.                  *)
-
-SlotOf(job) == IF job = "step" THEN "step" ELSE "case"
+\* K7 Settle. One handler per case accepts a run, for its body or for a scope.
 
 \* The recheck: one read, strictly after the run was recorded. The verdict
 \* is held in memory.
-Check(c, job) ==
-    /\ up /\ slr[c][SlotOf(job)].job = "idle"
-    /\ On("B2") => \A s \in Slots : slr[c][s].job = "idle"
-    /\ Offered(c, job)
-    /\ slr' = [slr EXCEPT ![c][SlotOf(job)] =
-                  [job |-> job, run |-> Latest(c),
-                   out |-> IF job = "step" THEN LRun(c).y ELSE "-"]]
-    /\ UNCHANGED <<world, durable, outbox, res, up, inv, fresh, clean, applied, sent, dirty,
+Check(c, s) ==
+    /\ up /\ slr[c][s] = 0
+    /\ On("B2") => \A s2 \in Scopes : slr[c][s2] = 0
+    /\ Offered(c, s)
+    /\ slr' = [slr EXCEPT ![c][s] = Latest(c)]
+    /\ UNCHANGED <<world, durable, outbox, res, up, inv, fresh, applied, sent, dirty,
                    bad, counts>>
     /\ Hist
 
-\* The write. It reads nothing. A case seal is also the acceptance of its run.
+\* The write: one row of `accepted`. It reads nothing. The acceptance of the
+\* body of a run that asked to end the case is the case seal.
 Write(c, s) ==
-    /\ up /\ slr[c][s].job # "idle"
-    /\ LET t == slr[c][s]
-       IN  /\ cseal' = IF t.job = "seal" /\ cseal[c] = 0 THEN [cseal EXCEPT ![c] = t.run] ELSE cseal
-           /\ runs' = IF t.job \in {"seal", "accept"} THEN [runs EXCEPT ![c][t.run].acc = TRUE] ELSE runs
-           /\ sseal' = IF t.job = "step" /\ sseal.run = 0 THEN [run |-> t.run, out |-> t.out] ELSE sseal
-    /\ slr' = [slr EXCEPT ![c][s] = IdleTask]
-    /\ UNCHANGED <<world, decl, kid, outbox, res, up, inv, fresh, clean, applied, sent, dirty,
+    /\ up /\ slr[c][s] # 0
+    /\ base' = IF s = "" THEN [base EXCEPT ![c] = slr[c][s]] ELSE base
+    /\ sseal' = IF s = "S" THEN slr[c][s] ELSE sseal
+    /\ slr' = [slr EXCEPT ![c][s] = 0]
+    /\ UNCHANGED <<world, runs, decl, outbox, res, up, inv, fresh, applied, sent, dirty,
                    bad, counts>>
     /\ Hist
 
@@ -538,133 +577,88 @@ Write(c, s) ==
 Maintain(c, i) ==
     /\ up /\ Stale(c, i)
     /\ runs' = [runs EXCEPT ![c][i].gone = TRUE]
-    /\ UNCHANGED <<world, cseal, sseal, decl, kid, outbox, res, up, memory, applied, sent,
+    /\ UNCHANGED <<world, base, sseal, decl, outbox, res, up, memory, applied, sent,
                    dirty, bad, counts>>
     /\ Hist
 
-----------------------------------------------------------------------------------------------------------------------------------------------------
-(* K5 Gate. One handler per key. Every step reads the outbox state it acts on. *)
-(* K6 Compensate. The undo of an orphan is an effect and takes the same steps. *)
+----------------------------------------------------------------------------
+\* K5 Gate. One handler per key. Every step reads the outbox state it acts on.
+\* K6 Compensate. The undo of an orphan is an effect and takes the same steps.
 
-\* Reserve: an `admitted` row takes the key.
-Reserve(e) ==
-    /\ up /\ Eligible(e)
-    /\ st' = [st EXCEPT ![e] = "admitted"]
-    /\ UNCHANGED <<world, durable, natt, hasAtt, expired, conf, res, up, memory, applied,
-                   sent, dirty, bad, counts>>
+\* Attempt: the `attempting` row that precedes every request.
+\*  - For an effect known not to have written, idle: it is admissible. The
+\*    first request and a retry are this one case.
+\*  - For an uncertain effect: its window is open. Else it ends `unknown`.
+Attempt(a) ==
+    /\ up
+    /\ \/ /\ Admissible(a) \/ (st[a] = "idle" /\ natt[a] > 0 /\ ~RuleOn(a, "F2", "UF2"))
+          /\ st' = [st EXCEPT ![a] = "attempting"]
+          /\ natt' = [natt EXCEPT ![a] = Count(@)]
+          /\ fresh' = fresh \cup {a}
+          /\ bad' = bad \cup Breaks(a)
+                        \cup (IF Wanted(a) /\ KeyFree(a) THEN {} ELSE {"staleRetry"})
+       \/ /\ Uncertain(a)
+          /\ IF (On("W") => InWindow(a)) /\ (RuleOn(a, "F3", "UF3") \/ natt[a] < MaxAttempts)
+             THEN /\ fresh' = fresh \cup {a}
+                  /\ natt' = [natt EXCEPT ![a] = Count(@)]
+                  /\ bad' = IF a \in dirty \/ (Wanted(a) /\ KeyFree(a)) THEN bad
+                            ELSE bad \cup {"staleResume"}
+                  /\ UNCHANGED st
+             ELSE /\ st' = [st EXCEPT ![a] = "unknown"]
+                  /\ UNCHANGED <<natt, fresh, bad>>
+    /\ UNCHANGED <<world, durable, expired, conf, res, up, inv, slr, applied, sent, dirty, counts>>
     /\ Hist
 
-Release(e) ==
-    /\ st' = [st EXCEPT ![e] = "released"]
-    /\ natt' = [natt EXCEPT ![e] = 0]
-    /\ hasAtt' = hasAtt \ {e}
-    /\ expired' = expired \ {e}
-
-\* Recheck, strictly after the reservation, by the handler or after a
-\* restart: the reservation stands and becomes the first `attempting` row, or
-\* it is released.
-Recheck(e) ==
-    /\ up /\ st[e] = "admitted"
-    /\ IF RecheckOK(e)
-       THEN /\ st' = [st EXCEPT ![e] = "attempting"]
-            /\ natt' = [natt EXCEPT ![e] = 1]
-            /\ hasAtt' = hasAtt \cup {e}
-            /\ fresh' = fresh \cup {e}
-            /\ bad' = bad \cup Breaks(e)
-            /\ UNCHANGED expired
-       ELSE Release(e) /\ UNCHANGED <<fresh, bad>>
-    /\ UNCHANGED <<world, durable, conf, res, up, inv, slr, clean, applied, sent, dirty, counts>>
-    /\ Hist
-
-\* The request reaches the target and its answer is recorded, or is lost.
-\* The target of an Idempotent action that already wrote, inside the window,
-\* writes nothing and replays ok. Bodies classify honestly (assumption H5).
-\* An undo that confirms compensates its target in the same transaction.
-Act(e) ==
-    /\ up /\ st[e] = "attempting" /\ e \in fresh
-    /\ sent' = sent \cup {e}
-    /\ fresh' = fresh \ {e}
-    /\ LET dedup == e \notin NonIdem /\ applied[e] > 0 /\ e \notin expired
-           unc == e \in dirty
-           left == natt[e] < MaxAttempts
-           \* A clean refusal. Those of the undos are bounded.
-           refused == /\ ~dedup
-                      /\ e \in Undos => ufails < MaxUndoFails
-                      /\ ufails' = IF e \in Undos THEN ufails + 1 ELSE ufails
-       IN  \/ /\ applied' = IF dedup THEN applied ELSE [applied EXCEPT ![e] = Bump(@)]
-              /\ st' = IF e \in Undos
-                       THEN [st EXCEPT ![e] = "confirmed", ![Target(e)] = "compensated"]
-                       ELSE [st EXCEPT ![e] = "confirmed"]
-              /\ conf' = IF e \in Undos THEN conf ELSE Append(conf, e)
-              /\ UNCHANGED <<dirty, losts, clean, ufails, bad>>
+\* Send: the request reaches the target and its answer is recorded, or is
+\* lost. A target inside the window that already wrote writes nothing and
+\* replays ok. A refusal says that this request did not write, and nothing
+\* about an earlier one: a target may refuse a request for an effect it
+\* already wrote (assumption H5). The `confirmed` row of an undo is what
+\* compensates its target. A `retryable` refusal with an attempt left puts the
+\* effect back where it was before the request: idle, or uncertain. Any other
+\* refusal ends it: `failed` when every request was answered, `unknown`
+\* otherwise. With F6 off a clean refusal writes no row, and the next reader
+\* sees an uncertain attempt.
+Send(a) ==
+    /\ up /\ st[a] = "attempting" /\ a \in fresh
+    /\ sent' = sent \cup {a}
+    /\ fresh' = fresh \ {a}
+    /\ LET dedup == applied[a] > 0 /\ InWindow(a)
+           unc == a \in dirty /\ On("U")
+           left == natt[a] < MaxAttempts
+           end == IF unc THEN "unknown" ELSE "failed"
+           \* The refusals of the undos are bounded.
+           refused == /\ a \in Undos => ufails < MaxUndoFails
+                      /\ ufails' = IF a \in Undos THEN ufails + 1 ELSE ufails
+       IN  \/ /\ applied' = IF dedup THEN applied ELSE [applied EXCEPT ![a] = Bump(@)]
+              /\ st' = [st EXCEPT ![a] = "confirmed"]
+              /\ conf' = IF a \in Undos THEN conf ELSE Append(conf, a)
+              /\ UNCHANGED <<dirty, losts, ufails, bad>>
            \/ /\ refused
-              /\ IF unc
-                 THEN st' = (IF left THEN st ELSE [st EXCEPT ![e] = "unknown"])
-                      /\ UNCHANGED <<clean, bad>>
-                 ELSE IF left
-                 THEN /\ IF e \in Undos /\ ~On("UR")
-                         THEN st' = [st EXCEPT ![e] = "failed"] /\ UNCHANGED clean
-                         ELSE IF RuleOn(e, "F6", "UF6")
-                         THEN st' = [st EXCEPT ![e] = "retryable"] /\ UNCHANGED clean
-                         ELSE clean' = clean \cup {e} /\ UNCHANGED st
-                      /\ bad' = IF st'[e] = "failed" THEN bad \cup {"earlyFail"} ELSE bad
-                 ELSE st' = [st EXCEPT ![e] = "failed"] /\ UNCHANGED <<clean, bad>>
+              /\ IF ~left THEN st' = [st EXCEPT ![a] = end] /\ UNCHANGED bad
+                 ELSE IF unc THEN UNCHANGED <<st, bad>>
+                 ELSE IF a \in Undos /\ ~On("UR")
+                 THEN st' = [st EXCEPT ![a] = "failed"] /\ bad' = bad \cup {"earlyFail"}
+                 ELSE IF RuleOn(a, "F6", "UF6")
+                 THEN st' = [st EXCEPT ![a] = "idle"] /\ UNCHANGED bad
+                 ELSE UNCHANGED <<st, bad>>
               /\ UNCHANGED <<applied, conf, dirty, losts>>
            \/ /\ refused
-              /\ st' = [st EXCEPT ![e] = IF unc THEN "unknown" ELSE "failed"]
-              /\ UNCHANGED <<applied, conf, dirty, losts, clean, bad>>
+              /\ st' = [st EXCEPT ![a] = end]
+              /\ UNCHANGED <<applied, conf, dirty, losts, bad>>
            \/ /\ losts < MaxLost
               /\ losts' = losts + 1
-              /\ dirty' = dirty \cup {e}
-              /\ applied' \in IF dedup THEN {applied} ELSE {applied, [applied EXCEPT ![e] = Bump(@)]}
-              /\ UNCHANGED <<st, conf, clean, ufails, bad>>
-    /\ UNCHANGED <<world, durable, natt, hasAtt, expired, res, up, inv, slr,
-                   flips, crashes, resolves>>
-    /\ Hist
-
-\* A retry after a clean refusal rechecks `admissible` first (F2). An effect
-\* that is no longer admissible is released: it is known not to have run.
-Retry(e) ==
-    /\ up
-    /\ st[e] = "retryable" \/ (st[e] = "attempting" /\ e \in clean)
-    /\ clean' = clean \ {e}
-    /\ IF RuleOn(e, "F2", "UF2") /\ ~Admissible(e)
-       THEN Release(e) /\ UNCHANGED <<fresh, bad>>
-       ELSE /\ st' = [st EXCEPT ![e] = "attempting"]
-            /\ natt' = [natt EXCEPT ![e] = @ + 1]
-            /\ fresh' = fresh \cup {e}
-            /\ bad' = bad \cup (IF Admissible(e) THEN {} ELSE {"staleRetry"}) \cup Breaks(e)
-            /\ UNCHANGED <<hasAtt, expired>>
-    /\ UNCHANGED <<world, durable, conf, res, up, inv, slr, applied, sent, dirty, counts>>
-    /\ Hist
-
-\* An uncertain attempt of an Idempotent effect is sent again inside its
-\* window, whatever its attempt count (F3). The window check and the request
-\* are one step (assumption H5 with slack).
-Resend(e) ==
-    /\ up /\ st[e] = "attempting" /\ e \notin fresh /\ e \notin clean
-    /\ e \notin NonIdem /\ e \notin expired
-    /\ RuleOn(e, "F3", "UF3") \/ natt[e] < MaxAttempts
-    /\ fresh' = fresh \cup {e}
-    /\ natt' = [natt EXCEPT ![e] = IF @ < MaxAttempts THEN @ + 1 ELSE @]
-    /\ bad' = IF e \in dirty \/ Admissible(e) THEN bad ELSE bad \cup {"staleResume"}
-    /\ UNCHANGED <<world, durable, st, hasAtt, expired, conf, res, up, inv, slr, clean,
-                   applied, sent, dirty, counts>>
-    /\ Hist
-
-\* An uncertain attempt that may not be sent again ends `unknown`.
-Unknown(e) ==
-    /\ up /\ st[e] = "attempting" /\ e \notin fresh /\ e \notin clean
-    /\ e \in NonIdem \/ e \in expired \/ (~RuleOn(e, "F3", "UF3") /\ natt[e] >= MaxAttempts)
-    /\ st' = [st EXCEPT ![e] = "unknown"]
-    /\ UNCHANGED <<world, durable, natt, hasAtt, expired, conf, res, up, memory, applied,
-                   sent, dirty, bad, counts>>
+              /\ dirty' = dirty \cup {a}
+              /\ applied' \in IF dedup THEN {applied} ELSE {applied, [applied EXCEPT ![a] = Bump(@)]}
+              /\ UNCHANGED <<st, conf, ufails, bad>>
+    /\ expired' = IF st'[a] = "idle" THEN expired \ {a} ELSE expired
+    /\ UNCHANGED <<world, durable, natt, res, up, inv, slr, flips, crashes, resolves>>
     /\ Hist
 
 ----
 InvokerStep(c) == Begin(c) \/ Record(c)
-SettlerStep(c) == (\E job \in {"seal", "accept", "step"} : Check(c, job)) \/ (\E s \in Slots : Write(c, s))
-GateStep(e) == Reserve(e) \/ Recheck(e) \/ Act(e) \/ Retry(e) \/ Resend(e) \/ Unknown(e)
+SettlerStep(c) == \E s \in Scopes : Check(c, s) \/ Write(c, s)
+GateStep(e) == Attempt(e) \/ Send(e)
 
 Next ==
     \/ \E k \in FlipKeys : Flip(k)
@@ -684,99 +678,119 @@ Fair ==
 LiveSpec == Spec /\ Fair
 
 ----------------------------------------------------------------------------
-(* Safety.                                                                     *)
+\* Safety.
 
 TypeOK ==
     /\ world \in [{"x", "y", "z", "u"} -> Vals]
-    /\ \A c \in Cases : Len(runs[c]) <= MaxRuns /\ cseal[c] \in 0..Len(runs[c])
-    /\ st \in [All -> Open \cup MidFlight \cup Final \cup {"compensated"}]
+    /\ \A c \in Cases : Len(runs[c]) <= MaxRuns /\ base[c] \in 0..Len(runs[c])
+    /\ sseal \in 0..Len(runs["P"])
+    /\ st \in [All -> States] /\ natt \in [All -> 0..MaxAttempts]
     /\ fresh \subseteq All /\ up \in BOOLEAN
 
-\* S1. A seal never changes.
+\* S1. A seal never changes: a finished case stays finished with the same
+\* sealed run, that run is kept with its content, and the seal of S keeps its
+\* run and its output.
 SealFinal ==
-    [][/\ \A c \in Cases : cseal[c] # 0 => cseal'[c] = cseal[c]
-       /\ sseal.run # 0 => sseal' = sseal]_vars
+    [][/\ \A c \in Cases : Finished(c) =>
+            Base(c)' = Base(c) /\ runs'[c][Base(c)] = runs[c][Base(c)]
+       /\ SSealRun # 0 => SSealRun' = SSealRun /\ SSealOut' = SSealOut]_vars
+
+\* X2. The base of a case only advances.
+BaseAdvances == [][\A c \in Cases : base'[c] >= base[c]]_vars
 
 \* S2. The owning run of a finished case is its sealed run, and no other.
-CaseSealOwns == \A c \in Cases : Finished(c) => OwningRuns(c) = {cseal[c]}
+CaseSealOwns == \A c \in Cases : Finished(c) => OwningRuns(c) = {Base(c)}
+
+\* An effect for which a request was authorised and that no live case owns.
+\* It is `orphaned` and, on top, every unowned effect between two attempts.
+Unowned(e) == (State(e) \in {"attempting", "confirmed"} \/ natt[e] > 0) /\ ~OwnedAny(e)
 
 \* S3. No effect of a sealed run is an orphan.
 SealedEffectsKept ==
-    \A c \in Cases : Finished(c) => \A e \in Names(c, runs[c][cseal[c]]) : ~Orphaned(e)
+    \A c \in Cases : Finished(c) => \A e \in Names(c, runs[c][Base(c)]) : ~Unowned(e)
 
-\* S4. The effects that may commit for a finished case are those of its sealed run.
+\* S4. A finished case stands, exists, and the effects that may commit for it
+\* are those of its sealed run.
 SealedRunIsLive ==
-    \A c \in Cases : Finished(c) => Stands(c) /\ Names(c, LRun(c)) = Names(c, runs[c][cseal[c]])
+    \A c \in Cases : Finished(c) =>
+        Stands(c) /\ Live(c) /\ Names(c, LRun(c)) = Names(c, runs[c][Base(c)])
+
+\* X1. The levels nest: decided, stands, settled, exists.
+LevelsNest == \A c \in Cases : (Decided(c) => Stands(c)) /\ (Stands(c) => Settled(c)) /\ (Settled(c) => Live(c))
 
 \* S5. A run recorded after a seal it does not agree with never stands.
 NoLateOwner == \A c \in Cases : Latest(c) # 0 /\ LRun(c).late => RolledBack(c)
 
 \* S6. The run that stands for P computed with the sealed output of S.
 StepSealRespected ==
-    (UseStep /\ sseal.run # 0 /\ Latest("P") # 0 /\ ~RolledBack("P"))
-        => Sout("P", LRun("P")) = sseal.out
+    (UseStep /\ SSealRun # 0 /\ Latest("P") # 0 /\ ~RolledBack("P"))
+        => Sout("P", LRun("P")) = SSealOut
 
 \* S7. A case seal names a run that was valid, done, latest and settled.
-SealedWasValid == \A c \in Cases : Finished(c) => cseal[c] \in wasValid[c]
+SealedWasValid == \A c \in Cases : Finished(c) => Base(c) \in wasValid[c]
 
 \* O1. An accepted run was valid, done, latest and settled at some instant.
-AcceptedWasValid == \A c \in Cases : \A i \in 1..Len(runs[c]) : runs[c][i].acc => i \in wasValid[c]
+\* Every accepted run is the base when it is accepted, and `wasValid` only
+\* grows, so the invariant covers every acceptance.
+AcceptedWasValid == \A c \in Cases : base[c] # 0 => base[c] \in wasValid[c]
 
 \* O2. Withdrawal is a decision: an orphan that a live case declared was
 \* dropped by a run of that case that was valid, with every later run.
 WithdrawalDecided ==
-    \A e \in Effects : Orphaned(e) =>
+    \A e \in Effects : Unowned(e) =>
         \A c \in Cases : (Live(c) /\ <<e, c>> \in decl) =>
             \E j \in Vis(c) : /\ j \in wasValid[c]
                               /\ \A i \in Vis(c) : i >= j => e \notin Names(c, runs[c][i])
 
 \* O3. A child that no longer exists was dropped by a valid run of its parent.
 ChildDropDecided ==
-    (kid /\ ~Live("C")) =>
+    (<<"C", "P">> \in decl /\ ~Live("C")) =>
         \E j \in Vis("P") : /\ j \in wasValid["P"]
                             /\ \A i \in Vis("P") : i >= j => ~Spawns("P", runs["P"][i])
 
-\* O4 (K4). No effect passes its recheck unless the newest run of a live
-\* settled case names it, is current and did not fail.
+\* O4 (K4). No `attempting` row is written for an idle effect unless the
+\* newest run of a live settled case names it, is current and did not fail.
 NoHeldCommit == "heldCommit" \notin bad
 
-\* O5 (K4). No undo passes its recheck while a live case that asked for its
-\* target, itself or through a child, is undecided.
+\* O5 (K4). No `attempting` row is written for an idle undo while a live case
+\* that asked for its target, itself or through a child, is undecided.
 NoUndoWhileUndecided == "undoUndecided" \notin bad
 
 \* G1. A write happened only for an effect the outbox knows was attempted.
-AppliedIsRecorded == \A e \in All : applied[e] > 0 => st[e] \notin Open \cup {"admitted"}
+AppliedIsRecorded == \A e \in All : applied[e] > 0 => st[e] # "idle" /\ natt[e] > 0
 
-\* G2, G3. At most once, for either class.
+\* G2, G3. At most once, for an empty window and for a nonempty one.
 NonIdemAppliedOnce == \A e \in All \cap NonIdem : applied[e] <= 1
 IdemAppliedOnce == \A e \in All \ NonIdem : applied[e] <= 1
 
 \* An `unknown` effect whose reissue has taken the key. The operator who chose
 \* the reissue accepted that both may have written.
-Replaced(f) == st[f] = "unknown" /\ \E e \in Effects : ReissueOf(e) = f /\ st[e] \notin Open
+Replaced(f) == st[f] = "unknown" /\ \E e \in Effects : ReissueOf(e) = f /\ st[e] # "idle"
 
-\* G4. The key is a lock: one effect of a key holds it at a time.
+\* G4. The key is a lock: one effect of a key holds it at a time. An effect
+\* between two attempts does not hold it, and no effect takes the key while
+\* such an effect of its key is still valid and unconflicted.
 KeyExclusive ==
     \A k \in Keys :
         Cardinality({e \in Effects : /\ KeyOf(e) = k /\ ~Replaced(e)
-                                     /\ st[e] \in MidFlight \cup {"confirmed", "unknown"}}) <= 1
+                                     /\ State(e) \in {"attempting", "confirmed", "unknown"}}) <= 1
+RetryKeepsKey == "tookKey" \notin bad
 
 \* G5. Of the effects of one key, at most one is written and not compensated.
 OneWritePerKey ==
     \A k \in Keys :
         Cardinality({e \in Effects : /\ KeyOf(e) = k /\ ~Replaced(e)
-                                     /\ applied[e] > 0 /\ st[e] # "compensated"}) <= 1
+                                     /\ applied[e] > 0 /\ ~Compensated(e)}) <= 1
 
-\* G6. The recorded outcome is true.
+\* G6. The recorded outcome is true. A compensated effect has a `confirmed` row.
 OutcomeTruth ==
-    \A e \in All : /\ st[e] \in {"confirmed", "compensated"} => applied[e] >= 1
+    \A e \in All : /\ st[e] = "confirmed" => applied[e] >= 1
                    /\ st[e] = "failed" => applied[e] = 0
 
-\* G7. A final state is final. `confirmed` changes only to `compensated`.
+\* G7. A final row is final, and a compensated effect stays compensated.
 FinalIsStable ==
-    [][\A e \in All :
-          /\ st[e] \in {"failed", "unknown", "compensated"} => st'[e] = st[e]
-          /\ st[e] = "confirmed" => st'[e] \in {"confirmed", "compensated"}]_vars
+    [][\A e \in All : /\ st[e] \in Final => st'[e] = st[e]
+                      /\ State(e) = "compensated" => State(e)' = "compensated"]_vars
 
 \* G8. `unknown` only after an attempt whose outcome the runtime did not see as clean.
 UnknownIsHonest == \A e \in All : st[e] = "unknown" => e \in dirty
@@ -784,20 +798,20 @@ UnknownIsHonest == \A e \in All : st[e] = "unknown" => e \in dirty
 \* G9. At least once, Idempotent: a final state only after a request, or a closed window.
 IdemFinalWasSent == \A e \in All \ NonIdem : st[e] \in Final => e \in sent \/ e \in expired
 
-\* G10. No retry and no resume is sent for an effect or an undo known not to
-\* have run and no longer admissible.
+\* G10. No request is sent for an effect or an undo known not to have run
+\* and not admissible, after a refusal or after a restart.
 NoStaleRetry == "staleRetry" \notin bad
 NoStaleResume == "staleResume" \notin bad
 
-\* G11. No effect passes its recheck while a live case wants another version
-\* of its key that has not been through the gate, unless an operator chose it.
+\* G11. No `attempting` row is written for an idle effect while a live case
+\* wants another version of its key that is idle, unless an operator chose it.
 NoContestedCommit == "contested" \notin bad
 
-\* G12. A `failed` or `unknown` effect is never offered, reserved or sent
-\* again, whether or not it gave its key to a reissue.
+\* G12. A `failed` or `unknown` effect is never admissible or sent again,
+\* whether or not it gave its key to a reissue.
 GivenUpIsDead ==
     [][\A e \in All : st[e] \in {"failed", "unknown"} =>
-          /\ ~Eligible(e) /\ st'[e] = st[e] /\ e \notin fresh' /\ applied'[e] = applied[e]]_vars
+          /\ ~Admissible(e) /\ st'[e] = st[e] /\ e \notin fresh' /\ applied'[e] = applied[e]]_vars
 
 \* G13. A request starts for an effect while another effect of its key is
 \* `unknown` only if it is the reissue of that effect and an operator chose it.
@@ -807,42 +821,50 @@ UnknownReissueIsChosen == "unchosen" \notin bad
 \* or an undo `failed`.
 RetryableIsRetried == "earlyFail" \notin bad
 
+\* G15. A request starts for an effect while another effect of its key is
+\* `failed` only if it is the reissue of that effect.
+FailedKeepsKey == "failedKey" \notin bad
+
 \* U1. Newest first: no undo request starts while an orphan one case declared
 \* with its target is in flight or was confirmed later.
 UndoNewestFirst == "undoOrder" \notin bad
 
-\* U2. Only a confirmed effect is undone. Its target is compensated exactly
-\* when the undo is confirmed.
+\* U2. Only a confirmed effect is undone: an undo leaves idle only for a
+\* target the outbox has `confirmed`, and that row never changes (G7). The
+\* target is compensated exactly when the undo is confirmed, by definition,
+\* and the undo then wrote.
 UndoOnlyConfirmed ==
-    /\ \A u \in Undos : /\ st[u] # "none" => st[Target(u)] \in {"confirmed", "compensated"}
-                        /\ st[u] = "confirmed" <=> st[Target(u)] = "compensated"
-    /\ \A e \in Effects \ HasUndo : st[e] # "compensated"
+    /\ \A u \in Undos : (st[u] # "idle" \/ natt[u] > 0) => st[Target(u)] = "confirmed"
+    /\ \A e \in Effects : Compensated(e) => st[e] = "confirmed" /\ applied[UndoOf(e)] >= 1
 
 \* M1. Maintenance is invisible: deleting a stale run changes no derived relation.
 Derived ==
-    <<[c \in Cases |-> <<Live(c), Settled(c), Owned(c), RolledBack(c), Due(c), SealableCase(c),
-                         Acceptable(c), SealableStep(c), Latest(c)>>],
+    <<[c \in Cases |-> <<Live(c), Settled(c), Stands(c), Decided(c), Owned(c), RolledBack(c), Due(c),
+                         Acceptable(c), SealableStep(c), Latest(c), Base(c), Finished(c)>>],
       [e \in Effects |-> <<Orphaned(e), UndoAdmissible(e), ValidDecl(e)>>],
-      [a \in All |-> <<Admissible(a), Eligible(a)>>]>>
+      [a \in All |-> Admissible(a)],
+      <<SSealRun, SSealOut>>>>
 GoneSet == {<<c, i>> \in Cases \X (1..MaxRuns) : i <= Len(runs[c]) /\ runs[c][i].gone}
 MaintenanceInvisible == [][GoneSet' # GoneSet => Derived' = Derived]_vars
 
 ----------------------------------------------------------------------------
-(* Liveness, under LiveSpec.                                                   *)
+\* Liveness, under LiveSpec.
 
 RunsLeft(c) == Len(runs[c]) < MaxRuns
+\* Spelled out from `Stands`, so that no switch on `ValidDecl` weakens it.
 Entitled(e) ==
-    /\ ValidDecl(e) /\ ~Conflict(e) /\ st[e] \in Open
+    /\ \E c \in Cases : Stands(c) /\ e \in Names(c, LRun(c))
+    /\ ~Conflict(e) /\ st[e] = "idle"
     /\ \A f \in Effects \ {e} : KeyOf(f) = KeyOf(e) =>
-          st[f] \in Open \cup {"compensated"} \/ (st[f] \in {"failed", "unknown"} /\ ReissueOf(e) = f)
+          State(f) \in {"idle", "compensated"} \/ (st[f] \in {"failed", "unknown"} /\ ReissueOf(e) = f)
 
 \* The runtime has nothing left to do.
 Stable ==
     /\ up
     /\ \A c \in Cases :
-        /\ inv[c].st = "idle" /\ \A s \in Slots : slr[c][s].job = "idle"
-        /\ ~(Due(c) /\ RunsLeft(c)) /\ ~SealableCase(c) /\ ~Acceptable(c) /\ ~SealableStep(c)
-    /\ \A a \in All : ~Eligible(a) /\ st[a] \notin MidFlight
+        /\ inv[c].st = "idle" /\ \A s \in Scopes : slr[c][s] = 0
+        /\ ~(Due(c) /\ RunsLeft(c)) /\ ~Acceptable(c) /\ ~SealableStep(c)
+    /\ \A a \in All : ~Admissible(a) /\ st[a] # "attempting"
 
 \* L1. Once the environment is quiet, every loop runs out of work.
 Converges == <>[]Stable
@@ -858,10 +880,11 @@ Reactive ==
 \* speaks of cases that have a run left.
 DoneIsDecided ==
     \A c \in Cases :
-        <>[]((ValidNow(c) /\ RunsLeft(c)) => (runs[c][Top(c)].acc /\ ~Ends(c, runs[c][Top(c)])))
+        <>[]((ValidNow(c) /\ RunsLeft(c)) => (base[c] = Top(c) /\ ~Ends(c, runs[c][Top(c)])))
 
-\* L4. No effect and no undo stays in flight.
-Settles == \A a \in All : <>[](st[a] \notin MidFlight)
+\* L4. No effect and no undo stays in flight, and none stays admissible
+\* between two attempts.
+Settles == \A a \in All : <>[](st[a] # "attempting" /\ ~(natt[a] > 0 /\ Admissible(a)))
 
 \* L5. An effect that is wanted, uncontested and whose key is free, or held
 \* only by the failed or unknown effect it reissues, is admitted.
@@ -874,36 +897,55 @@ OrphanIsUndone ==
         <>[]~(UndoWanted(e) /\ Quiet(e) /\ st[UndoOf(e)] \notin {"failed", "unknown"})
 
 ----------------------------------------------------------------------------
-(* Witnesses. Each is the negation of a behavior the model must be able to     *)
-(* reach, so each must be violated. `check.sh` does not run them.              *)
+\* Witnesses. Each is the negation of a behavior the model must be able to
+\* reach, so each must be violated. `check.sh` does not run them. `wit.sh`
+\* does, from the list in witnesses.txt.
 
-W_Compensated == \A e \in All : st[e] # "compensated"
-W_ChildSealed == cseal["C"] = 0
-W_ParentSealed == cseal["P"] = 0
-W_StepSealed == sseal.run = 0
+W_Compensated == \A e \in Effects : ~Compensated(e)
+W_ChildSealed == ~Finished("C")
+W_ParentSealed == ~Finished("P")
+W_StepSealed == SSealRun = 0
+\* A step is sealed for the latest run while that run is rolled back and its
+\* body has no acceptance.
+W_StepSealedUnaccepted ==
+    ~(SSealRun # 0 /\ SSealRun = Latest("P") /\ RolledBack("P") /\ base["P"] # SSealRun)
 W_Unknown == \A e \in Effects : st[e] # "unknown"
 W_Failed == \A e \in Effects : st[e] # "failed"
-W_Released == \A e \in Effects : st[e] # "released"
+W_RetryDropped == \A e \in Effects : ~(st[e] = "idle" /\ natt[e] > 0 /\ ~Wanted(e))
 W_ReissueConfirmed == st["r"] # "confirmed"
-W_BothConfirmed == ~(st["f"] \in {"confirmed", "compensated"} /\ st["e"] = "confirmed")
-W_TwoCompensated == Cardinality({e \in Effects : st[e] = "compensated"}) < 2
+W_BothConfirmed == ~(st["f"] = "confirmed" /\ State("e") = "confirmed")
+W_TwoCompensated == Cardinality({e \in Effects : Compensated(e)}) < 2
 W_Maintained == GoneSet = {}
-W_UndoWithdrawn == [][\A u \in Undos : ~(st[u] = "admitted" /\ st'[u] = "released")]_vars
-W_UndoRetryWithdrawn == [][\A u \in Undos : ~(st[u] = "retryable" /\ st'[u] = "released")]_vars
-W_UndoRetried == [][\A u \in Undos : ~(st[u] = "retryable" /\ st'[u] = "attempting")]_vars
+W_UndoWithdrawn ==
+    [][\A u \in Undos : ~(natt[u] = 0 /\ Admissible(u) /\ st'[u] = "idle" /\ ~Admissible(u)')]_vars
+W_UndoRetryWithdrawn ==
+    [][\A u \in Undos : ~(natt[u] > 0 /\ Admissible(u) /\ st'[u] = "idle" /\ ~Admissible(u)')]_vars
+W_UndoRetried == [][\A u \in Undos : ~(st[u] = "idle" /\ natt[u] > 0 /\ st'[u] = "attempting")]_vars
+W_Retried == [][\A e \in Effects : ~(st[e] = "idle" /\ natt[e] > 0 /\ st'[e] = "attempting")]_vars
+W_Resent == \A e \in Effects : ~(e \in dirty /\ st[e] = "confirmed")
+W_RefusedUncertain ==
+    [][\A a \in All : ~(a \in dirty /\ a \in fresh /\ a \notin fresh' /\ st'[a] = "attempting" /\ dirty' = dirty)]_vars
 W_UndoRetriedDone == \A u \in Undos : ~(st[u] = "confirmed" /\ natt[u] > 1)
 W_UndoFailed == \A u \in Undos : st[u] # "failed"
 W_UndoUnknown == \A u \in Undos : st[u] # "unknown"
 W_UndoResent == \A u \in Undos : ~(u \in dirty /\ st[u] = "confirmed")
 W_FinishedDropped ==
-    ~(Finished("C") /\ Latest("P") # 0 /\ ~RolledBack("P") /\ LRun("P").acc /\ ~Spawns("P", LRun("P"))
-      /\ \E e \in Names("C", runs["C"][cseal["C"]]) : st[e] = "confirmed")
+    ~(Finished("C") /\ Decided("P") /\ ~Spawns("P", LRun("P"))
+      /\ \E e \in Names("C", runs["C"][Base("C")]) : State(e) = "confirmed")
 W_UnknownReissued == ~("e" \in Effects /\ "r" \in Effects /\ st["e"] = "unknown" /\ st["r"] = "confirmed")
 W_BothWritten == ~("e" \in Effects /\ "r" \in Effects /\ applied["e"] > 0 /\ applied["r"] > 0)
 W_FailedReissued == ~("e" \in Effects /\ "r" \in Effects /\ st["e"] = "failed" /\ st["r"] = "confirmed")
-W_ConflictSeen == \A e \in Effects : ~(ValidDecl(e) /\ st[e] \in Open /\ Contended(e))
+\* A failed effect keeps its key from a valid, unconflicted version that is
+\* not its reissue.
+W_FailedHolds ==
+    \A e, f \in Effects :
+        ~(st[f] = "failed" /\ st[e] = "idle" /\ ValidDecl(e) /\ ~Conflict(e) /\ Blocks(f, e))
+W_ConflictSeen == \A e \in Effects : ~(ValidDecl(e) /\ st[e] = "idle" /\ Contended(e))
 W_UndoWaits == \A e \in Effects : ~(UndoWanted(e) /\ ~Quiet(e))
-W_HeldOwned == \A e \in Effects : ~(OwnedAny(e) /\ ~ValidDecl(e) /\ st[e] = "confirmed")
+W_HeldOwned == \A e \in Effects : ~(OwnedAny(e) /\ ~ValidDecl(e) /\ State(e) = "confirmed")
 W_Unsettled == ~(Live("C") /\ ~Settled("C"))
 W_Resolved == \A k \in Keys : res[k] = "none"
+W_StandsUndecided == \A c \in Cases : ~(Stands(c) /\ ~Decided(c) /\ Status(c, LRun(c)) = "pending")
+W_AcceptedOpen == \A c \in Cases : ~(Decided(c) /\ ~Finished(c))
+W_Reaccepted == [][\A c \in Cases : ~(base[c] # 0 /\ base'[c] > base[c])]_vars
 =============================================================================

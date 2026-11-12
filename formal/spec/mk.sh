@@ -8,10 +8,10 @@ cd "$(dirname "$0")" || exit 1
 
 SAFETY="TypeOK CaseSealOwns SealedEffectsKept SealedRunIsLive NoLateOwner StepSealRespected
 SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldCommit NoUndoWhileUndecided
-AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive OneWritePerKey OutcomeTruth
-UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
-UnknownReissueIsChosen RetryableIsRetried UndoNewestFirst UndoOnlyConfirmed"
-ACTION="SealFinal FinalIsStable GivenUpIsDead MaintenanceInvisible"
+AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive RetryKeepsKey OneWritePerKey
+OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
+UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest"
+ACTION="SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
 LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone"
 
 cfg() {
@@ -160,6 +160,9 @@ cfg Mut_A1 Spec "$SEAL
 Off = {\"A1\"}" "CaseSealOwns SealedEffectsKept"
 cfg Mut_A2 Spec "$TREE
 Off = {\"A2\"}" "WithdrawalDecided ChildDropDecided"
+# Acceptance read from a view over `rollback` instead of a stored row.
+cfg Mut_A2V Spec "$ORDER
+Off = {\"A2V\"}" "WithdrawalDecided ChildDropDecided"
 cfg Mut_A4 Spec "$TREE
 Off = {\"A4\"}" "SealedEffectsKept SealedRunIsLive"
 cfg Mut_B1 Spec "$STEP1
@@ -172,8 +175,42 @@ cfg Mut_C2 Spec "$ORDER
 Off = {\"C2\"}" "UndoNewestFirst"
 cfg Mut_C3 Spec "$ORDER
 Off = {\"C3\"}" "NoUndoWhileUndecided"
+# The parents of a declarer read from the kept runs instead of the stored table.
+cfg Mut_C3V Spec "$ORDER
+Off = {\"C3V\"}" "NoUndoWhileUndecided"
+# A row of `declared` is deleted with the run that wrote it.
+cfg Mut_C2m Spec "$ORDER
+Off = {\"C2\", \"C3V\"}" "MaintenanceInvisible"
 cfg Mut_D1 Spec "$TREE
 Off = {\"D1\"}" "NoContestedCommit"
+cfg Mut_D2 Spec "$TREE
+Off = {\"D2\"}" "NoContestedCommit"
+# The levels of commitment.
+cfg Mut_H Spec "$TREE
+Off = {\"H\"}" "NoHeldCommit"
+cfg Mut_K4 Spec "$TREE
+Off = {\"K4\"}" "NoHeldCommit"
+cfg Mut_L1 LiveSpec "$AWAIT
+MaxFlips = 0
+MaxCrashes = 0
+MaxLost = 0
+Off = {\"L1\"}" "EntitledIsAdmitted"
+cfg Mut_L2 Spec "$PEND
+Off = {\"L2\"}" "NoUndoWhileUndecided"
+cfg Mut_L3 Spec "$TREE
+Off = {\"L3\"}" "NoUndoWhileUndecided"
+# Maintenance deletes the run a step seal names.
+cfg Mut_M2 Spec "$STEP
+Off = {\"M2\"}" "SealFinal"
+# The gate's own rules.
+cfg Mut_K Spec "$TREE
+Off = {\"K\"}" "KeyExclusive OneWritePerKey"
+cfg Mut_FK Spec "$TREE
+Off = {\"FK\"}" "FailedKeepsKey"
+cfg Mut_U Spec "$TREE
+Off = {\"U\"}" "OutcomeTruth"
+cfg Mut_W Spec "$TREE
+Off = {\"W\"}" "NonIdemAppliedOnce IdemAppliedOnce"
 cfg Mut_F1 LiveSpec "$AWAIT
 MaxFlips = 0
 MaxCrashes = 0
