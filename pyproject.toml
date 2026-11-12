@@ -43,8 +43,8 @@ filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecate
 [tool.ruff]
 line-length = 120
 target-version = "py313"
-# docs/ holds review counterexamples kept as they were written.
-extend-exclude = [".codex", ".idea", "docs"]
+# docs/ holds review counterexamples kept as they were written. formal/ holds model-checking scripts.
+extend-exclude = [".codex", ".idea", "docs", "formal"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "BLE", "UP", "SIM", "RUF"]
