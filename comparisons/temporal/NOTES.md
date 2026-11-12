@@ -79,3 +79,15 @@ All seven were smoke-tested with stubbed services: S1, S2 and S4 on the local de
 1. **Blind to data.** Temporal reacts only to calls made to it. S2 and S3 had to poll the database from activities, paying in latency, DB load and worker slots per waiting case, or would need a separate CDC-to-signal service.
 2. **Determinism is the author's burden.** Every change to code that sits before a waiting point needs `workflow.patched` and replay testing, and waiting cases cannot adopt new logic without extra signals or resets. The sandbox and the pass-through imports are further rules to learn.
 3. **Cross-workflow coordination is awkward and dedupe is not built in.** S4 needed an activity holding a `Client` to get-or-create a shared workflow, because child workflows cannot attach to an existing id. Effects shared across workflows are deduplicated only by the downstream service's idempotency key, and non-idempotent effects like email stay at least once everywhere.
+
+## Reactive scenarios with a change feed (S2c, S3c, S9, S10)
+
+Written for `REACTIVITY.md`, which has the interleaving tables. Lines are counted without imports, blank lines, comments or docstrings.
+
+- **The route.** Temporal ingests no change data. `cdc_bridge.py` (75 lines) is the consumer's logic and `RowWatch`, one workflow per (table, key) that holds the row's latest value and forwards it to subscribers as a signal. The consumer and the subscribers both reach it with Signal-With-Start (https://docs.temporal.io/sending-messages). A visibility query for "the workflows of this order" was rejected: "Treat Visibility as eventually consistent" (https://docs.temporal.io/visibility). In front of the consumer sit logical replication, Debezium and a Kafka topic per table, none of which was run.
+- **S2c** (`s2c_chargeback_signal.py`, 117 lines). S2 with the polling activity replaced by a subscription and a signal handler. The re-read of the flag in the refund activity stays, because a signal is as fresh as the pipeline.
+- **S3c** (`s3c_delivery_signal.py`, 25 lines). `wait_condition` on the signalled status with a seven-day timeout.
+- **S9** (`s9_recall_hold.py`, 47 lines). One workflow per order, started and signalled by the consumer with Signal-With-Start, reconciling "held" with "recalled".
+- **S10** (`s10_gold_perk.py`, 36 lines). One workflow per customer, reconciling "granted" with "gold" for a year, with continue-as-new.
+- **Verified.** `comparisons/races/test_temporal.py`, 12 tests on the time-skipping test server. The test calls `cdc_bridge.on_change` where the Kafka consumer would.
+- **Found.** Every interleaving ends in the state the scenario asks for. The workflow acts on each signal, so a flag that opens and clears at once reverses the refund, and a status that is `delivered` and then `lost` sends the survey. A new subscriber gets the watch's last value, which can be older than the value the workflow just read while the pipeline lags.

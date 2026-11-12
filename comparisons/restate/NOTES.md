@@ -84,3 +84,12 @@ A caveat that applies to every scenario: `ctx.run` journals a result after the a
 1. **No way to react to data.** S2 and S3 had to poll, because nothing outside Restate can be watched. S2 needed a separate watcher object, a numbered-promise protocol because promises are one-shot, and a bounded post-refund horizon. It is the longest file by far. The low-latency alternative is a CDC pipeline the user has to run.
 2. **Versioning is operational, not in code.** Immutable deployments are safe by default, but old deployments must stay up until their invocations drain, and changing the behaviour of waiting invocations means either an external script poking their promises or a hand-written replay-compatible change. There is no patch marker API.
 3. **Python SDK rough edges.** `ctx.run` is deprecated in favour of `run_typed`, whose positional-only `options` forces `RunOptions()` before positional arguments (S5, S7). Dataclass support needs an extra install. State reads need manual `type_hint=` and come back as plain dicts and lists. `try/finally` around awaits is unsafe because suspension raises through user code (S4).
+
+## Reactive scenarios with Kafka ingress (S2c, S3c)
+
+Written for `REACTIVITY.md`. Import-checked, and the service set builds. Not run against a server or Kafka, so every statement about behavior is reasoned from the code and the documentation.
+
+- **The route.** A Kafka subscription invokes a handler per record. For a Virtual Object the record key is the object key, and events arrive "in the order in which they arrived on the topic partition" (https://docs.restate.dev/services/invocation/kafka). The page states no exactly-once guarantee. In front of it sit logical replication, Debezium and a topic per table.
+- **S2c** (`s2c_chargeback_kafka.py`, 168 lines). A feed object per order holds the latest flag and the watching tickets, and forwards each change to the per-ticket watch object of S2, whose polling handler is gone. Longer than the polling S2 (155) by the feed object.
+- **S3c** (`s3c_delivery_kafka.py`, 31 lines). A feed object per tracking number resolves the awakeables of waiting workflows. Its handlers run one at a time per key (https://docs.restate.dev/foundations/services), so a delivery cannot fall between a check and a registration.
+- **S9 and S10** were not written. Their shape is the feed object with a reconcile handler.

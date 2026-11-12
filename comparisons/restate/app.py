@@ -14,7 +14,13 @@ import restate
 
 from comparisons.restate.s1_refund import refund_workflow, review_inbox
 from comparisons.restate.s2_chargeback import chargeback_refund, chargeback_watch
+from comparisons.restate.s2c_chargeback_kafka import (
+    chargeback_refund as chargeback_refund_fed,
+    chargeback_watch as chargeback_watch_fed,
+    payment_feed,
+)
 from comparisons.restate.s3_delivery import delivery_followup
+from comparisons.restate.s3c_delivery_kafka import delivery_followup as delivery_followup_fed, shipment_feed
 from comparisons.restate.s4_shared import fraud_review, order_refunds, shared_refund
 from comparisons.restate.s5_agent import conversation
 from comparisons.restate.s6_statement import monthly_statement
@@ -33,6 +39,11 @@ app = restate.app(
         conversation,
         monthly_statement,
         trip_booking,
+        payment_feed,
+        chargeback_watch_fed,
+        chargeback_refund_fed,
+        shipment_feed,
+        delivery_followup_fed,
     ]
 )
 

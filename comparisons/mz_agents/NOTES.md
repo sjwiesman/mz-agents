@@ -96,3 +96,17 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 1. **Long sequential loops are slow.** S6 costs a run and a fresh read per page, and the runs per page and rows per run are constant, but 200 pages still take a minute and a half where a replaying framework takes seconds.
 2. **One runtime, no failover.** The runtime is one process per engine schema. A restart recovers everything, but while it is down nothing runs, and several runtimes against one schema can invoke one case twice and call one model twice. A single endpoint redeployed with new code moves every open case without the rollout guard.
 3. **Some rules still live in the author's head.** Returning withdraws and waiting holds (S2). Code before a `ctx.each` loop must be cheap and reach the loop on every run (S5). An approval asked inside a step is listed as `<case>/<scope>`, as in `t-1/step:choose:<hash>`, with `scope` beside it, so a reviewer's tooling must map it back to the ticket.
+
+## Reactive scenarios and interleavings (S9, S10, `REACTIVITY.md`)
+
+Lines here are counted without imports, blank lines, comments or docstrings.
+
+- **S9. Fan-out whose membership changes** (`s9_recall_hold.py`, 38 lines). `Workflow("s9_recall_hold", cases=recalled_orders)`: a row starts a case, and deleting it ends the case. The hold declares `undo=release`, so a case that ends has its hold released. `since` is in the hold's args, so a second recall is a different effect from the released one.
+- **S10. An entitlement that tracks a policy** (`s10_gold_perk.py`, 33 lines). A case per customer, kept open for a year. A gold run declares the grant, and a run that returns without it has it revoked by its undo. A revoked grant never runs again under its ID, so the body passes `reissue=` in a loop, and walks every earlier gold period on each run. The first version left `reissue=` out. Its third run failed with `EffectUndoneError`, and the customer was gold with no perk.
+- **Verified:** `tests/examples/test_reactivity.py`, `test_reactivity_windows.py` and `test_reactivity_membership.py` place a change at each point of S2, S3, S9 and S10 and assert what reached the services.
+- **What the interleavings show against mz-agents:**
+  - A flag that opens and clears inside a settle window sends nothing, where S2 read literally asks for a reversal.
+  - A status that is `delivered` and then `lost` before the body runs is never seen as delivered.
+  - S3's body returns on `delivered`. A correction inside the survey's settle window stops the survey only if it lands before the engine seals the case. Both outcomes were observed.
+  - Mail sent for a decision that is later revised stays sent.
+  - An order recalled, released and recalled again with an identical row is not held (`test_f_recalled_again_with_the_same_row`): the hold was undone, and an undone effect never runs again under its ID.

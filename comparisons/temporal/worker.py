@@ -14,16 +14,21 @@ from temporalio.worker import Worker
 
 from comparisons.temporal import (
     activities as shared,
+    cdc_bridge,
     s2_chargeback,
+    s2c_chargeback_signal,
     s3_delivery_wait,
     s4_shared_review,
     s5_agent_loop,
     s6_statement,
     s7_trip_saga,
+    s9_recall_hold,
+    s10_gold_perk,
 )
 from comparisons.temporal.s1_refund import RefundWorkflow
 from comparisons.temporal.s2_chargeback import ChargebackAwareRefundWorkflow
 from comparisons.temporal.s3_delivery_wait import ReshipWorkflow
+from comparisons.temporal.s3c_delivery_signal import ReshipSignalWorkflow
 from comparisons.temporal.s4_shared_review import (
     FraudReviewActivities,
     FraudReviewWorkflow,
@@ -42,6 +47,11 @@ WORKFLOWS = [
     ConversationWorkflow,
     StatementWorkflow,
     TripSagaWorkflow,
+    cdc_bridge.RowWatch,
+    s2c_chargeback_signal.ChargebackSignalRefundWorkflow,
+    ReshipSignalWorkflow,
+    s9_recall_hold.RecallHoldWorkflow,
+    s10_gold_perk.GoldPerkWorkflow,
 ]
 
 
@@ -55,6 +65,10 @@ def build_worker(client: Client) -> Worker:
         *s5_agent_loop.ACTIVITIES,
         *s6_statement.ACTIVITIES,
         *s7_trip_saga.ACTIVITIES,
+        *s2c_chargeback_signal.ACTIVITIES,
+        *s9_recall_hold.ACTIVITIES,
+        *s10_gold_perk.ACTIVITIES,
+        cdc_bridge.Subscriptions(client).subscribe,
     ]
     return Worker(client, task_queue=shared.TASK_QUEUE, workflows=WORKFLOWS, activities=activities)
 

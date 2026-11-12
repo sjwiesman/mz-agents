@@ -1,6 +1,6 @@
 # Durable execution, four ways
 
-The same scenarios written in Temporal, Restate, DBOS and mz-agents, to compare what each makes easy and what each makes hard. Every implementation is in Python and uses the shared service stubs in `common/services.py`, so differences come from the framework, not the business logic.
+The same scenarios written in Temporal, Restate, DBOS and mz-agents, and the reactive ones in Inngest, to compare what each makes easy and what each makes hard. Every implementation is in Python and uses the shared service stubs in `common/services.py`, so differences come from the framework, not the business logic.
 
 ```
 comparisons/
@@ -9,12 +9,15 @@ comparisons/
   restate/   ...
   dbos/      ...
   mz_agents/ ...
+  inngest/   s2c, s3c only
+  races/                   interleaving tests for Temporal and DBOS
   COMPARISON.md            the side-by-side write-up
+  REACTIVITY.md            which workloads reacting to data simplifies, and by how much
 ```
 
 ## Rules for every implementation
 
-- Write the code a competent user of that framework would write for production, using the framework's idiomatic features. Do not handicap a framework. Do not add infrastructure the framework does not provide (no hand-rolled schedulers, outbox tables or CDC consumers) unless the scenario cannot be done without it. If you add it, say so in NOTES.md, because that is a finding.
+- Write the code a competent user of that framework would write for production, using the framework's idiomatic features. Do not handicap a framework. Do not add infrastructure the framework does not provide (no hand-rolled schedulers, outbox tables or CDC consumers) unless the scenario cannot be done without it. If you add it, say so in NOTES.md, because that is a finding. S2c, S3c, S9 and S10 lift this rule for change data capture, for every framework, and count what it needs.
 - Keep each scenario in its own file. Include the registration and wiring a user would write (worker, service or endpoint setup), once per framework if it is shared.
 - Use only the public, documented API of the framework. If unsure of an API, check the framework's documentation or the installed package source.
 - Where a scenario needs a capability the framework lacks, implement the closest honest approximation and mark the gap with a short comment naming the missing guarantee.
@@ -23,7 +26,7 @@ comparisons/
 
 An online store's support system. The functions and data it touches are in `common/services.py`:
 
-- **Postgres tables** owned by other teams: `orders(order_id, customer_id, total_cents, tracking_no)`, `payment_state(order_id, refunded_cents, open_chargeback)`, `shipments(tracking_no, status)` and `refund_policy(auto_limit_cents)`. For Temporal, Restate and DBOS these are reachable through the `db` query functions. For mz-agents they are relations Materialize ingests by CDC, which the workflow binds as views.
+- **Postgres tables** owned by other teams: `orders(order_id, customer_id, total_cents, tracking_no)`, `payment_state(order_id, refunded_cents, open_chargeback)`, `shipments(tracking_no, status)` and `refund_policy(auto_limit_cents)`. For Temporal, Restate and DBOS these are reachable through the `db` query functions. For mz-agents they are relations Materialize ingests by CDC, which the workflow binds as views. That ingestion is infrastructure: a Materialize Postgres source needs logical replication, a publication and a replication user on the other team's database (https://materialize.com/docs/sql/create-source/postgres/). S1 to S8 as scored in `COMPARISON.md` give mz-agents that pipeline and forbid the others one. `REACTIVITY.md` counts it for everyone.
 - **External services:** `llm.complete` (a model call), `payments.refund` and `payments.reverse_refund` (accept an idempotency key), `mail.send` (not idempotent), `carrier.track`, `invoices.list_page`, `travel.book_flight` / `book_hotel` / `book_car` and their `cancel_*`.
 - **A person** approves or declines via an application call. Model this as whatever the framework offers for human input: a signal, an awakeable, a `recv`, or an approval.
 
@@ -81,6 +84,40 @@ S1 is running and 1,000 tickets are waiting on a person's approval. The refund r
 3. Nothing already decided is decided again: no model call is repeated, and no refund already issued is reversed or repeated.
 
 Deploy the change the way the framework intends. Say what the author writes beyond the changed rule, and what the operator runs.
+
+### S2c and S3c. S2 and S3 with change data capture allowed
+
+S2 and S3 again, with one rule changed: every framework may use its best documented route from another team's table to a workflow, and the infrastructure that route needs is listed for every framework, mz-agents included. The polling implementations of S2 and S3 stay as the answer for a source that offers no change feed.
+
+| Framework | Route | Files |
+|---|---|---|
+| Temporal | Debezium and Kafka, then a consumer that sends signals | `temporal/cdc_bridge.py`, `s2c_chargeback_signal.py`, `s3c_delivery_signal.py` |
+| Restate | Debezium and Kafka, then a Kafka subscription to a Virtual Object | `restate/s2c_chargeback_kafka.py`, `s3c_delivery_kafka.py` |
+| DBOS | a trigger on the source table that calls `dbos.send_message` | `dbos/s2c_chargeback_trigger.py`, `s3c_delivery_trigger.py` |
+| Inngest | the Neon integration, `cancel=` and `wait_for_event` | `inngest/s2c_chargeback.py`, `s3c_delivery.py` |
+| mz-agents | a Materialize Postgres source | `mz_agents/s2_chargeback.py`, `s3_delivery_wait.py`, unchanged |
+
+### S9. Fan-out whose membership changes
+
+`recalled_orders(order_id, customer_id)` is written by the quality team. It holds the open orders that contain a recalled product. Rows appear and disappear at any time.
+- While an order has a row, its shipment is on hold (`warehouse.hold`), and the customer was told once per recall.
+- When the row goes away, the hold is released (`warehouse.release`).
+- An order recalled again is held again.
+
+### S10. An entitlement that tracks a policy
+
+`customers.tier` is written by the loyalty team. For one membership year, a customer has the expedited-shipping perk (`perks.grant`, `perks.revoke`) exactly while the tier is `gold`. The tier can change any number of times.
+
+## The interleavings
+
+`REACTIVITY.md` places one change at each point of a case's life for S2c, S3c, S9 and S10 and records what each implementation does. The tests behind it:
+
+| Framework | Tests | How to run |
+|---|---|---|
+| mz-agents | `tests/examples/test_reactivity*.py`, one Simulation per file | `uv run pytest tests/examples/test_reactivity.py` and likewise for `_windows` and `_membership`, with a local Materialize |
+| Temporal | `races/test_temporal.py` | `uv run --with temporalio --with pytest pytest comparisons/races/test_temporal.py` |
+| DBOS | `races/test_dbos.py` | the same with `--with dbos`, and Postgres at `DBOS_TEST_URL` |
+| Restate, Inngest | none | import-checked, reasoned from the documentation |
 
 ## NOTES.md, per framework
 

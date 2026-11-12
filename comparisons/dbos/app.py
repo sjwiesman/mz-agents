@@ -18,11 +18,15 @@ from dbos import DBOS, DBOSConfig
 from comparisons.dbos import (  # noqa: F401
     s1_refund,
     s2_chargeback,
+    s2c_chargeback_trigger,
     s3_delivery_wait,
+    s3c_delivery_trigger,
     s4_shared_work,
     s5_agent_loop,
     s6_statement,
     s7_trip_saga,
+    s9_recall_hold,
+    s10_gold_perk,
 )
 
 # How often the pollers in S2 and S3 read the tables other teams own.
@@ -48,6 +52,7 @@ def main() -> None:
     DBOS.register_queue("fraud_reviews", global_concurrency=20)
     DBOS.register_queue("refunds", global_concurrency=50)
     DBOS.register_queue("chat", partition_concurrency=1)
+    DBOS.register_queue(s9_recall_hold.QUEUE)
     DBOS.apply_schedules(
         [
             {

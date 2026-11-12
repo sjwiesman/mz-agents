@@ -1,4 +1,4 @@
-"""One endpoint serving every scenario.
+"""One endpoint serving S1 to S7, S9 and S10.
 
     uv run mz-agents serve comparisons.mz_agents.endpoint:ENDPOINT --port 8765
 
@@ -17,6 +17,8 @@ from comparisons.mz_agents import (
     s5_agent_loop,
     s6_statement,
     s7_trip_saga,
+    s9_recall_hold,
+    s10_gold_perk,
 )
 from mz_agents.sdk import Endpoint
 
@@ -30,6 +32,8 @@ ENDPOINT = Endpoint(
         s5_agent_loop.chat,
         s6_statement.wf,
         s7_trip_saga.wf,
+        s9_recall_hold.wf,
+        s10_gold_perk.wf,
     ],
     actions=[
         s1_refund.refund,
@@ -38,6 +42,10 @@ ENDPOINT = Endpoint(
         s3_delivery_wait.reship,
         *s7_trip_saga.BOOK.values(),
         *(book.undo for book in s7_trip_saga.BOOK.values()),
+        s9_recall_hold.hold,
+        s9_recall_hold.release,
+        s10_gold_perk.grant,
+        s10_gold_perk.revoke,
     ],
     tools=[
         s5_agent_loop.track_shipment,
@@ -48,6 +56,8 @@ ENDPOINT = Endpoint(
         s1_refund.payment_state,
         s1_refund.policy,
         s3_delivery_wait.shipments,
+        s9_recall_hold.recalled_orders,
+        s10_gold_perk.customers,
     ],
     code_version="comparisons-1",
 )

@@ -91,6 +91,10 @@ class db:
     async def customer_tier(customer_id: str) -> Literal["standard", "gold"] | None:
         """`customers.tier`, the table S8 adds."""
 
+    @staticmethod
+    async def recalled(order_id: str) -> bool:
+        """Whether `recalled_orders` has a row for the order (S9)."""
+
 
 class llm:
     @staticmethod
@@ -153,3 +157,23 @@ class travel:
 
     @staticmethod
     async def cancel_car(ref: str, idempotency_key: str) -> None: ...
+
+
+class warehouse:
+    """Shipment holds, which S9 places on recalled orders."""
+
+    @staticmethod
+    async def hold(order_id: str, idempotency_key: str) -> None: ...
+
+    @staticmethod
+    async def release(order_id: str, idempotency_key: str) -> None: ...
+
+
+class perks:
+    """The shipping provider's expedited-shipping perk, which S10 grants to gold customers."""
+
+    @staticmethod
+    async def grant(customer_id: str, idempotency_key: str) -> None: ...
+
+    @staticmethod
+    async def revoke(customer_id: str, idempotency_key: str) -> None: ...

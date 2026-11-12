@@ -1,6 +1,17 @@
 # Temporal, Restate, DBOS and mz-agents, side by side
 
-Eight scenarios from one support-system domain (`README.md`), implemented in each framework against the same service stubs (`common/services.py`). Each implementation was written to be idiomatic production code and scored honestly. Each framework's `NOTES.md` has the detail behind every number here, and cites the documentation its S8 was checked against.
+Eight scenarios from one support-system domain (`README.md`), implemented in each framework against the same service stubs (`common/services.py`). Each framework's `NOTES.md` has the detail behind every number here, and cites the documentation its S8 was checked against.
+
+## Limits of this comparison
+
+Two reviews (`docs/reviews/2026-11-11-paper/related-work.md` and `evidence.md`) found this comparison tilted toward mz-agents. Read the scores with these in mind.
+
+- **The scenario set favours mz-agents.** S2, S3 and S8 test what mz-agents was built for. Without them the difficulty sums are Temporal 8, Restate 6, DBOS 5, mz-agents 6.
+- **S2 and S3 give mz-agents a change-data-capture pipeline and forbid the others one.** mz-agents needs logical replication and a publication on the other team's database (https://materialize.com/docs/sql/create-source/postgres/), the same grant Debezium needs. `REACTIVITY.md` repeats S2 and S3 with every framework's best documented route (S2c, S3c), adds two reactive scenarios (S9, S10), and counts infrastructure the same way for all. With a feed allowed, S3 is a tie on lines and S2 is not.
+- **The mz-agents API was revised against these scenarios** (20 before, 11 after, `mz_agents/NOTES.md`). The other implementations were written once.
+- **Scores are one author's judgment**, on a scale where only 1 and 5 are defined.
+- **Verification is uneven**, as the next table says.
+- **Inngest is the closest neighbour on reacting to data** and appears only in `REACTIVITY.md`, unrun. Convex, Flink and Camunda are not compared.
 
 **Verification differs by framework.**
 
@@ -9,7 +20,9 @@ Eight scenarios from one support-system domain (`README.md`), implemented in eac
 | Temporal | `temporalio` 1.35.0 | S1 to S7 ran against stubbed services, on the local dev server and the time-skipping test server. S8 was checked against the current documentation and not run. |
 | Restate | `restate-sdk` 1.5.0 | S1 to S7 import-checked and lint-clean, and the registration manifest builds. Not run against a server. S8 was checked against the current documentation and not run. |
 | DBOS | `dbos` 3.4.0 | S1 to S7 import-checked and lint-clean. Not run against Postgres. S8 was checked against the current documentation and not run. |
-| mz-agents | this repo | S1 to S8 run in `Simulation`, the real engine and runtime on a local Materialize, as `tests/examples/test_comparisons.py`, which asserts each scenario's outcome. |
+| mz-agents | this repo | S1 to S8 run in `Simulation`, the real engine and runtime on a local Materialize, as `tests/examples/test_comparisons.py`, which asserts each scenario's outcome. Source rows are written into Materialize tables. No Postgres source is created, so change data capture itself is not exercised. |
+
+The reactive scenarios of `REACTIVITY.md` (S2c, S3c, S9, S10) were run for mz-agents, for Temporal on its time-skipping test server, and for DBOS on Postgres with real triggers. Restate and Inngest were not run.
 
 ## Scores
 
@@ -24,36 +37,41 @@ Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does n
 | S5 agent loop with tools | 2 | **1** | 2 | 2 |
 | S6 200-page accumulation | 2 | **1** | **1** | 2 |
 | S7 saga across three bookings | 2 | 2 | **1** | **1** |
-| S8 code change, 1,000 waiting | 3 | 3 | 3 | **1** |
-| Sum | 22 | 18 | 17 | **11** |
+| S8 code change under waiting cases (specified for 1,000, verified for 20) | 3 | 3 | 3 | **1** |
+| Sum | 22 | 18 | 17 | 11 |
+| Sum without S2, S3, S8 | 8 | 6 | 5 | 6 |
 
 The scenarios score how hard each behavior is to write. They do not score running the system, where mz-agents loses on availability, footprint and latency (below).
 
-Lines of code, excluding imports and blank lines:
+Lines of code, counted one way for every file: no imports, blank lines, comments or docstrings.
 
-| Scenario | Temporal* | Restate | DBOS | mz-agents |
+| Scenario | Temporal | Restate | DBOS | mz-agents |
 |---|---|---|---|---|
-| S1 | 96 | 82 | 74 | 82 |
-| S2 | 165 | 144 | 127 | **23** |
-| S3 | 58 | 36 | 39 | **25** |
-| S4 | 126 | 72 | 56 | **29** |
-| S5 | 92 | **34** | 42 | 38 |
-| S6 | 58 | 32 | **20** | 36 |
-| S7 | 65 | 47 | **34** | 39 |
-| S8 | 108 | 43 | 54 | **19** |
+| S1 | 78 | 84 | 74 | 110 |
+| S2, polling | 145 | 155 | 127 | 23 |
+| S2c, change feed allowed | 117, and a 75-line bridge shared with S3c and S10 | 168 | 120 | 23 |
+| S3, polling | 47 | 36 | 37 | 32 |
+| S3c, change feed allowed | 25 | 31 | 36 | 32 |
+| S4 | 100 | 76 | 56 | 36 |
+| S5 | 68 | 36 | 42 | 49 |
+| S6 | 47 | 32 | 20 | 44 |
+| S7 | 56 | 45 | 34 | 67 |
+| S8 | 83 | 50 | 55 | 23 |
+| S9 | 47 | not written | 36 | 38 |
+| S10 | 36 | not written | 40 | 33 |
 
-\* Temporal's counts include comments and docstrings. The others exclude them. Shared wiring is not included: Temporal 92, DBOS 30, mz-agents 31, and Restate's `app.py`. mz-agents' S1 holds the views, actions, mail templates and helpers that S2, S4 and S8 reuse. Temporal's S8 restates S1's whole workflow class, Restate's and DBOS's restate the workflow but reuse S1's helpers.
+Shared wiring is not included: Temporal 81 (`activities.py`, `worker.py`), Restate 22, DBOS 43, mz-agents 39. mz-agents' S1 holds the views, actions, mail templates and helpers that S2, S4 and S8 reuse, which is why it is the longest S1 and why its S2 is the shortest. Ten of S1's lines, the reversal action and `undo=`, exist for S2. Temporal's S8 restates S1's whole workflow class, Restate's and DBOS's restate the workflow but reuse S1's helpers. Inngest's S2c is 98 lines and its S3c 22.
 
 ## The shape of the result
 
-**Reacting to data written by someone else (S2, S3).** Every established framework scored 4 and 3, for the same reason. None of them can see a change to a table it does not own, so each one polled:
+**Reacting to data written by someone else (S2, S3).** Temporal, Restate and DBOS scored 4 and 3 under a rule that forbade them a change feed. None of the three ingests another team's table by itself, so each one polled:
 - **Temporal:** a heartbeating watcher activity per open case, polling every 10 s.
 - **Restate:** a self-rescheduling watcher object per ticket, polling every 30 s and hourly after the refund.
 - **DBOS:** one scheduled poller every 15 s that messages the workflows whose value changed.
 
-Each noted that the low-latency alternative is a CDC pipeline the user must build and run: Debezium and Kafka, then signals, ingress or `kafka_consumer`. DBOS shares Postgres with the source tables, but that does not help. Its notifications fire only on writes to its own `dbos` schema.
+Each has a documented push route, implemented as S2c and S3c in `REACTIVITY.md`: a consumer that sends Temporal signals, a Restate Kafka subscription (https://docs.restate.dev/services/invocation/kafka), and for DBOS a trigger on the source table that calls `dbos.send_message` (https://docs.dbos.dev/explanations/system-tables), which is DDL on the other team's table. Inngest turns row changes of a Neon database into events with no pipeline the user runs (https://www.inngest.com/docs/features/events-triggers/neon). mz-agents is a change-data-capture consumer too: it needs a Materialize Postgres source and logical replication on the other team's database.
 
-In mz-agents a read is the subscription. The chargeback reaches the body through CDC and the engine's views, on the order of a second, not measured against a real Postgres source. A body that reads the flag and returns `"chargeback"` withdraws the pending approval and a refund still in its settle window, and a refund already made is reversed by the undo its action declares, with no handler. `ctx.until` makes S3 a read plus a deadline.
+In mz-agents a read is the subscription, and no code routes a row change to a case. The chargeback reaches the body through CDC and the engine's views, on the order of a second, not measured against a real Postgres source. A body that reads the flag and returns `"chargeback"` withdraws the pending approval and a refund still in its settle window, and a refund already made is reversed by the undo its action declares, with no handler. `ctx.until` makes S3 a read plus a deadline.
 
 **Sequential programs with local state (S5, S6, S7).** The others treat a durable workflow as ordinary code whose steps are checkpointed, so loops, local lists and `try/except` survive crashes. mz-agents gets the same shapes from seals: `ctx.each` and `ctx.loop` iterations are sealed scopes whose state is a checkpoint, and `ctx.undo()` turns S7 into `try` plus one call. The code is as short. The cost is not:
 - **S6 is linear but slow.** 200 pages took 99 s, 202 runs and 1,856 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase17-3.json`). Each page costs a run, a result and a fresh read, about 0.3 to 0.5 s on the emulator, even with the page's tool call answered inside the invocation. A replaying framework takes seconds.
@@ -96,9 +114,9 @@ The mz-agents cost is the flip side. A reworded prompt re-asks the model for eve
 
 ### "Email exactly once"
 
-Temporal, Restate and DBOS each send at least once. A crash after `mail.send` returns but before the result is recorded sends the mail again, and no framework feature closes that window.
+Temporal, Restate and DBOS each send at least once as these scenarios configure them. A crash after `mail.send` returns but before the result is recorded sends the mail again. Temporal can be set to one attempt per activity: "Setting the value to 1 means a single execution attempt and no retries" (https://docs.temporal.io/encyclopedia/retry-policies), which is the at-most-once contract with the doubt surfaced to workflow code. The Temporal S1 here does not use it. Whether a Restate `ctx.run` or a DBOS step with retries off re-executes after a process crash was not run.
 
-mz-agents sends at most once and surfaces doubt to an operator. The email action is `NotIdempotent`, so an attempt whose outcome is unclear becomes `unknown` and is never retried automatically. Neither behavior is wrong, but they are different contracts.
+mz-agents sends at most once and surfaces doubt to an operator. The email action is `NotIdempotent`, so an attempt whose outcome is unclear becomes `unknown` and is never retried automatically. Neither behavior is wrong, but they are different contracts. mz-agents makes the choice a declared class of the action. A mail that was sent is not withdrawn when the decision behind it is revised (`REACTIVITY.md`, section 3).
 
 ### Determinism rules the author carries
 
@@ -126,9 +144,9 @@ Sources for the availability row: the [Restate cluster documentation](https://do
 
 | Framework | Strengths in these scenarios | Pains in these scenarios |
 |---|---|---|
-| Temporal | Ordinary code is the durable state. Rich messaging: signals, updates with validators, search attributes. First-class timers and retry policies. | Blind to data. Determinism and patching are the author's burden, and S8 needs three mechanisms. Cross-workflow get-or-create and effect deduplication are not built in. |
-| Restate | Virtual objects make keyed coordination trivial. Durable promises race cleanly with timers. Cheap journaled steps. | Blind to data, and S2 is its longest file. Versioning is operational, and moving waiting cases means a script. Rough Python SDK edges. |
-| DBOS | Deduplication everywhere: workflow IDs, queue deduplication, partitioned queues. Queryable workflow state in Postgres. Plain Python. | Blind to data, even in the same Postgres. Versioning is coarse, and S8 needs a hand-reconstructed deadline. One mailbox topic per wait. |
-| mz-agents | Reacting to other teams' data is native, with no polling, signals or CDC consumers. Effects identified by content, with deduplication, conflicts, settle windows, results and declared undo. New code reaches waiting cases with a preview and no replay rules. | One runtime with no failover. Every awaited answer is a pass through the dataflow, so S6 takes about 100 s and chat is slow. A Materialize cluster and CDC are a large footprint. |
+| Temporal | Ordinary code is the durable state. Rich messaging: signals, updates with validators, search attributes. First-class timers and retry policies. | No ingestion of other systems' data: a consumer and a routing workflow are the user's. Determinism and patching are the author's burden, and S8 needs three mechanisms. Cross-workflow get-or-create and effect deduplication are not built in. |
+| Restate | Virtual objects make keyed coordination trivial. Durable promises race cleanly with timers. Cheap journaled steps. | Other systems' data arrives only through Kafka, and S2 is its longest file with or without it. Versioning is operational, and moving waiting cases means a script. Rough Python SDK edges. |
+| DBOS | Deduplication everywhere: workflow IDs, queue deduplication, partitioned queues. Queryable workflow state in Postgres. Plain Python. | Other teams' tables reach a workflow only through a trigger on them, which can miss a change that commits around a workflow's start (`REACTIVITY.md`, I8). Versioning is coarse, and S8 needs a hand-reconstructed deadline. One mailbox topic per wait. |
+| mz-agents | A read of another team's row is a subscription, with no polling, signal or routing code, given a Materialize source on that database. Effects identified by content, with deduplication, conflicts, settle windows, results and declared undo. New code reaches waiting cases with a preview and no replay rules. | One runtime with no failover. Every awaited answer is a pass through the dataflow, so S6 takes about 100 s and chat is slow. A Materialize cluster and CDC are a large footprint. An undone effect needs `reissue=` to run again, and a revised decision does not recall a mail already sent. |
 
-The established frameworks are durable *programs*: easy when the work is a sequence the code drives, hard when the trigger is a change in someone else's data, and careful work when the code changes under waiting cases. mz-agents is a durable *reaction to data*: easy exactly where they need polling, a CDC pipeline or a poke script, and as short to write for loops and sagas, but slower per step, heavier to run, and without high availability.
+The established frameworks are durable *programs*: easy when the work is a sequence the code drives, hard when the trigger is a change in someone else's data, and careful work when the code changes under waiting cases. mz-agents is a durable *reaction to data*. `REACTIVITY.md` measures where that matters. It removes most of the program for a decision that must be revised in flight (S2). For waits, changing membership and tracked entitlements it removes a registration race and little code, once the others are allowed a change feed. For loops, sagas and agent turns it removes nothing, and it is slower per step, heavier to run, and without high availability.

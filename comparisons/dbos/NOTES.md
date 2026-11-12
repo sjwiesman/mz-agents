@@ -98,3 +98,15 @@ Two caveats that apply to every scenario:
 1. **No way to wait on data it does not own.** Even sharing a Postgres with the source tables, DBOS can only be woken by its own writes. S2 and S3 each need a scheduled poller, a change-detection protocol over workflow attributes, and a retention policy for the poller's own workflow rows.
 2. **Versioning is coarse.** The default version is a hash of all workflow source, so any edit strands in-flight workflows on old executors. The alternatives are `patch` (careful replay-compatible branching), `fork_workflow` (new workflow IDs, so keys and message senders must be designed around it) or the enterprise `auto_upgrade`.
 3. **One mailbox, one topic per wait.** `recv` cannot select over several topics, so S2 multiplexes approvals and chargebacks onto one topic, re-checks stale messages by hand, and drives the deadline loop with a durable clock step.
+
+## Reactive scenarios with triggers (S2c, S3c, S9, S10)
+
+Written for `REACTIVITY.md`, which has the interleaving tables. Lines are counted without imports, blank lines, comments or docstrings, and the trigger SQL counts.
+
+- **The route.** `dbos.send_message` and `dbos.enqueue_workflow` are PL/pgSQL functions for triggers, callable only "from code running in the same database" (https://docs.dbos.dev/explanations/system-tables). Each scenario has a `TRIGGER_SQL` constant: DDL on the other team's table, 11 to 18 lines. The message is inserted in the transaction that fires the trigger. `send_message` raises when its destination does not exist (`dbos/_migration.py`, 3.5.0), and an error in a trigger aborts the other team's write, so the triggers select only existing workflows.
+- **S2c** (`s2c_chargeback_trigger.py`, 31 lines, and the 89-line workflow of S2 unchanged). The trigger replaces the poller. It finds workflows by ID, so the ID carries the order.
+- **S3c** (`s3c_delivery_trigger.py`, 36 lines). The workflow registers its tracking number as an attribute, reads the status, waits in `recv`, and reads the status again at the deadline.
+- **S9** (`s9_recall_hold.py`, 36 lines). An insert enqueues a workflow, a delete messages it.
+- **S10** (`s10_gold_perk.py`, 40 lines). One workflow per customer that applies each tier change in order.
+- **Verified.** `comparisons/races/test_dbos.py`, 13 tests on Postgres 16 with the real triggers.
+- **Found.** A trigger sees the workflows that exist when it fires, and a workflow sees the rows committed when it reads. A transaction that writes before the workflow starts and commits after its last read is seen by neither. In S2c the refund then stands with a chargeback open (`test_i8_change_commits_around_the_workflow_start`). In S3c the delivery is found only by the read at the deadline (`test_w3_delivery_commits_around_the_registration`).
