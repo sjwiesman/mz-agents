@@ -263,6 +263,9 @@ Maintenance moves a settled case sealed `RuntimeConfig.retention` ago to the `ar
 ### Phase 18: paper, positioning and re-score, done (2026-11-11)
 `docs/papers/mz-agents.md` describes the built kernel: six primitives, rules K1 to K8, case, step, iteration, checkpoint and `first` seals, ownership, the gate, compensation, archiving and tracing, with the phase 17 measurements and the single-runtime limits. `README.md` states the narrow claim, the rows mz-agents concedes, a five-minute start with `mz-agents dev`, operations and limitations. Temporal, Restate and DBOS each have an S8 (`s8_rollout.py`) checked against their current documentation and scored 3. S4 uses `retain=` and scores 1. Final sums in `comparisons/COMPARISON.md`: Temporal 22, Restate 18, DBOS 17, mz-agents 11.
 
+### Phase 19: lint and format with ruff, done (2026-11-11)
+`pyproject.toml` pins ruff: line length 120, target py313, rules E, F, W, I, B, BLE, UP, SIM and RUF over `src/`, `tests/`, `examples/`, `comparisons/` and `scripts/`, with UP040, UP046, UP047 and SIM105 ignored. `ruff check .` and `ruff format --check .` pass. `action(idempotency=, retry=)`, `tool(retry=)`, `run_step(rows=)` and `LocalWorld(rows=)` default to None. Protocol artifacts unchanged, and the suite passes with 521 tests and 1 xfail.
+
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 
 1. **Runs are per step.** `runs` gains `step`. `latest` becomes
