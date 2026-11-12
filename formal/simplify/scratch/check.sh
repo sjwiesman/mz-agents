@@ -1,0 +1,52 @@
+#!/bin/bash
+# Runs TLC on Model.tla with each named config, or with every *.cfg here, and
+# prints one line per config: the verdict, the distinct states and the depth.
+# Full TLC output goes to out/<name>.log.
+#
+#   ./check.sh               every config
+#   ./check.sh Tree Full     Tree.cfg and Full.cfg
+#
+# A config whose name starts with Mut_ switches one rule off and is expected
+# to be violated.
+#
+# JOBS configs run at once (default 2), each with WORKERS TLC workers
+# (default 2) and a Java heap of HEAP (default 6g). Keep JOBS * WORKERS at or
+# under the cores you are allowed. Lines print in the order configs finish.
+cd "$(dirname "$0")" || exit 1
+JAVA=${JAVA:-/opt/homebrew/opt/openjdk/bin/java}
+JAR=$(cd ../.. && pwd)/.tools/tla2tools.jar
+names=("$@")
+if [ ${#names[@]} -eq 0 ]; then
+    for f in *.cfg; do names+=("${f%.cfg}"); done
+fi
+mkdir -p out states
+
+run() {
+    n=$1
+    log=out/$n.log
+    meta=states/$n
+    rm -rf "$meta"
+    mkdir -p "$meta/tmp"
+    start=$(date +%s)
+    # Each run gets its own java.io.tmpdir: TLC copies the standard modules
+    # there, and runs that share one directory fail to parse.
+    "$JAVA" -XX:+UseParallelGC "-Xmx${HEAP:-6g}" "-Djava.io.tmpdir=$meta/tmp" -cp "$JAR" tlc2.TLC -deadlock \
+        -workers "${WORKERS:-2}" -config "$n.cfg" -metadir "$meta" Model.tla > "$log" 2>&1
+    secs=$(( $(date +%s) - start ))
+    if grep -q "No error has been found" "$log"; then verdict="holds"
+    elif grep -q "Invariant .* is violated" "$log"; then verdict="VIOLATED $(sed -n 's/.*Invariant \(.*\) is violated.*/\1/p' "$log" | head -1)"
+    elif grep -q "Action property .* is violated" "$log"; then verdict="VIOLATED $(sed -n 's/.*Action property \(.*\) is violated.*/\1/p' "$log" | head -1)"
+    elif grep -q "Temporal properties were violated" "$log"; then verdict="VIOLATED (temporal)"
+    else verdict="ERROR, see $log"
+    fi
+    states=$(sed -n 's/.* \([0-9]*\) distinct states found.*/\1/p' "$log" | tail -1)
+    depth=$(sed -n 's/.*depth of the complete state graph search is \([0-9]*\).*/\1/p' "$log" | tail -1)
+    printf '%-18s %-34s %11s states  depth %-4s %5ss\n' "$n" "$verdict" "$states" "$depth" "$secs"
+    rm -rf "$meta"
+}
+export -f run
+export JAVA JAR WORKERS HEAP
+
+printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-2}" -I{} bash -c 'run "$1"' _ {}
+rmdir states 2>/dev/null
+exit 0

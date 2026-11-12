@@ -1,0 +1,41 @@
+#!/bin/bash
+# Checks witnesses: behaviors a config must reach. Each witness is the
+# negation of a behavior, so each must be violated.
+#
+#   ./wit.sh Tree W_Compensated W_ChildSealed    the named witnesses of Tree
+#   ./wit.sh all                                 every line of witnesses.txt
+#
+# Prints one line per witness with the length of the trace found. Each run
+# has WORKERS TLC workers (default 2) and a Java heap of HEAP (default 6g).
+cd "$(dirname "$0")" || exit 1
+JAVA=${JAVA:-/opt/homebrew/opt/openjdk/bin/java}
+JAR=$(cd ../.. && pwd)/.tools/tla2tools.jar
+mkdir -p out
+
+one() {
+    cfg=$1; w=$2
+    tmp=out/$cfg.$w.cfg
+    awk '/^(INVARIANTS|PROPERTIES)/{exit} {print}' "$cfg.cfg" | sed 's/^SPECIFICATION .*/SPECIFICATION Spec/' > "$tmp"
+    case $w in
+        W_UndoWithdrawn|W_UndoRetryWithdrawn|W_UndoRetried|W_Retried|W_RefusedUncertain) echo "PROPERTIES $w" >> "$tmp";;
+        *) echo "INVARIANTS $w" >> "$tmp";;
+    esac
+    log=out/$cfg.$w.log
+    meta=states/$cfg.$w
+    rm -rf "$meta"; mkdir -p "$meta/tmp"
+    "$JAVA" -XX:+UseParallelGC "-Xmx${HEAP:-6g}" "-Djava.io.tmpdir=$meta/tmp" -cp "$JAR" tlc2.TLC -deadlock \
+        -workers "${WORKERS:-2}" -config "$tmp" -metadir "$meta" Model.tla > "$log" 2>&1
+    if grep -q "is violated" "$log"; then printf '%-9s %-22s reached, trace of %s states\n' "$cfg" "$w" "$(grep -c '^State [0-9]*: <' "$log")"
+    elif grep -q "No error" "$log"; then printf '%-9s %-22s NOT REACHED\n' "$cfg" "$w"
+    else printf '%-9s %-22s ERROR see %s\n' "$cfg" "$w" "$log"; fi
+    rm -rf "$meta" "$tmp"
+}
+
+if [ "$1" = all ]; then
+    grep -v '^#' witnesses.txt | while read -r cfg w _; do one "$cfg" "$w"; done
+else
+    cfg=$1; shift
+    for w in "$@"; do one "$cfg" "$w"; done
+fi
+rmdir states 2>/dev/null
+exit 0

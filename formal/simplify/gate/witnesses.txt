@@ -1,0 +1,42 @@
+# The witnesses of each config: CONFIG WITNESS, then what the config reaches.
+# `./wit.sh all` checks every line.
+Tree W_Compensated a compensated effect
+Tree W_TwoCompensated two compensated effects
+Tree W_ChildSealed a sealed child
+Tree W_Unknown an `unknown` effect
+Tree W_Failed a `failed` effect
+Tree W_RetryDropped an effect idle between two attempts that is no longer wanted
+Tree W_Retried an effect attempted again after a `retryable` refusal
+Tree W_Resent an uncertain effect that is sent again and confirms
+Tree W_RefusedUncertain a `retryable` refusal that leaves an effect uncertain
+Tree W_Maintained a deleted run
+Tree W_UndoWithdrawn an idle undo that stops being admissible before its first request
+Tree W_ConflictSeen a contended effect
+Tree W_UndoWaits an undo that waits
+Tree W_HeldOwned a held confirmed effect
+Tree W_Unsettled an unsettled child
+Tree W_UndoRetried an undo attempted again after a `retryable` refusal
+Tree W_UndoRetriedDone an undo that confirms on a later attempt
+Tree W_UndoRetryWithdrawn an undo between two attempts that stops being admissible
+Tree W_UndoFailed an undo that ends `failed`
+Tree W_UndoUnknown an undo that ends `unknown`
+Tree W_UndoResent an uncertain undo that is sent again and confirms
+Tree W_FinishedDropped a finished child that its parent dropped by an accepted run, its effect still confirmed
+Await W_FailedReissued a confirmed reissue of a failed effect
+Await W_UnknownReissued a confirmed reissue of an `unknown` effect
+Await W_BothWritten an effect and its reissue that both wrote
+Reissue W_FailedReissued a confirmed reissue of a failed effect
+Reissue W_UnknownReissued a confirmed reissue of an `unknown` effect
+Reissue W_ConflictSeen a contended effect
+Reissue W_Resolved a resolution
+Step W_StepSealed a sealed step
+Step W_ParentSealed a sealed case
+Operator W_Resolved a resolution
+Operator W_UndoFailed a failed undo
+Order W_TwoCompensated two compensated effects
+Order W_UndoWaits an undo that waits
+Order W_UndoUnknown an `unknown` undo
+Order W_UndoRetryWithdrawn an undo between two attempts that stops being admissible
+Pend W_Unsettled an unsettled child
+Pend W_ChildSealed a sealed child
+Pend W_Compensated a compensated effect

@@ -5,3 +5,5 @@
 **/*_TTrace_*.tla
 **/*_TTrace_*.bin
 tla/sealer/out/
+**/out/
+**/.build/
