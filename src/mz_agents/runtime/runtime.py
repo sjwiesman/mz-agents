@@ -32,6 +32,7 @@ from mz_agents.runtime.invoker import Invoker
 from mz_agents.runtime.models import Model
 from mz_agents.runtime.schema import DEFAULT_RETENTION
 from mz_agents.runtime.sealer import Sealer
+from mz_agents.runtime.sqltext import statements
 from mz_agents.runtime.watch import Watcher, WorkQueue
 
 log = logging.getLogger("mz_agents.runtime")
@@ -210,13 +211,12 @@ class Runtime:
     async def _maintain(self) -> None:
         from mz_agents.runtime.schema import EngineSchema
 
-        engine = EngineSchema.from_manifests(self.registry.manifests)
+        sql = EngineSchema.from_manifests(self.registry.manifests).maintenance_sql(self.config.retention)
         while True:
             await asyncio.sleep(self.config.maintenance_every.total_seconds())
             try:
                 async with self.pool.connection() as conn:
-                    at = await logical_now(conn)
-                    for stmt, params in engine.maintenance_statements(at, self.config.retention):
-                        await conn.execute(stmt, params)
+                    for stmt in statements(sql):
+                        await conn.execute(stmt)
             except Exception:  # maintenance is best-effort
                 log.exception("maintenance failed")

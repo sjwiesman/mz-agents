@@ -11,7 +11,6 @@ from datetime import timedelta
 
 import psycopg
 
-from mz_agents.runtime.db import READ_AT_SQL
 from mz_agents.runtime.schema import DEFAULT_RETENTION, EngineSchema
 from mz_agents.runtime.sqltext import ident, statements
 
@@ -69,12 +68,7 @@ def maintain(
     result expired.
     `conn` must be in autocommit mode, and is left with `search_path` set to `schema`."""
     use_schema(conn, schema)
-    (at,) = conn.execute(READ_AT_SQL).fetchone()
-    for stmt, params in engine.maintenance_statements(int(at), retention):
-        try:
-            conn.execute(stmt, params)
-        except psycopg.Error as e:
-            raise RuntimeError(f"{e}\n--- while executing:\n{stmt[:800]}") from e
+    _execute_all(conn, engine.maintenance_sql(retention))
 
 
 def reset(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> None:

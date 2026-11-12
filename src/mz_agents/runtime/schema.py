@@ -33,7 +33,7 @@ from typing import Any
 
 from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
 from mz_agents.protocol.models import Manifest, WorkflowDecl
-from mz_agents.runtime.sqltext import esc, ident, lit, relation, statements
+from mz_agents.runtime.sqltext import esc, ident, lit, relation
 
 DEFAULT_RETENTION = timedelta(days=7)
 
@@ -301,17 +301,3 @@ class EngineSchema:
                 raise AssertionError(f"the maintenance template lost its {token} marker")
             sql = sql.replace(token, text)
         return _ESC_CALL.sub(lambda m: esc(m.group(1)), sql)
-
-    def maintenance_statements(
-        self, at: int, retention: timedelta = DEFAULT_RETENTION
-    ) -> list[tuple[str, list | None]]:
-        """One maintenance pass at logical time `at`, as (statement, parameters) pairs to run in order on one
-        connection in autocommit mode. `at` is a time read with mz_now() before the pass (`db.logical_now`):
-        the pass binds it into `maintenance_clock`, which every retention cutoff, expiry check and
-        `archived_at` stamp reads."""
-        return [
-            ("DROP TABLE IF EXISTS maintenance_clock", None),
-            ("CREATE TEMPORARY TABLE maintenance_clock (at mz_timestamp)", None),
-            ("INSERT INTO maintenance_clock VALUES (%s::text::mz_timestamp)", [str(at)]),
-            *((stmt, None) for stmt in statements(self.maintenance_sql(retention))),
-        ]

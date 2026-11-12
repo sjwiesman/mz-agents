@@ -170,14 +170,12 @@ def waiting(cases: int, storage_wait: timedelta) -> dict:
                     "VALUES (%s, %s, %s)",
                     [order, Jsonb(0), Jsonb(False)],
                 )
-        at = str(sim._now())
         with sim._lock, sim.conn.transaction():
             for i in range(cases):
                 t = Ticket(ticket_id=f"t-{i}", order_id=f"o-{i}", customer_id=f"c-{i}", body="It arrived broken.")
                 sim.conn.execute(
-                    "INSERT INTO facts (workflow, case_id, kind, payload, at)"
-                    " VALUES (%s, %s, 'start', %s, %s::text::mz_timestamp)",
-                    [s1.wf.name, t.ticket_id, Jsonb(t.__dict__), at],
+                    "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', %s, now())",
+                    [s1.wf.name, t.ticket_id, Jsonb(t.__dict__)],
                 )
         sim.settle(timedelta(hours=1))
         waiting_on_approval = len(sim.approvals("refunds"))

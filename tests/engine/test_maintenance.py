@@ -420,26 +420,3 @@ def test_export_roundtrip(engine: Engine, ns: str, tmp_path: Path) -> None:
         "runs": [f"{ns}-l1"],
         "intents": [f"{ns}-l1"],
     }
-
-
-def logical(e: Engine, offset: timedelta) -> str:
-    """A SQL mz_timestamp `offset` from the engine's logical time now."""
-    return f"{e.now() + int(offset.total_seconds() * 1000)}::text::mz_timestamp"
-
-
-def test_maintenance_runs_on_the_logical_clock(engine: Engine, ns: str) -> None:
-    """A pass measures the retention period back from its logical time, and stamps `archived_at` with it."""
-    e = engine
-    before = e.now()
-    old = finished(e, f"{ns}a", at=logical(e, -timedelta(days=8)))
-    young = finished(e, f"{ns}b", at=logical(e, -timedelta(days=6)))
-    maintained(e)
-    after = e.now()
-    assert hot(e, old) == [0, 0, 0]
-    assert hot(e, young)[0::2] == [1, 1]
-    stamps = e.query(
-        "SELECT archived_at::text::bigint FROM archive_runs WHERE case_id = %s UNION ALL "
-        "SELECT archived_at::text::bigint FROM archive_seals WHERE case_id = %s",
-        [old, old],
-    )
-    assert len(stamps) == 2 and all(before <= at <= after for (at,) in stamps)

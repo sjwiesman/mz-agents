@@ -3,12 +3,6 @@
 -- rows past the retention period, or moves the rows of an archived case to the
 -- `archive_` tables, which no view reads. The retention period is
 -- RuntimeConfig.retention.
---
--- `maintenance_clock` holds one row, `at`: the pass's logical time, read with
--- mz_now() before the first statement and bound by the caller
--- (EngineSchema.maintenance_statements). Retention cutoffs, `expires_at` checks
--- and `archived_at` stamps all read it, so they are on the clock the seals and
--- facts are stamped with. Materialize rejects mz_now() in a write statement.
 
 -- Superseded runs. Intents first: stale_runs is computed from runs.
 DELETE FROM intents WHERE run_id IN (SELECT run_id FROM stale_runs);
@@ -38,25 +32,23 @@ DELETE FROM approval_responses WHERE fingerprint IN (
     SELECT c.fingerprint
     FROM requests c
     JOIN finished f ON f.workflow = c.workflow AND f.case_id = c.request ->> 'case'
-    WHERE c.kind = 'person' AND f.at < (SELECT at FROM maintenance_clock)::timestamptz - /*@RETENTION@*/);
+    WHERE c.kind = 'person' AND f.at < now() - /*@RETENTION@*/);
 
 DELETE FROM requests WHERE fingerprint IN (
     SELECT c.fingerprint
     FROM requests c
     JOIN finished f ON f.workflow = c.workflow AND f.case_id = c.request ->> 'case'
-    WHERE f.at < (SELECT at FROM maintenance_clock)::timestamptz - /*@RETENTION@*/);
+    WHERE f.at < now() - /*@RETENTION@*/);
 
 -- Results of requests deleted above.
 DELETE FROM results r
 WHERE NOT EXISTS (SELECT FROM requests c WHERE c.fingerprint = r.fingerprint);
 
 DELETE FROM logs WHERE (workflow, case_id) IN (
-    SELECT workflow, case_id FROM finished
-    WHERE at < (SELECT at FROM maintenance_clock)::timestamptz - /*@RETENTION@*/);
+    SELECT workflow, case_id FROM finished WHERE at < now() - /*@RETENTION@*/);
 
 DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
-    SELECT workflow, case_id FROM finished
-    WHERE at < (SELECT at FROM maintenance_clock)::timestamptz - /*@RETENTION@*/);
+    SELECT workflow, case_id FROM finished WHERE at < now() - /*@RETENTION@*/);
 
 -- Archiving. A case is archived once it sealed over the retention period ago,
 -- or its retained result expired, and is settled: every effect it owns has its
@@ -81,7 +73,7 @@ DROP TABLE IF EXISTS archiving_cases;
 CREATE TEMPORARY TABLE archiving_cases (workflow text, case_id text, named bool);
 INSERT INTO archiving_cases
 SELECT f.workflow, f.case_id,
-       (f.expires_at IS NULL OR f.expires_at > (SELECT at FROM maintenance_clock))
+       (f.expires_at IS NULL OR f.expires_at > now())
        AND ((f.workflow, f.case_id) IN (/*@CASE_RELATIONS@*/)
        OR EXISTS (SELECT FROM owned o
                   WHERE o.kind = 'child' AND o.val ->> 'workflow' = f.workflow AND o.val ->> 'case_id' = f.case_id)
@@ -94,8 +86,7 @@ SELECT f.workflow, f.case_id,
                   JOIN orphans s ON s.effect_id = x.effect_id
                   WHERE h.handler = f.workflow AND x.case_id = f.case_id))
 FROM finished f
-WHERE (f.at < (SELECT at FROM maintenance_clock)::timestamptz - /*@RETENTION@*/
-       OR f.expires_at <= (SELECT at FROM maintenance_clock))
+WHERE (f.at < now() - /*@RETENTION@*/ OR f.expires_at <= now())
   AND NOT EXISTS (
       SELECT FROM owned o
       WHERE o.workflow = f.workflow AND o.case_id = f.case_id AND o.kind = 'effect'
@@ -110,7 +101,7 @@ WHERE (f.at < (SELECT at FROM maintenance_clock)::timestamptz - /*@RETENTION@*/
       JOIN outbox o ON o.effect_id = x.effect_id
       JOIN budgets b ON b.action = o.action
       WHERE x.workflow = f.workflow AND x.case_id = f.case_id AND o.state = 'admitted'
-        AND (SELECT at FROM maintenance_clock) < o.at::timestamptz
+        AND now() < o.at::timestamptz
                     + greatest(coalesce(b.rate_ms, 0), coalesce(b.value_ms, 0)) * INTERVAL '1 millisecond')
   AND NOT EXISTS (
       SELECT FROM effect_declarers x
@@ -191,7 +182,7 @@ JOIN archiving_effects a ON a.effect_id = s.effect_id
 WHERE a.state IN ('confirmed', 'failed');
 
 INSERT INTO archive_outbox
-SELECT o.*, (SELECT at FROM maintenance_clock)
+SELECT o.*, now()
 FROM outbox o
 JOIN archiving_effects a ON a.effect_id = o.effect_id
 WHERE a.state IN ('confirmed', 'failed') AND o.at <= a.upto;
@@ -202,7 +193,7 @@ WHERE EXISTS (SELECT FROM archiving_effects a
 
 -- The archived cases' intents, then their runs.
 INSERT INTO archive_intents
-SELECT i.*, (SELECT at FROM maintenance_clock)
+SELECT i.*, now()
 FROM intents i
 WHERE i.run_id IN (SELECT r.run_id FROM runs r
                    JOIN archiving_cases a ON a.workflow = r.workflow AND a.case_id = r.case_id);
@@ -212,7 +203,7 @@ WHERE run_id IN (SELECT r.run_id FROM runs r
                  JOIN archiving_cases a ON a.workflow = r.workflow AND a.case_id = r.case_id);
 
 INSERT INTO archive_runs
-SELECT r.*, (SELECT at FROM maintenance_clock)
+SELECT r.*, now()
 FROM runs r
 JOIN archiving_cases a ON a.workflow = r.workflow AND a.case_id = r.case_id;
 
@@ -224,7 +215,7 @@ DELETE FROM facts WHERE kind = 'start' AND (workflow, case_id) IN (
     SELECT workflow, case_id FROM archiving_cases WHERE NOT named);
 
 INSERT INTO archive_seals
-SELECT s.*, (SELECT at FROM maintenance_clock)
+SELECT s.*, now()
 FROM seals s
 JOIN archiving_cases a ON a.workflow = s.workflow AND a.case_id = s.case_id
 WHERE s.scope <> '' OR NOT a.named;
@@ -237,7 +228,7 @@ WHERE EXISTS (SELECT FROM archiving_cases a
 -- `released` effect, and of a `compensated` one once its declarations left
 -- above, so it never becomes a version again.
 INSERT INTO archive_outbox
-SELECT o.*, (SELECT at FROM maintenance_clock)
+SELECT o.*, now()
 FROM outbox o
 JOIN archiving_effects a ON a.effect_id = o.effect_id
 WHERE a.state IN ('compensated', 'released') AND o.at <= a.upto;
@@ -248,4 +239,3 @@ WHERE EXISTS (SELECT FROM archiving_effects a
 
 DROP TABLE archiving_effects;
 DROP TABLE archiving_cases;
-DROP TABLE maintenance_clock;

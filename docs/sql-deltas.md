@@ -549,18 +549,9 @@ ever ran or every row of the user relations.
 - **Archive tables.** `archive_runs`, `archive_intents`, `archive_outbox` and
   `archive_seals` hold the rows maintenance moved, each with `archived_at`. No
   view reads them.
-- **The pass's clock.** Each pass reads one logical time with `mz_now()`
-  before its first statement (`db.logical_now`) and binds it into the
-  temporary table `maintenance_clock`. The retention cutoffs, the
-  `expires_at` and budget window checks and every `archived_at` stamp read
-  that time, so they are on the clock the runs, seals and facts are stamped
-  with. Materialize rejects `mz_now()` in `INSERT`, `UPDATE` and `DELETE`,
-  so the statements cannot call it themselves, and no statement reads the
-  wall clock.
 - **When a case is archived.** Maintenance snapshots, into a temporary table,
-  the cases that sealed over `RuntimeConfig.retention` (default 7 days)
-  before the pass's logical time, or whose retained result expired by then,
-  and that are settled: every effect the case owns has its key claimed or was compensated,
+  the cases sealed over `RuntimeConfig.retention` ago (default 7 days) that are
+  settled: every effect the case owns has its key claimed or was compensated,
   none it declared is admitted, attempting or unknown, or admitted within a
   budget window of its action, no orphan it declared awaits its undo or its
   workflow's revisit handler, and every child it declares is finished. Every
@@ -625,8 +616,7 @@ ever ran or every row of the user relations.
   of `result:case:` is a temporal filter, `mz_now() < coalesce(expires_at,
   max)`, so the key disappears at the instant and a live parent that read it
   rolls back and waits. The case stays finished until maintenance archives
-  it: a case whose seal expired by the pass's logical time is archived
-  whatever names it, and the
+  it: a case whose seal expired is archived whatever names it, and the
   calls, approvals, answers, logs and events of every archived case are
   deleted with the snapshot, so a new case under the same ID asks its
   questions afresh. Deleting those by the snapshot rather than by the
