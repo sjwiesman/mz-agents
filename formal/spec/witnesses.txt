@@ -70,7 +70,7 @@ Saga W_SagaSealed a saga finished by a run that found nothing left to undo, with
 Saga W_Compensated a compensated effect
 Saga W_TwoCompensated two compensated effects
 Saga W_AskedHeldByOwner an asked undo that waits because another case owns its target
-Saga W_AskedOrderWaits an asked undo that waits for a newer effect of its case that is in flight
+Saga W_AskedOrderWaits an asked undo that waits because an effect of its case went in flight after the run that asked read what was in flight
 Saga W_AskedWithdrawn an idle asked undo that stops being admissible before its first request
 Saga W_AskedThenOrphan an undo a case asked for that is attempted for its target as an orphan
 Saga W_SagaUndoFailed a run that awaited its undo and saw it `failed` or `unknown`
@@ -82,3 +82,30 @@ SagaRoot W_AskedHeldByOwner an asked undo that waits because another case owns i
 SagaRoot W_AskedWaits an asked undo that waits for another asker that is undecided
 SagaPend W_SagaEndedParentPending a saga that ended while its parent is pending
 SagaPend W_Resolved a resolution
+Await W_ReissueAwaited a run whose `ctx.act` declared the reissue on the decision and waits for its outcome
+Await W_ReissueReturned a case finished by a run whose `ctx.act` returned the result of the reissue
+Await W_ReissueWaitsAgain a run that waits again because the reissue ended `unknown`
+Await W_RecallAgain a next issue confirmed for a run that declared it in place of the compensated effect
+Pend W_RaisedUnknown a run that failed on an `unknown` effect under on_unknown="raise", with no read of the decision
+Operator W_FailedHandedOn a `failed` effect that yields its key to the version a resolution names
+Reissue W_FailedHandedOn a `failed` effect that yields its key to the version a resolution names
+Saga W_UndoWaitsFlight a run whose `ctx.undo()` waits for an effect in flight
+Saga W_LateEffectUndone an effect that was in flight when `ctx.undo()` was called and is compensated when the saga ends
+SagaDecide W_UndoWaitsDecision a run whose `ctx.undo()` waits for an operator's decision on an `unknown` effect
+SagaDecide W_UndoAfterDecision a saga that ended after the decision, the `unknown` effect left in place
+SagaDecide W_OwnUndoKeeps a case that declared the undo of an effect, declares the effect again and gets no next issue
+SagaDecide W_SagaSealed a saga finished by a run that found nothing left to undo, with a compensated effect
+SagaDecide W_UndoWaitsFlight a run whose `ctx.undo()` waits for an effect in flight
+SagaLive W_UndoWaitsFlight a run whose `ctx.undo()` waits for an effect in flight
+SagaLive W_SagaSealed a saga finished by a run that found nothing left to undo, with a compensated effect
+SagaLive W_UndoResent an uncertain undo that is sent again and confirms
+SagaLive W_LateEffectUndone an effect that was in flight when `ctx.undo()` was called and is compensated when the saga ends
+Recall W_RecallAgain recall, lift, recall again: the next issue confirmed for a run that declared it in place of the compensated effect
+Recall W_IssueTurned an undo that confirmed under a run that had declared its target again, which turns the issue key of that run
+Recall W_IssueDropped a next issue that was declared and withdrawn before its first request
+Recall W_IssueUndone a next issue that is compensated in its turn
+Recall W_UndoWithdrawn an idle undo that stops being admissible because the case declared its target again
+Recall W_Compensated a compensated effect
+RecallAwait W_RecallAgain the next issue confirmed for a run that awaited it in place of the compensated effect
+RecallAwait W_FailedReissued a confirmed reissue of a failed effect
+RecallAwait W_ReissueReturned a case decided by a run whose `ctx.act` returned the result of the reissue

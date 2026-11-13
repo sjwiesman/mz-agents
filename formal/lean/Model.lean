@@ -19,11 +19,16 @@ What this file adds to the record files:
 * `wants`, `pool`: a conflict counts what each live case wants for a key (D1, per case).
 * `compensated`: an effect is compensated when the outbox has its undo confirmed.
 * `yields`, `blocks`, `admissible`: the key as a lock that a failed or an unknown effect gives
-  up to its reissue and to no other effect (F1, and the reissue of an unknown effect).
+  up to its reissue, and a failed effect to the version an operator's resolution names.
 * `attempt`, `answer`: the two steps of the gate as functions of the outbox state, which an
   undo takes like any other effect. An `unknown` answer is not a refusal.
 * `Asks`, `Waited`, `AskedUndo`: the undo of an effect that its owners ask for.
-* `onUnknown`: the read of an operator's decision on an `unknown` effect.
+* `onUnknown`, `reissueArg`: what `ctx.act` does with an `unknown` effect, and what `reissue=`
+  accepts.
+* `classify`: the answer of an action body that raised, with the lists `retryable=` and
+  `permanent=`.
+* `undoStep`: `ctx.undo()` waits for the effects of its case that are in flight.
+* `released`, `issue`: a declaration of a compensated effect declares its next issue.
 * `prune`: maintenance deletes the runs that are not owning runs and changes no relation.
 * `Accept`, `sealOf`: a seal is a row of `accepted`, and its output is read from its run.
 -/
@@ -588,25 +593,27 @@ def compensated (st : Nat → Outbox) (undoOf : Nat → Option Nat) (e : Nat) : 
   | some u => st u == .confirmed
   | none => false
 
-/-- `f` yields its key to `e`: `f` gave up, `e` is declared as the reissue of `f`, and a valid
-run declares `e`. For an `unknown` effect that declaration is the operator's choice. -/
-def yields (st : Nat → Outbox) (reissueOf : Nat → Option Nat) (valid : Nat → Bool) (f e : Nat) :
-    Bool :=
-  (st f).gaveUp && reissueOf e == some f && valid e
+/-- `f` yields its key to `e`. A `failed` or an `unknown` effect yields to `e` when `e` is
+declared as its reissue and a valid run declares `e`. For an `unknown` effect that declaration
+is the operator's choice. A `failed` effect also yields to `e` when an operator's resolution of
+the key names `e` (`chosen e`). An `unknown` effect yields to no resolution. -/
+def yields (st : Nat → Outbox) (reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool)
+    (f e : Nat) : Bool :=
+  ((st f).gaveUp && reissueOf e == some f && valid e) || (st f == .failed && chosen e)
 
 /-- `key_holders`, as `e` reads it: `f` holds the key against `e` while it is not idle. A
-`retryable` row gives the key back, and so does the `confirmed` row of the undo of `f`. An effect that gave up yields it to its reissue
-alone. -/
-def blocks (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat) (valid : Nat → Bool)
+`retryable` row gives the key back, and so does the `confirmed` row of the undo of `f`. An
+effect that gave up yields it by `yields`. -/
+def blocks (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool)
     (f e : Nat) : Bool :=
-  !(st f).isIdle && !compensated st undoOf f && !yields st reissueOf valid f e
+  !(st f).isIdle && !compensated st undoOf f && !yields st reissueOf valid chosen f e
 
 /-- `admissible`: wanted, idle, and no effect of `es` holds its key against it. `wanted` is the
 ownership and conflict conjuncts, or `UndoAdmissible` for an undo. -/
 def admissible (wanted : Nat → Bool) (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
-    (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat) (e : Nat) : Bool :=
+    (valid chosen : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat) (e : Nat) : Bool :=
   wanted e && (st e).isIdle &&
-    es.all fun f => !(keyOf f == keyOf e && blocks st undoOf reissueOf valid f e)
+    es.all fun f => !(keyOf f == keyOf e && blocks st undoOf reissueOf valid chosen f e)
 
 /-- An effect with no declared undo is never compensated. -/
 theorem no_undo_not_compensated (st : Nat → Outbox) (undoOf : Nat → Option Nat) (e : Nat)
@@ -620,97 +627,124 @@ theorem compensated_iff (st : Nat → Outbox) (undoOf : Nat → Option Nat) (e u
 
 /-- A compensated effect holds its key against no effect. -/
 theorem compensated_frees_key (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
-    (valid : Nat → Bool) (f e : Nat) (h : compensated st undoOf f = true) :
-    blocks st undoOf reissueOf valid f e = false := by
+    (valid chosen : Nat → Bool) (f e : Nat) (h : compensated st undoOf f = true) :
+    blocks st undoOf reissueOf valid chosen f e = false := by
   simp [blocks, h]
 
 /-- An effect that is not idle is never admissible, whether or not it still
-holds its key. A failed or an unknown effect that gave its key to a reissue stays as it is. -/
+holds its key. A failed or an unknown effect that gave its key away stays as it is. -/
 theorem final_never_admissible (wanted : Nat → Bool) (st : Nat → Outbox)
-    (undoOf reissueOf : Nat → Option Nat) (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat)
-    (e : Nat) (h : (st e).isIdle = false) :
-    admissible wanted st undoOf reissueOf valid keyOf es e = false := by
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (e : Nat) (h : (st e).isIdle = false) :
+    admissible wanted st undoOf reissueOf valid chosen keyOf es e = false := by
   simp [admissible, h]
 
 /-- One holder per key: an effect is admissible only when no effect holds its key against it. -/
 theorem admissible_key_free (wanted : Nat → Bool) (st : Nat → Outbox)
-    (undoOf reissueOf : Nat → Option Nat) (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat)
-    (e : Nat) (h : admissible wanted st undoOf reissueOf valid keyOf es e = true)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (e : Nat) (h : admissible wanted st undoOf reissueOf valid chosen keyOf es e = true)
     (f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) :
-    blocks st undoOf reissueOf valid f e = false := by
+    blocks st undoOf reissueOf valid chosen f e = false := by
   simp only [admissible, Bool.and_eq_true, List.all_eq_true] at h
   have := h.2 f hf
   simpa [hk] using this
 
-/-- An effect that gave up holds its key against everything but its validly declared reissue. -/
+/-- No effect of `es` on the key of `e` blocks `e` when `e` is admissible, so an effect that
+does block makes `e` not admissible. -/
+theorem blocked_not_admissible (wanted : Nat → Bool) (st : Nat → Outbox)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (e f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e)
+    (hb : blocks st undoOf reissueOf valid chosen f e = true) :
+    admissible wanted st undoOf reissueOf valid chosen keyOf es e = false := by
+  cases h : admissible wanted st undoOf reissueOf valid chosen keyOf es e with
+  | false => rfl
+  | true =>
+    have := admissible_key_free wanted st undoOf reissueOf valid chosen keyOf es e h f hf hk
+    rw [hb] at this
+    cases this
+
+/-- An effect that gave up holds its key against everything but its validly declared reissue
+and, for a `failed` effect, the version an operator's resolution names. -/
 theorem gave_up_blocks (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
-    (valid : Nat → Bool) (f e : Nat) (h : (st f).gaveUp = true)
+    (valid chosen : Nat → Bool) (f e : Nat) (h : (st f).gaveUp = true)
     (hc : compensated st undoOf f = false) :
-    blocks st undoOf reissueOf valid f e = !(reissueOf e == some f && valid e) := by
+    blocks st undoOf reissueOf valid chosen f e =
+      !((reissueOf e == some f && valid e) || (st f == .failed && chosen e)) := by
   unfold blocks yields
   cases hst : st f <;> simp [hst, Outbox.gaveUp, Outbox.isIdle, hc] at h ⊢
 
 /-- A reissue releases the key to the reissue alone. An effect that is not the reissue of `f`
 is never admissible while `f` is not idle and not compensated, whatever reissue of `f` is
-declared. So no other version of the key takes the place of an `unknown` effect. -/
+declared, unless `f` is `failed` and an operator's resolution names the effect. -/
 theorem not_reissue_blocked (wanted : Nat → Bool) (st : Nat → Outbox)
-    (undoOf reissueOf : Nat → Option Nat) (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat)
-    (e f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) (ho : (st f).isIdle = false)
-    (hc : compensated st undoOf f = false) (hr : reissueOf e ≠ some f) :
-    admissible wanted st undoOf reissueOf valid keyOf es e = false := by
-  have hb : blocks st undoOf reissueOf valid f e = true := by
-    simp [blocks, yields, ho, hc, hr]
-  cases h : admissible wanted st undoOf reissueOf valid keyOf es e with
-  | false => rfl
-  | true =>
-    have := admissible_key_free wanted st undoOf reissueOf valid keyOf es e h f hf hk
-    rw [hb] at this
-    cases this
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (e f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) (ho : (st f).isIdle = false)
+    (hc : compensated st undoOf f = false) (hr : reissueOf e ≠ some f)
+    (hx : st f ≠ .failed ∨ chosen e = false) :
+    admissible wanted st undoOf reissueOf valid chosen keyOf es e = false := by
+  refine blocked_not_admissible wanted st undoOf reissueOf valid chosen keyOf es e f hf hk ?_
+  rcases hx with hx | hx
+  · simp [blocks, yields, ho, hc, hr, hx]
+  · simp [blocks, yields, ho, hc, hr, hx]
 
-/-- Without a valid declaration of its reissue, an effect that gave up keeps its key. -/
+/-- Without a valid declaration of its reissue, and without a resolution that names the
+effect that asks, an effect that gave up keeps its key. -/
 theorem gave_up_keeps_key (wanted : Nat → Bool) (st : Nat → Outbox)
-    (undoOf reissueOf : Nat → Option Nat) (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat)
-    (e f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) (hg : (st f).gaveUp = true)
-    (hc : compensated st undoOf f = false) (hv : valid e = false) :
-    admissible wanted st undoOf reissueOf valid keyOf es e = false := by
-  have hb : blocks st undoOf reissueOf valid f e = true := by
-    rw [gave_up_blocks st undoOf reissueOf valid f e hg hc]
-    simp [hv]
-  cases h : admissible wanted st undoOf reissueOf valid keyOf es e with
-  | false => rfl
-  | true =>
-    have := admissible_key_free wanted st undoOf reissueOf valid keyOf es e h f hf hk
-    rw [hb] at this
-    cases this
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (e f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) (hg : (st f).gaveUp = true)
+    (hc : compensated st undoOf f = false) (hv : valid e = false) (hch : chosen e = false) :
+    admissible wanted st undoOf reissueOf valid chosen keyOf es e = false := by
+  refine blocked_not_admissible wanted st undoOf reissueOf valid chosen keyOf es e f hf hk ?_
+  rw [gave_up_blocks st undoOf reissueOf valid chosen f e hg hc]
+  simp [hv, hch]
 
 /-- A `failed` effect keeps its key. While `f` is `failed`, no effect of its key is admissible
-unless it is declared as the reissue of `f`, whatever any case wants and whatever an operator
-resolved. -/
+unless it is declared as the reissue of `f` or an operator's resolution names it, whatever
+any case wants. -/
 theorem failed_keeps_key (wanted : Nat → Bool) (st : Nat → Outbox)
-    (undoOf reissueOf : Nat → Option Nat) (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat)
-    (e f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) (hs : st f = .failed)
-    (hc : compensated st undoOf f = false) (hr : reissueOf e ≠ some f) :
-    admissible wanted st undoOf reissueOf valid keyOf es e = false :=
-  not_reissue_blocked wanted st undoOf reissueOf valid keyOf es e f hf hk (by simp [hs, Outbox.isIdle])
-    hc hr
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (e f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) (hs : st f = .failed)
+    (hc : compensated st undoOf f = false) (hr : reissueOf e ≠ some f) (hch : chosen e = false) :
+    admissible wanted st undoOf reissueOf valid chosen keyOf es e = false :=
+  not_reissue_blocked wanted st undoOf reissueOf valid chosen keyOf es e f hf hk
+    (by simp [hs, Outbox.isIdle]) hc hr (Or.inr hch)
 
-/-- The reissue of a failed or an unknown effect is admissible when it is wanted, a valid run
-declares it, it is idle, and every other effect of its key is idle,
-compensated, or the effect it reissues, which gave up. -/
+/-- An `unknown` effect keeps its key against every effect but its reissue, whatever an
+operator resolved: the exemption of a resolution is for a `failed` effect only. -/
+theorem unknown_keeps_key (wanted : Nat → Bool) (st : Nat → Outbox)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (e f : Nat) (hf : f ∈ es) (hk : keyOf f = keyOf e) (hs : st f = .unknown)
+    (hc : compensated st undoOf f = false) (hr : reissueOf e ≠ some f) :
+    admissible wanted st undoOf reissueOf valid chosen keyOf es e = false :=
+  not_reissue_blocked wanted st undoOf reissueOf valid chosen keyOf es e f hf hk
+    (by simp [hs, Outbox.isIdle]) hc hr (Or.inl (by simp [hs]))
+
+/-- A `failed` effect does not hold its key against the version an operator's resolution
+names. The failed effect did not write, so the key has no write to protect. -/
+theorem failed_yields_to_chosen (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
+    (valid chosen : Nat → Bool) (f e : Nat) (hs : st f = .failed) (hch : chosen e = true) :
+    blocks st undoOf reissueOf valid chosen f e = false := by
+  simp [blocks, yields, hs, hch]
+
+/-- An effect is admissible when it is wanted and idle, and every other effect of its key is
+idle, compensated, the effect it reissues, which gave up, or a `failed` effect while an
+operator's resolution names this one. -/
 theorem reissue_admissible (wanted : Nat → Bool) (st : Nat → Outbox)
-    (undoOf reissueOf : Nat → Option Nat) (valid : Nat → Bool) (keyOf : Nat → Nat) (es : List Nat)
-    (r : Nat) (ha : wanted r = true) (hv : valid r = true) (ho : (st r).isIdle = true)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (r : Nat) (ha : wanted r = true) (hv : valid r = true)
+    (ho : (st r).isIdle = true)
     (hfree : ∀ f ∈ es, keyOf f = keyOf r →
       (st f).isIdle = true ∨ compensated st undoOf f = true ∨
-        ((st f).gaveUp = true ∧ reissueOf r = some f)) :
-    admissible wanted st undoOf reissueOf valid keyOf es r = true := by
+        ((st f).gaveUp = true ∧ reissueOf r = some f) ∨ (st f = .failed ∧ chosen r = true)) :
+    admissible wanted st undoOf reissueOf valid chosen keyOf es r = true := by
   simp only [admissible, ha, ho, Bool.true_and, List.all_eq_true]
   intro f hf
   by_cases hk : keyOf f = keyOf r
-  · rcases hfree f hf hk with h | h | ⟨h, hr⟩
+  · rcases hfree f hf hk with h | h | ⟨h, hr⟩ | ⟨h, hch⟩
     · simp [blocks, h]
     · simp [blocks, h]
     · simp [blocks, yields, h, hr, hv]
+    · simp [blocks, yields, h, hch]
   · simp [hk]
 
 /-! ## The lifecycle: two steps (K5.1, K5.2) -/
@@ -850,20 +884,14 @@ inductive Waited (d : Declared) (s : State) (u e : Nat) : Nat → Prop
   | direct {c : Nat} : .effect e c ∈ d → ¬ Asks s u c → Waited d s u e c
   | parent {p c : Nat} : .child p c ∈ d → ¬ Asks s u p → Waited d s u e c → Waited d s u e p
 
-/-- No effect of `os` with an undo that a case asking for `u` owns is in flight or was
-confirmed later than `o`. -/
-def AskedOrder (s : State) (u : Nat) (os : List Undo.Orphan) (o : Undo.Orphan) : Prop :=
-  ∀ n ∈ os, n.id ≠ o.id → n.hasUndo = true →
-    (∃ c ∈ s.ids, Asks s u c ∧ owned s c n.id = true) → n.confirmed = true ∧ n.later o = false
-
 /-- The undo `u` of the confirmed effect `o` may be admitted at the request of its owners:
-some case asks for it, every case that exists and owns `o` asks for it, every other asker
-that exists is decided, and `o` is next in the order of the cases that ask. -/
+some case asks for it, every case that exists and owns `o` asks for it, and every other asker
+that exists is decided. The order is in the reads of `ctx.undo()` (`undoStep`). -/
 def AskedUndo (d : Declared) (s : State) (u : Nat) (os : List Undo.Orphan) (o : Undo.Orphan) :
     Prop :=
   o.confirmed = true ∧ (∃ c ∈ s.ids, Asks s u c) ∧
     (∀ c ∈ s.ids, Cases s c → owned s c o.id = true → Asks s u c) ∧
-    (∀ c ∈ s.ids, Waited d s u o.id c → Cases s c → Decided s c) ∧ AskedOrder s u os o
+    (∀ c ∈ s.ids, Waited d s u o.id c → Cases s c → Decided s c)
 
 /-- K4 for an asked undo: some settled case names the undo in its latest run, and that run
 did not fail and is not rolled back. -/
@@ -902,7 +930,7 @@ for the undo and still exists is undecided. -/
 theorem no_asked_undo_while_other_asker_undecided (d : Declared) (s : State) (u : Nat)
     (os : List Undo.Orphan) (o : Undo.Orphan) (c : Nat) (hc : c ∈ s.ids)
     (hw : Waited d s u o.id c) (hl : Cases s c) (hu : ¬ Decided s c) : ¬ AskedUndo d s u os o :=
-  fun h => hu (h.2.2.2.1 c hc hw hl)
+  fun h => hu (h.2.2.2 c hc hw hl)
 
 /-- A case that asks for the undo is not waited for, whatever it declared. A pending run that
 awaits its own undo does not hold that undo back. -/
@@ -928,18 +956,6 @@ theorem all_declarers_ask_no_wait (d : Declared) (s : State) (u e : Nat)
   induction h with
   | direct hd hn => exact hn (hall _ hd)
   | parent _ _ _ ih => exact ih
-
-/-- Newest first for an asked undo: it waits for every effect with an undo that an asking
-case owns and that is in flight or was confirmed later. -/
-theorem asked_undo_newest_first (d : Declared) (s : State) (u : Nat) (os : List Undo.Orphan)
-    (o n : Undo.Orphan) (hn : n ∈ os) (hne : n.id ≠ o.id) (hu : n.hasUndo = true)
-    (c : Nat) (hc : c ∈ s.ids) (ha : Asks s u c) (ho : owned s c n.id = true)
-    (hl : n.confirmed = false ∨ n.later o = true) : ¬ AskedUndo d s u os o := by
-  intro h
-  have := h.2.2.2.2 n hn hne hu ⟨c, hc, ha, ho⟩
-  cases hl with
-  | inl hf => rw [hf] at this; cases this.1
-  | inr ht => rw [ht] at this; cases this.2
 
 /-- An orphan has no owner among the cases that exist, so the two arms of the undo rule
 never hold for one target on the word of one owner. -/
@@ -968,31 +984,254 @@ inductive Choice where
   | reissue | done | abandon
   deriving DecidableEq
 
-/-- What a body does after it reads the decision key of an `unknown` effect it awaited. -/
-inductive Step where
-  | wait | reissue | proceed | fail
+/-- The `on_unknown` argument of `ctx.act`. -/
+inductive OnUnknown where
+  | wait | raise
   deriving DecidableEq
 
-/-- The read of the decision key. No decision: the body waits. -/
-def onUnknown : Option Choice → Step
-  | none => .wait
-  | some .reissue => .reissue
-  | some .done => .proceed
-  | some .abandon => .fail
+/-- What `ctx.act` does when it sees the effect it awaits `unknown`. `wait`: the round ends
+pending. `reissue`: it declares the reissue and awaits it. `proceed`: it returns the result the
+operator recorded. `fail`: it raises `EffectAbandonedError`. `raise`: it raises
+`EffectUnknownError`. -/
+inductive Step where
+  | wait | reissue | proceed | fail | raise
+  deriving DecidableEq
 
-/-- H9 by construction: the body declares the reissue of an `unknown` effect only when the
-decision it read is `reissue`. -/
-theorem reissue_needs_decision (d : Option Choice) (h : onUnknown d = .reissue) :
-    d = some .reissue := by
-  cases d with
-  | none => cases h
-  | some c => cases c <;> first | rfl | cases h
+/-- `ctx.act` on an `unknown` effect. With `raise` it reads no decision. With `wait` it reads
+the decision key and applies what it finds. -/
+def onUnknown : OnUnknown → Option Choice → Step
+  | .raise, _ => .raise
+  | .wait, none => .wait
+  | .wait, some .reissue => .reissue
+  | .wait, some .done => .proceed
+  | .wait, some .abandon => .fail
 
-/-- Without a decision the body waits, and with one it does not. -/
-theorem undecided_waits (d : Option Choice) : onUnknown d = .wait ↔ d = none := by
+/-- H9 by construction: `ctx.act` declares the reissue of an `unknown` effect only in the
+`wait` mode and only when the decision it read is `reissue`. -/
+theorem reissue_needs_decision (m : OnUnknown) (d : Option Choice) (h : onUnknown m d = .reissue) :
+    m = .wait ∧ d = some .reissue := by
+  cases m with
+  | raise => cases h
+  | wait =>
+    cases d with
+    | none => cases h
+    | some c => cases c <;> first | exact ⟨rfl, rfl⟩ | cases h
+
+/-- In the `wait` mode the call waits exactly when there is no decision. -/
+theorem undecided_waits (d : Option Choice) : onUnknown .wait d = .wait ↔ d = none := by
   cases d with
   | none => simp [onUnknown]
   | some c => cases c <;> simp [onUnknown]
+
+/-- In the `raise` mode the call raises whatever the decision is: it neither waits nor
+reissues. -/
+theorem raise_reads_no_decision (d : Option Choice) : onUnknown .raise d = .raise := by
+  cases d <;> rfl
+
+/-- The error a body may pass as `reissue=`. -/
+inductive EffectError where
+  | failed | undone | abandoned | unknown
+  deriving DecidableEq
+
+/-- `reissue=` accepts the error of a `failed` effect and of a `compensated` one. It refuses
+the two errors of an `unknown` effect with `UsageError`. -/
+def reissueArg : EffectError → Bool
+  | .failed | .undone => true
+  | .abandoned | .unknown => false
+
+/-- No body reissues an `unknown` effect through `reissue=`: not with the error of the
+`raise` mode, and not with the error of the decision `abandon`, which is an
+`EffectFailedError` by its type. -/
+theorem reissue_arg_not_unknown (e : EffectError) (h : reissueArg e = true) :
+    e ≠ .unknown ∧ e ≠ .abandoned := by
+  cases e <;> simp [reissueArg] at h ⊢
+
+/-! ## What an action body answers (H5, DD27) -/
+
+/-- How an action body ended without returning: with one of the SDK's three error types, or
+with another exception of type `t`. -/
+inductive Raised (T : Type) where
+  | retryableError | permanentError | outcomeUnknown
+  | other (t : T)
+
+/-- The answer of a body that raised. `retryable` and `permanent` are the lists of the
+`@action` decorator. A type in neither is `unknown`. -/
+def classify {T : Type} (retryable permanent : T → Bool) : Raised T → Answer
+  | .retryableError => .retryable
+  | .permanentError => .permanent
+  | .outcomeUnknown => .unknown
+  | .other t => if permanent t then .permanent else if retryable t then .retryable else .unknown
+
+/-- An exception the author listed nowhere is the answer `unknown`. -/
+theorem unlisted_is_unknown {T : Type} (retryable permanent : T → Bool) (t : T)
+    (hr : retryable t = false) (hp : permanent t = false) :
+    classify retryable permanent (.other t) = .unknown := by
+  simp [classify, hr, hp]
+
+/-- A refusal is the author's word: an exception is answered as a refusal only when it is one
+of the SDK's two refusal types or its type is in one of the two lists. -/
+theorem refusal_is_promised {T : Type} (retryable permanent : T → Bool) (t : T)
+    (h : (classify retryable permanent (.other t)).refusal = true) :
+    retryable t = true ∨ permanent t = true := by
+  cases hp : permanent t
+  · cases hr : retryable t
+    · simp [classify, hp, hr, Answer.refusal] at h
+    · exact Or.inl rfl
+  · exact Or.inr rfl
+
+/-- A type in `retryable=` is a `retryable` refusal with every rule of one. With every earlier
+request cleanly answered it makes the effect idle while an attempt is left, and ends it
+`failed` when none is. -/
+theorem listed_retryable_counts {T : Type} (retryable permanent : T → Bool) (t : T)
+    (hr : retryable t = true) (hp : permanent t = false) (left : Bool) :
+    answer false left (classify retryable permanent (.other t)) = if left then .idle else .failed := by
+  cases left <;> simp [classify, hr, hp, answer]
+
+/-! ## `ctx.undo()` and the effects in flight (DD29) -/
+
+/-- An effect a case owns, as `ctx.undo()` reads it. `named`: the calling run names it.
+`decided`: an operator's decision exists for it. -/
+structure Held where
+  state : Outbox
+  named : Bool
+  decided : Bool
+
+/-- `ctx.undo()` waits for an effect that is `attempting`, for an idle effect the calling run
+names, and for an `unknown` effect with no decision. -/
+def Held.inFlight (o : Held) : Bool :=
+  match o.state with
+  | .attempting => true
+  | .idle => o.named
+  | .unknown => !o.decided
+  | _ => false
+
+/-- One round of `ctx.undo()`: wait, declare the undo of the newest undoable effect, or
+return. -/
+inductive UndoStep where
+  | wait | undo (e : Nat) | done
+  deriving DecidableEq
+
+def undoStep (owned : List Held) (undoable : List Nat) : UndoStep :=
+  if owned.any Held.inFlight then .wait
+  else match undoable with
+    | [] => .done
+    | e :: _ => .undo e
+
+/-- When `ctx.undo()` returns, nothing the case owns is in flight and nothing is left to undo:
+no effect is `attempting`, no effect the run names is idle, no `unknown` effect is without a
+decision, and the list of confirmed effects with an undo is empty. -/
+theorem undo_returns_clean (owned : List Held) (undoable : List Nat)
+    (h : undoStep owned undoable = .done) :
+    undoable = [] ∧ ∀ o ∈ owned, o.state ≠ .attempting ∧ (o.state = .idle → o.named = false) ∧
+      (o.state = .unknown → o.decided = true) := by
+  unfold undoStep at h
+  split at h
+  · cases h
+  · rename_i hw
+    refine ⟨?_, fun o ho => ?_⟩
+    · cases undoable with
+      | nil => rfl
+      | cons e t => cases h
+    · have hf : o.inFlight = false := by
+        cases hx : o.inFlight
+        · rfl
+        · exact absurd (List.any_eq_true.mpr ⟨o, ho, hx⟩) hw
+      unfold Held.inFlight at hf
+      cases hs : o.state <;> simp [hs] at hf ⊢ <;> exact hf
+
+/-- Newest first for an asked undo: the undo `ctx.undo()` declares is of the first entry of
+`undoable:`, the newest confirmed, and it declares it only with nothing in flight. -/
+theorem asked_undo_newest_first (owned : List Held) (undoable : List Nat) (e : Nat)
+    (h : undoStep owned undoable = .undo e) :
+    undoable.head? = some e ∧ ∀ o ∈ owned, o.inFlight = false := by
+  unfold undoStep at h
+  split at h
+  · cases h
+  · rename_i hw
+    refine ⟨?_, fun o ho => ?_⟩
+    · cases undoable with
+      | nil => cases h
+      | cons a t => cases h; rfl
+    · cases hx : o.inFlight
+      · rfl
+      · exact absurd (List.any_eq_true.mpr ⟨o, ho, hx⟩) hw
+
+/-- `ctx.undo()` declares no undo while an effect of its case is in flight. -/
+theorem undo_waits_for_flight (owned : List Held) (undoable : List Nat) (o : Held)
+    (ho : o ∈ owned) (hf : o.inFlight = true) : undoStep owned undoable = .wait := by
+  have : owned.any Held.inFlight = true := List.any_eq_true.mpr ⟨o, ho, hf⟩
+  simp [undoStep, this]
+
+/-- An idle effect that only an earlier owning run named is not waited for: it is held, and
+no request starts for it on the word of this run. A final state is not waited for either. -/
+theorem held_idle_not_in_flight (o : Held) (hs : o.state = .idle) (hn : o.named = false) :
+    o.inFlight = false := by
+  simp [Held.inFlight, hs, hn]
+
+/-! ## The next issue of a compensated effect (DD30) -/
+
+/-- An issue is released to a case when it is `confirmed`, its undo is confirmed, and the case
+has no row in `declared` for that undo (`asked e = false`). -/
+def released (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool) (e : Nat) : Bool :=
+  st e == .confirmed && compensated st undoOf e && !asked e
+
+/-- The key `issue:`: how many issues of `chain`, from its first, are released to the case.
+A declaration of the first effect of `chain` declares the issue at that index. -/
+def issue (rel : Nat → Bool) : List Nat → Nat
+  | [] => 0
+  | e :: rest => if rel e then issue rel rest + 1 else 0
+
+/-- A declaration moves to the next issue only past a compensated effect. -/
+theorem issue_after_undo (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
+    (e : Nat) (rest : List Nat) (h : 0 < issue (released st undoOf asked) (e :: rest)) :
+    compensated st undoOf e = true ∧ st e = .confirmed := by
+  unfold issue at h
+  split at h
+  · rename_i hr
+    simp only [released, Bool.and_eq_true] at hr
+    exact ⟨hr.1.2, by simpa using hr.1.1⟩
+  · cases h
+
+/-- A case that declared the undo of an effect keeps declaring that effect: what a saga
+undid is not sent again by the line that declared it. -/
+theorem own_undo_keeps_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
+    (e : Nat) (rest : List Nat) (h : asked e = true) :
+    issue (released st undoOf asked) (e :: rest) = 0 := by
+  simp [issue, released, h]
+
+/-- A `failed` or an `unknown` effect has no next issue by this rule. The first keeps
+`reissue=`, the second the operator's decision. -/
+theorem gave_up_no_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
+    (e : Nat) (rest : List Nat) (h : (st e).gaveUp = true) :
+    issue (released st undoOf asked) (e :: rest) = 0 := by
+  have : (st e == .confirmed) = false := by
+    cases hs : st e <;> simp [hs, Outbox.gaveUp] at h ⊢
+  simp [issue, released, this]
+
+/-- The issue a declaration gets is the first that is not released: every issue before it is
+released, and it is not. -/
+theorem issue_is_first_unreleased (rel : Nat → Bool) (chain : List Nat) :
+    (∀ e ∈ chain.take (issue rel chain), rel e = true) ∧
+      ∀ e, (chain.drop (issue rel chain)).head? = some e → rel e = false := by
+  induction chain with
+  | nil => simp [issue]
+  | cons a t ih =>
+    unfold issue
+    cases ha : rel a
+    · simp [ha]
+    · simp only [if_true, List.take_succ_cons, List.drop_succ_cons]
+      refine ⟨fun e he => ?_, ih.2⟩
+      rcases List.mem_cons.mp he with h | h
+      · rw [h]; exact ha
+      · exact ih.1 e h
+
+/-- The next issue finds its key free of the issue before it: a released issue is compensated
+and holds its key against no effect. -/
+theorem released_frees_key (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
+    (valid chosen asked : Nat → Bool) (f e : Nat) (h : released st undoOf asked f = true) :
+    blocks st undoOf reissueOf valid chosen f e = false := by
+  simp only [released, Bool.and_eq_true] at h
+  exact compensated_frees_key st undoOf reissueOf valid chosen f e h.1.2
 
 /-! ## Seals, and the recursion of `cases` restated from Recursion.lean -/
 

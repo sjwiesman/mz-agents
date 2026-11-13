@@ -15,27 +15,38 @@
 (*       declare CE0 or CE1                by the value of z                   *)
 (*       await AwaitC                      when declared                       *)
 (*                                                                             *)
+(* A declaration of "e" reads the issue key of "e" for the case. "1": the      *)
+(* body declares "r", the next issue, in place of "e", and an await of "e"     *)
+(* awaits "r".                                                                 *)
+(*                                                                             *)
 (* An await reads the effect's outcome key. Absent: the run is pending.        *)
 (* Confirmed: the body goes on and the run is done. Failed: with UseReissue    *)
 (* and the awaited effect "e" the body declares the reissue "r" and is done,   *)
-(* otherwise the run failed. Unknown: with UseReissue and the awaited effect   *)
-(* "e" the body reads the operator's decision key u. No decision: the run is   *)
-(* pending. "reissue": it declares the reissue "r" and is done. "done": it     *)
-(* goes on and is done. "abandon": it takes the failure path. Without          *)
-(* UseReissue the run failed. Compensated: the run failed. A done run of a     *)
-(* case outside KeepOpen asks to end the case.                                 *)
+(* otherwise it takes the failure path. Unknown: `ctx.act` reads the           *)
+(* operator's decision on the awaited effect. No decision: the run is          *)
+(* pending. "reissue": the call declares the reissue "r" and awaits its        *)
+(* outcome in turn. "done": the body goes on and the run is done. "abandon":   *)
+(* the failure path. A case in RaiseUnknown awaits with on_unknown="raise":    *)
+(* the run failed, with no read of the decision. Compensated: the failure      *)
+(* path. On the failure path the run failed, unless the case is in Saga. A     *)
+(* done run of a case outside KeepOpen asks to end the case.                   *)
 (*                                                                             *)
 (* A case in Saga calls `ctx.undo()` on its failure path. When its input is    *)
 (* in UndoVals it declares no effect and calls `ctx.undo()` at once. The call  *)
-(* reads `undoable:`, the confirmed effects with an undo that the case owns,   *)
-(* newest first. Empty: the run is done. Otherwise the body declares the undo  *)
-(* of the first and awaits its outcome. Absent: the run is pending. Final:     *)
-(* the run failed. A confirmed undo takes its target off the list, so a run    *)
-(* never reads it.                                                             *)
+(* first reads what the case has in flight: the effects it owns that are       *)
+(* `attempting`, the effects this run names that are idle, and the effects it  *)
+(* owns that are `unknown` with no decision of an operator. Not empty: the     *)
+(* run is pending. Then it reads `undoable:`, the confirmed effects with an    *)
+(* undo that the case owns, newest first. Empty: the run is done. Otherwise    *)
+(* the body declares the undo of the first and awaits its outcome. Absent:     *)
+(* the run is pending. Final: the run failed. A confirmed undo takes its       *)
+(* target off the list, so a run never reads it.                               *)
 (*                                                                             *)
 (* Effects are "f", "e" and "r" on key "k" and "e2" on key "k2". "r" is the    *)
-(* reissue of "e". The undo of an effect with a declared undo is an effect of  *)
-(* its own, `UndoOf(e)`, on a key of its own. `All` is both kinds.             *)
+(* next issue of "e": its reissue, declared by `reissue=`, by an operator's    *)
+(* decision, or in place of "e" once "e" is compensated. The undo of an        *)
+(* effect with a declared undo is an effect of its own, `UndoOf(e)`, on a key  *)
+(* of its own. `All` is both kinds.                                            *)
 (*                                                                             *)
 (* Abstractions, each argued in MODEL.md under "What the TLA+ spec abstracts": *)
 (*  - A step of the model is one database statement, read at one time.         *)
@@ -70,6 +81,7 @@ CONSTANTS
     CE0, CE1,       \* the effects C declares when z is "0", "1"
     AwaitP, AwaitC, \* the effect whose outcome the body awaits, or "none"
     UseReissue,     \* TRUE: a body that sees "e" failed declares "r"
+    RaiseUnknown,   \* the cases whose await passes on_unknown="raise"
     KeepOpen,       \* the cases whose done runs do not ask to end the case
     UseStep,        \* TRUE: P has step S
     NonIdem,        \* the effects and undos whose window is empty (NotIdempotent)
@@ -105,6 +117,10 @@ CONSTANTS
 \* "M2":  maintenance keeps the run a scope acceptance names
 \* "K":   the key is a lock: no effect is admissible while another blocks it
 \* "FK":  a failed effect keeps its key against every effect but its reissue
+\*        and the version an operator's resolution names
+\* "FR":  a failed effect yields its key to another version only on a resolution
+\*        that names that version
+\* "FRU": an unknown effect yields its key to no resolution
 \* "F1":  a failed effect yields its key to a validly declared reissue
 \* "F2":  a request after a clean refusal needs `admissible` like the first one
 \* "F3":  the attempt count is not read before an uncertain effect is sent again
@@ -121,11 +137,16 @@ CONSTANTS
 \* "E2":  that wait counts a parent only through a child that does not ask
 \* "E3":  every case that owns the target asks for the undo
 \* "E4":  a case asks by the latest run of a case that stands, not by a held declaration
-\* "E5":  no effect with an undo that an asking case owns is in flight or newer
 \* "E6":  every other asker of the target is decided
 \* "UK":  an `unknown` answer is not a refusal: the effect stays uncertain
 \* "UC":  an `unknown` answer with no attempt left ends the effect `unknown`
 \* "H9":  a body declares the reissue of an unknown effect only on the decision "reissue"
+\* "E7":  `ctx.undo()` waits while the case has an effect in flight
+\* "E8":  `ctx.undo()` waits while an unknown effect the case owns has no decision
+\* "AR":  a declaration of a compensated effect declares its next issue
+\* "R1":  the next issue is declared only once the effect is compensated
+\* "R2":  a case that declared the undo of an effect keeps declaring that effect
+\* "R3":  a failed or an unknown effect has no next issue without a reissue
 On(n) == n \notin Off
 
 VARIABLES
@@ -183,20 +204,28 @@ Count(n) == IF n < MaxAttempts THEN n + 1 ELSE n
 Final == {"confirmed", "failed", "unknown"}
 States == {"idle", "attempting"} \cup Final
 
-IdleInv == [st |-> "idle", v |-> "-", ss |-> "-", y |-> "-", oc |-> "-", d |-> "-", ul |-> <<>>, uo |-> "-"]
+IdleInv == [st |-> "idle", v |-> "-", ss |-> "-", y |-> "-", ai |-> "-", oc |-> "-", d |-> "-",
+            ro |-> "-", fl |-> {}, ul |-> <<>>, uo |-> "-"]
 \* The scopes of the Settler: the body of a run, and step S.
 Scopes == {"", "S"}
 
 ----------------------------------------------------------------------------
-\* The body, as functions of a run's snapshot. A run is [v, ss, y, oc, d] plus
-\* the flags `gone` (deleted by maintenance) and `late` (history). v is the
-\* value of the case's input key. ss is what `sealed:S` held: "absent", an
-\* output, or "none" without a step. y is the value of y read inside S, "none"
-\* when S did not execute. oc is the outcome read by the await, "-" when the
-\* body awaited nothing. d is the operator's decision on "e", "0" when there
-\* is none and "-" when the body did not read it. ul is what `undoable:`
-\* held, <<>> when the body did not read it. uo is the outcome of the undo
-\* the body awaited, "-" when it awaited none.
+\* The body, as functions of a run's snapshot. A run is the record of its
+\* reads plus the flags `gone` (deleted by maintenance) and `late` (history).
+\*   v   the value of the case's input key
+\*   ss  what `sealed:S` held: "absent", an output, or "none" without a step
+\*   y   the value of y read inside S, "none" when S did not execute
+\*   ai  the issue key of "e" for the case: "0", "1", or "-" when the body
+\*       does not declare "e"
+\*   oc  the outcome read by the await, "-" when the body awaited nothing
+\*   d   the operator's decision on the awaited effect, "0" when there is
+\*       none and "-" when `ctx.act` did not read it
+\*   ro  the outcome of the reissue that `ctx.act` declared on the decision
+\*       "reissue", "-" when it declared none
+\*   fl  what `ctx.undo()` found in flight, {} when it found nothing or was
+\*       not called
+\*   ul  what `undoable:` held, <<>> when the body did not read it
+\*   uo  the outcome of the undo the body awaited, "-" when it awaited none
 
 InKey(c) == IF c = "P" THEN "x" ELSE "z"
 HasStep(c) == UseStep /\ c = "P"
@@ -205,32 +234,48 @@ BodyEff(c, v) ==
     ELSE IF c = "P" THEN (IF v = "0" THEN PE0 ELSE PE1) ELSE (IF v = "0" THEN CE0 ELSE CE1)
 Aw(c) == IF c = "P" THEN AwaitP ELSE AwaitC
 Awaited(c, v) == IF Aw(c) \in BodyEff(c, v) THEN Aw(c) ELSE "none"
-\* The body reads the operator's decision when it sees "e" unknown.
-Asks(c, v, oc) == UseReissue /\ Awaited(c, v) = "e" /\ oc = "unknown"
+\* What the body declares and awaits under the issue it read for "e".
+Decl(c, r) ==
+    IF r.ai = "1" THEN (BodyEff(c, r.v) \ {"e"}) \cup {"r"} ELSE BodyEff(c, r.v)
+AwEff(c, r) == IF Awaited(c, r.v) = "e" /\ r.ai = "1" THEN "r" ELSE Awaited(c, r.v)
+\* The operator's decision on an effect. The model has one, for "e".
+Dec(e) == IF e = "e" THEN world["u"] ELSE "0"
+\* `ctx.act` reads the decision when it sees the awaited effect unknown.
+Asks(c, r) == AwEff(c, r) # "none" /\ r.oc = "unknown" /\ c \notin RaiseUnknown
+\* The run declares "r" as the reissue of "e": the body passes `reissue=` for
+\* a failed "e", or `ctx.act` applies the operator's decision "reissue".
 Reissues(c, r) ==
-    /\ UseReissue /\ Awaited(c, r.v) = "e"
-    /\ r.oc = "failed" \/ (r.oc = "unknown" /\ (r.d = "reissue" \/ ~On("H9")))
-\* The body calls `ctx.undo()`. It reads r.v, r.oc and r.d only.
-Undoes(c, r) ==
-    /\ c \in Saga /\ ~Reissues(c, r)
-    /\ r.v \in UndoVals \/ r.oc \in {"failed", "compensated"} \/ (r.oc = "unknown" /\ r.d = "abandon")
+    /\ AwEff(c, r) = "e" /\ "r" \in Effects
+    /\ \/ UseReissue /\ r.oc = "failed"
+       \/ Asks(c, r) /\ (r.d = "reissue" \/ ~On("H9"))
+\* The await raised an `EffectFailedError` that the body answers with no
+\* reissue: the failure path.
+Fails(c, r) ==
+    \/ r.oc = "compensated"
+    \/ r.oc = "failed" /\ ~Reissues(c, r)
+    \/ Asks(c, r) /\ (IF Reissues(c, r) THEN r.ro \in {"failed", "compensated"} ELSE r.d = "abandon")
+\* The body calls `ctx.undo()`.
+Undoes(c, r) == c \in Saga /\ (r.v \in UndoVals \/ Fails(c, r))
 
 Executed(c, r) == HasStep(c) /\ r.ss = "absent"
 Sout(c, r) == IF ~HasStep(c) THEN "none" ELSE IF r.ss = "absent" THEN r.y ELSE r.ss
 Status(c, r) ==
     IF Undoes(c, r)
-    THEN (IF r.ul = <<>> THEN "done" ELSE IF r.uo = "absent" THEN "pending" ELSE "failed")
+    THEN (IF r.fl # {} THEN "pending" ELSE IF r.ul = <<>> THEN "done"
+          ELSE IF r.uo = "absent" THEN "pending" ELSE "failed")
     ELSE IF r.oc \in {"-", "confirmed"} THEN "done"
     ELSE IF r.oc = "absent" THEN "pending"
-    ELSE IF Reissues(c, r) THEN "done"
-    ELSE IF r.oc = "unknown" /\ r.d = "0" THEN "pending"
-    ELSE IF r.oc = "unknown" /\ r.d = "done" THEN "done"
-    ELSE "failed"
+    ELSE IF Fails(c, r) \/ (r.oc = "unknown" /\ c \in RaiseUnknown) THEN "failed"
+    ELSE IF r.oc = "failed" THEN "done"
+    ELSE IF Reissues(c, r) THEN (IF r.ro = "confirmed" THEN "done" ELSE "pending")
+    ELSE IF r.d = "0" THEN "pending"
+    ELSE "done"
 \* The undo the run declares: of the newest effect `undoable:` listed.
 UndoNames(c, r) == IF Undoes(c, r) /\ r.ul # <<>> THEN {UndoOf(Head(r.ul))} ELSE {}
-\* The effects and the undo the run declares, and whether it declares the child.
-Names(c, r) ==
-    ((BodyEff(c, r.v) \cup (IF Reissues(c, r) THEN {"r"} ELSE {})) \cap Effects) \cup UndoNames(c, r)
+\* The effects the run declares, the undo it declares, and whether it
+\* declares the child.
+Fwd(c, r) == (Decl(c, r) \cup (IF Reissues(c, r) THEN {"r"} ELSE {})) \cap Effects
+Names(c, r) == Fwd(c, r) \cup UndoNames(c, r)
 Spawns(c, r) == c = "P" /\ r.v \in KidOn
 Ends(c, r) == Status(c, r) = "done" /\ c \notin KeepOpen
 
@@ -239,6 +284,18 @@ Ends(c, r) == Status(c, r) = "done" /\ c \notin KeepOpen
 Compensated(a) == a \in Effects \cap HasUndo /\ st[UndoOf(a)] = "confirmed"
 State(a) == IF Compensated(a) THEN "compensated" ELSE st[a]
 Outcome(e) == IF State(e) \in Final \cup {"compensated"} THEN State(e) ELSE "absent"
+
+\* The issue key of "e" for a case: "1" once "e" is compensated, unless the
+\* case itself declared the undo of "e". `Released` is the rule.
+Released(c) == Compensated("e") /\ <<UndoOf("e"), c>> \notin decl
+Issue(c) ==
+    IF ~On("AR") \/ {"e", "r"} \ Effects # {} THEN "0"
+    ELSE IF \/ Released(c)
+            \/ ~On("R1") /\ "e" \in HasUndo /\ st[UndoOf("e")] = "attempting"
+            \/ ~On("R2") /\ Compensated("e")
+            \/ ~On("R3") /\ st["e"] \in {"failed", "unknown"}
+         THEN "1" ELSE "0"
+TrueIssue(c) == IF {"e", "r"} \subseteq Effects /\ Released(c) THEN "1" ELSE "0"
 
 ----------------------------------------------------------------------------
 \* The derived relations of MODEL.md.
@@ -254,15 +311,17 @@ Top(c) ==
 SSealRun == IF UseStep /\ sseal # 0 /\ ~runs["P"][sseal].gone THEN sseal ELSE 0
 SSealOut == IF SSealRun = 0 THEN "-" ELSE runs["P"][SSealRun].y
 
-\* A read of run i, other than its reads of `undoable:` and of an undo's
-\* outcome, differs from the key's current value. A read made in a sealed
+\* A read of run i, other than the reads of its `ctx.undo()`, differs from
+\* the key's current value. A read made in a sealed
 \* scope does not count, except the absent read of the scope's own seal by a
 \* run the seal does not name (B1).
 ChangedIn(c, i) ==
     LET l == runs[c][i]
     IN  \/ l.v # world[InKey(c)]
-        \/ l.oc # "-" /\ l.oc # Outcome(Awaited(c, l.v))
-        \/ l.d # "-" /\ l.d # world["u"]
+        \/ l.ai # "-" /\ l.ai # Issue(c)
+        \/ l.oc # "-" /\ l.oc # Outcome(AwEff(c, l))
+        \/ l.d # "-" /\ l.d # Dec(AwEff(c, l))
+        \/ l.ro # "-" /\ l.ro # Outcome("r")
         \/ Executed(c, l) /\ SSealRun = 0 /\ l.y # world["y"]
         \/ On("B1") /\ Executed(c, l) /\ SSealRun \notin {0, i}
 
@@ -299,11 +358,26 @@ Rev(q) == [i \in 1..Len(q) |-> q[Len(q) + 1 - i]]
 Undoable(c) ==
     SelectSeq(Rev(conf), LAMBDA e : e \in HasUndo /\ State(e) = "confirmed" /\ e \in Owned(c))
 
+\* What `ctx.undo()` of run r waits for. An effect the case owns that is
+\* `attempting` may confirm. An idle effect that the run names may be
+\* attempted for it. An effect the case owns that is `unknown` waits for an
+\* operator's decision. An idle effect that only an earlier owning run named
+\* is held: it is not attempted for this case, and an acceptance of this run
+\* withdraws it. `InFlight` is the rule.
+InFlight(c, r) ==
+    {e \in (Owned(c) \cap Effects) \cup Fwd(c, r) :
+        \/ st[e] = "attempting"
+        \/ st[e] = "idle" /\ e \in Fwd(c, r)
+        \/ st[e] = "unknown" /\ Dec(e) = "0"}
+WaitFor(c, r) ==
+    IF ~On("E7") THEN {} ELSE {e \in InFlight(c, r) : On("E8") \/ st[e] # "unknown"}
+
 \* A read of run i differs from the key's current value.
 Changed(c, i) ==
     LET l == runs[c][i]
     IN  \/ ChangedIn(c, i)
-        \/ Undoes(c, l) /\ l.ul # Undoable(c)
+        \/ Undoes(c, l) /\ l.fl # WaitFor(c, l)
+        \/ Undoes(c, l) /\ l.fl = {} /\ l.ul # Undoable(c)
         \/ l.uo # "-" /\ l.uo # Outcome(UndoOf(Head(l.ul)))
 
 \* rollback: a live read of the latest run differs from the key's current
@@ -350,12 +424,18 @@ Conflict(e) ==
 
 \* The key is a lock that an effect takes with an `attempting` row and gives
 \* back with a `retryable` row. A final state keeps it, `compensated` frees
-\* it. A failed or an unknown effect f yields it to its reissue e, and to no
-\* other effect, while a valid run declares the reissue (F1, F8, F10). For an
-\* unknown effect that run read the operator's decision.
+\* it. A failed or an unknown effect f yields it to its reissue e while a
+\* valid run declares the reissue (F1, F8, F10). For an unknown effect that
+\* run read the operator's decision. A failed effect also yields it to the
+\* version an operator's resolution of the key names. An unknown effect
+\* yields to its reissue alone.
 Reissued(f) == \E r \in Effects : ReissueOf(r) = f /\ ValidDecl(r)
 GaveUp(f) == (st[f] = "failed" /\ On("F1")) \/ (st[f] = "unknown" /\ On("F8"))
-Yields(f, e) == GaveUp(f) /\ Reissued(f) /\ (On("F10") => ReissueOf(e) = f)
+Chosen(e) == res[KeyOf(e)] = e
+Yields(f, e) ==
+    \/ GaveUp(f) /\ Reissued(f) /\ (On("F10") => ReissueOf(e) = f)
+    \/ st[f] = "failed" /\ (IF On("FR") THEN Chosen(e) ELSE ~Conflict(e))
+    \/ st[f] = "unknown" /\ ~On("FRU") /\ Chosen(e)
 Holds(f) == State(f) \notin {"idle", "compensated"} /\ (On("FK") \/ st[f] # "failed")
 Blocks(f, e) == f # e /\ KeyOf(f) = KeyOf(e) /\ Holds(f) /\ ~Yields(f, e)
 KeyFree(e) == On("K") => \A f \in All : ~Blocks(f, e)
@@ -417,12 +497,14 @@ AskedReady(e, X, wait, order) ==
 AsksUndo(c, e) ==
     IF On("E4") THEN Commits(c) /\ UndoOf(e) \in Names(c, LRun(c)) ELSE UndoOf(e) \in Owned(c)
 \* An effect may be undone at the request of its owners: it is confirmed,
-\* every case that owns it asks for the undo, every other asker is decided,
-\* and it is next in the undo order of the cases that ask.
+\* every case that owns it asks for the undo, and every other asker is
+\* decided. The order is in the reads of `ctx.undo()`: a run that asks stands
+\* only while nothing its case owns is in flight and the target is the newest
+\* entry of `undoable:`.
 AskedUndo(e) ==
     LET X == {c \in Cases : AsksUndo(c, e)}
     IN  /\ On("E0")
-        /\ AskedReady(e, X, FALSE, On("E5"))
+        /\ AskedReady(e, X, FALSE, FALSE)
         /\ On("E3") => \A c \in Cases : e \in Owned(c) => c \in X
         /\ On("E6") =>
               \A c \in AskedWaited(e, IF On("E1") THEN X ELSE {}, ~On("E2")) : Live(c) => Decided(c)
@@ -461,10 +543,13 @@ Stale(c, i) == i \in Kept(c) \ OwningRuns(c) /\ (On("M2") => ~(c = "P" /\ i = ss
 \* Every read the run made matches now, and its step output is the sealed one.
 Current(c, r) ==
     /\ r.v = world[InKey(c)]
-    /\ r.oc = "-" \/ r.oc = Outcome(Awaited(c, r.v))
-    /\ r.d = "-" \/ r.d = world["u"]
+    /\ r.ai = "-" \/ r.ai = TrueIssue(c)
+    /\ r.oc = "-" \/ r.oc = Outcome(AwEff(c, r))
+    /\ r.d = "-" \/ r.d = Dec(AwEff(c, r))
+    /\ r.ro = "-" \/ r.ro = Outcome("r")
     /\ HasStep(c) => IF SSealRun # 0 THEN Sout(c, r) = SSealOut ELSE r.y = world["y"]
-    /\ Undoes(c, r) => r.ul = Undoable(c)
+    /\ Undoes(c, r) => r.fl = InFlight(c, r)
+    /\ (Undoes(c, r) /\ r.fl = {}) => r.ul = Undoable(c)
     /\ r.uo = "-" \/ r.uo = Outcome(UndoOf(Head(r.ul)))
 ValidNow(c) ==
     /\ Top(c) # 0 /\ ~Finished(c) /\ Live(c) /\ Settled(c)
@@ -498,7 +583,8 @@ OutOfOrder(e) ==
 \* no standing run wants it, its key is contested, another effect of its key
 \* is between two attempts and still valid and unconflicted, another effect
 \* of its key is `unknown` and no operator chose this one as its reissue, or
-\* another effect of its key is `failed` and this one is not its reissue.
+\* another effect of its key is `failed` and this one is neither its reissue
+\* nor the version an operator's resolution names.
 Breaks(a) ==
     IF a \in Undos
     THEN (IF UndoQuiet(Target(a)) THEN {} ELSE {"undoUndecided"})
@@ -516,7 +602,8 @@ Breaks(a) ==
                     /\ ~(ReissueOf(a) = f /\ world["u"] = "reissue")
                THEN {"unchosen"} ELSE {})
          \cup (IF \E f \in Effects \ {a} :
-                    KeyOf(f) = KeyOf(a) /\ st[f] = "failed" /\ ReissueOf(a) # f
+                    /\ KeyOf(f) = KeyOf(a) /\ st[f] = "failed"
+                    /\ ReissueOf(a) # f /\ res[KeyOf(a)] # a
                THEN {"failedKey"} ELSE {})
 
 ----------------------------------------------------------------------------
@@ -574,6 +661,7 @@ Expire(e) ==
 Decide(ch) ==
     /\ MaxPermits > 0 /\ world["u"] = "0"
     /\ "e" \in Effects /\ st["e"] = "unknown"
+    /\ ch = "reissue" => "r" \in Effects
     /\ world' = [world EXCEPT !["u"] = ch]
     /\ UNCHANGED <<durable, outbox, res, up, memory, applied, sent, dirty, bad, counts>>
     /\ Hist
@@ -616,17 +704,20 @@ Start ==
 Begin(c) ==
     /\ up /\ inv[c].st = "idle" /\ Len(runs[c]) < MaxRuns
     /\ Due(c) \/ (StaleDispatch /\ Live(c) /\ ~Finished(c))
-    /\ LET v == world[InKey(c)]
-           ss == IF ~HasStep(c) THEN "none" ELSE IF SSealRun # 0 THEN SSealOut ELSE "absent"
-           aw == Awaited(c, v)
-           oc == IF aw = "none" THEN "-" ELSE Outcome(aw)
-           d == IF Asks(c, v, oc) THEN world["u"] ELSE "-"
-           ul == IF Undoes(c, [v |-> v, oc |-> oc, d |-> d]) THEN Undoable(c) ELSE <<>>
-       IN  inv' = [inv EXCEPT ![c] =
-                      [st |-> "run", v |-> v, ss |-> ss,
-                       y |-> IF ss = "absent" THEN world["y"] ELSE "none",
-                       oc |-> oc, d |-> d, ul |-> ul,
-                       uo |-> IF ul = <<>> THEN "-" ELSE Outcome(UndoOf(Head(ul)))]]
+    \* Each read is bound to its value by a quantifier over a set of one.
+    /\ \E v \in {world[InKey(c)]} :
+       \E ss \in {IF ~HasStep(c) THEN "none" ELSE IF SSealRun # 0 THEN SSealOut ELSE "absent"} :
+       \E r0 \in {[IdleInv EXCEPT !.st = "run", !.v = v, !.ss = ss,
+                                   !.y = IF ss = "absent" THEN world["y"] ELSE "none",
+                                   !.ai = IF "e" \in BodyEff(c, v) THEN Issue(c) ELSE "-"]} :
+       \E r1 \in {[r0 EXCEPT !.oc = IF AwEff(c, r0) = "none" THEN "-" ELSE Outcome(AwEff(c, r0))]} :
+       \E r2 \in {[r1 EXCEPT !.d = IF Asks(c, r1) THEN Dec(AwEff(c, r1)) ELSE "-"]} :
+       \E r3 \in {[r2 EXCEPT !.ro = IF Asks(c, r2) /\ Reissues(c, r2) THEN Outcome("r") ELSE "-"]} :
+       \E r4 \in {[r3 EXCEPT !.fl = IF Undoes(c, r3) THEN WaitFor(c, r3) ELSE {}]} :
+       \E ul \in {IF Undoes(c, r4) /\ r4.fl = {} THEN Undoable(c) ELSE <<>>} :
+           inv' = [inv EXCEPT ![c] =
+                      [r4 EXCEPT !.ul = ul,
+                                 !.uo = IF ul = <<>> THEN "-" ELSE Outcome(UndoOf(Head(ul)))]]
     /\ UNCHANGED <<world, durable, outbox, res, up, slr, fresh, applied, sent, dirty,
                    bad, counts>>
     /\ Hist
@@ -638,8 +729,9 @@ Begin(c) ==
 Record(c) ==
     /\ up /\ inv[c].st = "run"
     /\ LET t == inv[c]
-           r == [v |-> t.v, ss |-> t.ss, y |-> t.y, oc |-> t.oc, d |-> t.d,
-                 ul |-> t.ul, uo |-> t.uo, gone |-> FALSE, late |-> FALSE]
+           r == [v |-> t.v, ss |-> t.ss, y |-> t.y, ai |-> t.ai, oc |-> t.oc, d |-> t.d,
+                 ro |-> t.ro, fl |-> t.fl, ul |-> t.ul, uo |-> t.uo,
+                 gone |-> FALSE, late |-> FALSE]
            late == Finished(c) \/ (HasStep(c) /\ SSealRun # 0 /\ Sout(c, r) # SSealOut)
        IN  /\ runs' = [runs EXCEPT ![c] = Append(@, [r EXCEPT !.late = late])]
            /\ decl' = decl \cup {<<e, c>> : e \in Names(c, r)}
@@ -945,7 +1037,8 @@ UnknownReissueIsChosen == "unchosen" \notin bad
 RetryableIsRetried == "earlyFail" \notin bad
 
 \* G15. A request starts for an effect while another effect of its key is
-\* `failed` only if it is the reissue of that effect.
+\* `failed` only if it is the reissue of that effect, or the version an
+\* operator's resolution of the key names.
 FailedKeepsKey == "failedKey" \notin bad
 
 \* G16. An `unknown` answer with no attempt left ends the effect `unknown`.
@@ -964,6 +1057,25 @@ UndoNewestFirst == "undoOrder" \notin bad
 UndoOnlyConfirmed ==
     /\ \A u \in Undos : (st[u] # "idle" \/ natt[u] > 0) => st[Target(u)] = "confirmed"
     /\ \A e \in Effects : Compensated(e) => st[e] = "confirmed" /\ applied[UndoOf(e)] >= 1
+
+\* U3. `ctx.undo()` leaves nothing in flight. A case that an accepted run
+\* ended or decided by returning from `ctx.undo()` owns no effect that is idle
+\* or `attempting`, no `unknown` effect without an operator's decision, and no
+\* `confirmed` effect with a declared undo.
+SagaLeavesNothing ==
+    \A c \in Cases :
+        ((Finished(c) \/ Decided(c)) /\ Undoes(c, runs[c][Base(c)])) =>
+            \A e \in Owned(c) \cap Effects :
+                /\ st[e] \in Final
+                /\ st[e] = "unknown" => Dec(e) # "0"
+                /\ e \in HasUndo => State(e) # "confirmed"
+
+\* A1. The next issue is declared in place of an effect only by a run that
+\* read the effect compensated, so a run recorded after the undo confirmed,
+\* and only for a case that did not declare that undo.
+IssueAfterUndo ==
+    \A c \in Cases : \A i \in Kept(c) :
+        runs[c][i].ai = "1" => Compensated("e") /\ <<UndoOf("e"), c>> \notin decl
 
 \* M1. Maintenance is invisible: deleting a stale run changes no derived relation.
 Derived ==
@@ -984,7 +1096,9 @@ Entitled(e) ==
     /\ \E c \in Cases : Stands(c) /\ e \in Names(c, LRun(c))
     /\ ~Conflict(e) /\ st[e] = "idle"
     /\ \A f \in Effects \ {e} : KeyOf(f) = KeyOf(e) =>
-          State(f) \in {"idle", "compensated"} \/ (st[f] \in {"failed", "unknown"} /\ ReissueOf(e) = f)
+          \/ State(f) \in {"idle", "compensated"}
+          \/ st[f] \in {"failed", "unknown"} /\ ReissueOf(e) = f
+          \/ st[f] = "failed" /\ res[KeyOf(e)] = e
 
 \* The runtime has nothing left to do.
 Stable ==
@@ -1015,7 +1129,8 @@ DoneIsDecided ==
 Settles == \A a \in All : <>[](st[a] # "attempting" /\ ~(natt[a] > 0 /\ Admissible(a)))
 
 \* L5. An effect that is wanted, uncontested and whose key is free, or held
-\* only by the failed or unknown effect it reissues, is admitted.
+\* only by the failed or unknown effect it reissues, or by a failed effect
+\* while an operator's resolution names this one, is admitted.
 EntitledIsAdmitted == \A e \in Effects : <>[]~Entitled(e)
 
 \* L6. An orphan with an undo whose askers are decided is compensated, unless
@@ -1036,6 +1151,22 @@ AskedEntitled(e) ==
 SagaEnds ==
     \A e \in Effects \cap HasUndo :
         <>[]~(AskedEntitled(e) /\ st[UndoOf(e)] \in {"idle", "attempting"})
+
+\* L8. `ctx.undo()` does not wait for good on effects in flight alone: a
+\* case does not stay on a run that waits only for effects that are
+\* `attempting`, or idle and entitled.
+UndoWaitEnds ==
+    \A c \in Cases :
+        <>[]~(/\ Stands(c) /\ Undoes(c, LRun(c)) /\ LRun(c).fl # {}
+              /\ \A e \in LRun(c).fl : st[e] = "attempting" \/ Entitled(e))
+
+\* L9. A declaration of a compensated effect gets the next issue: a case
+\* that did not declare the undo does not stay on a run that names the
+\* compensated effect. With L5 the next issue is then attempted.
+UndoneIsReissued ==
+    \A c \in Cases :
+        <>[]~(/\ Live(c) /\ ~Finished(c) /\ RunsLeft(c) /\ Top(c) # 0
+              /\ runs[c][Top(c)].ai = "0" /\ TrueIssue(c) = "1")
 
 ----------------------------------------------------------------------------
 \* Witnesses. Each is the negation of a behavior the model must be able to
@@ -1103,7 +1234,8 @@ W_SagaEnded ==
 W_SagaSealed ==
     \A c \in Cases : ~(Finished(c) /\ Undoes(c, LRun(c)) /\ \E e \in Owned(c) : Compensated(e))
 \* An asked undo waits: another case owns its target, another asker is
-\* undecided, or a newer effect of the asking case is in flight.
+\* undecided, or an effect of the asking case went in flight after the run
+\* that asked read what was in flight.
 W_AskedHeldByOwner ==
     \A e \in Effects \cap HasUndo :
         ~(st[UndoOf(e)] = "idle" /\ AskedReady(e, StandAsks(e), TRUE, TRUE)
@@ -1114,9 +1246,10 @@ W_AskedWaits ==
           /\ (\A c \in Cases : e \in Owned(c) => c \in StandAsks(e))
           /\ ~AskedReady(e, StandAsks(e), TRUE, TRUE))
 W_AskedOrderWaits ==
-    \A e \in Effects \cap HasUndo :
-        ~(st[UndoOf(e)] = "idle" /\ AskedReady(e, StandAsks(e), TRUE, FALSE)
-          /\ ~AskedOrder(e, StandAsks(e)))
+    \A e \in Effects \cap HasUndo : \A c \in Cases :
+        ~(/\ st[UndoOf(e)] = "idle" /\ State(e) = "confirmed" /\ Top(c) # 0
+          /\ UndoOf(e) \in Names(c, runs[c][Top(c)])
+          /\ \E n \in Owned(c) \cap Effects : st[n] = "attempting")
 \* An idle asked undo stops being admissible before its first request.
 W_AskedWithdrawn ==
     [][\A u \in Undos : ~(natt[u] = 0 /\ AskedUndo(Target(u)) /\ st[u] = "idle"
@@ -1143,4 +1276,62 @@ W_DecidedDone ==
 W_DecidedAbandon ==
     \A c \in Cases : ~(Latest(c) # 0 /\ ~RolledBack(c) /\ LRun(c).oc = "unknown"
                         /\ LRun(c).d = "abandon" /\ Status(c, LRun(c)) = "failed")
+\* `ctx.act` declared the reissue on the decision and waits for its outcome.
+W_ReissueAwaited ==
+    \A c \in Cases : ~(Stands(c) /\ LRun(c).d = "reissue" /\ LRun(c).ro = "absent")
+\* A case finished by a run whose `ctx.act` returned the reissue's result.
+W_ReissueReturned ==
+    \A c \in Cases : ~((Finished(c) \/ Decided(c)) /\ LRun(c).d = "reissue" /\ LRun(c).ro = "confirmed")
+\* The reissue ended `unknown`, and the run waits again.
+W_ReissueWaitsAgain ==
+    \A c \in Cases : ~(Stands(c) /\ LRun(c).d = "reissue" /\ LRun(c).ro = "unknown"
+                        /\ Status(c, LRun(c)) = "pending")
+\* on_unknown="raise": a run failed on an `unknown` effect with no read of
+\* the decision.
+W_RaisedUnknown ==
+    \A c \in Cases : ~(Latest(c) # 0 /\ ~RolledBack(c) /\ LRun(c).oc = "unknown"
+                        /\ LRun(c).d = "-" /\ Status(c, LRun(c)) = "failed")
+\* A failed effect yields its key to the version a resolution names.
+W_FailedHandedOn ==
+    [][\A e, f \in Effects :
+          ~(/\ f # e /\ KeyOf(f) = KeyOf(e) /\ st[f] = "failed" /\ ReissueOf(e) # f
+            /\ res[KeyOf(e)] = e /\ st[e] = "idle" /\ st'[e] = "attempting")]_vars
+\* `ctx.undo()` waits for an effect in flight.
+W_UndoWaitsFlight ==
+    \A c \in Cases : ~(Stands(c) /\ Undoes(c, LRun(c))
+                        /\ \E e \in LRun(c).fl : st[e] \in {"idle", "attempting"})
+\* `ctx.undo()` waits for an operator's decision on an `unknown` effect.
+W_UndoWaitsDecision ==
+    \A c \in Cases : ~(Stands(c) /\ Undoes(c, LRun(c)) /\ \E e \in LRun(c).fl : st[e] = "unknown")
+\* A saga ended after the decision, with the `unknown` effect left in place.
+W_UndoAfterDecision ==
+    \A c \in Cases : ~((Finished(c) \/ Decided(c)) /\ Undoes(c, LRun(c))
+                        /\ \E e \in Owned(c) \cap Effects : st[e] = "unknown")
+\* An effect that was in flight when `ctx.undo()` was called is compensated
+\* when the saga ends.
+W_LateEffectUndone ==
+    \A c \in Cases :
+        ~(/\ (Finished(c) \/ Decided(c)) /\ Undoes(c, LRun(c))
+          /\ \E i \in 1..Len(runs[c]) : \E e \in runs[c][i].fl : Compensated(e))
+\* The next issue. Recall, lift, recall again: the next issue is confirmed
+\* for a run that declared it in place of the compensated effect.
+W_RecallAgain ==
+    \A c \in Cases : ~(Stands(c) /\ LRun(c).ai = "1" /\ Compensated("e") /\ st["r"] = "confirmed")
+\* The undo confirmed under a run that had declared the effect again: the
+\* issue key of that run changed.
+W_IssueTurned ==
+    \A c \in Cases : ~(Top(c) # 0 /\ runs[c][Top(c)].ai = "0" /\ TrueIssue(c) = "1"
+                        /\ st["e"] = "confirmed")
+\* A next issue that was declared and withdrawn before its first request.
+W_IssueDropped ==
+    \A c \in Cases : ~("r" \in Effects /\ <<"r", c>> \in decl /\ natt["r"] = 0
+                        /\ Decided(c) /\ "r" \notin Owned(c) /\ Compensated("e"))
+\* A case that declared the undo of an effect declares the effect again and
+\* gets no next issue.
+W_OwnUndoKeeps ==
+    \A c \in Cases : ~(/\ {"e", "r"} \subseteq Effects /\ Top(c) # 0 /\ runs[c][Top(c)].ai = "0"
+                        /\ Compensated("e") /\ <<UndoOf("e"), c>> \in decl
+                        /\ Current(c, runs[c][Top(c)]))
+\* A second issue that is compensated in its turn.
+W_IssueUndone == ~("r" \in Effects /\ Compensated("r"))
 =============================================================================

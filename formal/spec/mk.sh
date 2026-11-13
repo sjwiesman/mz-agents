@@ -11,9 +11,9 @@ SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldCommit 
 AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive RetryKeepsKey OneWritePerKey
 OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
 UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest
-NoUnaskedUndo UnknownIsCounted"
+NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo"
 ACTION="SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
-LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds"
+LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds UndoWaitEnds UndoneIsReissued"
 
 cfg() {
     name=$1; spec=$2; over=$3; props=$4
@@ -21,7 +21,7 @@ cfg() {
         echo "SPECIFICATION $spec"
         echo "CONSTANTS"
         for d in 'Effects = {"f", "e"}' 'PE0 = {}' 'PE1 = {}' 'KidOn = {}' 'CE0 = {}' 'CE1 = {}' 'AwaitP = "none"' \
-                 'AwaitC = "none"' 'UseReissue = FALSE' 'KeepOpen = {}' 'UseStep = FALSE' \
+                 'AwaitC = "none"' 'UseReissue = FALSE' 'RaiseUnknown = {}' 'KeepOpen = {}' 'UseStep = FALSE' \
                  'NonIdem = {"f"}' 'HasUndo = {"f", "e", "e2"}' 'FlipKeys = {}' \
                  'StaleDispatch = FALSE' 'MaxFlips = 2' 'MaxRuns = 3' 'MaxCrashes = 1' \
                  'MaxAttempts = 2' 'MaxLost = 1' 'MaxUndoFails = 0' 'MaxResolves = 0' 'MaxPermits = 0' \
@@ -95,6 +95,7 @@ PE1 = {"f"}
 KidOn = {"1"}
 CE0 = {"e2"}
 AwaitP = "f"
+RaiseUnknown = {"P"}
 KeepOpen = {"P"}
 FlipKeys = {"x", "z"}'
 
@@ -152,6 +153,30 @@ KeepOpen = {"P", "C"}
 NonIdem = {}
 FlipKeys = {"x", "z"}'
 
+# The saga declares "e" and "e2" and awaits "e2". When "e2" fails it calls
+# `ctx.undo()`, which undoes a confirmed "e" and waits for an operator's
+# decision on an `unknown` "e". "r" is the next issue of "e".
+SAGADECIDE='Effects = {"e", "e2", "r"}
+KidOn = {"0", "1"}
+CE0 = {"e", "e2"}
+AwaitC = "e2"
+Saga = {"C"}
+UndoVals = {"1"}
+KeepOpen = {"P"}
+NonIdem = {"e"}
+FlipKeys = {"z"}
+MaxFlips = 1
+MaxPermits = 1'
+
+# Recall, lift, recall again. The root declares "e" while x is 0 and stays
+# open. "r" is the next issue of "e".
+RECALL='Effects = {"e", "r"}
+PE0 = {"e"}
+KeepOpen = {"P"}
+NonIdem = {}
+HasUndo = {"e", "r"}
+FlipKeys = {"x"}'
+
 # Every property, safety and liveness, per scenario.
 cfg Tree LiveSpec "$TREE
 MaxUndoFails = 1"
@@ -182,6 +207,25 @@ MaxFlips = 3
 MaxCrashes = 0
 MaxLost = 0
 MaxUndoFails = 1"
+
+cfg SagaDecide LiveSpec "$SAGADECIDE"
+# The saga with a crash, a lost response and an `unknown` answer, with one
+# input change and four runs: small enough for the liveness properties.
+cfg SagaLive LiveSpec "$SAGA
+MaxFlips = 1
+MaxRuns = 4
+MaxUndoFails = 1"
+# The next issue of a compensated effect, declared and not awaited.
+cfg Recall LiveSpec "$RECALL
+MaxFlips = 3
+MaxRuns = 4"
+# The same with a body that awaits the effect and reissues it when it fails.
+cfg RecallAwait LiveSpec "$RECALL
+AwaitP = \"e\"
+UseReissue = TRUE
+NonIdem = {\"e\"}
+MaxRuns = 4
+MaxPermits = 1"
 
 # Safety only.
 # The saga with a crash, a lost response and an `unknown` answer.
@@ -265,6 +309,13 @@ cfg Mut_K Spec "$TREE
 Off = {\"K\"}" "KeyExclusive OneWritePerKey"
 cfg Mut_FK Spec "$TREE
 Off = {\"FK\"}" "FailedKeepsKey"
+# A failed effect yields its key to a version with no resolution that names it.
+cfg Mut_FR Spec "$TREE
+MaxResolves = 1
+Off = {\"FR\"}" "FailedKeepsKey"
+# A resolution opens the key of an unknown effect.
+cfg Mut_FRU Spec "$REISSUE
+Off = {\"FRU\"}" "UnknownReissueIsChosen"
 cfg Mut_U Spec "$TREE
 Off = {\"U\"}" "OutcomeTruth"
 cfg Mut_W Spec "$TREE
@@ -325,8 +376,6 @@ cfg Mut_E3 Spec "$SAGA
 Off = {\"E3\"}" "NoUnaskedUndo"
 cfg Mut_E4 Spec "$SAGA
 Off = {\"E4\"}" "NoUnaskedUndo"
-cfg Mut_E5 Spec "$SAGA
-Off = {\"E5\"}" "UndoNewestFirst"
 cfg Mut_E6 Spec "$SAGAROOT
 MaxFlips = 3
 Off = {\"E6\"}" "NoUndoWhileUndecided"
@@ -339,4 +388,23 @@ Off = {\"UC\"}" "UnknownIsCounted"
 cfg Mut_H9 Spec "$AWAIT
 MaxFlips = 0
 Off = {\"H9\"}" "UnknownReissueIsChosen"
+# `ctx.undo()` and the effects in flight.
+cfg Mut_E7 Spec "$SAGA
+MaxCrashes = 0
+MaxLost = 0
+Off = {\"E7\"}" "SagaLeavesNothing"
+cfg Mut_E8 Spec "$SAGADECIDE
+Off = {\"E8\"}" "SagaLeavesNothing"
+# The next issue of a compensated effect.
+cfg Mut_R0 LiveSpec "$RECALL
+MaxRuns = 4
+MaxCrashes = 0
+MaxLost = 0
+Off = {\"AR\"}" "UndoneIsReissued"
+cfg Mut_R1 Spec "$RECALL
+Off = {\"R1\"}" "IssueAfterUndo"
+cfg Mut_R2 Spec "$SAGADECIDE
+Off = {\"R2\"}" "IssueAfterUndo"
+cfg Mut_R3 Spec "$RECALL
+Off = {\"R3\"}" "IssueAfterUndo"
 exit 0
