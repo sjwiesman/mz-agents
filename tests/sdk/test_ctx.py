@@ -58,7 +58,8 @@ from mz_agents.sdk import (
     tool,
     view,
 )
-from mz_agents.sdk.ctx import model_request, step_scope
+from mz_agents.sdk._replay import step_scope
+from mz_agents.sdk.ctx import model_request
 from mz_agents.sdk.invoke import handle_invoke, run_act
 
 T0 = 1_793_905_200_000
@@ -1485,3 +1486,38 @@ def test_step_identity_ignores_defaults() -> None:
     assert step_scope(ship, [ShipV1(order_id="o1", to=Address(city="Oslo"))]) == step_scope(
         ship, [ShipV2(order_id="o1", to=Address(city="Oslo"))]
     )
+
+
+def test_all_learns_unknown_keys_before_waiting_or_reporting_errors() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.all(ctx.model("fails"), ctx.model("waits"), ctx.model("unknown"))
+
+    ep = build(root)
+    failed, waiting, unknown = invoke(ep).missing
+    values = {failed: {"error": "model failed", "result": None}}
+    res = invoke(ep, values=values, absent=[waiting])
+    assert res.status == "needs" and res.missing == [unknown]
+
+    res = invoke(ep, values=values, absent=[waiting, unknown])
+    assert res.status == "pending"
+    assert res.suspended_on == [waiting, unknown]
+
+    values.update({waiting: {"result": "ready"}, unknown: {"result": "ready"}})
+    res = invoke(ep, values=values)
+    assert res.status == "failed" and res.error.type == "ModelError"
+    assert res.calls == []
+
+
+def test_first_learns_an_earlier_unknown_wait_before_accepting_a_later_answer() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.first(ctx.model("earlier"), ctx.model("later"), name="pick")
+
+    ep = build(root)
+    seal = sealed_key("w", "c1", "first:pick")
+    earlier, later = invoke(ep, absent=[seal]).missing
+    res = invoke(ep, values={later: {"result": "later"}}, absent=[seal])
+    assert res.status == "needs" and res.missing == [earlier]
+    assert res.scopes_done == []
+
+    res = invoke(ep, values={later: {"result": "later"}}, absent=[seal, earlier])
+    assert res.status == "done" and res.output == [1, "later"]

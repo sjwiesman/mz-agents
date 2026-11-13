@@ -13,11 +13,12 @@ secret when one is set.
 from __future__ import annotations
 
 import hmac
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Awaitable, Callable, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -90,12 +91,15 @@ class Endpoint:
         )
         if unserved:
             raise UsageError(f"undo actions are not served: {unserved}; pass them in actions=")
-        self.check_workflows = [c for a in self.actions for c in check_workflows(a)]
-        self.check_workflows += undo_workflows([self._actions[n] for n in dict.fromkeys(a.name for a in self.actions)])
-        self.check_workflows += [h for w in self.workflows for h in handler_workflows(w, self._actions)]
-        served = [*self.workflows, *self.check_workflows]
+        checks = [c for a in self.actions for c in check_workflows(a)]
+        unique_actions = [self._actions[name] for name in dict.fromkeys(a.name for a in self.actions)]
+        undos = undo_workflows(unique_actions)
+        handlers = [h for w in self.workflows for h in handler_workflows(w, self._actions)]
+        self.virtual_workflows = [*checks, *undos, *handlers]
+        served = [*self.workflows, *self.virtual_workflows]
         self._workflows = {w.name: w for w in reversed(served)}
-        clash = sorted({w.name for w in served if sum(v.name == w.name for v in served) > 1})
+        counts = Counter(w.name for w in served)
+        clash = sorted(name for name, count in counts.items() if count > 1)
         if clash:
             raise UsageError(f"workflow names {clash} are declared twice")
         self.code_version = code_version
@@ -137,7 +141,7 @@ class Endpoint:
                 code_version=self.code_version,
                 workflows=[
                     w.decl(actions=self.actions, tools=self.tools, children=self.children_of(w))
-                    for w in [*self.workflows, *self.check_workflows]
+                    for w in [*self.workflows, *self.virtual_workflows]
                 ],
                 views=self.relations,
                 actions=[a.decl() for a in self.actions],
@@ -154,71 +158,77 @@ def _error(status: int, type_: str, message: str = "", **extra: Any) -> JSONResp
     return JSONResponse({"error": {"type": type_, "message": message, **extra}}, status_code=status)
 
 
-def _text(model: Any) -> str:
+def _text(model: BaseModel) -> str:
     # Python mode keeps Decimals, which wire.dumps writes as exact numbers.
     return wire.dumps(model.model_dump(by_alias=True))
 
 
-def build_app(endpoint: Endpoint) -> Starlette:
-    def gate(request: Request) -> JSONResponse | None:
-        if request.headers.get(PROTOCOL_HEADER) not in {str(v) for v in SUPPORTED_VERSIONS}:
-            return _error(
-                426,
-                "protocol_version",
-                f"send {PROTOCOL_HEADER}: {PROTOCOL_VERSION}",
-                supported=list(SUPPORTED_VERSIONS),
-            )
-        if endpoint.secret is not None:
-            given = request.headers.get("authorization", "")
-            if not hmac.compare_digest(given, f"Bearer {endpoint.secret}"):
-                return _error(401, "unauthorized")
-        return None
+def _gate(endpoint: Endpoint, request: Request) -> JSONResponse | None:
+    if request.headers.get(PROTOCOL_HEADER) not in {str(v) for v in SUPPORTED_VERSIONS}:
+        return _error(
+            426,
+            "protocol_version",
+            f"send {PROTOCOL_HEADER}: {PROTOCOL_VERSION}",
+            supported=list(SUPPORTED_VERSIONS),
+        )
+    if endpoint.secret is not None:
+        given = request.headers.get("authorization", "")
+        if not hmac.compare_digest(given, f"Bearer {endpoint.secret}"):
+            return _error(401, "unauthorized")
+    return None
 
-    async def parse(request: Request, model: Any) -> Any:
+
+async def _parse[M: BaseModel](request: Request, model: type[M]) -> M:
+    try:
+        return model.model_validate(wire.loads(await request.body()))
+    except (ValidationError, ValueError) as e:
+        raise _BadRequest(str(e)) from e
+
+
+def _handler(
+    endpoint: Endpoint,
+    fn: Callable[[Request], Awaitable[str]],
+) -> Callable[[Request], Awaitable[Response]]:
+    async def wrapped(request: Request) -> Response:
+        if (refusal := _gate(endpoint, request)) is not None:
+            return refusal
         try:
-            return model.model_validate(wire.loads(await request.body()))
-        except (ValidationError, ValueError) as e:
-            raise _BadRequest(str(e)) from e
+            return Response(await fn(request), media_type="application/json")
+        except _BadRequest as e:
+            return _error(400, "bad_request", str(e))
+        except NotFound as e:
+            return _error(404, "not_found", str(e))
+        except VersionMismatch as e:
+            return _error(409, "code_version", str(e))
 
-    def handler(fn: Any) -> Any:
-        async def wrapped(request: Request) -> Response:
-            if (refusal := gate(request)) is not None:
-                return refusal
-            try:
-                return Response(await fn(request), media_type="application/json")
-            except _BadRequest as e:
-                return _error(400, "bad_request", str(e))
-            except NotFound as e:
-                return _error(404, "not_found", str(e))
-            except VersionMismatch as e:
-                return _error(409, "code_version", str(e))
+    return wrapped
 
-        return wrapped
 
+def build_app(endpoint: Endpoint) -> Starlette:
     async def manifest(request: Request) -> str:
         return _text(endpoint.manifest())
 
     async def invoke(request: Request) -> str:
-        req = await parse(request, InvokeRequest)
+        req = await _parse(request, InvokeRequest)
         # Body code is synchronous (ctx never really awaits), and a response can be
         # large, so run and serialize it off the event loop.
         return await run_in_threadpool(lambda: _text(handle_invoke(endpoint, req)))
 
     async def tool(request: Request) -> str:
-        return _text(await run_tool(endpoint, await parse(request, ToolRequest)))
+        return _text(await run_tool(endpoint, await _parse(request, ToolRequest)))
 
     async def act(request: Request) -> str:
-        return _text(await run_act(endpoint, await parse(request, ActRequest)))
+        return _text(await run_act(endpoint, await _parse(request, ActRequest)))
 
     async def healthz(request: Request) -> JSONResponse:
         return JSONResponse({"ok": True})
 
     return Starlette(
         routes=[
-            Route("/manifest", handler(manifest), methods=["GET"]),
-            Route("/invoke", handler(invoke), methods=["POST"]),
-            Route("/tool", handler(tool), methods=["POST"]),
-            Route("/act", handler(act), methods=["POST"]),
+            Route("/manifest", _handler(endpoint, manifest), methods=["GET"]),
+            Route("/invoke", _handler(endpoint, invoke), methods=["POST"]),
+            Route("/tool", _handler(endpoint, tool), methods=["POST"]),
+            Route("/act", _handler(endpoint, act), methods=["POST"]),
             Route("/healthz", healthz, methods=["GET"]),
         ]
     )

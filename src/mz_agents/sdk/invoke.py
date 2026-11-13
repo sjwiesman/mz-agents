@@ -27,7 +27,8 @@ from mz_agents.protocol.models import (
     ToolFailure,
     ToolRequest,
 )
-from mz_agents.sdk.ctx import _ABSENT, Ctx, _drive
+from mz_agents.sdk._replay import _ABSENT, _drive
+from mz_agents.sdk.ctx import Ctx
 from mz_agents.sdk.declarations import Idempotent, Workflow
 from mz_agents.sdk.errors import NeedKeys, OutcomeUnknownError, PermanentError, RetryableError, Suspend, UsageError
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
@@ -118,14 +119,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
     status, output, error = "done", None, None
     waits: list[str] = []
     try:
-        result = wf.body(ctx, _input(ctx, wf))
-        if inspect.iscoroutine(result):
-            result = _drive(result)
-        if unawaited := ctx._unawaited():
-            raise UsageError(
-                "never awaited, so it did nothing: " + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited)
-            )
-        output = to_json(result)
+        output = _run_body(ctx, wf)
     except NeedKeys as e:
         return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(e.keys)))
     except Suspend as e:
@@ -138,6 +132,29 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
         except UsageError as e:
             status, error, output = "failed", _error(e), None
 
+    return _invoke_response(ctx, wf, status, output, error, waits)
+
+
+def _run_body(ctx: Ctx, wf: Workflow) -> Any:
+    result = wf.body(ctx, _input(ctx, wf))
+    if inspect.iscoroutine(result):
+        result = _drive(result)
+    if unawaited := ctx._unawaited():
+        raise UsageError(
+            "never awaited, so it did nothing: " + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited)
+        )
+    return to_json(result)
+
+
+def _invoke_response(
+    ctx: Ctx,
+    wf: Workflow,
+    status: str,
+    output: Any,
+    error: ErrorInfo | None,
+    waits: list[str],
+) -> InvokeResponse:
+    """Failed rounds publish only reads and logs; other rounds publish their emissions."""
     reads = list(ctx._reads.values())
     suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
     if status == "failed":

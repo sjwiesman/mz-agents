@@ -11,7 +11,7 @@ import dataclasses
 import inspect
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from functools import cache
 from typing import Any
@@ -98,7 +98,7 @@ def _value(v: Any) -> Any:
     if v is None or isinstance(v, (str, bool, int, float)):
         return v
     if isinstance(v, Mapping):
-        return {k if isinstance(k, str) else next(iter(to_jsonable_python({k: None}))): _value(x) for k, x in v.items()}
+        return {_json_key(k): _value(x) for k, x in v.items()}
     if _is_sequence(v):
         return [_value(x) for x in v]
     if isinstance(v, BaseModel):
@@ -116,19 +116,31 @@ def _reject_sets(value: Any) -> None:
         )
     if isinstance(value, (str, bytes, int, float, bool)) or value is None:
         return
+    for child in _children(value):
+        _reject_sets(child)
+
+
+def _children(value: Any) -> Iterable[Any]:
+    """Python children to inspect before serialization, including mapping keys."""
     if isinstance(value, Mapping):
-        for k, v in value.items():
-            _reject_sets(k)
-            _reject_sets(v)
+        for key, item in value.items():
+            yield key
+            yield item
     elif _is_sequence(value):
-        for v in value:
-            _reject_sets(v)
+        yield from value
     elif isinstance(value, BaseModel):
         for name in type(value).model_fields:
-            _reject_sets(getattr(value, name))
+            yield getattr(value, name)
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-        for f in dataclasses.fields(value):
-            _reject_sets(getattr(value, f.name))
+        for field in dataclasses.fields(value):
+            yield getattr(value, field.name)
+
+
+def _json_key(key: Any) -> str:
+    if isinstance(key, str):
+        return key
+    # Delegate non-string key spelling and validation to Pydantic.
+    return next(iter(to_jsonable_python({key: None})))
 
 
 @cache

@@ -84,7 +84,7 @@ from mz_agents.sdk import (
     View,
     Workflow,
 )
-from mz_agents.sdk.ctx import step_scope
+from mz_agents.sdk._replay import step_scope
 from mz_agents.sdk.jsonable import json_schema, to_json
 from mz_agents.sdk.timescale import scaled
 from mz_agents.testing_local import LocalEffect, LocalRequest, LocalTable, LocalWorld, StepRun, check_stable, run_step

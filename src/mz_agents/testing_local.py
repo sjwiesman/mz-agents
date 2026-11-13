@@ -45,7 +45,8 @@ from mz_agents.protocol.keys import (
 from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeResponse, LogEntry, ModelCallRequest
 from mz_agents.protocol.rounds import invoke_rounds, run_sync
 from mz_agents.runtime.models import prompt_text
-from mz_agents.sdk.ctx import Decision, ms_of
+from mz_agents.sdk._pending import Decision
+from mz_agents.sdk._replay import ms_of
 from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
 from mz_agents.sdk.endpoint import Endpoint
 from mz_agents.sdk.errors import UsageError
