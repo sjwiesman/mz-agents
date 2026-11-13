@@ -522,8 +522,7 @@ the case again at once.
   `IN` lists, which Materialize answers from an index without building a
   dataflow. `requests` has an index on `fingerprint`.
 - **Cost.** S6 at 200 pages took 95 s, against 133 s with every call answered
-  through `open_calls` (`baseline-phase16-3.json` and `baseline-phase16-2.json`
-  in `docs/reviews/2026-11-09-kernel-and-api/`). The target of a quarter of phase 8's
+  through `open_calls`. The target of a quarter of phase 8's
   106 s, 26.5 s, is missed: a page answered inline still costs about 0.3 to
   0.4 s on the emulator.
   - A fresh read of `current` after the result landed, 50 to 110 ms, while
@@ -631,7 +630,7 @@ ever ran or every row of the user relations.
   the approvals queue treat every scope that is not a timer alike, and the
   seal moves to the archive with the case's other seals.
 - **Cost.** No view was added. The `result:case:` arm gains one temporal
-  filter. A hop took 0.485 s (`baseline-phase17-2.json`, 55 views, hydration
+  filter. A hop took 0.485 s (55 views, hydration
   2.56 s). Alternating runs of the parent commit and this one over 60 pages
   measured 0.47 to 0.64 s and 0.51 to 0.55 s a hop, so the hop is unchanged
   within the emulator's noise.
@@ -651,7 +650,7 @@ ever ran or every row of the user relations.
 - **Failover.** Out of scope by the user's decision: there is no `runtimes`
   table, heartbeat, standby or takeover.
 - **Cost.** No view or table was added. A hop took 0.498 s
-  (`baseline-phase17-3.json`, 55 views, hydration 2.98 s) against 0.485 s in
+  (55 views, hydration 2.98 s) against 0.485 s in
   17.2. Alternating runs of the parent commit and this one over 60 pages, with
   the API installed and no tracer provider configured, measured 0.501 and
   0.523 s against 0.501 and 0.500 s a hop, so the hop is unchanged within the

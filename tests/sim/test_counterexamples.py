@@ -1,7 +1,7 @@
 """The kernel review's counterexamples T1 to T7.
 
-Each test asserts the behavior the kernel should have. The review describes
-each one (`docs/reviews/2026-11-09-kernel-and-api/kernel-review.md`). A body
+Each test asserts the behavior the kernel should have. The review described
+each one. A body
 that must stay reactive after it returns, as the review's never-finishing
 steps did, calls `ctx.keep_open`.
 

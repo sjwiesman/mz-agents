@@ -9,8 +9,7 @@ present or absent values. Every round must be:
 - grammatical: every key read or asked for matches docs/keys.abnf;
 - convergent: the round loop ends.
 
-The later properties are regression tests for the bugs in
-docs/reviews/2026-11-05-sdk-review.md.
+The later properties are regression tests for bugs an SDK review found.
 """
 
 from __future__ import annotations

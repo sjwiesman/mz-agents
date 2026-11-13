@@ -1,6 +1,6 @@
 """Records the engine's cost baseline on a Materialize emulator.
 
-    uv run python scripts/baseline.py --out docs/reviews/2026-11-09-kernel-and-api/baseline.json
+    uv run python scripts/baseline.py --out baseline.json
 
 Every measurement runs the `comparisons/mz_agents` workflows in a `Simulation`
 (real engine and runtime, scripted model, tools and actions), each in its own

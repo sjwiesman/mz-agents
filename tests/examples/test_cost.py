@@ -68,7 +68,7 @@ def statement_page(customer_id: str, cursor: str | None) -> InvoicePage:
     )
 
 
-PHASE_8_SECONDS = 106.0  # s6_200_pages_seconds in docs/reviews/2026-11-09-kernel-and-api/baseline.json.
+PHASE_8_SECONDS = 106.0  # s6_200_pages_seconds measured at phase 8.
 
 
 @pytest.fixture(scope="module")

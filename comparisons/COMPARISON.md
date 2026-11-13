@@ -4,7 +4,7 @@ Eight scenarios from one support-system domain (`README.md`), implemented in eac
 
 ## Limits of this comparison
 
-Two reviews (`docs/reviews/2026-11-11-paper/related-work.md` and `evidence.md`) found this comparison tilted toward mz-agents. Read the scores with these in mind.
+Two reviews of the paper found this comparison tilted toward mz-agents. Read the scores with these in mind.
 
 - **The scenario set favours mz-agents.** S2, S3 and S8 test what mz-agents was built for. Without them the difficulty sums are Temporal 8, Restate 6, DBOS 5, mz-agents 6.
 - **S2 and S3 give mz-agents a change-data-capture pipeline and forbid the others one.** mz-agents needs logical replication and a publication on the other team's database (https://materialize.com/docs/sql/create-source/postgres/), the same grant Debezium needs. `REACTIVITY.md` repeats S2 and S3 with every framework's best documented route (S2c, S3c), adds two reactive scenarios (S9, S10), and counts infrastructure the same way for all. With a feed allowed, S3 is a tie on lines and S2 is not.
@@ -74,7 +74,7 @@ Each has a documented push route, implemented as S2c and S3c in `REACTIVITY.md`:
 In mz-agents a read is the subscription, and no code routes a row change to a case. The chargeback reaches the body through CDC and the engine's views, on the order of a second, not measured against a real Postgres source. A body that reads the flag and returns `"chargeback"` withdraws the pending approval and a refund still in its settle window, and a refund already made is reversed by the undo its action declares, with no handler. `ctx.until` makes S3 a read plus a deadline.
 
 **Sequential programs with local state (S5, S6, S7).** The others treat a durable workflow as ordinary code whose steps are checkpointed, so loops, local lists and `try/except` survive crashes. mz-agents gets the same shapes from seals: `ctx.each` and `ctx.loop` iterations are sealed scopes whose state is a checkpoint, and `ctx.undo()` turns S7 into `try` plus one call. The code is as short. The cost is not:
-- **S6 is linear but slow.** 200 pages took 99 s, 202 runs and 1,856 intent rows (`docs/reviews/2026-11-09-kernel-and-api/baseline-phase17-3.json`). Each page costs a run, a result and a fresh read, about 0.3 to 0.5 s on the emulator, even with the page's tool call answered inside the invocation. A replaying framework takes seconds.
+- **S6 is linear but slow.** 200 pages took 99 s, 202 runs and 1,856 intent rows. Each page costs a run, a result and a fresh read, about 0.3 to 0.5 s on the emulator, even with the page's tool call answered inside the invocation. A replaying framework takes seconds.
 - **S5 pays a dataflow pass per hop.** Each model or tool turn is at least one engine cycle, about half a second, which is slow for interactive chat.
 
 **S4 (shared work and deduplicated effects)** separates the frameworks with keyed single-writer state from the one without:
