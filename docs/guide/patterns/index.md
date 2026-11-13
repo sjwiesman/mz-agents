@@ -147,6 +147,7 @@ TEXT = {
     "refund_failed": "We could not issue your refund and have passed it to a specialist.",
     "chargeback": "A chargeback is open for this order, so we cannot refund it directly.",
     "checking": "We are confirming your refund with the bank and will write again shortly.",
+    "refund_reversed": "Your refund was reversed after a chargeback. Reply if you want us to look again.",
 }
 
 

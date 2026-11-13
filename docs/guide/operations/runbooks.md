@@ -112,11 +112,11 @@ Then read the first line's status and follow the table.
 | `new` | The case exists and has never run. | It should be in `due`. If it stays there, the runtime is not running it: see [due but not running](#due-but-not-running). |
 | `waiting`, `waits on approval ...` | A person must answer. | Check your reviewers' queue, or `SELECT * FROM agents.approvals`. |
 | `waiting`, `waits on step` or a child | Look at the indented lines for the step or child, which say what *they* wait on. | Follow the innermost wait. |
-| `waiting`, `waits on a decision for effect ...` | An `unknown` effect needs an operator. | [Unknown effects](unknown-effects.md). |
+| `waiting`, `waits on a decision for effect ...` | An `unknown` effect needs an operator, at a `ctx.act` or at a saga's `ctx.undo()`. | [Unknown effects](unknown-effects.md). In a saga, `ctx.undo()` leaves the effect in place whatever you decide: after `done`, reverse the write at the target by hand if the saga is unwinding. See [unknown effects in a saga](unknown-effects.md#unknown-effects-in-a-saga). |
 | `waiting`, `waits on result:...` | A model or tool call has no answer. | `SELECT * FROM agents.open_calls`. If the call stays open, the backend or tool is failing. Check the runtime log for its errors. |
 | `waiting`, `waits on after:...` | A timer. | It fires on its own at the time shown. |
 | `waiting`, `waits on events:...` | An event the application has not sent. | Check the application. |
-| `waiting`, `effect ...: <why>` | An effect waits at the gate. | See [effects waiting at the gate](#effects-waiting-at-the-gate). |
+| `waiting`, `effect ...: <why>` | An effect waits at the gate. A saga's `ctx.undo()` also waits here, for the effects its run declared, before it undoes anything. | See [effects waiting at the gate](#effects-waiting-at-the-gate). |
 | `failed` | The newest run raised. | Read `error`. The case runs again when something it read changes. Fix the data or the code. |
 | `sealing` or `open` | It returned and is being accepted, or stays open by design. | Nothing, unless it stays `sealing`. Then check the runtime is running. |
 | `cancelled` | Someone cancelled it. | The `undo` lines show its reversals. |
@@ -178,7 +178,7 @@ WHERE h.state = 'failed';
 ### Do
 
 1. Read `error` and confirm that the failed effect should not be retried as it was.
-2. Choose the waiting version with a conflict resolution. It releases the key from the failed effect for that version:
+2. Choose the waiting version with a conflict resolution. It hands the key from the failed effect to that version, also when no other case contends for the key:
 
    ```python
    with Client(MZ_URL) as client:
@@ -186,6 +186,8 @@ WHERE h.state = 'failed';
    ```
 
 3. Check that the effect moves: it appears in `held` as `settling`, then in `effect_state` as `attempting`.
+
+`resolve_conflict` refuses a key whose holder is `unknown`, with `ValueError`. An `unknown` effect may have written, so only a [decision](unknown-effects.md) settles it, and only its reissue can take its key.
 
 If the waiting version is in the same case as the failed one, the better fix is in the code: catch `EffectFailedError` and pass it as `reissue=`. See [programming](../programming/index.md).
 

@@ -39,15 +39,29 @@ from mz_agents.client import Client
 
 with Client(MZ_URL) as client:
     for e in client.unknown_effects():
-        print(e.effect_id, e.workflow, e.action, e.key, e.args, e.error, e.decision)
+        print(e.effect_id, e.workflow, e.case_id, e.action, e.key, e.args, e.error, e.decision)
 ```
 
-`Client.unknown_effects()` takes no arguments and returns one entry per effect in state `unknown`, decided or not, with `effect_id`, `workflow`, `action`, `key` (the business key as JSON text), `args`, `error` (the last error the action reported, if any), `at` (when it became `unknown`) and `decision` (`None`, or the recorded choice with who made it).
+`Client.unknown_effects()` takes no arguments and returns one `UnknownEffect` per effect in state `unknown`, decided or not, with these fields:
+
+| Field | Meaning |
+|---|---|
+| `effect_id` | The effect, as `decide` takes it |
+| `workflow`, `case_id` | A case that declared the effect. Other cases may own it too |
+| `action` | The action's name |
+| `key` | The business key as JSON text |
+| `args` | The effect's arguments as JSON |
+| `issue` | The effect's issue number |
+| `error` | The last error the action body or the runtime reported, if any |
+| `at` | When the effect became `unknown` |
+| `decision`, `decided_by` | The recorded choice and who made it, or `None` before a decision |
+
+See [`UnknownEffect`](../reference/client.md#unknowneffect).
 
 With SQL:
 
 ```sql
-SELECT effect_id, workflow, action, key, args, error, decision, decided_by, at
+SELECT effect_id, workflow, case_id, action, key, args, issue, error, at, decision, decided_by
 FROM agents.stuck_effects
 WHERE state = 'unknown'
 ORDER BY at;
@@ -55,7 +69,7 @@ ORDER BY at;
 
 The ones that need you have no decision: `WHERE state = 'unknown' AND decision IS NULL`.
 
-To find the case behind an effect, look it up in `declared`:
+Effects are shared by content, so more than one case may wait on one effect. To find every case behind an effect, look it up in `declared`:
 
 ```sql
 SELECT workflow, case_id FROM agents.declared WHERE kind = 'effect' AND ref = '4b1e0c2a9f3d...';
@@ -90,7 +104,7 @@ client.decide(
 )
 ```
 
-For an action that returns `None`, omit `result`. The effect stays `unknown` in `effect_state`, keeps its business key, and is never undone, because the engine did not see it confirm.
+For an action that returns `None`, omit `result`. The effect stays `unknown` in `effect_state`, keeps its business key, and is never undone, because the engine did not see it confirm. If the case is a saga that is unwinding, or the write is no longer wanted, reverse it at the target yourself. See [Unknown effects in a saga](#unknown-effects-in-a-saga).
 
 ### The write did not happen: `reissue`
 
@@ -139,9 +153,21 @@ mz-agents why order_exception case-9
 
 The `waits on a decision` line is gone. After `reissue`, the new effect appears in `effect_state`, and in `held` while it waits out its settle window. The decided effect stays in `stuck_effects` with its decision, so the view is also your record of what was decided.
 
+## Unknown effects in a saga
+
+A saga's `ctx.undo()` waits for your decision on every `unknown` effect its case owns before it undoes anything. `mz-agents why` names the decision it waits for. Whatever you decide, `ctx.undo()` leaves that effect in place: it undoes confirmed effects only, and an `unknown` effect stays `unknown`.
+
+| You decide | Then |
+|---|---|
+| `done` | The write is at the target, and the saga does not undo it. If the saga is unwinding, reverse the write by hand at the target, for example cancel the booking in the provider's console, and record that in your notes. |
+| `reissue` | `ctx.undo()` itself sends no reissue. If the saga's body still reaches the `ctx.act` line of the effect, that line declares the reissue, `ctx.undo()` waits for it, and undoes it once it confirms. The original stays in place. |
+| `abandon` | Nothing more is sent for the effect. |
+
+Prefer `abandon` for an effect of a saga that is unwinding when you found no write at the target. Choose `done` only when you found the write, and then reverse it yourself.
+
 ## Unknown undos
 
-An undo is an effect too, and can end `unknown`. It appears in `Client.unknown_effects()` and in [`stuck_compensations`](runbooks.md#stuck-compensations). A saga whose `ctx.undo()` reaches an owned effect that is `unknown` waits for your decision on it. Check the target the same way: did the reversal happen?
+An undo is an effect too, and can end `unknown`. It appears in `Client.unknown_effects()` and in [`stuck_compensations`](runbooks.md#stuck-compensations). Check the target the same way: did the reversal happen?
 
 ## Many at once
 

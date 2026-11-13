@@ -56,6 +56,8 @@ These hold for undos as well as effects.
 
 - **Undo runs newest first** among the orphans one case declared, and among the effects a saga asks to undo. (U1)
 - **Only a confirmed effect is undone, and at most once.** (U2)
+- **A saga leaves nothing behind.** A case that ended by returning from `ctx.undo()` owns no effect still idle or attempting, no `unknown` effect without an operator's decision, and no confirmed effect with an undo. No effect of the saga confirms after it ended and stays in place. (U3)
+- **A next issue follows a real undo.** A run declares the next issue of an effect only if it read the effect compensated, only if its case did not ask for that undo, and only if the action keeps the default `redo_after_undo=True`. A `failed` or `unknown` effect gets no next issue this way. (U4)
 - **Cleaning up old runs changes nothing** the engine decides. (M1)
 - **Case existence converges** in a number of rounds bounded by the nesting depth of children. (R1)
 
@@ -70,6 +72,8 @@ Under the progress assumption, once inputs stop changing:
 - **A wanted effect is sent** when it is valid, has no conflict, and its business key is free or held only by the `failed` or `unknown` effect it reissues. (L5)
 - **An orphan with an undo is undone** once its askers are decided, unless the undo ends `failed` or `unknown`. (L6)
 - **A saga's `ctx.undo()` does not wait forever** once every owner of the target asks, every other asker is decided, and the target is next in order. (L7)
+- **A saga does not wait forever for its own effects** when what it waits for is attempting, or idle and entitled to be sent in the sense of L5. (L8)
+- **An undone effect that is wanted again is sent again.** A case that did not ask for the undo and declares the effect again runs again and declares the next issue, which the gate then admits. (L9)
 
 These say exactly what is sent and undone. They promise nothing for an effect that is held, contended or blocked by an operator control.
 
@@ -85,11 +89,12 @@ These say exactly what is sent and undone. They promise nothing for an effect th
 - **At least once for `NotIdempotent`.** A crash just before sending ends the effect `unknown`, possibly unsent.
 - **Telling a bug from a lost write.** An unclassified exception ends an effect `unknown`, even if it was raised before any request.
 - **Atomic groups of effects.** The effects of one run commit one at a time.
-- **What `ctx.undo()` leaves.** An `unknown` effect, including one an operator took as `done`, is not undone. Neither is a fire-and-forget effect that confirms after the case finished.
+- **What `ctx.undo()` leaves.** An `unknown` effect is not undone, whatever the operator decided. If the operator took it as `done` and the write should go, the operator reverses it by hand. An effect that only an earlier run of the saga named, and that another case commits later, belongs to that case.
+- **A write that stays undone.** A case that declares an undone effect again gets its next issue, and the write happens again, for example a refund paid again after its reversal. Declare the action with `redo_after_undo=False` where a repeat is wrong.
 - **Decisions about to change.** The settle window reduces, and does not prevent, commits of decisions an input in flight would change. Compensation handles the rest, and needs an undo or a handler.
 - **Availability.** One runtime, no standby, no failover. While it is down nothing runs or is sent. No deadline or decision is lost. This is the main reason not to use mz-agents for a workload with an uptime target.
 - **Several runtimes.** Every guarantee assumes one.
-- **Cancellation, voided steps and retained children** are outside the seal guarantees. A cancel removes even a finished case. A voided step runs again under its next generation. A retained child's result expires.
+- **Cancellation, voided steps and retained children** are outside the seal guarantees. A cancel removes even a finished case. A voided step runs afresh when a run reaches it again. A retained child's result expires.
 
 ## How we know
 

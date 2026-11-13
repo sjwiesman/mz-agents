@@ -39,7 +39,7 @@ An effect becomes an **orphan** when it was sent (it is `attempting` or `confirm
 - a parent's accepted run drops an unfinished child that owned it (see [Parents and children](parents-and-children.md))
 - the case that owned it is cancelled.
 
-When a confirmed orphan's action declares an undo, the engine starts an **undo case** for it. The undo case declares the undo action with `compensates=` the orphan's ID. When the undo is `confirmed`, the orphan is `compensated`: its business key is free, and a body that awaits it gets `EffectUndoneError`.
+When a confirmed orphan's action declares an undo, the engine starts an **undo case** for it. The undo case declares the undo action with `compensates=` the orphan's ID. When the undo is `confirmed`, the orphan is `compensated`: its business key is free. A case that declares the effect again after that gets its next issue, and the effect runs again. See [An undone effect declared again](effects.md#an-undone-effect-declared-again).
 
 ```mermaid
 sequenceDiagram
@@ -104,13 +104,32 @@ async def replace(ctx: Ctx, req: Replacement) -> str:
 
 `await ctx.undo()`:
 
-1. waits until every effect the case owns is final, so nothing is left in flight
-2. undoes the confirmed effects whose action declares `undo=`, newest confirmed first, including those declared in steps the body still reaches
-3. returns once every undo is confirmed, and raises an `EffectError` if one does not confirm.
+1. waits for everything of its case that is still open:
+   - every effect the case owns that is `attempting`, until it reaches a final state
+   - every idle effect the calling run names, until the gate sends it and it reaches a final state, or a re-run stops naming it
+   - every effect the case owns that is `unknown`, until an operator decides it
+2. undoes the confirmed effects whose action declares `undo=`, newest confirmed first, one at a time, including those declared in steps the body still reaches
+3. returns once every undo is confirmed, and raises `EffectFailedError` if one ends `failed`.
 
-An undone effect is `compensated`, and awaiting it raises `EffectUndoneError`, which is an `EffectFailedError`. So on every later run the saga reaches `ctx.undo()` again and finds nothing left to undo.
+An idle effect that only an earlier run named is not waited for. It is held, and the acceptance of the saga's run withdraws it.
 
-`ctx.undo()` undoes confirmed effects only. If an effect the case owns ends `unknown`, `ctx.undo()` waits for the operator's decision on it. An effect an operator takes as `done` is not undone.
+The case asked for these undos, so it keeps the undone issues. Awaiting an undone effect raises `EffectUndoneError`, which is an `EffectFailedError`. So on every later run the saga reaches `ctx.undo()` again and finds nothing left to undo. See [An undone effect declared again](effects.md#an-undone-effect-declared-again).
+
+### What `ctx.undo()` leaves in place
+
+`ctx.undo()` undoes confirmed effects only. An `unknown` effect is never undone, whatever the operator decided:
+
+| The operator decided | What `ctx.undo()` does with the effect |
+|---|---|
+| `done` | Leaves it in place. The write is at the target, but the engine has no `confirmed` record for it, so it sends no undo. If the write should go, the operator reverses it by hand. |
+| `reissue` | Leaves it in place. `ctx.undo()` declares no reissue. Only `ctx.act` does. |
+| `abandon` | Leaves it in place. |
+
+An effect whose action has no `undo=`, such as a mail, also stays.
+
+### Order you write yourself
+
+A body can also declare an undo by hand, with `ctx.act(cancel, args, compensates=effect_id)`. The engine does not order such undos for you. Without `ctx.undo()`, the order of the lines you write, and what each one awaits, is the order.
 
 ### Shared effects
 
@@ -120,7 +139,7 @@ The undo also waits for every other case that declared the effect, and does not 
 
 ### When the saga changes its mind
 
-The undo is a declaration of the saga's latest run, like any effect. If that run is rolled back before the undo is sent, the request is withdrawn at no cost. If the undo was already sent, it runs to its end, and a later run that wants the effect again finds it `compensated`.
+The undo is a declaration of the saga's latest run, like any effect. If that run is rolled back before the undo is sent, the request is withdrawn at no cost. If the undo was already sent, it runs to its end. A later run of the saga that wants the effect again keeps the undone issue, so awaiting it raises `EffectUndoneError`, and the body passes that error as `reissue=` to run the effect again.
 
 ## Next
 

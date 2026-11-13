@@ -133,8 +133,63 @@ The routing from the payments table to the workflow, the handler, the re-check b
 | Opens after the decision, inside the refund's settle window | The refund is withdrawn before the gate sends it. The provider is never called. |
 | Opens during the provider call or after the refund | The refund completes. Once the run that returns `"chargeback"` is accepted, the confirmed refund is an orphan and the engine sends `reverse_refund` once. |
 | Opens and clears inside the reversal's settle window | Nothing is reversed. The reversal was never sent. |
-| Clears after the reversal | The body declares the refund again. A compensated effect declared again runs again under its next issue, so after its settle window the refund is sent once more and the customer is refunded. The "refunded" mail is the effect already sent, so it is not sent again. |
+| Clears while the reversal is in flight | The reversal finishes. Then the body's declaration moves to the refund's next issue, as in the row below. One reversal and one new refund are sent. |
+| Clears after the reversal | The body declares the refund again. The engine undid the refund, not this case, so the declaration reads the refund's next issue: a new effect ID that goes through the gate like a first refund. After its settle window the refund is sent once more and the customer is refunded. The "refunded" mail is the effect already sent, so it is not sent again. With `redo_after_undo=False`, see [Pay again after a reversal, or not](#pay-again-after-a-reversal-or-not). |
 | Opens after the 120-day window | Nothing. The case is sealed and its reads stop counting. |
+
+## Pay again after a reversal, or not
+
+A refund is paid, a chargeback opens and the refund is reversed, then the chargeback is withdrawn. Should the customer get the refund again? The action decides, with `redo_after_undo=`.
+
+**Pay again, the default.** The body above declares the refund whenever the data says so. Once the chargeback is withdrawn, the next run declares the refund under its next issue and the customer is refunded. Nothing in the body changes. Choose this when the refund should track the facts.
+
+**Keep the reversal.** Declare `refund` in `support/common.py` with `redo_after_undo=False`:
+
+```python
+@action(
+    "payments.refund",
+    key=("order_id",),
+    settle=timedelta(seconds=30),
+    idempotency=Idempotent(ttl=DAY),
+    retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
+    permanent=(CardClosed,),
+    undo=reverse_refund,
+    redo_after_undo=False,
+    changes=[Changes(payments, "order_id", "refunded_cents")],
+)
+async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
+    return await provider.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
+```
+
+Then the run after the chargeback is withdrawn declares the reversed refund, not a new one. Its await raises `EffectUndoneError`, and nothing is sent. Handle it before the general failure path, since it is an `EffectFailedError`:
+
+```python
+    try:
+        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
+    except EffectUndoneError:
+        ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_reversed"))
+        return "refund_reversed"
+    except EffectFailedError:
+        ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_failed"))
+        return "refund_failed"
+```
+
+Import `EffectUndoneError` from `mz_agents.sdk` with the others. To refund again in this variant, a body passes the error as `reissue=`, for example after an approval:
+
+```python
+    except EffectUndoneError as e:
+        again = await ctx.approval("refund-again", show={"order_id": t.order_id},
+                                   material=("order_id",), queue="refunds")
+        if again.outcome != "approved":
+            ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_reversed"))
+            return "refund_reversed"
+        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents), reissue=e)
+```
+
+| The chargeback | Default | `redo_after_undo=False` |
+|---|---|---|
+| Opens and clears before the reversal is sent | The reversal is not sent. The refund stands. | The same. |
+| Clears after the reversal confirmed | The refund is paid again under its next issue. | Nothing is sent. The body sees `EffectUndoneError` and mails "refund reversed". |
 
 ## Pitfalls
 
@@ -142,7 +197,7 @@ The routing from the payments table to the workflow, the handler, the re-check b
 - **Mail stays sent.** In the "opens while the approval waits, then clears" row, the customer receives "a chargeback is open" and later "we refunded". The first mail is an orphan with no undo and stays in the `orphans` view. A flap shorter than the mail's settle window sends nothing. Word such messages so a later one can follow them.
 - **The engine sees states, not transitions.** A chargeback that opens and clears before a run reads it, or inside a settle window, is invisible. If every chargeback must be acted on, even short ones, read a log with one row per chargeback.
 - **Read only the fields you mean.** `fields=("open_chargeback",)` makes the body depend on that one field. A read of the whole payment row would also depend on `refunded_cents`, which the refund changes, and the refund would re-run the body that declared it. The `changes=` declaration on `refund` makes the SDK reject such a body with `UsageError`. See [Runs and reads](../concepts/runs-and-reads.md).
-- **The refund comes back.** Because a compensated refund declared again runs again, a chargeback that opens, is reversed and then clears ends with the customer refunded. If a reversal must be final, record it in data the body reads, or seal the choice. See [Decisions that must not be revised](stop-reacting.md).
+- **The refund comes back by default.** A chargeback that opens, is reversed and then clears ends with the customer refunded. If a reversal must be final, declare the action with `redo_after_undo=False`, record the reversal in data the body reads, or seal the choice. See [Pay again after a reversal, or not](#pay-again-after-a-reversal-or-not) and [Decisions that must not be revised](stop-reacting.md).
 
 ## See also
 

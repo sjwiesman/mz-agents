@@ -54,7 +54,7 @@ summary = await ctx.step(summarize, history, key="summary")
 
 ## When a step runs again
 
-A sealed step whose effects were undone, because a run withdrew them, is **voided**. A run that reaches it again runs it afresh, and its undone effects are declared under their next issue, so they happen again. Effects that were not undone keep their identity and are not repeated. An undo the body requested with `ctx.undo()` voids nothing. See [Undo](../concepts/undo.md).
+A sealed step whose effects were undone, because a run withdrew them, is **voided**. A run that reaches it again runs it afresh, and its undone effects are declared under their next issue, so they happen again, except those of an action declared with `redo_after_undo=False`. Effects that were not undone keep their identity and are not repeated. An undo the body requested with `ctx.undo()` voids nothing. See [Undo](../concepts/undo.md).
 
 ## Time out a step
 

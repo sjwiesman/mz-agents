@@ -91,7 +91,7 @@ Raised by `await ctx.act(...)` when the effect did not end `confirmed`. `effect_
 class EffectFailedError(EffectError)
 ```
 
-The effect failed: the target refused, and no request for the effect wrote. `state` is `"failed"`. Pass the error as `ctx.act(..., reissue=e)` to declare the effect again under its next issue. A failed effect keeps its business key against other versions until it is reissued, unless an operator's conflict resolution chooses another version.
+The effect failed: the target refused, and no request for the effect wrote. `state` is `"failed"`. Pass the error as `ctx.act(..., reissue=e)` to declare the effect again under its next issue. `reissue=` accepts the errors of `failed` and `compensated` effects only. It raises `UsageError` for the two errors that name an `unknown` effect: `EffectAbandonedError`, which is an `EffectFailedError` by type, and `EffectUnknownError`. A failed effect keeps its business key against other versions until it is reissued, unless an operator's conflict resolution chooses another version.
 
 ### `EffectUndoneError`
 
@@ -101,6 +101,8 @@ class EffectUndoneError(EffectFailedError):
 ```
 
 The effect was confirmed, then an effect that compensates it confirmed. `state` is `"compensated"`, and `result` is what the action body returned the first time. Passing it as `reissue=` declares the effect anew.
+
+A body sees it only where the case keeps the undone issue: the case declared the undo itself, with `ctx.undo()` or `ctx.act(..., compensates=)`, or the action has `redo_after_undo=False`. A case whose effect the engine undid after a withdrawal declares the next issue instead, and its await follows that issue. See [An undone effect declared again](../concepts/effects.md#an-undone-effect-declared-again).
 
 ### `EffectAbandonedError`
 

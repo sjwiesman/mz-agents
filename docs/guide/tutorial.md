@@ -355,6 +355,7 @@ Two rules decide what happens between the change and the outcome:
 
 - **Only an accepted run withdraws.** The engine *accepts* a run after a second check, made after the run was recorded, finds it still valid. A run that returned and was accepted withdraws what it omits. A run that is waiting, failed, or invalidated by a change withdraws nothing. What it omits is *held*: neither sent nor undone. So a body that changed its mind should return, not wait. [Acceptance and seals](concepts/acceptance-and-seals.md) and [Ownership](concepts/ownership.md) explain both.
 - **An undo waits for the case to decide.** The reversal is not sent while the case is still deciding. A chargeback that opens and clears before the run that omits the refund is accepted reverses nothing.
+- **A reversed refund comes back if the data asks for it.** If the chargeback is withdrawn after the reversal confirmed, the next run declares the refund again. The engine undid it, so the run gets the refund's next issue, a new effect, and the provider refunds again. Declare the action with `redo_after_undo=False` to keep a reversal final. See [Pay again after a reversal, or not](patterns/revise-on-change.md#pay-again-after-a-reversal-or-not).
 
 `why` shows held effects and running undos for a case. [Reacting to change](concepts/reacting-to-change.md) walks through every timing, and [Undo](concepts/undo.md) explains compensation.
 

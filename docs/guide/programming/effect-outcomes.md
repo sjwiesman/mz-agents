@@ -11,7 +11,8 @@ An awaited effect is a read of its outcome. The run waits until the gate has a f
 | `confirmed`: the target wrote | returns the action body's result, validated into its return annotation |
 | `failed`: the target refused, and no request for the effect wrote | raises `EffectFailedError` |
 | `unknown`: the effect may have written, and the engine cannot tell | waits for an operator's decision, then returns, reissues or raises `EffectAbandonedError`. With `on_unknown="raise"`, raises `EffectUnknownError` at once |
-| `compensated`: it was confirmed, then undone | raises `EffectUndoneError`, a subclass of `EffectFailedError` that carries the original result |
+| `compensated`: it was confirmed, then undone at this case's request, or its action has `redo_after_undo=False` | raises `EffectUndoneError`, a subclass of `EffectFailedError` that carries the original result |
+| `compensated` by the engine after a withdrawal | the case declares the next issue, and the await returns that issue's outcome. See [An undone effect declared again](#an-undone-effect-declared-again) |
 | never sent, because another version of its business key holds the key in a final state | raises `EffectSupersededError` |
 | not final by the `timeout=` deadline | raises `EffectTimeoutError` |
 
@@ -33,13 +34,11 @@ A `failed` effect is one the engine knows did not write: every request was refus
 ```python
 try:
     await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
-except EffectUndoneError:
-    return Remedy(kind="reply_only", rationale="the refund was reversed after a chargeback")
 except EffectFailedError as e:
     remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
 ```
 
-Catch `EffectUndoneError` before `EffectFailedError`, because it is a subclass.
+`EffectUndoneError` and `EffectAbandonedError` are subclasses of `EffectFailedError`, so this handler catches them too. Catch a subclass first when you handle it differently.
 
 A failed effect keeps its business key against other versions. If your body declares a refund of $40 and it fails, no other refund of that order runs in its place, whatever another case wants, unless an operator's conflict resolution chooses another version. The body that sees the failure decides whether the key is used again, by reissuing.
 
@@ -57,9 +56,9 @@ except EffectFailedError as e:
         raise
 ```
 
-`reissue=` takes an `EffectFailedError` of the same action and arguments. It raises `UsageError` for an error of another effect, for an `EffectUnknownError`, and for an `EffectAbandonedError`. An effect whose outcome is unknown is reissued only on an operator's decision, as the next section shows.
+`reissue=` takes the error of a `failed` effect, `EffectFailedError`, or of a `compensated` one, `EffectUndoneError`, for the same action and arguments. It raises `UsageError` for an error of another effect, for an `EffectUnknownError`, and for an `EffectAbandonedError`. An effect whose outcome is unknown is reissued only on an operator's decision, as the next section shows.
 
-`EffectUndoneError` is an `EffectFailedError`, so passing it as `reissue=` declares a compensated effect anew:
+Passing an `EffectUndoneError` as `reissue=` declares a compensated effect anew. A body sees that error only for an effect its own case asked to undo, or one whose action has `redo_after_undo=False`:
 
 ```python
 try:
@@ -92,7 +91,7 @@ Your code needs no special handling for the default. An `except EffectFailedErro
 ```python
 try:
     receipt = await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
-except EffectFailedError as e:      # failed, undone, or abandoned by an operator
+except EffectFailedError as e:      # failed, or abandoned by an operator
     return Remedy(kind="escalate", rationale=f"the refund did not go through: {e}")
 ```
 
@@ -129,9 +128,27 @@ A body that does not catch `EffectUnknownError` fails its run, and the case hold
 
 ## An undone effect declared again
 
-An effect the engine undid because a run withdrew it runs again when a newer accepted run declares it again. The engine sends it under a new issue. You do not need `reissue=`. A brief flap of the data does not cause this, because it takes an accepted run newer than the compensation.
+Every `ctx.act` reads which issue of the effect your case uses. When the engine undid an effect because an accepted run withdrew it, and your case declares the effect again, the case gets the next issue: a new effect ID that the gate sends like a first declaration, settle window included. The await returns that issue's outcome, and an unawaited declaration is sent too. You do not need `reissue=`.
 
-For example, a chargeback opens, the refund is withdrawn and reversed, and then the chargeback is settled for the customer. The next accepted run declares the refund again, and the customer is refunded again.
+For example, a chargeback opens, the refund is withdrawn and reversed, and then the chargeback is settled for the customer. The next run declares the refund again under its next issue, and the customer is refunded again.
+
+A case that asked for the undo itself, with `ctx.undo()` or a `ctx.act(..., compensates=)` of its own, keeps the undone issue. Its await raises `EffectUndoneError`, and the effect runs again only through `reissue=`. That is what lets a saga reach `ctx.undo()` again on a later run and find nothing to undo. See [Sagas and `ctx.undo()`](sagas.md).
+
+A brief flap sends nothing extra. A declaration before the undo is sent stops the undo. One while the undo is in flight moves to the next issue only after the undo confirms.
+
+### Keep an undone effect undone
+
+Declare the action with `redo_after_undo=False` when a repeat is wrong. Then no case gets the next issue automatically. The await raises `EffectUndoneError`, an unawaited declaration sends nothing, and only an explicit `reissue=` runs the effect again:
+
+```python
+try:
+    await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
+except EffectUndoneError:
+    ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_reversed"))
+    return "refund_reversed"
+```
+
+See [Declare an undo](actions.md#declare-an-undo).
 
 ## Time out the wait
 

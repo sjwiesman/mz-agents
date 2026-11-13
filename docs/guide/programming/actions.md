@@ -126,6 +126,7 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
 
 - `permanent=` lists exception types that mean "this request did not write, and retrying cannot fix it". The effect fails at once.
 - `retryable=` lists exception types that mean "this request did not write". You promise that a listed type is raised only when no request was sent. It is treated as a clean `retryable` refusal, counts toward `max_attempts`, and ends `failed` when attempts run out.
+- A type may appear in only one of the two lists. `@action` raises `UsageError` when a type is in both, or when a type in one list is a subclass of a type in the other.
 - Raise `PermanentError` for a failure in your own code before the first request, such as invalid arguments.
 - A timeout waiting for the target's answer is not a refusal. Let it propagate, or raise `OutcomeUnknownError`.
 
@@ -155,6 +156,31 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
 With an undo declared, the engine compensates a confirmed refund that no case wants, and `ctx.undo()` can unwind it in a saga. An undo is an action like any other and takes the same parameters. Give it enough retries: an undo with `max_attempts=1` leaves its target in place after one transient refusal. See [Sagas and `ctx.undo()`](sagas.md) and [Undo](../concepts/undo.md).
 
 An action with no undo goes to the workflow's [revisit handler](revisit-handlers.md) when it needs reversing.
+
+### After an undo: run again or stay undone
+
+When the engine undoes an effect because an accepted run withdrew it, and a case later declares the effect again, the default is to run it again under its next issue. That matches the data: the body asks for the refund again, so the refund is paid again. `redo_after_undo=` chooses per action.
+
+```python
+# Default: a refund reversed after a chargeback is paid again if the chargeback is withdrawn.
+@action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
+        idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
+        undo=reverse)
+async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
+    ...
+
+
+# A reversal is final: the refund is paid again only if the body reissues it.
+@action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
+        idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
+        undo=reverse, redo_after_undo=False)
+async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
+    ...
+```
+
+With `redo_after_undo=False`, a case that declares the effect again gets the undone issue. Awaiting it raises `EffectUndoneError`, a declaration that is not awaited sends nothing, and the body runs it again only by passing that error as `reissue=`. Use it where a repeat is wrong, such as money paid out or goods shipped. Keep the default where the action states a fact that should track the data, such as a stock hold or an entitlement.
+
+A case that asked for the undo itself, with `ctx.undo()` or its own `ctx.act(..., compensates=)`, keeps the undone issue under either setting. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again).
 
 ## Declare what an action changes
 

@@ -100,8 +100,8 @@ How it works:
 
 - **Each booking declares its cancellation as `undo=`.** `undo_args` builds the cancellation from the booking's arguments and the reference the booking returned. The undo is an action like any other, with its own retries and idempotency.
 - **The body books in order and awaits each booking.** `await ctx.act(...)` returns the reference, or raises `EffectFailedError` if the provider refused.
-- **`await ctx.undo()`** first waits until every effect the case owns is final, so nothing is still in flight. It then undoes the case's confirmed effects that declare an undo, newest confirmed first, one at a time, and returns once every undo is confirmed. See [Undo](../concepts/undo.md).
-- **An undone booking stays undone for this case.** Awaiting a booking that the case's own `ctx.undo()` compensated raises `EffectUndoneError`, a subclass of `EffectFailedError`. So every later run lands in the `except` branch again, calls `ctx.undo()`, and finds nothing left to undo.
+- **`await ctx.undo()`** first waits for what the case has in flight: bookings that are `attempting`, bookings this run declared that the gate has not sent yet, and an operator's decision on any booking that is `unknown`. It then undoes the case's confirmed effects that declare an undo, newest confirmed first, one at a time, and returns once every undo is confirmed. See [Undo](../concepts/undo.md).
+- **An undone booking stays undone for this case.** The case asked for the undo, so it keeps the undone issue of each booking. Awaiting a booking that the case's own `ctx.undo()` compensated raises `EffectUndoneError`, a subclass of `EffectFailedError`. So every later run lands in the `except` branch again, calls `ctx.undo()`, and finds nothing left to undo. To book again, pass the error as `reissue=`.
 
 To cancel a booked trip, an operator or your application calls `client.cancel("trip", trip_id)`, or runs `mz-agents cancel`. The case is removed even if it finished. Its bookings become orphans, and each one's declared cancellation runs, newest booking first. No code in the workflow is involved. See [Operations](../operations/index.md).
 
@@ -114,12 +114,14 @@ To cancel a booked trip, an operator or your application calls `client.cancel("t
 | The car refuses | The hotel is cancelled, then the flight. |
 | A cancellation fails after its retries | `ctx.undo()` raises an `EffectFailedError` for it and the run fails. The case waits for an operator, and the booking appears in the stuck compensations list. |
 | A booking ends `unknown` | Awaiting it waits for an operator's decision. On `abandon` the await raises `EffectAbandonedError`, an `EffectFailedError`, and the saga unwinds the rest. On `done` or `reissue` it carries on. |
+| A booking is `unknown` when the saga unwinds | `ctx.undo()` waits for the operator's decision, then leaves that booking in place whatever the choice. After `done`, the booking exists at the provider, and the operator cancels it by hand. |
 | Another trip shares a booking with this one | Effects are shared by content. The undo waits until every case that owns the booking asks for it, or stops owning it. |
 | The trip is cancelled with `client.cancel` after it was booked | Car, hotel and flight are cancelled in that order. |
 
 ## Pitfalls
 
-- **Only confirmed effects with an undo are undone.** A mail that already went out stays sent, and an effect whose action declares no `undo=` is left in place. An effect the case owns that ends `unknown` makes `ctx.undo()` wait for the operator's decision.
+- **Only confirmed effects with an undo are undone.** A mail that already went out stays sent, and an effect whose action declares no `undo=` is left in place. An effect the case owns that ends `unknown` makes `ctx.undo()` wait for the operator's decision, and is not undone after it. An operator who decides `done` reverses the write by hand. See [unknown effects in a saga](../operations/unknown-effects.md#unknown-effects-in-a-saga).
+- **Hand-written undos are not ordered for you.** A body that declares cancellations itself with `ctx.act(..., compensates=)` instead of calling `ctx.undo()` sends them in the order it declares and awaits them.
 - **Keep the undo's attempts generous.** An undo that ends `failed` after one transient refusal leaves the booking in place for an operator. Give undo actions a `Retry` with several attempts.
 - **Await each booking.** A booking declared without `await` is fire and forget. The loop would declare all three at once, and the gate would send them in parallel.
 - **Let the provider decide availability.** Raise a type listed in `permanent=` for a refusal that retrying cannot fix, such as a sold-out hotel. An unclassified exception from an action body is treated as `unknown`, because the SDK cannot tell whether the request was sent.

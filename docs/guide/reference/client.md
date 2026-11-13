@@ -130,7 +130,11 @@ Lifts a pause. Pass the same `workflow` and `action` as the `pause`: only an exa
 def resolve_conflict(self, action: str, key: str, effect_id: str, *, resolver: str) -> None
 ```
 
-Settles a conflict: effects of one action under one business key with different arguments, which the gate holds under `on_conflict="hold"`. `effect_id` becomes the one version of (`action`, `key`) the gate may send, and `resolver` names who chose. `key` is the business key text, as the engine's `conflicts` view shows it. Once a key has a resolution, only resolved versions of it are sent. A resolution may also choose another version over a `failed` effect, which otherwise keeps its business key.
+Settles a conflict: effects of one action under one business key with different arguments, which the gate holds under `on_conflict="hold"`. `effect_id` becomes the one version of (`action`, `key`) the gate may send, and `resolver` names who chose. `key` is the business key text, as the engine's `conflicts` view shows it. Once a key has a resolution, only resolved versions of it are sent.
+
+It also hands the key of a `failed` effect to another version. A `failed` effect keeps its business key against every version but its reissue. `resolve_conflict` accepts a key whose holder is `failed`, also when no version of it is contended, and the version it names may then be sent. It refuses a key whose holder is `unknown`: that effect may have written, and only [`Client.decide`](#clientdecide) settles it.
+
+**Raises** `ValueError` when the key's holder is `unknown`.
 
 #### `Client.unknown_effects`
 
@@ -138,7 +142,7 @@ Settles a conflict: effects of one action under one business key with different 
 def unknown_effects(self) -> list[UnknownEffect]
 ```
 
-The effects that ended `unknown`, with the decision each has, if any. An `unknown` effect stays `unknown` after a decision, so a decided effect remains in the list with its decision.
+The effects that ended `unknown`, one [`UnknownEffect`](#unknowneffect) each, with the decision each has, if any. An `unknown` effect stays `unknown` after a decision, so a decided effect remains in the list with its decision. Undos that ended `unknown` are listed too.
 
 ```python
 for e in client.unknown_effects():
@@ -343,15 +347,31 @@ An open request for a person's decision. `case_id` is where it was asked: the ca
 @dataclass(frozen=True)
 class UnknownEffect:
     effect_id: str
+    workflow: str
+    case_id: str
     action: str
     key: str
     args: Any
     issue: int
+    error: str | None
+    at: datetime
     decision: Literal["done", "reissue", "abandon"] | None
     decided_by: str | None
 ```
 
-An effect that ended `unknown`, from `Client.unknown_effects`. `key` is the business key text. `args` is the effect's arguments as JSON. `decision` and `decided_by` are the operator's decision, or `None` before one is made.
+An effect that ended `unknown`, from `Client.unknown_effects`.
+
+| Field | Meaning |
+|---|---|
+| `effect_id` | The effect, as `Client.decide` takes it |
+| `workflow`, `case_id` | A case that declared the effect. Effects are shared by content, so other cases may own it too |
+| `action` | The action's name |
+| `key` | The business key as JSON text, as the `conflicts` view shows it |
+| `args` | The effect's arguments as JSON |
+| `issue` | The effect's issue number |
+| `error` | The last error the action body or the runtime reported, if any |
+| `at` | When the effect became `unknown` |
+| `decision`, `decided_by` | The operator's decision and who made it, or `None` before one is made |
 
 ## `RolloutPlan`
 

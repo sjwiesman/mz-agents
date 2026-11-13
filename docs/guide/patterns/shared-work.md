@@ -129,7 +129,7 @@ The mail is keyed by `(ref, purpose)`, with the ticket as `ref`, so each ticket 
 
 - **Content is identity.** Two effects differ if any argument differs, including a field you did not mean to vary, such as a timestamp or a free-text note. Keep effect arguments to what the target needs, and put the rest in the business object you key on.
 - **A business key is a lock, not a merge.** Different arguments under one business key are a conflict, held for an operator by default. Choose `on_conflict="first"` only when any version is acceptable. See [Effects](../concepts/effects.md).
-- **A failed effect keeps its business key.** If the shared refund fails, no other version of a refund for that order runs, whichever ticket declares it, until a case passes the error as `reissue=`. Operators cannot open the key to another version with a conflict resolution either.
+- **A failed effect keeps its business key.** If the shared refund fails, no other version of a refund for that order runs, whichever ticket declares it, until a case passes the error as `reissue=`, or an operator hands the key to another version with `Client.resolve_conflict`.
 - **Children are shared, approvals are not.** Each ticket over the auto limit opens its own approval request, even for the same refund. Put a shared approval in a child keyed by the order if one answer should cover every ticket.
 - **Dropping a finished child undoes nothing.** A finished review stands on its own and keeps its result and its effects, whatever its parents decide later.
 

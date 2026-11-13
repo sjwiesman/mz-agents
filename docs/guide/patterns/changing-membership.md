@@ -83,7 +83,7 @@ ENDPOINT = Endpoint([wf], actions=[hold, release, send_mail], views=[recalled_or
 | Is deleted before the hold is sent | The hold is withdrawn. Nothing reaches the warehouse. |
 | Is deleted during the hold call | The hold completes, then `release` is sent. |
 | Is deleted and inserted again with no time between | The hold stays. Nothing is sent. |
-| Is deleted, the hold is released, and the order is recalled again | The case exists again, and its run declares the hold again. A compensated effect declared again runs again under its next issue, so the order is held once more. The new `since` gives a new notice. |
+| Is deleted, the hold is released, and the order is recalled again | The case exists again, and its run declares the hold again. The engine released the hold, not this case, so the declaration reads the hold's next issue and the order is held once more. The new `since` gives a new notice. |
 | Is recalled again with exactly the same row as before | The same as the row above. The hold runs again. Only the notice depends on `since`, and with an identical `since` it is the notice already sent, so it is not sent again. |
 | Changes `customer_id` | The body runs again. The hold is the same effect and is not repeated. The notice has other arguments under the same business key, which the notice already sent holds, so it is never sent. |
 | Stays past the 365-day window | The case is sealed. Deleting the row afterwards releases nothing. |
@@ -91,7 +91,7 @@ ENDPOINT = Endpoint([wf], actions=[hold, release, send_mail], views=[recalled_or
 ## Pitfalls
 
 - **Keep the case open as long as membership matters.** A sealed case owns what its sealed run declared, permanently. Choose a `keep_open` window longer than any membership, or use `ctx.keep_open(until=...)` with a deadline taken from the row.
-- **Only compensated effects run again.** The hold comes back on a second recall because its undo compensated it. An effect with no undo, such as a mail, that was orphaned and is declared again is the same confirmed effect and is not sent again. Put what distinguishes one membership period from the next, here `since`, into the arguments of effects that must repeat.
+- **Only compensated effects run again.** The hold comes back on a second recall because its undo compensated it, and `hold` keeps the default `redo_after_undo=True`. An effect with no undo, such as a mail, that was orphaned and is declared again is the same confirmed effect and is not sent again. Put what distinguishes one membership period from the next, here `since`, into the arguments of effects that must repeat.
 - **Flapping is absorbed, not replayed.** A row deleted and re-inserted inside the hold's settle window sends nothing. If the warehouse must see every transition, this is the wrong tool. Read a log of recall events instead.
 - **Keep the business key stable.** The case's own key, `order_id`, is the hold's business key. If the hold's arguments carried a field that changes while the order is recalled, each change would declare another version of the key. The confirmed hold keeps the key, so the new version is never sent, and awaiting it raises `EffectSupersededError`.
 

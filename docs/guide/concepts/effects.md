@@ -109,7 +109,7 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     ...
 ```
 
-A type in `retryable=` is your promise that this exception means no request was sent. It is treated as a clean retryable refusal, counts toward `max_attempts`, and ends the effect `failed` when attempts run out.
+A type in `retryable=` is your promise that this exception means no request was sent. It is treated as a clean retryable refusal, counts toward `max_attempts`, and ends the effect `failed` when attempts run out. A type belongs in one list only: `@action` refuses a type listed in both, or a type in one list that is a subclass of a type in the other.
 
 A bug in an action body that raises before any request ends every effect of that action `unknown`, because nothing but your classification tells the two apart. An operator then decides each one. See [Operator decisions](#operator-decisions).
 
@@ -186,7 +186,8 @@ A `failed` effect is safe to act on: it did not happen. An `unknown` effect may 
 | `confirmed` | returns what the action body returned |
 | `failed` | raises `EffectFailedError` |
 | `unknown` | waits for an operator's decision, then applies it (below) |
-| `compensated` | raises `EffectUndoneError`, an `EffectFailedError` that carries the original result |
+| `compensated`, and this case asked for the undo, or the action has `redo_after_undo=False` | raises `EffectUndoneError`, an `EffectFailedError` that carries the original result |
+| `compensated` by the engine, in any other case | the case declares the next issue instead, and the await returns that issue's outcome. See [An undone effect declared again](#an-undone-effect-declared-again) |
 | another version holds the key in a final state | raises `EffectSupersededError` |
 | `timeout=` passed first | raises `EffectTimeoutError` |
 
@@ -195,8 +196,6 @@ All of these derive from `EffectError`, which carries `effect_id`, `state` and `
 ```python
 try:
     receipt = await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
-except EffectUndoneError:
-    return Remedy(kind="reply_only", rationale="the refund was reversed after a chargeback")
 except EffectFailedError as e:
     remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
 ```
@@ -254,17 +253,46 @@ except EffectFailedError as e:
     receipt = await ctx.act(refund, args, reissue=e)   # a new issue, a new effect ID
 ```
 
-`reissue=` takes an `EffectFailedError`. It declares the effect under its next issue: a different effect ID, so a different idempotency key and a fresh `max_attempts` count. The failed effect yields its key to that reissue and to no other effect. The original stays `failed`.
+`reissue=` takes the `EffectFailedError` of a `failed` effect, or the `EffectUndoneError` of a `compensated` one. It declares the effect under its next issue: a different effect ID, so a different idempotency key and a fresh `max_attempts` count. A failed effect yields its key to that reissue and to no other effect. The original stays `failed`.
 
-An `unknown` effect is reissued only by an operator's `reissue` decision, never by your body. The original stays `unknown`, and the two may both have written. That is the risk the operator accepts.
+`reissue=` refuses the errors of an `unknown` effect, `EffectUnknownError` and `EffectAbandonedError`, with `UsageError`. An `unknown` effect is reissued only by an operator's `reissue` decision, never by your body. The original stays `unknown`, and the two may both have written. That is the risk the operator accepts.
 
 ## An undone effect declared again
 
-An effect that was compensated (undone) gives its business key back. When a run accepted after the compensation declares the effect again, the engine runs it again under a new issue. You do not need `reissue=`.
+Every `ctx.act` reads which **issue** of the effect this case uses. Usually that is the issue the body computed. After an undo, it depends on who asked for the undo.
 
-For example: a chargeback arrives, an accepted run drops the refund, and the refund is reversed. A week later the chargeback is withdrawn, and an accepted run declares the same refund again. The refund is paid again, under a new effect ID.
+| Who asked for the undo | The case declares the effect again | Awaiting it |
+|---|---|---|
+| The engine, because an accepted run withdrew the effect | the next issue: a new effect ID, sent through the gate like a first declaration | returns the next issue's outcome |
+| This case, with `ctx.undo()` or its own `ctx.act(..., compensates=)` | the undone issue | raises `EffectUndoneError`. The effect runs again only if you pass that error as `reissue=` |
 
-A brief flap of the data does not cause this. It takes an accepted run newer than the compensation, and the settle window applies to the new issue like any other.
+For example: a chargeback arrives, an accepted run drops the refund, and the engine reverses it. A week later the chargeback is withdrawn, and the next run declares the same refund again. That run reads the refund's issue as compensated, so it declares the next issue, and the refund is paid again under a new effect ID. This happens whether or not the body awaits the refund, and the run that declares it needs no acceptance first.
+
+A saga is the other row. It undid its own effects, and its next run declares them on the same lines and reaches `ctx.undo()` again. If those lines sent the effects again, the saga would redo what it had just undone. So a case that asked for the undo keeps the undone issue. See [Sagas](undo.md#sagas-ctxundo).
+
+The issue is per case. A saga that undid a booking keeps the undone issue, while another case that declares the same booking afterwards gets the next one.
+
+A brief flap of the data sends nothing extra:
+
+- A case that declares the effect again before the undo is sent owns it again. The undo is not sent, and the issue stays.
+- A case that declares it again while the undo is in flight keeps the issue until the undo confirms, then moves to the next one. That is one undo and one new request, and the end state matches the data.
+- A case that declares the next issue and drops it again before the gate sends it sends nothing.
+
+A `failed` or `unknown` effect never moves to a next issue this way. Its next issue comes only from `reissue=` or from an operator's decision.
+
+### When a repeat is wrong: `redo_after_undo=False`
+
+Some writes must not happen twice even when the data asks for them again. Declare the action with `redo_after_undo=False`, and no effect of it runs again automatically after an undo. Every case that declares it again gets the undone issue: awaiting raises `EffectUndoneError`, an unawaited declaration sends nothing, and the body runs it again only by passing that error as `reissue=`.
+
+```python
+@action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
+        idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
+        undo=reverse, redo_after_undo=False)
+async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
+    ...
+```
+
+With the default, a refund reversed after a chargeback is paid again when the chargeback is withdrawn. With `redo_after_undo=False`, the reversal stands, and the body sees `EffectUndoneError` where it awaits the refund. It can then tell the customer, ask for an approval, or reissue.
 
 ## Next
 

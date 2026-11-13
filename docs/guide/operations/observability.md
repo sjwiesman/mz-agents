@@ -59,7 +59,7 @@ SELECT action, state, count(*) FROM effect_state GROUP BY action, state ORDER BY
 
 **`conflicts`**: business keys with competing versions and no operator choice. Each needs a person.
 
-**`stuck_effects`**: effects `attempting` for longer than expected, which the sweep will pick up, and every `unknown` effect with its `decision` and `decided_by`, or nulls before a decision. `Client.unknown_effects()` reads it.
+**`stuck_effects`**: effects `attempting` for longer than expected, which the sweep will pick up, and every `unknown` effect with its `decision` and `decided_by`, or nulls before a decision. Its columns are `effect_id`, `workflow`, `case_id`, `action`, `key`, `args`, `issue`, `state`, `error`, `at`, `decision` and `decided_by`. `Client.unknown_effects()` reads its `unknown` rows, one [`UnknownEffect`](../reference/client.md#unknowneffect) each.
 
 **`orphans`**: committed effects that no case owns anymore. Each one with an undo is being undone. One without an undo goes to its workflow's revisit handler. Orphans are normal after a cancel or a change of mind, and should drain.
 

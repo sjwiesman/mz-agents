@@ -16,7 +16,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **case seal** | The acceptance of a run that asked to end its case. It finishes the case. | [Acceptance and seals](acceptance-and-seals.md#finishing-a-case) |
 | **child** | A case declared by another case with `ctx.child`. | [Parents and children](parents-and-children.md) |
 | **clean refusal** | A refusal of an effect whose earlier requests were all refused. Only a clean refusal can make an effect idle or `failed`. | [Effects](effects.md#refusals) |
-| **compensated** | The state of a confirmed effect whose undo confirmed. Its business key is free. | [Undo](undo.md) |
+| **compensated** | The state of a confirmed effect whose undo confirmed. Its business key is free. A case that did not ask for the undo declares the next issue in its place. | [Undo](undo.md) |
 | **confirmed** | The state of an effect the target wrote. Final. | [Effects](effects.md#the-life-of-an-effect) |
 | **conflict** | Two versions of one business key that cases want at once. Held for an operator under `on_conflict="hold"`. | [Effects](effects.md#business-keys-versions-and-conflicts) |
 | **decided** | A case that stands and whose latest run is its base. The bar for an undo of what it asked for. | [Ownership](ownership.md#decided) |
@@ -35,7 +35,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **idempotency key** | The effect ID, passed to the action body so the target can recognize a repeated request. | [Effects](effects.md#identity-by-content) |
 | **idempotency window** | How long the gate may send an uncertain effect again with the same idempotency key. `Idempotent(ttl=)` sets it, and `NotIdempotent()` is a window of 0. | [Effects](effects.md#the-idempotency-window) |
 | **idle** | The state of an effect known not to have written: unsent, or refused cleanly with attempts left. Holds no business key. | [Effects](effects.md#the-life-of-an-effect) |
-| **issue** | A number in an effect's identity that a reissue increments, giving a new effect ID. | [Effects](effects.md#reissue) |
+| **issue** | A number in an effect's identity. Every `ctx.act` reads which issue of the effect its case uses. A reissue, or a declaration after the engine undid the effect, uses the next issue, which is a new effect ID. | [Effects](effects.md#an-undone-effect-declared-again) |
 | **key** | The name of one value a body can read: a row field, an answer, a timer, an outcome. | [Runs and reads](runs-and-reads.md#keys-and-reads) |
 | **live read** | A read of a case's latest run, outside every sealed scope, that the engine still checks. | [Reacting to change](reacting-to-change.md#validation-never-stops) |
 | **lost response** | An attempt for which no answer reached the runtime. The effect is uncertain. | [Effects](effects.md#attempts) |
@@ -43,7 +43,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **owned** | Declared by an owning run of a case: a run from the case's base to its latest run. | [Ownership](ownership.md#what-a-case-owns) |
 | **pending** | A run that awaited a key that is absent. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **read** | The body looking up one key in its snapshot. Recorded with the value seen. | [Runs and reads](runs-and-reads.md#keys-and-reads) |
-| **reissue** | Declaring a `failed` effect again under its next issue with `reissue=`, or sending an `unknown` effect again on an operator's decision. | [Effects](effects.md#reissue) |
+| **reissue** | Declaring a `failed` or `compensated` effect again under its next issue with `reissue=`, or sending an `unknown` effect again on an operator's decision. | [Effects](effects.md#reissue) |
 | **rolled back** | A run some of whose recorded values have changed. Nothing is reversed: the case runs again. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **root** | A case that comes from a view row, `client.start` or the engine, not from a parent. | [Runs and reads](runs-and-reads.md#cases) |
 | **run** | One execution of a case's body, from the first line, against one snapshot. | [Runs and reads](runs-and-reads.md#runs) |

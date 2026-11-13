@@ -93,16 +93,17 @@ Operators list the effects that need a decision and record one, from code or the
 
 ```python
 for e in client.unknown_effects():
-    print(e.effect_id, e.action, e.args)
+    if e.decision is None:
+        print(e.effect_id, e.workflow, e.case_id, e.action, e.args, e.error)
 
 client.decide(effect_id, "done", by="ana@example.com",
               result={"refund_id": "re_123"}, note="Found at the provider")
 ```
 
 ```
-mz-agents decide <effect_id> done
-mz-agents decide <effect_id> reissue
-mz-agents decide <effect_id> abandon
+mz-agents decide <effect_id> done --by ana --result '{"refund_id": "re_123"}'
+mz-agents decide <effect_id> reissue --by ana
+mz-agents decide <effect_id> abandon --by ana
 ```
 
 `Client.decide(effect_id, choice, *, by, result=None, note=None)` refuses an effect that is not `unknown`, an effect that already has a decision, and a `result` given with any choice but `done`. See [Operations](../operations/index.md).
@@ -122,7 +123,7 @@ mz-agents decide <effect_id> abandon
 
 ## Pitfalls
 
-- **`unknown` is not `failed`.** A failed effect did not write. An `unknown` one may have. Never treat `EffectUnknownError` as a failure and route the customer to "try again". `reissue=` accepts an `EffectFailedError` only, so the SDK refuses to reissue an `unknown` effect on the body's own say-so.
+- **`unknown` is not `failed`.** A failed effect did not write. An `unknown` one may have. Never treat `EffectUnknownError` as a failure and route the customer to "try again". `reissue=` accepts the errors of `failed` and `compensated` effects only. It refuses `EffectUnknownError` and `EffectAbandonedError` with `UsageError`, so the SDK never reissues an `unknown` effect on the body's own say-so.
 - **Catch `EffectAbandonedError` before `EffectFailedError`.** It is a subclass, so the more general handler would catch it first.
 - **A decision of `done` is not `confirmed`.** The effect stays `unknown` with its business key, and `ctx.undo()` does not undo it. If the refund must be reversible after `done`, reverse it explicitly.
 - **Classify exceptions in action bodies.** An exception the body does not classify is answered `unknown`, because the SDK cannot tell whether the request left. Raise `PermanentError` or `RetryableError`, or list types in `permanent=` or `retryable=`, wherever you know no request was sent. Every exception you leave unclassified becomes an operator's work.

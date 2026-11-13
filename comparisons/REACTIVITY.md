@@ -157,19 +157,19 @@ These are ties. An entity that reconciles one boolean against one row is a dozen
 | F2. A member leaves after its hold | Released once. **Run** | Released once. **Run** | Released once. **Run** |
 | F3. A member leaves before its hold is sent | Nothing is sent. **Run** | Hold, then release. **Run** (as F4) | Hold, then release, also when the insert and the delete share a transaction. **Run** |
 | F4. A member leaves during the hold call | Hold, then release. **Run** | Hold, then release. **Run** | Hold, then release. **Run** |
-| F7. A member leaves, is released, and returns with a row equal to the first | **Not held.** The hold is the effect that was released, which never runs again under its ID. The run fails with `EffectUndoneError` and waits for an operator. **Run** | Not run. A new run under the same workflow ID, as in F5 | Not run. A new workflow, because its ID carries the inserting transaction |
+| F7. A member leaves, is released, and returns with a row equal to the first | Model: held again. The case did not ask for the release, so its declaration reads the hold's next issue (`formal/MODEL.md`, DD30). Today's engine: **not held**. The hold is the released effect, the run fails with `EffectUndoneError` and waits for an operator. **Run**, on today's engine | Not run. A new run under the same workflow ID, as in F5 | Not run. A new workflow, because its ID carries the inserting transaction |
 | F5. A member leaves and is recalled again | Held again. The second hold differs from the first by `since`. **Run** | Held again. **Run** | Held again. **Run** |
 | F6. A row is deleted and inserted again with no time between | The hold stays. Nothing is sent. **Run** | Hold, release, hold. **Run** | Hold, release, hold. **Run** |
-| E1 to E3. Grant, revoke, grant again | Right, with `reissue=`. Without it the third run fails with `EffectUndoneError` and a gold customer has no perk until an operator acts. **Run**, both ways | Right. **Run** | Right. **Run** |
+| E1 to E3. Grant, revoke, grant again | Model: right, with no `reissue=`, by the rule of DD30. Today's engine: right with `reissue=`. Without it the third run fails with `EffectUndoneError` and a gold customer has no perk until an operator acts. **Run**, both ways, on today's engine | Right. **Run** | Right. **Run** |
 | E4. Gold, standard, gold with no time between | No call. **Run** | Revoke, then grant. **Run** | Revoke, then grant. **Run** |
 | E5. Downgraded during the grant call | Granted, then revoked. **Run** | Granted, then revoked. **Run** | Granted, then revoked. **Run** |
 | E6. Three gold periods | Three grants, two revokes. **Run** | Covered by E1 to E3 | Covered by E1 to E3 |
 
 Findings:
 
-- **The one stale end state in these runs is mz-agents' (F7).** An order that is recalled, released and recalled again with identical row content is not held. S9 as written avoids it only because the quality team's row carries `since`. The trigger race of I8 applies to the DBOS versions in principle and was not run for them.
+- **The one stale end state in these runs is mz-agents' (F7), on today's engine.** An order that is recalled, released and recalled again with identical row content is not held. S9 as written avoids it only because the quality team's row carries `since`. The model resolves it: a declaration of an effect the engine undid, by a case that did not ask for the undo, declares the effect's next issue, which runs again (`formal/MODEL.md`, DD30). The tests ran against today's engine, which predates DD30, so F7 is reported as run. The trigger race of I8 applies to the DBOS versions in principle and was not run for them.
 - mz-agents sends fewer calls under flapping (F3, F6, E4), because an effect waits out its settle window and a flap inside it cancels out.
-- **mz-agents is the one with a trap here.** An effect that was undone never runs again under its ID. A cyclic effect needs either a field that distinguishes the periods (`since` in S9) or `reissue=` (S10). Without one the effect is silently not repeated (F7). The first S10 written for this document left `reissue=` out and failed. The body also walks every earlier period on every run, so its work grows with the number of flips. The reconcile loops of Temporal and DBOS have no such rule.
+- **Today's engine has a trap here, and the model removes it.** On today's engine an effect that was undone never runs again under its ID. A cyclic effect needs either a field that distinguishes the periods (`since` in S9) or `reissue=` (S10). Without one the effect is not repeated (F7). The first S10 written for this document left `reissue=` out and failed, and the body walks every earlier period on every run, so its work grows with the number of flips. Under the model, every `ctx.act` reads which issue of the effect its case uses, and after an undo the case did not ask for, that is the next issue. A cyclic effect then needs neither a distinguishing field nor `reissue=`, and S10's body reduces to declaring the grant while the customer is gold. A case that asked for the undo with `ctx.undo()` keeps the undone issue, and an action declared with `redo_after_undo=False` never runs again without `reissue=`. The scenario code keeps its `reissue=` loop and `since` field until DD30 is implemented, and the results above stay those of today's engine.
 
 ## 6. Where reacting does not help, or hurts
 
@@ -180,7 +180,7 @@ Findings:
 - **Irreversible effects.** A mail that has been sent stays sent when the decision behind it is revised (section 3).
 - **Transitions.** A state that is overwritten before the body runs was never seen (I6, W6). An audit trail of every chargeback, or a reaction to each one, needs an event log, not a current-value read.
 - **Sources without a change feed.** A SaaS API has no replication slot. Every framework polls it, mz-agents included.
-- **Rules that fail silently.** "Return to withdraw" and "re-issue what was undone" are not checked. A violation holds a refund or drops a perk without an error in the first case, and with a failed run in the second.
+- **Rules that fail silently.** "Return to withdraw" is not checked: a body that waits instead of returning holds a refund without an error. On today's engine "re-issue what was undone" is a second such rule, which drops a perk with a failed run. Under the model it is not a rule the author keeps (DD30).
 
 ## 7. What depends on the model in `formal/MODEL.md`
 
@@ -189,7 +189,7 @@ Every mz-agents result is a test on the engine as it is. None was checked rule b
 - I2: an approval request that leaves the queue and returns with its answer.
 - F2, F3, F4 and F6: a case that ends because its row left the case relation, and one that returns when the row does.
 
-These rest on rules the model does state, and should survive it: withdrawal by a completed run that omits an effect (I3), the undo of a confirmed orphan (I4, I5, E2), an undo that is not sent once a case owns its target again (I6), and a new issue after `EffectUndoneError` (E3).
+These rest on rules the model does state, and should survive it: withdrawal by a completed run that omits an effect (I3), the undo of a confirmed orphan (I4, I5, E2), an undo that is not sent once a case owns its target again (I6), and a new issue after `EffectUndoneError` (E3). Under DD30 E3 needs no `reissue=`, and F7 changes from not held to held. Neither change has been run.
 
 ## 8. Summary
 
@@ -199,7 +199,7 @@ These rest on rules the model does state, and should survive it: withdrawal by a
 
 **Where it makes no difference to the program.** Waits, changing membership and tracked entitlements, once a change feed exists (classes B, D, E): 22 to 47 lines in every framework. Shared work (class C), which is identity. Agent loops and pipelines (classes F, G).
 
-**Where it hurts.** Cyclic effects need `reissue=` or a distinguishing field. The first attempt at S10 got it wrong, and S9 leaves a recalled order unheld when the source row repeats (F7), the only stale end state any run produced for D and E. Irreversible effects are sent for decisions that are later revised. Transitions shorter than a settle window are invisible. Decisions that must stand need an explicit step.
+**Where it hurts.** On today's engine, cyclic effects need `reissue=` or a distinguishing field. The first attempt at S10 got it wrong, and S9 leaves a recalled order unheld when the source row repeats (F7), the only stale end state any run produced for D and E. The model resolves both (DD30): an effect the engine undid runs again when a case declares it again, unless its action sets `redo_after_undo=False`. That is untested until the engine implements it. Irreversible effects are sent for decisions that are later revised. Transitions shorter than a settle window are invisible. Decisions that must stand need an explicit step.
 
 **What is not shown.** Restate and Inngest were not run. The mz-agents tests write source rows directly and do not exercise a Postgres source. Debezium and Kafka were not run for Temporal. No crash was injected in any interleaving. Each scenario was written by one author, who knows mz-agents best, and the S2 body is the product of an API revised against this scenario. Lines of code are a weak proxy for difficulty.
 

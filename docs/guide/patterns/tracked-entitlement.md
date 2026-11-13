@@ -66,7 +66,7 @@ ENDPOINT = Endpoint([wf], actions=[grant, revoke], views=[customers], code_versi
 
 Start one case per customer per membership year, for example `client.start("gold_perk", "cust-1", "cust-1")`.
 
-The body states what should be true for the tier it reads. A gold run declares the grant. A standard run declares nothing, so once it is accepted the grant is withdrawn if it was never sent, or revoked through `undo=revoke` if it was. When the customer is gold again, the body declares the grant again. The grant was compensated by its revoke, and a compensated effect declared again runs again under its next issue, so the perk is granted once more. The body does not track periods, issues or earlier grants. See [Undo](../concepts/undo.md) and [Effects](../concepts/effects.md).
+The body states what should be true for the tier it reads. A gold run declares the grant. A standard run declares nothing, so once it is accepted the grant is withdrawn if it was never sent, or revoked through `undo=revoke` if it was. When the customer is gold again, the body declares the grant again. The engine compensated the grant with its revoke, and the case did not ask for that undo, so the new declaration reads the grant's next issue: a new effect that the gate sends like a first grant. The perk is granted once more. The body does not track periods, issues or earlier grants. See [Undo](../concepts/undo.md) and [Effects](../concepts/effects.md).
 
 The grant is fire and forget: the body does not await it. A body that wants to report the grant's outcome can `await ctx.act(grant, ...)` and catch `EffectFailedError`.
 
@@ -77,6 +77,7 @@ The grant is fire and forget: the body does not await it. A body that wants to r
 | Is gold at the first run | The grant is sent once its settle window passes. |
 | Turns standard after the grant | Once the standard run is accepted, the grant is an orphan and `revoke` is sent once. |
 | Turns gold again after the revoke | The grant runs again under its next issue. |
+| Turns gold again while the revoke is in flight | The revoke finishes, then the grant runs again under its next issue. One revoke and one new grant are sent. |
 | Has three gold periods in the year | Three grants and two revokes reach the provider. |
 | Goes gold, standard, gold within the revoke's settle window | Nothing is sent. The revoke never left the gate. |
 | Turns standard during the grant call | The grant completes, then `revoke` is sent. |
@@ -86,6 +87,7 @@ The grant is fire and forget: the body does not await it. A body that wants to r
 ## Pitfalls
 
 - **A grant comes back only through its undo.** The perk is granted again because `revoke` compensated it. If the action had no `undo=`, the orphaned grant would go to the workflow's revisit handler, or stay in the `orphans` view, and declaring it again would not resend it. Give every entitlement action an undo.
+- **Keep the default `redo_after_undo=True` on the grant.** The grant should track the tier, so a revoked grant must come back when the tier does. An action declared with `redo_after_undo=False` would stay revoked: the next gold run would declare the revoked grant, send nothing, and only a `reissue=` in the body would grant it again.
 - **The last run decides at the end of the window.** When the `keep_open` timer fires, the body runs once more and the case is sealed with what that run declares. A customer who is gold on the last day keeps the perk after the case ends. Start the next year's case, or revoke in the final run if the perk must not outlive the year.
 - **Flaps inside a settle window are absorbed.** That suits an entitlement. If the provider must see every tier change, read a log of tier changes instead.
 - **Keep the args to the business key.** If `Perk` carried the tier's start date, each gold period would be a different effect under the same business key, and a new period would wait behind the old one until it was revoked. That works, but it is more than the body needs.

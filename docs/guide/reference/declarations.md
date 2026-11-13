@@ -153,6 +153,7 @@ def action(
     on_conflict: Literal["hold", "first"] = "hold",
     undo: Action[Any, Any] | None = None,
     undo_args: Callable[[Any, Any], Any] | None = None,
+    redo_after_undo: bool = True,
     changes: Sequence[Changes] = (),
 ) -> Callable[[Callable[[A, str], R | Awaitable[R]]], Action[A, R]]
 ```
@@ -173,6 +174,7 @@ Declares an action: a kind of external write that bodies declare effects of with
 | `on_conflict` | `"hold"` | When cases want different versions of one business key: `"hold"` waits for an operator to choose with `Client.resolve_conflict`. `"first"` sends the version whose settle window ended first, and the others are superseded |
 | `undo` | `None` | The action that reverses a confirmed effect of this one. The endpoint must serve it too |
 | `undo_args` | the effect's own args | `(args, result) -> undo args`, built from the effect's args and what its body returned. Needs `undo` |
+| `redo_after_undo` | `True` | What a case gets when it declares an effect again after the engine undid it. `True`: the next issue, which runs again. `False`: the undone issue, so awaiting raises `EffectUndoneError`, an unawaited declaration sends nothing, and only `ctx.act(..., reissue=)` runs it again. A case that asked for the undo itself keeps the undone issue either way. See [An undone effect declared again](../concepts/effects.md#an-undone-effect-declared-again) |
 | `changes` | `()` | The view fields this action's effects change, as [`Changes`](#changes). Metadata for a lint |
 
 **How the body's outcome is classified:**
@@ -189,7 +191,7 @@ An args value that cannot be decoded into the args type is `permanent`, because 
 
 **The `changes` lint:** a workflow body that reads one of the listed fields outside a step or iteration, in a run that declares an effect changing it for the same row, fails with `UsageError`.
 
-**Raises** `UsageError` when `on_conflict` is not `"hold"` or `"first"`, when `undo_args` is given without `undo`, when `undo` is not an `Action`, or when an entry of `changes` is not a `Changes`.
+**Raises** `UsageError` when `on_conflict` is not `"hold"` or `"first"`, when `undo_args` is given without `undo`, when `undo` is not an `Action`, when an entry of `changes` is not a `Changes`, or when a type is in both `permanent` and `retryable`, or a type in one is a subclass of a type in the other.
 
 ```python
 @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
@@ -217,6 +219,7 @@ class Action(Generic[A, R]):
     on_conflict: Literal["hold", "first"]
     undo: Action[Any, Any] | None
     undo_args: Callable[[A, R], Any] | None
+    redo_after_undo: bool
     changes: tuple[Changes, ...]
     args_type: Any
     result_type: Any

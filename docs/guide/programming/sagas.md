@@ -78,15 +78,24 @@ async def plan(ctx: Ctx, t: Trip) -> dict[str, str] | None:
 
 `await ctx.undo()`:
 
-1. Waits until every effect the case owns is final, so nothing it booked is still in flight.
+1. Waits for what the case still has open: every effect it owns that is `attempting`, every idle effect this run declared, and an operator's decision on every effect it owns that is `unknown`. So nothing it booked can confirm after the saga ends.
 2. Undoes the confirmed effects whose action declares `undo=`, newest confirmed first, one at a time. That includes effects declared in steps and iterations the body still reaches.
 3. Returns `None` once every undo has confirmed.
 
-If an undo ends `failed`, the await raises `EffectFailedError`, and the case waits there for an operator. If an effect the case owns ends `unknown`, `ctx.undo()` waits for the operator's decision on it.
+If an undo ends `failed`, the await raises `EffectFailedError`, and the case waits there for an operator.
+
+An effect that ended `unknown` is never undone. `ctx.undo()` waits for the operator's decision and then leaves the effect in place, whatever the choice. If the operator decided `done`, the booking exists at the provider, and the operator cancels it by hand if the trip is off. See [Unknown effects](../operations/unknown-effects.md).
 
 ### Why the saga reaches `ctx.undo()` again and finds nothing
 
-An undone effect is `compensated`. Awaiting it raises `EffectUndoneError`, which is an `EffectFailedError`. So after the hotel fails and the flight is cancelled, every later run awaits the flight booking, gets `EffectUndoneError`, enters the same `except`, calls `ctx.undo()` again, and finds nothing left to undo. The body needs no flag to remember that it already unwound.
+An undone effect is `compensated`. The saga asked for that undo, so its case keeps the undone issue of the booking, and awaiting it raises `EffectUndoneError`, which is an `EffectFailedError`. So after the hotel fails and the flight is cancelled, every later run awaits the flight booking, gets `EffectUndoneError`, enters the same `except`, calls `ctx.undo()` again, and finds nothing left to undo. The body needs no flag to remember that it already unwound.
+
+To book again after unwinding, pass the error as `reissue=`. Another case that declares the same booking is not bound by this saga's undo: it gets the next issue. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again).
+
+### Undo by hand
+
+You can also declare an undo yourself, with `ctx.act(cancel_flight, args, compensates=effect_id)`. The engine does not order undos you write this way. The order is the order of your lines and awaits. Use `ctx.undo()` when you want newest first without writing it.
+
 
 ### Shared effects
 
@@ -108,7 +117,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     return remedy
 ```
 
-When a chargeback opens a month later, the next run returns `reply_only` and omits the refund. Once that run is accepted, the refund is an orphan, and the engine runs `reverse`. If the chargeback clears before the run is accepted, nothing is undone.
+When a chargeback opens a month later, the next run returns `reply_only` and omits the refund. Once that run is accepted, the refund is an orphan, and the engine runs `reverse`. If the chargeback clears before the reversal is sent, nothing is undone. If it clears after the reversal confirmed, the next run declares the refund under its next issue and the refund is paid again, unless the action has `redo_after_undo=False`. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again).
 
 The engine undoes an orphan only once every case that declared the effect has **decided**: its latest run is accepted. A case that waits on anything, even an unrelated approval, delays the undo. See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
 

@@ -226,11 +226,13 @@ Declares an effect of `action` and returns its [handle](#effecthandle). Nothing 
 | `action` | An action registered on the endpoint |
 | `args` | The action's args type, or a mapping validated into it |
 | `timeout` | A deadline for the await, fixed when the body first awaits. The effect itself keeps going |
-| `reissue` | An `EffectFailedError` of this action and args. Declares the effect under its next issue, a new effect ID with a fresh attempt budget, which takes over the business key of the failed effect |
+| `reissue` | The `EffectFailedError` of a `failed` effect, or the `EffectUndoneError` of a `compensated` one, of this action and args. Declares the effect under its next issue, a new effect ID with a fresh attempt budget, which takes over the business key of the failed effect |
 | `compensates` | The effect ID of an effect this one undoes. When this one confirms, the target becomes `compensated` and frees its business key. The target is part of this effect's business key and identity |
 | `on_unknown` | What the await does when the effect is `unknown`. `"wait"` waits for an operator's decision and applies it. `"raise"` raises `EffectUnknownError` at once |
 
 The effect's identity is a hash of the action, its business key, its arguments and its issue number. It is not scoped to a case: two cases that declare equal arguments declare one effect. Re-declaring the same effect on a later run is a no-op.
+
+Every call reads which issue of the effect this case uses, whether the handle is awaited or not. The read never makes the run wait. It gives the issue the body computed, except after the engine undid that issue: then a case that did not ask for the undo gets the next issue, with a new effect ID, unless the action has `redo_after_undo=False`. See [An undone effect declared again](../concepts/effects.md#an-undone-effect-declared-again).
 
 **Awaiting the handle:**
 
@@ -238,7 +240,8 @@ The effect's identity is a hash of the action, its business key, its arguments a
 |---|---|
 | `confirmed` | returns the body's result, validated into its return annotation |
 | `failed` | raises `EffectFailedError` |
-| `compensated` | raises `EffectUndoneError`, with the original `result` |
+| `compensated`, and this case declared its undo, or the action has `redo_after_undo=False` | raises `EffectUndoneError`, with the original `result` |
+| `compensated` by the engine, in any other case | not reached: the call declared the next issue, and the await follows that issue by this same table |
 | `unknown`, `on_unknown="wait"`, no decision yet | waits |
 | `unknown`, decision `done` | returns the result the operator recorded, validated into the return annotation |
 | `unknown`, decision `reissue` | declares the effect under its next issue and returns that effect's outcome, by this same table |
@@ -247,7 +250,7 @@ The effect's identity is a hash of the action, its business key, its arguments a
 | idle, and another version of its business key holds the key in a final state | raises `EffectSupersededError` |
 | not final by `timeout` | raises `EffectTimeoutError` |
 
-A failed or compensated effect never runs again under its ID, with one exception: an effect the engine compensated because a run withdrew it runs again under a new issue when a newer accepted run declares it again. To try a failed effect again, pass its error as `reissue=`.
+A failed or compensated effect never runs again under its ID. To try a failed effect again, or a compensated one whose await raised `EffectUndoneError`, pass its error as `reissue=`.
 
 **Raises** `UsageError` at once if the args lack a `key` field or do not serialize to an object, if `reissue` is the error of another effect, if `reissue` is an `EffectUnknownError` or an `EffectAbandonedError`, if a budget `value` is not finite, or, inside a revisit handler, if the effect ID is one of the handler's orphans.
 
@@ -268,11 +271,21 @@ See [Handling effect outcomes](../programming/effect-outcomes.md).
 def undo(self) -> Pending[None]
 ```
 
-Undoes the case's committed work. Awaiting it first waits until every effect the case owns is final. Then it undoes every `confirmed` effect the case owns whose action declares `undo=`, including those of steps and iterations the body still reaches, newest confirmed first, one at a time. Each undo's arguments are `undo_args(args, result)`, by default the effect's own args. It returns `None` once every undo has confirmed.
+Undoes the case's committed work. Awaiting it first waits for what the case has in flight:
 
-If another case also owns an effect, the undo of that effect waits until every owner asks for it or stops owning it. If an effect the case owns ends `unknown`, `ctx.undo()` waits for the operator's decision on it.
+- every effect the case owns that is `attempting`
+- every idle effect the calling run declares, in the body or in a step or iteration it reaches
+- an operator's decision on every effect the case owns that is `unknown` and has no decision
 
-An undone effect is `compensated`, so awaiting it raises `EffectUndoneError`, an `EffectFailedError`. A saga that calls `ctx.undo()` in `except EffectFailedError` reaches it again on every later run and finds nothing left to undo.
+Then it undoes every `confirmed` effect the case owns whose action declares `undo=`, including those of steps and iterations the body still reaches, newest confirmed first, one at a time. Each undo's arguments are `undo_args(args, result)`, by default the effect's own args. It returns `None` once every undo has confirmed.
+
+An `unknown` effect is left in place whatever the operator decided: `done`, `reissue` or `abandon`. On `done` the write is at the target, and the operator reverses it by hand if it should go. `ctx.undo()` never declares a reissue.
+
+If another case also owns an effect, the undo of that effect waits until every owner asks for it or stops owning it.
+
+The case declared these undos, so it keeps the undone issues. Awaiting an undone effect raises `EffectUndoneError`, an `EffectFailedError`. A saga that calls `ctx.undo()` in `except EffectFailedError` reaches it again on every later run and finds nothing left to undo.
+
+The engine orders only the undos `ctx.undo()` declares. An undo you declare yourself with `ctx.act(..., compensates=)` goes to the gate when your body declares it, and the order of such undos is the order your body declares and awaits them.
 
 **Raises** on await `EffectFailedError` if an undo ends `failed`, `UsageError` if the endpoint does not serve an undone action with its `undo=`.
 
@@ -302,7 +315,7 @@ Runs a `@wf.step` of this workflow on `args`, inline, as a sealed scope of the c
 | `key` | Names the step instance. Without it, the instance is named by the hash of `args`, and other args are another instance |
 | `timeout` | A deadline, fixed when the step first waits |
 
-A step whose effects were undone because a run withdrew them is voided, and runs afresh when reached again. Its undone effects are declared under their next issue.
+A step whose effects were undone because a run withdrew them is voided, and runs afresh when reached again. Its undone effects are declared under their next issue, except those of an action with `redo_after_undo=False`.
 
 **Raises** on await what the step raises, `StepInputChangedError` when a keyed step is reached with other args, `ChildTimeoutError` once the step has waited past `timeout`, and `UsageError` if the step belongs to another workflow or takes another number of arguments.
 
