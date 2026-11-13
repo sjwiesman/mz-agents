@@ -28,7 +28,8 @@ What this file adds to the record files:
 * `classify`: the answer of an action body that raised, with the lists `retryable=` and
   `permanent=`.
 * `undoStep`: `ctx.undo()` waits for the effects of its case that are in flight.
-* `released`, `issue`: a declaration of a compensated effect declares its next issue.
+* `released`, `issue`: a declaration of a compensated effect declares its next issue, unless
+  the case declared the undo or the action sets `redo_after_undo=False`.
 * `prune`: maintenance deletes the runs that are not owning runs and changes no relation.
 * `Accept`, `sealOf`: a seal is a row of `accepted`, and its output is read from its run.
 -/
@@ -1168,12 +1169,14 @@ theorem held_idle_not_in_flight (o : Held) (hs : o.state = .idle) (hn : o.named 
     o.inFlight = false := by
   simp [Held.inFlight, hs, hn]
 
-/-! ## The next issue of a compensated effect (DD30) -/
+/-! ## The next issue of a compensated effect (DD30, DD32) -/
 
-/-- An issue is released to a case when it is `confirmed`, its undo is confirmed, and the case
-has no row in `declared` for that undo (`asked e = false`). -/
-def released (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool) (e : Nat) : Bool :=
-  st e == .confirmed && compensated st undoOf e && !asked e
+/-- An issue is released to a case when it is `confirmed`, its undo is confirmed, the case
+has no row in `declared` for that undo (`asked e = false`), and its action redoes after an
+undo (`redo e = true`, the `redo_after_undo` of `@action`). -/
+def released (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked redo : Nat → Bool) (e : Nat) :
+    Bool :=
+  st e == .confirmed && compensated st undoOf e && !asked e && redo e
 
 /-- The key `issue:`: how many issues of `chain`, from its first, are released to the case.
 A declaration of the first effect of `chain` declares the issue at that index. -/
@@ -1181,29 +1184,44 @@ def issue (rel : Nat → Bool) : List Nat → Nat
   | [] => 0
   | e :: rest => if rel e then issue rel rest + 1 else 0
 
-/-- A declaration moves to the next issue only past a compensated effect. -/
-theorem issue_after_undo (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
-    (e : Nat) (rest : List Nat) (h : 0 < issue (released st undoOf asked) (e :: rest)) :
-    compensated st undoOf e = true ∧ st e = .confirmed := by
+/-- A declaration moves to the next issue only past a compensated effect whose action redoes
+after an undo, and only in a case that did not declare the undo. -/
+theorem issue_after_undo (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked redo : Nat → Bool)
+    (e : Nat) (rest : List Nat) (h : 0 < issue (released st undoOf asked redo) (e :: rest)) :
+    compensated st undoOf e = true ∧ st e = .confirmed ∧ asked e = false ∧ redo e = true := by
   unfold issue at h
   split at h
   · rename_i hr
     simp only [released, Bool.and_eq_true] at hr
-    exact ⟨hr.1.2, by simpa using hr.1.1⟩
+    exact ⟨hr.1.1.2, by simpa using hr.1.1.1, by simpa using hr.1.2, hr.2⟩
   · cases h
 
 /-- A case that declared the undo of an effect keeps declaring that effect: what a saga
 undid is not sent again by the line that declared it. -/
-theorem own_undo_keeps_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
-    (e : Nat) (rest : List Nat) (h : asked e = true) :
-    issue (released st undoOf asked) (e :: rest) = 0 := by
+theorem own_undo_keeps_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat)
+    (asked redo : Nat → Bool) (e : Nat) (rest : List Nat) (h : asked e = true) :
+    issue (released st undoOf asked redo) (e :: rest) = 0 := by
   simp [issue, released, h]
+
+/-- An effect whose action sets `redo_after_undo=False` has no next issue by this rule,
+whatever its state and whichever case declares it. -/
+theorem no_redo_keeps_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat)
+    (asked redo : Nat → Bool) (e : Nat) (rest : List Nat) (h : redo e = false) :
+    issue (released st undoOf asked redo) (e :: rest) = 0 := by
+  simp [issue, released, h]
+
+/-- With `redo_after_undo` true the rule is DD30: compensated, by an undo the case did not
+declare. -/
+theorem redo_default_released (st : Nat → Outbox) (undoOf : Nat → Option Nat)
+    (asked redo : Nat → Bool) (e : Nat) (h : redo e = true) :
+    released st undoOf asked redo e = (st e == .confirmed && compensated st undoOf e && !asked e) := by
+  simp [released, h]
 
 /-- A `failed` or an `unknown` effect has no next issue by this rule. The first keeps
 `reissue=`, the second the operator's decision. -/
-theorem gave_up_no_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
+theorem gave_up_no_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked redo : Nat → Bool)
     (e : Nat) (rest : List Nat) (h : (st e).gaveUp = true) :
-    issue (released st undoOf asked) (e :: rest) = 0 := by
+    issue (released st undoOf asked redo) (e :: rest) = 0 := by
   have : (st e == .confirmed) = false := by
     cases hs : st e <;> simp [hs, Outbox.gaveUp] at h ⊢
   simp [issue, released, this]
@@ -1225,13 +1243,29 @@ theorem issue_is_first_unreleased (rel : Nat → Bool) (chain : List Nat) :
       · rw [h]; exact ha
       · exact ih.1 e h
 
+/-- The await of the issue a declaration got raises `EffectUndoneError` when that issue is
+compensated. A compensated issue is kept, not released, exactly when the case declared its
+undo or its action sets `redo_after_undo=False`. -/
+theorem undone_kept_iff (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked redo : Nat → Bool)
+    (e : Nat) (hs : st e = .confirmed) (hc : compensated st undoOf e = true) :
+    released st undoOf asked redo e = false ↔ asked e = true ∨ redo e = false := by
+  cases ha : asked e <;> cases hr : redo e <;> simp [released, hs, hc, ha, hr]
+
 /-- The next issue finds its key free of the issue before it: a released issue is compensated
 and holds its key against no effect. -/
 theorem released_frees_key (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
-    (valid chosen asked : Nat → Bool) (f e : Nat) (h : released st undoOf asked f = true) :
+    (valid chosen asked redo : Nat → Bool) (f e : Nat) (h : released st undoOf asked redo f = true) :
     blocks st undoOf reissueOf valid chosen f e = false := by
   simp only [released, Bool.and_eq_true] at h
-  exact compensated_frees_key st undoOf reissueOf valid chosen f e h.1.2
+  exact compensated_frees_key st undoOf reissueOf valid chosen f e h.1.1.2
+
+/-- The explicit reissue stays possible for a kept issue: `reissue=` accepts the
+`EffectUndoneError`, and the compensated issue holds its key against no effect, whatever
+`redo_after_undo` says and whichever case asked for the undo. -/
+theorem undone_reissue_possible (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
+    (valid chosen : Nat → Bool) (f e : Nat) (h : compensated st undoOf f = true) :
+    reissueArg .undone = true ∧ blocks st undoOf reissueOf valid chosen f e = false :=
+  ⟨rfl, compensated_frees_key st undoOf reissueOf valid chosen f e h⟩
 
 /-! ## Seals, and the recursion of `cases` restated from Recursion.lean -/
 

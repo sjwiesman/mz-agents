@@ -11,7 +11,7 @@ SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldCommit 
 AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive RetryKeepsKey OneWritePerKey
 OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
 UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest
-NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo"
+NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo RedoIsChosen"
 ACTION="SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
 LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds UndoWaitEnds UndoneIsReissued"
 
@@ -21,7 +21,7 @@ cfg() {
         echo "SPECIFICATION $spec"
         echo "CONSTANTS"
         for d in 'Effects = {"f", "e"}' 'PE0 = {}' 'PE1 = {}' 'KidOn = {}' 'CE0 = {}' 'CE1 = {}' 'AwaitP = "none"' \
-                 'AwaitC = "none"' 'UseReissue = FALSE' 'RaiseUnknown = {}' 'KeepOpen = {}' 'UseStep = FALSE' \
+                 'AwaitC = "none"' 'UseReissue = FALSE' 'ReissueUndone = FALSE' 'NoRedo = {}' 'RaiseUnknown = {}' 'KeepOpen = {}' 'UseStep = FALSE' \
                  'NonIdem = {"f"}' 'HasUndo = {"f", "e", "e2"}' 'FlipKeys = {}' \
                  'StaleDispatch = FALSE' 'MaxFlips = 2' 'MaxRuns = 3' 'MaxCrashes = 1' \
                  'MaxAttempts = 2' 'MaxLost = 1' 'MaxUndoFails = 0' 'MaxResolves = 0' 'MaxPermits = 0' \
@@ -227,6 +227,31 @@ NonIdem = {\"e\"}
 MaxRuns = 4
 MaxPermits = 1"
 
+# redo_after_undo=False on the action of "e". Recall, lift, recall again:
+# the compensated effect is declared again and nothing is sent.
+cfg NoRedo LiveSpec "$RECALL
+NoRedo = {\"e\"}
+MaxFlips = 3
+MaxRuns = 4"
+# The same with a body that awaits the effect: the await raises
+# `EffectUndoneError` and the run fails.
+cfg NoRedoAwait LiveSpec "$RECALL
+NoRedo = {\"e\"}
+AwaitP = \"e\"
+UseReissue = TRUE
+NonIdem = {\"e\"}
+MaxRuns = 4
+MaxPermits = 1"
+# The same with a body that passes the `EffectUndoneError` as `reissue=`.
+cfg NoRedoReissue LiveSpec "$RECALL
+NoRedo = {\"e\"}
+AwaitP = \"e\"
+UseReissue = TRUE
+ReissueUndone = TRUE
+NonIdem = {\"e\"}
+MaxRuns = 4
+MaxPermits = 1"
+
 # Safety only.
 # The saga with a crash, a lost response and an `unknown` answer.
 cfg SagaCrash Spec "$SAGA
@@ -407,4 +432,11 @@ cfg Mut_R2 Spec "$SAGADECIDE
 Off = {\"R2\"}" "IssueAfterUndo"
 cfg Mut_R3 Spec "$RECALL
 Off = {\"R3\"}" "IssueAfterUndo"
+# redo_after_undo=False is ignored: the next issue is declared, and it is sent.
+cfg Mut_R4 Spec "$RECALL
+NoRedo = {\"e\"}
+Off = {\"R4\"}" "IssueAfterUndo"
+cfg Mut_R4S Spec "$RECALL
+NoRedo = {\"e\"}
+Off = {\"R4\"}" "RedoIsChosen"
 exit 0

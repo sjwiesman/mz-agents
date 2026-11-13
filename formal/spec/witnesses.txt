@@ -109,3 +109,10 @@ Recall W_Compensated a compensated effect
 RecallAwait W_RecallAgain the next issue confirmed for a run that awaited it in place of the compensated effect
 RecallAwait W_FailedReissued a confirmed reissue of a failed effect
 RecallAwait W_ReissueReturned a case decided by a run whose `ctx.act` returned the result of the reissue
+NoRedo W_NotRedone recall, lift, recall again with redo_after_undo=False: the case is decided on a run that declares the compensated effect, nothing is left to do, and no request was made for the next issue
+NoRedo W_Compensated a compensated effect
+NoRedo W_UndoWithdrawn an idle undo that stops being admissible because the case declared its target again
+NoRedoAwait W_UndoneRaised a run that awaited the compensated effect, did not declare its undo and failed on `EffectUndoneError`, with no request for the next issue
+NoRedoAwait W_FailedReissued a confirmed reissue of a failed effect
+NoRedoReissue W_UndoneReissued a case that stands on a run that read the effect compensated and declared the next issue by `reissue=`
+NoRedoReissue W_RedoChosen the next issue confirmed for a run that asked for it by `reissue=` after `EffectUndoneError`

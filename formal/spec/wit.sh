@@ -26,9 +26,9 @@ one() {
     rm -rf "$meta"; mkdir -p "$meta/tmp"
     "$JAVA" -XX:+UseParallelGC "-Xmx${HEAP:-6g}" "-Djava.io.tmpdir=$meta/tmp" -cp "$JAR" tlc2.TLC -deadlock \
         -workers "${WORKERS:-2}" -config "$tmp" -metadir "$meta" Model.tla > "$log" 2>&1
-    if grep -q "is violated" "$log"; then printf '%-9s %-24s reached, trace of %s states\n' "$cfg" "$w" "$(grep -c '^State [0-9]*: <' "$log")"
-    elif grep -q "No error" "$log"; then printf '%-9s %-24s NOT REACHED\n' "$cfg" "$w"
-    else printf '%-9s %-24s ERROR see %s\n' "$cfg" "$w" "$log"; fi
+    if grep -q "is violated" "$log"; then printf '%-13s %-24s reached, trace of %s states\n' "$cfg" "$w" "$(grep -c '^State [0-9]*: <' "$log")"
+    elif grep -q "No error" "$log"; then printf '%-13s %-24s NOT REACHED\n' "$cfg" "$w"
+    else printf '%-13s %-24s ERROR see %s\n' "$cfg" "$w" "$log"; fi
     rm -rf "$meta" "$tmp"
 }
 

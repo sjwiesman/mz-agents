@@ -83,7 +83,7 @@ Each is a function of the state at one timestamp. `formal/lean/Model.lean` defin
 | `undoable(c)` | The effects in `owned(c)` that are `confirmed` and whose action declares an undo, newest confirmed first. |
 | `open(c)` | The effects in `owned(c)` that compensate nothing and whose state is `idle`, `attempting`, or `unknown` with no decision, each with its state. The key `undoable:<c>` has the two values `open(c)` and `undoable(c)`. |
 | `in_flight(c, r)` | For a run `r` of `c`: the effects of `open(c)` that are `attempting` or `unknown`, and the `idle` effects that `r` names. |
-| `released(c, e)` | `state(e)` is `compensated`, and `declared` has no effect row of `c` for the undo of `e`. |
+| `released(c, e)` | `state(e)` is `compensated`, `declared` has no effect row of `c` for the undo of `e`, and the action of `e` has `redo_after_undo` true. |
 | `issue(c, e)` | The first issue at or after `e`, along `reissue_of`, that is not released to `c`. It is the value of the key `issue:<c>/<e>`. |
 | `asks(c, e)` | `c` stands, and `latest(c)` names the undo of `e`. |
 | `waited(e)` | The cases with an effect row in `declared` for `e` that do not ask for its undo, and every case with a child row for a case in `waited(e)` that does not ask either. |
@@ -148,7 +148,7 @@ The eight rules of the paper, restated. Each names the fixes it folds in.
 
 A case may also ask for the undo of an effect it owns. `ctx.undo()` first reads what its case has in flight and ends the round pending while `in_flight(c, r)` is not empty (DD29). Then it declares, for the newest effect of `undoable(c)`, the undo with `compensates=` and awaits its outcome. The undo is the same effect as the one an undo case would declare, with the same ID, the same key and the same outbox rows. Its `admissible` reads `asked_undo` of its target as a second arm beside `undo_admissible`. The arm holds when every case that owns the target asks for the undo by the latest run it stands on, and every other asker that still exists is decided. The order is in the reads of `ctx.undo()`: a run that asks stands only while nothing of its case is in flight and its target is the newest entry of `undoable:`. A case that asks is not waited for, and neither is a parent that is an asker only through children that ask: the child stands, so the parent's latest run declares it. One undo effect serves both arms, so a target is undone at most once whichever arm admitted the request (DD26).
 
-A declaration of an effect is a read of the key `issue:<c>/<e>`, and the run declares the issue the key gives. The key moves past an issue that is released to the case: compensated, by an undo the case did not declare. So a run that declares an effect the engine undid declares its next issue, with `reissue_of` set to the compensated one, and an await of the effect awaits that issue. A case that declared the undo itself keeps the compensated issue, and its await raises `EffectUndoneError` (DD30).
+A declaration of an effect is a read of the key `issue:<c>/<e>`, and the run declares the issue the key gives. The key moves past an issue that is released to the case: compensated, by an undo the case did not declare. So a run that declares an effect the engine undid declares its next issue, with `reissue_of` set to the compensated one, and an await of the effect awaits that issue. A case that declared the undo itself keeps the compensated issue, and its await raises `EffectUndoneError` (DD30). So does every case for an effect whose action sets `redo_after_undo=False`: the key never moves past a compensated issue of that action, a declaration that is not awaited sends nothing, and the next issue is declared only by `reissue=` (DD32).
 
 **K7 Settle.** One Settler handler per case (B2) has one job, for a scope: recheck `acceptable(c, scope)` for the latest run, then write one row of `accepted` with that run and the scope.
 
@@ -223,7 +223,7 @@ Every gate property is stated for effects and undos alike. An `unknown` effect i
 | U1 | S | **UndoNewestFirst.** An `attempting` row is written for an idle undo of a target no case owns only if no orphan that one case declared with its target is in flight or was confirmed later. For a target a case owns: only if no effect with an undo that a case asking for the undo owns is in flight or was confirmed later. | TLC. Lean `undo_newest_first`, `undo_one_at_a_time`, `undo_retry_newest_first`, `asked_undo_newest_first`, `undo_waits_for_flight` |
 | U2 | S | **UndoOnlyConfirmed.** Only a confirmed effect is undone. Its target is compensated exactly when the undo is confirmed, and the undo writes at most once (G2, G3). | TLC. Lean `compensated_iff`, `no_undo_not_compensated` |
 | U3 | S | **SagaLeavesNothing.** A case that an accepted run ended or decided by returning from `ctx.undo()` owns no effect that is `idle` or `attempting`, no `unknown` effect without an operator's decision, and no `confirmed` effect with a declared undo. So no effect of a saga confirms after the saga ended and stays in place. | TLC. Lean `undo_returns_clean`, `held_idle_not_in_flight` |
-| U4 | S | **IssueAfterUndo.** A run declares the next issue in place of an effect only if it read that effect `compensated`, so it was recorded after the undo confirmed, and only if its case has no row in `declared` for that undo. A `failed` or an `unknown` effect gets no next issue this way. The first `attempting` row of the next issue is under O4 like any other. | TLC. Lean `issue_after_undo`, `own_undo_keeps_issue`, `gave_up_no_issue`, `issue_is_first_unreleased`, `released_frees_key` |
+| U4 | S | **IssueAfterUndo, RedoIsChosen.** A run declares the next issue in place of an effect only if it read that effect `compensated`, so it was recorded after the undo confirmed, only if its case has no row in `declared` for that undo, and only if the action of the effect has `redo_after_undo` true. A `failed` or an `unknown` effect gets no next issue this way. The first `attempting` row of the next issue is under O4 like any other. For a compensated effect whose action has `redo_after_undo` false, an `attempting` row is written for its next issue only if the newest run of a settled case names that issue by `reissue=`, is current and did not fail. | TLC `IssueAfterUndo`, `RedoIsChosen`. Lean `issue_after_undo`, `own_undo_keeps_issue`, `no_redo_keeps_issue`, `redo_default_released`, `gave_up_no_issue`, `issue_is_first_unreleased`, `undone_kept_iff`, `released_frees_key`, `undone_reissue_possible` |
 | M1 | S | **MaintenanceInvisible.** Deleting a stale run changes no derived relation. | TLC. Lean `maintenance_invisible`, `late_maintenance_invisible`, `Undo.maintenance_keeps_cases` |
 | R1 | S | **Convergence of `cases`.** Under H7 the recursion has one fixpoint, reached in a number of rounds bounded by the nesting depth. | Lean `cases_converges` |
 
@@ -243,7 +243,7 @@ All under H8. TLC checks each as "eventually always", after the bounded environm
 | L6 | L | **OrphanIsUndone.** An orphan with an undo whose askers are decided is compensated, unless its undo ended `failed` or `unknown`. | TLC |
 | L7 | L | **SagaEnds.** An undo reaches a final state when every case that owns its target stands on a run that names the undo, every other asker is decided, and the target is next in the undo order. So a run that awaits `ctx.undo()` does not stay pending on it. | TLC. Lean `all_declarers_ask_no_wait` |
 | L8 | L | **UndoWaitEnds.** A case does not stay on a run whose `ctx.undo()` waits only for effects that are `attempting`, or idle and entitled in the sense of L5. | TLC |
-| L9 | L | **UndoneIsReissued.** A case that did not declare the undo does not stay on a run that names a compensated effect: it runs again and declares the next issue, which L5 then admits. | TLC |
+| L9 | L | **UndoneIsReissued.** For an effect whose action has `redo_after_undo` true: a case that did not declare the undo does not stay on a run that names the compensated effect. It runs again and declares the next issue, which L5 then admits. The property says nothing for an action with `redo_after_undo` false: there the run that names the compensated effect is current and stays (DD32). | TLC |
 
 ## 6. Design decisions
 
@@ -379,9 +379,25 @@ The rule is a read. Every declaration of an effect reads the key `issue:<case>/<
 
 The key is per case because the test reads the case. Two cases that declare one content may declare different issues of it: the saga that undid issue 0 keeps it, and another case that declares the content gets issue 1. `Mut_R0` removes the rule and L9 fails, `Mut_R1` moves the key before the undo confirmed and U4 fails.
 
-The cost is one read per declared effect. What the rule changes for an author: a body that declares an effect whenever its data says so gets the effect whenever its data says so, each time after an undo with a new request. A refund that was reversed after a chargeback is paid again when the chargeback clears and the body declares it again. A body that must not repeat a write reads the fact that says so and does not declare it.
+The cost is one read per declared effect. What the rule changes for an author: a body that declares an effect whenever its data says so gets the effect whenever its data says so, each time after an undo with a new request. A refund that was reversed after a chargeback is paid again when the chargeback clears and the body declares it again. An action whose write must not repeat this way sets `redo_after_undo=False` (DD32).
 
 **DD31. `retryable=` on `@action` is the author's promise that a listed exception type sent no request.** It mirrors `permanent=`. An exception whose type is listed is the answer `retryable`: a refusal, read by the answer table like `RetryableError`. With every earlier request cleanly answered it makes the effect idle while an attempt is left and ends it `failed` when none is, and it counts toward `max_attempts`. After an uncertain attempt it writes nothing or ends the effect `unknown`, like any refusal (DD20). Everything the author neither raises as a refusal nor lists stays `unknown` (DD27). The promise is part of H5, as `Idempotent` is: the SDK cannot check that a `ConnectError` was raised before a byte left, and the author of the client can. No rule of the model changes: the list decides which row of the answer table an exception enters by, and the table is as it was. A type listed in both `retryable=` and `permanent=`, or a type in one list that is a subclass of a type in the other, is refused when the action is declared.
+
+**DD32. `redo_after_undo=False` on `@action` keeps the compensated issue for every case.** The parameter is `@action(..., redo_after_undo: bool = True)`. With `True` the action follows DD30 and no rule differs. With `False` the key `issue:<case>/<effect_id>` of an effect of the action never moves past a compensated issue: `released(c, e)` has the flag as a third conjunct, so no issue of the action is released to any case. A case that declares the effect again after the engine undid it is then where DD30 puts a case that asked for the undo.
+
+- *A declaration that is not awaited sends nothing.* The run declares the compensated issue. A compensated effect is never admissible (DD6), so no request follows, and the case owns an effect that stays `compensated`.
+- *An await raises `EffectUndoneError`.* The run awaits the compensated issue and reads its outcome. The error names the effect and the issue, as it does for a saga.
+- *The body may still run the effect.* `reissue=` takes the `EffectUndoneError` and declares the next issue, with `reissue_of` set. That issue is the effect DD30 would have declared, with the same ID. The compensated issue holds no key (K5.4), so the reissue is admitted like a first version. `reissue=` is the only way to it: U4 has the second formula `RedoIsChosen`, which reads the `attempting` row of the next issue.
+- *The reissue is kept in its turn.* The next issue is an effect of the same action. Once it is compensated, a declaration with the same `reissue=` gets it again and its await raises `EffectUndoneError` for it. Each further run of the write needs one more `reissue=`.
+- *The run is current.* Under DD30 a run that names a released issue is rolled back when the undo confirms, because its read of the key changes (L9). With the flag false the key keeps its value, so a run that declared the effect before the undo confirmed stays current if it did not await the effect. A run that awaited it is rolled back by the outcome key and its re-run raises.
+
+The flag is per action, not per call and not per case. The reason to repeat or not to repeat is a fact about the write: a hold on an order may be placed whenever the data says so, and a refund moves money each time. An author who wants the other behavior for one call site has it from either default: `reissue=` on the error where the action says `False`, and a read of the fact that says "already paid" where it says `True`. The flag reads no state and adds no table: the manifest carries it with the action, and the `issue:` arm of `current` reads it there.
+
+The motivating case: a refund is confirmed, a chargeback arrives and the engine reverses the refund, and the chargeback is withdrawn. The body declares the refund again. With `redo_after_undo=False` on the refund action no second payment is requested. A body that awaits the refund sees `EffectUndoneError` and decides: it may reply without a refund, ask a person, or pass the error as `reissue=`.
+
+What the flag does not do. It does not stop a second write of an `unknown` effect that an operator reissues (DD28), or of a `failed` effect a body reissues (DD24): neither was written and undone. It does not stop the undo. And it is read with the code version that runs: a change of the flag between versions is outside the model (section 11).
+
+`Mut_R4` and `Mut_R4S` ignore the flag. A run declares the next issue in place of the effect (`IssueAfterUndo`), and a request starts for it that no body asked for (`RedoIsChosen`). The configs `NoRedo`, `NoRedoAwait` and `NoRedoReissue` check every property with the flag false. L9 is restated for the actions with the flag true, and is the same formula on every config without the flag.
 
 ## 7. Open questions
 
@@ -474,9 +490,9 @@ For each rule: what implements it, and what in today's code changes. `views/` is
   8. The budget and rate views read the first `attempting` row where they read `admitted_at`.
   9. `rt/sql/maintenance.sql` reads `effect_state` where it lists the outbox states `admitted`, `released` and `compensated`.
   10. `run_act` in `sdk/invoke.py` answers `unknown` for every exception the body does not classify, whatever the idempotency class (DD27). Today it answers `retryable` for an `Idempotent` action. A failure to decode the arguments stays `permanent`. The docstrings of `Idempotent`, `NotIdempotent` and `OutcomeUnknownError` in `sdk/declarations.py` and `sdk/errors.py` state the one rule.
-  11. `@action` in `sdk/declarations.py` takes `retryable=`, a list of exception types, beside `permanent=`. `run_act` answers `permanent` for an exception whose type is in `permanent=`, `retryable` for one in `retryable=`, and `unknown` for any other. `@action` raises `UsageError` when a type of one list equals or subclasses a type of the other (DD31). The manifest carries neither list: the classification runs in the endpoint.
+  11. `@action` in `sdk/declarations.py` takes `retryable=`, a list of exception types, beside `permanent=`. `run_act` answers `permanent` for an exception whose type is in `permanent=`, `retryable` for one in `retryable=`, and `unknown` for any other. `@action` raises `UsageError` when a type of one list equals or subclasses a type of the other (DD31). The manifest carries neither list: the classification runs in the endpoint. `@action` also takes `redo_after_undo: bool = True` (DD32). The manifest carries it with the action, and the runtime stores it with the action's other fields.
   12. `ctx.act(action, args, *, timeout=, reissue=, compensates=, on_unknown="wait")` in `sdk/ctx.py`. `reissue=` takes an `EffectFailedError` of a `failed` or a `compensated` effect, and the call raises `UsageError` for an `EffectUnknownError` and an `EffectAbandonedError`. `on_unknown` is `Literal["wait", "raise"]`. Awaiting the handle of an effect whose outcome is `unknown`: with `"raise"` it raises `EffectUnknownError`. With `"wait"` it looks up `decision:<effect_id>`. Absent: the round ends `pending`. `done`: it returns the recorded result, validated against the action's result type. `abandon`: it raises `EffectAbandonedError`. `reissue`: it declares the effect under its next issue with `reissue_of` set, and treats that effect's `outcome:` key the same way, so a reissue that ends `unknown` reads its own decision (H9, DD28). New in `sdk/errors.py`: `EffectAbandonedError(EffectFailedError)`, with the effect ID, the issue and `decided_by`.
-  13. Every `ctx.act` looks up `issue:<wf>/<case>/<effect_id>` for the effect ID it computed, awaited or not, and declares the issue the key gives, with `reissue_of` set to the issue before it. An absent key is the issue it computed. The lookup never ends the round pending (DD30). New arm of `current` in `views/03_current.sql`: for a case and an effect, the first issue at or after the effect, along `reissue_of`, whose `effect_state` is not `compensated` or for whose undo `declared` has an effect row of the case. The arm lists a key only where that issue differs from the effect, and only for effects a live read names, as `world` does.
+  13. Every `ctx.act` looks up `issue:<wf>/<case>/<effect_id>` for the effect ID it computed, awaited or not, and declares the issue the key gives, with `reissue_of` set to the issue before it. An absent key is the issue it computed. The lookup never ends the round pending (DD30). New arm of `current` in `views/03_current.sql`: for a case and an effect, the first issue at or after the effect, along `reissue_of`, whose `effect_state` is not `compensated`, or for whose undo `declared` has an effect row of the case, or whose action has `redo_after_undo` false. The arm reads the flag from the action of the effect, by the action name the intent carries. The arm lists a key only where that issue differs from the effect, and only for effects a live read names, as `world` does. So an effect of an action with the flag false never has a row in the arm, and the SDK declares the issue it computed (DD32). `reissue=` with an `EffectUndoneError` forms the next issue as it does for a `failed` effect, whatever the flag says.
 
 ### K6 Compensate
 
@@ -525,9 +541,9 @@ For each rule: what implements it, and what in today's code changes. `views/` is
 
 ### TLA+: `formal/spec/Model.tla`
 
-Two cases, a root P and a child C that P declares. Bodies are functions of their snapshot and are set per config: which effects each declares for each input value, on which input P declares C, which effect a body awaits, whether a failed awaited effect is reissued, whether a case stays open, and whether P has a step. Effects `f`, `e` and `r` share one key and `e2` has its own. `r` is the next issue of `e`, and three things declare it. A body set to reissue declares `r` when it sees `e` failed. An await that sees `e` unknown reads the operator's decision: with none the run is pending, on `reissue` the call declares `r` and awaits its outcome in turn, on `done` the body goes on, on `abandon` it takes its failure path. A case set to `on_unknown="raise"` fails its run on an unknown effect and reads no decision. And a declaration of `e` reads the issue key of `e` for its case: once `e` is compensated by an undo the case did not declare, the run declares `r` in place of `e` and awaits `r` where it awaited `e`. The undo of an effect is an effect of the spec, on a key of its own, and takes the gate's two steps. A case set as a saga calls `ctx.undo()` on its failure path, and as its whole body on a chosen input value: it reads what the case has in flight and is pending while that is not empty, then reads `undoable:`, declares the undo of the newest entry and awaits its outcome.
+Two cases, a root P and a child C that P declares. Bodies are functions of their snapshot and are set per config: which effects each declares for each input value, on which input P declares C, which effect a body awaits, whether a failed awaited effect is reissued, whether a case stays open, and whether P has a step. Effects `f`, `e` and `r` share one key and `e2` has its own. `r` is the next issue of `e`, and three things declare it. A body set to reissue declares `r` when it sees `e` failed. An await that sees `e` unknown reads the operator's decision: with none the run is pending, on `reissue` the call declares `r` and awaits its outcome in turn, on `done` the body goes on, on `abandon` it takes its failure path. A case set to `on_unknown="raise"` fails its run on an unknown effect and reads no decision. And a declaration of `e` reads the issue key of `e` for its case: once `e` is compensated by an undo the case did not declare, the run declares `r` in place of `e` and awaits `r` where it awaited `e`. A config may set `redo_after_undo=False` on the action of `e`: the key then stays, an await of `e` reads it `compensated`, and a body set to reissue an undone effect declares `r` by `reissue=`. The undo of an effect is an effect of the spec, on a key of its own, and takes the gate's two steps. A case set as a saga calls `ctx.undo()` on its failure path, and as its whole body on a chosen input value: it reads what the case has in flight and is pending while that is not empty, then reads `undoable:`, declares the undo of the newest entry and awaits its outcome.
 
-The spec covers, in one transition system: input changes. Invocations that snapshot and record later. Revalidation and rollback, through inputs, outcomes and the step seal. Acceptance, the case seal and a step seal through one Settler handler per case. Ownership with withdraw and hold across parent and child. The gate with its two steps, keys, conflicts and an operator's resolution. Attempts with refusals, lost responses, retries and the window, for effects and undos alike. The answer `unknown`. The reissue of a failed effect. An operator's decision on an unknown effect, with its three choices, the run that waits for it and the reissue the call awaits. An operator's resolution that opens the key of a failed effect. The next issue of a compensated effect. Undo with its wait, its order and its retries, for an orphan and for a target its owners ask to undo, and the wait of `ctx.undo()` for effects in flight and for a decision. Maintenance as a deletion. Crash and restart.
+The spec covers, in one transition system: input changes. Invocations that snapshot and record later. Revalidation and rollback, through inputs, outcomes and the step seal. Acceptance, the case seal and a step seal through one Settler handler per case. Ownership with withdraw and hold across parent and child. The gate with its two steps, keys, conflicts and an operator's resolution. Attempts with refusals, lost responses, retries and the window, for effects and undos alike. The answer `unknown`. The reissue of a failed effect. An operator's decision on an unknown effect, with its three choices, the run that waits for it and the reissue the call awaits. An operator's resolution that opens the key of a failed effect. The next issue of a compensated effect, and the action that opts out of it. Undo with its wait, its order and its retries, for an orphan and for a target its owners ask to undo, and the wait of `ctx.undo()` for effects in flight and for a decision. Maintenance as a deletion. Crash and restart.
 
 **What the TLA+ spec abstracts.**
 
@@ -540,9 +556,10 @@ The spec covers, in one transition system: input changes. Invocations that snaps
 - A target may refuse any request, also one for an effect it already wrote (H5, DD20).
 - The undo case is not a case of the spec. Its one effect is, and `undo_admissible` stands in for "the undo case exists and stands".
 - The operator's decision on `e` is one input key. It is set once, to one of the three choices, after `e` is `unknown`, and never taken back (H9). The result an operator records with `done` is not modelled. No other effect has a decision: a run that waits for one waits for good.
-- `e` has one next issue, `r`, and `r` has none. In a config without `r`, and for `f` and `e2` in every config, a declaration of a compensated effect names that effect, which is inert. The behaviors of such a config are those of a next issue that is never admitted, less the conflict an idle next issue would raise. `Await`, `Reissue`, `Full`, `SagaDecide`, `Recall` and `RecallAwait` have `r`.
+- `e` has one next issue, `r`, and `r` has none. In a config without `r`, and for `f` and `e2` in every config, a declaration of a compensated effect names that effect, which is inert. The behaviors of such a config are those of a next issue that is never admitted, less the conflict an idle next issue would raise. `Await`, `Reissue`, `Full`, `SagaDecide`, `Recall`, `RecallAwait`, `NoRedo`, `NoRedoAwait` and `NoRedoReissue` have `r`.
 - The issue key is one value per run, for `e`. What `ctx.undo()` found in flight is one set per run.
-- A body that reissues a failed `e` does not await `r`. An await that reissues an unknown `e` on the decision does, as the SDK call does.
+- A body that reissues a failed `e`, or an undone `e` by its `EffectUndoneError`, does not await `r`. An await that reissues an unknown `e` on the decision does, as the SDK call does.
+- `redo_after_undo` is a set of effects, `NoRedo`, and only `e` has a next issue to withhold. `r` has no next issue under either value, so a reissue that is compensated in its turn is inert, as it is under DD30.
 - The answer `unknown` with an attempt left and a lost response are one transition. They differ with no attempt left, where the answer ends the effect. The answer shares the bound of the lost responses.
 - `undoable:` is a sequence the run records whole. The undo a saga declares is the undo effect of the spec, the one `undo_admissible` admits for an orphan. A saga declares one undo per run. A body that passes `compensates=` without `ctx.undo()` is not modelled.
 - The refusals of the undos are bounded per config, as lost responses are. The refusals of the other effects are bounded by `max_attempts` alone.
@@ -574,32 +591,38 @@ A scenario sets the two bodies. Every config runs the one spec with every rule o
 | `SagaDecide` | C is a saga that declares `e` and `e2` and awaits `e2`. When `e2` fails it calls `ctx.undo()`, which undoes a confirmed `e` and waits for the operator's decision on an unknown `e`. It exercises the wait for a decision, and a case that keeps the issue it undid itself. |
 | `Recall` | Recall, release, recall again. P declares `e` while x is 0, does not await it, and stays open. It exercises the next issue of a compensated effect, the three flaps of DD30, and a next issue that is undone in its turn. |
 | `RecallAwait` | `Recall` with a body that awaits `e` and reissues it when it fails, and an operator who may decide. |
+| `NoRedo` | `Recall` with `redo_after_undo=False` on the action of `e`. It exercises a compensated effect that is declared again and not sent again. |
+| `NoRedoAwait` | `RecallAwait` with `redo_after_undo=False`. The await of the compensated `e` raises `EffectUndoneError` and the run fails. |
+| `NoRedoReissue` | `NoRedoAwait` with a body that passes the `EffectUndoneError` as `reissue=` and declares `r`. |
 | `Deep` | `Tree` with more input changes, runs and crashes. |
 | `Stale` | `Tree` where an invocation may start for a case that is not due. |
 | `Full` | Every feature at once: the step, `f` and `e` on one key, `e2`, the child, the await and the reissue. |
 
-"All 48" is the 34 invariants and 5 action properties of section 5 (safety) and the 9 liveness properties, checked in one TLC run. "Safety 39" leaves the liveness properties out. Bounds: input changes over the named keys, runs per case, crashes, `max_attempts`, lost responses and `unknown` answers together, clean refusals of undos, operator resolutions, operator decisions. An operator who may decide may choose any of `reissue`, `done` and `abandon`.
+"All 49" is the 35 invariants and 5 action properties of section 5 (safety) and the 9 liveness properties, checked in one TLC run. "Safety 40" leaves the liveness properties out. Bounds: input changes over the named keys, runs per case, crashes, `max_attempts`, lost responses and `unknown` answers together, clean refusals of undos, operator resolutions, operator decisions. An operator who may decide may choose any of `reissue`, `done` and `abandon`.
 
 | Config | Input changes | Runs | Crashes | Attempts | Lost or `unknown` | Undo refusals | Resolutions | Decisions | Properties | Result | States | Depth | Time |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `Tree` | 2 over x, z | 3 | 1 | 2 | 1 | 1 | 0 | 0 | all 48 | holds | 141,518 | 38 | 99s |
-| `Await` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | 1 | all 48 | holds | 359,311 | 40 | 591s |
-| `Order` | 2 over x, z | 3 | 1 | 2 | 0 | 1 | 0 | 0 | all 48 | holds | 335,680 | 36 | 303s |
-| `Step` | 3 over x, y | 3 | 1 | 2 | 1 | 0 | 0 | 0 | all 48 | holds | 303,242 | 27 | 101s |
-| `Pend` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | 0 | all 48 | holds | 657,801 | 35 | 602s |
-| `Operator` | 2 over x, z | 3 | 0 | 2 | 1 | 2 | 1 | 0 | all 48 | holds | 159,328 | 38 | 125s |
-| `Reissue` | 1 over x | 3 | 1 | 2 | 1 | 1 | 1 | 1 | all 48 | holds | 152,958 | 32 | 349s |
-| `Saga` | 2 over x, z | 3 | 0 | 2 | 0 | 1 | 0 | 0 | all 48 | holds | 185,787 | 35 | 266s |
-| `SagaRoot` | 3 over x, z | 3 | 0 | 2 | 0 | 1 | 0 | 0 | all 48 | holds | 131,201 | 34 | 256s |
-| `SagaPend` | 0 | 3 | 0 | 2 | 0 | 0 | 1 | 0 | all 48 | holds | 1,584 | 26 | 5s |
-| `SagaLive` | 1 over x, z | 4 | 1 | 2 | 1 | 1 | 0 | 0 | all 48 | holds | 564,308 | 38 | 412s |
-| `SagaDecide` | 1 over z | 3 | 1 | 2 | 1 | 0 | 0 | 1 | all 48 | holds | 173,166 | 32 | 246s |
-| `Recall` | 3 over x | 4 | 1 | 2 | 1 | 0 | 0 | 0 | all 48 | holds | 74,654 | 36 | 43s |
-| `RecallAwait` | 2 over x | 4 | 1 | 2 | 1 | 0 | 0 | 1 | all 48 | holds | 96,062 | 33 | 377s |
-| `Deep` | 3 over x, z | 4 | 2 | 2 | 1 | 0 | 0 | 0 | safety 39 | holds | 1,693,588 | 45 | 553s |
-| `Stale` | 2 over x, z | 3 | 0 | 2 | 0 | 0 | 0 | 0 | safety 39 | holds | 632,348 | 37 | 250s |
-| `Full` | 2 over x, y, z | 3 | 0 | 1 | 0 | 0 | 0 | 0 | safety 39 | holds | 156,153 | 36 | 121s |
-| `SagaCrash` | 2 over x, z | 3 | 1 | 2 | 1 | 1 | 0 | 0 | safety 39 | holds | 2,546,044 | 39 | 859s |
+| `Tree` | 2 over x, z | 3 | 1 | 2 | 1 | 1 | 0 | 0 | all 49 | holds | 141,518 | 38 | 82s |
+| `Await` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | 1 | all 49 | holds | 359,311 | 40 | 554s |
+| `Order` | 2 over x, z | 3 | 1 | 2 | 0 | 1 | 0 | 0 | all 49 | holds | 335,680 | 36 | 310s |
+| `Step` | 3 over x, y | 3 | 1 | 2 | 1 | 0 | 0 | 0 | all 49 | holds | 303,242 | 27 | 99s |
+| `Pend` | 2 over x, z | 3 | 1 | 2 | 1 | 0 | 0 | 0 | all 49 | holds | 657,801 | 35 | 518s |
+| `Operator` | 2 over x, z | 3 | 0 | 2 | 1 | 2 | 1 | 0 | all 49 | holds | 159,328 | 38 | 130s |
+| `Reissue` | 1 over x | 3 | 1 | 2 | 1 | 1 | 1 | 1 | all 49 | holds | 152,958 | 32 | 350s |
+| `Saga` | 2 over x, z | 3 | 0 | 2 | 0 | 1 | 0 | 0 | all 49 | holds | 185,787 | 35 | 240s |
+| `SagaRoot` | 3 over x, z | 3 | 0 | 2 | 0 | 1 | 0 | 0 | all 49 | holds | 131,201 | 34 | 247s |
+| `SagaPend` | 0 | 3 | 0 | 2 | 0 | 0 | 1 | 0 | all 49 | holds | 1,584 | 26 | 6s |
+| `SagaLive` | 1 over x, z | 4 | 1 | 2 | 1 | 1 | 0 | 0 | all 49 | holds | 564,308 | 38 | 666s |
+| `SagaDecide` | 1 over z | 3 | 1 | 2 | 1 | 0 | 0 | 1 | all 49 | holds | 173,166 | 32 | 238s |
+| `Recall` | 3 over x | 4 | 1 | 2 | 1 | 0 | 0 | 0 | all 49 | holds | 74,654 | 36 | 46s |
+| `RecallAwait` | 2 over x | 4 | 1 | 2 | 1 | 0 | 0 | 1 | all 49 | holds | 96,062 | 33 | 214s |
+| `NoRedo` | 3 over x | 4 | 1 | 2 | 1 | 0 | 0 | 0 | all 49 | holds | 34,986 | 30 | 29s |
+| `NoRedoAwait` | 2 over x | 4 | 1 | 2 | 1 | 0 | 0 | 1 | all 49 | holds | 90,142 | 33 | 274s |
+| `NoRedoReissue` | 2 over x | 4 | 1 | 2 | 1 | 0 | 0 | 1 | all 49 | holds | 109,134 | 33 | 343s |
+| `Deep` | 3 over x, z | 4 | 2 | 2 | 1 | 0 | 0 | 0 | safety 40 | holds | 1,693,588 | 45 | 532s |
+| `Stale` | 2 over x, z | 3 | 0 | 2 | 0 | 0 | 0 | 0 | safety 40 | holds | 632,348 | 37 | 235s |
+| `Full` | 2 over x, y, z | 3 | 0 | 1 | 0 | 0 | 0 | 0 | safety 40 | holds | 156,153 | 36 | 143s |
+| `SagaCrash` | 2 over x, z | 3 | 1 | 2 | 1 | 1 | 0 | 0 | safety 40 | holds | 2,546,044 | 39 | 817s |
 
 Bounds that are smaller in some configs:
 
@@ -608,9 +631,9 @@ Bounds that are smaller in some configs:
 - `Full` and `Stale` have no crash and no lost response. The environment of `Full` only changes inputs, and crashes, lost responses, refusals, resolutions and reissue decisions are covered by the scenario configs.
 - The liveness properties are not checked on `Deep`, `Stale`, `Full` and `SagaCrash`.
 - `Saga`, `SagaRoot` and `SagaPend` have no crash and no lost response, so that their liveness check stays small. `SagaCrash` checks the safety properties of `Saga` with both, and `SagaLive` and `SagaDecide` check every property, the saga's liveness included, with a crash and a lost response.
-- `Recall`, `RecallAwait` and `SagaLive` allow 4 runs, because their scenarios need them: declare, release, declare again and read the outcome, and for the saga wait, undo and return.
+- `Recall`, `RecallAwait`, `NoRedo`, `NoRedoAwait`, `NoRedoReissue` and `SagaLive` allow 4 runs, because their scenarios need them: declare, release, declare again and read the outcome, and for the saga wait, undo and return.
 
-TLC 2.19, on 16 cores. The scenario configs ran four at a time with 4 workers and a heap of up to 11 GB each. The longest, `SagaCrash`, took 859 seconds, and the longest with liveness, `Pend`, 602 seconds. `SagaLive`, the saga's liveness with a crash and a lost response, took 412 seconds. The mutations ran two at a time with 2 workers each, the longest in 86 seconds. The states at which a mutation is found vary with the number of workers.
+TLC 2.19, on 16 cores. The scenario configs ran four at a time with 4 workers and a heap of up to 11 GB each. The longest, `SagaCrash`, took 817 seconds, and the longest with liveness, `SagaLive`, the saga's liveness with a crash and a lost response, 666 seconds. The mutations ran eight at a time with 2 workers each, the longest in 47 seconds. The witnesses ran eight at a time with 2 workers each. The states at which a mutation is found vary with the number of workers.
 
 Properties restated for DD26 to DD28, and why none is weaker. In a config with no saga no case names an undo, so no case asks for one.
 
@@ -637,63 +660,73 @@ Properties restated for DD24 and DD28 to DD31, and why none is weaker than the d
 | G6, G8, G14 | The Lean theorems are joined by `unlisted_is_unknown`, `refusal_is_promised` and `listed_retryable_counts` | The answer table and its theorems are unchanged. The new theorems say which row a listed type enters by |
 | S, O, G | Checked with a body that waits for a decision by default, awaits the reissue the decision declares, and declares the next issue of a compensated effect | More runs are pending and more effects are declared. Every property holds over them. `Pend` keeps a body with `on_unknown="raise"` |
 
+Properties restated for DD32, and why none is weaker.
+
+| # | Restatement | Why it is not weaker |
+|---|---|---|
+| U4 | `IssueAfterUndo` adds "the action of the effect has `redo_after_undo` true" to what a run that declares the next issue in place of an effect must have read. `RedoIsChosen` is a second formula | A conjunct is added and a formula is added. On a config with no action that opts out the conjunct is true and the first formula is the one before. `RedoIsChosen` has a premise that needs such an action, and it reads the base facts at every `attempting` row of an idle effect, as O4 does. Stronger |
+| L9 | The premise "the key of the case is at the next issue" is false for an action with `redo_after_undo` false | On a config with no action that opts out the formula is the one before. With the flag false the old formula would be violated by design: the run that names the compensated effect is current and stays. What replaces it there is safety: U4 with the witnesses `W_NotRedone` and `W_UndoneRaised`, and L5 for the next issue a body declares by `reissue=` (`W_RedoChosen`) |
+| S, O, G, L1 to L8 | Checked on three more configs, with a compensated effect that a case owns again and that stays compensated | More states. Every property holds over them. In particular U3 and G4 to G7 hold with a case that owns a compensated effect it did not undo |
+
 `Mut_E5` is retired. It switched off the order conjunct of `asked_undo`, and the gate has no such conjunct (DD26, DD29). With the wait of `ctx.undo()` in place the conjunct could not be shown to be needed: a run that asks stops standing the moment an effect of its case is in flight, so the mutation violated nothing. The order of an asked undo is checked by U1 as before, and `Mut_E7`, which removes the wait, fails U3. The witness `W_AskedOrderWaits` is restated: an asked undo waits because an effect of its case went in flight after the run that asked had read what was in flight.
 
 Mutations. Each switches one rule off (`Off`) on the scenario where it matters. Each must be violated.
 
 | Config | Rule off | Scenario | Property violated | States when found | Depth |
 |---|---|---|---|---|---|
-| `Mut_A1` | the latest run of a finished case is its sealed run | one case, 3 changes of x | `CaseSealOwns` | 392 | 9 |
-| `Mut_A2` | a run is accepted by a recheck, never at its record | `Tree` | `WithdrawalDecided` | 403 | 10 |
-| `Mut_A2V` | acceptance is a stored row, not a view over `rollback` (DD1) | `Order` | `WithdrawalDecided` | 1,018 | 12 |
-| `Mut_A4` | a finished case exists and is settled whatever its parent declares (DD16) | `Tree` | `SealedRunIsLive` | 824 | 10 |
-| `Mut_B1` | the absent seal read stays live | one case with step S, 3 changes of y | `StepSealRespected` | 231 | 9 |
-| `Mut_B2` | one Settler handler per case | the same | `StepSealRespected` | 732 | 12 |
-| `Mut_C1` | the undo wait | `Tree` | `NoUndoWhileUndecided` | 4,958 | 13 |
-| `Mut_C2` | the undo order reads the stored table `declared` | `Order` | `UndoNewestFirst` | 159,876 | 19 |
-| `Mut_C2m` | a row of `declared` outlives the run that wrote it (DD21) | `Order` | `MaintenanceInvisible` | 39,322 | 16 |
-| `Mut_C3` | the undo wait covers the parents of a declarer (DD4) | `Order` | `NoUndoWhileUndecided` | 21,001 | 15 |
-| `Mut_C3V` | the parents of a declarer are read from `declared`, not from the kept runs (DD21) | `Order` | `NoUndoWhileUndecided` | 69,306 | 17 |
-| `Mut_D1` | a conflict counts what every case wants, valid or not | `Tree` | `NoContestedCommit` | 891 | 10 |
-| `Mut_D2` | a case whose latest run names nothing for a key wants what it holds (DD5) | `Tree` | `NoContestedCommit` | 1,086 | 10 |
+| `Mut_A1` | the latest run of a finished case is its sealed run | one case, 3 changes of x | `CaseSealOwns` | 397 | 9 |
+| `Mut_A2` | a run is accepted by a recheck, never at its record | `Tree` | `WithdrawalDecided` | 371 | 9 |
+| `Mut_A2V` | acceptance is a stored row, not a view over `rollback` (DD1) | `Order` | `WithdrawalDecided` | 1,049 | 12 |
+| `Mut_A4` | a finished case exists and is settled whatever its parent declares (DD16) | `Tree` | `SealedRunIsLive` | 760 | 10 |
+| `Mut_B1` | the absent seal read stays live | one case with step S, 3 changes of y | `StepSealRespected` | 178 | 9 |
+| `Mut_B2` | one Settler handler per case | the same | `StepSealRespected` | 759 | 12 |
+| `Mut_C1` | the undo wait | `Tree` | `NoUndoWhileUndecided` | 5,124 | 13 |
+| `Mut_C2` | the undo order reads the stored table `declared` | `Order` | `UndoNewestFirst` | 156,244 | 18 |
+| `Mut_C2m` | a row of `declared` outlives the run that wrote it (DD21) | `Order` | `MaintenanceInvisible` | 39,267 | 16 |
+| `Mut_C3` | the undo wait covers the parents of a declarer (DD4) | `Order` | `NoUndoWhileUndecided` | 21,341 | 15 |
+| `Mut_C3V` | the parents of a declarer are read from `declared`, not from the kept runs (DD21) | `Order` | `NoUndoWhileUndecided` | 75,810 | 17 |
+| `Mut_D1` | a conflict counts what every case wants, valid or not | `Tree` | `NoContestedCommit` | 942 | 10 |
+| `Mut_D2` | a case whose latest run names nothing for a key wants what it holds (DD5) | `Tree` | `NoContestedCommit` | 933 | 10 |
 | `Mut_H` | only an effect a standing run names is admissible | `Tree` | `NoHeldCommit` | 7 | 3 |
-| `Mut_K4` | an effect commits only for a case that stands, not for one that is only settled | `Tree` | `NoHeldCommit` | 66 | 6 |
+| `Mut_K4` | an effect commits only for a case that stands, not for one that is only settled | `Tree` | `NoHeldCommit` | 51 | 6 |
 | `Mut_L1` | an admission needs `stands`, not `decided` (DD3) | `Await`, no input change | `EntitledIsAdmitted`, a liveness property | 11 |  |
-| `Mut_L2` | an undo needs every asker decided, not only standing (DD3) | `Pend` | `NoUndoWhileUndecided` | 16,303 | 15 |
-| `Mut_L3` | an undo needs every asker decided, not only with its latest run accepted (DD3) | `Tree` | `NoUndoWhileUndecided` | 4,707 | 13 |
-| `Mut_M2` | maintenance keeps the run a scope acceptance names (DD23) | `Step` | `SealFinal` | 6,304 | 12 |
-| `Mut_K` | the key is a lock | `Tree` | `KeyExclusive` | 1,883 | 12 |
-| `Mut_FK` | a failed effect keeps its key against every effect but its reissue (DD24) | `Tree` | `FailedKeepsKey` | 3,078 | 13 |
+| `Mut_L2` | an undo needs every asker decided, not only standing (DD3) | `Pend` | `NoUndoWhileUndecided` | 18,056 | 15 |
+| `Mut_L3` | an undo needs every asker decided, not only with its latest run accepted (DD3) | `Tree` | `NoUndoWhileUndecided` | 4,758 | 13 |
+| `Mut_M2` | maintenance keeps the run a scope acceptance names (DD23) | `Step` | `SealFinal` | 4,978 | 12 |
+| `Mut_K` | the key is a lock | `Tree` | `KeyExclusive` | 1,818 | 11 |
+| `Mut_FK` | a failed effect keeps its key against every effect but its reissue (DD24) | `Tree` | `FailedKeepsKey` | 3,000 | 13 |
 | `Mut_F1` | a failed effect yields its key to its reissue | `Await`, no input change | `EntitledIsAdmitted`, a liveness property | 92 |  |
-| `Mut_F2` | a request after a clean refusal needs `admissible` | `Tree` | `NoStaleRetry` | 299 | 8 |
-| `Mut_F3` | the attempt count is not read before an uncertain effect is sent again | `Tree`, `max_attempts` 1 | `IdemFinalWasSent` | 1,117 | 11 |
-| `Mut_F6` | the durable `retryable` row | `Tree` | `UnknownIsHonest` | 139 | 7 |
-| `Mut_F8` | an unknown effect yields its key to its reissue (DD13) | `Await`, no input change | `EntitledIsAdmitted`, a liveness property | 971 |  |
-| `Mut_F9` | only an idle effect is admissible (DD6) | `Await`, no input change, one resolution | `GivenUpIsDead` | 108 | 12 |
-| `Mut_F10` | a key is yielded to the reissue alone (DD13) | `Reissue` | `UnknownReissueIsChosen` | 15,912 | 18 |
-| `Mut_U` | a refusal after an uncertain attempt ends `unknown`, not `failed` (DD20) | `Tree` | `OutcomeTruth` | 1,287 | 11 |
-| `Mut_W` | an uncertain effect is sent again only inside its window (DD10) | `Tree` | `NonIdemAppliedOnce` | 283 | 8 |
-| `Mut_UR` | a `retryable` refusal of an undo is retried (DD15) | `Tree` | `RetryableIsRetried` | 4,308 | 13 |
-| `Mut_UF2` | a retry of an undo needs `admissible` (DD15) | `Tree` | `NoStaleRetry` | 10,454 | 15 |
-| `Mut_UF3` | the count is not read before an uncertain undo is sent again (DD15) | `Tree`, `max_attempts` 1 | `IdemFinalWasSent` | 7,774 | 15 |
-| `Mut_E0` | an undo that the owners of its target ask for is admissible (DD26) | `Saga`, no input change | `SagaEnds`, a liveness property | 596 |  |
-| `Mut_E1` | the wait of an asked undo leaves out the cases that ask (DD26) | `Saga`, no input change | `SagaEnds`, a liveness property | 691 |  |
-| `Mut_E2` | that wait counts a parent only through a child that does not ask (DD26) | `SagaPend` | `SagaEnds`, a liveness property | 841 |  |
-| `Mut_E3` | every case that owns the target asks for the undo (DD26) | `Saga` | `NoUnaskedUndo` | 27,614 | 14 |
-| `Mut_E4` | a case asks by the latest run it stands on, not by a held declaration (DD26) | `Saga` | `NoUnaskedUndo` | 15,384 | 14 |
-| `Mut_E6` | every other asker of the target is decided (DD26) | `SagaRoot` | `NoUndoWhileUndecided` | 216,020 | 19 |
-| `Mut_UK` | an `unknown` answer is not a refusal (DD27) | `Tree` | `AppliedIsRecorded` | 97 | 7 |
-| `Mut_UC` | an `unknown` answer with no attempt left ends the effect `unknown` (DD27) | `Tree` | `UnknownIsCounted` | 333 | 9 |
-| `Mut_H9` | a body declares the reissue of an unknown effect only on the decision `reissue` (DD28) | `Await`, no input change | `UnknownReissueIsChosen` | 396 | 13 |
-| `Mut_UF6` | the durable `retryable` row of an undo (DD15) | `Tree` | `UnknownIsHonest` | 10,572 | 15 |
-| `Mut_FR` | a failed effect yields its key to another version only on a resolution that names it (DD24) | `Tree`, one resolution | `FailedKeepsKey` | 6,869 | 13 |
-| `Mut_FRU` | an unknown effect yields its key to no resolution (DD13) | `Reissue` | `UnknownReissueIsChosen` | 3,935 | 12 |
-| `Mut_E7` | `ctx.undo()` waits while its case has an effect in flight (DD29) | `Saga` | `SagaLeavesNothing` | 2,689 | 13 |
-| `Mut_E8` | `ctx.undo()` waits while an unknown effect its case owns has no decision (DD29) | `SagaDecide` | `SagaLeavesNothing` | 12,220 | 14 |
+| `Mut_F2` | a request after a clean refusal needs `admissible` | `Tree` | `NoStaleRetry` | 369 | 9 |
+| `Mut_F3` | the attempt count is not read before an uncertain effect is sent again | `Tree`, `max_attempts` 1 | `IdemFinalWasSent` | 1,145 | 11 |
+| `Mut_F6` | the durable `retryable` row | `Tree` | `UnknownIsHonest` | 162 | 7 |
+| `Mut_F8` | an unknown effect yields its key to its reissue (DD13) | `Await`, no input change | `EntitledIsAdmitted`, a liveness property | 981 |  |
+| `Mut_F9` | only an idle effect is admissible (DD6) | `Await`, no input change, one resolution | `GivenUpIsDead` | 132 | 11 |
+| `Mut_F10` | a key is yielded to the reissue alone (DD13) | `Reissue` | `UnknownReissueIsChosen` | 15,981 | 18 |
+| `Mut_U` | a refusal after an uncertain attempt ends `unknown`, not `failed` (DD20) | `Tree` | `OutcomeTruth` | 1,333 | 11 |
+| `Mut_W` | an uncertain effect is sent again only inside its window (DD10) | `Tree` | `NonIdemAppliedOnce` | 370 | 9 |
+| `Mut_UR` | a `retryable` refusal of an undo is retried (DD15) | `Tree` | `RetryableIsRetried` | 5,156 | 13 |
+| `Mut_UF2` | a retry of an undo needs `admissible` (DD15) | `Tree` | `NoStaleRetry` | 10,846 | 15 |
+| `Mut_UF3` | the count is not read before an uncertain undo is sent again (DD15) | `Tree`, `max_attempts` 1 | `IdemFinalWasSent` | 7,254 | 14 |
+| `Mut_E0` | an undo that the owners of its target ask for is admissible (DD26) | `Saga`, no input change | `SagaEnds`, a liveness property | 783 |  |
+| `Mut_E1` | the wait of an asked undo leaves out the cases that ask (DD26) | `Saga`, no input change | `SagaEnds`, a liveness property | 800 |  |
+| `Mut_E2` | that wait counts a parent only through a child that does not ask (DD26) | `SagaPend` | `SagaEnds`, a liveness property | 1,076 |  |
+| `Mut_E3` | every case that owns the target asks for the undo (DD26) | `Saga` | `NoUnaskedUndo` | 27,360 | 15 |
+| `Mut_E4` | a case asks by the latest run it stands on, not by a held declaration (DD26) | `Saga` | `NoUnaskedUndo` | 17,435 | 13 |
+| `Mut_E6` | every other asker of the target is decided (DD26) | `SagaRoot` | `NoUndoWhileUndecided` | 209,842 | 19 |
+| `Mut_UK` | an `unknown` answer is not a refusal (DD27) | `Tree` | `AppliedIsRecorded` | 98 | 7 |
+| `Mut_UC` | an `unknown` answer with no attempt left ends the effect `unknown` (DD27) | `Tree` | `UnknownIsCounted` | 375 | 9 |
+| `Mut_H9` | a body declares the reissue of an unknown effect only on the decision `reissue` (DD28) | `Await`, no input change | `UnknownReissueIsChosen` | 353 | 13 |
+| `Mut_UF6` | the durable `retryable` row of an undo (DD15) | `Tree` | `UnknownIsHonest` | 10,907 | 15 |
+| `Mut_FR` | a failed effect yields its key to another version only on a resolution that names it (DD24) | `Tree`, one resolution | `FailedKeepsKey` | 6,364 | 12 |
+| `Mut_FRU` | an unknown effect yields its key to no resolution (DD13) | `Reissue` | `UnknownReissueIsChosen` | 5,014 | 13 |
+| `Mut_E7` | `ctx.undo()` waits while its case has an effect in flight (DD29) | `Saga` | `SagaLeavesNothing` | 2,917 | 12 |
+| `Mut_E8` | `ctx.undo()` waits while an unknown effect its case owns has no decision (DD29) | `SagaDecide` | `SagaLeavesNothing` | 11,021 | 14 |
 | `Mut_R0` | a declaration of a compensated effect declares its next issue (DD30) | `Recall`, 2 changes of x | `UndoneIsReissued`, a liveness property | 809 |  |
-| `Mut_R1` | the next issue is declared only once the undo is confirmed (DD30) | `Recall`, 2 changes of x | `IssueAfterUndo` | 3,917 | 15 |
-| `Mut_R2` | a case that declared the undo keeps the issue (DD30) | `SagaDecide` | `IssueAfterUndo` | 21,177 | 17 |
-| `Mut_R3` | a failed or an unknown effect has no next issue without a reissue (DD30) | `Recall`, 2 changes of x | `IssueAfterUndo` | 230 | 9 |
+| `Mut_R1` | the next issue is declared only once the undo is confirmed (DD30) | `Recall`, 2 changes of x | `IssueAfterUndo` | 3,992 | 15 |
+| `Mut_R2` | a case that declared the undo keeps the issue (DD30) | `SagaDecide` | `IssueAfterUndo` | 17,156 | 15 |
+| `Mut_R3` | a failed or an unknown effect has no next issue without a reissue (DD30) | `Recall`, 2 changes of x | `IssueAfterUndo` | 221 | 8 |
+| `Mut_R4` | an effect whose action sets `redo_after_undo=False` has no next issue without a reissue (DD32) | `NoRedo`, 2 changes of x | `IssueAfterUndo` | 5,054 | 16 |
+| `Mut_R4S` | the same rule off, checked at the request | `NoRedo`, 2 changes of x | `RedoIsChosen` | 5,763 | 16 |
 
 With F9 off and no resolution the failed effect is still kept out, by the conflict rule: it contends with its own reissue. The state test of DD6 is what keeps it out once an operator resolved the key in its favor.
 
@@ -708,32 +741,32 @@ Witnesses. `./wit.sh all` checks that each config reaches the behaviors `witness
 | `Tree` | `W_ChildSealed` | a sealed child | 8 states |
 | `Tree` | `W_Unknown` | an `unknown` effect | 6 states |
 | `Tree` | `W_Failed` | a `failed` effect | 5 states |
-| `Tree` | `W_FailedHolds` | a `failed` effect that keeps its key from a valid version that is not its reissue | 11 states |
+| `Tree` | `W_FailedHolds` | a `failed` effect that keeps its key from a valid version that is not its reissue | 10 states |
 | `Tree` | `W_RetryDropped` | an effect idle between two attempts that is no longer wanted | 6 states |
 | `Tree` | `W_Retried` | an effect attempted again after a `retryable` refusal | 6 states |
 | `Tree` | `W_Resent` | an uncertain effect that is sent again and confirms | 10 states |
 | `Tree` | `W_RefusedUncertain` | a `retryable` refusal that leaves an effect uncertain | 10 states |
-| `Tree` | `W_Maintained` | a deleted run | 10 states |
+| `Tree` | `W_Maintained` | a deleted run | 9 states |
 | `Tree` | `W_UndoWithdrawn` | an idle undo that stops being admissible before its first request | 11 states |
 | `Tree` | `W_ConflictSeen` | a contended effect | 9 states |
 | `Tree` | `W_UndoWaits` | an undo that waits | 11 states |
 | `Tree` | `W_HeldOwned` | a held confirmed effect | 6 states |
 | `Tree` | `W_Unsettled` | an unsettled child | 5 states |
 | `Tree` | `W_BothConfirmed` | two versions of one key that both confirmed, the first compensated | 16 states |
-| `Tree` | `W_UndoRetried` | an undo attempted again after a `retryable` refusal | 13 states |
+| `Tree` | `W_UndoRetried` | an undo attempted again after a `retryable` refusal | 14 states |
 | `Tree` | `W_UndoRetriedDone` | an undo that confirms on a later attempt | 14 states |
 | `Tree` | `W_UndoRetryWithdrawn` | an undo between two attempts that stops being admissible | 13 states |
 | `Tree` | `W_UndoFailed` | an undo that ends `failed` | 12 states |
 | `Tree` | `W_UndoUnknown` | an undo that ends `unknown` | 14 states |
-| `Tree` | `W_UndoResent` | an uncertain undo that is sent again and confirms | 14 states |
+| `Tree` | `W_UndoResent` | an uncertain undo that is sent again and confirms | 15 states |
 | `Tree` | `W_FinishedDropped` | a finished child that its parent dropped by an accepted run, its effect still confirmed | 15 states |
-| `Tree` | `W_AcceptedOpen` | a case that is decided and not finished | 6 states |
-| `Tree` | `W_Reaccepted` | a base that moves to a newer run | 11 states |
+| `Tree` | `W_AcceptedOpen` | a case that is decided and not finished | 5 states |
+| `Tree` | `W_Reaccepted` | a base that moves to a newer run | 10 states |
 | `Await` | `W_ChildSealed` | a sealed child | 8 states |
 | `Await` | `W_Compensated` | a compensated effect | 14 states |
 | `Await` | `W_Failed` | a `failed` effect | 7 states |
 | `Await` | `W_Unknown` | an `unknown` effect | 8 states |
-| `Await` | `W_ReissueConfirmed` | a confirmed reissue | 13 states |
+| `Await` | `W_ReissueConfirmed` | a confirmed reissue | 11 states |
 | `Await` | `W_FailedReissued` | a confirmed reissue of a failed effect | 11 states |
 | `Await` | `W_UnknownReissued` | a confirmed reissue of an `unknown` effect | 13 states |
 | `Await` | `W_BothWritten` | an effect and its reissue that both wrote | 13 states |
@@ -742,11 +775,11 @@ Witnesses. `./wit.sh all` checks that each config reaches the behaviors `witness
 | `Reissue` | `W_UnknownReissued` | a confirmed reissue of an `unknown` effect | 13 states |
 | `Reissue` | `W_BothWritten` | an effect and its reissue that both wrote | 13 states |
 | `Reissue` | `W_FailedHolds` | a `failed` effect that keeps its key from a valid version that is not its reissue | 8 states |
-| `Reissue` | `W_ConflictSeen` | a contended effect | 7 states |
+| `Reissue` | `W_ConflictSeen` | a contended effect | 6 states |
 | `Reissue` | `W_Resolved` | a resolution | 3 states |
-| `Step` | `W_StepSealed` | a sealed step | 6 states |
+| `Step` | `W_StepSealed` | a sealed step | 5 states |
 | `Step` | `W_StepSealedUnaccepted` | a step sealed for a run whose body is rolled back and not accepted | 6 states |
-| `Step` | `W_ParentSealed` | a sealed case | 6 states |
+| `Step` | `W_ParentSealed` | a sealed case | 5 states |
 | `Step` | `W_Maintained` | a deleted run | 9 states |
 | `Step` | `W_RetryDropped` | an effect idle between two attempts that is no longer wanted | 6 states |
 | `Operator` | `W_Resolved` | a resolution | 2 states |
@@ -765,34 +798,34 @@ Witnesses. `./wit.sh all` checks that each config reaches the behaviors `witness
 | `Tree` | `W_UnknownAnswered` | a clean effect that ends `unknown` at an `unknown` answer with no attempt left | 7 states |
 | `Await` | `W_UnknownAnswered` | a clean effect that ends `unknown` at an `unknown` answer with no attempt left | 9 states |
 | `Await` | `W_AwaitsDecision` | a case that stands on a run that waits for the operator's decision | 10 states |
-| `Await` | `W_DecidedDone` | a case finished by a run that read the decision `done` for an `unknown` effect | 15 states |
-| `Await` | `W_DecidedAbandon` | a run that failed on the decision `abandon` | 11 states |
-| `Saga` | `W_SagaPending` | a case that stands on a run pending on an undo it asked for | 10 states |
-| `Saga` | `W_AskedUndoSent` | an undo attempted while a case owns its target | 12 states |
+| `Await` | `W_DecidedDone` | a case finished by a run that read the decision `done` for an `unknown` effect | 13 states |
+| `Await` | `W_DecidedAbandon` | a run that failed on the decision `abandon` | 13 states |
+| `Saga` | `W_SagaPending` | a case that stands on a run pending on an undo it asked for | 11 states |
+| `Saga` | `W_AskedUndoSent` | an undo attempted while a case owns its target | 11 states |
 | `Saga` | `W_SagaSealed` | a saga finished by a run that found nothing left to undo, with a compensated effect | 17 states |
-| `Saga` | `W_Compensated` | a compensated effect | 13 states |
+| `Saga` | `W_Compensated` | a compensated effect | 12 states |
 | `Saga` | `W_TwoCompensated` | two compensated effects | 18 states |
 | `Saga` | `W_AskedHeldByOwner` | an asked undo that waits because another case owns its target | 13 states |
 | `Saga` | `W_AskedOrderWaits` | an asked undo that waits because an effect of its case went in flight after the run that asked read what was in flight | 12 states |
 | `Saga` | `W_AskedWithdrawn` | an idle asked undo that stops being admissible before its first request | 11 states |
 | `Saga` | `W_AskedThenOrphan` | an undo a case asked for that is attempted for its target as an orphan | 20 states |
-| `Saga` | `W_SagaUndoFailed` | a run that awaited its undo and saw it `failed` or `unknown` | 14 states |
+| `Saga` | `W_SagaUndoFailed` | a run that awaited its undo and saw it `failed` or `unknown` | 15 states |
 | `Saga` | `W_UndoRetriedDone` | an undo that confirms on a later attempt | 14 states |
 | `Saga` | `W_UndoWaits` | an orphan's undo that waits | 13 states |
-| `SagaRoot` | `W_SagaEnded` | a decided saga whose latest run found nothing left to undo, with an effect it declared compensated | 14 states |
+| `SagaRoot` | `W_SagaEnded` | a decided saga whose latest run found nothing left to undo, with an effect it declared compensated | 15 states |
 | `SagaRoot` | `W_AskedUndoSent` | an undo attempted while a case owns its target | 9 states |
 | `SagaRoot` | `W_AskedHeldByOwner` | an asked undo that waits because another case owns its target | 12 states |
 | `SagaRoot` | `W_AskedWaits` | an asked undo that waits for another asker that is undecided | 16 states |
 | `SagaPend` | `W_SagaEndedParentPending` | a saga that ended while its parent is pending | 18 states |
 | `SagaPend` | `W_Resolved` | a resolution | 2 states |
-| `Await` | `W_ReissueAwaited` | a run whose `ctx.act` declared the reissue on the decision and waits for its outcome | 11 states |
+| `Await` | `W_ReissueAwaited` | a run whose `ctx.act` declared the reissue on the decision and waits for its outcome | 13 states |
 | `Await` | `W_ReissueReturned` | a case finished by a run whose `ctx.act` returned the result of the reissue | 17 states |
 | `Await` | `W_ReissueWaitsAgain` | a run that waits again because the reissue ended `unknown` | 18 states |
 | `Await` | `W_RecallAgain` | a next issue confirmed for a run that declared it in place of the compensated effect | 23 states |
 | `Pend` | `W_RaisedUnknown` | a run that failed on an `unknown` effect under on_unknown="raise", with no read of the decision | 9 states |
-| `Operator` | `W_FailedHandedOn` | a `failed` effect that yields its key to the version a resolution names | 13 states |
+| `Operator` | `W_FailedHandedOn` | a `failed` effect that yields its key to the version a resolution names | 12 states |
 | `Reissue` | `W_FailedHandedOn` | a `failed` effect that yields its key to the version a resolution names | 10 states |
-| `Saga` | `W_UndoWaitsFlight` | a run whose `ctx.undo()` waits for an effect in flight | 9 states |
+| `Saga` | `W_UndoWaitsFlight` | a run whose `ctx.undo()` waits for an effect in flight | 10 states |
 | `Saga` | `W_LateEffectUndone` | an effect that was in flight when `ctx.undo()` was called and is compensated when the saga ends | 21 states |
 | `SagaDecide` | `W_UndoWaitsDecision` | a run whose `ctx.undo()` waits for an operator's decision on an `unknown` effect | 11 states |
 | `SagaDecide` | `W_UndoAfterDecision` | a saga that ended after the decision, the `unknown` effect left in place | 15 states |
@@ -812,6 +845,13 @@ Witnesses. `./wit.sh all` checks that each config reaches the behaviors `witness
 | `RecallAwait` | `W_RecallAgain` | the next issue confirmed for a run that awaited it in place of the compensated effect | 19 states |
 | `RecallAwait` | `W_FailedReissued` | a confirmed reissue of a failed effect | 9 states |
 | `RecallAwait` | `W_ReissueReturned` | a case decided by a run whose `ctx.act` returned the result of the reissue | 15 states |
+| `NoRedo` | `W_NotRedone` | recall, lift, recall again with `redo_after_undo=False`: the case is decided on a run that declares the compensated effect, the runtime has nothing left to do, and no request was made for the next issue | 17 states |
+| `NoRedo` | `W_Compensated` | a compensated effect | 12 states |
+| `NoRedo` | `W_UndoWithdrawn` | an idle undo that stops being admissible because the case declared its target again | 11 states |
+| `NoRedoAwait` | `W_UndoneRaised` | a run that awaited the compensated effect, in a case that did not declare its undo, and failed on `EffectUndoneError`, with no request for the next issue | 15 states |
+| `NoRedoAwait` | `W_FailedReissued` | a confirmed reissue of a failed effect | 9 states |
+| `NoRedoReissue` | `W_UndoneReissued` | a case that stands on a run that read the effect compensated and declared the next issue by `reissue=` | 15 states |
+| `NoRedoReissue` | `W_RedoChosen` | the next issue confirmed for a run that asked for it by `reissue=` after `EffectUndoneError` | 19 states |
 
 Files: `Model.tla` is the spec. `mk.sh` writes the `.cfg` files, one entry per config. `check.sh` runs TLC on the named configs, or on all, and prints one line each. `wit.sh` runs the witnesses of `witnesses.txt`. Run:
 
@@ -825,7 +865,7 @@ A `Mut_` config reports `VIOLATED`, which is the wanted result.
 
 ### Lean: `formal/lean/Model.lean`
 
-Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record files to `.build/` and checks `Model.lean` against them. `./check.sh axioms` prints `#print axioms` for every theorem. 89 theorems, no `sorry`. Axioms: `propext`, `Quot.sound` and `Classical.choice`, the three of Lean core, and no other.
+Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record files to `.build/` and checks `Model.lean` against them. `./check.sh axioms` prints `#print axioms` for every theorem. 93 theorems, no `sorry`. Axioms: `propext`, `Quot.sound` and `Classical.choice`, the three of Lean core, and no other.
 
 | Theorem | Statement |
 |---|---|
@@ -854,11 +894,12 @@ Lean 4.31.0, core only. `./check.sh` in `formal/lean` compiles the five record f
 | `orphan_has_no_owner`, `undo_of_owned_needs_every_owner` | No `attempting` row for an idle undo, by either arm, while a case that exists owns the target and does not ask. |
 | `reissue_needs_decision`, `undecided_waits`, `raise_reads_no_decision`, `reissue_arg_not_unknown` | `ctx.act` on an `unknown` effect (DD28): a reissue only in the `wait` mode and on `reissue`, a wait exactly when there is no decision, no read in the `raise` mode, and no error of an `unknown` effect accepted by `reissue=`. |
 | `unlisted_is_unknown`, `refusal_is_promised`, `listed_retryable_counts` | The lists `retryable=` and `permanent=` (DD31): an unlisted exception is `unknown`, a refusal is one of the SDK's types or a listed type, and a listed `retryable` type is read by the answer table like any `retryable` refusal. |
-| `issue_after_undo`, `own_undo_keeps_issue`, `gave_up_no_issue`, `issue_is_first_unreleased`, `released_frees_key` | The next issue (DD30): only past a compensated effect, never for a case that declared the undo, never past a `failed` or an `unknown` effect, the first issue that is not released, and a key the released issue does not hold. |
+| `issue_after_undo`, `own_undo_keeps_issue`, `gave_up_no_issue`, `issue_is_first_unreleased`, `released_frees_key` | The next issue (DD30): only past a compensated effect of an action with `redo_after_undo` true, never for a case that declared the undo, never past a `failed` or an `unknown` effect, the first issue that is not released, and a key the released issue does not hold. |
+| `no_redo_keeps_issue`, `redo_default_released`, `undone_kept_iff`, `undone_reissue_possible` | `redo_after_undo` (DD32): with the flag false no issue of the action is released, whatever its state and whichever case declares it. With the flag true `released` is the rule of DD30. A compensated issue is kept exactly when the case declared its undo or the flag is false. `reissue=` accepts the `EffectUndoneError` and the compensated issue holds its key against no effect, whatever the flag says. |
 | `undo_retry_waits`, `undo_retry_newest_first` | What the attempt step gives an undo (DD15): no `attempting` row for an idle undo while an asker is undecided or out of the undo order. |
 | `seal_is_final`, `cases_converges` | A seal is the first acceptance of its scope and stays whatever rows follow. `cases_converges` is restated from `Recursion.lean`. |
 
-The remaining seven theorems are lemmas of these. The order of an asked undo is stated in Lean over the two lists `ctx.undo()` reads, and that a run which asks stands only while those reads hold is TLC's, as is the liveness of the asked arm (L7). Two facts about reachable states are TLC's and not Lean's: an accepted run is done (O1), and acceptances are written in version order (X2). The retention of the run a scope seal names (M2) is also TLC's alone: the Lean state has runs and no scopes.
+The remaining seven theorems are lemmas of these. That the kept issue is not sent, and that only a standing run's `reissue=` starts a request for the next issue of an action with the flag false, are TLC's (U4). The order of an asked undo is stated in Lean over the two lists `ctx.undo()` reads, and that a run which asks stands only while those reads hold is TLC's, as is the liveness of the asked arm (L7). Two facts about reachable states are TLC's and not Lean's: an accepted run is done (O1), and acceptances are written in version order (X2). The retention of the run a scope seal names (M2) is also TLC's alone: the Lean state has runs and no scopes.
 
 ## 11. What the model does not guarantee
 
@@ -869,7 +910,9 @@ The remaining seven theorems are lemmas of these. The order of an asked undo is 
 - **A saga under a shared effect.** `ctx.undo()` waits while another case owns the target and while another asker is undecided. L7 states exactly when the undo is sent.
 - **A saga that waits for its own effects.** `ctx.undo()` waits while an idle effect its run names is held at the gate, by a conflict, a pause, a budget or a key another version holds, and while an `unknown` effect its case owns has no decision. L8 states when the wait ends without a person.
 - **What `ctx.undo()` leaves in place.** It undoes confirmed effects. An effect the case owns that is `unknown` is not undone, whatever the operator decided, also on `done`. An effect that only an earlier owning run named and that another case commits later is that case's.
-- **A write repeated after an undo.** A body that declares an effect again after the engine undid it gets the next issue: the write happens again. A refund reversed after a chargeback is paid again when the chargeback clears and the body declares it. The model has no switch for this per action or per call.
+- **A write repeated after an undo.** With the default, `redo_after_undo=True`, an undone effect that is declared again runs again. A body that declares an effect again after the engine undid it gets the next issue, and the write happens a second time. This can repeat a money movement: a refund reversed after a chargeback is paid again when the chargeback clears and the body declares it. `redo_after_undo=False` on the action is the way to prevent it (DD32). Nothing else does: the engine does not know which writes are safe to repeat, and the default repeats them.
+- **What `redo_after_undo=False` leaves to the body.** A declaration of the undone effect that is not awaited sends nothing and reports nothing: the case owns a `compensated` effect and its run is done. A body that needs to know awaits the effect and handles `EffectUndoneError`. A body that passes the error as `reissue=` on every run repeats the write on every cycle, as the default does. The flag has no per-call or per-case form.
+- **A change of `redo_after_undo` between code versions.** The model has one value per action. By the rules as they stand, a case that declared the next issue under `True` and runs again under `False` declares the compensated issue and omits the next one, and an accepted run withdraws it: a confirmed next issue becomes an orphan and is undone.
 - **The next issue for a case that asked for the undo.** A case that ever declared the undo of an issue keeps that issue, also when the undo was in the end sent for the target as an orphan. It reissues with `reissue=`.
 - **An operator's attention after an unclassified exception.** An action body that raises an exception it does not classify ends its effect `unknown`, also when it raised before any request. Nothing but the body's own classification tells the two apart (DD27).
 - **A key after a failure.** A `failed` effect keeps its key against every version but its reissue and the version an operator's resolution names (G15). A case that wants another version of the key declares it as the reissue, uses another key, or waits for an operator.

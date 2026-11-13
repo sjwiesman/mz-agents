@@ -17,7 +17,8 @@
 (*                                                                             *)
 (* A declaration of "e" reads the issue key of "e" for the case. "1": the      *)
 (* body declares "r", the next issue, in place of "e", and an await of "e"     *)
-(* awaits "r".                                                                 *)
+(* awaits "r". The key stays "0" for an effect in NoRedo, whose action sets    *)
+(* redo_after_undo=False.                                                      *)
 (*                                                                             *)
 (* An await reads the effect's outcome key. Absent: the run is pending.        *)
 (* Confirmed: the body goes on and the run is done. Failed: with UseReissue    *)
@@ -27,9 +28,12 @@
 (* pending. "reissue": the call declares the reissue "r" and awaits its        *)
 (* outcome in turn. "done": the body goes on and the run is done. "abandon":   *)
 (* the failure path. A case in RaiseUnknown awaits with on_unknown="raise":    *)
-(* the run failed, with no read of the decision. Compensated: the failure      *)
-(* path. On the failure path the run failed, unless the case is in Saga. A     *)
-(* done run of a case outside KeepOpen asks to end the case.                   *)
+(* the run failed, with no read of the decision. Compensated: the await        *)
+(* raises `EffectUndoneError`. With ReissueUndone and the awaited effect "e"   *)
+(* the body passes the error as `reissue=`, declares "r" and is done,          *)
+(* otherwise it takes the failure path. On the failure path the run failed,    *)
+(* unless the case is in Saga. A done run of a case outside KeepOpen asks to   *)
+(* end the case.                                                               *)
 (*                                                                             *)
 (* A case in Saga calls `ctx.undo()` on its failure path. When its input is    *)
 (* in UndoVals it declares no effect and calls `ctx.undo()` at once. The call  *)
@@ -44,7 +48,8 @@
 (*                                                                             *)
 (* Effects are "f", "e" and "r" on key "k" and "e2" on key "k2". "r" is the    *)
 (* next issue of "e": its reissue, declared by `reissue=`, by an operator's    *)
-(* decision, or in place of "e" once "e" is compensated. The undo of an        *)
+(* decision, or in place of "e" once "e" is compensated and its action redoes  *)
+(* after an undo. The undo of an                                               *)
 (* effect with a declared undo is an effect of its own, `UndoOf(e)`, on a key  *)
 (* of its own. `All` is both kinds.                                            *)
 (*                                                                             *)
@@ -81,6 +86,8 @@ CONSTANTS
     CE0, CE1,       \* the effects C declares when z is "0", "1"
     AwaitP, AwaitC, \* the effect whose outcome the body awaits, or "none"
     UseReissue,     \* TRUE: a body that sees "e" failed declares "r"
+    ReissueUndone,  \* TRUE: a body that sees "e" compensated declares "r", by `reissue=`
+    NoRedo,         \* the effects whose action sets redo_after_undo=False
     RaiseUnknown,   \* the cases whose await passes on_unknown="raise"
     KeepOpen,       \* the cases whose done runs do not ask to end the case
     UseStep,        \* TRUE: P has step S
@@ -147,6 +154,8 @@ CONSTANTS
 \* "R1":  the next issue is declared only once the effect is compensated
 \* "R2":  a case that declared the undo of an effect keeps declaring that effect
 \* "R3":  a failed or an unknown effect has no next issue without a reissue
+\* "R4":  an effect whose action sets redo_after_undo=False has no next issue
+\*        without a reissue
 On(n) == n \notin Off
 
 VARIABLES
@@ -243,15 +252,17 @@ Dec(e) == IF e = "e" THEN world["u"] ELSE "0"
 \* `ctx.act` reads the decision when it sees the awaited effect unknown.
 Asks(c, r) == AwEff(c, r) # "none" /\ r.oc = "unknown" /\ c \notin RaiseUnknown
 \* The run declares "r" as the reissue of "e": the body passes `reissue=` for
-\* a failed "e", or `ctx.act` applies the operator's decision "reissue".
+\* a failed "e" or for a compensated "e", or `ctx.act` applies the operator's
+\* decision "reissue".
 Reissues(c, r) ==
     /\ AwEff(c, r) = "e" /\ "r" \in Effects
     /\ \/ UseReissue /\ r.oc = "failed"
+       \/ ReissueUndone /\ r.oc = "compensated"
        \/ Asks(c, r) /\ (r.d = "reissue" \/ ~On("H9"))
 \* The await raised an `EffectFailedError` that the body answers with no
 \* reissue: the failure path.
 Fails(c, r) ==
-    \/ r.oc = "compensated"
+    \/ r.oc = "compensated" /\ ~Reissues(c, r)
     \/ r.oc = "failed" /\ ~Reissues(c, r)
     \/ Asks(c, r) /\ (IF Reissues(c, r) THEN r.ro \in {"failed", "compensated"} ELSE r.d = "abandon")
 \* The body calls `ctx.undo()`.
@@ -266,7 +277,7 @@ Status(c, r) ==
     ELSE IF r.oc \in {"-", "confirmed"} THEN "done"
     ELSE IF r.oc = "absent" THEN "pending"
     ELSE IF Fails(c, r) \/ (r.oc = "unknown" /\ c \in RaiseUnknown) THEN "failed"
-    ELSE IF r.oc = "failed" THEN "done"
+    ELSE IF r.oc \in {"failed", "compensated"} THEN "done"
     ELSE IF Reissues(c, r) THEN (IF r.ro = "confirmed" THEN "done" ELSE "pending")
     ELSE IF r.d = "0" THEN "pending"
     ELSE "done"
@@ -286,11 +297,14 @@ State(a) == IF Compensated(a) THEN "compensated" ELSE st[a]
 Outcome(e) == IF State(e) \in Final \cup {"compensated"} THEN State(e) ELSE "absent"
 
 \* The issue key of "e" for a case: "1" once "e" is compensated, unless the
-\* case itself declared the undo of "e". `Released` is the rule.
-Released(c) == Compensated("e") /\ <<UndoOf("e"), c>> \notin decl
+\* case itself declared the undo of "e", and unless the action of "e" sets
+\* redo_after_undo=False. `Released` is the rule.
+Undone(c) == Compensated("e") /\ <<UndoOf("e"), c>> \notin decl
+Released(c) == Undone(c) /\ "e" \notin NoRedo
 Issue(c) ==
     IF ~On("AR") \/ {"e", "r"} \ Effects # {} THEN "0"
     ELSE IF \/ Released(c)
+            \/ ~On("R4") /\ Undone(c)
             \/ ~On("R1") /\ "e" \in HasUndo /\ st[UndoOf("e")] = "attempting"
             \/ ~On("R2") /\ Compensated("e")
             \/ ~On("R3") /\ st["e"] \in {"failed", "unknown"}
@@ -563,6 +577,9 @@ NamedNow(c, a) ==
          /\ Status(c, runs[c][Top(c)]) # "failed"
          /\ a \in Names(c, runs[c][Top(c)])
 TrulyWanted(e) == \E c \in Cases : NamedNow(c, e)
+\* The run `NamedNow` reads, and whether it names the effect as a reissue.
+NowRun(c) == IF Finished(c) THEN runs[c][Base(c)] ELSE runs[c][Top(c)]
+ChosenRedo(a) == \E c \in Cases : NamedNow(c, a) /\ Reissues(c, NowRun(c))
 \* The cases whose newest run asks for the undo of e, in that sense.
 Askings(e) == {c \in Cases : NamedNow(c, UndoOf(e))}
 \* Every asker of e that still exists is decided, except a case that asks for
@@ -584,7 +601,9 @@ OutOfOrder(e) ==
 \* is between two attempts and still valid and unconflicted, another effect
 \* of its key is `unknown` and no operator chose this one as its reissue, or
 \* another effect of its key is `failed` and this one is neither its reissue
-\* nor the version an operator's resolution names.
+\* nor the version an operator's resolution names, or it is the next issue of
+\* a compensated effect whose action sets redo_after_undo=False and no
+\* standing run names it by `reissue=`.
 Breaks(a) ==
     IF a \in Undos
     THEN (IF UndoQuiet(Target(a)) THEN {} ELSE {"undoUndecided"})
@@ -605,6 +624,9 @@ Breaks(a) ==
                     /\ KeyOf(f) = KeyOf(a) /\ st[f] = "failed"
                     /\ ReissueOf(a) # f /\ res[KeyOf(a)] # a
                THEN {"failedKey"} ELSE {})
+         \cup (IF /\ ReissueOf(a) \in NoRedo /\ Compensated(ReissueOf(a))
+                  /\ ~ChosenRedo(a)
+               THEN {"redone"} ELSE {})
 
 ----------------------------------------------------------------------------
 Init ==
@@ -1070,12 +1092,19 @@ SagaLeavesNothing ==
                 /\ st[e] = "unknown" => Dec(e) # "0"
                 /\ e \in HasUndo => State(e) # "confirmed"
 
-\* A1. The next issue is declared in place of an effect only by a run that
+\* U4. The next issue is declared in place of an effect only by a run that
 \* read the effect compensated, so a run recorded after the undo confirmed,
-\* and only for a case that did not declare that undo.
+\* only for a case that did not declare that undo, and only for an effect
+\* whose action redoes after an undo.
 IssueAfterUndo ==
     \A c \in Cases : \A i \in Kept(c) :
-        runs[c][i].ai = "1" => Compensated("e") /\ <<UndoOf("e"), c>> \notin decl
+        runs[c][i].ai = "1" =>
+            Compensated("e") /\ <<UndoOf("e"), c>> \notin decl /\ "e" \notin NoRedo
+
+\* U4. No `attempting` row is written for the next issue of a compensated
+\* effect whose action sets redo_after_undo=False, unless the newest run of a
+\* live settled case names it by `reissue=`, is current and did not fail.
+RedoIsChosen == "redone" \notin bad
 
 \* M1. Maintenance is invisible: deleting a stale run changes no derived relation.
 Derived ==
@@ -1160,9 +1189,10 @@ UndoWaitEnds ==
         <>[]~(/\ Stands(c) /\ Undoes(c, LRun(c)) /\ LRun(c).fl # {}
               /\ \A e \in LRun(c).fl : st[e] = "attempting" \/ Entitled(e))
 
-\* L9. A declaration of a compensated effect gets the next issue: a case
-\* that did not declare the undo does not stay on a run that names the
-\* compensated effect. With L5 the next issue is then attempted.
+\* L9. A declaration of a compensated effect whose action redoes after an
+\* undo gets the next issue: a case that did not declare the undo does not
+\* stay on a run that names the compensated effect. With L5 the next issue is
+\* then attempted. `TrueIssue` is "0" for an effect in NoRedo.
 UndoneIsReissued ==
     \A c \in Cases :
         <>[]~(/\ Live(c) /\ ~Finished(c) /\ RunsLeft(c) /\ Top(c) # 0
@@ -1334,4 +1364,25 @@ W_OwnUndoKeeps ==
                         /\ Current(c, runs[c][Top(c)]))
 \* A second issue that is compensated in its turn.
 W_IssueUndone == ~("r" \in Effects /\ Compensated("r"))
+\* redo_after_undo=False. Recall, lift, recall again: the runtime has nothing
+\* left to do, the case is decided on a run that declares the compensated
+\* effect again, and no request was made for the next issue.
+W_NotRedone ==
+    \A c \in Cases : ~(/\ "e" \in NoRedo /\ Stable /\ Decided(c) /\ "e" \in Names(c, LRun(c))
+                        /\ Undone(c) /\ natt["r"] = 0)
+\* The await of the compensated effect raised `EffectUndoneError` in a case
+\* that did not declare the undo, and the run failed on it.
+W_UndoneRaised ==
+    \A c \in Cases : ~(/\ "e" \in NoRedo /\ Latest(c) # 0 /\ ~RolledBack(c) /\ Undone(c)
+                        /\ LRun(c).ai = "0" /\ LRun(c).oc = "compensated"
+                        /\ Status(c, LRun(c)) = "failed" /\ natt["r"] = 0)
+\* The body passed the `EffectUndoneError` as `reissue=`: the case stands on a
+\* run that read the effect compensated and declared the next issue.
+W_UndoneReissued ==
+    \A c \in Cases : ~(/\ "e" \in NoRedo /\ Stands(c) /\ Undone(c) /\ LRun(c).ai = "0"
+                        /\ LRun(c).oc = "compensated" /\ "r" \in Names(c, LRun(c)))
+\* The next issue that a body asked for by `reissue=` is confirmed.
+W_RedoChosen ==
+    \A c \in Cases : ~(/\ "e" \in NoRedo /\ Decided(c) /\ Undone(c) /\ LRun(c).ai = "0"
+                        /\ LRun(c).oc = "compensated" /\ st["r"] = "confirmed")
 =============================================================================
