@@ -1,7 +1,7 @@
 -- The mz-agents engine as a ddir program: the slice of the Materialize engine's views
 -- (runtime/sql/views) that decides cases, runs and reads, steps, children, approvals, tool
--- calls, effects and seals. Undo, revisit and hold handlers, budgets, pauses, conflict
--- resolutions, events, loops and rollouts are not here.
+-- calls, events, loops, effects and seals. Undo, revisit and hold handlers, budgets, pauses, conflict
+-- resolutions and rollouts are not here.
 --
 -- Every name and JSON value is an integer (mz_agents.ddir.codec): equal text, equal integer.
 -- 0 stands for SQL NULL. Times are epochs: a row delayed to epoch t is present from t on,
@@ -23,8 +23,8 @@ let reads = input "reads" : ((int, int, int), (int, int, int, int, List(int)));
 -- (run, kind, id) -> payload, and the declaring scope chain. An effect: (action, key, ready_at, the key of
 -- its outcome); id is the effect ID. A child: (workflow, case, input key, input value); id is the child.
 let decls = input "decls" : ((int, int, int), (int, int, int, int, List(int)));
--- The steps that ended in a run: (run, scope) -> ().
-let scopes_done = input "scopes_done" : ((int, int), ());
+-- The steps and iterations that ended in a run: (run, scope) -> (the iteration before it, or 0).
+let scopes_done = input "scopes_done" : ((int, int), (int));
 -- fingerprint -> (workflow, case, kind, result key)
 let requests = input "requests" : ((int), (int, int, int, int));
 -- fingerprint -> (result key, value, at, expires_at or 0)
@@ -40,8 +40,12 @@ let case_rows = input "case_rows" : ((int, int), ());
 let world = input "world" : ((int), (int));
 -- effect -> (action, key, state, at, outcome key, outcome value)
 let outbox = input "outbox" : ((int), (int, int, int, int, int, int));
--- (workflow, case, scope) -> (run, at, sealed: key, its value). The case seal's key is result:case:.
-let seals = input "seals" : ((int, int, int), (int, int, int, int));
+-- (workflow, case, scope) -> (run, at, sealed: key, its value, the checkpoint: key of an iteration's loop or
+-- 0, the iteration before it or 0). The case seal's key is result:case:.
+let seals = input "seals" : ((int, int, int), (int, int, int, int, int, int));
+-- key -> (since, value): values the runtime keeps from rows only it writes, events:, events_since: and
+-- checkpoint: keys.
+let values = input "values" : ((int), (int, int));
 -- run -> (result:case: key, value) of a run that failed.
 let failures = input "failures" : ((int), (int, int));
 -- Requests to admit an effect: request -> (effect, action, key).
@@ -68,7 +72,8 @@ let owning = by_case | join(nd, ((wf, case), (rv, rr, rst, rfin, rat), (nv, nr, 
 -- owning: run -> (workflow, case, version, held), held 1 unless the run is the newest and did not fail.
 
 -- Seals. One sealed row per case and scope; the earliest wins if two were written.
-let seal_state = seals | map(((wf, case, sc), (run, at, k, v)) -> ((wf, case, sc), (at, run, k, v))) | min;
+let seal_full = seals | map(((wf, case, sc), (run, at, k, v, lp, prev)) -> ((wf, case, sc), (at, run, k, v, lp, prev))) | min;
+let seal_state = seal_full | map((c, (at, run, k, v, lp, prev)) -> (c, (at, run, k, v)));
 let finished = seal_state | filter(((_, _, sc), _) -> (sc, @CASE@) eq)
              | map(((wf, case, _), (at, run, k, v)) -> ((wf, case), (run, k, v)));
 let step_seals = seal_state | filter(((_, _, sc), _) -> (sc, @CASE@) ne);
@@ -80,23 +85,37 @@ let read_in = reads | flatmap(((run, key, sc), (val, fire, fval, ref, chain)) ->
 let decl_in = decls | flatmap(((run, kind, id), (p1, p2, p3, p4, chain)) ->
                   ((run, kind, id), chain) cap_list map (((run, kind, id), s) -> ((run, s), (kind, id))));
 
--- reached: the sealed steps each case reaches, with the run that sealed each and whether only held runs
--- reach it. A step is reached when an owning run read its sealed: key, or when the run that sealed a
--- reached step read the key of a step under it.
+-- reached: the sealed steps and iterations each case reaches, with the run that sealed each and whether
+-- only held runs reach it. A scope is reached when an owning run read its sealed: key, when it is an
+-- iteration of a loop whose checkpoint: key an owning run read, when the run that sealed a reached scope
+-- read the key of a scope under it, or when it is the iteration before a reached one (`chained` only:
+-- the iterations of a loop reached through its checkpoint are each reached directly).
 let seal_by_key = step_seals | map(((wf, case, sc), (at, run, k, v)) -> ((wf, case, k), (sc, run)));
 let owning_reads = reads | map(((run, key, sc), _) -> ((run), (key))) | distinct
                  | join(owning, ((run), (key), (wf, case, ver, held)) -> ((wf, case, key), (held)));
-let reach_base = owning_reads | join(seal_by_key, ((wf, case, k), (held), (sc, run)) ->
-                     ((wf, case, sc), (run, held, sc)));
+let by_checkpoint = seal_full | filter((_, (_, _, _, _, lp, _)) -> (lp, 0) ne)
+                  | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, lp), (sc, run)));
+let seal_prev = seal_full | filter((_, (_, _, _, _, _, prev)) -> (prev, 0) ne)
+              | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, prev), (sc)));
+let reach_base = (owning_reads | join(seal_by_key, ((wf, case, k), (held), (sc, run)) ->
+                     ((wf, case, sc), (run, held, sc, 1))))
+               + (owning_reads | join(by_checkpoint, ((wf, case, lp), (held), (sc, run)) ->
+                     ((wf, case, sc), (run, held, sc, 0))));
+let prev_of = seal_full | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, sc), (prev)))
+            | filter((_, (prev)) -> (prev, 0) ne);
+let seal_at = seal_state | map((c, (at, run, k, v)) -> (c, (run)));
 reaching: {
-    let from = reach | map(((wf, case, sc), (run, held, via)) -> ((run, sc), (wf, case, held, via)));
+    let from = reach | map(((wf, case, sc), (run, held, via, ch)) -> ((run, sc), (wf, case, held, via)));
     let under = from | join(read_in, ((run, sc), (wf, case, held, via), (key, rsc)) ->
                     ((wf, case, key), (held, via)));
-    let nested = under | join(seal_by_key, ((wf, case, k), (held, via), (sc, run)) -> ((wf, case, sc), (run, held, via)));
-    set reach = (reach_base + nested) | distinct;
+    let nested = under | join(seal_by_key, ((wf, case, k), (held, via), (sc, run)) -> ((wf, case, sc), (run, held, via, 1)));
+    let back = reach | filter((_, (_, _, _, ch)) -> (ch, 1) eq)
+             | join(prev_of, ((wf, case, sc), (run, held, via, ch), (prev)) -> ((wf, case, prev), (held, via)))
+             | join(seal_at, (k, (held, via), (run)) -> (k, (run, held, via, 1)));
+    set reach = (reach_base + nested + back) | distinct;
 }
 -- (workflow, case, scope) -> (sealing run, held, via)
-let reached = reaching::reach | map((k, (run, held, via)) -> (k, (held, via, run))) | min
+let reached = reaching::reach | map((k, (run, held, via, ch)) -> (k, (held, via, run))) | min
             | map((k, (held, via, run)) -> (k, (run, held, via)));
 
 -- Declarations each case owns: its owning runs' declarations outside sealed steps, and the declarations
@@ -203,7 +222,8 @@ let current_base = (world | map((k, (v)) -> (k, (0, v))))
                  + superseded
                  + finished_at
                  + (failed_open | map((_, (k, v, at)) -> ((k), (at, v))))
-                 + (step_seals | map((_, (at, run, k, v)) -> ((k), (at, v))));
+                 + (step_seals | map((_, (at, run, k, v)) -> ((k), (at, v))))
+                 + values;
 -- Races: a race: key takes the raced key's value if it appeared before the deadline, else the timeout
 -- value once the deadline passes. A late answer never replaces a timeout.
 let races = live_reads | filter((_, (_, _, _, _, _, ref, _)) -> (ref, 0) ne)
@@ -283,10 +303,15 @@ let finishing = latest | filter((_, (r, st, fin, at)) -> ((st, 1) eq, (fin, 1) e
               | join(settled_open, (c, (r, st, fin, at), ()) -> ((r), (c)));
 let case_sealable = finishing - (finishing | join(rollback, (r, v, ()) -> (r, v)))
                   | map(((r), ((wf, case))) -> ((wf, case, @CASE@), (r)));
-let scoped = scopes_done | map(((run, sc), ()) -> ((run), (sc)))
-           | join(latest_runs, ((run), (sc), (wf, case, st, fin)) -> ((wf, case), (run, sc, st)))
-           | filter((_, (_, _, st)) -> (st, 3) ne)
-           | join(settled_open, ((wf, case), (run, sc, st), ()) -> ((wf, case, sc), (run)));
+let scoped_all = scopes_done | map(((run, sc), (prev)) -> ((run), (sc, prev)))
+               | join(latest_runs, ((run), (sc, prev), (wf, case, st, fin)) -> ((wf, case), (run, sc, prev, st)))
+               | filter((_, (_, _, _, st)) -> (st, 3) ne)
+               | join(settled_open, ((wf, case), (run, sc, prev, st), ()) -> ((wf, case, sc), (run, prev)));
+-- An iteration seals only once the iteration before it is sealed.
+let after_prev = scoped_all | filter((_, (_, prev)) -> (prev, 0) ne)
+               | map(((wf, case, sc), (run, prev)) -> ((wf, case, prev), (sc, run)))
+               | join(sealed_scopes, ((wf, case, prev), (sc, run), ()) -> ((wf, case, sc), (run)));
+let scoped = (scoped_all | filter((_, (_, prev)) -> (prev, 0) eq) | map((k, (run, prev)) -> (k, (run)))) + after_prev;
 let unsealed = scoped - (scoped | join(sealed_scopes, (k, v, ()) -> (k, v)));
 let stale_in = stale | flatmap(((run, key, sc), (wf, case, chain)) -> ((run, wf, case), chain) cap_list map (((run, wf, case), s) -> ((wf, case, s), (run)))) | distinct;
 let step_sealable = unsealed - (unsealed | join(stale_in, (k, (run), (r2)) -> (k, (run, r2))) | filter((_, (run, r2)) -> (run, r2) eq) | map((k, (run, r2)) -> (k, (run))));

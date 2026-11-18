@@ -195,7 +195,8 @@ class DdirSimulation:
         self._write_with(lambda s: s.record_cancel(name_of(workflow), case_id))
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
-        raise NotImplementedError("events are not in the ddir engine")
+        """Sends an event to a case (as Client.send)."""
+        self._write_with(lambda s: s.record_event(name_of(workflow), case_id, name, to_json(payload)))
 
     def _write_with(self, rows_of: Any) -> None:
         async def write() -> None:

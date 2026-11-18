@@ -41,6 +41,7 @@ from mz_agents.protocol import (
     verify_invoke,
     wire,
 )
+from mz_agents.protocol.keys import events_since_source
 from mz_agents.protocol.models import Idempotent, ToolCallRequest
 from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.endpoints import EndpointClient, Registry
@@ -74,12 +75,23 @@ class Invoker:
             await self.run(workflow, case_id, reason)
 
     def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
-        """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`."""
+        """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`.
+        `current` holds an `events_since:` key only once a run read it, so one it lacks is sliced from its
+        `events:` key, as `current` will hold it."""
         names = self.engine.names
         for k in keys:
-            if k not in snapshot:
-                v = self.engine.current.get(names.name(k), frontier)
-                snapshot[k] = None if v == NULL else names.wire(v)
+            if k in snapshot:
+                continue
+            v = self.engine.current.get(names.name(k), frontier)
+            if v != NULL:
+                snapshot[k] = names.wire(v)
+            elif k.startswith("events_since:"):
+                source, start = events_since_source(k)
+                events = self.engine.current.get(names.name(source), frontier)
+                rest = [] if events == NULL else wire.loads(names.wire(events))[start:]
+                snapshot[k] = wire.dumps(rest) if rest else None
+            else:
+                snapshot[k] = None
 
     async def run(self, workflow: str, case_id: str, reason: str) -> InvokeResponse:
         """Runs the case to a recorded run and returns the run's response. Raises ProtocolViolation when the

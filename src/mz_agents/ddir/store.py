@@ -19,7 +19,20 @@ from typing import Any
 from mz_agents.ddir.codec import NULL, Names
 from mz_agents.ddir.engine import CASE_SCOPE, Engine
 from mz_agents.protocol import wire
-from mz_agents.protocol.keys import child_result_key, input_key, outcome_key, result_key, row_key, sealed_key
+from mz_agents.protocol.keys import (
+    checkpoint_key,
+    child_result_key,
+    events_key,
+    events_since_key,
+    events_since_source,
+    input_key,
+    loop_of,
+    outcome_key,
+    parse_key,
+    result_key,
+    row_key,
+    sealed_key,
+)
 
 Row = tuple[str, Any, Any, int]
 
@@ -84,6 +97,9 @@ class Store:
         self.cancels: set[tuple[str, str]] = set()
         self.responses: dict[str, list[dict]] = defaultdict(list)
         self.world: dict[str, dict[str, dict]] = defaultdict(dict)  # relation -> row id -> row
+        self.events: dict[tuple[str, str, str], list[tuple[Any, int]]] = defaultdict(list)  # (payload, at)
+        self._tails: dict[str, set[int]] = defaultdict(set)  # events: key -> the starts of its events_since: keys
+        self._values: dict[str, tuple[int, int]] = {}  # key -> (since, value) fed to `values`
         self._requests = itertools.count(1)
 
     # Names.
@@ -163,7 +179,14 @@ class Store:
             child = self._n(f"child:{c['workflow']}/{c['case_id']}")
             rows.append(("decls", (rn, 2, child), (*payload, [self._n(s) for s in chain(c["scope"])]), 1))
         for d in run.scopes:
-            rows.append(("scopes_done", (rn, self._n(d["scope"])), (), 1))
+            prev = d["input"].get("prev") if isinstance(d["input"], dict) else None
+            rows.append(("scopes_done", (rn, self._n(d["scope"])), (self.names.opt(prev),), 1))
+        for r in run.reads:
+            if r["key"].startswith("events_since:"):
+                source, start = events_since_source(r["key"])
+                if start not in self._tails[source]:
+                    self._tails[source].add(start)
+                    rows += self._tail_values(source)
         if run.status == "failed":
             failed = {"status": "failed", "output": None, "error": run.error, "input": run.input}
             rows.append(("failures", (rn,), (self._n(child_result_key(run.workflow, run.case_id)), self._v(failed)), 1))
@@ -231,7 +254,8 @@ class Store:
         ]
 
     def record_seal(self, workflow: str, case_id: str, scope: str, run_id: str, output: Any, input: Any) -> list[Row]:
-        """A `sealed` row. A case seal's key is the case's `result:case:` key, a step's its `sealed:` key."""
+        """A `sealed` row. A case seal's key is the case's `result:case:` key, a step's its `sealed:` key. An
+        iteration's seal also moves its loop's `checkpoint:` key to the newest sealed iteration."""
         at = self.engine.write_time()
         self.seals[(workflow, case_id, scope)] = {"run_id": run_id, "output": output, "input": input, "at": at}
         if scope == CASE_SCOPE:
@@ -240,14 +264,69 @@ class Store:
         else:
             key = sealed_key(workflow, case_id, scope)
             val = {"status": "done", "output": output, "input": input}
-        return [
+        prev = input.get("prev") if isinstance(input, dict) and scope != CASE_SCOPE else None
+        iteration = loop_of(scope) if scope != CASE_SCOPE else None
+        checkpoint = None if iteration is None else checkpoint_key(workflow, case_id, iteration[0])
+        rows: list[Row] = [
             (
                 "seals",
                 (self._n(workflow), self._n(case_id), self._n(scope)),
-                (self._n(run_id), self.engine.epoch, self._n(key), self._v(val)),
+                (
+                    self._n(run_id),
+                    self.engine.epoch,
+                    self._n(key),
+                    self._v(val),
+                    self.names.opt(checkpoint),
+                    self.names.opt(prev),
+                ),
                 1,
             )
         ]
+        if iteration is not None:
+            loop, _ = iteration
+            newest = max(
+                (
+                    (loop_of(sc)[1], row)
+                    for (wf, case, sc), row in self.seals.items()
+                    if wf == workflow and case == case_id and sc != CASE_SCOPE and (loop_of(sc) or ("",))[0] == loop
+                ),
+                key=lambda x: x[0],
+            )
+            idx, row = newest
+            point = {"status": "done", "index": idx, "output": row["output"], "input": row["input"]}
+            rows += self._set_value(checkpoint, self.engine.epoch_at(row["at"]), point)
+        return rows
+
+    def _set_value(self, key: str, since: int, value: Any) -> list[Row]:
+        """Rows replacing the `values` row of `key` with (since, value), or removing it when value is None."""
+        rows: list[Row] = []
+        old = self._values.pop(key, None)
+        if old is not None:
+            rows.append(("values", (self._n(key),), old, -1))
+        if value is not None:
+            new = (since, self._v(value))
+            self._values[key] = new
+            rows.append(("values", (self._n(key),), new, 1))
+        return _consolidate(rows)
+
+    def record_event(self, workflow: str, case_id: str, name: str, payload: Any) -> list[Row]:
+        """An event sent to a case: its `events:` key holds every payload in order, appeared with the first,
+        and each `events_since:` key a run read holds those after its start."""
+        stream = self.events[(workflow, case_id, name)]
+        stream.append((payload, self.engine.write_time()))
+        source = events_key(workflow, case_id, name)
+        since = self.engine.epoch_at(stream[0][1])
+        return self._set_value(source, since, [p for p, _ in stream]) + self._tail_values(source)
+
+    def _tail_values(self, source: str) -> list[Row]:
+        """The `events_since:` values of every tail of `source` a run read."""
+        wf, case, name = _stream(source)
+        payloads = [p for p, _ in self.events.get((wf, case, name), [])]
+        rows: list[Row] = []
+        for start in sorted(self._tails[source]):
+            rest = payloads[start:]
+            rows += self._set_value(events_since_key(wf, case, name, start), 0, rest or None)
+        return rows
 
     def record_start(self, workflow: str, case_id: str, input: Any) -> list[Row]:
         self.starts[(workflow, case_id)] = input
@@ -303,3 +382,8 @@ def _hashable(v: Any) -> Any:
 
 def wire_value(text: str | None) -> Any:
     return None if text is None else wire.loads(text)
+
+
+def _stream(source: str) -> tuple[str, str, str]:
+    wf, case, name = parse_key(source).components
+    return wf, case, name
