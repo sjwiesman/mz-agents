@@ -7,7 +7,7 @@ This section is for the people who deploy and run mz-agents, and who handle the 
 An mz-agents deployment has three kinds of process:
 
 - **Materialize**, a database that keeps SQL views up to date as their inputs change. It holds all durable state, and its views make every decision: which case must run, which effect may be sent, which run is accepted.
-- **The runtime**, one Python process per engine schema. It watches the views and moves rows: it runs bodies on endpoints, sends effects to their actions, answers model and tool calls, and writes the results back.
+- **The runtime**, one Python process per engine schema. It watches the views and moves rows: it runs bodies on endpoints, sends effects to their actions, answers tool calls, and writes the results back.
 - **Endpoints**, stateless HTTP servers that host your workflow, tool and action code. One endpoint serves one code version.
 
 Nothing else keeps state. A restart of the runtime or of an endpoint loses no work, because the tables say what to do next.
@@ -29,6 +29,7 @@ mz-agents is built to show that its execution model is sound and useful. It is n
 | [Runbooks](runbooks.md) | Handle conflicts, stuck undos, waiting cases, failed effects, bad action deploys and cancellations. |
 | [Maintenance and archiving](maintenance.md) | Understand what maintenance deletes and archives, and export an audit trail. |
 | [Restarts and recovery](recovery.md) | Know what happens when the runtime stops and starts again. |
+| [The ddir engine](ddir.md) | Run workflows on ddir, an in-memory dataflow engine, instead of Materialize. |
 
 ## What needs a person
 

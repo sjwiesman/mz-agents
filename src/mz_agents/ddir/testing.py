@@ -1,0 +1,336 @@
+"""Running workflows on the ddir engine for tests, with the interface of `mz_agents.testing.Simulation`.
+
+    with DdirSimulation(wf, actions=[refund], tools=[decide], views=[orders]) as sim:
+        sim.table(orders).insert({"order_id": "o-1", "total_cents": 4000})
+        sim.tool(decide).returns(Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+        assert sim.start(wf, "c-1", ticket).result(timedelta(seconds=30)).output["kind"] == "refund"
+
+It starts a `ddir_server` (`$MZ_AGENTS_DDIR_SERVER`), installs the engine program and runs the ddir runtime
+on a background event loop. No database is involved. The engine covers what `engine.ddp` lists, so
+workflows that use events, loops, undo, budgets or rollouts do not run on it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from collections.abc import Sequence
+from datetime import timedelta
+from typing import Any
+
+import httpx
+
+from mz_agents.client import (
+    ApprovalRequest,
+    CaseHandle,
+    CaseResult,
+    Response,
+    check_case_id,
+    check_response,
+    fingerprint_of,
+    name_of,
+)
+from mz_agents.ddir.engine import CASE_SCOPE
+from mz_agents.ddir.runtime import DdirConfig, DdirRuntime
+from mz_agents.ddir.server import DdirServer
+from mz_agents.protocol.keys import row_id_text
+from mz_agents.protocol.models import ViewDecl
+from mz_agents.runtime.endpoints import EndpointClient
+from mz_agents.sdk import Action, Endpoint, StepFn, Tool, View, Workflow
+from mz_agents.sdk._replay import step_scope
+from mz_agents.sdk.jsonable import to_json
+from mz_agents.sdk.timescale import scaled
+from mz_agents.testing import ActionScript, ToolScript, _Fault, _FaultTransport
+
+
+class DdirTable:
+    """A world relation of a DdirSimulation: insert, update and delete its rows, as `Table` does."""
+
+    def __init__(self, sim: DdirSimulation, view: ViewDecl) -> None:
+        self.sim, self.view = sim, view
+
+    def _id(self, key: Any) -> str | None:
+        return None if self.view.key is None else row_id_text(key)
+
+    def insert(self, row: Any) -> None:
+        data = to_json(row)
+        rid = self._id(data.get(self.view.key)) if self.view.key is not None else None
+        self.sim._put(self.view.relation, rid, {c: data.get(c) for c in self.view.columns})
+
+    def update(self, key: Any, **fields: Any) -> None:
+        rid = self._id(key)
+        old = self.sim._row(self.view.relation, rid)
+        if old is None:
+            return
+        self.sim._put(self.view.relation, rid, {**old, **{c: to_json(v) for c, v in fields.items()}})
+
+    def delete(self, key: Any = None) -> None:
+        self.sim._put(self.view.relation, self._id(key), None)
+
+
+class DdirSimulation:
+    """Runs workflows on the ddir engine and runtime, for tests. The methods mirror Simulation's."""
+
+    def __init__(
+        self,
+        *workflows: Workflow,
+        actions: Sequence[Action] = (),
+        tools: Sequence[Tool] = (),
+        views: Sequence[View] = (),
+        time_scale: float = 600.0,
+        epoch_ms: int = 1,
+    ) -> None:
+        if time_scale <= 0:
+            raise ValueError(f"time_scale must be positive, not {time_scale}")
+        self.time_scale = time_scale
+        self._factor = 1 / time_scale
+        self._tools: dict[str, ToolScript] = {}
+        self._actions: dict[str, ActionScript] = {}
+        for t in tools:
+            self._tools.setdefault(t.name, ToolScript(t))
+        for a in actions:
+            self._actions.setdefault(a.name, ActionScript(self, a))  # type: ignore[arg-type]
+        with scaled(self._factor):
+            self.endpoint = Endpoint(
+                list(workflows),
+                actions=[a.with_body(self._actions[a.name]._run) for a in actions],
+                tools=[t.with_body(self._tools[t.name]._run) for t in tools],
+                views=views,
+                code_version="sim",
+            )
+            manifest = self.endpoint.manifest()
+        self._views: dict[str, ViewDecl] = {}
+        for v in manifest.views:
+            prior = self._views.get(v.relation)
+            cols = list(dict.fromkeys([*(prior.columns if prior else []), *v.columns]))
+            self._views[v.relation] = v.model_copy(update={"columns": cols})
+        self._case_of: dict[str, list[str]] = {}
+        for w in manifest.workflows:
+            if w.cases is not None:
+                self._case_of.setdefault(w.cases.relation, []).append(w.name)
+        self._transport = _FaultTransport()
+        self._transport.inners["sim"] = httpx.ASGITransport(app=self.endpoint.app())
+
+        self.server = DdirServer()
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self._thread.start()
+        self.runtime = DdirRuntime(
+            DdirConfig(
+                endpoints=[EndpointClient("http://sim", transport=self._transport)],
+                server=self.server,
+                epoch_ms=epoch_ms,
+                error_retry=timedelta(minutes=5) / time_scale,
+            )
+        )
+        self._task = self._call(self._spawn())
+        deadline = time.monotonic() + 30
+        while not self.runtime.started.is_set():
+            self._raise_if_dead()
+            if time.monotonic() > deadline:
+                raise TimeoutError("the ddir runtime did not start")
+            time.sleep(0.02)
+
+    async def _spawn(self) -> asyncio.Task:
+        async def run() -> None:
+            with scaled(self._factor):
+                await self.runtime.run()
+
+        return asyncio.create_task(run())
+
+    def _call(self, coro: Any, timeout: float | None = 60) -> Any:
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout)
+
+    def _raise_if_dead(self) -> None:
+        task = getattr(self, "_task", None)
+        if task is not None and task.done() and not task.cancelled() and (e := task.exception()) is not None:
+            raise e
+
+    @property
+    def _store(self) -> Any:
+        return self.runtime.store
+
+    def _write(self, rows: list) -> None:
+        self._raise_if_dead()
+        self._call(self.runtime.write(rows))
+
+    # World.
+
+    def _row(self, relation: str, row_id: str | None) -> dict | None:
+        return self._store.world[relation].get(row_id)
+
+    def _put(self, relation: str, row_id: str | None, row: dict | None) -> None:
+        view = self._views[relation]
+
+        async def put() -> None:
+            rows = self._store.world_rows(relation, row_id, row, view.columns, self._case_of.get(relation, []))
+            await self.runtime.write(rows)
+
+        self._raise_if_dead()
+        self._call(put())
+
+    def table(self, view: View) -> DdirTable:
+        return DdirTable(self, self._views[view.relation])
+
+    def cases(self, workflow: Workflow) -> DdirTable:
+        view = workflow.case_view()
+        if view is None:
+            raise ValueError(f"{workflow.name} has no case relation")
+        return DdirTable(self, self._views[view.relation])
+
+    # Cases.
+
+    def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> CaseHandle:
+        check_case_id(case_id)
+        self._write_with(lambda s: s.record_start(name_of(workflow), case_id, to_json(input)))
+        return CaseHandle(name_of(workflow), case_id, self)  # type: ignore[arg-type]
+
+    def case(self, workflow: Workflow | str, case_id: str) -> CaseHandle:
+        check_case_id(case_id)
+        return CaseHandle(name_of(workflow), case_id, self)  # type: ignore[arg-type]
+
+    def cancel(self, workflow: Workflow | str, case_id: str) -> None:
+        check_case_id(case_id)
+        self._write_with(lambda s: s.record_cancel(name_of(workflow), case_id))
+
+    def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
+        raise NotImplementedError("events are not in the ddir engine")
+
+    def _write_with(self, rows_of: Any) -> None:
+        async def write() -> None:
+            await self.runtime.write(rows_of(self._store))
+
+        self._raise_if_dead()
+        self._call(write())
+
+    def tool(self, tool: Tool) -> ToolScript:
+        return self._tools[tool.name]
+
+    def action(self, action: Action) -> ActionScript:
+        return self._actions[action.name]
+
+    def fail_requests(
+        self, path: str, *, status: int = 503, timeout: bool = False, after_running: bool = False, times: int = 1
+    ) -> None:
+        with self._transport._lock:
+            self._transport.faults.append(_Fault(path, status, timeout, after_running, times))
+
+    # Waiting.
+
+    def settle(self, timeout: timedelta = timedelta(seconds=30)) -> None:
+        """Waits until every write so far is visible and the runtime has nothing left to do."""
+        self._raise_if_dead()
+        self._call(self.runtime.idle(timeout.total_seconds()), timeout=timeout.total_seconds() + 5)
+        self._raise_if_dead()
+
+    def advance(self, by: timedelta) -> None:
+        """Lets `by` pass, scaled by `time_scale`, until the engine's logical time has passed it too, then
+        settles."""
+        target = (time.time() + by.total_seconds() / self.time_scale) * 1000
+        while self.runtime.engine.now() < target:
+            self._raise_if_dead()
+            time.sleep(0.02)
+        self.settle()
+
+    # Results.
+
+    def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
+        for wf, case, status, run_id in self._mirror("case_results"):
+            if wf == name_of(workflow) and case == case_id:
+                run = self._store.runs[run_id]
+                if status == 1:
+                    return CaseResult("done", self._store.seals[(wf, case, CASE_SCOPE)]["output"])
+                return CaseResult("failed", None, run.error)
+        return None
+
+    def _mirror(self, name: str) -> list[tuple]:
+        async def snap() -> list[tuple]:
+            return self.runtime.engine.mirrors[name].snapshot()
+
+        return self._call(snap())
+
+    def _await_result(self, workflow: str, case_id: str, timeout: timedelta | None) -> CaseResult:
+        deadline = None if timeout is None else time.monotonic() + timeout.total_seconds()
+        while True:
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                raise TimeoutError(f"case {workflow}/{case_id} has no result after {timeout}")
+            self.settle(timedelta(seconds=30) if left is None else timedelta(seconds=max(left, 0.1)))
+            if (res := self.result(workflow, case_id)) is not None:
+                return res
+            time.sleep(0.02)
+
+    def output(
+        self,
+        workflow: Workflow | str,
+        case_id: str,
+        step: StepFn[Any] | None = None,
+        *args: Any,
+        key: Any = None,
+        scope: str | None = None,
+    ) -> Any:
+        """What a case, or one of its steps, returned once sealed, else None (as Simulation.output)."""
+        if step is not None:
+            scope = step_scope(step, args, key)
+        seal = self._store.seals.get((name_of(workflow), case_id, CASE_SCOPE if scope is None else scope))
+        return None if seal is None else seal.get("output")
+
+    def approvals(self, queue: str | None = None) -> list[ApprovalRequest]:
+        out = []
+        for fp, wf, case in self._mirror("approvals"):
+            req = self._store.requests[fp].request
+            if queue is not None and req["queue"] != queue:
+                continue
+            scope = req.get("scope")
+            out.append(
+                ApprovalRequest(
+                    workflow=wf,
+                    case_id=case if scope is None else f"{case}/{scope}",
+                    name=req["name"],
+                    queue=req["queue"],
+                    fingerprint=fp,
+                    show=req["show"],
+                    material=req["material"],
+                    scope=scope,
+                )
+            )
+        return sorted(out, key=lambda a: (a.case_id, a.scope or "", a.name))
+
+    def respond(
+        self,
+        approval: ApprovalRequest | str,
+        outcome: Response,
+        *,
+        approver: str = "sim",
+        note: str | None = None,
+        edited: Any = None,
+        shown: Any = None,
+    ) -> None:
+        check_response(outcome)
+        response = {
+            "outcome": outcome,
+            "note": note,
+            "approver": approver,
+            "shown": to_json(shown),
+            "edited": to_json(edited),
+        }
+        self._write_with(lambda s: s.record_response(fingerprint_of(approval), response))
+
+    def close(self) -> None:
+        async def stop() -> None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+
+        try:
+            self._call(stop(), timeout=30)
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=5)
+            self.server.stop()
+
+    def __enter__(self) -> DdirSimulation:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()

@@ -81,7 +81,10 @@ class WorkQueue:
     A handler that raises is retried after an exponential backoff starting at `backoff` seconds, capped at a
     minute. A handler that raises Park is not retried by this queue. A row is dispatched again only while
     it is still in the view once the watcher has passed the logical time read after its handler finished,
-    so a handler must leave its row's view or be safe to repeat."""
+    so a handler must leave its row's view or be safe to repeat.
+
+    The logical time after a handler is read on a connection of `db`'s, or from `now` when given. The
+    watcher is anything with a Watcher's `rows`, `frontier`, `changed`, `ready` and `snapshot`."""
 
     def __init__(
         self,
@@ -90,7 +93,8 @@ class WorkQueue:
         key: Callable[[tuple], Hashable],
         handler: Callable[[tuple], Awaitable[Any]],
         *,
-        db: Database,
+        db: Database | None = None,
+        now: Callable[[], Awaitable[int]] | None = None,
         concurrency: int = 8,
         backoff: float = 2.0,
     ) -> None:
@@ -99,6 +103,7 @@ class WorkQueue:
         self.key = key
         self.handler = handler
         self.db = db
+        self._now = now
         self.backoff = backoff
         self._slots = asyncio.Semaphore(concurrency)
         self._in_flight: set[Hashable] = set()
@@ -114,7 +119,8 @@ class WorkQueue:
         return bool(self._in_flight) or any(self.key(r) not in self._parked for r in self.watcher.rows)
 
     async def run(self) -> None:
-        self._conn = await self.db.connect()
+        if self._now is None:
+            self._conn = await self.db.connect()
         try:
             await self.watcher.ready.wait()
             while True:
@@ -127,7 +133,8 @@ class WorkQueue:
         finally:
             for t in self._tasks:
                 t.cancel()
-            await self._conn.close()
+            if self._conn is not None:
+                await self._conn.close()
 
     def _dispatch(self) -> None:
         now = time.monotonic()
@@ -169,7 +176,7 @@ class WorkQueue:
             self._retry_at[k] = time.monotonic() + delay
             log.exception("%s: %s failed (attempt %d); retrying in %.1fs", self.name, k, n, delay)
         try:
-            self._settled_until[k] = await self.db.now(self._conn)
+            self._settled_until[k] = await (self._now() if self._now else self.db.now(self._conn))
         except asyncio.CancelledError:
             self._in_flight.discard(k)
             raise
