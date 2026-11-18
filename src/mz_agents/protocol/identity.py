@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from mz_agents.protocol.canonical import canonical, identity_hash
-from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
+from mz_agents.protocol.models import ToolCallRequest
 
 
 def _where(workflow: str, case_id: str, scope: str | None) -> dict[str, Any]:
@@ -22,10 +22,8 @@ def _where(workflow: str, case_id: str, scope: str | None) -> dict[str, Any]:
     return doc
 
 
-def call_fingerprint(
-    workflow: str, case_id: str, request: ModelCallRequest | ToolCallRequest, scope: str | None = None
-) -> str:
-    """Fingerprint of a model or tool call, which is also its `result:` key component.
+def call_fingerprint(workflow: str, case_id: str, request: ToolCallRequest, scope: str | None = None) -> str:
+    """Fingerprint of a tool call, which is also its `result:` key component.
 
     Hashes the request with every field present (defaults included), minus `fresh_for_ms`, which only sets
     the answer's expiry. Calls are scoped to a case, and to the step or iteration `scope` that makes them:
@@ -33,14 +31,6 @@ def call_fingerprint(
     doc = request.model_dump(mode="json")
     doc.pop("fresh_for_ms", None)
     return identity_hash("call", {**_where(workflow, case_id, scope), "request": doc})
-
-
-def keyed_call_fingerprint(workflow: str, case_id: str, key: str, scope: str | None = None) -> str:
-    """Fingerprint of a call made with `key=`: (workflow, case, scope, key) only, so a
-    changed request keeps the identity and its recorded answer. The call also
-    carries its request's call_fingerprint as `digest`, which tells the SDK the
-    request changed."""
-    return identity_hash("keyed_call", {**_where(workflow, case_id, scope), "key": key})
 
 
 def step_args_hash(args: Any) -> str:

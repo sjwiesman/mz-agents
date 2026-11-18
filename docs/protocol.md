@@ -9,8 +9,8 @@ listed under [SQL changes this protocol implies](#sql-changes-this-protocol-impl
 
 - **The runtime** (`mz-agents run`) is the only process that connects to Materialize.
   It subscribes to the engine's views, decides when to invoke a workflow's body
-  for a case, assembles what the body may read, records what it emitted, makes
-  model calls, and admits and executes effects. It is the HTTP **client**.
+  for a case, assembles what the body may read, records what it emitted, asks
+  endpoints for tool answers, and admits and executes effects. It is the HTTP **client**.
 - **The SDK endpoint** (`mz-agents serve`, or `mz_agents.serve(...)` inside a user's
   app) hosts workflow code, tool bodies and action bodies. It is the HTTP **server**.
   It holds no state between requests and never connects to Materialize.
@@ -104,7 +104,7 @@ That conversion never flows back: the endpoint does not return read values (§1)
 
 A key can be **absent** (no row in `current`), or **present** with a value that
 may be JSON `null`. These are different. A field holding SQL NULL is present with
-value `null`, and a model result that has not arrived is absent. On the wire, a
+value `null`, and a tool result that has not arrived is absent. On the wire, a
 snapshot carries present keys in `values` and absent keys in `absent` (§5.1). A key
 in neither list is **unknown** to the endpoint, and reading it ends the round
 (§5.3).
@@ -121,8 +121,8 @@ in neither list is **unknown** to the endpoint, and reading it ends the round
 Identity-bearing documents (§7) are hashed over their **canonical JSON**:
 RFC 8785 (JCS). Keys are sorted, there is no insignificant whitespace, and strings
 are UTF-8. Because JCS normalizes numbers as IEEE doubles, the SDK encodes
-`Decimal` values **as strings** before hashing. Floats are allowed (for example
-model `temperature`). A reader that parses numbers as decimals (§3.1) hashes a
+`Decimal` values **as strings** before hashing. Floats are allowed (for example a
+tool argument `0.7`). A reader that parses numbers as decimals (§3.1) hashes a
 parsed number as the double it denotes, so `0.7` gives the same identity either
 way; a number no double can carry exactly (`0.10000000000000000001`) has no
 canonical form.
@@ -305,8 +305,7 @@ the top, until the body returns, raises, waits, or touches a key it was not give
     },
     "absent": ["race:order_exception/case-3/refund"]
   },
-  "timers": {},
-  "models": {"default": "fake-1"}
+  "timers": {}
 }
 ```
 
@@ -318,7 +317,6 @@ the top, until the body returns, raises, waits, or touches a key it was not give
 | `read_at` | The logical time of every value in `snapshot`. Becomes `ctx.now`. |
 | `snapshot` | What this case can see at `read_at`: values from `current`. |
 | `timers` | Deadlines this case already fixed in an earlier run, keyed by their timer, deadline or race key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
-| `models` | Model alias → resolved model version, from the runtime's backend config. Included in model-call fingerprints, so changing the model version misses the ledger. |
 
 **Warm start.** On round 1 the runtime fills `snapshot` with every key the latest
 run of this case read, plus the body's input keys (§6.2). On later rounds it
@@ -380,7 +378,7 @@ not.
 |---|---|
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
 | `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). `scope` is set on a key read only inside a step or iteration: the innermost scope that contains every read of it (§5.5). There are no values (Principle 2). |
-| `calls` | Model and tool calls whose result is still absent: `{fingerprint, kind, request}`, plus `key` and `digest` for a keyed call (§7.1), and `scope` for one a step or iteration makes. An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
+| `calls` | Tool calls whose result is still absent: `{fingerprint, kind, request}` with `kind` `"tool"` (§7.1), and `scope` for one a step or iteration makes. An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2), with `scope` for one a step or iteration asks. They become `requests` rows of kind `person`, `{case, scope, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
 | `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates, scope}` (§7.3). `scope` is set as on reads. The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan, unless a step or iteration the case still reaches declared it (§5.5). The runtime computes `ready_at` (§8.1). |
 | `children` | `{workflow, case_id, input, retain_ms, scope}` (§7.4). `retain_ms` is set for a child declared with `retain=`. |
@@ -422,7 +420,7 @@ runtime                                         endpoint
 
 ### 5.4 Determinism rules the SDK enforces or documents
 
-A body must be a function of its snapshot, `read_at`, `timers`, `models` and code.
+A body must be a function of its snapshot, `read_at`, `timers` and code.
 The SDK:
 
 - implements suspension and `needs` as `BaseException` subclasses, so
@@ -544,7 +542,7 @@ live runs read with the inverse replacements.
 |---|---|---|---|
 | `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.get`; the body input of a case from a relation |
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave, JSON null when none was given | No such case at `read_at` | The body input of child and started cases |
-| `result:<fp>` | `{"result": ..., "error": ...}`, plus `"digest"` for a keyed call (§7.1) | No answer yet | `ctx.model`, `ctx.tool`, `ctx.approval` |
+| `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed, or its retained result expired (§7.4) | `ctx.child` |
 | `sealed:<wf>/<case>/<scope>` | `{"status": "done" \| "voided", "output": <json>, "input": <json>}`: the output and input of the scope's seal (§5.5). `voided` once an automatic undo voided it | Scope not sealed | `ctx.step`, `ctx.each`, `ctx.first` |
 | `checkpoint:<wf>/<case>/<loop>` | `{"status": "done" \| "voided", "index": <int>, "output": <json>, "input": <json>}`: the seal of the newest sealed iteration of `<loop>`, an iteration's scope without its index (`loop:<name>`, `each:<name>`, generation suffix included). `voided` once an automatic undo voided any iteration of the loop | No iteration sealed | `ctx.loop`, `ctx.each` over `ctx.events` |
@@ -619,34 +617,21 @@ The SDK computes every identity below, and the runtime recomputes each from the
 request in the response. A mismatch is a protocol error: the invocation is
 rejected, nothing is recorded, and the runtime alerts.
 
-### 7.1 Model and tool calls
+### 7.1 Tool calls
 
 ```
-request (model) = {"kind": "model", "model": <alias>, "model_version": models[alias],
-                   "messages": [...], "output_schema": <JSON Schema|null>,
-                   "params": {...}, "salt": <str|null>}
-request (tool)  = {"kind": "tool", "tool": <name>, "version": <str>, "args": <json>,
-                   "fresh_for_ms": <int|null>}
-fingerprint     = H("call", {"workflow": wf, "case": case_id, "request": request})
-                  -- in a step or iteration:
-fingerprint     = H("call", {"workflow": wf, "case": case_id, "scope": scope, "request": request})
+request     = {"kind": "tool", "tool": <name>, "version": <str>, "args": <json>,
+               "fresh_for_ms": <int|null>}
+fingerprint = H("call", {"workflow": wf, "case": case_id, "request": request})
+              -- in a step or iteration:
+fingerprint = H("call", {"workflow": wf, "case": case_id, "scope": scope, "request": request})
 ```
 
 - Calls are scoped to a case, as in the Notion design, so cleanup can retire them
   with the case, and to the step or iteration that makes them (§5.5): two runs of
   one case making the same request in the same scope share one answer.
-- A **keyed call** (`ctx.model(..., key=k)`) carries `key` and `digest`, and is
-  identified by its key instead of its request:
-
-  ```
-  fingerprint = H("keyed_call", {"workflow": wf, "case": case_id, "key": k})
-                -- with "scope": scope as well in a step or iteration
-  digest      = the unkeyed fingerprint above, of the same request
-  ```
-
-  The runtime stores `key` and `digest` in `requests.request`, and the call's
-  `result:<fp>` value carries `digest`. A run whose request has another digest
-  sees that the recorded answer is for another request (`StepInputChangedError`).
+- A model is called from a tool body, so a model call is a tool call: the tool's
+  `version` names the model and prompt it asks, and the arguments carry the prompt.
 - `fresh_for_ms` is outside the fingerprint and stored on the call. It is shown
   here for completeness: it only determines `results.expires_at`.
 - The runtime stores `{case: case_id, scope, ...request}` as `requests.request`
@@ -807,13 +792,6 @@ runtime's `error_retry` (default 5 minutes): while a run still awaits it, the ca
 is made again, and a new answer re-runs the body. A `version` that doesn't match the
 endpoint's declaration is a `404`.
 
-### 8.4 Model calls
-
-Model calls never reach the endpoint. The runtime sends `requests.request` to the
-backend named by `model`, validates the answer against `output_schema`, and records
-`{result}` or `{error}`. A schema-invalid answer is recorded as an error, and the
-body sees `ModelError`. Errors expire after `error_retry`, as tool errors do.
-
 ## 9. Failures
 
 | What happens | Runtime does |
@@ -836,19 +814,19 @@ appears.
 2. **Round 1** reads `row:support.orders/o-3/total_cents`, which is not in the
    snapshot. Response: `needs`.
 3. **Round 2** with those keys added. The body reaches
-   `ctx.model(classify_prompt, output=Intent)`, and `result:7c1e` is unknown, so the
+   `ctx.tool(classify, classify_prompt(ticket))`, and `result:7c1e` is unknown, so the
    response is `needs` again. Round 3 sends it as `absent`. Response: `pending`,
-   with `calls = [{7c1e, model, …}]` and a read of `result:7c1e`. The runtime
+   with `calls = [{7c1e, tool, …}]` and a read of `result:7c1e`. The runtime
    records run v1.
 4. **The call is answered inline.** Run v1 waits on nothing but `7c1e`, a call it
-   asked for the first time, so the invoker calls the fake backend itself and inserts
+   asked for the first time, so the invoker calls `POST /tool` itself and inserts
    the answer into `results`. `result:7c1e` now has a value, so run v1 is rolled back,
    and the invoker runs the case again at once with reason `read result:7c1e`. Had the
    invocation stopped first, `open_calls` would have listed `7c1e`, and the runtime's
    call loop would have answered it the same way.
 5. **The body re-runs from the top.** The classify call is a ledger hit. It reads
-   payments and policy (two more rounds) and asks the model for a remedy, whose
-   result is absent: `pending` with the decide call.
+   payments and policy (two more rounds) and calls the `decide` tool for a remedy,
+   whose result is absent: `pending` with the decide call.
 6. **The remedy lands**: a $300 refund, over the $200 limit. The body reaches
    `ctx.approval("refund", timeout=4h)`. Response: `pending`, with
    `approvals = [{fp: 9a8b, …}]` and a `race:…/refund` read with
@@ -857,8 +835,8 @@ appears.
    with reason `read row:payments.payment_state/o-3/open_chargeback`. The request
    carries the earlier deadline in `timers`. `guard` turns the remedy into
    `reply_only`, the body no longer reaches `ctx.approval`, and the request leaves
-   the queue. Its decide call was a ledger hit. The body asks the model for the
-   email text: `pending` with that call.
+   the queue. Its decide call was a ledger hit. The body calls the tool that writes
+   the email text: `pending` with that call.
 8. **The text lands.** The body calls
    `ctx.act(send_email, {case_id: "case-3", purpose: "resolution", …})` and
    `await`s it. Response: `pending` with
@@ -906,6 +884,3 @@ These go into `docs/sql-deltas.md`.
 - **Q5. Batching invocations.** One `/invoke` per case is simple. A batch
   form (many cases per request) would amortize HTTP overhead when a policy change
   makes 100k cases due. Defer until measured.
-- **Q6. Streaming model calls through the endpoint.** Some users will want their own
-  model client in the endpoint, which would mean the runtime sending model calls to
-  `POST /model`. The protocol leaves room for it, since `requests.kind` is open.

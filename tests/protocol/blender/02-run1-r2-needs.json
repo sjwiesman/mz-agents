@@ -19,16 +19,13 @@
         "row:support.orders/o-3/total_cents": 30000,
         "row:support.orders/o-3/tracking_no": "TRK-3"
       }
-    },
-    "models": {
-      "default": "fake-1"
     }
   },
   "response": {
     "protocol": 1,
     "status": "needs",
     "missing": [
-      "result:ddd87253089ae4799cdecaa350794934"
+      "result:952d833767d1ebf282c8d7f21aa00d4a"
     ]
   }
 }

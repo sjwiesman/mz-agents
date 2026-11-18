@@ -16,17 +16,13 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import ChildTimeoutError, Ctx, EffectFailedError, Endpoint, Workflow
+from mz_agents.sdk import ChildTimeoutError, Ctx, EffectFailedError, Endpoint, Workflow, tool
+from support.clients import llm
 from support.common import (
-    Refund, Ticket, orders, outcome_mail, payments, refund, reverse_refund, send_mail, tickets,
+    Refund, Ticket, decide, orders, outcome_mail, payments, refund, reverse_refund, send_mail, tickets,
 )
 
 FRAUD_REVIEW_OVER_CENTS = 20_000
-
-
-class Remedy(BaseModel):
-    kind: Literal["refund", "reply_only"]
-    amount_cents: int = 0
 
 
 class Choice(BaseModel):
@@ -42,15 +38,17 @@ class FraudVerdict(BaseModel):
     risk: Literal["low", "high"]
 
 
+@tool("llm.assess_risk", version="opus-5-5.1")
+async def assess_risk(customer_id: str) -> FraudVerdict:
+    return await llm.parse(f"Assess refund fraud risk for customer {customer_id}. Answer low or high.", FraudVerdict)
+
+
 fraud_review = Workflow("fraud_review")  # Cases come only from parents.
 
 
 @fraud_review.run
 async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
-    return await ctx.model(
-        f"Assess refund fraud risk for customer {inp.customer_id}. Answer low or high.",
-        output=FraudVerdict,
-    )
+    return await ctx.tool(assess_risk, inp.customer_id)
 
 
 wf = Workflow("refund_ticket", cases=tickets, children=[fraud_review])
@@ -59,9 +57,8 @@ wf = Workflow("refund_ticket", cases=tickets, children=[fraud_review])
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order = ctx.get(orders, t.order_id)
-    remedy = await ctx.model(
-        f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>",
-        output=Remedy,
+    remedy = await ctx.tool(
+        decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")
@@ -101,6 +98,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf, fraud_review],
     actions=[refund, reverse_refund, send_mail],
+    tools=[decide, assess_risk],
     views=[tickets, orders, payments],
     code_version="refunds-1",
 )

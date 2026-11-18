@@ -12,8 +12,8 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     pay = ctx.get(payments, ticket.order_id, fields=("open_chargeback",))
     if pay.open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
-    ev = await ctx.step(triage, ticket)          # a model call and a carrier lookup
-    remedy = await ctx.step(choose, ev)          # a model call, and a person for large refunds
+    ev = await ctx.step(triage, ticket)          # asks a model and the carrier, through tools
+    remedy = await ctx.step(choose, ev)          # asks a model, and a person for large refunds
     if remedy.kind == "refund":
         await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
     return remedy
@@ -63,8 +63,8 @@ sequenceDiagram
     participant B as Body (your code)
     D->>E: ticket row appears
     E->>B: run 1 against a snapshot
-    B-->>E: pending on the model's answer
-    D->>E: model answer recorded
+    B-->>E: pending on the classify tool
+    D->>E: classify tool's answer recorded
     E->>B: run 2, answer now in the snapshot
     B-->>E: pending on the reviewer
     D->>E: reviewer approves

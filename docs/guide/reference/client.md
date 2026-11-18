@@ -196,7 +196,6 @@ def rollout(
     force: bool = False,
     endpoint: str | EndpointClient | None = None,
     secret: str | None = None,
-    models: Mapping[str, str] | None = None,
 ) -> RolloutPlan | None
 ```
 
@@ -211,7 +210,6 @@ Moves the open cases of `workflow` to code version `to`, which re-runs each move
 | `force` | Skip the plan and apply. Returns `None` |
 | `endpoint` | The URL, or client, of the endpoint serving `to`. A rollout that moves no case needs none |
 | `secret` | That endpoint's bearer secret |
-| `models` | Each model alias's version for the plan. Default: the newest recorded per alias |
 
 Without `plan` or `force`, it plans first and raises `RolloutRefused`, writing nothing, when the new code would undo or revisit a confirmed effect. Otherwise it writes the rollout row and returns the plan. Derived `revisit:`, `undo:` and `hold:` cases run the live version of the workflow they act for. Also `mz-agents rollout plan` and `mz-agents rollout apply`.
 
@@ -385,7 +383,7 @@ class RolloutPlan:
     requests_withdrawn: int
     requests_asked: int
     effects_declared: int
-    model_calls_reasked: int
+    calls_reasked: int
     committed_effects_undone: int
     committed_effects_revisited: int
     conflicts: int
@@ -396,7 +394,7 @@ class RolloutPlan:
 
 The preview of moving `workflow`'s open cases to code version `to`, imported from `mz_agents.runtime.rollout`. `open_cases` counts the cases the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do on the current version. The other counts sum the per-case lists of `cases`. `str()` renders a summary. An apply refuses a plan whose `committed_effects_undone` or `committed_effects_revisited` is above zero.
 
-Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `committed_effects_undone` (withdrawn, confirmed, with `undo=`), `committed_effects_revisited` (withdrawn, confirmed, without `undo=`), `model_calls_reasked`, `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
+Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `committed_effects_undone` (withdrawn, confirmed, with `undo=`), `committed_effects_revisited` (withdrawn, confirmed, without `undo=`), `calls_reasked` (tool calls, by fingerprint, the new code makes that the case has not made, each of which runs its tool), `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
 
 ## `RolloutRefused`
 

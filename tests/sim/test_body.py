@@ -15,7 +15,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.runtime.invoker import Invoker
-from mz_agents.sdk import Ctx, Workflow, action, view
+from mz_agents.sdk import Ctx, Workflow, action, tool, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -57,6 +57,10 @@ async def mail(args: Mail, idempotency_key: str) -> None: ...
 async def mark(args: Mark, idempotency_key: str) -> None: ...
 
 
+@tool("body.ask")
+async def ask(prompt: str) -> str: ...
+
+
 sealer = Workflow("sealer")
 
 
@@ -65,7 +69,7 @@ async def seal_body(ctx: Ctx, inp: dict) -> str:
     return f"done {ctx.get(flags, inp['flag']).n}"
 
 
-# A step reads a flag and asks a model. The body then waits for its gate, so the
+# A step reads a flag and asks a tool. The body then waits for its gate, so the
 # case stays live while the test changes the flag.
 fixed = Workflow("fixed")
 
@@ -73,7 +77,7 @@ fixed = Workflow("fixed")
 @fixed.step
 async def assess(ctx: Ctx, flag: str) -> str:
     n = ctx.get(flags, flag).n
-    return await ctx.model(f"assess {n}")
+    return await ctx.tool(ask, f"assess {n}")
 
 
 @fixed.run
@@ -123,7 +127,7 @@ async def shipper_body(ctx: Ctx, inp: dict) -> str:
     return out
 
 
-# One iteration per message: it reads the order, asks a model and mails the
+# One iteration per message: it reads the order, asks a tool and mails the
 # answer. The body then waits for its gate, so the case stays live.
 chat = Workflow("chat")
 
@@ -133,7 +137,7 @@ async def chat_body(ctx: Ctx, inp: dict) -> int:
     turns = ctx.each("turns", ctx.events("message"), init=0)
     async for it in turns:
         order = ctx.get(orders, it.item["order"])
-        reply = await ctx.model(f"answer {it.item['text']} for a total of {order.total}")
+        reply = await ctx.tool(ask, f"answer {it.item['text']} for a total of {order.total}")
         ctx.act(mail, Mail(id=f"{ctx.key}/{it.index}", body=reply))
         it.state = it.state + 1
     ctx.get(gates, inp["gate"])
@@ -176,8 +180,8 @@ WORKFLOWS = [sealer, fixed, stepper, shipper, chat, outer, echo]
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(*WORKFLOWS, actions=[mark, mail], views=[flags, gates, orders], time_scale=1800) as s:
-        s.model.on(str, lambda req: "verdict")
+    with Simulation(*WORKFLOWS, actions=[mark, mail], tools=[ask], views=[flags, gates, orders], time_scale=1800) as s:
+        s.tool(ask).returns("verdict")
         yield s
 
 
@@ -226,13 +230,13 @@ def test_step_fixed_once_returned(sim: Simulation) -> None:
     sim.start(fixed, "x1", {"flag": "x1", "gate": "x1"})
     sim.settle()
     assert sim.output(fixed, "x1", assess, "x1") == "verdict"
-    asked = [r for r in sim.model.calls() if "assess" in str(r.messages)]
+    asked = [p for (p,) in sim.tool(ask).calls() if p.startswith("assess")]
     assert len(asked) == 1 and len(sealed(sim, "fixed", "x1", "step:assess:")) == 1
     before = runs(sim, "fixed", "x1")
 
     sim.table(flags).update("x1", n=2)  # A read inside the step changes after it returned.
     sim.settle()
-    assert [r for r in sim.model.calls() if "assess" in str(r.messages)] == asked
+    assert [p for (p,) in sim.tool(ask).calls() if p.startswith("assess")] == asked
     assert runs(sim, "fixed", "x1") == before  # Its reads no longer count: nothing runs again.
     sim.table(gates).insert({"id": "x1", "open": True})
     assert sim.case(fixed, "x1").result(WAIT).output == "verdict"
@@ -306,7 +310,7 @@ def test_each_settles_iterations(sim: Simulation) -> None:
     sim.settle()
 
     def asked(text: str) -> int:
-        return len([r for r in sim.model.calls() if f"answer {text}" in str(r.messages)])
+        return len([p for (p,) in sim.tool(ask).calls() if p.startswith(f"answer {text}")])
 
     assert asked("hi") == 1 and sim.output(chat, "e1", scope="each:turns:0") == 1
     sim.table(orders).update("e1", total=20)  # Read by turn 0, which is settled.
@@ -396,7 +400,7 @@ def test_a_run_that_cannot_see_its_case_waits_for_its_input(sim: Simulation) -> 
     reads the absent input and declares nothing. The case appearing re-runs it
     on its input."""
     r = sim.runtime
-    invoker = Invoker(r.db, r.pool, r.registry, r.models)
+    invoker = Invoker(r.db, r.pool, r.registry)
     asyncio.run_coroutine_threadsafe(invoker.handle(("echo", "v1", "new case")), sim._loop).result(30)
     assert sim._query("SELECT status FROM runs WHERE workflow = 'echo' AND case_id = 'v1'") == [("pending",)]
     assert sim._query(

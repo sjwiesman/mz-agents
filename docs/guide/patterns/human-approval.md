@@ -16,14 +16,8 @@ from pydantic import BaseModel, ValidationError
 
 from mz_agents.sdk import Ctx, Decision, EffectFailedError, Endpoint, Workflow
 from support.common import (
-    Refund, Ticket, orders, outcome_mail, payments, policy, refund, reverse_refund, send_mail, tickets,
+    Refund, Ticket, decide, orders, outcome_mail, payments, policy, refund, reverse_refund, send_mail, tickets,
 )
-
-
-class Remedy(BaseModel):
-    kind: Literal["refund", "reply_only"]
-    amount_cents: int = 0
-    rationale: str = ""
 
 
 class Choice(BaseModel):
@@ -59,9 +53,8 @@ def approved_amount(d: Decision, proposal: Proposal, total_cents: int) -> int | 
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order = ctx.get(orders, t.order_id)
-    remedy = await ctx.model(
-        f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>",
-        output=Remedy,
+    remedy = await ctx.tool(
+        decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")
@@ -101,6 +94,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
+    tools=[decide],
     views=[tickets, orders, payments, policy],
     code_version="refunds-1",
 )

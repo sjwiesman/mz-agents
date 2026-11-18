@@ -44,7 +44,7 @@ Serve both workflows from one endpoint. By default a workflow may start every ot
 
 ## Children are shared
 
-Every parent that declares the same (workflow, key) waits on one case. Key children by what makes them the same work. Here the fraud review is keyed by customer, so three tickets from one customer share one review and one set of model calls.
+Every parent that declares the same (workflow, key) waits on one case. Key children by what makes them the same work. Here the fraud review is keyed by customer, so three tickets from one customer share one review and one set of model votes.
 
 Because the child is shared, every parent must pass equal input. Awaiting raises `ChildInputMismatchError` when the child ran on another parent's input. Its `expected` and `got` attributes show both. Either pass equal input or put what differs into the key.
 

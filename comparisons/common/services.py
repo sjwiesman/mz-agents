@@ -7,7 +7,9 @@ signatures and contracts are what every implementation programs against.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeVar
+
+T = TypeVar("T")
 
 
 @dataclass
@@ -97,6 +99,10 @@ class db:
 
 
 class llm:
+    @staticmethod
+    async def complete(prompt: str, output: type[T]) -> T:
+        """One model call on a prompt, its answer parsed into `output`. Not deterministic."""
+
     @staticmethod
     async def remedy(ticket: Ticket, order: Order, payment: PaymentState) -> Remedy:
         """One model call. Not deterministic: two calls may disagree."""

@@ -11,16 +11,15 @@ from mz_agents.protocol.identity import (
     call_fingerprint,
     effect_id,
     effect_key,
-    keyed_call_fingerprint,
 )
-from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Manifest, ModelCallRequest
+from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Manifest
 
 
 def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeResponse) -> list[str]:
     """Checks `response` against the `request` it answers and the endpoint's `manifest`.
 
     Recomputes every call fingerprint, approval fingerprint, effect key and effect ID, and checks that the
-    workflow declares each tool, action and child it uses, and that model versions match the request.
+    workflow declares each tool, action and child it uses.
     Returns every problem found as a message. An empty list means the response may be recorded."""
     problems: list[str] = []
     wf = manifest.workflow(request.workflow)
@@ -42,23 +41,12 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
             problems.append(f"read {r.key} is not in the snapshot")
 
     for c in response.calls:
-        if isinstance(c.request, ModelCallRequest):
-            expected = request.models.get(c.request.model)
-            if expected is None:
-                problems.append(f"call {c.fingerprint}: model alias {c.request.model!r} is not in request.models")
-            elif c.request.model_version != expected:
-                problems.append(f"call {c.fingerprint}: model_version {c.request.model_version!r} != {expected!r}")
-        else:
-            if c.request.tool not in wf.uses.tools:
-                problems.append(f"call {c.fingerprint}: workflow does not use tool {c.request.tool!r}")
-            tool = manifest.tool(c.request.tool)
-            if tool is not None and tool.version != c.request.version:
-                problems.append(f"call {c.fingerprint}: tool version {c.request.version!r} != {tool.version!r}")
+        if c.request.tool not in wf.uses.tools:
+            problems.append(f"call {c.fingerprint}: workflow does not use tool {c.request.tool!r}")
+        tool = manifest.tool(c.request.tool)
+        if tool is not None and tool.version != c.request.version:
+            problems.append(f"call {c.fingerprint}: tool version {c.request.version!r} != {tool.version!r}")
         fp = call_fingerprint(request.workflow, request.case_id, c.request, c.scope)
-        if c.key is not None:
-            if c.digest != fp:
-                problems.append(f"call digest {c.digest} != recomputed {fp}")
-            fp = keyed_call_fingerprint(request.workflow, request.case_id, c.key, c.scope)
         if fp != c.fingerprint:
             problems.append(f"call fingerprint {c.fingerprint} != recomputed {fp}")
 

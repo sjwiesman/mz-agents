@@ -41,8 +41,7 @@ A **key** names one value the body can read. A **read** is the body looking up o
 |---|---|---|
 | a row field | `ctx.read`, `ctx.get` | the source row changes. Each field is its own key, so a change to a field you did not read re-runs nothing |
 | the case input | the body's parameter | never, while the case exists |
-| a model | `ctx.model` | never. A different prompt is a different key |
-| a tool | `ctx.tool` | never, unless `fresh_for=` lets the answer expire and the new answer differs |
+| a tool, including a model behind one | `ctx.tool` | never, unless `fresh_for=` lets the answer expire and the new answer differs. Other arguments are a different key |
 | a person | `ctx.approval` | when the reviewer answers |
 | a timer | `ctx.sleep`, `timeout=` | once, at its deadline |
 | its own effect | `await ctx.act` | when the effect reaches a final state, and once more if it is undone |
@@ -51,7 +50,7 @@ A **key** names one value the body can read. A **read** is the body looking up o
 | events | `ctx.signal`, `ctx.events` | on each `send` |
 | an operator's decision | `await ctx.act` on an `unknown` effect | once, when the operator decides |
 
-A key that has no value yet reads as **absent**. Absence is a value like any other. A model answer that has not arrived is an absent key, and so is a timer that has not fired.
+A key that has no value yet reads as **absent**. Absence is a value like any other. A tool answer that has not arrived is an absent key, and so is a timer that has not fired.
 
 ### What awaiting does
 
@@ -65,16 +64,16 @@ When the body awaits something, the SDK looks its key up in the snapshot:
 
 ```python
 category, tracking = await ctx.all(
-    ctx.model(classify_prompt(ticket), output=Category),
+    ctx.tool(classify, classify_prompt(ticket)),
     ctx.tool(track, order.tracking_no),
 )
 ```
 
-### Model and tool answers are recorded once
+### Tool answers are recorded once
 
-A model call's key is a fingerprint of the whole request: the model, the messages, the output schema, the parameters, and the case. The first run that asks records a request. The engine calls the model once and records the answer under that key. Every later run reads the answer back. So **a prompt is a memo key**: put in it only what the answer should depend on. A prompt that includes the current time or a counter is a new key on every run, and calls the model every run.
+A tool call's key is a fingerprint of the tool, its version, its arguments and the case. The first run that asks records a request. The runtime calls the tool once and records the answer under that key. Every later run reads the answer back. A model is called through a tool, so **a prompt is a memo key**: put in it only what the answer should depend on. A prompt that includes the current time or a counter is a new key on every run, and calls the model every run. Bump the tool's `version` when the model behind it changes, so the recorded answers are asked again.
 
-A tool works the same way. With `fresh_for=timedelta(minutes=10)`, a recorded answer expires and the tool is called again while a run still reads it. A new answer equal to the old one re-runs nothing.
+With `fresh_for=timedelta(minutes=10)`, a recorded answer expires and the tool is called again while a run still reads it. A new answer equal to the old one re-runs nothing.
 
 An approval's key hashes the **material** fields of what the reviewer sees, named by `material=`. A re-run that rewords the request keeps the answer already given. A re-run that changes the amount opens a new request.
 
@@ -90,7 +89,7 @@ To **declare** is to state, during a run, something the case wants. Nothing happ
 |---|---|---|
 | an **effect** | `ctx.act(action, args)` | sends it through the [gate](effects.md) |
 | a **child** | `ctx.child(workflow, key, input)` | makes the child case exist. See [Parents and children](parents-and-children.md) |
-| a **request** | `ctx.model`, `ctx.tool`, `ctx.approval` | asks the model, tool or person, once |
+| a **request** | `ctx.tool`, `ctx.approval` | asks the tool or person, once |
 
 A declaration from an earlier run is not cancelled just because a later run omits it. What an omission means is the subject of [Ownership](ownership.md).
 

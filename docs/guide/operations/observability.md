@@ -34,7 +34,7 @@ SELECT workflow, case_id, reason FROM due;
 
 **`approvals`**: requests waiting for a reviewer, with `queue`, `name`, what to `show`, and the `fingerprint` to answer with `Client.respond`.
 
-**`open_calls`**: model and tool calls a live run waits for that have no answer yet. A call that stays here is failing at its backend or tool.
+**`open_calls`**: tool calls a live run waits for that have no answer yet, a model behind a tool included. A call that stays here is failing in its tool.
 
 For one case, `mz-agents why <workflow> <case>` reads all of these at once and explains the result (see [the CLI](cli.md#mz-agents-why)).
 
@@ -127,7 +127,7 @@ Thresholds depend on your settle windows, your approvals and your tolerance, so 
 - **Conflicts.** `SELECT count(*) FROM agents.conflicts`. Cases wait until someone chooses.
 - **Effects `attempting` past their expected time.** `SELECT count(*) FROM agents.stuck_effects WHERE state = 'attempting'`. They are re-sent or marked `unknown` by the sweep. A steady count means the target or the endpoint is slow.
 - **Cases that stay in `due`.** A case in `due` that is still there on the next check is not being run. Check the runtime and the endpoint of its code version.
-- **Calls that stay in `open_calls`.** A model backend or tool is failing.
+- **Calls that stay in `open_calls`.** A tool, or the model behind it, is failing.
 - **Keys `held` for longer than their settle window**, by reason. `paused` is deliberate. `over budget` and `held by hold_while` are your policies working, but a long tail is worth a look. `held by a re-deciding owner` that stays points to a case stuck in a wait.
 - **Approvals waiting too long.** `approvals` grouped by `queue`.
 - **Failed cases.** `SELECT count(*) FROM agents.case_results WHERE status = 'failed'`, by workflow. Each re-runs when its data changes, but a rising count is a code or data problem.

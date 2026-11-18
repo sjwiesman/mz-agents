@@ -15,7 +15,7 @@ from datetime import timedelta
 
 import pytest
 
-from comparisons.common.services import Remedy, Ticket
+from comparisons.common.services import Ticket
 from comparisons.mz_agents import s1_refund as s1, s2_chargeback as s2, s3_delivery_wait as s3
 from mz_agents.testing import Simulation
 from tests.examples.test_comparisons import asked, deciding, mails, order, refunds, remedy, reversals
@@ -33,10 +33,11 @@ def sim() -> Iterator[Simulation]:
         s2.wf,
         s3.wf,
         actions=[s1.refund, s1.reverse_refund, s1.send_mail, s3.reship],
+        tools=[s1.choose_remedy],
         views=[s1.orders, s1.payment_state, s1.policy, s3.shipments],
     ) as s:
         s.table(s1.policy).insert({"auto_limit_cents": LIMIT})
-        s.model.on(Remedy, remedy)
+        s.tool(s1.choose_remedy).returns(remedy)
         s.action(s3.reship).runs(lambda r, key: f"TRK-{r.order_id}")
         yield s
 
@@ -58,11 +59,11 @@ def now(sim: Simulation, n: str) -> object:
 def test_i1_before_the_decision(sim: Simulation) -> None:
     order(sim, "o-i1", "k")
     chargeback(sim, "o-i1", True)
-    asked_model = len(sim.model.calls(Remedy))
+    asked_model = len(sim.tool(s1.choose_remedy).calls())
     sim.start(s2.wf, "t-i1", Ticket(ticket_id="t-i1", order_id="o-i1", customer_id="k", body="please refund $300"))
     sim.advance(SETTLE)
     assert now(sim, "i1") == "chargeback" and refunds(sim, "o-i1") == [] and asked(sim, "t-i1") == []
-    assert len(sim.model.calls(Remedy)) == asked_model  # The model is never asked.
+    assert len(sim.tool(s1.choose_remedy).calls()) == asked_model  # The model is never asked.
     assert mails(sim, "t-i1") == ["outcome:chargeback"]
 
 

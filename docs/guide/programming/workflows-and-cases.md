@@ -94,16 +94,15 @@ Everything else on `ctx` reads data, asks for something, or declares something. 
 
 Returning from the body ends the case. The engine checks that the run's reads are still current, then **accepts** the run. The acceptance of a run that returns is the **case seal**: the case is **finished**, its output is the result, and nothing re-runs it. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
 
-A run that raises an exception **fails**. A failed case is not final: it runs again when anything that run read changes. Raising is the right response to data you cannot proceed without, because the case resumes by itself when the data arrives.
+A run that raises an exception **fails**. A failed case is not final: it runs again when anything that run read changes.
+
+For a row you cannot proceed without, use `ctx.get`. While the row is absent the run waits, and the body runs again once the row appears:
 
 ```python
-def need(row, what: str):
-    if row is None:
-        raise LookupError(f"no {what}")    # fails the run, which re-runs when the row appears
-    return row
+order = ctx.get(orders, ticket.order_id)
 ```
 
-`ctx.get` is the alternative: it waits for the row instead of failing. See [Reading data](reading-data.md).
+See [Reading data](reading-data.md).
 
 ## Keep a case open
 

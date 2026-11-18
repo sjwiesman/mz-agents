@@ -18,7 +18,7 @@
         "row:support.open_tickets/case-3/body": "My blender arrived broken",
         "row:support.orders/o-3/total_cents": 30000,
         "row:support.orders/o-3/tracking_no": "TRK-3",
-        "result:ddd87253089ae4799cdecaa350794934": {
+        "result:952d833767d1ebf282c8d7f21aa00d4a": {
           "result": {
             "kind": "damaged",
             "claims": [
@@ -30,7 +30,7 @@
         "row:payments.payment_state/o-3/refunded_cents": 0,
         "row:payments.payment_state/o-3/open_chargeback": true,
         "row:support.refund_policy/_/auto_limit_cents": 20000,
-        "result:86ed473ca38ca62228f53679401d197e": {
+        "result:8d290f70f0a3ed84677b40b79084adcc": {
           "result": {
             "kind": "refund",
             "amount_cents": 30000,
@@ -38,7 +38,7 @@
           },
           "error": null
         },
-        "result:4a49ee16ab0701774d5083c10903881e": {
+        "result:547a398acf9afcdc06d17188cc10a395": {
           "result": "We can't issue a refund while a chargeback is open with your bank.",
           "error": null
         },
@@ -50,9 +50,6 @@
           "error": null
         }
       }
-    },
-    "models": {
-      "default": "fake-1"
     }
   },
   "response": {
@@ -78,7 +75,7 @@
         "key": "row:support.orders/o-3/tracking_no"
       },
       {
-        "key": "result:ddd87253089ae4799cdecaa350794934"
+        "key": "result:952d833767d1ebf282c8d7f21aa00d4a"
       },
       {
         "key": "row:payments.payment_state/o-3/refunded_cents"
@@ -90,10 +87,10 @@
         "key": "row:support.refund_policy/_/auto_limit_cents"
       },
       {
-        "key": "result:86ed473ca38ca62228f53679401d197e"
+        "key": "result:8d290f70f0a3ed84677b40b79084adcc"
       },
       {
-        "key": "result:4a49ee16ab0701774d5083c10903881e"
+        "key": "result:547a398acf9afcdc06d17188cc10a395"
       },
       {
         "key": "outcome:5b0004c661838bec282d7e9f21221fcf"

@@ -313,7 +313,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     raw = (
         '{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
         '"code_version": "v", "workflow": "w", "case_id": "c", "reason": "t", '
-        '"read_at": 1793905200000, "models": {}, "timers": {}, '
+        '"read_at": 1793905200000, "timers": {}, '
         f'"snapshot": {{"values": {{"input:w/c": {{}}, "{balance}": 12345678901234567.01}}, "absent": []}}}}'
     )
     r = c.post("/invoke", headers={**H, "content-type": "application/json"}, content=raw)

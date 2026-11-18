@@ -25,7 +25,6 @@ import psycopg
 from mz_agents.client import Client
 from mz_agents.runtime.deploy import deploy
 from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.runtime.models import Model
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import EngineSchema
 from mz_agents.runtime.sqltext import statements
@@ -86,7 +85,6 @@ async def running_demo(
     name: str,
     endpoint: Endpoint | Sequence[Endpoint],
     setup_sql: str,
-    models: Sequence[Model],
     *,
     keep: bool = False,
     quiet: bool = False,
@@ -94,7 +92,7 @@ async def running_demo(
 ) -> AsyncIterator[Demo]:
     """Runs a demo in the database `demo_<name>`, dropped and recreated first:
     runs `setup_sql`, deploys the engine from the endpoints' manifests, and
-    drives them with an in-process runtime answering models with `models`.
+    drives them with an in-process runtime.
     Yields a Demo once the runtime has started. The database is dropped
     afterwards unless `keep`.
 
@@ -124,7 +122,6 @@ async def running_demo(
                     EndpointClient(f"http://{name}-{i}", transport=httpx.ASGITransport(app=e.app()))
                     for i, e in enumerate(endpoints)
                 ],
-                models=models,
                 maintenance_every=None,
             )
         )

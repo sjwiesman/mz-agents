@@ -33,8 +33,8 @@ def test_status_rules() -> None:
 def test_calls_and_approvals_must_be_awaited() -> None:
     call = {
         "fingerprint": FP,
-        "kind": "model",
-        "request": {"kind": "model", "model": "default", "model_version": "m1", "messages": []},
+        "kind": "tool",
+        "request": {"kind": "tool", "tool": "carrier.track", "version": "1", "args": ["T-1"]},
     }
     with pytest.raises(ValidationError, match="not read"):
         resp(status="pending", calls=[call], suspended_on=["row:t/1/f"], reads=[{"key": "row:t/1/f"}])

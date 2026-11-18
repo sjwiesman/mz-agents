@@ -21,7 +21,7 @@ Restart it whenever you need to: after a crash, after a deploy, to add an endpoi
 | In flight when the runtime stopped | After the restart |
 |---|---|
 | A body being run | Nothing was recorded, so the case is still in `due`, and it runs again. |
-| A model or tool call | No result was recorded, so the call is still in `open_calls`, and it is made again. Tools may be called more than once, which is why a tool must tolerate repeats. |
+| A tool call | No result was recorded, so the call is still in `open_calls`, and it is made again. Tools may be called more than once, which is why a tool must tolerate repeats. |
 | A run that passed its recheck but whose acceptance was not written | Nothing was written, so the run is still acceptable, and the Settler rechecks it again. |
 | An effect with no `attempting` row yet | It is still `idle`, and the gate attempts it when it is admissible. |
 | An effect with an `attempting` row | It is *uncertain*: the request may or may not have left. The first sweep hands it to the attempt step. Inside its idempotency window it is sent again with the same idempotency key, which the target deduplicates. Outside the window it becomes `unknown`. |

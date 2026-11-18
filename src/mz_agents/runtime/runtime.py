@@ -1,7 +1,7 @@
 """The runtime: four subscription loops, an effect sweep and a maintenance timer.
 
     due          -> Invoker  (run a case's body)
-    open_calls   -> Caller   (answer a model or tool call)
+    open_calls   -> Caller   (answer a tool call)
     eligible     -> Effects  (admit and execute an effect)
     sealing      -> Sealer   (seal a case, step or iteration whose run still holds)
 
@@ -29,7 +29,6 @@ from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.runtime.effects import Effects
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.invoker import Invoker
-from mz_agents.runtime.models import Model
 from mz_agents.runtime.schema import DEFAULT_RETENTION
 from mz_agents.runtime.sealer import Sealer
 from mz_agents.runtime.sqltext import statements
@@ -45,15 +44,14 @@ class RuntimeConfig:
     disables the maintenance timer. Maintenance archives a sealed case `retention` after it sealed, or once
     its retained result expired (`ctx.child(retain=)`), when its effects are settled: keep `retention` longer
     than every budget window and every wait a reader of its result may have. Every `sweep`, effects in
-    `stuck_effects` that no task of this runtime is working on are recovered. A model or tool error result
+    `stuck_effects` that no task of this runtime is working on are recovered. A tool error result
     expires after `error_retry`, and the call opens again while a run still awaits it. When a run waits only
-    on model and tool calls it made for the first time, its invocation answers them inline and runs the case
+    on tool calls it made for the first time, its invocation answers them inline and runs the case
     again at once, up to `eager_calls` calls and `eager_time` per invocation. `eager_calls=0` leaves every
     call to the `open_calls` loop."""
 
     url: str
     endpoints: Sequence[EndpointClient]
-    models: Sequence[Model] = ()
     schema: str = DEFAULT_SCHEMA
     concurrency: int = 16
     max_rounds: int = 8
@@ -78,7 +76,6 @@ class Runtime:
         self.owner = uuid.uuid4().hex
         self.db = Database(config.url, config.schema)
         self.registry = Registry(list(config.endpoints))
-        self.models = {m.alias: m for m in config.models}
         self.pool = Pool(self.db, config.concurrency + 4)
         self.started = asyncio.Event()
         self.queues: list[WorkQueue] = []
@@ -100,13 +97,12 @@ class Runtime:
         sealer = Sealer(self.pool, self.owner)
         await sealer.recover()
 
-        caller = Caller(self.pool, self.registry, self.models, error_retry=cfg.error_retry)
+        caller = Caller(self.pool, self.registry, error_retry=cfg.error_retry)
         # The pool has more connections than invocations run at once, so inline calls can record results.
         invoker = Invoker(
             self.db,
             self.pool,
             self.registry,
-            self.models,
             max_rounds=cfg.max_rounds,
             max_hold=cfg.max_hold,
             max_keys=cfg.max_keys,
@@ -143,7 +139,7 @@ class Runtime:
             tasks.append(asyncio.create_task(self._maintain(), name="maintenance"))
         await asyncio.gather(*(w.ready.wait() for w in watchers))
         self.started.set()
-        log.info("runtime started: %d endpoints, %d models", len(self.registry.clients), len(self.models))
+        log.info("runtime started: %d endpoints", len(self.registry.clients))
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
             for t in done:

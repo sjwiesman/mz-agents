@@ -8,7 +8,7 @@ This page lists what a deployment needs and how to prepare it: Materialize, the 
 - **Python 3.13** and the `mz-agents` package on the hosts that run the runtime, the endpoints and the CLI.
 - **Network access** from the runtime to Materialize (the SQL port, 6875 by default), from the runtime to every endpoint, and from endpoints to the external systems their actions and tools call.
 - **Replication access** to each source system your workflows read, granted by the team that owns it.
-- **Model credentials** if your workflows call models, for example `ANTHROPIC_API_KEY` for `--claude`.
+- **Model credentials** on the endpoints if your workflows call models from tools, for example `ANTHROPIC_API_KEY` for the Anthropic Python SDK.
 
 ### Materialize features the engine uses
 
@@ -82,7 +82,7 @@ The engine's views are maintained all the time, whether or not cases are active,
 |---|---|---|
 | `MZ_URL` | every CLI command that connects | Materialize connection URL, the default for `--url`. |
 | `MZ_AGENTS_SECRET` | `serve`, `run`, `dev`, `rollout`, manifest fetches | Shared bearer secret between the runtime and endpoints. Set the same value on both. |
-| `ANTHROPIC_API_KEY` | `--claude` backends | Credentials for Claude. |
+| `ANTHROPIC_API_KEY` | `serve`, `dev`, for tools that call Claude | Credentials the Anthropic Python SDK reads. Your tool bodies decide which variables they need. |
 
 ### Runtime settings
 
@@ -93,13 +93,11 @@ import asyncio
 from datetime import timedelta
 
 from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.runtime.anthropic_backend import claude
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 
 config = RuntimeConfig(
     url="postgresql://agents_runtime@mz.example.com:6875/materialize",
     endpoints=[EndpointClient("http://refunds-v3:8765", secret="...")],
-    models=[claude("default")],
     retention=timedelta(days=30),
 )
 asyncio.run(Runtime(config).run())
@@ -109,13 +107,12 @@ asyncio.run(Runtime(config).run())
 |---|---|---|
 | `url` | required | Materialize connection URL. |
 | `endpoints` | required | One `EndpointClient` per endpoint. The runtime loads each manifest at start. |
-| `models` | none | Model backends, each a `Model(alias, version, backend)`. A body asks for a model by alias. Change `version` whenever the backend's answers would change, because the version is part of every recorded call's identity. |
 | `schema` | `agents` | The engine schema. |
 | `deploy` | `False` | Deploy the engine from the endpoints' manifests before starting the loops. |
 | `concurrency` | 16 | Handlers in flight per loop. |
 | `max_rounds`, `max_hold`, `max_keys` | 8, 5.0 s, 10,000 | Bounds on one invocation's read transaction: rounds of `needs`, time held open, and distinct keys learned. An invocation that runs out of rounds or time starts again at a fresh `read_at` with what it learned. |
-| `eager_calls`, `eager_time` | 4, 30 s | How many first-time model and tool calls one invocation answers inline, and for how long. `eager_calls=0` leaves every call to the Caller loop. |
-| `error_retry` | 5 minutes | How long a model or tool error stands before the call opens again. |
+| `eager_calls`, `eager_time` | 4, 30 s | How many first-time tool calls one invocation answers inline, and for how long. `eager_calls=0` leaves every call to the Caller loop. |
+| `error_retry` | 5 minutes | How long a tool error stands before the call opens again. |
 | `sweep` | 60 s | How often the sweep looks for `attempting` effects this process is not sending. |
 | `maintenance_every` | 5 minutes | How often maintenance runs. `None` turns it off. |
 | `retention` | 7 days | How long a finished case stays in the hot tables before it may be archived. Keep it longer than every budget window and every wait a reader of a case's result may have. |

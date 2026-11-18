@@ -23,7 +23,7 @@ def test_multi_table_write_transaction_is_atomic(engine: Engine, ns: str) -> Non
         engine.execute(RUN, [f"{ns}-r"])
         engine.execute(INTENT, [f"{ns}-r"])
         engine.execute(
-            "INSERT INTO requests (workflow, fingerprint, kind, request) VALUES ('w', %s, 'model', %s)",
+            "INSERT INTO requests (workflow, fingerprint, kind, request) VALUES ('w', %s, 'tool', %s)",
             [hexid(ns, "fp"), Jsonb({})],
         )
         engine.execute("INSERT INTO no_such_table VALUES (1)")

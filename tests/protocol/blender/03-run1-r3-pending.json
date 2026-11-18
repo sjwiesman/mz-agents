@@ -20,11 +20,8 @@
         "row:support.orders/o-3/tracking_no": "TRK-3"
       },
       "absent": [
-        "result:ddd87253089ae4799cdecaa350794934"
+        "result:952d833767d1ebf282c8d7f21aa00d4a"
       ]
-    },
-    "models": {
-      "default": "fake-1"
     }
   },
   "response": {
@@ -50,55 +47,25 @@
         "key": "row:support.orders/o-3/tracking_no"
       },
       {
-        "key": "result:ddd87253089ae4799cdecaa350794934"
+        "key": "result:952d833767d1ebf282c8d7f21aa00d4a"
       }
     ],
     "calls": [
       {
-        "fingerprint": "ddd87253089ae4799cdecaa350794934",
-        "kind": "model",
+        "fingerprint": "952d833767d1ebf282c8d7f21aa00d4a",
+        "kind": "tool",
         "request": {
-          "kind": "model",
-          "model": "default",
-          "model_version": "fake-1",
-          "messages": [
-            {
-              "role": "user",
-              "content": "Classify this support message:\n<<<My blender arrived broken>>>"
-            }
-          ],
-          "output_schema": {
-            "properties": {
-              "kind": {
-                "enum": [
-                  "not_received",
-                  "damaged",
-                  "refund_request",
-                  "other"
-                ],
-                "title": "Kind",
-                "type": "string"
-              },
-              "claims": {
-                "items": {
-                  "type": "string"
-                },
-                "title": "Claims",
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "claims"
-            ],
-            "title": "Intent",
-            "type": "object"
-          }
+          "kind": "tool",
+          "tool": "llm.classify",
+          "version": "fake-1",
+          "args": [
+            "Classify this support message:\n<<<My blender arrived broken>>>"
+          ]
         }
       }
     ],
     "suspended_on": [
-      "result:ddd87253089ae4799cdecaa350794934"
+      "result:952d833767d1ebf282c8d7f21aa00d4a"
     ]
   }
 }

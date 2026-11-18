@@ -43,7 +43,7 @@ All durable state is rows of insert-only tables, except where maintenance delete
 | **Declarer tables** | `effect_declarers`: (effect, case) for every effect a recorded run of the case declared. `case_declarers`: (parent, child) for every child a recorded run declared. Both are written when a run is recorded and deleted only when the case is archived. |
 | **Outbox** | Rows `attempting`, `retryable`, `confirmed`, `failed`, `unknown`, `compensated`, insert-only. `state[e]` is `idle` when `e` has no row or its newest row is `retryable`, and the newest row otherwise: `attempting`, `confirmed`, `failed`, `unknown`, `compensated`. `attempts[e]` counts the `attempting` rows of `e`. `e` is *dirty* when one of its `attempting` rows is followed by another `attempting` row. The window of `e` opens at its first `attempting` row after its newest `retryable` row. An undo is an effect and has the same rows. |
 | **Resolutions** | `resolution[key]` is the effect an operator chose for a contested key. |
-| **Requests** | A model call, a tool call or an approval is a read of a `result:` key plus a ledger row. An answer is a write to that key. |
+| **Requests** | A tool call (a model is asked from a tool body) or an approval is a read of a `result:` key plus a ledger row. An answer is a write to that key. |
 | **Time** | The logical clock of Materialize. No rule compares it with a process clock. |
 | **Runtime memory** | The snapshot of an invocation in flight. The verdict of a Settler recheck. For each effect, whether this process wrote its newest `attempting` row and has not yet sent the request: the effect is then *fresh*. A crash erases all three. |
 
@@ -395,7 +395,7 @@ The spec covers, in one transition system: input changes. Invocations that snaps
 - The operator's decision to reissue `e` is one input key. It is set once, after `e` is `unknown`, and never taken back (H9).
 - The refusals of the undos are bounded per config, as lost responses are. The refusals of the other effects are bounded by `max_attempts` alone.
 - No clock: no settle window, timers, budgets or `first` policy. No pauses and checks. Each only removes admissions.
-- Not modelled: loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and model calls (an answer is an input change), revisit handlers, a child's result read by its parent, more than one child, depth above one.
+- Not modelled: loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and tool calls (an answer is an input change), revisit handlers, a child's result read by its parent, more than one child, depth above one.
 
 **Fairness.** Weak fairness of each loop: the Invoker's read and its record per case, the Settler per case, the gate per effect and per undo, and the restart. Input changes, window expiry, crashes, lost responses, operator resolutions, the operator's decision to reissue and maintenance are not fair. They stop at their bounds.
 

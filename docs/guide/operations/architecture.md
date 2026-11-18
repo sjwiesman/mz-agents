@@ -20,7 +20,7 @@ This page describes the processes of a deployment, the tables and views the engi
                           │   Invoker  Caller  gate  Settler         │
                           │   sweep    maintenance                   │
                           └───┬───────────┬──────────┬───────────────┘
-                 POST /invoke │ POST /tool│          │ POST /act        model backends
+                 POST /invoke │ POST /tool│          │ POST /act
                           ┌───▼───────────▼──────────▼───────────────┐
                           │ endpoints (stateless HTTP, one per code  │
                           │ version): workflow, tool and action code │
@@ -35,7 +35,7 @@ This page describes the processes of a deployment, the tables and views the engi
 
 **Clients** are your applications and operators. They talk to Materialize with SQL, usually through `mz_agents.client.Client` or the CLI. Every client write is one inserted row, which the runtime sees as soon as Materialize ingests it.
 
-**Model backends** answer model calls. The runtime calls them itself, never the endpoint, and records each answer, so a body that runs again reads the recorded answer instead of calling the model again.
+**Models** are called from tools, so they run in the endpoint, with the endpoint's credentials. The runtime calls the tool through `POST /tool` and records each answer, so a body that runs again reads the recorded answer instead of calling the model again.
 
 For development, `mz-agents dev` runs one endpoint and the runtime in one process. They still talk HTTP.
 

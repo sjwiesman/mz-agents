@@ -8,9 +8,8 @@
     mz-agents cancel   [--url URL] [--schema agents] WORKFLOW CASE
     mz-agents why      [--url URL] [--schema agents] WORKFLOW CASE
     mz-agents serve    module:ENDPOINT [--host H] [--port P]
-    mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--model ALIAS@VERSION=module:attr]...
-                       [--claude ALIAS[=MODEL[@EFFORT]]]... [--deploy]
-    mz-agents dev      module:ENDPOINT [--url URL] [--schema agents] [--port P] [--model ...]... [--claude ...]...
+    mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--deploy]
+    mz-agents dev      module:ENDPOINT [--url URL] [--schema agents] [--port P]
 
 A MANIFEST is a JSON file or an SDK endpoint URL (its /manifest is fetched).
 --url defaults to $MZ_URL. For `dev` it falls back to a local Materialize on
@@ -201,36 +200,6 @@ def cmd_serve(args: argparse.Namespace) -> None:
     serve(endpoint, host=args.host, port=args.port)
 
 
-def _model(spec: str):
-    """Parses `ALIAS@VERSION=module:attr`. A class, or a callable without `complete`, is called with no
-    arguments to make the backend. The working directory is put on sys.path for the import."""
-    import importlib
-    import inspect
-
-    from mz_agents.runtime.models import Model
-
-    try:
-        alias_version, target = spec.split("=", 1)
-        alias, version = alias_version.split("@", 1)
-        module, attr = target.split(":", 1)
-    except ValueError:
-        sys.exit(f"error: --model takes ALIAS@VERSION=module:attr, not {spec!r}")
-    sys.path.insert(0, os.getcwd())
-    backend = getattr(importlib.import_module(module), attr)
-    if inspect.isclass(backend) or (callable(backend) and not hasattr(backend, "complete")):
-        backend = backend()
-    return Model(alias, version, backend)
-
-
-def _claude(spec: str):
-    """Parses `ALIAS[=MODEL[@EFFORT]]`, defaulting to DEFAULT_MODEL at medium effort."""
-    from mz_agents.runtime.anthropic_backend import DEFAULT_MODEL, claude
-
-    alias, _, rest = spec.partition("=")
-    model, _, effort = (rest or DEFAULT_MODEL).partition("@")
-    return claude(alias, model or DEFAULT_MODEL, effort=effort or "medium")
-
-
 def cmd_run(args: argparse.Namespace) -> None:
     import asyncio
     import logging
@@ -249,7 +218,6 @@ def cmd_run(args: argparse.Namespace) -> None:
         deploy=args.deploy,
         concurrency=args.concurrency,
         endpoints=[EndpointClient(u, secret=secret) for u in args.endpoint],
-        models=[_model(m) for m in args.model] + [_claude(c) for c in args.claude],
     )
     try:
         asyncio.run(Runtime(config).run())
@@ -271,7 +239,6 @@ def cmd_dev(args: argparse.Namespace) -> None:
     endpoint = _endpoint(args.target)
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    models = [_model(m) for m in args.model] + [_claude(c) for c in args.claude]
 
     def ready(endpoint_url: str) -> None:
         print(
@@ -286,7 +253,6 @@ def cmd_dev(args: argparse.Namespace) -> None:
                 endpoint,
                 url=url,
                 schema=args.schema,
-                models=models,
                 port=args.port,
                 secret=os.environ.get("MZ_AGENTS_SECRET"),
                 ready=ready,
@@ -306,22 +272,6 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--schema", default=DEFAULT_SCHEMA, help=f"engine schema (default: {DEFAULT_SCHEMA})")
         if manifests:
             p.add_argument("manifests", nargs="+", metavar="MANIFEST", help="manifest JSON file or SDK endpoint URL")
-
-    def models(p: argparse.ArgumentParser) -> None:
-        p.add_argument(
-            "--model",
-            action="append",
-            default=[],
-            metavar="ALIAS@VERSION=module:attr",
-            help="a model backend: an object with async complete(request), or a factory for one",
-        )
-        p.add_argument(
-            "--claude",
-            action="append",
-            default=[],
-            metavar="ALIAS[=MODEL[@EFFORT]]",
-            help="a Claude backend, e.g. default=claude-opus-5-5@medium (credentials from the environment)",
-        )
 
     p = sub.add_parser("sql", help="print the engine SQL for the given manifests")
     p.add_argument("--part", choices=["tables", "views", "maintenance", "all"], default="all")
@@ -404,7 +354,6 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("run", help="run the runtime against SDK endpoints")
     common(p, manifests=False)
     p.add_argument("--endpoint", action="append", required=True, help="SDK endpoint URL (repeatable)")
-    models(p)
     p.add_argument("--deploy", action="store_true", help="deploy the engine from the endpoints' manifests first")
     p.add_argument("--concurrency", type=int, default=16)
     p.add_argument("--log-level", default="info")
@@ -414,7 +363,6 @@ def main(argv: list[str] | None = None) -> None:
     common(p, manifests=False)
     p.add_argument("target", metavar="module:ENDPOINT")
     p.add_argument("--port", type=int, default=0, help="endpoint port (default: a free one)")
-    models(p)
     p.add_argument("--log-level", default="warning")
     p.set_defaults(fn=cmd_dev)
 

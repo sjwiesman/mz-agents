@@ -11,7 +11,7 @@ A body re-runs from the top whenever anything it read changes. That is what keep
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     paid = ctx.get(payments, ev.order_id, fields=("refunded_cents",))
     rules = ctx.get(policy)
-    remedy = guard(await ctx.model(decide_prompt(ev.intent, ev.tracking), output=Remedy), ev, paid)
+    remedy = guard(await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking)), ev, paid)
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"),
                                       queue="refunds", timeout=timedelta(hours=4))
@@ -29,7 +29,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 - `@wf.step` declares a step of the workflow: `async def fn(ctx, *args) -> T`. Its arguments and return value must be JSON-able. Its parameter annotations are the types its arguments are validated into.
 - `await ctx.step(fn, *args)` runs it inline, in the case's own run, and returns its result. What the step raises, the await raises.
-- A step may call models, tools and approvals, declare effects and children, and run other steps.
+- A step may call tools and approvals, declare effects and children, and run other steps.
 
 ## What a step fixes
 

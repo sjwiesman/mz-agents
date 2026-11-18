@@ -60,7 +60,7 @@ def stale_runs(e: Engine, ns: str) -> str:
 
 def call(e: Engine, case: str, fp: str, at: str = "now()") -> None:
     e.execute(
-        f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {at})",
+        f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'tool', %s, {at})",
         [WF, fp, Jsonb({"case": case})],
     )
     e.execute(f"INSERT INTO results (fingerprint, result, at) VALUES (%s, %s, {at})", [fp, Jsonb({"at": at})])
@@ -211,7 +211,7 @@ def test_archive_moves_a_settled_case(engine: Engine, ns: str) -> None:
     outbox(e, eff, "confirmed", at=OLD, result={"sent": True})
     fp = hexid(ns, "call")
     e.execute(
-        f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'model', %s, {OLD})",
+        f"INSERT INTO requests (workflow, fingerprint, kind, request, at) VALUES (%s, %s, 'tool', %s, {OLD})",
         [PRICE, fp, Jsonb({"case": case})],
     )
     e.execute(f"INSERT INTO results (fingerprint, result, at) VALUES (%s, '{{}}', {OLD})", [fp])

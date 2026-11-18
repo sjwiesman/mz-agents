@@ -24,7 +24,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 |---|---|
 | [Workflows and cases](workflows-and-cases.md) | Declare a workflow, start its cases from a table or from code, type the input, return a result, keep a case open |
 | [Reading data](reading-data.md) | Declare views, read rows with `ctx.read` and `ctx.get`, read only the fields you need, read events |
-| [Models and tools](models-and-tools.md) | Ask a model, call a tool, run calls in parallel, control memoization with prompts, `salt=` and `key=` |
+| [Tools](tools.md) | Call a tool, put a model behind one, run calls in parallel, control memoization with arguments, `version` and keyed steps |
 | [Asking people](approvals.md) | Request an approval, bind it to material fields, time it out, serve a reviewers' queue |
 | [Declaring effects](actions.md) | Write an action, choose its business key, settle window, idempotency class and retry policy, classify failures |
 | [Handling effect outcomes](effect-outcomes.md) | Await an effect, handle `failed` and `unknown`, reissue, use `on_unknown=` |
@@ -43,10 +43,10 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 These follow from how the engine works. The [guarantees](../concepts/guarantees.md) page says what each one buys you.
 
 - **The body is a function of what it reads.** Use `ctx.now` for the time. Do no I/O, no randomness, and no reading of process state outside `ctx`. A body that awaits anything other than a `ctx` call fails with `UsageError`.
-- **Await every `Pending` you create.** A model call, approval or child that you create and never await fails the run. The one exception is the handle `ctx.act` returns, which you may leave unawaited to fire and forget.
+- **Await every `Pending` you create.** A tool call, approval or child that you create and never await fails the run. The one exception is the handle `ctx.act` returns, which you may leave unawaited to fire and forget.
 - **Return when you change your mind.** A run that returns lets the engine withdraw what it omits. A run that waits holds everything earlier runs declared. See [ownership](../concepts/ownership.md).
 - **Decide inside a step when your own effect changes what you read.** See [Steps](steps.md) and the `changes=` lint in [Declaring effects](actions.md).
-- **Put in a prompt only what the answer should depend on.** A prompt is the memo key of its answer. See [Models and tools](models-and-tools.md).
+- **Pass a tool only what the answer should depend on.** A tool's arguments, a model's prompt among them, are the memo key of its answer. See [Tools](tools.md).
 
 ## Where to go next
 

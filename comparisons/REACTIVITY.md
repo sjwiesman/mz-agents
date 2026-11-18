@@ -184,7 +184,7 @@ Findings:
 
 ## 7. What depends on the model in `formal/MODEL.md`
 
-Every mz-agents result is a test on the engine as it is. None was checked rule by rule against `formal/MODEL.md`. That file lists as not modelled: cancellation, approvals and model calls, loops, and revisit handlers. So these results rest on engine behaviour the model does not state:
+Every mz-agents result is a test on the engine as it is. None was checked rule by rule against `formal/MODEL.md`. That file lists as not modelled: cancellation, approvals and tool calls (a model's among them), loops, and revisit handlers. So these results rest on engine behaviour the model does not state:
 
 - I2: an approval request that leaves the queue and returns with its answer.
 - F2, F3, F4 and F6: a case that ends because its row left the case relation, and one that returns when the row does.

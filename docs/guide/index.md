@@ -54,7 +54,7 @@ mz-agents is built for decisions that must track data other teams write, and for
 ### Start here
 
 - [Getting started](getting-started.md): install, run a first workflow with `mz-agents dev`, watch a case, and write a first test.
-- [Tutorial](tutorial.md): build the refund workflow in seven stages, from a model call to a test of a chargeback that arrives mid-flight.
+- [Tutorial](tutorial.md): build the refund workflow in seven stages, from a call to a model to a test of a chargeback that arrives mid-flight.
 
 ### Concepts
 

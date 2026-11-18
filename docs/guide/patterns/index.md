@@ -43,18 +43,19 @@ Three rules come up in almost every recipe. Learn them once:
 
 ## The shared module
 
-The recipes use one support-desk domain: tickets about orders, refunds through a payment provider, and mail to customers. The declarations they share live in one module, `support/common.py`, shown here once. `support.clients` stands for your own API clients and their exception types.
+The recipes use one support-desk domain: tickets about orders, refunds through a payment provider, mail to customers, and a model that proposes remedies. The declarations they share live in one module, `support/common.py`, shown here once. `support.clients` stands for your own API clients and their exception types. `llm.parse(prompt, output)` stands for your model client: it asks the model and returns the answer validated into `output`.
 
 ```python
-"""Declarations the recipes share: the support desk's views, the refund and
-its reversal, and customer mail."""
+"""Declarations the recipes share: the support desk's views, the model that
+proposes a remedy, the refund and its reversal, and customer mail."""
 
 from datetime import timedelta
+from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Changes, Idempotent, NotIdempotent, Retry, action, view
-from support.clients import CardClosed, MailRejected, mail, provider
+from mz_agents.sdk import Changes, Idempotent, NotIdempotent, Retry, action, tool, view
+from support.clients import CardClosed, MailRejected, llm, mail, provider
 
 DAY = timedelta(hours=24)
 
@@ -84,6 +85,19 @@ tickets = view("support.open_tickets", key="case_id", row=Ticket)  # A row start
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
 policy = view("support.refund_policy", key=None, row=Policy)  # A relation of one row.
+
+
+class Remedy(BaseModel):
+    kind: Literal["refund", "reply_only"]
+    amount_cents: int = 0
+    rationale: str = ""
+
+
+@tool("llm.decide", version="opus-5-5.1")
+async def decide(prompt: str) -> Remedy:
+    """Asks a model for a remedy. The answer is recorded per case and reused while
+    the prompt is unchanged. Bump `version` when the model or its settings change."""
+    return await llm.parse(prompt, Remedy)
 
 
 class Refund(BaseModel):

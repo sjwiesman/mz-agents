@@ -19,7 +19,7 @@ re-runs every waiting case's body and its `choose` step on version
 2, against what they recorded. No replay rule applies and no version branch is
 written:
 
-- The model is not asked again: the prompt is unchanged, so its answer replays.
+- The model is not asked again: the remedy tool's prompt is unchanged, so its answer replays.
 - A gold customer's refund now under the limit leaves the reviewers' queue, and
   the body refunds it.
 - A refund still over the limit asks for the same approval, whose material is
@@ -36,10 +36,11 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from comparisons.common.services import Remedy, Ticket
+from comparisons.common.services import Ticket
 from comparisons.mz_agents.s1_refund import (
     Choice,
     ask_approval,
+    choose_remedy,
     orders,
     payment_state,
     policy,
@@ -64,7 +65,7 @@ wf = Workflow("s1_refund")
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order, pay = ctx.get(orders, t.order_id), ctx.get(payment_state, t.order_id, fields=("refunded_cents",))
-    remedy = await ctx.model(remedy_prompt(t, order, pay), output=Remedy)
+    remedy = await ctx.tool(choose_remedy, remedy_prompt(t, order, pay))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")
     gold = ctx.get(customers, t.customer_id).tier == "gold"  # The change.
@@ -81,6 +82,7 @@ async def ticket(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
+    tools=[choose_remedy],
     views=[orders, payment_state, policy, customers],
     code_version="comparisons-2",
 )

@@ -3,7 +3,7 @@
     uv run python scripts/baseline.py --out baseline.json
 
 Every measurement runs the `comparisons/mz_agents` workflows in a `Simulation`
-(real engine and runtime, scripted model, tools and actions), each in its own
+(real engine and runtime, scripted tools and actions), each in its own
 scratch database:
 
 seconds_per_hop         the mean time from a tool call's `requests` row to the next
@@ -153,10 +153,11 @@ def waiting(cases: int, storage_wait: timedelta) -> dict:
     with Simulation(
         s1.wf,
         actions=[s1.refund, s1.reverse_refund, s1.send_mail],
+        tools=[s1.choose_remedy],
         views=[s1.orders, s1.payment_state, s1.policy],
         time_scale=1,
     ) as sim:
-        sim.model.on(Remedy, Remedy(kind="refund", amount_cents=50_000))
+        sim.tool(s1.choose_remedy).returns(Remedy(kind="refund", amount_cents=50_000))
         sim.table(s1.policy).insert({"auto_limit_cents": 10_000})
         with sim._lock, sim.conn.transaction():
             for i in range(cases):

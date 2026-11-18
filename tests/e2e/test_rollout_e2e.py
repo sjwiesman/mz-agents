@@ -35,7 +35,7 @@ def test_rollout_and_canary() -> None:
     cases = [f"c-{i}" for i in range(8)]
 
     async def scenario() -> None:
-        async with running_demo("rollout", [flip("v1"), flip("v2")], "", [], quiet=True) as demo:
+        async with running_demo("rollout", [flip("v1"), flip("v2")], "", quiet=True) as demo:
 
             def versions() -> dict:
                 return {c: (output(demo, c) or {}).get("version") for c in cases}
@@ -81,7 +81,7 @@ def test_rollout_moves_steps_with_their_case() -> None:
     cases = [f"s-{i}" for i in range(4)]
 
     async def scenario() -> None:
-        async with running_demo("rollout_steps", [stepped("v1"), stepped("v2")], "", [], quiet=True) as demo:
+        async with running_demo("rollout_steps", [stepped("v1"), stepped("v2")], "", quiet=True) as demo:
 
             def shown() -> list:
                 return sorted(a.show["version"] for a in demo.client.approvals())

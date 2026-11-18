@@ -15,11 +15,10 @@ from mz_agents.protocol.identity import (
     each_seed,
     effect_id,
     effect_key,
-    keyed_call_fingerprint,
     step_args_hash,
 )
 from mz_agents.protocol.keys import InvalidKey, escape, parse_key, row_id_text, unescape
-from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
+from mz_agents.protocol.models import ToolCallRequest
 from tests.protocol import vectors as builder
 from tests.protocol.abnf import matches
 
@@ -52,22 +51,15 @@ def test_identity_hash(v: dict) -> None:
     assert identity_hash(v["tag"], v["doc"]) == v["hash"]
 
 
-@pytest.mark.parametrize("v", V["model_call_fingerprint"] + V["tool_call_fingerprint"], ids=lambda v: v["fingerprint"])
+@pytest.mark.parametrize("v", V["tool_call_fingerprint"], ids=lambda v: v["fingerprint"])
 def test_call_fingerprints(v: dict) -> None:
-    model = ModelCallRequest if v["request"]["kind"] == "model" else ToolCallRequest
-    assert (
-        call_fingerprint(v["workflow"], v["case"], model.model_validate(v["request"]), v["scope"]) == v["fingerprint"]
-    )
+    req = ToolCallRequest.model_validate(v["request"])
+    assert call_fingerprint(v["workflow"], v["case"], req, v["scope"]) == v["fingerprint"]
 
 
 def test_fresh_for_is_not_identity() -> None:
     tools = V["tool_call_fingerprint"]
     assert tools[0]["fingerprint"] == tools[1]["fingerprint"] != tools[2]["fingerprint"]
-
-
-@pytest.mark.parametrize("v", V["keyed_call_fingerprint"], ids=lambda v: v["fingerprint"])
-def test_keyed_call_fingerprints(v: dict) -> None:
-    assert keyed_call_fingerprint(v["workflow"], v["case"], v["key"], v["scope"]) == v["fingerprint"]
 
 
 @pytest.mark.parametrize("v", V["step_args_hash"], ids=lambda v: v["hash"])
@@ -84,9 +76,10 @@ def test_each_chains(v: dict) -> None:
         assert chain == want
 
 
-def test_a_scope_changes_identity() -> None:
-    calls = V["model_call_fingerprint"]
-    assert len({c["fingerprint"] for c in calls if c["case"] == "case-3" and c["request"]["salt"] is None}) == 3
+def test_a_case_and_a_scope_change_identity() -> None:
+    same = {"tool": "carrier.track", "version": "2", "args": ["TRK-3"]}
+    calls = [c for c in V["tool_call_fingerprint"] if {k: c["request"][k] for k in same} == same]
+    assert len({(c["case"], c["scope"]) for c in calls}) == len({c["fingerprint"] for c in calls}) == 4
 
 
 @pytest.mark.parametrize("v", V["approval_fingerprint"], ids=lambda v: v["fingerprint"])

@@ -17,9 +17,6 @@
         "row:support.open_tickets/case-3/channel": "email",
         "row:support.open_tickets/case-3/body": "My blender arrived broken"
       }
-    },
-    "models": {
-      "default": "fake-1"
     }
   },
   "response": {

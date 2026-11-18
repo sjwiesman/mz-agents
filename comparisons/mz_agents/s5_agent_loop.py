@@ -17,7 +17,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from comparisons.common.services import ChatMessage, ModelTurn, carrier
+from comparisons.common.services import ChatMessage, ModelTurn, carrier, llm
 from comparisons.mz_agents.s1_refund import Email, orders, send_mail
 from mz_agents.sdk import Ctx, Retry, Workflow, tool
 
@@ -40,9 +40,15 @@ async def track_shipment(tracking_no: str) -> str:
     return await carrier.track(tracking_no)
 
 
+@tool("llm.chat", version="1")
+async def chat_turn(history: list[ChatMessage]) -> ModelTurn:
+    """The model, called through a tool: a turn is recorded per case and reused for the same history."""
+    return await llm.chat(history)
+
+
 async def agent(ctx: Ctx, customer_id: str, history: list) -> str:
     for _ in range(MAX_TURNS):
-        m = await ctx.model([SYSTEM, *history], output=ModelTurn)
+        m = await ctx.tool(chat_turn, [SYSTEM, *history])
         if m.answer is not None:
             return m.answer
         if m.tool == "lookup_order" and m.tool_arg:

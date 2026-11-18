@@ -141,14 +141,9 @@ UNION ALL SELECT c.key,
           FROM (SELECT DISTINCT ON (key) key, idx, output, input, at, loop_voided
                 FROM loop_seals
                 ORDER BY key, idx DESC) c
--- A keyed call's answer also carries its request's digest.
-UNION ALL SELECT 'result:' || r.fingerprint,
-                 jsonb_build_object('result', r.result, 'error', r.error)
-                     || CASE WHEN q.digest IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('digest', q.digest) END,
-                 r.at
+-- A tool call's answer.
+UNION ALL SELECT 'result:' || r.fingerprint, jsonb_build_object('result', r.result, 'error', r.error), r.at
           FROM latest_results r
-          LEFT JOIN (SELECT DISTINCT fingerprint, request ->> 'digest' AS digest FROM requests
-                     WHERE kind IN ('model', 'tool') AND request ? 'digest') q USING (fingerprint)
 -- An approval's answer: the newest of each approver's latest answers. The
 -- fingerprint covers the material fields, so an answer binds to exactly what
 -- the reviewer approved, and a request whose material changes is a new request

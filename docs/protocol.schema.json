@@ -291,64 +291,20 @@
     },
     "Call": {
       "additionalProperties": false,
-      "description": "A model or tool call. A keyed call (`key` set) is identified by its key,\nnot its request, and `digest` is the fingerprint the request alone would\nhave, which its answer carries so a later run can tell the request changed.",
+      "description": "A tool call the body awaits and that has no recorded answer.",
       "properties": {
-        "digest": {
-          "anyOf": [
-            {
-              "pattern": "^[0-9a-f]{32}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Digest"
-        },
         "fingerprint": {
           "pattern": "^[0-9a-f]{32}$",
           "title": "Fingerprint",
           "type": "string"
         },
-        "key": {
-          "anyOf": [
-            {
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Key"
-        },
         "kind": {
-          "enum": [
-            "model",
-            "tool"
-          ],
+          "const": "tool",
           "title": "Kind",
           "type": "string"
         },
         "request": {
-          "discriminator": {
-            "mapping": {
-              "model": "#/$defs/ModelCallRequest",
-              "tool": "#/$defs/ToolCallRequest"
-            },
-            "propertyName": "kind"
-          },
-          "oneOf": [
-            {
-              "$ref": "#/$defs/ModelCallRequest"
-            },
-            {
-              "$ref": "#/$defs/ToolCallRequest"
-            }
-          ],
-          "title": "Request"
+          "$ref": "#/$defs/ToolCallRequest"
         },
         "scope": {
           "anyOf": [
@@ -681,15 +637,6 @@
           "title": "Invocation Id",
           "type": "string"
         },
-        "models": {
-          "additionalProperties": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "default": {},
-          "title": "Models",
-          "type": "object"
-        },
         "protocol": {
           "const": 1,
           "title": "Protocol",
@@ -982,76 +929,6 @@
         "workflows"
       ],
       "title": "Manifest",
-      "type": "object"
-    },
-    "ModelCallRequest": {
-      "additionalProperties": false,
-      "properties": {
-        "kind": {
-          "const": "model",
-          "title": "Kind",
-          "type": "string"
-        },
-        "messages": {
-          "items": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "title": "Messages",
-          "type": "array"
-        },
-        "model": {
-          "minLength": 1,
-          "title": "Model",
-          "type": "string"
-        },
-        "model_version": {
-          "minLength": 1,
-          "title": "Model Version",
-          "type": "string"
-        },
-        "output_schema": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Output Schema"
-        },
-        "params": {
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "default": {},
-          "title": "Params",
-          "type": "object"
-        },
-        "salt": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Salt"
-        }
-      },
-      "required": [
-        "kind",
-        "model",
-        "model_version",
-        "messages"
-      ],
-      "title": "ModelCallRequest",
       "type": "object"
     },
     "NotIdempotent": {

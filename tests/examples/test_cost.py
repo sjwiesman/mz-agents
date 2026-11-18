@@ -25,8 +25,8 @@ WINDOW = 10  # Messages averaged at each end, so one extra run in either window 
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(s5.chat, actions=[s1.send_mail], tools=[s5.track_shipment], views=[s1.orders]) as s:
-        s.model.on(ModelTurn, ModelTurn(answer="You are welcome."))
+    with Simulation(s5.chat, actions=[s1.send_mail], tools=[s5.chat_turn, s5.track_shipment], views=[s1.orders]) as s:
+        s.tool(s5.chat_turn).returns(ModelTurn(answer="You are welcome."))
         yield s
 
 
@@ -54,7 +54,7 @@ def test_s5_rows_flat(sim: Simulation) -> None:
     first = sum(per_message[1 : WINDOW + 1]) / WINDOW
     last = sum(per_message[-WINDOW:]) / WINDOW
     assert abs(last - first) <= 0.1 * first, per_message
-    assert len(sim.model.calls(ModelTurn)) == MESSAGES  # Every turn answered once.
+    assert len(sim.tool(s5.chat_turn).calls()) == MESSAGES  # Every turn answered once.
 
 
 PAGES = 200

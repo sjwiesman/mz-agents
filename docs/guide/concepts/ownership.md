@@ -6,7 +6,7 @@ This page explains what a case owns, what happens to an effect when a later run 
 
 Run 3 of a ticket declares a refund. Run 4, after a chargeback, returns `reply_only` and does not declare it. Should the refund be cancelled, or reversed if it was already paid?
 
-It depends on run 4. If run 4 is a considered answer, yes. If run 4 is pending on a model call, or failed on a missing row, or was rolled back a moment later because the chargeback was cleared, no. Reversing a refund on the word of a run that has not finished thinking would be wrong.
+It depends on run 4. If run 4 is a considered answer, yes. If run 4 is pending on a model's answer, or failed on a missing row, or was rolled back a moment later because the chargeback was cleared, no. Reversing a refund on the word of a run that has not finished thinking would be wrong.
 
 The rule: **only an accepted run withdraws what it omits.**
 
@@ -53,7 +53,7 @@ Effects are shared across cases by content (see [Effects](effects.md)). One case
 
 ### What this means for your code
 
-A run that **returns** can be accepted, so it can withdraw. A run that **waits** holds. If your body changes its mind, return. A ticket that sees a chargeback and then awaits a model call to write an apology holds the refund, and keeps its reversal waiting, until that model call is answered and a run returns.
+A run that **returns** can be accepted, so it can withdraw. A run that **waits** holds. If your body changes its mind, return. A ticket that sees a chargeback and then awaits a model to write an apology holds the refund, and keeps its reversal waiting, until the model answers and a run returns.
 
 ## Levels of commitment
 

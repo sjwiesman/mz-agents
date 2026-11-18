@@ -9,7 +9,6 @@ from datetime import timedelta
 
 import pytest
 
-from comparisons.common.services import Remedy
 from comparisons.mz_agents import s1_refund as s1, s2_chargeback as s2, s3_delivery_wait as s3
 from mz_agents.sdk import Action
 from mz_agents.testing import Simulation
@@ -30,11 +29,12 @@ def slow() -> Iterator[Simulation]:
         s2.wf,
         s3.wf,
         actions=[s1.refund, s1.reverse_refund, s1.send_mail, s3.reship],
+        tools=[s1.choose_remedy],
         views=[s1.orders, s1.payment_state, s1.policy, s3.shipments],
         time_scale=3,
     ) as s:
         s.table(s1.policy).insert({"auto_limit_cents": LIMIT})
-        s.model.on(Remedy, remedy)
+        s.tool(s1.choose_remedy).returns(remedy)
         s.action(s3.reship).runs(lambda r, key: f"TRK-{r.order_id}")
         yield s
 

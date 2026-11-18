@@ -19,7 +19,7 @@ from mz_agents.sdk import (
     Ctx, EffectAbandonedError, EffectFailedError, EffectUnknownError, Endpoint, Workflow,
 )
 from support.common import (
-    Refund, Ticket, orders, outcome_mail, payments, policy, refund, reverse_refund, send_mail, tickets,
+    Refund, Ticket, decide, orders, outcome_mail, payments, policy, refund, reverse_refund, send_mail, tickets,
 )
 
 
@@ -34,10 +34,10 @@ wf = Workflow("refund_ticket", cases=tickets)
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order = ctx.get(orders, t.order_id)
-    return await ctx.model(
-        f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>",
-        output=Choice,
+    remedy = await ctx.tool(
+        decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
+    return Choice(kind=remedy.kind, amount_cents=remedy.amount_cents)
 
 
 @wf.run
@@ -69,6 +69,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
+    tools=[decide],
     views=[tickets, orders, payments, policy],
     code_version="refunds-1",
 )

@@ -45,7 +45,7 @@ def to_json(value: Any, *, allow_sets: bool = False) -> Any:
 
 def to_identity_json(value: Any, *, keep: Sequence[str] = ()) -> Any:
     """Python value -> JSON, for documents hashed into an identity: tool args,
-    model messages and params, approval material, action args, step args. A
+    approval material, action args, step args. A
     Decimal becomes a string, since canonical JSON (JCS) can only hash numbers
     as doubles, which would lose digits.
 

@@ -632,7 +632,7 @@ class Workflow:
 
             @wf.step
             async def choose(ctx: Ctx, t: Ticket) -> Remedy:
-                return await ctx.model(prompt(t), output=Remedy)
+                return await ctx.tool(decide, t)
 
         Raises UsageError if a step of this name is already declared."""
         if fn.__name__ in self.steps:
@@ -649,7 +649,7 @@ class Workflow:
 
         The handler runs once the declaring case's latest run is done (a pending
         run is still deciding) and receives a Revisit listing those effects. It
-        is a full body: it can read, call models and declare effects, typically
+        is a full body: it can read, call tools and declare effects, typically
         compensating ones, which pass the gate like any other. A compensating
         effect names its target with `compensates=e.effect_id`: once it
         confirms, the target is `compensated`, leaves the Revisit and frees its

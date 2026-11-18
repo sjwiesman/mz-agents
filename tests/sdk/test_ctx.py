@@ -27,7 +27,6 @@ from mz_agents.protocol.identity import (
     each_seed,
     effect_id,
     effect_key,
-    keyed_call_fingerprint,
 )
 from mz_agents.protocol.keys import (
     after_key,
@@ -59,7 +58,6 @@ from mz_agents.sdk import (
     view,
 )
 from mz_agents.sdk._replay import step_scope
-from mz_agents.sdk.ctx import model_request
 from mz_agents.sdk.invoke import handle_invoke, run_act
 
 T0 = 1_793_905_200_000
@@ -101,6 +99,15 @@ async def look(q: str) -> int:
     return len(q)
 
 
+@tool("t.ask", version="1")
+async def ask(prompt: str) -> Any: ...
+
+
+def asked(prompt: str) -> ToolCallRequest:
+    """The request `ctx.tool(ask, prompt)` makes."""
+    return ToolCallRequest(kind="tool", tool="t.ask", version="1", args=[prompt])
+
+
 def build(root: Any) -> Endpoint:
     """An endpoint serving workflow `w` (started cases, two views, `root` as its
     body) and child-only workflow `kid`."""
@@ -113,7 +120,7 @@ def build(root: Any) -> Endpoint:
     async def only(ctx: Ctx, inp: Any) -> Any:
         return inp
 
-    return Endpoint([wf, kid], actions=[do, done], tools=[look], views=[THINGS, FLAGS], code_version=CODE)
+    return Endpoint([wf, kid], actions=[do, done], tools=[look, ask], views=[THINGS, FLAGS], code_version=CODE)
 
 
 def invoke(
@@ -122,7 +129,6 @@ def invoke(
     values: dict | None = None,
     absent: list[str] = (),
     timers: dict | None = None,
-    models: dict | None = None,
     read_at: int = T0,
 ) -> InvokeResponse:
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
@@ -137,7 +143,6 @@ def invoke(
         read_at=read_at,
         snapshot=Snapshot(values=values, absent=list(absent)),
         timers=timers or {},
-        models={"default": "m1"} if models is None else models,
     )
     res = handle_invoke(endpoint, req)
     assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
@@ -153,7 +158,7 @@ def keys(res: InvokeResponse) -> list[str]:
 
 def test_all_batches_unknown_keys_into_one_needs() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.all(ctx.model("a"), ctx.model("b"), None)
+        return await ctx.all(ctx.tool(ask, "a"), ctx.tool(ask, "b"), None)
 
     ep = build(root)
     res = invoke(ep)
@@ -166,7 +171,7 @@ def test_all_batches_unknown_keys_into_one_needs() -> None:
 
 def test_answered_calls_return_and_are_not_reemitted() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        a, b = await ctx.all(ctx.model("a"), ctx.model("b"))
+        a, b = await ctx.all(ctx.tool(ask, "a"), ctx.tool(ask, "b"))
         return [a, b]
 
     ep = build(root)
@@ -178,7 +183,7 @@ def test_answered_calls_return_and_are_not_reemitted() -> None:
 def test_except_exception_cannot_swallow_suspension() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         try:
-            return await ctx.model("a")
+            return await ctx.tool(ask, "a")
         except Exception:  # noqa: BLE001 - the point of the test
             return "swallowed"
 
@@ -221,7 +226,6 @@ def test_absent_input_suspends_without_running_the_body() -> None:
         read_at=T0,
         snapshot=Snapshot(absent=[input_key("w", "c1")]),
         timers={},
-        models={"default": "m1"},
     )
     res = handle_invoke(ep, req)
     assert verify_invoke(ep.manifest(), req, res) == []
@@ -465,7 +469,7 @@ def test_permanent_exception_types() -> None:
     assert asyncio.run(run_act(ep, req)).error_class == "permanent"
 
 
-# --- children and models -----------------------------------------------------------------------
+# --- children -----------------------------------------------------------------------
 
 
 def test_child_is_emitted_and_awaited() -> None:
@@ -483,14 +487,6 @@ def test_child_is_emitted_and_awaited() -> None:
 def test_undeclared_child_fails() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.child("stranger", "k9")
-
-    ep = build(root)
-    assert invoke(ep).error.type == "UsageError"
-
-
-def test_unknown_model_alias_fails() -> None:
-    async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.model("hi", model="fancy")
 
     ep = build(root)
     assert invoke(ep).error.type == "UsageError"
@@ -631,7 +627,6 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
                 values={input_key("hold:ship.send", eid): {"effect_id": eid, "args": {"id": "s-1"}}, **values},
                 absent=list(absent),
             ),
-            models={},
         )
         res = handle_invoke(ep, req)
         assert verify_invoke(ep.manifest(), req, res) == []
@@ -704,11 +699,11 @@ def test_a_pending_that_is_never_awaited_fails_the_run() -> None:
 
 def test_items_awaited_through_all_count_as_awaited() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        a, b = ctx.model("a"), ctx.model("b")
+        a, b = ctx.tool(ask, "a"), ctx.tool(ask, "b")
         return list(await ctx.all(a, b))
 
-    fa = call_fingerprint("w", "c1", model_request("a", model_version="m1"))
-    fb = call_fingerprint("w", "c1", model_request("b", model_version="m1"))
+    fa = call_fingerprint("w", "c1", asked("a"))
+    fb = call_fingerprint("w", "c1", asked("b"))
     res = invoke(build(root), values={result_key(fa): {"result": "A"}, result_key(fb): {"result": "B"}})
     assert res.status == "done" and res.output == ["A", "B"]
 
@@ -807,27 +802,27 @@ def test_keyed_step_with_new_args_raises() -> None:
 
 
 def test_calls_and_approvals_in_a_step_are_its_own() -> None:
-    """A step's model calls and approvals carry its scope in their identity, so
+    """A step's tool calls and approvals carry its scope in their identity, so
     two steps asking the same thing do not share an answer."""
     wf = Workflow("w")
 
     @wf.step
-    async def ask(ctx: Ctx, n: int) -> str:
+    async def check(ctx: Ctx, n: int) -> str:
         await ctx.approval("ok", show={"n": 0})
-        return await ctx.model("same")
+        return await ctx.tool(ask, "same")
 
     @wf.run
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.all(ctx.step(ask, 1), ctx.step(ask, 2))
+        return await ctx.all(ctx.step(check, 1), ctx.step(check, 2))
 
-    ep = Endpoint([wf], code_version=CODE)
-    scopes = [step_scope(ask, (n,)) for n in (1, 2)]
+    ep = Endpoint([wf], tools=[ask], code_version=CODE)
+    scopes = [step_scope(check, (n,)) for n in (1, 2)]
     approvals = [approval_fingerprint("w", "c1", "ok", {"n": 0}, s) for s in scopes]
     res = invoke(ep, absent=[*(sealed_key("w", "c1", s) for s in scopes), *(result_key(fp) for fp in approvals)])
     assert res.status == "pending"
     assert [(a.scope, a.fingerprint) for a in res.approvals] == list(zip(scopes, approvals, strict=True))
     answered = {result_key(fp): {"result": {"outcome": "approved"}, "error": None} for fp in approvals}
-    calls = [call_fingerprint("w", "c1", model_request("same", model_version="m1"), s) for s in scopes]
+    calls = [call_fingerprint("w", "c1", asked("same"), s) for s in scopes]
     res = invoke(
         ep, values=answered, absent=[*(sealed_key("w", "c1", s) for s in scopes), *(result_key(fp) for fp in calls)]
     )
@@ -888,24 +883,6 @@ def test_child_retain_is_declared() -> None:
 
     res = invoke(build(root), absent=[child_result_key("kid", "k")])
     assert [(c.workflow, c.case_id, c.retain_ms) for c in res.children] == [("kid", "k", 3_600_000)]
-
-
-def test_keyed_model_call_is_identified_by_its_key() -> None:
-    def root_for(prompt: str) -> Any:
-        async def root(ctx: Ctx, inp: Any) -> Any:
-            return await ctx.model(prompt, key="summary")
-
-        return root
-
-    fp = keyed_call_fingerprint("w", "c1", "summary")
-    res = invoke(build(root_for("one")), absent=[result_key(fp)])
-    (call,) = res.calls
-    assert call.fingerprint == fp and call.key == "summary"
-    assert call.digest == call_fingerprint("w", "c1", model_request("one", model_version="m1"))
-    answer = {"result": "s1", "error": None, "digest": call.digest}
-    assert invoke(build(root_for("one")), values={result_key(fp): answer}).output == "s1"
-    changed = invoke(build(root_for("two")), values={result_key(fp): answer})
-    assert changed.status == "failed" and changed.error.type == "StepInputChangedError"
 
 
 # --- ctx.each ------------------------------------------------------------------------------
@@ -1490,11 +1467,11 @@ def test_step_identity_ignores_defaults() -> None:
 
 def test_all_learns_unknown_keys_before_waiting_or_reporting_errors() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.all(ctx.model("fails"), ctx.model("waits"), ctx.model("unknown"))
+        return await ctx.all(ctx.tool(ask, "fails"), ctx.tool(ask, "waits"), ctx.tool(ask, "unknown"))
 
     ep = build(root)
     failed, waiting, unknown = invoke(ep).missing
-    values = {failed: {"error": "model failed", "result": None}}
+    values = {failed: {"error": "tool failed", "result": None}}
     res = invoke(ep, values=values, absent=[waiting])
     assert res.status == "needs" and res.missing == [unknown]
 
@@ -1504,13 +1481,13 @@ def test_all_learns_unknown_keys_before_waiting_or_reporting_errors() -> None:
 
     values.update({waiting: {"result": "ready"}, unknown: {"result": "ready"}})
     res = invoke(ep, values=values)
-    assert res.status == "failed" and res.error.type == "ModelError"
+    assert res.status == "failed" and res.error.type == "ToolError"
     assert res.calls == []
 
 
 def test_first_learns_an_earlier_unknown_wait_before_accepting_a_later_answer() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.first(ctx.model("earlier"), ctx.model("later"), name="pick")
+        return await ctx.first(ctx.tool(ask, "earlier"), ctx.tool(ask, "later"), name="pick")
 
     ep = build(root)
     seal = sealed_key("w", "c1", "first:pick")

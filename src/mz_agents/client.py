@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -460,7 +459,6 @@ class Client:
         force: bool = False,
         endpoint: str | EndpointClient | None = None,
         secret: str | None = None,
-        models: Mapping[str, str] | None = None,
     ) -> RolloutPlan | None:
         """Moves the open cases of `workflow` to code version `to`, which re-runs
         each moved case, and the steps and iterations under it, on that version.
@@ -481,8 +479,7 @@ class Client:
 
         Steps and iterations run in their case's runs, so on its version.
         `revisit:`, `undo:` and `hold:` cases run the live version
-        of the workflow they act for. `models` maps each model alias to the
-        version the runtime runs, by default the newest recorded per alias.
+        of the workflow they act for.
 
         Also `mz-agents rollout plan` and `mz-agents rollout apply`."""
         from mz_agents.runtime.db import Database
@@ -494,7 +491,7 @@ class Client:
             try:
                 if plan:
                     return await plan_rollout(
-                        conn, client, name_of(workflow), to, canary_percent=canary_percent, drain=drain, models=models
+                        conn, client, name_of(workflow), to, canary_percent=canary_percent, drain=drain
                     )
                 return await apply_rollout(
                     conn,
@@ -504,7 +501,6 @@ class Client:
                     canary_percent=canary_percent,
                     drain=drain,
                     force=force,
-                    models=models,
                 )
             finally:
                 await conn.close()
@@ -749,8 +745,6 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
                 return f"approval {req.get('name')!r} in queue {req.get('queue')}"
             if kind == "tool":
                 return f"tool {req.get('tool')} {wire.dumps(req.get('args'))}"
-            if kind == "model":
-                return f"model {req.get('model')} ({req.get('model_version')})"
             return f"an answer ({key})"
         if key.startswith("outcome:"):
             eid = key.removeprefix("outcome:")

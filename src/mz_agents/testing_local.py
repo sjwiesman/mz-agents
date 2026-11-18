@@ -42,9 +42,8 @@ from mz_agents.protocol.keys import (
     row_id_text,
     sealed_key,
 )
-from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeResponse, LogEntry, ModelCallRequest
+from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeResponse, LogEntry
 from mz_agents.protocol.rounds import invoke_rounds, run_sync
-from mz_agents.runtime.models import prompt_text
 from mz_agents.sdk._pending import Decision
 from mz_agents.sdk._replay import ms_of
 from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
@@ -165,10 +164,10 @@ class LocalEffect:
 @dataclass(frozen=True)
 class LocalRequest:
     """Something a run waits on that `answers` did not answer. `kind` is "person" for an approval,
-    "model" or "tool" for a call. `name` is the approval's name, the tool's name, or the model prompt's
-    text. `detail` is what the approval shows, the tool's args, or the model request."""
+    "tool" for a call. `name` is the approval's or the tool's name. `detail` is what the approval shows,
+    or the tool's args."""
 
-    kind: Literal["person", "model", "tool"]
+    kind: Literal["person", "tool"]
     name: str
     workflow: str
     case_id: str
@@ -269,14 +268,12 @@ class _Memory:
         answers: Mapping[Any, Any],
         events: Mapping[str, Sequence[Any]],
         now: int,
-        models: Sequence[str],
         root: tuple[str, str],
         effects_answered: bool,
     ) -> None:
         self.endpoint, self.world, self.now = endpoint, world, now
         self.answers = {_name(k): v for k, v in answers.items()}
         self.events = {n: to_json(list(v)) for n, v in events.items()}
-        self.models = {alias: "local" for alias in models}
         self.root = root
         self.effects_answered = effects_answered
         self.inputs: dict[tuple[str, str], Any] = {}
@@ -397,7 +394,6 @@ class _Memory:
                     read_at=self.now,
                     values=known,
                     absent=[k for k in warm if k not in known],
-                    models=self.models,
                     max_rounds=MAX_ROUNDS,
                 )
             )
@@ -478,28 +474,14 @@ class _Memory:
 
     def call_answer(self, c: Call) -> Any:
         req = c.request
-        if isinstance(req, ModelCallRequest):
-            text = prompt_text(req)
-            keys = sorted((k for k in self.answers if isinstance(k, str) and k in text), key=len, reverse=True)
-            if not keys:
-                return _NONE
-            ans = self.answers[keys[0]]
-            if _is_answer_fn(ans):
-                ans = ans(text)
-        else:
-            if req.tool not in self.answers:
-                return _NONE
-            ans = self.answers[req.tool]
-            if _is_answer_fn(ans):
-                ans = ans(*(req.args if isinstance(req.args, list) else [req.args]))
-        val: dict[str, Any] = (
-            {"result": None, "error": str(ans)}
-            if isinstance(ans, Exception)
-            else {"result": to_json(ans), "error": None}
-        )
-        if c.key is not None:
-            val["digest"] = c.digest
-        return val
+        if req.tool not in self.answers:
+            return _NONE
+        ans = self.answers[req.tool]
+        if _is_answer_fn(ans):
+            ans = ans(*(req.args if isinstance(req.args, list) else [req.args]))
+        if isinstance(ans, Exception):
+            return {"result": None, "error": str(ans)}
+        return {"result": to_json(ans), "error": None}
 
     @staticmethod
     def decision(ans: Any) -> dict[str, Any]:
@@ -599,11 +581,7 @@ class _Memory:
         out = []
         for (wf, case), res in self.reached(root):
             for c in res.calls:
-                req = c.request
-                if isinstance(req, ModelCallRequest):
-                    out.append(LocalRequest("model", prompt_text(req), wf, case, req))
-                else:
-                    out.append(LocalRequest("tool", req.tool, wf, case, req.args))
+                out.append(LocalRequest("tool", c.request.tool, wf, case, c.request.args))
             for a in res.approvals:
                 if result_key(a.fingerprint) not in self.results:
                     out.append(LocalRequest("person", a.name, wf, case, a.show))
@@ -634,7 +612,6 @@ def _setup(
     now: datetime | None,
     endpoint: Endpoint | None,
     case_id: str,
-    model_aliases: Sequence[str],
     apply_keys: Sequence[Any] = (),
     effects_answered: bool,
 ) -> tuple[_Memory, tuple[str, str]]:
@@ -651,7 +628,7 @@ def _setup(
         endpoint = _endpoint_for(wf, world.views, [*answers, *apply_keys])
     t = ms_of(now if now is not None else datetime.now(UTC))
     case = (wf.name, case_id)
-    mem = _Memory(endpoint, world, answers, events, t, model_aliases, case, effects_answered)
+    mem = _Memory(endpoint, world, answers, events, t, case, effects_answered)
     if isinstance(fn, StepFn):
         mem.stand_ins[case] = _stand_in(fn, args)
         mem.inputs[case] = None
@@ -685,12 +662,11 @@ def run_step(
     events: Mapping[str, Sequence[Any]] = {},
     endpoint: Endpoint | None = None,
     case_id: str = ROOT_CASE,
-    model_aliases: Sequence[str] = ("default",),
 ) -> StepRun:
     """Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in memory.
 
         run = run_step(triage, ticket, rows={orders: {"o-1": order}},
-                       answers={"Classify": Intent(kind="damaged", claims=[]), track: Tracking(status="lost")})
+                       answers={classify: Intent(kind="damaged", claims=[]), track: Tracking(status="lost")})
         assert run.output.intent.kind == "damaged" and run.effects == []
 
     `rows` maps views to their rows (see LocalWorld). A view with no entry has no rows. A workflow with
@@ -698,15 +674,14 @@ def run_step(
 
     `answers` answers what the code waits on, by key:
 
-    - a model call: any string key that occurs in the prompt's text, the longest such key winning.
     - a tool call: the tool or its name.
     - an approval: its name, with a Decision or "approved", "rejected" or "edited".
     - an effect the code awaits: the action or its name, with the action's result.
     - a `ctx.child`: the workflow or its name, with the child's output. Without an answer, a child the
       endpoint serves runs in memory.
 
-    An answer that is an exception is an error result: the model or tool call raises, the effect fails.
-    A callable answer is called with the prompt text (a model) or the args (a tool) for the answer.
+    An answer that is an exception is an error result: the tool call raises, the effect fails.
+    A callable answer is called with the tool's args for the answer.
     Steps and iterations run inline, on the same rows and answers, and one that ends is sealed at once,
     so a later run of the case reuses its result. What no answer covers
     stays unanswered, and the run is "pending" there. `events` maps an event name to its payloads, for
@@ -730,7 +705,6 @@ def run_step(
         now=now,
         endpoint=endpoint,
         case_id=case_id,
-        model_aliases=model_aliases,
         effects_answered=True,
     )
     mem.run(*case)
@@ -748,15 +722,13 @@ def _describe(mem: _Memory, decl: tuple[str, str], effects: Mapping[str, LocalEf
         c = mem.calls.get(ident)
         if c is None:
             return f"call {ident}"
-        if isinstance(c.request, ModelCallRequest):
-            return f"model call {prompt_text(c.request)[:80]!r}"
         return f"tool call {c.request.tool}{tuple(c.request.args) if isinstance(c.request.args, list) else ''}"
     return f"child {ident}"
 
 
 def _declarations(mem: _Memory, case: tuple[str, str], run: InvokeResponse) -> dict[tuple[str, str], None]:
     """What a run declares and awaits, the sealed steps and iterations it reaches included, in order:
-    effects, approvals, awaited model and tool calls, and children."""
+    effects, approvals, awaited tool calls, and children."""
     res = mem.parts(case, run)
     out: dict[tuple[str, str], None] = {}
     for e in res.effects:
@@ -785,7 +757,6 @@ def check_stable(
     endpoint: Endpoint | None = None,
     case_id: str = ROOT_CASE,
     now: datetime | None = None,
-    model_aliases: Sequence[str] = ("default",),
 ) -> StepRun:
     """Checks that the effects a workflow's body declares do not change its mind once they happen.
 
@@ -799,7 +770,7 @@ def check_stable(
                      apply={refund: lambda w, r: w.table(payments).update(r.order_id, refunded_cents=r.amount_cents)},
                      endpoint=ENDPOINT)
 
-    Raises AssertionError naming the first declaration (an effect, an approval, an awaited model or tool
+    Raises AssertionError naming the first declaration (an effect, an approval, an awaited tool
     call, a step or child) that a run no longer makes after effects happened, with the reads that changed,
     and when the body fails. An effect whose answer in `answers` is an exception fails instead of
     happening. Returns the last run. The other arguments are those of `run_step`."""
@@ -812,7 +783,6 @@ def check_stable(
         now=now,
         endpoint=endpoint,
         case_id=case_id,
-        model_aliases=model_aliases,
         apply_keys=list(apply),
         effects_answered=False,
     )

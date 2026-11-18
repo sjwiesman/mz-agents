@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 from mz_agents.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
-    keyed_call_fingerprint,
     material_of,
 )
 from mz_agents.protocol.keys import (
@@ -28,7 +27,6 @@ from mz_agents.protocol.keys import (
 from mz_agents.protocol.models import (
     Approval,
     Call,
-    ModelCallRequest,
     ScopeDone,
     ToolCallRequest,
 )
@@ -81,7 +79,7 @@ class Decision:
 
 
 class Pending(Generic[T]):
-    """Something a body awaits, as `ctx.model`, `ctx.tool`, `ctx.approval`,
+    """Something a body awaits, as `ctx.tool`, `ctx.approval`,
     `ctx.child`, `ctx.sleep`, `ctx.first` and `ctx.act` return it. Creating one does
     nothing, except for `ctx.act`, which declares its effect at once. Awaiting it
     records its emission and looks its key up: it returns the value, or ends the
@@ -124,10 +122,9 @@ class _Call(Pending[Any]):
         self,
         ctx: Ctx,
         what: str,
-        request: ModelCallRequest | ToolCallRequest,
+        request: ToolCallRequest,
         output: Any,
         error: type[Exception],
-        key: str | None = None,
         timeout: timedelta | None = None,
     ) -> None:
         super().__init__(ctx, what)
@@ -135,13 +132,10 @@ class _Call(Pending[Any]):
         self.output = output
         self._type = output
         self.error = error
-        self.key = key
         self.timeout = timeout
 
     def _resolve(self, ctx: Ctx) -> Any:
-        fp = digest = call_fingerprint(ctx.workflow.name, ctx.key, self.request, ctx._scope)
-        if self.key is not None:
-            fp = keyed_call_fingerprint(ctx.workflow.name, ctx.key, self.key, ctx._scope)
+        fp = call_fingerprint(ctx.workflow.name, ctx.key, self.request, ctx._scope)
         awaited, val = ctx._lookup_result(result_key(fp), self.timeout, race=f"call:{fp}")
         if self.timeout is not None and _timed_out(val):
             raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
@@ -153,14 +147,10 @@ class _Call(Pending[Any]):
                     fingerprint=fp,
                     kind=self.request.kind,
                     request=self.request,
-                    key=self.key,
-                    digest=None if self.key is None else digest,
                     scope=ctx._scope,
                 ),
             )
             raise Suspend([awaited])
-        if self.key is not None and val.get("digest") != digest:
-            raise StepInputChangedError(f"model call with key {self.key!r}", digest, val.get("digest"))
         if val.get("error") is not None:
             raise self.error(val["error"])
         return from_json(self.output, val.get("result"))

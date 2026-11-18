@@ -24,7 +24,6 @@ from mz_agents.protocol.identity import (
     each_seed,
     effect_id,
     effect_key,
-    keyed_call_fingerprint,
     step_args_hash,
 )
 from mz_agents.protocol.keys import (
@@ -42,7 +41,7 @@ from mz_agents.protocol.keys import (
     undoable_key,
     version_key,
 )
-from mz_agents.protocol.models import ModelCallRequest, ToolCallRequest
+from mz_agents.protocol.models import ToolCallRequest
 
 OUT = Path(__file__).resolve().parents[2] / "docs" / "conformance" / "vectors.json"
 FP = "0123456789abcdef0123456789abcdef"
@@ -100,33 +99,20 @@ HASH = [
     ("call", {}),
     ("effect", {}),
     ("approval", {"material": None}),
-    ("call", {"workflow": "w", "case": "c", "request": {"kind": "model"}}),
+    ("call", {"workflow": "w", "case": "c", "request": {"kind": "tool"}}),
 ]
 
 SCOPE = "step:choose:9f86d081884c7d65"  # A step of the case, as a body's ctx.step names it.
-
-MODEL_CALLS = [
-    ("order_exception", "case-3", {"prompt": "Classify: broken lid"}),
-    ("order_exception", "case-3", {"prompt": "Classify: broken lid", "salt": "vote-1"}),
-    ("order_exception", "case-4", {"prompt": "Classify: broken lid"}),
-    ("order_exception", "case-3", {"prompt": "Classify: broken lid", "scope": SCOPE}),
-    ("order_exception", "case-3", {"prompt": "Classify: broken lid", "scope": f"each:turns:0/{SCOPE}"}),
-    (
-        "assistant",
-        "conv/1",
-        {
-            "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}],
-            "params": {"effort": "high", "max_tokens": 1024},
-            "output_schema": {"type": "object", "properties": {"kind": {"type": "string"}}},
-        },
-    ),
-]
 
 TOOL_CALLS = [
     ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], None),
     ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], 600000),  # fresh_for is not identity
     ("order_exception", "case-3", "carrier.track", "3", ["TRK-3"], None),
     ("rebooking", "case-7", "carrier.quote", "1", ["C-7", "S-3"], None),
+    ("order_exception", "case-4", "carrier.track", "2", ["TRK-3"], None),
+    ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], None, SCOPE),
+    ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], None, f"each:turns:0/{SCOPE}"),
+    ("assistant", "conv/1", "llm.answer", "1", [{"role": "user", "content": "Hi"}, "vote-1"], None),
 ]
 
 APPROVALS = [
@@ -136,11 +122,6 @@ APPROVALS = [
     ("order_exception", "case-3", "reship", {"kind": "refund", "amount_cents": 30000}),
     ("w", "c", "n", None),
     ("order_exception", "case-3", "refund", {"kind": "refund", "amount_cents": 30000}, SCOPE),
-]
-
-KEYED_CALLS = [
-    ("order_exception", "case-3", "summary"),
-    ("order_exception", "case-3", "summary", "step:choose:k"),
 ]
 
 # ctx.each chains: the seed from (body input, init), then one link per item.
@@ -259,47 +240,17 @@ def build() -> dict[str, Any]:
         "canonical_json": [{"value": v, "canonical": canonical(v)} for v in CANONICAL],
         "not_canonical": NOT_CANONICAL,
         "identity_hash": [{"tag": t, "doc": d, "hash": identity_hash(t, d)} for t, d in HASH],
-        "model_call_fingerprint": [
-            {
-                "workflow": w,
-                "case": c,
-                "scope": r.get("scope"),
-                "request": (
-                    req := ModelCallRequest(
-                        kind="model",
-                        model="default",
-                        model_version="claude-opus-5-5@medium",
-                        messages=r.get("messages") or [{"role": "user", "content": r["prompt"]}],
-                        output_schema=r.get("output_schema"),
-                        params=r.get("params", {}),
-                        salt=r.get("salt"),
-                    )
-                ).model_dump(mode="json"),
-                "fingerprint": call_fingerprint(w, c, req, r.get("scope")),
-            }
-            for w, c, r in MODEL_CALLS
-        ],
         "tool_call_fingerprint": [
             {
                 "workflow": w,
                 "case": c,
-                "scope": None,
+                "scope": (scope := rest[0] if rest else None),
                 "request": (req := ToolCallRequest(kind="tool", tool=t, version=v, args=a, fresh_for_ms=f)).model_dump(
                     mode="json"
                 ),
-                "fingerprint": call_fingerprint(w, c, req),
+                "fingerprint": call_fingerprint(w, c, req, scope),
             }
-            for w, c, t, v, a, f in TOOL_CALLS
-        ],
-        "keyed_call_fingerprint": [
-            {
-                "workflow": w,
-                "case": c,
-                "key": k,
-                "scope": (scope := rest[0] if rest else None),
-                "fingerprint": keyed_call_fingerprint(w, c, k, scope),
-            }
-            for w, c, k, *rest in KEYED_CALLS
+            for w, c, t, v, a, f, *rest in TOOL_CALLS
         ],
         "step_args_hash": [{"args": a, "hash": step_args_hash(a)} for a in STEP_ARGS],
         "each_chain": [

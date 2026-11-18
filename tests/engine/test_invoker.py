@@ -37,7 +37,7 @@ def test_a_response_that_fails_verification_records_nothing(engine: Engine, ns: 
         try:
             await registry.load()
             with pytest.raises(ProtocolViolation, match="not in the snapshot"):
-                await Invoker(db, pool, registry, {}).handle(("price_check", case, "new case"))
+                await Invoker(db, pool, registry).handle(("price_check", case, "new case"))
         finally:
             await pool.close()
             await registry.close()

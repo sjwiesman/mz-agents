@@ -14,13 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import socket
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 import psycopg
 
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.runtime.models import Model
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.sdk import Endpoint
 
@@ -48,7 +47,6 @@ async def run_dev(
     *,
     url: str,
     schema: str = DEFAULT_SCHEMA,
-    models: Sequence[Model] = (),
     secret: str | None = None,
     host: str = "127.0.0.1",
     port: int = 0,
@@ -80,7 +78,6 @@ async def run_dev(
                 url=url,
                 schema=schema,
                 deploy=True,
-                models=list(models),
                 endpoints=[EndpointClient(endpoint_url, secret=secret)],
             )
         )

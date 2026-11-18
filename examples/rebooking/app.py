@@ -19,14 +19,13 @@ Two design choices carry the example:
 
 from __future__ import annotations
 
+import ast
 from datetime import datetime, timedelta
-from typing import Literal, TypeVar
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from mz_agents.sdk import Ctx, EffectError, Endpoint, Idempotent, Workflow, action, tool, view
-
-T = TypeVar("T")
 
 
 class Alert(BaseModel):
@@ -72,13 +71,6 @@ class Policy(BaseModel):
     auto_limit_cents: int
 
 
-def need(row: T | None, what: str) -> T:
-    """A row the step cannot do without. Missing, it fails the run."""
-    if row is None:
-        raise LookupError(f"no {what}")
-    return row
-
-
 class Notice(BaseModel):
     customer_id: str
     case_id: str
@@ -99,6 +91,16 @@ wf = Workflow("container_exception", cases=alerts)
 QUOTES: dict[str, int] = {}  # sailing -> quoted cost, steered by the demo
 BOOKINGS: list[dict] = []
 NOTICES: list[dict] = []
+PROMPTS: list[str] = []  # Every prompt the model was asked, so the demo can count what was paid for.
+
+
+def llm(prompt: str) -> Any:
+    """A stand-in model: picks the earliest sailing offered, or holds when there is none."""
+    PROMPTS.append(prompt)
+    options = ast.literal_eval(prompt.split("arrive in time: ", 1)[1].split(". Answer", 1)[0])
+    if not options:
+        return {"kind": "hold"}
+    return {"kind": "rebook", "to": min(options, key=lambda o: o[1])[0]}
 
 
 @tool("carrier.quote", version="1")
@@ -126,6 +128,13 @@ async def notify(args: Notice, idempotency_key: str) -> None:
     NOTICES.append(args.model_dump())
 
 
+# The model is called through a tool. Its answer is recorded per case and reused while the prompt is
+# unchanged. Bump `version` when the model or its settings change, so recorded answers are asked again.
+@tool("llm.plan", version="fake-1")
+async def plan_rebooking(prompt: str) -> Plan:
+    return llm(prompt)
+
+
 def plan_prompt(reefer: bool, deliver_by: datetime, late_eta: datetime, options: list[list[str]]) -> str:
     return (
         f"A {'refrigerated' if reefer else 'dry'} container must arrive by {deliver_by.date()}; its sailing "
@@ -136,21 +145,21 @@ def plan_prompt(reefer: bool, deliver_by: datetime, late_eta: datetime, options:
 
 @wf.run
 async def handle(ctx: Ctx, alert: Alert) -> dict:
-    box = need(ctx.read(containers, alert.container_id), f"container {alert.container_id}")
-    late = need(ctx.read(sailings, alert.sailing_id, fields=("route", "eta")), f"sailing {alert.sailing_id}")
+    box = ctx.get(containers, alert.container_id)
+    late = ctx.get(sailings, alert.sailing_id, fields=("route", "eta"))
     deliver_by, late_eta = box.deliver_by, late.eta
     if late_eta <= deliver_by:
         return {"action": "none"}  # The delay recovered.
 
     options = []
-    for sid in need(ctx.read(routes, late.route), f"route {late.route}").sailings:
+    for sid in ctx.get(routes, late.route).sailings:
         if sid == alert.sailing_id:
             continue
-        s = need(ctx.read(sailings, sid, fields=("eta", "free_teu")), f"sailing {sid}")
+        s = ctx.get(sailings, sid, fields=("eta", "free_teu"))
         if (s.free_teu > 0 or sid == box.sailing_id) and s.eta <= deliver_by:
             options.append([sid, s.eta.date().isoformat()])
 
-    plan = await ctx.model(plan_prompt(box.reefer, deliver_by, late_eta, options), output=Plan)
+    plan = await ctx.tool(plan_rebooking, plan_prompt(box.reefer, deliver_by, late_eta, options))
     to = plan.to
     if plan.kind == "hold" or to is None or to not in [o[0] for o in options]:
         ctx.act(
@@ -165,7 +174,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
         return {"action": "hold"}
 
     q = await ctx.tool(quote, alert.container_id, to, fresh_for=timedelta(minutes=15))
-    limit = need(ctx.read(policy), "rebook policy").auto_limit_cents
+    limit = ctx.get(policy).auto_limit_cents
     if q.cost_cents > limit:
         decision = await ctx.approval(
             "rebook", show={"to": to, "cost_cents": q.cost_cents}, queue="ops", timeout=timedelta(hours=6)
@@ -198,7 +207,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
 ENDPOINT = Endpoint(
     [wf],
     actions=[rebook, notify],
-    tools=[quote],
+    tools=[quote, plan_rebooking],
     views=[alerts, containers, sailings, routes, policy],
     code_version="rebooking-1",
 )

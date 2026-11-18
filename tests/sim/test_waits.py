@@ -1,4 +1,4 @@
-"""What a case waits on: people, deadlines, refreshed tool answers and models.
+"""What a case waits on: people, deadlines, refreshed tool answers and failed tools.
 
 The module's Simulation compresses time 1800-fold, so the refunds approval's
 four-hour timeout takes eight seconds.
@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from examples.refunds import app
 from mz_agents.client import CaseResult
-from mz_agents.sdk import Ctx, ModelError, Workflow, tool, view
+from mz_agents.sdk import Ctx, PermanentError, ToolError, Workflow, tool, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -64,15 +64,19 @@ class Verdict(BaseModel):
     ok: bool
 
 
+@tool("llm.judge")
+async def judge(question: str) -> Verdict: ...
+
+
 asker = Workflow("asker")
 
 
 @asker.run
 async def ask(ctx: Ctx, inp: dict) -> str:
     try:
-        await ctx.model("Is it fine?", output=Verdict)
-    except ModelError as e:
-        return f"model failed: {e}"
+        await ctx.tool(judge, "Is it fine?")
+    except ToolError as e:
+        return f"tool failed: {e}"
     return "answered"
 
 
@@ -93,10 +97,6 @@ async def choose(ctx: Ctx, inp: dict) -> dict:
 STATUS = {"T1": "in_transit"}
 
 
-def unavailable(request: object) -> Verdict:
-    raise TimeoutError("the model backend timed out")
-
-
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(
@@ -108,14 +108,14 @@ def sim() -> Iterator[Simulation]:
         asker,
         chooser,
         actions=[app.refund, app.reship, app.send_email],
-        tools=[app.track, status],
+        tools=[app.track, app.classify, app.decide, app.risk_vote, app.write_reply, status, judge],
         views=[app.orders, app.payments, app.policy, app.signals, alarm_times],
         time_scale=1800,
     ) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
-        sim.model.on(app.Intent, app.Intent(kind="damaged", claims=["broken"]))
-        sim.model.on(str, "Thanks for writing in.")
-        sim.model.on(Verdict, unavailable)
+        sim.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
+        sim.tool(app.write_reply).returns("Thanks for writing in.")
+        sim.tool(judge).raises(PermanentError("the model backend timed out"))
         sim.tool(status).returns(lambda tracking_no: STATUS[tracking_no])
         yield sim
 
@@ -153,7 +153,7 @@ def asked_by(sim: Simulation, case_id: str) -> list:
 
 
 def ask_for_approval(sim: Simulation, case_id: str, order_id: str) -> None:
-    sim.model.on(app.Remedy, app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
+    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
     order(sim, order_id)
     ticket(sim, case_id, order_id)
     sim.settle()
@@ -199,7 +199,7 @@ def test_a_reviewer_can_reject_or_edit(sim: Simulation, answer: dict, kind: str,
 
 
 def test_two_tickets_for_one_order_share_one_refund(sim: Simulation) -> None:
-    sim.model.on(app.Remedy, app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
     order(sim, "o-shared")
     ticket(sim, "shared-1", "o-shared")
     ticket(sim, "shared-2", "o-shared")
@@ -317,8 +317,8 @@ def test_fresh_for_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation) ->
     assert logged == ["in_transit", "delivered"]  # The same answer re-ran nothing.
 
 
-def test_a_model_failure_reaches_the_body(sim: Simulation) -> None:
+def test_a_tool_failure_reaches_the_body(sim: Simulation) -> None:
     sim.start(asker, "a-1")
     sim.settle()
     out = sim.result(asker, "a-1").output
-    assert out.startswith("model failed:") and "timed out" in out
+    assert out.startswith("tool failed:") and "timed out" in out

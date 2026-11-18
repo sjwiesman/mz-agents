@@ -1,9 +1,9 @@
 """Simulation: test workflows with real engine semantics. `run_step` and
 `check_stable` (from mz_agents.testing_local) run workflow code in memory instead.
 
-    with Simulation(wf, fraud_review, actions=[refund, send_email], tools=[track], views=[orders]) as sim:
+    with Simulation(wf, fraud_review, actions=[refund, send_email], tools=[track, decide], views=[orders]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 40000, "tracking_no": "T-1"})
-        sim.model.on(Remedy, Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
+        sim.tool(decide).returns(Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
         sim.cases(wf).insert({"case_id": "case-1", ...})
         sim.settle()
         (request,) = sim.approvals("refunds")
@@ -16,7 +16,7 @@ return the same types.
 
 A Simulation runs the real engine on Materialize (a scratch database per
 Simulation) and the real runtime, with the workflows served in-process and
-models, tools and actions scripted. Unlike an in-memory model of the engine, it
+tools and actions scripted. Unlike an in-memory model of the engine, it
 cannot drift from production semantics.
 
 Time is compressed instead of faked: Materialize's clock cannot be stopped, so
@@ -62,13 +62,11 @@ from mz_agents.client import (
     name_of,
 )
 from mz_agents.dev import DEFAULT_URL
-from mz_agents.protocol import ModelCallRequest
 from mz_agents.protocol.keys import row_id_text
 from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.db import exact_json
 from mz_agents.runtime.deploy import deploy, maintain
 from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.runtime.models import Model, prompt_text
 from mz_agents.runtime.rollout import RolloutPlan
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import DEFAULT_RETENTION, EngineSchema
@@ -85,7 +83,7 @@ from mz_agents.sdk import (
     Workflow,
 )
 from mz_agents.sdk._replay import step_scope
-from mz_agents.sdk.jsonable import json_schema, to_json
+from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.timescale import scaled
 from mz_agents.testing_local import LocalEffect, LocalRequest, LocalTable, LocalWorld, StepRun, check_stable, run_step
 
@@ -96,7 +94,6 @@ __all__ = [
     "LocalRequest",
     "LocalTable",
     "LocalWorld",
-    "ModelScript",
     "Simulation",
     "StepRun",
     "Table",
@@ -149,46 +146,6 @@ class Table:
             self.sim._sql(
                 f"DELETE FROM {relation(self.view.relation)} WHERE {ident(self.view.key)} = %s", [row_id_text(key)]
             )
-
-
-class ModelScript:
-    """Scripted model answers, as `sim.model`, matched by the call's output type.
-    A call no rule matches fails, so the body sees ModelError."""
-
-    def __init__(self) -> None:
-        self._rules: list[tuple[Any, Any]] = []
-        self.requests: list[ModelCallRequest] = []
-
-    def on(self, output: Any, reply: Any) -> None:
-        """Answers calls whose `output=` is `output` (use `str` for text calls) with
-        `reply`, or with `reply(request)` if it is callable. Later rules win.
-
-            sim.model.on(Intent, Intent(kind="damaged", claims=[]))
-            sim.model.on(str, lambda req: "Dear customer, ...")
-        """
-        self._rules.insert(0, (output, reply))
-
-    def calls(self, output: Any = None) -> list[ModelCallRequest]:
-        """The requests that reached the model, optionally for one output type.
-        Replays answered from the ledger are not included, so this counts what a
-        workflow actually paid for."""
-        if output is None:
-            return list(self.requests)
-        return [r for r in self.requests if self._matches(output, r)]
-
-    @staticmethod
-    def _matches(output: Any, r: ModelCallRequest) -> bool:
-        if output is str:
-            return r.output_schema is None
-        return r.output_schema == (json_schema(output) or None)
-
-    async def complete(self, request: ModelCallRequest) -> Any:
-        self.requests.append(request)
-        for output, reply in self._rules:
-            if self._matches(output, request):
-                answer = reply(request) if callable(reply) and not isinstance(reply, type) else reply
-                return to_json(answer)
-        raise LookupError(f"no scripted answer for {prompt_text(request)[:80]!r}; add sim.model.on(...)")
 
 
 class ToolScript:
@@ -351,11 +308,10 @@ class Simulation:
     docstring for an example.
 
     Serves `workflows` with `actions`, `tools` and `views`, as an Endpoint does.
-    Action and tool bodies are replaced by scripts (`sim.action`, `sim.tool`). Every model alias in `model_aliases` is
-    answered by `sim.model`. `url` is the Materialize to use (default: $MZ_URL,
-    else a local one). The Simulation creates a scratch database there with
-    the world relations and the engine, and drops it on `close`. Use it as a
-    context manager.
+    Action and tool bodies are replaced by scripts (`sim.action`, `sim.tool`).
+    `url` is the Materialize to use (default: $MZ_URL, else a local one). The
+    Simulation creates a scratch database there with the world relations and the
+    engine, and drops it on `close`. Use it as a context manager.
 
     Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call
     `settle` or `advance` before asserting on what the workflows did.
@@ -389,7 +345,6 @@ class Simulation:
         views: Sequence[View] = (),
         url: str | None = None,
         time_scale: float = 600.0,
-        model_aliases: Sequence[str] = ("default",),
         maintenance_every: timedelta | None = None,
         retention: timedelta = DEFAULT_RETENTION,
         max_rounds: int = 8,
@@ -400,14 +355,12 @@ class Simulation:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
         self.time_scale = time_scale
         self._factor = 1 / time_scale
-        self._model_aliases = tuple(model_aliases)
         self._maintenance_every = maintenance_every
         self._retention = retention
         self._max_rounds = max_rounds
         self._eager_calls = eager_calls
         self._runtime_count = runtimes
         self._lock = threading.Lock()
-        self.model = ModelScript()
         self._tools: dict[str, ToolScript] = {}
         self._actions: dict[str, ActionScript] = {}
         self._transport = _FaultTransport()
@@ -448,7 +401,6 @@ class Simulation:
                     sweep=timedelta(minutes=1) / self.time_scale,
                     error_retry=timedelta(minutes=5) / self.time_scale,
                     endpoints=[EndpointClient(f"http://{host}", transport=self._transport) for host in self._endpoints],
-                    models=[Model(alias, "sim", self.model) for alias in self._model_aliases],
                 )
             )
             for _ in range(self._runtime_count)
@@ -585,7 +537,6 @@ class Simulation:
             with scaled(self._factor):
                 endpoint = EndpointClient(f"http://{hosts[0]}", transport=self._transport)
                 conn = await Database(self.url, "agents").connect()
-                models = {alias: "sim" for alias in self._model_aliases}
                 try:
                     if plan:
                         return await plan_rollout(
@@ -595,7 +546,6 @@ class Simulation:
                             to,
                             canary_percent=canary_percent,
                             drain=drain,
-                            models=models,
                         )
                     return await apply_rollout(
                         conn,
@@ -605,7 +555,6 @@ class Simulation:
                         canary_percent=canary_percent,
                         drain=drain,
                         force=force,
-                        models=models,
                     )
                 finally:
                     await conn.close()

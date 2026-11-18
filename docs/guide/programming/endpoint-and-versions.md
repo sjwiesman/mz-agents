@@ -45,7 +45,7 @@ The engine's tables and views are generated from the manifests of every code ver
 
 The engine keeps no history to version against. Another code version re-executes each case against the same keys and declares whatever its code declares:
 
-- Model calls whose prompts did not change are read from the ledger.
+- Tool calls whose tool, version and arguments did not change, such as a model asked the same prompt, are read from the ledger.
 - Sealed steps answer from their seals.
 - Approval requests whose material did not change keep their answers and deadlines.
 - What the new code stops declaring is withdrawn once its run is accepted, and undone if it already committed.

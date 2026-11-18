@@ -6,13 +6,8 @@ the agent re-decides, rebooks, and tells the customer.
 
 from __future__ import annotations
 
-import ast
-from typing import Any
-
 from examples.harness import Demo, main, running_demo
 from examples.rebooking import app
-from mz_agents.protocol import ModelCallRequest
-from mz_agents.runtime.models import FakeModel, Model, prompt_text
 
 SETUP = """
 CREATE SCHEMA logistics;
@@ -37,17 +32,8 @@ INSERT INTO logistics.containers VALUES
 """
 
 
-def answer(req: ModelCallRequest) -> Any:
-    """Picks the earliest sailing offered, or holds when there is none."""
-    text = prompt_text(req)
-    options = ast.literal_eval(text.split("arrive in time: ", 1)[1].split(". Answer", 1)[0])
-    if not options:
-        return {"kind": "hold"}
-    return {"kind": "rebook", "to": min(options, key=lambda o: o[1])[0]}
-
-
-def plans(fake: FakeModel) -> list[str]:
-    return [prompt_text(r).split("arrive in time: ", 1)[1].split(". Answer", 1)[0] for r in fake.calls]
+def plans() -> list[str]:
+    return [p.split("arrive in time: ", 1)[1].split(". Answer", 1)[0] for p in app.PROMPTS]
 
 
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
@@ -55,21 +41,20 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     app.QUOTES.update({"S-2": 240000, "S-3": 120000, "S-5": 90000})
     app.BOOKINGS.clear()
     app.NOTICES.clear()
-    fake = FakeModel(answer)
+    app.PROMPTS.clear()
     async with running_demo(
         "rebooking",
         app.ENDPOINT,
         SETUP,
-        [Model("default", "fake-1", fake)],
         keep=keep,
         quiet=quiet,
         time_scale=time_scale,
     ) as demo:
-        await story_of_c7(demo, fake)
+        await story_of_c7(demo)
         await story_of_c8(demo)
 
 
-async def story_of_c7(demo: Demo, fake: FakeModel) -> None:
+async def story_of_c7(demo: Demo) -> None:
     demo.say("\nC-7 (refrigerated, due Nov 17) is booked on S-1")
     demo.sql("UPDATE logistics.sailings SET eta = '2026-11-21 00:00+00' WHERE sailing_id = 'S-1'")
     demo.sql("INSERT INTO logistics.alerts VALUES ('case-7', 'C-7', 'S-1', now())")
@@ -88,7 +73,7 @@ async def story_of_c7(demo: Demo, fake: FakeModel) -> None:
     demo.say("   another shipper takes the last space on S-2 while the request waits...")
     await demo.until(lambda: app.BOOKINGS, "the rebooking")
     assert [a for a in demo.client.approvals("ops") if a.case_id == "case-7"] == []
-    assert plans(fake) == ["[['S-2', '2026-11-15'], ['S-3', '2026-11-16']]", "[['S-3', '2026-11-16']]"]
+    assert plans() == ["[['S-2', '2026-11-15'], ['S-3', '2026-11-16']]", "[['S-3', '2026-11-16']]"]
     assert app.BOOKINGS == [{"container_id": "C-7", "to": "S-3"}]
     demo.say("   ...the stale request left the queue; re-decided with S-3 only ($1200, under the limit): rebooked")
 
@@ -98,7 +83,7 @@ async def story_of_c7(demo: Demo, fake: FakeModel) -> None:
     res = await demo.until(lambda: demo.client.result("container_exception", "case-7"), "case-7 to finish")
     assert res.output == {"rebooked_to": "S-3", "cost_cents": 120000}, res
     await demo.until(lambda: [n for n in app.NOTICES if n["case_id"] == "case-7"], "the customer notice")
-    assert len(fake.calls) == 2  # S-3's free space changed after the rebooking, but not the prompt.
+    assert len(app.PROMPTS) == 2  # S-3's free space changed after the rebooking, but not the prompt.
     runs = demo.query("SELECT version, status, reason FROM runs WHERE case_id = 'case-7' ORDER BY version")
     demo.say("   CDC arrived; the customer was told. Why each run happened:")
     for version, status, reason in runs:

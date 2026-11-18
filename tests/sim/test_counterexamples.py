@@ -17,7 +17,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Action, Ctx, EffectError, EffectUndoneError, Idempotent, Revisit, Workflow, action, view
+from mz_agents.sdk import Action, Ctx, EffectError, EffectUndoneError, Idempotent, Revisit, Workflow, action, tool, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -86,6 +86,10 @@ def pay(args: Pay, idempotency_key: str) -> None: ...
 def unpay(args: Pay, idempotency_key: str) -> None: ...
 
 
+@tool("dl.ask")
+async def question(text: str) -> str: ...
+
+
 async def recall_all(ctx: Ctx, change: Revisit) -> None:
     for e in change.effects:
         ctx.act(recall, Shipment(order_id=e.args.order_id), compensates=e.effect_id)
@@ -135,7 +139,7 @@ dl = Workflow("dl")
 async def waiter(ctx: Ctx, inp: dict) -> str:
     f = ctx.read(dl_flags, ctx.key)
     if f is not None and f.n > 0:
-        await ctx.model(f"question {f.n}")
+        await ctx.tool(question, f"question {f.n}")
     await ctx.sleep(timedelta(hours=10), name="deadline")
     return "woke"
 
@@ -235,9 +239,21 @@ und.revisit(recall_all)
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(
-        flip, fin, dl, chain_wf, echo, parent, kid, par, amt, und, actions=[ship, recall, pay, unpay], views=VIEWS
+        flip,
+        fin,
+        dl,
+        chain_wf,
+        echo,
+        parent,
+        kid,
+        par,
+        amt,
+        und,
+        actions=[ship, recall, pay, unpay],
+        tools=[question],
+        views=VIEWS,
     ) as sim:
-        sim.model.on(str, "answer")
+        sim.tool(question).returns("answer")
         yield sim
 
 

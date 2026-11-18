@@ -15,7 +15,7 @@ from datetime import timedelta
 
 import pytest
 
-from comparisons.common.services import Invoice, InvoicePage, ModelTurn, PermanentFailure, Remedy, Ticket
+from comparisons.common.services import ChatMessage, Invoice, InvoicePage, ModelTurn, PermanentFailure, Remedy, Ticket
 from comparisons.mz_agents import (
     s1_refund as s1,
     s2_chargeback as s2,
@@ -26,8 +26,6 @@ from comparisons.mz_agents import (
     s7_trip_saga as s7,
     s8_rollout as s8,
 )
-from mz_agents.protocol import ModelCallRequest
-from mz_agents.runtime.models import prompt_text
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -40,18 +38,18 @@ ACTIONS = [s1.refund, s1.reverse_refund, s1.send_mail, s3.reship, *s7.BOOK.value
 VIEWS = [s1.orders, s1.payment_state, s1.policy, s3.shipments]
 
 
-def remedy(req: ModelCallRequest) -> Remedy:
+def remedy(prompt: str) -> Remedy:
     """Refunds the dollar amount the ticket asks for, else replies."""
-    asked = re.search(r"refund \$(\d+)", prompt_text(req))
+    asked = re.search(r"refund \$(\d+)", prompt)
     return Remedy(kind="refund", amount_cents=int(asked.group(1)) * 100) if asked else Remedy(kind="reply_only")
 
 
-def chat_turn(req: ModelCallRequest) -> ModelTurn:
+def chat_turn(history: list[ChatMessage]) -> ModelTurn:
     """Looks up the order a question names, then answers from the lookup."""
-    last = req.messages[-1]
-    if last["role"] == "tool":
-        return ModelTurn(answer=f"Here is what I found: {last['content']}")
-    asked = re.search(r"order (\S+)\?", last["content"])
+    last = history[-1]
+    if last.role == "tool":
+        return ModelTurn(answer=f"Here is what I found: {last.content}")
+    asked = re.search(r"order (\S+)\?", last.content)
     if asked:
         return ModelTurn(tool="lookup_order", tool_arg=asked.group(1))
     return ModelTurn(answer="You are welcome.")
@@ -78,13 +76,13 @@ def sim() -> Iterator[Simulation]:
         s6.wf,
         s7.wf,
         actions=ACTIONS,
-        tools=[s5.track_shipment, s6.list_page],
+        tools=[s1.choose_remedy, s4.review_risk, s5.chat_turn, s5.track_shipment, s6.list_page],
         views=VIEWS,
     ) as s:
         s.table(s1.policy).insert({"auto_limit_cents": LIMIT})
-        s.model.on(Remedy, remedy)
-        s.model.on(s4.FraudVerdict, s4.FraudVerdict(risk="low"))
-        s.model.on(ModelTurn, chat_turn)
+        s.tool(s1.choose_remedy).returns(remedy)
+        s.tool(s4.review_risk).returns(s4.FraudVerdict(risk="low"))
+        s.tool(s5.chat_turn).returns(chat_turn)
         s.action(s3.reship).runs(lambda r, key: f"TRK-{r.order_id}")
         for kind, book in s7.BOOK.items():
             s.action(book).runs(booked(kind, fails_for="t7-fail" if kind == "hotel" else ""))
@@ -164,7 +162,7 @@ def test_s2_chargeback_before_the_refund_withdraws_it(sim: Simulation) -> None:
     sim.start(s2.wf, "t2a", ticket("t2a", "o2a", "k2", "Broken blender, please refund $300"))
     sim.settle()
     (request,) = asked(sim, "t2a")
-    chosen = len(sim.model.calls(Remedy))
+    chosen = len(sim.tool(s1.choose_remedy).calls())
 
     sim.table(s1.payment_state).update("o2a", open_chargeback=True)
     sim.advance(SETTLE)
@@ -177,7 +175,7 @@ def test_s2_chargeback_before_the_refund_withdraws_it(sim: Simulation) -> None:
     sim.respond(request, "approved")
     sim.advance(SETTLE)
     assert deciding(sim, "s2_chargeback", "t2a") == "refunded" and refunds(sim, "o2a") == [30000]
-    assert len(sim.model.calls(Remedy)) == chosen  # The remedy was not asked again.
+    assert len(sim.tool(s1.choose_remedy).calls()) == chosen  # The remedy was not asked again.
     assert sim.result(s2.wf, "t2a") is None  # Watching for a chargeback for 120 days.
 
 
@@ -228,7 +226,7 @@ def test_s3_no_delivery_by_the_deadline_sends_an_apology(sim: Simulation, monkey
 
 def test_s4_one_review_and_one_refund_for_two_tickets(sim: Simulation) -> None:
     order(sim, "o4", "k4")
-    reviews = len(sim.model.calls(s4.FraudVerdict))
+    reviews = len(sim.tool(s4.review_risk).calls())
     a = sim.start(s4.wf, "t4a", ticket("t4a", "o4", "k4", "Speakers dead, please refund $300"))
     b = sim.start(s4.wf, "t4b", ticket("t4b", "o4", "k4", "Speakers dead, please refund $300"))
     sim.settle()
@@ -238,7 +236,7 @@ def test_s4_one_review_and_one_refund_for_two_tickets(sim: Simulation) -> None:
         sim.respond(r, "approved")
     assert (a.result(WAIT).output, b.result(WAIT).output) == ("refunded", "refunded")
     sim.advance(SETTLE)
-    assert len(sim.model.calls(s4.FraudVerdict)) - reviews == 1
+    assert len(sim.tool(s4.review_risk).calls()) - reviews == 1
     assert refunds(sim, "o4") == [30000]
 
 
@@ -248,7 +246,7 @@ def test_s5_each_message_answered_once_and_nothing_repeated(sim: Simulation) -> 
     sim.send(s5.chat, "c5", "message", {"text": "Where is order o5?"})
     sim.advance(SETTLE)
     assert mails(sim, "c5") == ["reply:0"]
-    first = len(sim.model.calls(ModelTurn))
+    first = len(sim.tool(s5.chat_turn).calls())
     assert first == 2  # The lookup, then the answer.
 
     sim.restart()
@@ -256,8 +254,8 @@ def test_s5_each_message_answered_once_and_nothing_repeated(sim: Simulation) -> 
     sim.send(s5.chat, "c5", "message", {"text": "Thanks"})
     sim.advance(SETTLE)
     assert mails(sim, "c5") == ["reply:0", "reply:1"]
-    turns = sim.model.calls(ModelTurn)
-    assert len(turns) == 3 and len({str(t.messages) for t in turns}) == 3
+    turns = sim.tool(s5.chat_turn).calls()
+    assert len(turns) == 3 and len({str(t) for t in turns}) == 3
 
     sim.send(s5.chat, "c5", "closed")
     assert sim.case(s5.chat, "c5").result(WAIT).output == 2
@@ -340,7 +338,7 @@ def waiting_cases(
     sim: Simulation, gold: int = GOLD, standard: int = STANDARD, done: int = DONE
 ) -> dict[str, list[str]]:
     sim.table(s1.policy).insert({"auto_limit_cents": LIMIT})
-    sim.model.on(Remedy, remedy)
+    sim.tool(s1.choose_remedy).returns(remedy)
     cases: dict[str, list[str]] = {"gold": [], "standard": [], "done": []}
     for kind, n, amount in (("gold", gold, 300), ("standard", standard, 300), ("done", done, 40)):
         for i in range(n):
@@ -362,10 +360,10 @@ def waiting_cases(
 def rolled_out(sim: Simulation, cases: dict[str, list[str]]) -> None:
     """Rolls S1 out to S8's code and checks the scenario's outcome."""
     before = {c: asked(sim, c)[0].fingerprint for c in cases["standard"]}
-    model = len(sim.model.calls())
+    asked_remedies = len(sim.tool(s1.choose_remedy).calls())
     plan = sim.rollout(s1.wf, "v2", plan=True)
     assert (plan.open_cases, plan.unchanged, plan.requests_withdrawn) == (GOLD + STANDARD, STANDARD, GOLD)
-    assert (plan.model_calls_reasked, plan.committed_effects_undone, plan.failed) == (0, 0, 0)
+    assert (plan.calls_reasked, plan.committed_effects_undone, plan.failed) == (0, 0, 0)
     sim.rollout(s1.wf, "v2")
     sim.settle()
     for case in cases["gold"]:  # Under the doubled limit: the request is withdrawn and the refund made.
@@ -378,7 +376,7 @@ def rolled_out(sim: Simulation, cases: dict[str, list[str]]) -> None:
         assert [a.fingerprint for a in asked(sim, case)] == [before[case]] and refunds(sim, case) == []
     for case in cases["done"]:  # Finished work is not re-decided.
         assert refunds(sim, case) == [4000]
-    assert len(sim.model.calls()) == model  # No remedy asked again.
+    assert len(sim.tool(s1.choose_remedy).calls()) == asked_remedies  # No remedy asked again.
     assert sim.action(s1.reverse_refund).calls() == []
 
 
@@ -387,6 +385,7 @@ def s8_sim() -> Simulation:
     return Simulation(
         s1.wf,
         actions=[s1.refund, s1.reverse_refund, s1.send_mail],
+        tools=[s1.choose_remedy],
         views=[s1.orders, s1.payment_state, s1.policy, s8.customers],
         time_scale=60,
     )
@@ -397,6 +396,7 @@ def deploy_v2(sim: Simulation) -> None:
         s8.wf,
         code_version="v2",
         actions=[s1.refund, s1.reverse_refund, s1.send_mail],
+        tools=[s1.choose_remedy],
         views=[s1.orders, s1.payment_state, s1.policy, s8.customers],
     )
 
@@ -429,7 +429,7 @@ def test_plan_counts() -> None:
         assert (plan.open_cases, plan.unchanged, plan.requests_withdrawn, plan.effects_declared) == (20, 12, 8, 8)
         assert (
             plan.requests_asked,
-            plan.model_calls_reasked,
+            plan.calls_reasked,
             plan.committed_effects_undone,
             plan.conflicts,
             plan.failed,

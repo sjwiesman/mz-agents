@@ -1,6 +1,6 @@
 """The broken-blender workflow (protocol §10), written with the SDK.
 
-The golden protocol fixtures take their manifest and model requests from this
+The golden protocol fixtures take their manifest and tool requests from this
 app, and `test_conformance.py` checks that `handle_invoke` reproduces every
 invoke fixture exactly.
 """
@@ -107,6 +107,22 @@ async def track(tracking_no: str) -> Tracking:
     return Tracking(status="delivered")
 
 
+# The model is called through tools, whose bodies the fixtures never run.
+@tool("llm.classify", version="fake-1")
+async def classify(prompt: str) -> Intent:
+    raise NotImplementedError
+
+
+@tool("llm.decide", version="fake-1")
+async def decide(prompt: str) -> Remedy:
+    raise NotImplementedError
+
+
+@tool("llm.reply", version="fake-1")
+async def write_reply(prompt: str) -> str:
+    raise NotImplementedError
+
+
 def classify_prompt(ticket: Ticket) -> str:
     return f"Classify this support message:\n<<<{ticket.body}>>>"
 
@@ -132,12 +148,12 @@ def guard(remedy: Remedy, total_cents: int, pay) -> Remedy:
 @wf.run
 async def resolve(ctx: Ctx, ticket: Ticket) -> Remedy:
     order = ctx.read(orders, ticket.order_id, fields=("total_cents", "tracking_no"))
-    intent = await ctx.model(classify_prompt(ticket), output=Intent)
+    intent = await ctx.tool(classify, classify_prompt(ticket))
     ctx.log("triaged", intent=intent.kind)
 
     pay = ctx.read(payments, ticket.order_id, fields=("refunded_cents", "open_chargeback"))
     rules = ctx.read(policy, fields=("auto_limit_cents",))
-    remedy = guard(await ctx.model(decide_prompt(intent), output=Remedy), order.total_cents, pay)
+    remedy = guard(await ctx.tool(decide, decide_prompt(intent)), order.total_cents, pay)
 
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         ctx.log("awaiting approval", amount_cents=remedy.amount_cents)
@@ -150,12 +166,16 @@ async def resolve(ctx: Ctx, ticket: Ticket) -> Remedy:
     if remedy.kind == "refund":
         await ctx.act(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
 
-    body = await ctx.model(reply_prompt(ticket.channel, remedy.rationale))
+    body = await ctx.tool(write_reply, reply_prompt(ticket.channel, remedy.rationale))
     email = Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id, body=body)
     await ctx.act(send_email, email)
     return remedy
 
 
 ENDPOINT = Endpoint(
-    [wf], actions=[refund, send_email], tools=[track], views=[orders, payments, policy], code_version=CODE_VERSION
+    [wf],
+    actions=[refund, send_email],
+    tools=[track, classify, decide, write_reply],
+    views=[orders, payments, policy],
+    code_version=CODE_VERSION,
 )

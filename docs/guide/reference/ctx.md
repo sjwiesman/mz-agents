@@ -11,7 +11,6 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.read(view, key, *, fields)`](#ctxread) | a row or `None`, at once | read |
 | [`ctx.get(view, key, *, fields)`](#ctxget) | a row, waiting until it exists | read |
 | [`ctx.events(name)`](#ctxevents) | `Events`, at once | read |
-| [`ctx.model(prompt, *, output, model, params, salt, key)`](#ctxmodel) | `Pending[str]` or `Pending[T]` | call |
 | [`ctx.tool(tool, *args, fresh_for, timeout)`](#ctxtool) | `Pending[T]` | call |
 | [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `Pending[Decision]` | request to a person |
 | [`ctx.act(action, args, *, timeout, reissue, compensates, on_unknown)`](#ctxact) | `EffectHandle[R]` | declares an effect |
@@ -106,42 +105,6 @@ if not ctx.events("closed"):
 
 ## Calls
 
-### `ctx.model`
-
-```python
-def model(
-    self,
-    prompt: str | list[Any],
-    *,
-    output: type[T] | None = None,
-    model: str = "default",
-    params: dict[str, Any] | None = None,
-    salt: str | None = None,
-    key: str | None = None,
-) -> Pending[str] | Pending[T]
-```
-
-Asks a model. Await it for the answer: text, or with `output=` the answer validated into that type.
-
-| Parameter | Meaning |
-|---|---|
-| `prompt` | A string, which is one user message, or a list of chat messages |
-| `output` | The type the answer is validated into. The runtime checks the answer against the type's JSON schema |
-| `model` | A model alias the runtime configures |
-| `params` | Model parameters, part of the call's identity |
-| `salt` | Distinguishes deliberate repeats of an identical request |
-| `key` | Identifies the call by this name within the case, in place of its content |
-
-Without `key`, the call is memoized within the case by its full content: the alias and its version, the messages, the output schema, the parameters and the salt. With `key`, it is asked once and its answer stays fixed even when a later run builds another prompt.
-
-**Raises** `UsageError` at once if the alias is not configured on the runtime. Awaiting raises `ModelError` if the recorded answer is an error, such as one that did not match the schema, and `StepInputChangedError` if a keyed call's recorded request differs from this one.
-
-```python
-intent = await ctx.model(classify_prompt(ticket), output=Intent)
-votes = await ctx.all(*(ctx.model(p, output=Vote, salt=f"vote-{i}") for i in range(3)))
-summary = await ctx.model(summary_prompt(history), key="summary")
-```
-
 ### `ctx.tool`
 
 ```python
@@ -154,7 +117,7 @@ def tool(
 ) -> Pending[T]
 ```
 
-Calls a declared tool with positional `args`. Await it for the result, validated into the tool's return annotation. The call is memoized within the case by tool, version and arguments: the body runs in the endpoint only when no answer is recorded.
+Calls a declared tool with positional `args`. Await it for the result, validated into the tool's return annotation. The call is memoized within the case by tool, version and arguments: the body runs in the endpoint only when no answer is recorded. A model is called through a tool whose body asks it. See [Tools](../programming/tools.md).
 
 | Parameter | Meaning |
 |---|---|
@@ -163,10 +126,12 @@ Calls a declared tool with positional `args`. Await it for the result, validated
 | `fresh_for` | The answer expires after this long and is fetched again. A different answer re-runs the body. Without it, the answer is kept for the life of the case |
 | `timeout` | A deadline, fixed when the body first awaits the call |
 
-**Raises** on await `ToolError` if the recorded answer is an error, and with `timeout`, `ToolTimeoutError` if no answer is recorded by the deadline. An answer recorded after the deadline is ignored.
+**Raises** on await `ToolError` if the recorded answer is an error (the body raised `PermanentError`, failed on every retry, or returned something that does not validate into the return annotation), and with `timeout`, `ToolTimeoutError` if no answer is recorded by the deadline. An answer recorded after the deadline is ignored.
 
 ```python
 tracking = await ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10))
+intent = await ctx.tool(classify, classify_prompt(ticket))
+votes = await ctx.all(*(ctx.tool(risk_vote, prompt, i) for i in range(3)))  # i tells repeats apart
 ```
 
 ### `ctx.approval`
@@ -372,7 +337,7 @@ A later run starts after the newest sealed iteration, with the state it left. Ov
 ```python
 turns = ctx.each("turns", ctx.events("message"), init=Conversation())
 async for it in turns:
-    reply = await ctx.model(prompt(it.state, it.item))
+    reply = await ctx.tool(write_reply, prompt(it.state, it.item))
     ctx.act(send_message, Message(conversation_id=ctx.key, index=it.index, text=reply))
     it.state = it.state.with_turn(it.item, reply)
 return turns.state
@@ -423,7 +388,7 @@ Awaits several `Pending` values at once and returns their values as a tuple, in 
 
 ```python
 intent, tracking = await ctx.all(
-    ctx.model(prompt, output=Intent),
+    ctx.tool(classify, prompt),
     ctx.tool(track, order.tracking_no) if order.tracking_no else None,
 )
 ```

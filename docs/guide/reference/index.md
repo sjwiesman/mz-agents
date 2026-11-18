@@ -65,7 +65,6 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 | `serve` | function | [Endpoint](endpoint.md#serve) |
 | `MzAgentsError` | exception | [Errors](errors.md#mzagentserror) |
 | `UsageError` | exception | [Errors](errors.md#usageerror) |
-| `ModelError` | exception | [Errors](errors.md#modelerror) |
 | `ToolError` | exception | [Errors](errors.md#toolerror) |
 | `ToolTimeoutError` | exception | [Errors](errors.md#tooltimeouterror) |
 | `EffectError` | exception | [Errors](errors.md#effecterror) |
@@ -88,6 +87,6 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 
 - **Durations** are `datetime.timedelta`. **Absolute times** are timezone-aware `datetime.datetime` values. A naive datetime raises `UsageError`.
 - **JSON-able** means a value the SDK can store: a pydantic model, a dataclass, a `datetime`, a `Decimal`, or plain JSON values. Sets are refused, because their order differs between processes. NaN and the infinities are refused, because JSON has no form for them.
-- **Identity** values, such as action arguments, tool arguments, step arguments, model messages and approval material, are hashed. A pydantic or dataclass field equal to its declared default is left out of the hash, so adding a defaulted field changes no identity.
+- **Identity** values, such as action arguments, tool arguments, step arguments and approval material, are hashed. A pydantic or dataclass field equal to its declared default is left out of the hash, so adding a defaulted field changes no identity.
 - A **`Pending[T]`** is something a body awaits for a `T`. See [Pending](ctx.md#pending).
 - Terms such as case, run, effect, business key, issue, accepted and sealed are defined in the [glossary](../concepts/glossary.md).

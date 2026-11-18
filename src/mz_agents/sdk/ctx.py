@@ -47,7 +47,6 @@ from mz_agents.protocol.models import (
     Effect,
     InvokeRequest,
     LogEntry,
-    ModelCallRequest,
     Read,
     ScopeDone,
     ToolCallRequest,
@@ -73,13 +72,12 @@ from mz_agents.sdk._replay import _ABSENT, _common_scope, ms_of
 from mz_agents.sdk.errors import (
     ChildTimeoutError,
     EffectFailedError,
-    ModelError,
     NeedKeys,
     Suspend,
     ToolError,
     UsageError,
 )
-from mz_agents.sdk.jsonable import from_json, json_schema, normalize_world, to_identity_json, to_json
+from mz_agents.sdk.jsonable import from_json, normalize_world, to_identity_json, to_json
 from mz_agents.sdk.timescale import ms
 
 if TYPE_CHECKING:
@@ -95,28 +93,6 @@ T4 = TypeVar("T4")
 
 S = TypeVar("S")
 LogLevel = Literal["debug", "info", "warning", "error"]
-
-
-def model_request(
-    prompt: str | list[Any],
-    *,
-    output: Any = None,
-    model: str = "default",
-    model_version: str,
-    params: dict[str, Any] | None = None,
-    salt: str | None = None,
-) -> ModelCallRequest:
-    """The request `ctx.model` records. A string prompt is one user message."""
-    messages: list[Any] = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else to_identity_json(prompt)
-    return ModelCallRequest(
-        kind="model",
-        model=model,
-        model_version=model_version,
-        messages=messages,
-        output_schema=json_schema(output) or None,
-        params=to_identity_json(params or {}),
-        salt=salt,
-    )
 
 
 def _partial(model: Any, data: dict[str, Any]) -> Any:
@@ -164,7 +140,6 @@ class Ctx:
         self._values = request.snapshot.values
         self._absent = set(request.snapshot.absent)
         self._timers = request.timers
-        self._models = request.models
         self._allowed_children = set(allowed_children)
         self._reads: dict[str, Read] = {}
         self._calls: dict[str, Call] = {}
@@ -371,84 +346,6 @@ class Ctx:
         if self.workflow.is_check:
             raise UsageError(f"a check may only read; it cannot {what}")
 
-    @overload
-    def model(
-        self,
-        prompt: str | list[Any],
-        *,
-        output: None = None,
-        model: str = "default",
-        params: dict[str, Any] | None = None,
-        salt: str | None = None,
-        key: str | None = None,
-    ) -> Pending[str]: ...
-
-    @overload
-    def model(
-        self,
-        prompt: str | list[Any],
-        *,
-        output: type[T],
-        model: str = "default",
-        params: dict[str, Any] | None = None,
-        salt: str | None = None,
-        key: str | None = None,
-    ) -> Pending[T]: ...
-
-    @overload
-    def model(
-        self,
-        prompt: str | list[Any],
-        *,
-        output: Any,
-        model: str = "default",
-        params: dict[str, Any] | None = None,
-        salt: str | None = None,
-        key: str | None = None,
-    ) -> Pending[Any]: ...
-
-    def model(
-        self,
-        prompt: str | list[Any],
-        *,
-        output: Any = None,
-        model: str = "default",
-        params: dict[str, Any] | None = None,
-        salt: str | None = None,
-        key: str | None = None,
-    ) -> Pending[Any]:
-        """Asks a model. Await it for the answer: text, or with `output=Type` the
-        answer validated into Type (the runtime checks it against Type's JSON
-        schema).
-
-        `prompt` is a string (one user message) or a list of chat messages.
-        `model` is an alias the runtime configures. The call is memoized by its
-        full content (alias and its version, messages, output schema, params,
-        salt) within the case: a replay, or a later run of the case asking the
-        same thing, gets the recorded answer without calling the model. So put in
-        the prompt only what the answer should depend on. Identical requests
-        share one answer, so pass a distinct `salt` for deliberate repeats:
-
-            votes = await ctx.all(*(ctx.model(p, output=Vote, salt=f"vote-{i}") for i in range(3)))
-
-        With `key`, the call is identified by its key within the case instead
-        of by its content: it is asked once, and its answer is fixed even when a
-        later run builds a different prompt. Awaiting a keyed call whose
-        recorded request differs from this one raises StepInputChangedError, so
-        a changed prompt is never silently answered by the old one.
-
-            summary = await ctx.model(summary_prompt(history), key="summary")
-
-        Awaiting raises ModelError if the recorded answer is an error (for
-        example, it did not match the schema). Raises UsageError if the alias is
-        not configured on the runtime."""
-        self._no_check("call a model")
-        version = self._models.get(model)
-        if version is None:
-            raise UsageError(f"model alias {model!r} is not configured on the runtime (have {sorted(self._models)})")
-        req = model_request(prompt, output=output, model=model, model_version=version, params=params, salt=salt)
-        return _Call(self, "ctx.model", req, output, ModelError, key)
-
     def tool(
         self, tool: Tool[..., T], *args: Any, fresh_for: timedelta | None = None, timeout: timedelta | None = None
     ) -> Pending[T]:
@@ -586,7 +483,7 @@ class Ctx:
 
             turns = ctx.each("turns", ctx.events("message"), init=Conversation())
             async for it in turns:
-                reply = await ctx.model(prompt(it.state, it.item))
+                reply = await ctx.tool(respond, it.state, it.item)
                 ctx.act(send, Message(id=f"{ctx.key}/{it.index}", text=reply))
                 it.state = it.state.with_turn(it.item, reply)
             return turns.state
@@ -718,7 +615,7 @@ class Ctx:
         in parallel:
 
             intent, tracking = await ctx.all(
-                ctx.model(prompt, output=Intent),
+                ctx.tool(classify, ticket.body),
                 ctx.tool(track, order.tracking_no) if order.tracking_no else None,
             )
 

@@ -203,146 +203,10 @@
         "workflow": "w",
         "case": "c",
         "request": {
-          "kind": "model"
+          "kind": "tool"
         }
       },
-      "hash": "e4e8cf2711db42f225eae1708b9b0a62"
-    }
-  ],
-  "model_call_fingerprint": [
-    {
-      "workflow": "order_exception",
-      "case": "case-3",
-      "scope": null,
-      "request": {
-        "kind": "model",
-        "model": "default",
-        "model_version": "claude-opus-5-5@medium",
-        "messages": [
-          {
-            "role": "user",
-            "content": "Classify: broken lid"
-          }
-        ],
-        "output_schema": null,
-        "params": {},
-        "salt": null
-      },
-      "fingerprint": "fd713bf3089510b224b3273b546c9702"
-    },
-    {
-      "workflow": "order_exception",
-      "case": "case-3",
-      "scope": null,
-      "request": {
-        "kind": "model",
-        "model": "default",
-        "model_version": "claude-opus-5-5@medium",
-        "messages": [
-          {
-            "role": "user",
-            "content": "Classify: broken lid"
-          }
-        ],
-        "output_schema": null,
-        "params": {},
-        "salt": "vote-1"
-      },
-      "fingerprint": "84b0562efcdad53b2c744299c3bd7361"
-    },
-    {
-      "workflow": "order_exception",
-      "case": "case-4",
-      "scope": null,
-      "request": {
-        "kind": "model",
-        "model": "default",
-        "model_version": "claude-opus-5-5@medium",
-        "messages": [
-          {
-            "role": "user",
-            "content": "Classify: broken lid"
-          }
-        ],
-        "output_schema": null,
-        "params": {},
-        "salt": null
-      },
-      "fingerprint": "d008932256794db60ae34731dd22dcdc"
-    },
-    {
-      "workflow": "order_exception",
-      "case": "case-3",
-      "scope": "step:choose:9f86d081884c7d65",
-      "request": {
-        "kind": "model",
-        "model": "default",
-        "model_version": "claude-opus-5-5@medium",
-        "messages": [
-          {
-            "role": "user",
-            "content": "Classify: broken lid"
-          }
-        ],
-        "output_schema": null,
-        "params": {},
-        "salt": null
-      },
-      "fingerprint": "5c3724d71ab4baf4818761f8cc1f2173"
-    },
-    {
-      "workflow": "order_exception",
-      "case": "case-3",
-      "scope": "each:turns:0/step:choose:9f86d081884c7d65",
-      "request": {
-        "kind": "model",
-        "model": "default",
-        "model_version": "claude-opus-5-5@medium",
-        "messages": [
-          {
-            "role": "user",
-            "content": "Classify: broken lid"
-          }
-        ],
-        "output_schema": null,
-        "params": {},
-        "salt": null
-      },
-      "fingerprint": "3e9e2778b9f7cfbfce387c8e4a2edb94"
-    },
-    {
-      "workflow": "assistant",
-      "case": "conv/1",
-      "scope": null,
-      "request": {
-        "kind": "model",
-        "model": "default",
-        "model_version": "claude-opus-5-5@medium",
-        "messages": [
-          {
-            "role": "system",
-            "content": "Be brief."
-          },
-          {
-            "role": "user",
-            "content": "Hi"
-          }
-        ],
-        "output_schema": {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string"
-            }
-          }
-        },
-        "params": {
-          "effort": "high",
-          "max_tokens": 1024
-        },
-        "salt": null
-      },
-      "fingerprint": "aa5b27f0871a6a4e3db12397d526a9cb"
+      "hash": "108d9dcdf4650403fc589fe208ce55cb"
     }
   ],
   "tool_call_fingerprint": [
@@ -406,22 +270,70 @@
         "fresh_for_ms": null
       },
       "fingerprint": "47be4a993147a22542f58eef52fbc5ba"
-    }
-  ],
-  "keyed_call_fingerprint": [
+    },
     {
       "workflow": "order_exception",
-      "case": "case-3",
-      "key": "summary",
+      "case": "case-4",
       "scope": null,
-      "fingerprint": "60cf937f39f7bc92c2e9f484ef93c5b9"
+      "request": {
+        "kind": "tool",
+        "tool": "carrier.track",
+        "version": "2",
+        "args": [
+          "TRK-3"
+        ],
+        "fresh_for_ms": null
+      },
+      "fingerprint": "7a022a423958b073c832b69a1abce6fc"
     },
     {
       "workflow": "order_exception",
       "case": "case-3",
-      "key": "summary",
-      "scope": "step:choose:k",
-      "fingerprint": "b0b8b2315fe9e50601a2c7ecf768e226"
+      "scope": "step:choose:9f86d081884c7d65",
+      "request": {
+        "kind": "tool",
+        "tool": "carrier.track",
+        "version": "2",
+        "args": [
+          "TRK-3"
+        ],
+        "fresh_for_ms": null
+      },
+      "fingerprint": "735318836fd8c959460fee0b42b7deb4"
+    },
+    {
+      "workflow": "order_exception",
+      "case": "case-3",
+      "scope": "each:turns:0/step:choose:9f86d081884c7d65",
+      "request": {
+        "kind": "tool",
+        "tool": "carrier.track",
+        "version": "2",
+        "args": [
+          "TRK-3"
+        ],
+        "fresh_for_ms": null
+      },
+      "fingerprint": "00a546dd393e4e66d262ef8bfaa12d69"
+    },
+    {
+      "workflow": "assistant",
+      "case": "conv/1",
+      "scope": null,
+      "request": {
+        "kind": "tool",
+        "tool": "llm.answer",
+        "version": "1",
+        "args": [
+          {
+            "role": "user",
+            "content": "Hi"
+          },
+          "vote-1"
+        ],
+        "fresh_for_ms": null
+      },
+      "fingerprint": "20f943992ab5df836f6583096eaaa51d"
     }
   ],
   "step_args_hash": [

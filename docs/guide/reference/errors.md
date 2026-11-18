@@ -8,7 +8,6 @@ This page is the reference for every exception the SDK raises to your code and e
 Exception
 └── MzAgentsError
     ├── UsageError
-    ├── ModelError
     ├── ToolError
     │   └── ToolTimeoutError              (also TimeoutError)
     ├── EffectError
@@ -48,21 +47,13 @@ class UsageError(MzAgentsError)
 
 The SDK was used wrongly: an undeclared field, a view not registered on the endpoint, a `Pending` never awaited, a body that awaited something other than `ctx`, a naive datetime, an invalid declaration, a reissue of an effect that may not be reissued. Raised in a body, it fails the run. Raised by a declaration or by `Endpoint`, it fails at import or startup.
 
-## `ModelError`
-
-```python
-class ModelError(MzAgentsError)
-```
-
-Raised by `await ctx.model(...)` when the recorded answer is an error, for example one that did not match the output schema.
-
 ## `ToolError`
 
 ```python
 class ToolError(MzAgentsError)
 ```
 
-Raised by `await ctx.tool(...)` when the recorded answer is an error: the body raised `PermanentError`, or failed on every retry.
+Raised by `await ctx.tool(...)` when the recorded answer is an error: the body raised `PermanentError`, failed on every retry, or returned something that does not validate into the tool's return annotation.
 
 ## `ToolTimeoutError`
 
@@ -182,7 +173,7 @@ class StepInputChangedError(MzAgentsError):
     got: object
 ```
 
-A keyed scope or call was reached again with other input. Raised by `await ctx.step(fn, ..., key=k)` when the step keyed `k` already ran on other args, by `await ctx.model(..., key=k)` when the call keyed `k` was asked with another request, and by `ctx.each` or `ctx.loop` when the body's input, `init` or an item before a sealed iteration changed. `expected` is what this run passes, `got` what the recorded one ran on. Use a new key to ask again, or no key to make the input part of the identity.
+A keyed step or a loop was reached again with other input. Raised by `await ctx.step(fn, ..., key=k)` when the step keyed `k` already ran on other args, and by `ctx.each` or `ctx.loop` when the body's input, `init` or an item before a sealed iteration changed. `expected` is what this run passes, `got` what the recorded one ran on. Use a new key to ask again, or no key to make the input part of the identity.
 
 ### `SignalTimeoutError`
 

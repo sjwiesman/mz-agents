@@ -42,7 +42,7 @@ All durable state is rows of insert-only tables, except where maintenance delete
 | **Declared** | `declared`: rows (case, kind, ref), one for every effect and every child a recorded run of the case declared. Written when a run is recorded and deleted only when the case is archived. |
 | **Outbox** | The rows of an effect: `attempting`, `retryable`, `released`, `confirmed`, `failed`, `unknown`. `state[e]` is the newest row, and `open` when there is none or it is `released`. `attempts[e]` counts the `attempting` rows since the last `released` row. The idempotency window of `e` opens at the first of those rows. An undo is an effect and has the same rows, each carrying the effect it compensates. |
 | **Resolutions** | `resolution[key]` is the effect an operator chose for a contested key. |
-| **Requests** | A model call, a tool call or an approval is a read of a `result:` key plus a ledger row. An answer is a write to that key. |
+| **Requests** | A tool call (a model is asked from a tool body) or an approval is a read of a `result:` key plus a ledger row. An answer is a write to that key. |
 | **Time** | The logical clock of Materialize. No rule compares it with a process clock. |
 | **Runtime memory** | The snapshot of an invocation in flight. The verdict of a Settler recheck. For each effect, whether this process wrote its newest `attempting` row and has not yet sent the request. A crash erases all three. |
 
@@ -395,7 +395,7 @@ The spec covers, in one transition system: input changes. Invocations that snaps
 - The clean refusals of the undos are bounded per config, as lost responses are. The refusals of the other effects are bounded by `max_attempts` alone.
 - A deleted run keeps its index with a flag. No operator reads a deleted run: the seals range over kept runs.
 - No clock: no settle window, timers, budgets or `first` policy. No pauses and checks. Each only removes admissions.
-- Not modelled: loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and model calls (an answer is an input change), revisit handlers, a child's result read by its parent, more than one child, depth above one.
+- Not modelled: loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and tool calls (an answer is an input change), revisit handlers, a child's result read by its parent, more than one child, depth above one.
 
 **Fairness.** Weak fairness of each loop: the Invoker's read and its record per case, the Settler per case, the gate per effect and per undo, and the restart. Input changes, window expiry, crashes, lost responses, operator resolutions, the operator's decision to reissue and maintenance are not fair. They stop at their bounds.
 

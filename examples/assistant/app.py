@@ -16,7 +16,7 @@ then `client.send("assistant", conversation_id, "message", {"text": ...})`.
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -52,6 +52,21 @@ KB = {
     "warranty": "Appliances carry a two-year warranty against manufacturing defects.",
 }
 OUTBOX: list[dict] = []
+PROMPTS: list[list[dict]] = []  # Every transcript the model was asked, so the demo can count what was paid for.
+
+
+def llm(messages: list[dict]) -> Any:
+    """A stand-in model: searches for a question, answers from a search result, acknowledges anything else."""
+    PROMPTS.append(messages)
+    last = messages[-1]
+    if last["role"] == "user":
+        if "?" in last["content"]:
+            return {"kind": "search", "query": last["content"]}
+        return {"kind": "reply", "text": "Glad to help. Goodbye!" if "bye" in last["content"].lower() else "Noted."}
+    if last["role"] == "tool":
+        return {"kind": "reply", "text": f"From our help center: {last['content']}"}
+    raise ValueError(f"unexpected transcript ending in {last['role']}")
+
 
 wf = Workflow("assistant")
 
@@ -67,6 +82,13 @@ async def search(query: str) -> list[Hit]:
         if any(v.startswith(w) for w in words for v in vocabulary):
             hits.append(Hit(title=title, text=text))
     return hits[:2]
+
+
+@tool("llm.decide", version="fake-1")
+async def decide(messages: list[dict]) -> Decision:
+    """The model, called through a tool: its answer is recorded per case and reused while the transcript
+    is unchanged. Bump `version` when the model or its settings change, so recorded answers are asked again."""
+    return llm(messages)
 
 
 @action(
@@ -93,7 +115,7 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
     async for turn in turns:
         transcript = [*turn.state, {"role": "user", "content": turn.item["text"]}]
         for _ in range(MAX_HOPS):
-            decision = await ctx.model(transcript, output=Decision)
+            decision = await ctx.tool(decide, transcript)
             if decision.kind == "search":
                 hits = await ctx.tool(search, decision.query)
                 transcript.append({"role": "tool", "content": "; ".join(h.text for h in hits) or "no results"})
@@ -111,4 +133,4 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
     return {"turns": len(said)}
 
 
-ENDPOINT = Endpoint([wf], actions=[send], tools=[search], code_version="assistant-1")
+ENDPOINT = Endpoint([wf], actions=[send], tools=[search, decide], code_version="assistant-1")

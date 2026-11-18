@@ -5,13 +5,10 @@ python -m examples.refunds.demo [--keep]
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from examples.harness import Demo, main, running_demo
 from examples.refunds import app
-from mz_agents.protocol import ModelCallRequest
-from mz_agents.runtime.models import FakeModel, Model, prompt_text
 
 SETUP = """
 CREATE SCHEMA support;
@@ -24,29 +21,6 @@ CREATE TABLE support.refund_policy (auto_limit_cents int, fraud_review_over_cent
 CREATE TABLE risk.customer_signals (customer_id text, chargebacks_90d int, account_age_days int);
 INSERT INTO support.refund_policy VALUES (20000, 100000);
 """
-
-
-def answer(req: ModelCallRequest) -> Any:
-    """A stand-in model: reads the prompt the way a real one would, deterministically."""
-    text = prompt_text(req)
-    if text.startswith("Classify"):
-        body = text.split("<<<", 1)[1].rstrip(">")
-        kind = "not_received" if "never arrived" in body else "damaged"
-        return {"kind": kind, "claims": [body]}
-    if text.startswith("Pick a remedy"):
-        if "tracking=lost" in text:
-            return {"kind": "reship", "rationale": "the carrier lost the parcel"}
-        if "tracking=delivered" in text and "not_received" in text:
-            return {"kind": "reply_only", "rationale": "the carrier shows it delivered"}
-        amount = re.search(r"refund \$(\d+)", text)
-        return {
-            "kind": "refund",
-            "amount_cents": int(amount.group(1)) * 100 if amount else 0,
-            "rationale": "damaged on arrival",
-        }
-    if text.startswith("Assess refund risk"):
-        return {"risk": "low", "reason": "long-standing customer"}
-    return f"Dear customer: {text.split('why=', 1)[-1]}."
 
 
 def ticket(
@@ -74,8 +48,8 @@ def sent(action: str, **match: Any) -> list[dict]:
     return [a for name, a, _ in app.SENT if name == action and all(a.get(k) == v for k, v in match.items())]
 
 
-def calls(fake: FakeModel, prefix: str, containing: str = "") -> int:
-    return sum(1 for r in fake.calls if prompt_text(r).startswith(prefix) and containing in prompt_text(r))
+def calls(prefix: str, containing: str = "") -> int:
+    return sum(1 for p in app.PROMPTS if p.startswith(prefix) and containing in p)
 
 
 async def done(demo: Demo, case: str) -> dict:
@@ -87,12 +61,11 @@ async def done(demo: Demo, case: str) -> dict:
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
     app.SENT.clear()
     app.CARRIER.clear()
-    fake = FakeModel(answer)
+    app.PROMPTS.clear()
     async with running_demo(
         "refunds",
         app.ENDPOINT,
         SETUP,
-        [Model("default", "fake-1", fake)],
         keep=keep,
         quiet=quiet,
         time_scale=time_scale,
@@ -113,7 +86,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
         demo.say("   the customer opened a chargeback...")
         out = await done(demo, "case-2")
         assert out["kind"] == "reply_only" and sent("payments.refund", order_id="o-2") == []
-        assert calls(fake, "Pick a remedy", "$300") == 1
+        assert calls("Pick a remedy", "$300") == 1
         demo.say("   ...the request left the queue, no refund was issued, and re-deciding cost no model call")
 
         demo.say("\n3. Two big refunds from one customer share one fraud review")
@@ -127,7 +100,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
             return found if len(found) == 2 else None
 
         reqs = await demo.until(both, "both approval requests")
-        assert calls(fake, "Assess refund risk") == 3  # Three salted votes, once, not six.
+        assert calls("Assess refund risk") == 3  # Three salted votes, once, not six.
         demo.say("   one review of cust-7 (three votes: low risk) cleared both tickets for a person")
         for r in reqs:
             demo.client.respond(r, "approved", approver="ann", shown=r.show)
@@ -143,7 +116,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
         assert out["kind"] == "reship" and sent("carrier.reship", order_id="o-5") == [{"order_id": "o-5"}]
         demo.say("   the carrier said lost, so a replacement went out")
 
-        demo.say(f"\nmodel calls paid for: {len(fake.calls)}; effects sent: {len(app.SENT)}")
+        demo.say(f"\nmodel calls paid for: {len(app.PROMPTS)}; effects sent: {len(app.SENT)}")
 
 
 if __name__ == "__main__":

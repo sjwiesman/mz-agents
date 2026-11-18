@@ -72,6 +72,14 @@ async def look(q: str) -> int:
     return len(q)
 
 
+@tool("t.classify", version="1")
+async def classify(prompt: str) -> Kind: ...
+
+
+@tool("t.say", version="1")
+async def say(prompt: str) -> Any: ...
+
+
 wf = Workflow("prop")
 kid = Workflow("kid")
 
@@ -90,12 +98,12 @@ async def run(ctx: Ctx, inp: dict) -> list:
         if k == "read":
             row = ctx.read(THINGS, op["id"], fields=op["fields"])
             out.append(None if row is None else {f: getattr(row, f) for f in op["fields"]})
-        elif k == "model":
-            out.append(to_json(await ctx.model(op["prompt"], output=Kind if op["typed"] else None)))
+        elif k == "ask":
+            out.append(to_json(await ctx.tool(classify if op["typed"] else say, op["prompt"])))
         elif k == "tool":
             out.append(await ctx.tool(look, op["arg"]))
         elif k == "all":
-            out.append([to_json(x) for x in await ctx.all(*(ctx.model(p) for p in op["prompts"]))])
+            out.append([to_json(x) for x in await ctx.all(*(ctx.tool(say, p) for p in op["prompts"]))])
         elif k == "act":
             handle = ctx.act(
                 do, {"id": op["id"], "n": op["n"]}, timeout=timedelta(minutes=5) if op["timeout"] else None
@@ -128,7 +136,7 @@ async def run(ctx: Ctx, inp: dict) -> list:
     return out
 
 
-ENDPOINT = Endpoint([wf, kid], actions=[do], tools=[look], views=[THINGS], code_version="prop")
+ENDPOINT = Endpoint([wf, kid], actions=[do], tools=[look, classify, say], views=[THINGS], code_version="prop")
 MANIFEST = ENDPOINT.manifest()
 
 # --- strategies ------------------------------------------------------------------
@@ -137,7 +145,7 @@ names = st.text(alphabet=st.characters(exclude_categories=("Cs",)), min_size=1, 
 small = st.integers(0, 3)
 ops = st.one_of(
     st.fixed_dictionaries({"op": st.just("read"), "id": names, "fields": st.sampled_from([["a"], ["b"], ["a", "b"]])}),
-    st.fixed_dictionaries({"op": st.just("model"), "prompt": names, "typed": st.booleans()}),
+    st.fixed_dictionaries({"op": st.just("ask"), "prompt": names, "typed": st.booleans()}),
     st.fixed_dictionaries({"op": st.just("tool"), "arg": names}),
     st.fixed_dictionaries({"op": st.just("all"), "prompts": st.lists(names, min_size=1, max_size=3)}),
     st.fixed_dictionaries(
@@ -194,7 +202,6 @@ def request(values: dict, absent: list, rnd: int, invocation: str) -> InvokeRequ
         reason="property",
         read_at=T0,
         snapshot=Snapshot(values=values, absent=absent),
-        models={"default": "m1"},
     )
 
 
@@ -262,7 +269,6 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
         case_id="c",
         reason="t",
         read_at=T0,
-        models={},
         snapshot=Snapshot(values={input_key("empty", "c"): {}}),
     )
     assert handle_invoke(ep, req).status == "failed"
@@ -294,7 +300,6 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
         case_id="c",
         reason="t",
         read_at=T0,
-        models={},
         snapshot=Snapshot(values=base),
     )
     res = handle_invoke(ep, req)

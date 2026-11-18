@@ -3,8 +3,9 @@
 Each example is an SDK endpoint (`app.py`) and a demo (`demo.py`). A demo
 creates a scratch database with the example's tables, deploys the engine from the
 app's manifest, runs the runtime against the app in-process, and plays scenarios.
-It narrates what happens and asserts it as it goes. Models are deterministic fakes
-that read their prompts. The demos double as tests (`tests/examples`).
+It narrates what happens and asserts it as it goes. Each app asks its model
+through tools (`@tool`) whose bodies are deterministic stand-ins that read their
+prompts, so no example needs credentials. The demos double as tests (`tests/examples`).
 
 Start Materialize, then run a demo from the repository root:
 
@@ -20,20 +21,18 @@ Set `MZ_URL` to use another Materialize. The default is
 
 | Example | Shows |
 |---|---|
-| `refunds` | The support agent from the design: one body with two steps (`triage`, `choose`), a tool called in parallel with a model, an approval withdrawn by a chargeback, a fraud-review child shared by one customer's tickets with salted best-of-three votes, reships. |
+| `refunds` | The support agent from the design: one body with two steps (`triage`, `choose`), a carrier tool called in parallel with a model tool, an approval withdrawn by a chargeback, a fraud-review child shared by one customer's tickets with best-of-three votes told apart by an extra tool argument, reships. |
 | `rebooking` | A long-running decision under a moving world: a slipped sailing, space taken mid-approval, re-deciding with fewer options, rebooking, and a recovered ETA that withdraws everything. |
-| `assistant` | An agent loop: a chat assistant whose user messages are events, one `ctx.each` iteration per message. An iteration is fixed once it ends, so each message costs only its own model calls, and each reply is sent once. The conversation stays open until the user says goodbye. |
+| `assistant` | An agent loop: a chat assistant whose user messages are events, one `ctx.each` iteration per message. An iteration is fixed once it ends, so each message costs only its own model turns, and each reply is sent once. The conversation stays open until the user says goodbye. |
 
 To run an example as real processes instead (the endpoint and the runtime as two
-processes talking HTTP), create its tables, serve it, and run the runtime with
-the demo's fake model:
+processes talking HTTP), create its tables, serve it, and run the runtime:
 
 ```
 export MZ_URL=postgresql://materialize@localhost:16875/materialize
 uv run python -m examples.setup refunds
 uv run mz-agents serve examples.refunds.app:ENDPOINT --port 8765 &
-uv run mz-agents run --endpoint http://127.0.0.1:8765 \
-    --model 'default@fake-1=examples.refunds.fake:backend' --deploy
+uv run mz-agents run --endpoint http://127.0.0.1:8765 --deploy
 ```
 
 For development, `mz-agents dev` does the same in one process: it deploys the
@@ -41,7 +40,7 @@ engine, serves the endpoint on a free port, runs the runtime against it, and
 prints the endpoint URL. The endpoint and the runtime still talk over HTTP.
 
 ```
-uv run mz-agents dev examples.refunds.app:ENDPOINT --model 'default@fake-1=examples.refunds.fake:backend'
+uv run mz-agents dev examples.refunds.app:ENDPOINT
 ```
 
 Then add a ticket from any SQL client and watch it resolve:
@@ -53,20 +52,21 @@ INSERT INTO support.open_tickets VALUES ('case-9', 'o-9', 'cust-1', 'email', 'Cr
 SELECT * FROM agents.case_results;
 ```
 
-To use Claude instead of the fake model, replace `--model ...` with
-`--claude default` and set `ANTHROPIC_API_KEY`. The examples' prompts were
-written for the fake models, so expect different decisions.
+To ask a real model, replace a model tool's body with a call to it, for example
+through the Anthropic Python SDK, bump the tool's `version`, and set the model's
+credentials, such as `ANTHROPIC_API_KEY`, where the endpoint runs. The examples'
+prompts were written for the stand-ins, so expect different decisions. See
+[Tools](../docs/guide/programming/tools.md#call-a-model).
 
 ## Testing without the engine
 
 `run_step` and `check_stable` (from `mz_agents.testing`) run workflow code in
 memory, exactly as the endpoint runs it, with no Materialize. Rows come from a
-mapping of views to rows, and models, tools, approvals and awaited effects from
-`answers`: a model call by any key that occurs in its prompt, the others by
-their name or object. Steps, iterations and children run in memory too.
+mapping of views to rows, and tools (a model's among them), approvals and
+awaited effects from `answers`, by their name or object. Steps, iterations and children run in memory too.
 
 ```python
-from examples.refunds.app import Evidence, Intent, Payment, Policy, Remedy, choose, payments, policy
+from examples.refunds.app import Evidence, Intent, Payment, Policy, Remedy, choose, decide, payments, policy
 from mz_agents.testing import run_step
 
 ev = Evidence(
@@ -79,7 +79,7 @@ run = run_step(
         payments: {"o-1": Payment(open_chargeback=False)},
         policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000),
     },
-    answers={"Pick a remedy": Remedy(kind="refund", amount_cents=50000, rationale="damaged")},
+    answers={decide: Remedy(kind="refund", amount_cents=50000, rationale="damaged")},
 )
 assert run.status == "pending"  # it waits for a person
 assert [r.name for r in run.requests] == ["refund"]
@@ -108,7 +108,7 @@ check_stable(
     wf,
     ticket,
     world={orders: {...}, payments: {...}, policy: ...},
-    answers={"Classify": ..., "Pick a remedy": ..., "refund": "approved", "Write a short reply": "..."},
+    answers={classify: ..., decide: ..., "refund": "approved", write_reply: "..."},
     apply={refund: refunded},
 )
 ```

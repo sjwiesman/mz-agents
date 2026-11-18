@@ -281,7 +281,6 @@ class InvokeRequest(_Model):
     read_at: Ms
     snapshot: Snapshot
     timers: dict[str, Ms] = {}
-    models: dict[str, Name] = {}
 
     @model_validator(mode="after")
     def _timer_keys(self) -> InvokeRequest:
@@ -316,16 +315,6 @@ class Read(_Model):
         return self
 
 
-class ModelCallRequest(_Model):
-    kind: Literal["model"]
-    model: Name
-    model_version: Name
-    messages: list[JsonValue]
-    output_schema: JsonObject | None = None
-    params: JsonObject = {}
-    salt: str | None = None
-
-
 class ToolCallRequest(_Model):
     kind: Literal["tool"]
     tool: Name
@@ -334,28 +323,13 @@ class ToolCallRequest(_Model):
     fresh_for_ms: Ms | None = None
 
 
-CallRequest = Annotated[ModelCallRequest | ToolCallRequest, Field(discriminator="kind")]
-
-
 class Call(_Model):
-    """A model or tool call. A keyed call (`key` set) is identified by its key,
-    not its request, and `digest` is the fingerprint the request alone would
-    have, which its answer carries so a later run can tell the request changed."""
+    """A tool call the body awaits and that has no recorded answer."""
 
     fingerprint: Fingerprint
-    kind: Literal["model", "tool"]
-    request: CallRequest
-    key: Name | None = None
-    digest: Fingerprint | None = None
+    kind: Literal["tool"]
+    request: ToolCallRequest
     scope: Scope | None = None
-
-    @model_validator(mode="after")
-    def _kind_matches(self) -> Call:
-        if self.kind != self.request.kind:
-            raise ValueError(f"call kind {self.kind} does not match request kind {self.request.kind}")
-        if (self.key is None) != (self.digest is None):
-            raise ValueError("key and digest go together")
-        return self
 
 
 class Approval(_Model):

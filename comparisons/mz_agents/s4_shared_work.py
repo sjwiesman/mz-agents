@@ -1,6 +1,6 @@
 """S4. Tickets that share a fraud review and deduplicate refunds.
 
-    body:  choose (step: model, fraud review child, approval)  ->  refund  ->  mail
+    body:  choose (step: model tool, fraud review child, approval)  ->  refund  ->  mail
                      |
                      +-- child: s4_fraud_review, keyed by customer
 
@@ -23,9 +23,17 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from comparisons.common.services import Remedy, Ticket
-from comparisons.mz_agents.s1_refund import Choice, ask_approval, orders, payment_state, remedy_prompt, resolve
-from mz_agents.sdk import ChildTimeoutError, Ctx, Workflow
+from comparisons.common.services import Ticket, llm
+from comparisons.mz_agents.s1_refund import (
+    Choice,
+    ask_approval,
+    choose_remedy,
+    orders,
+    payment_state,
+    remedy_prompt,
+    resolve,
+)
+from mz_agents.sdk import ChildTimeoutError, Ctx, Workflow, tool
 
 FRAUD_REVIEW_OVER_CENTS = 20_000
 
@@ -34,14 +42,18 @@ class FraudVerdict(BaseModel):
     risk: Literal["low", "high"]
 
 
+@tool("llm.fraud_review", version="1")
+async def review_risk(customer_id: str) -> FraudVerdict:
+    """One model call over the customer's history."""
+    return FraudVerdict(risk=await llm.fraud_review(customer_id))
+
+
 fraud_review = Workflow("s4_fraud_review")
 
 
 @fraud_review.run
 async def assess(ctx: Ctx, customer_id: str) -> FraudVerdict:
-    return await ctx.model(
-        f"Assess refund fraud risk for customer {customer_id}. Answer low or high.", output=FraudVerdict
-    )
+    return await ctx.tool(review_risk, customer_id)
 
 
 wf = Workflow("s4_shared_work", children=[fraud_review])
@@ -50,7 +62,7 @@ wf = Workflow("s4_shared_work", children=[fraud_review])
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order, pay = ctx.get(orders, t.order_id), ctx.get(payment_state, t.order_id, fields=("refunded_cents",))
-    remedy = await ctx.model(remedy_prompt(t, order, pay), output=Remedy)
+    remedy = await ctx.tool(choose_remedy, remedy_prompt(t, order, pay))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")
     if remedy.amount_cents > FRAUD_REVIEW_OVER_CENTS:

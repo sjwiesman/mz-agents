@@ -6,7 +6,7 @@ This page is the reference for the testing tools in `mz_agents.testing`: `run_st
 from mz_agents.testing import Simulation, check_stable, run_step
 ```
 
-`mz_agents.testing` exports `Simulation`, `Table`, `ModelScript`, `ToolScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` and `DEFAULT_URL`.
+`mz_agents.testing` exports `Simulation`, `Table`, `ToolScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` and `DEFAULT_URL`.
 
 ## In memory
 
@@ -24,7 +24,6 @@ def run_step(
     events: Mapping[str, Sequence[Any]] = {},
     endpoint: Endpoint | None = None,
     case_id: str = "case",
-    model_aliases: Sequence[str] = ("default",),
 ) -> StepRun
 ```
 
@@ -40,25 +39,23 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 | `events` | Event payloads by name, for `ctx.events` and `ctx.signal` |
 | `endpoint` | The endpoint that serves the code, for its views, `changes=` lint, `undo=` and children. Default: the one `Endpoint` at module level in the body's module that serves the workflow, else one built from that module's declarations |
 | `case_id` | The case ID |
-| `model_aliases` | The model aliases the runtime configures |
 
 **Answers**:
 
 | Waits on | Key | Value |
 |---|---|---|
-| A model call | Any string that occurs in the prompt's text. The longest such key wins | The answer, or a callable taking the prompt text |
 | A tool call | The `Tool` or its name | The result, or a callable taking the args |
 | An approval | Its name | A `Decision`, or `"approved"`, `"rejected"` or `"edited"` |
 | An awaited effect | The `Action` or its name | The action's result |
 | A child | The `Workflow` or its name | The child's output. Without an answer, a child the endpoint serves runs in memory |
 
-An answer that is an exception is an error result: the model or tool call raises, or the effect fails. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
+An answer that is an exception is an error result: the tool call raises, or the effect fails. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
 
 **Raises** `TypeError` for something other than a `Workflow` or a step, and `RuntimeError` when the code reads more than 64 rounds of keys or nests children deeper than 16.
 
 ```python
 run = run_step(triage, ticket, rows={orders: {"o-1": order}},
-               answers={"Classify": Intent(kind="damaged", claims=[]), track: Tracking(status="lost")})
+               answers={classify: Intent(kind="damaged", claims=[]), track: Tracking(status="lost")})
 assert run.status == "done" and run.effects == []
 ```
 
@@ -76,7 +73,6 @@ def check_stable(
     endpoint: Endpoint | None = None,
     case_id: str = "case",
     now: datetime | None = None,
-    model_aliases: Sequence[str] = ("default",),
 ) -> StepRun
 ```
 
@@ -84,7 +80,7 @@ Checks that the effects a body declares do not change its mind once they happen.
 
 `apply` functions must be sync. An effect whose answer in `answers` is an exception fails instead of happening.
 
-**Raises** `AssertionError` naming the first declaration (an effect, an approval, an awaited model or tool call, a step or a child) that a run stops making after effects happened, with the reads that changed. Also when the body fails, and when the body still declares new effects after 32 passes. Raises `TypeError` if an `apply` function returns an awaitable.
+**Raises** `AssertionError` naming the first declaration (an effect, an approval, an awaited tool call, a step or a child) that a run stops making after effects happened, with the reads that changed. Also when the body fails, and when the body still declares new effects after 32 passes. Raises `TypeError` if an `apply` function returns an awaitable.
 
 ```python
 check_stable(wf, ticket, world={orders: {...}, payments: {...}}, answers={...},
@@ -133,14 +129,14 @@ An effect a run declared. `args` are decoded into the action's args type when th
 ```python
 @dataclass(frozen=True)
 class LocalRequest:
-    kind: Literal["person", "model", "tool"]
+    kind: Literal["person", "tool"]
     name: str
     workflow: str
     case_id: str
     detail: Any = None
 ```
 
-Something a run waits on that `answers` did not answer. `name` is the approval's name, the tool's name, or the model prompt's text. `detail` is what the approval shows, the tool's args, or the model request.
+Something a run waits on that `answers` did not answer. `kind` is `"person"` for an approval and `"tool"` for a tool call. `name` is the approval's or the tool's name. `detail` is what the approval shows, or the tool's args.
 
 ### `LocalWorld`
 
@@ -187,7 +183,6 @@ class Simulation:
         views: Sequence[View] = (),
         url: str | None = None,
         time_scale: float = 600.0,
-        model_aliases: Sequence[str] = ("default",),
         maintenance_every: timedelta | None = None,
         retention: timedelta = timedelta(days=7),
         max_rounds: int = 8,
@@ -196,14 +191,13 @@ class Simulation:
     ) -> None
 ```
 
-Runs workflows on the real engine and runtime, for tests. It creates a scratch database on the Materialize at `url` (default `$MZ_URL`, else `DEFAULT_URL`, a local one), creates a table for every relation the views and case relations declare (the key column as text, every other column as jsonb), deploys the engine, serves the workflows in-process, and starts the runtime. Action and tool bodies are replaced by scripts. Every model alias in `model_aliases` is answered by `sim.model`. Use it as a context manager. `close()` stops the runtime and drops the database.
+Runs workflows on the real engine and runtime, for tests. It creates a scratch database on the Materialize at `url` (default `$MZ_URL`, else `DEFAULT_URL`, a local one), creates a table for every relation the views and case relations declare (the key column as text, every other column as jsonb), deploys the engine, serves the workflows in-process, and starts the runtime. Action and tool bodies are replaced by scripts. Use it as a context manager. `close()` stops the runtime and drops the database.
 
 | Parameter | Meaning |
 |---|---|
 | `workflows`, `actions`, `tools`, `views` | What to serve, as for `Endpoint`. The first code version is `"sim"` |
 | `url` | The Materialize to use |
 | `time_scale` | How many times faster than real time durations pass. At 600, ten minutes take one second |
-| `model_aliases` | The model aliases the runtime configures |
 | `maintenance_every` | Runs maintenance on this real-time schedule. Default: never. `maintain()` runs it once |
 | `retention` | Real time after which maintenance archives a finished case |
 | `max_rounds` | The rounds of one invocation, as in the runtime's configuration |
@@ -231,7 +225,6 @@ Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call `sett
 
 | Method | Returns |
 |---|---|
-| `model` | The [`ModelScript`](#modelscript) answering every model alias |
 | `tool(tool) -> ToolScript` | The [script](#toolscript) of a served tool |
 | `action(action) -> ActionScript` | The [script](#actionscript) of a served action |
 
@@ -279,25 +272,6 @@ A world relation of a `Simulation`, from `sim.table(view)` or `sim.cases(wf)`. K
 - **`update(key, **fields)`** sets fields on the row with this key. For a single-row view the key is ignored.
 - **`delete(key)`** deletes the row. Deleting the row of a running case cancels it. A finished case stays finished.
 
-### `ModelScript`
-
-```python
-class ModelScript:
-    requests: list[ModelCallRequest]
-    def on(self, output: Any, reply: Any) -> None
-    def calls(self, output: Any = None) -> list[ModelCallRequest]
-```
-
-Scripted model answers, as `sim.model`, matched by the call's `output=` type. A call no rule matches fails, so the body sees `ModelError`.
-
-- **`on(output, reply)`** answers calls whose `output=` is `output`, with `reply`, or with `reply(request)` if it is callable. Use `str` for text calls. Later rules win.
-- **`calls(output=None)`** returns the requests that reached the model, optionally for one output type. Answers read back from the ledger are not included, so this counts what a workflow paid for.
-
-```python
-sim.model.on(Intent, Intent(kind="damaged", claims=[]))
-sim.model.on(str, lambda req: "Dear customer, ...")
-```
-
 ### `ToolScript`
 
 ```python
@@ -307,7 +281,7 @@ class ToolScript:
     def calls(self) -> list[tuple]
 ```
 
-A tool's scripted body, from `sim.tool(tool)`. Unscripted, it returns `None`.
+A tool's scripted body, from `sim.tool(tool)`, for a model behind a tool as for any other. Unscripted, it returns `None`.
 
 - **`returns(value)`**: each call returns `value`, or `value(*args)` if it is callable.
 - **`raises(error)`**: each call raises `error`. `PermanentError` is recorded at once. Anything else is retried per the tool's `Retry` first.

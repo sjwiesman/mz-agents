@@ -169,14 +169,16 @@ class Remedy(BaseModel):
     amount_cents: int = 0
 
 
+@tool("llm.pick")
+async def pick(prompt: str) -> Remedy: ...
+
+
 chat = Workflow("chat")
 
 
 @chat.run
 async def chat_body(ctx: Ctx, t: Ticket) -> str:
-    tracking, remedy = await ctx.all(
-        ctx.tool(track, t.order_id), ctx.model(f"Pick a remedy for {t.order_id}", output=Remedy)
-    )
+    tracking, remedy = await ctx.all(ctx.tool(track, t.order_id), ctx.tool(pick, f"Pick a remedy for {t.order_id}"))
     if remedy.kind != "refund":
         return remedy.kind
     decision = await ctx.approval("refund", show=remedy, queue="refunds")
@@ -189,19 +191,19 @@ async def chat_body(ctx: Ctx, t: Ticket) -> str:
     return f"refunded, parcel {tracking.status}"
 
 
-def test_answers_by_prompt_tool_and_approval() -> None:
+def test_answers_by_tool_and_approval() -> None:
     ticket = Ticket(order_id="o-2")
-    asked = run_step(chat, ticket, answers={"Pick a remedy": Remedy(kind="refund", amount_cents=500)})
+    asked = run_step(chat, ticket, answers={"llm.pick": Remedy(kind="refund", amount_cents=500)})
     assert asked.status == "pending"
     assert [(r.kind, r.name) for r in asked.requests] == [("tool", "carrier.track")]
 
     waiting = run_step(
-        chat, ticket, answers={"Pick a remedy": Remedy(kind="refund", amount_cents=500), track: Tracking(status="lost")}
+        chat, ticket, answers={pick: Remedy(kind="refund", amount_cents=500), track: Tracking(status="lost")}
     )
     assert [(r.kind, r.name) for r in waiting.requests] == [("person", "refund")]
 
     answers = {
-        "Pick a remedy": Remedy(kind="refund", amount_cents=500),
+        pick: lambda prompt: Remedy(kind="refund", amount_cents=500 if prompt.endswith("o-2") else 0),
         track: Tracking(status="lost"),
         "refund": Decision(outcome="approved", approver="ann"),
     }

@@ -38,7 +38,6 @@ from mz_agents.sdk.errors import (
     EffectTimeoutError,
     EffectUndoneError,
     EffectUnknownError,
-    ModelError,
     MzAgentsError,
     OutcomeUnknownError,
     PermanentError,
@@ -86,7 +85,6 @@ __all__ = [
     # Errors
     "MzAgentsError",
     "UsageError",
-    "ModelError",
     "ToolError",
     "EffectError",
     "EffectFailedError",

@@ -3,15 +3,15 @@
 Every exception workflow code can see derives from `MzAgentsError`:
 
 - `UsageError`: the SDK was used wrongly (an undeclared column, a set in a value).
-- `ModelError`, `ToolError`: a model or tool call's recorded answer is an error.
+- `ToolError`: a tool call's recorded answer is an error.
 - `EffectError` and its subclasses: `await ctx.act(...)` did not end in
   `confirmed`.
 - `ChildFailedError`, `ChildInputMismatchError`, `ChildTimeoutError`: `await
   ctx.child(...)` did not return the child's output, or `await ctx.step(...,
   timeout=)` waited past its deadline.
 - `SignalTimeoutError`, `ToolTimeoutError`: a wait's `timeout=` passed first.
-- `StepInputChangedError`: a keyed step or model call was asked again with
-  other input.
+- `StepInputChangedError`: a keyed step or loop was reached again with other
+  input.
 - `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* tool
   and action bodies to classify their own failures.
 
@@ -31,11 +31,6 @@ class MzAgentsError(Exception):
 class UsageError(MzAgentsError):
     """Workflow code used the SDK wrongly, for example reading an undeclared column.
     Raised in a step, it fails the run like any other uncaught exception."""
-
-
-class ModelError(MzAgentsError):
-    """Raised by `await ctx.model(...)` when the recorded answer is an error, for
-    example one that did not match the output schema."""
 
 
 class ToolError(MzAgentsError):
@@ -124,10 +119,10 @@ class ChildTimeoutError(MzAgentsError, TimeoutError):
 
 class StepInputChangedError(MzAgentsError):
     """Raised by `await ctx.step(fn, ..., key=k)` when the step keyed `k` already
-    ran on other args, and by `await ctx.model(..., key=k)` when the call keyed
-    `k` was asked with another prompt. `expected` is what this run passes, `got`
-    what the recorded one ran on. A keyed step or call is fixed once it ran:
-    use a new key to ask again, or no key to make the args part of its
+    ran on other args, and by `ctx.each` or `ctx.loop` when the input, `init` or
+    an item before a sealed iteration changed. `expected` is what this run
+    passes, `got` what the recorded one ran on. A keyed step is fixed once it
+    ran: use a new key to run it again, or no key to make the args part of its
     identity."""
 
     def __init__(self, what: str, expected: object, got: object) -> None:

@@ -1,4 +1,4 @@
-"""Model and tool calls answered inside the invoke loop: a run that waits only
+"""Tool calls answered inside the invoke loop: a run that waits only
 on calls it made for the first time has them answered inline and runs again at
 once. What is recorded matches what the `open_calls` loop records, failures
 and timeouts follow the same rules, and a crash mid-call recovers through the
@@ -31,6 +31,11 @@ async def lookup(q: str) -> str:
     return q
 
 
+@tool("eager.say", version="1")
+async def say(text: str) -> str:
+    return text
+
+
 chain = Workflow("eager_chain")
 
 
@@ -41,7 +46,7 @@ async def run_chain(ctx: Ctx, inp: dict) -> dict:
         again = await ctx.tool(lookup, f"{found}!")
     except ToolError as e:
         again = f"failed: {e}"
-    reply = await ctx.model(f"say {again}")
+    reply = await ctx.tool(say, f"say {again}")
     return {"found": found, "again": again, "reply": reply}
 
 
@@ -56,19 +61,19 @@ def answer(q: str) -> str:
 
 def scripted(sim: Simulation) -> Simulation:
     sim.tool(lookup).returns(answer)
-    sim.model.on(str, lambda req: "said")
+    sim.tool(say).returns("said")
     return sim
 
 
 @pytest.fixture(scope="module")
 def eager() -> Iterator[Simulation]:
-    with Simulation(chain, tools=[lookup], time_scale=60) as s:
+    with Simulation(chain, tools=[lookup, say], time_scale=60) as s:
         yield scripted(s)
 
 
 @pytest.fixture(scope="module")
 def plain() -> Iterator[Simulation]:
-    with Simulation(chain, tools=[lookup], time_scale=60, eager_calls=0) as s:
+    with Simulation(chain, tools=[lookup, say], time_scale=60, eager_calls=0) as s:
         yield scripted(s)
 
 
@@ -88,13 +93,15 @@ def answered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def ledger(sim: Simulation, case_id: str) -> tuple[list[tuple], list[tuple]]:
-    """The case's requests, `(fingerprint, kind, request)`, and their results, `(fingerprint, result, error,
-    expires after ms)`, in a form two Simulations can compare."""
+    """The case's requests, `(fingerprint, kind, request)`, and their distinct results, `(fingerprint, result,
+    error, expires after ms)`, in a form two Simulations can compare. An error result is re-asked each time it
+    expires, so how often it repeats depends on wall time and is left out."""
     requests = sim._query(
         "SELECT fingerprint, kind, request FROM requests WHERE request ->> 'case' = %s ORDER BY fingerprint", [case_id]
     )
     results = sim._query(
-        "SELECT r.fingerprint, r.result, r.error, r.expires_at::text::bigint - r.at::text::bigint FROM results r "
+        "SELECT DISTINCT r.fingerprint, r.result, r.error, r.expires_at::text::bigint - r.at::text::bigint "
+        "FROM results r "
         "WHERE r.fingerprint IN (SELECT fingerprint FROM requests WHERE request ->> 'case' = %s) "
         "ORDER BY r.fingerprint",
         [case_id],
@@ -105,7 +112,7 @@ def ledger(sim: Simulation, case_id: str) -> tuple[list[tuple], list[tuple]]:
 def test_inline_calls_are_recorded_as_open_calls_records_them(
     eager: Simulation, plain: Simulation, answered: list[str]
 ) -> None:
-    """Both tool calls and the model call of a case are answered inline, and
+    """All three tool calls of a case are answered inline, and
     the requests, results and output match a runtime that answers every call
     through `open_calls`."""
     for sim in (eager, plain):
@@ -116,7 +123,7 @@ def test_inline_calls_are_recorded_as_open_calls_records_them(
         }
     assert ledger(eager, "same") == ledger(plain, "same")
     requests, results = ledger(eager, "same")
-    assert sorted(kind for _, kind, _ in requests) == ["model", "tool", "tool"]
+    assert sorted(kind for _, kind, _ in requests) == ["tool", "tool", "tool"]
     assert len(results) == 3
     inline = [name for name in answered if name.startswith("inline:")]
     assert sorted(inline) == sorted(f"inline:{fp}" for fp, _, _ in requests)

@@ -13,7 +13,7 @@ from datetime import timedelta
 @wf.step
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     rules = ctx.get(policy)
-    remedy = await ctx.model(decide_prompt(ev.intent, ev.tracking), output=Remedy)
+    remedy = await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking))
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         decision = await ctx.approval(
             "refund",

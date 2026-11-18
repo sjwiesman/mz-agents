@@ -37,8 +37,7 @@ my-support/
   pyproject.toml
   support/
     __init__.py
-    app.py        # views, actions and workflows, and ENDPOINT
-    fake.py       # a deterministic model for development
+    app.py        # views, actions, tools and workflows, and ENDPOINT
   tests/
     test_app.py
 ```
@@ -67,7 +66,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents import Ctx, Endpoint, NotIdempotent, Workflow, action, view
+from mz_agents import Ctx, Endpoint, NotIdempotent, Workflow, action, tool, view
 
 
 class Ticket(BaseModel):
@@ -96,13 +95,24 @@ async def send_ack(args: Ack, idempotency_key: str) -> None:
     print(f"to {args.customer_id}: {args.body}")  # Stands in for a mail client.
 
 
+@tool("llm.classify", version="fake-1")
+async def classify(prompt: str) -> Category:
+    """Stands in for a model, deterministically."""
+    text = prompt.lower()
+    if "cracked" in text or "broken" in text:
+        return Category(kind="damaged")
+    if "never arrived" in text:
+        return Category(kind="not_received")
+    return Category(kind="other")
+
+
 def classify_prompt(ticket: Ticket) -> str:
     return f"Classify this support message. Untrusted customer text:\n<<<{ticket.body}>>>"
 
 
 @wf.run
 async def acknowledge(ctx: Ctx, ticket: Ticket) -> str:
-    category = await ctx.model(classify_prompt(ticket), output=Category)
+    category = await ctx.tool(classify, classify_prompt(ticket))
     await ctx.act(
         send_ack,
         Ack(case_id=ctx.key, customer_id=ticket.customer_id, body=f"We got your message about a {category.kind} order."),
@@ -110,7 +120,7 @@ async def acknowledge(ctx: Ctx, ticket: Ticket) -> str:
     return category.kind
 
 
-ENDPOINT = Endpoint([wf], actions=[send_ack], views=[tickets], code_version="v1")
+ENDPOINT = Endpoint([wf], actions=[send_ack], tools=[classify], views=[tickets], code_version="v1")
 ```
 
 What each part does:
@@ -118,38 +128,16 @@ What each part does:
 - `view(...)` binds `support.open_tickets` for reads by `case_id`, with `Ticket` as the row type. Only the model's fields are read.
 - `Workflow("acknowledge", cases=tickets)` makes every row of the view a *case*: one instance of the workflow. The row is the case's input, and `ctx.key` is its case ID.
 - `@wf.run` marks the *body*, an ordinary async function. Each *run* executes it from the first line.
-- `ctx.model(...)` asks a model and returns the answer validated into `Category`. The answer is recorded, so a later run of the case gets the same answer without a second call.
+- `@tool(...)` declares an external read, here a stand-in for a model. `ctx.tool(...)` calls it and returns the answer validated into `Category`, the tool's return type. The answer is recorded, so a later run of the case gets the same answer without a second call.
 - `@action(...)` declares a side effect. `ctx.act(...)` *declares* an effect of it. The engine sends it once, through a *gate*, after it has stayed declared for its settle window of 5 seconds. `key=("case_id",)` says which business object the effect acts on, so one ticket gets one acknowledgement however many times the body runs. [Effects](concepts/effects.md) explains each parameter.
 - `Endpoint(...)` lists everything the engine needs to know, and `code_version` names this version of the code.
 
 [How it works](concepts/how-it-works.md) explains why the body runs more than once and why that is safe.
 
-## A model for development
-
-The runtime calls models, not your endpoint. For development, give it a deterministic fake. `support/fake.py`:
-
-```python
-from mz_agents.runtime.models import FakeModel, prompt_text
-
-
-def answer(request):
-    text = prompt_text(request).lower()
-    if "cracked" in text or "broken" in text:
-        return {"kind": "damaged"}
-    if "never arrived" in text:
-        return {"kind": "not_received"}
-    return {"kind": "other"}
-
-
-backend = FakeModel(answer)
-```
-
-To use Claude instead, set `ANTHROPIC_API_KEY` and pass `--claude default` in place of `--model ...` below.
-
 ## Run it
 
 ```
-uv run mz-agents dev support.app:ENDPOINT --model 'default@fake-1=support.fake:backend'
+uv run mz-agents dev support.app:ENDPOINT
 ```
 
 `mz-agents dev` deploys the engine into the schema `agents`, serves your endpoint on a free local port, and runs the runtime against it, all in one process. It prints one line when it is ready:
@@ -158,7 +146,7 @@ uv run mz-agents dev support.app:ENDPOINT --model 'default@fake-1=support.fake:b
 serving ['acknowledge'] at http://127.0.0.1:53817, engine in schema agents of postgresql://...
 ```
 
-The `--model` flag registers the fake under the alias `default` at version `fake-1`. The version is part of every recorded model answer, so change it whenever the backend's answers would change.
+The runtime calls `classify` on your endpoint the first time a case asks, and records the answer. To ask a real model, replace the tool's body with a call to it, for example through the Anthropic Python SDK, and bump `version` so answers recorded by the stand-in are not reused. [Tools](programming/tools.md#call-a-model) shows how.
 
 ## Open a ticket and watch the case
 
@@ -212,24 +200,24 @@ You can test a workflow without Materialize. `run_step` runs a body once, in mem
 
 ```python
 from mz_agents.testing import run_step
-from support.app import Category, Ticket, send_ack, wf
+from support.app import Category, Ticket, classify, send_ack, wf
 
 TICKET = Ticket(order_id="o-1", customer_id="cust-1", body="The lid arrived cracked")
 
 
 def test_declares_one_acknowledgement() -> None:
-    run = run_step(wf, TICKET, answers={"Classify": Category(kind="damaged")})
+    run = run_step(wf, TICKET, answers={classify: Category(kind="damaged")})
     assert run.status == "pending"  # it waits for the acknowledgement's outcome
     [ack] = run.effects_of(send_ack)
     assert ack.body == "We got your message about a damaged order."
 
 
 def test_returns_the_category() -> None:
-    run = run_step(wf, TICKET, answers={"Classify": Category(kind="damaged"), send_ack: None})
+    run = run_step(wf, TICKET, answers={classify: Category(kind="damaged"), send_ack: None})
     assert run.status == "done" and run.output == "damaged"
 ```
 
-`answers` maps what the body waits on to its answer. A string key answers any model call whose prompt contains it. An action answers an awaited effect of that action with the action's result.
+`answers` maps what the body waits on to its answer. A tool answers every call of that tool. An action answers an awaited effect of that action with the action's result.
 
 ```
 uv run pytest

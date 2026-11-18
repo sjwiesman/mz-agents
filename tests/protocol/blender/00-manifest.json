@@ -27,7 +27,10 @@
             "email.send"
           ],
           "tools": [
-            "carrier.track"
+            "carrier.track",
+            "llm.classify",
+            "llm.decide",
+            "llm.reply"
           ]
         }
       }
@@ -169,6 +172,101 @@
         "retry": {
           "max_attempts": 3,
           "backoff_ms": 1000
+        }
+      },
+      {
+        "name": "llm.classify",
+        "version": "fake-1",
+        "args_schema": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "result_schema": {
+          "properties": {
+            "kind": {
+              "enum": [
+                "not_received",
+                "damaged",
+                "refund_request",
+                "other"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "claims": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Claims",
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "claims"
+          ],
+          "title": "Intent",
+          "type": "object"
+        }
+      },
+      {
+        "name": "llm.decide",
+        "version": "fake-1",
+        "args_schema": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "result_schema": {
+          "properties": {
+            "kind": {
+              "enum": [
+                "refund",
+                "reship",
+                "reply_only",
+                "escalate"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "amount_cents": {
+              "title": "Amount Cents",
+              "type": "integer"
+            },
+            "rationale": {
+              "title": "Rationale",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "amount_cents",
+            "rationale"
+          ],
+          "title": "Remedy",
+          "type": "object"
+        }
+      },
+      {
+        "name": "llm.reply",
+        "version": "fake-1",
+        "args_schema": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "result_schema": {
+          "type": "string"
         }
       }
     ]

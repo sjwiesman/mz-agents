@@ -41,14 +41,13 @@ from mz_agents.protocol.keys import (
     result_key,
     row_key,
 )
-from mz_agents.sdk.ctx import model_request
+from mz_agents.sdk.declarations import Tool
 from tests.sdk import blender_app as app
 
 OUT = Path(__file__).parent / "blender"
 
 WF = "order_exception"
 CODE_VERSION = app.CODE_VERSION
-MODELS = {"default": "fake-1"}
 T0 = 1793905200000
 HOUR = 3_600_000
 
@@ -56,6 +55,11 @@ TICKETS = "support.open_tickets"
 ORDERS = "support.orders"
 PAYMENTS = "payments.payment_state"
 POLICY = "support.refund_policy"
+
+
+def _call(tool: Tool, *args: Any) -> ToolCallRequest:
+    """The request `ctx.tool(tool, *args)` makes."""
+    return ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=list(args))
 
 
 def _iid(name: str) -> str:
@@ -87,10 +91,10 @@ POLICY_LIMIT = row_key(POLICY, None, "auto_limit_cents")
 
 INTENT = {"kind": "damaged", "claims": ["arrived broken"]}
 TICKET = app.Ticket(order_id="o-3", customer_id="cust-9", channel="email", body="My blender arrived broken")
-CLASSIFY = model_request(app.classify_prompt(TICKET), output=app.Intent, model_version=MODELS["default"])
+CLASSIFY = _call(app.classify, app.classify_prompt(TICKET))
 CLASSIFY_FP = call_fingerprint(WF, CASE, CLASSIFY)
 
-DECIDE = model_request(app.decide_prompt(app.Intent(**INTENT)), output=app.Remedy, model_version=MODELS["default"])
+DECIDE = _call(app.decide, app.decide_prompt(app.Intent(**INTENT)))
 DECIDE_FP = call_fingerprint(WF, CASE, DECIDE)
 REMEDY = {"kind": "refund", "amount_cents": 30000, "rationale": "damaged on arrival"}
 
@@ -100,7 +104,7 @@ APPROVAL_RACE = race_key(WF, CASE, "refund")
 
 REPLY_REMEDY = {"kind": "reply_only", "amount_cents": 0, "rationale": "a chargeback is in progress"}
 
-BODY = model_request(app.reply_prompt("email", "a chargeback is in progress"), model_version=MODELS["default"])
+BODY = _call(app.write_reply, app.reply_prompt("email", "a chargeback is in progress"))
 BODY_FP = call_fingerprint(WF, CASE, BODY)
 EMAIL_TEXT = "We can't issue a refund while a chargeback is open with your bank."
 
@@ -136,7 +140,6 @@ def _invoke(
         read_at=read_at,
         snapshot=Snapshot(values=values, absent=absent or []),
         timers=timers or {},
-        models=MODELS,
     )
     return name, {"kind": "invoke", "description": description, "request": request, "response": response}
 
@@ -192,7 +195,7 @@ def build() -> dict[str, dict]:
                 protocol=1,
                 status="pending",
                 reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
-                calls=[Call(fingerprint=CLASSIFY_FP, kind="model", request=CLASSIFY)],
+                calls=[Call(fingerprint=CLASSIFY_FP, kind="tool", request=CLASSIFY)],
                 suspended_on=[result_key(CLASSIFY_FP)],
             ),
         )
@@ -222,7 +225,7 @@ def build() -> dict[str, dict]:
                 protocol=1,
                 status="pending",
                 reads=_reads(*before_decide, result_key(DECIDE_FP)),
-                calls=[Call(fingerprint=DECIDE_FP, kind="model", request=DECIDE)],
+                calls=[Call(fingerprint=DECIDE_FP, kind="tool", request=DECIDE)],
                 logs=[TRIAGED],
                 suspended_on=[result_key(DECIDE_FP)],
             ),
@@ -275,7 +278,7 @@ def build() -> dict[str, dict]:
                 protocol=1,
                 status="pending",
                 reads=_reads(*before_decide, result_key(DECIDE_FP), result_key(BODY_FP)),
-                calls=[Call(fingerprint=BODY_FP, kind="model", request=BODY)],
+                calls=[Call(fingerprint=BODY_FP, kind="tool", request=BODY)],
                 logs=[TRIAGED],
                 suspended_on=[result_key(BODY_FP)],
             ),
@@ -389,16 +392,8 @@ def build() -> dict[str, dict]:
     refund_key = effect_key(["order_id"], refund_args)
     refund_id = effect_id("payments.refund", refund_key, refund_args)
     small_intent = {"kind": "damaged", "claims": ["lid cracked"]}
-    small_classify_fp = call_fingerprint(
-        WF, small, model_request(app.classify_prompt(small_ticket), output=app.Intent, model_version=MODELS["default"])
-    )
-    small_decide_fp = call_fingerprint(
-        WF,
-        small,
-        model_request(
-            app.decide_prompt(app.Intent(**small_intent)), output=app.Remedy, model_version=MODELS["default"]
-        ),
-    )
+    small_classify_fp = call_fingerprint(WF, small, _call(app.classify, app.classify_prompt(small_ticket)))
+    small_decide_fp = call_fingerprint(WF, small, _call(app.decide, app.decide_prompt(app.Intent(**small_intent))))
     small_values = {
         **_case_row(small, "o-4", small_ticket.body),
         row_key(ORDERS, "o-4", "total_cents"): 9000,

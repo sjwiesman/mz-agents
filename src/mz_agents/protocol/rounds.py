@@ -37,7 +37,6 @@ async def invoke_rounds(
     values: Mapping[str, Any] = {},
     absent: Iterable[str] = (),
     timers: Mapping[str, int] = {},
-    models: Mapping[str, str] = {},
     max_rounds: int = 16,
 ) -> tuple[InvokeRequest, InvokeResponse]:
     """Invokes one case until it answers with something other than `needs`, and returns the last request
@@ -59,7 +58,6 @@ async def invoke_rounds(
             read_at=read_at,
             snapshot=Snapshot(values=known, absent=sorted(gone)),
             timers=dict(timers),
-            models=dict(models),
         )
         res: InvokeResponse = await _maybe(invoke(req))
         if res.status != "needs":

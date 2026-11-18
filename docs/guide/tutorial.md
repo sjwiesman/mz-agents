@@ -22,33 +22,12 @@ SQL
 
 `payments.payment_state` stands for a table another team owns. In production it would be replicated into Materialize from the payments team's Postgres. Refunds up to $200 (20000 cents) need no approval.
 
-Replace `support/fake.py` with a fake model that understands every prompt this tutorial uses:
-
-```python
-import re
-
-from mz_agents.runtime.models import FakeModel, prompt_text
-
-
-def answer(request):
-    text = prompt_text(request)
-    if text.startswith("Pick a remedy"):
-        amount = re.search(r"refund \$(\d+)", text)
-        if amount:
-            return {"kind": "refund", "amount_cents": int(amount.group(1)) * 100, "rationale": "damaged on arrival"}
-        return {"kind": "reply_only", "rationale": "nothing to refund"}
-    if text.startswith("Review this reply"):
-        return {"ok": True}
-    return "We are sorry about your order. " + text.split("why=", 1)[-1].split(" fix=", 1)[0]
-
-
-backend = FakeModel(answer)
-```
+The workflow asks a model through tools. In this tutorial each tool's body is a deterministic stand-in, so every stage runs without credentials. [Tools](programming/tools.md#call-a-model) shows how to put a real model behind a tool.
 
 Run every stage with the same command, and restart it after each change to `support/app.py`:
 
 ```
-uv run mz-agents dev support.app:ENDPOINT --model 'default@fake-1=support.fake:backend'
+uv run mz-agents dev support.app:ENDPOINT
 ```
 
 A small helper for the second terminal opens a ticket for an order of a given size:
@@ -66,12 +45,13 @@ ticket() {  # ticket CASE ORDER TOTAL_CENTS "MESSAGE"
 Start with the declarations and a body that decides on a remedy. `support/app.py`:
 
 ```python
+import re
 from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents import Ctx, Endpoint, Workflow, view
+from mz_agents import Ctx, Endpoint, Workflow, tool, view
 
 
 class Ticket(BaseModel):
@@ -106,6 +86,15 @@ policy = view("support.refund_policy", key=None, row=Policy)  # a relation of on
 wf = Workflow("order_exception", cases=tickets)
 
 
+@tool("llm.decide", version="fake-1")
+async def decide(prompt: str) -> Remedy:
+    """Stands in for a model: refunds the amount the customer names."""
+    amount = re.search(r"refund \$(\d+)", prompt)
+    if amount:
+        return Remedy(kind="refund", amount_cents=int(amount.group(1)) * 100, rationale="damaged on arrival")
+    return Remedy(kind="reply_only", rationale="nothing to refund")
+
+
 def decide_prompt(ticket: Ticket, order: Order) -> str:
     return (
         "Pick a remedy: refund (with amount_cents), reply_only or escalate.\n"
@@ -119,13 +108,13 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     if ctx.get(payments, ticket.order_id).open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     order = ctx.get(orders, ticket.order_id)
-    remedy = await ctx.model(decide_prompt(ticket, order), output=Remedy)
+    remedy = await ctx.tool(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
     return remedy
 
 
-ENDPOINT = Endpoint([wf], views=[tickets, orders, payments, policy], code_version="v1")
+ENDPOINT = Endpoint([wf], tools=[decide], views=[tickets, orders, payments, policy], code_version="v1")
 ```
 
 Two ways to read a row:
@@ -144,9 +133,9 @@ ticket case-1 o-1 9000 'The lid arrived cracked, refund $40'
 psql "$MZ_URL" -c "SELECT case_id, status, output FROM agents.case_results"
 ```
 
-The case is `done`, with a `refund` remedy for 4000 cents. Behind that result are two runs. The first run read the chargeback flag and the order, asked the model, and stopped there, because the answer did not exist yet. The runtime asked the model and recorded the answer. The second run executed the body from the top again, found the answer, and returned. A run never resumes in the middle. It always starts at the first line, and anything already answered is read back. [Runs and reads](concepts/runs-and-reads.md) explains this.
+The case is `done`, with a `refund` remedy for 4000 cents. Behind that result are two runs. The first run read the chargeback flag and the order, called `decide`, and stopped there, because the answer did not exist yet. The runtime called the tool on your endpoint and recorded the answer. The second run executed the body from the top again, found the answer, and returned. A run never resumes in the middle. It always starts at the first line, and anything already answered is read back. [Runs and reads](concepts/runs-and-reads.md) explains this.
 
-The prompt is the identity of the model call. A later run that builds the same prompt gets the recorded answer, and one that builds a different prompt asks again. Put in a prompt only what the answer should depend on.
+A tool call is identified by the tool, its version and its arguments. A later run that builds the same prompt gets the recorded answer, and one that builds a different prompt asks again. Put in a prompt only what the answer should depend on, and bump the tool's `version` when the model behind it changes.
 
 ## Stage 2: wait for a person's approval
 
@@ -281,7 +270,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
                                   customer_id=ticket.customer_id, body=CHARGEBACK_NOTICE))
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     order = ctx.get(orders, ticket.order_id)
-    remedy = await ctx.model(decide_prompt(ticket, order), output=Remedy)
+    remedy = await ctx.tool(decide, decide_prompt(ticket, order))
     # ... the guard and the approval of stage 2 ...
 
     if remedy.kind == "refund":
@@ -297,6 +286,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse, send_email],
+    tools=[decide],
     views=[tickets, orders, payments, policy],
     code_version="v1",
 )
@@ -373,7 +363,7 @@ A *step* is a region of the body whose result is fixed once it returns. Move the
 @wf.step
 async def choose(ctx: Ctx, ticket: Ticket) -> Remedy:
     order = ctx.get(orders, ticket.order_id)
-    remedy = await ctx.model(decide_prompt(ticket, order), output=Remedy)
+    remedy = await ctx.tool(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
     if remedy.kind == "refund" and remedy.amount_cents > ctx.get(policy).auto_limit_cents:
@@ -395,7 +385,7 @@ A step is also where to read a field that your own effect changes. If the decisi
 
 ### Draft the reply with a loop
 
-Replace the fixed reply text with a model draft, checked by a second model call, with up to three tries. Add two models and two prompts:
+Replace the fixed reply text with a model draft, checked by a second model call, with up to three tries. Add two tools and two prompts, and add the tools to `Endpoint(tools=[decide, write_reply, review])`:
 
 ```python
 class Review(BaseModel):
@@ -406,6 +396,16 @@ class Review(BaseModel):
 class Draft(BaseModel):
     text: str = ""
     feedback: str = ""
+
+
+@tool("llm.write_reply", version="fake-1")
+async def write_reply(prompt: str) -> str:
+    return "We are sorry about your order. " + prompt.split("why=", 1)[-1].split(" fix=", 1)[0]
+
+
+@tool("llm.review", version="fake-1")
+async def review(prompt: str) -> Review:
+    return Review(ok=True)
 
 
 def reply_prompt(remedy: Remedy, feedback: str) -> str:
@@ -421,10 +421,10 @@ and replace the resolution mail at the end of the body:
 ```python
     drafts = ctx.loop("reply", init=Draft())
     async for it in drafts:
-        text = await ctx.model(reply_prompt(remedy, it.state.feedback))
-        review = await ctx.model(review_prompt(text), output=Review)
-        it.state = Draft(text=text, feedback=review.problem)
-        if review.ok or it.index == 2:
+        text = await ctx.tool(write_reply, reply_prompt(remedy, it.state.feedback))
+        verdict = await ctx.tool(review, review_prompt(text))
+        it.state = Draft(text=text, feedback=verdict.problem)
+        if verdict.ok or it.index == 2:
             it.stop()
 
     await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution",
@@ -434,7 +434,7 @@ and replace the resolution mail at the end of the body:
 
 `ctx.loop(name, init=)` runs iterations until one calls `it.stop()`. Each iteration sees the state the previous one left in `it.state`, and `drafts.state` holds the final state once the loop ends. Each iteration is sealed when it ends, like a step, so a later run starts after the newest sealed iteration instead of replaying the whole loop. Use `ctx.each(name, items, init=)` to loop over a known list.
 
-Every awaited answer costs at least one run of the body, so a loop with many fast turns is slow. Loops suit a few model calls per case, not a chat with dozens of tool turns. [Programming](programming/index.md) covers steps and loops in full.
+Every awaited answer costs at least one run of the body, so a loop with many fast turns is slow. Loops suit a few tool calls per case, not a chat with dozens of tool turns. [Programming](programming/index.md) covers steps and loops in full.
 
 ## Stage 6: timers
 
@@ -476,7 +476,7 @@ Timers are rows that appear at their deadline in the database's own clock. No sc
 
 ## Stage 7: test the chargeback interleaving
 
-The interesting behavior of this workflow depends on when a change arrives. `Simulation` tests that against the real engine and runtime. It creates a scratch database on your Materialize, serves your workflow in-process, scripts the models and actions, and compresses time: every duration the SDK uses is divided by `time_scale`, 600 by default, so a 30 second settle window takes 0.05 seconds.
+The interesting behavior of this workflow depends on when a change arrives. `Simulation` tests that against the real engine and runtime. It creates a scratch database on your Materialize, serves your workflow in-process, scripts the tools and actions, and compresses time: every duration the SDK uses is divided by `time_scale`, 600 by default, so a 30 second settle window takes 0.05 seconds.
 
 `tests/test_chargeback.py`:
 
@@ -487,24 +487,26 @@ from datetime import timedelta
 
 import pytest
 
-from mz_agents.runtime.models import prompt_text
 from mz_agents.testing import Simulation
-from support.app import Remedy, Review, orders, payments, policy, refund, reverse, send_email, wf
+from support.app import (
+    Remedy, Review, decide, orders, payments, policy, refund, reverse, review, send_email, wf, write_reply,
+)
 
 SETTLE = timedelta(minutes=1)  # longer than every settle window
 
 
 @pytest.fixture
 def sim() -> Iterator[Simulation]:
-    with Simulation(wf, actions=[refund, reverse, send_email], views=[orders, payments, policy]) as sim:
+    with Simulation(wf, actions=[refund, reverse, send_email], tools=[decide, write_reply, review],
+                    views=[orders, payments, policy]) as sim:
         sim.table(policy).insert({"auto_limit_cents": 20000})
-        sim.model.on(Remedy, lambda req: Remedy(
+        sim.tool(decide).returns(lambda prompt: Remedy(
             kind="refund",
-            amount_cents=int(re.search(r"refund \$(\d+)", prompt_text(req)).group(1)) * 100,
+            amount_cents=int(re.search(r"refund \$(\d+)", prompt).group(1)) * 100,
             rationale="damaged on arrival",
         ))
-        sim.model.on(str, "We are sorry about your order.")
-        sim.model.on(Review, Review(ok=True))
+        sim.tool(write_reply).returns("We are sorry about your order.")
+        sim.tool(review).returns(Review(ok=True))
         yield sim
 
 
@@ -559,7 +561,7 @@ def test_a_chargeback_after_the_refund_reverses_it_once(sim: Simulation) -> None
 What the tools do:
 
 - `sim.table(view)` and `sim.cases(wf)` insert, update and delete rows of the world, as another team's system would.
-- `sim.model.on(OutputType, answer)` scripts every model call whose `output=` is that type. Use `str` for text calls.
+- `sim.tool(tool)` scripts a tool's body. `.returns(value)` answers every call with `value`, or with `value(*args)` if it is callable. `.raises(error)` makes the calls fail, and `.calls()` lists the args of every call that reached the body.
 - `sim.action(action)` scripts an action and records what the target received. `.applied()` lists what a deduplicating target did, once per idempotency key. `.fails()` and `.unknown()` script refusals and lost answers.
 - `sim.settle()` waits until the runtime has nothing left to do. Effects in their settle window and timers not yet due wait for `sim.advance(by)`, which lets `by` pass on the compressed clock and then settles.
 - `sim.approvals(queue)` and `sim.respond(request, outcome)` act as the reviewer.
@@ -578,7 +580,7 @@ Each test creates and drops its own database. For fast tests of the body's logic
 @wf.step
 async def choose(ctx: Ctx, ticket: Ticket) -> Remedy:
     order = ctx.get(orders, ticket.order_id)
-    remedy = await ctx.model(decide_prompt(ticket, order), output=Remedy)
+    remedy = await ctx.tool(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
     if remedy.kind == "refund" and remedy.amount_cents > ctx.get(policy).auto_limit_cents:
@@ -607,10 +609,10 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
     drafts = ctx.loop("reply", init=Draft())
     async for it in drafts:
-        text = await ctx.model(reply_prompt(remedy, it.state.feedback))
-        review = await ctx.model(review_prompt(text), output=Review)
-        it.state = Draft(text=text, feedback=review.problem)
-        if review.ok or it.index == 2:
+        text = await ctx.tool(write_reply, reply_prompt(remedy, it.state.feedback))
+        verdict = await ctx.tool(review, review_prompt(text))
+        it.state = Draft(text=text, feedback=verdict.problem)
+        if verdict.ok or it.index == 2:
             it.stop()
 
     await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution",

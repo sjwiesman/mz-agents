@@ -18,16 +18,11 @@ from pydantic import BaseModel
 
 from mz_agents.sdk import Ctx, EffectFailedError, Endpoint, Workflow
 from support.common import (
-    Order, Payment, Refund, Ticket, orders, outcome_mail, payments, policy,
+    Order, Payment, Refund, Ticket, decide, orders, outcome_mail, payments, policy,
     refund, reverse_refund, send_mail, tickets,
 )
 
 CHARGEBACK_WINDOW = timedelta(days=120)
-
-
-class Remedy(BaseModel):
-    kind: Literal["refund", "reply_only"]
-    amount_cents: int = 0
 
 
 class Choice(BaseModel):
@@ -50,7 +45,7 @@ wf = Workflow("refund_ticket", cases=tickets)
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order = ctx.get(orders, t.order_id)
     paid = ctx.get(payments, t.order_id, fields=("refunded_cents",))
-    remedy = await ctx.model(remedy_prompt(t, order, paid), output=Remedy)
+    remedy = await ctx.tool(decide, remedy_prompt(t, order, paid))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents - paid.refunded_cents:
         return Choice(kind="reply_only")
     if remedy.amount_cents > ctx.get(policy).auto_limit_cents:
@@ -88,6 +83,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
+    tools=[decide],
     views=[tickets, orders, payments, policy],
     code_version="refunds-1",
 )

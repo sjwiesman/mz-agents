@@ -14,7 +14,6 @@ Nothing is written.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -58,8 +57,9 @@ class CaseDiff:
     `undo=`, which an `undo:<action>` case would compensate, and `committed_effects_revisited` the confirmed
     ones without an undo that the workflow's `@wf.revisit` handler would receive. `children_started` and
     `children_withdrawn` name the child cases, by `<workflow>/<case>`, the new code declares that the
-    case does not, and the other way round. `conflicts` are declared
-    effects whose business key another effect holds. `sealed_steps_kept` are the sealed steps and
+    case does not, and the other way round. `conflicts` are declared effects whose business key another
+    effect holds. `calls_reasked` are tool calls, by fingerprint, the new code makes that the case has not
+    made, each of which runs its tool. `sealed_steps_kept` are the sealed steps and
     iterations the new code reaches, as `<workflow>/<case>/<scope>`, which keep their result. `failed` names
     each case that the new code fails, with its error."""
 
@@ -72,7 +72,7 @@ class CaseDiff:
     effects_withdrawn: list[str] = field(default_factory=list)
     committed_effects_undone: list[str] = field(default_factory=list)
     committed_effects_revisited: list[str] = field(default_factory=list)
-    model_calls_reasked: list[str] = field(default_factory=list)
+    calls_reasked: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     sealed_steps_kept: list[str] = field(default_factory=list)
     children_started: list[str] = field(default_factory=list)
@@ -94,7 +94,7 @@ class RolloutPlan:
     requests_withdrawn: int = 0
     requests_asked: int = 0
     effects_declared: int = 0
-    model_calls_reasked: int = 0
+    calls_reasked: int = 0
     committed_effects_undone: int = 0
     committed_effects_revisited: int = 0
     conflicts: int = 0
@@ -109,7 +109,7 @@ class RolloutPlan:
             (self.requests_withdrawn, "requests withdrawn"),
             (self.requests_asked, "requests asked"),
             (self.effects_declared, "effects declared"),
-            (self.model_calls_reasked, "model calls asked again"),
+            (self.calls_reasked, "tool calls asked again"),
             (self.committed_effects_undone, "committed effects undone"),
             (self.committed_effects_revisited, "committed effects sent to revisit"),
             (self.conflicts, "conflicts"),
@@ -130,7 +130,7 @@ class RolloutPlan:
         self.requests_withdrawn += len(d.requests_withdrawn)
         self.requests_asked += len(d.requests_asked)
         self.effects_declared += len(d.effects_declared)
-        self.model_calls_reasked += len(d.model_calls_reasked)
+        self.calls_reasked += len(d.calls_reasked)
         self.committed_effects_undone += len(d.committed_effects_undone)
         self.committed_effects_revisited += len(d.committed_effects_revisited)
         self.conflicts += len(d.conflicts)
@@ -164,11 +164,9 @@ class _Planner:
         endpoint: EndpointClient,
         workflow: str,
         to: str,
-        models: Mapping[str, str] | None,
     ) -> None:
         self.conn, self.endpoint, self.workflow, self.to = conn, endpoint, workflow, to
         self.manifest: Manifest = endpoint.manifest  # type: ignore[assignment]
-        self.models = dict(models) if models is not None else None
         self.cells: dict[str, _Cell] = {}
         self.kinds: dict[str, str] = {}
 
@@ -184,14 +182,6 @@ class _Planner:
 
     async def _load(self) -> None:
         wf = self.workflow
-        if self.models is None:
-            self.models = dict(
-                await self.rows(
-                    "SELECT DISTINCT ON (request ->> 'model') request ->> 'model', request ->> 'model_version' "
-                    "FROM requests WHERE kind = 'model' ORDER BY request ->> 'model', at DESC",
-                    [],
-                )
-            )
         for case, run_id, read_at in await self.rows(
             "SELECT case_id, run_id, read_at::text FROM latest WHERE workflow = %s", [wf]
         ):
@@ -261,7 +251,6 @@ class _Planner:
             values=values,
             absent=absent,
             timers=cell.timers,
-            models=self.models or {},
             max_rounds=MAX_ROUNDS,
         )
         problems = verify_invoke(self.manifest, req, res)
@@ -319,9 +308,7 @@ class _Planner:
         asking = {a.fingerprint for a in res.approvals}
         d.requests_withdrawn += sorted(asked_before - asking)
         d.requests_asked += sorted(asking - asked_before)
-        d.model_calls_reasked += sorted(
-            c.fingerprint for c in res.calls if c.kind == "model" and c.fingerprint not in self.kinds
-        )
+        d.calls_reasked += sorted(c.fingerprint for c in res.calls if c.fingerprint not in self.kinds)
         d.effects_declared += declared
         d.effects_withdrawn += withdrawn
         if declared:
@@ -433,11 +420,9 @@ async def plan_rollout(
     *,
     canary_percent: int = 0,
     drain: bool = False,
-    models: Mapping[str, str] | None = None,
 ) -> RolloutPlan:
     """Previews moving `workflow`'s open cases to `to`, served by `endpoint`, without writing anything.
-    `canary_percent` and `drain` are those of the rollout row the plan previews. `models` maps each model
-    alias to the version the runtime runs, by default the version of each alias's newest recorded call.
+    `canary_percent` and `drain` are those of the rollout row the plan previews.
 
     Raises ValueError when `endpoint` does not serve `workflow` at `to`, or is None while some case would
     move, and lets endpoint and database errors propagate."""
@@ -452,7 +437,7 @@ async def plan_rollout(
             f"to preview them, or force=True"
         )
     await _ready(endpoint, workflow, to)
-    planner = _Planner(conn, endpoint, workflow, to, models)
+    planner = _Planner(conn, endpoint, workflow, to)
     await planner.load()
     for case_id in roots:
         d = CaseDiff(workflow=workflow, case_id=case_id)
@@ -470,7 +455,6 @@ async def apply_rollout(
     canary_percent: int = 0,
     drain: bool = False,
     force: bool = False,
-    models: Mapping[str, str] | None = None,
 ) -> RolloutPlan | None:
     """Writes the rollout row that moves `workflow` to `to`: every case, or with `canary_percent` that
     percent of cases chosen by case ID while the rest keep the current live version. With `drain`, cases
@@ -481,9 +465,7 @@ async def apply_rollout(
     _check_percent(canary_percent)
     plan = None
     if not force:
-        plan = await plan_rollout(
-            conn, endpoint, workflow, to, canary_percent=canary_percent, drain=drain, models=models
-        )
+        plan = await plan_rollout(conn, endpoint, workflow, to, canary_percent=canary_percent, drain=drain)
         if plan.refused:
             raise RolloutRefused(plan)
     live, canary = to, None

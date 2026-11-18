@@ -47,7 +47,6 @@ Imports the `Endpoint` object `ENDPOINT` from `module` (with the working directo
 
 ```
 mz-agents run [--url URL] [--schema agents] --endpoint URL [--endpoint URL]...
-              [--model ALIAS@VERSION=module:attr]... [--claude ALIAS[=MODEL[@EFFORT]]]...
               [--deploy] [--concurrency 16] [--log-level info]
 ```
 
@@ -56,8 +55,6 @@ Runs the runtime until it is stopped or a loop fails. Run exactly one per engine
 | Option | Meaning |
 |---|---|
 | `--endpoint URL` | An endpoint to serve. Repeat it for each code version and each endpoint. Required. |
-| `--model ALIAS@VERSION=module:attr` | A model backend: an object with `async complete(request)`, or a class or factory that makes one. |
-| `--claude ALIAS[=MODEL[@EFFORT]]` | A Claude backend. `MODEL` defaults to `claude-opus-5-5` and `EFFORT` to `medium`. Credentials come from the environment. |
 | `--deploy` | Deploy the engine from the endpoints' manifests before starting. |
 | `--concurrency N` | Handlers in flight per loop. |
 | `--log-level LEVEL` | Python log level. |
@@ -67,14 +64,13 @@ Other settings need a [`RuntimeConfig`](setup.md#runtime-settings).
 ## mz-agents dev
 
 ```
-mz-agents dev module:ENDPOINT [--url URL] [--schema agents] [--port 0]
-              [--model ...]... [--claude ...]... [--log-level warning]
+mz-agents dev module:ENDPOINT [--url URL] [--schema agents] [--port 0] [--log-level warning]
 ```
 
 For development. Deploys the engine, serves the endpoint on a local port (a free one by default), and runs the runtime against it, in one process. The two still talk HTTP. `--url` falls back to a local Materialize on port 16875, and the command prints how to start one with Docker if none answers. The relations the workflows read must exist first.
 
 ```
-mz-agents dev examples.refunds.app:ENDPOINT --model 'default@fake-1=examples.refunds.fake:backend'
+mz-agents dev examples.refunds.app:ENDPOINT
 ```
 
 ## mz-agents why

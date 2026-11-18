@@ -1,4 +1,4 @@
-"""Answering open calls: models on the runtime's backends, tools on endpoints.
+"""Answering open calls: tools on endpoints.
 
 A call stays in `open_calls` until a result lands, so a crash between making the
 call and recording its answer makes the call again. Tools must be safe to repeat.
@@ -18,13 +18,11 @@ from datetime import timedelta
 from typing import Any
 
 import httpx
-import jsonschema
 import psycopg
 
-from mz_agents.protocol import PROTOCOL_VERSION, ModelCallRequest, Ok, ToolCallRequest, ToolRequest, wire
+from mz_agents.protocol import PROTOCOL_VERSION, Ok, ToolCallRequest, ToolRequest, wire
 from mz_agents.runtime.db import Pool, logical_now
 from mz_agents.runtime.endpoints import Registry
-from mz_agents.runtime.models import Model
 
 log = logging.getLogger("mz_agents.runtime")
 
@@ -34,12 +32,9 @@ INLINE_MEMORY = 4096  # Inline answers remembered, so a stale `open_calls` row d
 class Caller:
     """Answers one open call per `handle` and records the result in `results`."""
 
-    def __init__(
-        self, pool: Pool, registry: Registry, models: dict[str, Model], *, error_retry: timedelta = timedelta(minutes=5)
-    ) -> None:
+    def __init__(self, pool: Pool, registry: Registry, *, error_retry: timedelta = timedelta(minutes=5)) -> None:
         self.pool = pool
         self.registry = registry
-        self.models = models
         self.error_retry_ms = round(error_retry / timedelta(milliseconds=1))
         # Per reserved fingerprint: True once its inline answer is recorded, False if there is none, or the
         # exception the inline answer raised.
@@ -102,11 +97,10 @@ class Caller:
     async def handle(self, row: tuple) -> None:
         """Answers an `open_calls` row `(workflow, fingerprint, kind, request, code_version)`.
 
-        A failed model or tool call is recorded as the call's error, which expires after `error_retry`, so
-        the call opens again while a run still awaits it. Nothing is recorded, and the call stays
-        open, when the call names a model version this runtime does not run (RuntimeError), when the endpoint
-        refuses a tool request with a 4xx (EndpointError, which parks the call), and on registry lookup and
-        database errors."""
+        A failed tool call is recorded as the call's error, which expires after `error_retry`, so the call
+        opens again while a run still awaits it. Nothing is recorded, and the call stays open, when the
+        endpoint refuses the request with a 4xx (EndpointError, which parks the call), and on registry
+        lookup and database errors."""
         claim = self._inline.get(row[1])
         if claim is not None:
             try:
@@ -119,41 +113,17 @@ class Caller:
         await self._answer(row)
 
     async def _answer(self, row: tuple) -> None:
-        workflow, fingerprint, kind, request_text, _code_version = row
+        workflow, fingerprint, _kind, request_text, _code_version = row
         request = wire.loads(request_text)
-        for field in ("case", "scope", "key", "digest"):
+        for field in ("case", "scope"):
             request.pop(field, None)
-        if kind == "model":
-            result, error, expires = await self._model(ModelCallRequest.model_validate(request))
-        else:
-            result, error, expires = await self._tool(workflow, fingerprint, ToolCallRequest.model_validate(request))
+        result, error, expires = await self._tool(workflow, fingerprint, ToolCallRequest.model_validate(request))
         if error is not None:
             expires = self.error_retry_ms
         async with self.pool.connection() as conn:
             await record_result(conn, fingerprint, result, error, expires)
 
     # Each answers (result, error, ms until the answer expires or None).
-    async def _model(self, req: ModelCallRequest) -> tuple[Any, str | None, int | None]:
-        model = self.models.get(req.model)
-        if model is None:
-            return None, f"no model backend registered for alias {req.model!r}", None
-        if model.version != req.model_version:
-            # Answering would record a result for a version this runtime does not run.
-            raise RuntimeError(f"call wants {req.model}@{req.model_version}, runtime has {model.version}")
-        try:
-            answer = await model.backend.complete(req)
-        except Exception as e:  # noqa: BLE001 - recorded as the call's error, which the step sees as ModelError
-            log.warning("model %s failed: %s", req.model, e)
-            return None, f"{type(e).__name__}: {e}", None
-        if req.output_schema is not None:
-            # An answer that does not fit the schema is recorded as the call's error, never as its result.
-            try:
-                jsonschema.validate(answer, req.output_schema)
-            except jsonschema.ValidationError as e:
-                log.warning("model %s answered outside its schema: %s", req.model, e.message)
-                return None, f"ModelOutputInvalid: {e.message}", None
-        return answer, None, None
-
     async def _tool(self, workflow: str, fingerprint: str, req: ToolCallRequest) -> tuple[Any, str | None, int | None]:
         decl, client = self.registry.tool(req.tool, req.version)
         error = "no attempt made"

@@ -40,10 +40,10 @@ docker run -d --name mz-agents-dev -p 16875:6875 materialize/materialized:v26.47
 uv sync
 export MZ_URL=postgresql://materialize@localhost:16875/materialize
 uv run python -m examples.setup refunds
-uv run mz-agents dev examples.refunds.app:ENDPOINT --model 'default@fake-1=examples.refunds.fake:backend'
+uv run mz-agents dev examples.refunds.app:ENDPOINT
 ```
 
-`examples.setup` creates the tables the support example reads. `mz-agents dev` deploys the engine, serves the example, and runs the runtime in one process, with a deterministic fake model. In a second terminal, open a ticket asking for a $40 refund:
+`examples.setup` creates the tables the support example reads. `mz-agents dev` deploys the engine, serves the example, and runs the runtime in one process. The example asks its model through tools whose bodies are deterministic stand-ins, so it needs no credentials. In a second terminal, open a ticket asking for a $40 refund:
 
 ```
 psql "$MZ_URL" -c "INSERT INTO support.orders VALUES ('o-9', 9000, NULL)" \

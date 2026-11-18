@@ -32,7 +32,7 @@ A **step** is a part of the body whose result is fixed once it returns. You writ
 @wf.step
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     rules = ctx.get(policy)
-    remedy = await ctx.model(decide_prompt(ev.category, ev.tracking), output=Remedy)
+    remedy = await ctx.tool(decide, decide_prompt(ev.category, ev.tracking))
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"),
                                       queue="refunds", timeout=timedelta(hours=4))

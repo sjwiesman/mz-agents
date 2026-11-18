@@ -77,7 +77,7 @@ def put(doc: str, *path: str | int, value: object) -> Callable[[dict], None]:
 
 
 def tool_call(tool: str, version: str) -> Callable[[dict], None]:
-    """Replaces the model call with a correctly fingerprinted and awaited tool call."""
+    """Replaces the classify call with a correctly fingerprinted and awaited call of `tool`."""
 
     def mutate(docs: dict) -> None:
         req, res = docs["request"], docs["response"]
@@ -114,11 +114,9 @@ CHECKS = [
         "already in the snapshot",
     ),
     (TRIAGE, put("response", "reads", 0, value={"key": "row:support.orders/o-9/total_cents"}), "not in the snapshot"),
-    (TRIAGE, put("request", "models", value={}), "not in request.models"),
-    (TRIAGE, put("request", "models", "default", value="fake-2"), "model_version"),
     (TRIAGE, tool_call("other.tool", "1"), "does not use tool"),
     (TRIAGE, tool_call("carrier.track", "999"), "tool version"),
-    (TRIAGE, put("response", "calls", 0, "request", "messages", value=[]), "call fingerprint"),
+    (TRIAGE, put("response", "calls", 0, "request", "args", value=[]), "call fingerprint"),
     (APPROVAL, put("response", "approvals", 0, "material", value={"amount": 1}), "approval"),
     (EMAIL, put("response", "effects", 0, "action", value="other.action"), "does not use action"),
     (EMAIL, put("response", "effects", 0, "args", value=["case-3"]), "args must be an object"),

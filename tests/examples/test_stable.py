@@ -19,11 +19,11 @@ def test_refunds_stable() -> None:
         r.policy: r.Policy(auto_limit_cents=20000, fraud_review_over_cents=100000),
     }
     answers = {
-        "Classify": r.Intent(kind="damaged", claims=["cracked lid"]),
+        r.classify: r.Intent(kind="damaged", claims=["cracked lid"]),
         r.track: r.Tracking(status="delivered"),
-        "Pick a remedy": r.Remedy(kind="refund", amount_cents=50000, rationale="damaged on arrival"),
+        r.decide: r.Remedy(kind="refund", amount_cents=50000, rationale="damaged on arrival"),
         "refund": "approved",
-        "Write a short reply": "Dear customer, your refund is on its way.",
+        r.write_reply: "Dear customer, your refund is on its way.",
     }
 
     def refunded(world, args: r.Refund) -> None:
@@ -61,7 +61,7 @@ def rebooked(world, args: rebooking.Rebook) -> None:
 
 
 REBOOK_ANSWERS = {
-    "Answer rebook": lambda prompt: (
+    rebooking.plan_rebooking: lambda prompt: (
         rebooking.Plan(kind="rebook", to="S-2") if "'S-2'" in prompt else rebooking.Plan(kind="hold")
     ),
     rebooking.quote: rebooking.Quote(cost_cents=90000),
@@ -95,14 +95,15 @@ def test_rebooking_last_slot_stable() -> None:
 def test_assistant_stable() -> None:
     a = assistant
 
-    def decide(prompt: str) -> a.Decision:
-        if prompt.rstrip().endswith("bye"):
+    def decide(messages: list[dict]) -> a.Decision:
+        last = messages[-1]["content"]
+        if last == "bye":
             return a.Decision(kind="reply", text="Goodbye!")
-        if prompt.rstrip().endswith(a.KB["returns"]):
+        if last == a.KB["returns"]:
             return a.Decision(kind="reply", text="You can return it within 30 days.")
         return a.Decision(kind="search", query="return policy")
 
-    answers = {"You help Dana": decide, a.search: [a.Hit(title="returns", text=a.KB["returns"])]}
+    answers = {a.decide: decide, a.search: [a.Hit(title="returns", text=a.KB["returns"])]}
     events = {"message": [{"text": "What is your return policy?"}, {"text": "bye"}]}
     final = check_stable(a.wf, a.Conversation(user="Dana"), {}, answers, events=events)
     assert (final.status, final.finished, final.output) == ("done", True, {"turns": 2})

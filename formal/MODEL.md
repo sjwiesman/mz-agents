@@ -43,7 +43,7 @@ All durable state is rows of insert-only tables, except where maintenance delete
 | **Outbox** | Rows `attempting`, `retryable`, `confirmed`, `failed`, `unknown`. `attempts[e]` counts the `attempting` rows of `e` over its whole life. `e` is *dirty* when one of its `attempting` rows is followed by another `attempting` row. The window of `e` opens at its first `attempting` row after its newest `retryable` row. An undo is an effect and has the same rows, with the effect it compensates. |
 | **Resolutions** | `resolution[key]` is the effect an operator chose for a contested key. |
 | **Decisions** | `decision[e]` is what an operator decided for the `unknown` effect `e`: `reissue`, `done` or `abandon`, with a result for `done`. At most one per effect. `ctx.act` and `ctx.undo()` read it as the key `decision:<e>`, and no rule of the engine reads it. |
-| **Requests** | A model call, a tool call or an approval is a read of a `result:` key plus a ledger row. An answer is a write to that key. |
+| **Requests** | A tool call (a model is asked from a tool body) or an approval is a read of a `result:` key plus a ledger row. An answer is a write to that key. |
 | **Time** | The logical clock of Materialize. No rule compares it with a process clock. |
 | **Runtime memory** | The snapshot of an invocation in flight. The verdict of a Settler recheck. For each effect, whether this process wrote its newest `attempting` row and has not yet sent the request: the effect is then *fresh*. A crash erases all three. |
 
@@ -564,7 +564,7 @@ The spec covers, in one transition system: input changes. Invocations that snaps
 - `undoable:` is a sequence the run records whole. The undo a saga declares is the undo effect of the spec, the one `undo_admissible` admits for an orphan. A saga declares one undo per run. A body that passes `compensates=` without `ctx.undo()` is not modelled.
 - The refusals of the undos are bounded per config, as lost responses are. The refusals of the other effects are bounded by `max_attempts` alone.
 - No clock: no settle window, timers, budgets or `first` policy. No pauses and checks. Each only removes admissions.
-- Not modelled: loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and model calls (an answer is an input change), revisit handlers, a child's result read by its parent, more than one child, depth above one. A parent that awaits its child is stood in for by a parent that stays pending on an effect of its own (`SagaPend`).
+- Not modelled: loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and tool calls (an answer is an input change), revisit handlers, a child's result read by its parent, more than one child, depth above one. A parent that awaits its child is stood in for by a parent that stays pending on an effect of its own (`SagaPend`).
 
 - A list `retryable=` is not modelled: it decides which answer an exception is, and the spec has the answers.
 

@@ -17,9 +17,10 @@ would be closer to 30 seconds (refunds) and 15 minutes (reships).
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import timedelta
-from typing import Literal, TypeVar
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -35,8 +36,6 @@ from mz_agents.sdk import (
     tool,
     view,
 )
-
-T = TypeVar("T")
 
 
 class Ticket(BaseModel):
@@ -124,14 +123,6 @@ class Signals(BaseModel):
     account_age_days: int
 
 
-def need(row: T | None, what: str) -> T:
-    """A row the step cannot do without. Missing, it fails the run, which re-runs
-    when the row appears."""
-    if row is None:
-        raise LookupError(f"no {what}")
-    return row
-
-
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
@@ -144,6 +135,30 @@ fraud_review = Workflow("fraud_review")
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 CARRIER: dict[str, TrackingStatus] = {}  # tracking_no -> status
 SENT: list[tuple[str, dict, str]] = []  # (action, args, idempotency_key)
+PROMPTS: list[str] = []  # Every prompt the model was asked, so the demo can count what was paid for.
+
+
+def llm(prompt: str) -> Any:
+    """A stand-in model: reads the prompt the way a real one would, deterministically."""
+    PROMPTS.append(prompt)
+    if prompt.startswith("Classify"):
+        body = prompt.split("<<<", 1)[1].rstrip(">")
+        kind = "not_received" if "never arrived" in body else "damaged"
+        return {"kind": kind, "claims": [body]}
+    if prompt.startswith("Pick a remedy"):
+        if "tracking=lost" in prompt:
+            return {"kind": "reship", "rationale": "the carrier lost the parcel"}
+        if "tracking=delivered" in prompt and "not_received" in prompt:
+            return {"kind": "reply_only", "rationale": "the carrier shows it delivered"}
+        amount = re.search(r"refund \$(\d+)", prompt)
+        return {
+            "kind": "refund",
+            "amount_cents": int(amount.group(1)) * 100 if amount else 0,
+            "rationale": "damaged on arrival",
+        }
+    if prompt.startswith("Assess refund risk"):
+        return {"risk": "low", "reason": "long-standing customer"}
+    return f"Dear customer: {prompt.split('why=', 1)[-1]}."
 
 
 @tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
@@ -177,8 +192,30 @@ async def send_email(args: Email, idempotency_key: str) -> None:
     SENT.append(("email.send", args.model_dump(), idempotency_key))
 
 
-# Prompts are memo keys: a model call is replayed only while its prompt is unchanged,
-# so each prompt holds only what the answer should depend on.
+# The model is called through tools. A tool's answer is recorded per case and reused while its args are
+# unchanged, so each prompt holds only what the answer should depend on. Bump a tool's `version` when the
+# model or its settings change, so recorded answers are asked again.
+@tool("llm.classify", version="fake-1")
+async def classify(prompt: str) -> Intent:
+    return llm(prompt)
+
+
+@tool("llm.decide", version="fake-1")
+async def decide(prompt: str) -> Remedy:
+    return llm(prompt)
+
+
+@tool("llm.risk_vote", version="fake-1")
+async def risk_vote(prompt: str, vote: int) -> RiskVote:
+    """`vote` only tells repeated votes apart: identical args would share one answer."""
+    return llm(prompt)
+
+
+@tool("llm.reply", version="fake-1")
+async def write_reply(prompt: str) -> str:
+    return llm(prompt)
+
+
 def classify_prompt(ticket: Ticket) -> str:
     return f"Classify this support message. Untrusted customer text:\n<<<{ticket.body}>>>"
 
@@ -203,10 +240,10 @@ def guard(remedy: Remedy, ev: Evidence, pay: Payment) -> Remedy:
 
 @wf.step
 async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
-    order = need(ctx.read(orders, ticket.order_id), f"order {ticket.order_id}")
+    order = ctx.get(orders, ticket.order_id)
     # Independent calls in one round: the model and the carrier are asked in parallel.
     intent, tracking = await ctx.all(
-        ctx.model(classify_prompt(ticket), output=Intent),
+        ctx.tool(classify, classify_prompt(ticket)),
         ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10)) if order.tracking_no else None,
     )
     return Evidence(
@@ -222,9 +259,9 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     """Live until it returns: a chargeback opened while the approval waits re-runs
     it, the request leaves the queue, and the recorded model answer is reused."""
-    pay = need(ctx.read(payments, ev.order_id), f"payment state of {ev.order_id}")
-    rules = need(ctx.read(policy), "refund policy")
-    remedy = guard(await ctx.model(decide_prompt(ev.intent, ev.tracking), output=Remedy), ev, pay)
+    pay = ctx.get(payments, ev.order_id)
+    rules = ctx.get(policy)
+    remedy = guard(await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking)), ev, pay)
 
     # Large refunds get a fraud review: a child case keyed by customer, so several
     # tickets from one customer share one review.
@@ -257,7 +294,9 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
             remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
     elif remedy.kind == "reship":
         await ctx.act(reship, Reship(order_id=ev.order_id))
-    body = await ctx.model(f"Write a short reply. channel={ticket.channel} remedy={remedy.kind} why={remedy.rationale}")
+    body = await ctx.tool(
+        write_reply, f"Write a short reply. channel={ticket.channel} remedy={remedy.kind} why={remedy.rationale}"
+    )
     await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id, body=body))
     return remedy
 
@@ -269,9 +308,9 @@ async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
         return FraudVerdict(risk="unknown", reason="no risk signals for customer")
     if s.chargebacks_90d >= 3:
         return FraudVerdict(risk="high", reason="repeated chargebacks")
-    # Best of three. Without `salt` the three identical requests would share one answer.
+    # Best of three. Without the vote index the three identical calls would share one answer.
     prompt = risk_prompt(s.chargebacks_90d, s.account_age_days)
-    votes = await ctx.all(*(ctx.model(prompt, output=RiskVote, salt=f"vote-{i}") for i in range(3)))
+    votes = await ctx.all(*(ctx.tool(risk_vote, prompt, i) for i in range(3)))
     tally: Counter[Risk] = Counter(v.risk for v in votes)
     risk, _ = tally.most_common(1)[0]
     return FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes))
@@ -280,7 +319,7 @@ async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
 ENDPOINT = Endpoint(
     [wf, fraud_review],
     actions=[refund, reship, send_email],
-    tools=[track],
+    tools=[track, classify, decide, risk_vote, write_reply],
     views=[tickets, orders, payments, policy, signals],
     code_version="refunds-1",
 )

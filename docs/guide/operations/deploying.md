@@ -15,7 +15,7 @@ export MZ_AGENTS_SECRET=...
 
 mz-agents serve examples.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
 mz-agents deploy http://refunds-1:8765
-mz-agents run --endpoint http://refunds-1:8765 --claude default
+mz-agents run --endpoint http://refunds-1:8765
 ```
 
 `mz-agents run --deploy` combines steps 3 and 4: it deploys from the manifests of the endpoints it was given, then starts the loops.
@@ -64,8 +64,7 @@ Keep the endpoint for a code version running as long as any case is assigned to 
 ## Running the runtime
 
 ```
-mz-agents run --endpoint http://refunds-1:8765 --endpoint http://fraud-1:8770 \
-    --claude default=claude-opus-5-5@medium
+mz-agents run --endpoint http://refunds-1:8765 --endpoint http://fraud-1:8770
 ```
 
 On start the runtime:
@@ -80,14 +79,11 @@ The runtime serves only the endpoints given at start. To add or remove an endpoi
 
 Run it under a supervisor that guarantees [one runtime at a time](setup.md#one-runtime-at-a-time). When a loop fails, the runtime stops and exits with the error. Let the supervisor restart it. A restart is safe at any moment.
 
-### Model backends
+### Models
 
-Model calls are answered by the runtime, so backends are configured there:
+A workflow asks a model through a [tool](../programming/tools.md#call-a-model) whose body calls it, so models run in the endpoint process. Give the endpoints the model's credentials, for example `ANTHROPIC_API_KEY`. The runtime needs none.
 
-- `--claude ALIAS[=MODEL[@EFFORT]]` registers Claude under an alias, for example `--claude default` or `--claude fast=claude-opus-5-5@low`. Credentials come from `ANTHROPIC_API_KEY`.
-- `--model ALIAS@VERSION=module:attr` registers any object with `async complete(request)`, or a factory for one. Use it for other providers and for fakes in test environments.
-
-The version of a backend is part of every recorded model call's identity. When you change the model or its settings, the recorded answers no longer match, and bodies call the model again the next time they run.
+A tool's `version` is part of every recorded call's identity. When you change the model or its settings, bump the version: the recorded answers no longer match, and bodies call the model again the next time they run. A rollout plan counts these calls as `tool calls asked again`.
 
 ## Rolling out a new code version
 
@@ -95,7 +91,7 @@ A code version is the `code_version` of an endpoint. Each case is assigned a ver
 
 The engine keeps no history of a case to replay, so nothing about the old code is version-locked. The new code runs from the top against the same data and declares whatever it declares:
 
-- Model calls whose prompts did not change are answered from the recorded ledger.
+- Tool calls whose tool, version and arguments did not change, such as a model asked the same prompt, are answered from the recorded ledger.
 - Sealed steps answer from their seals.
 - Approval requests whose material did not change keep their answers and deadlines.
 - What the new code no longer declares is withdrawn once its run is accepted. If it was already committed, it is undone by the ordinary rule: an action with `undo=` is undone, and one without goes to the workflow's revisit handler.

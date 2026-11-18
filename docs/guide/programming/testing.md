@@ -24,7 +24,7 @@ run = run_step(
         payments: {"o-1": Payment(open_chargeback=False, refunded_cents=0)},
         policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000),
     },
-    answers={"Pick a remedy": Remedy(kind="refund", amount_cents=50000, rationale="damaged")},
+    answers={decide: Remedy(kind="refund", amount_cents=50000, rationale="damaged")},
 )
 assert run.status == "pending"                       # it waits for a person
 assert [r.name for r in run.requests] == ["refund"]
@@ -33,7 +33,7 @@ assert [r.name for r in run.requests] == ["refund"]
 Run it again with the approval answered:
 
 ```python
-run = run_step(choose, ev, rows=..., answers={"Pick a remedy": ..., "refund": "approved"})
+run = run_step(choose, ev, rows=..., answers={decide: ..., "refund": "approved"})
 assert run.status == "done" and run.output["kind"] == "refund"
 ```
 
@@ -43,7 +43,6 @@ assert run.status == "done" and run.output["kind"] == "refund"
 
 | Waits on | Answer key | Answer value |
 |---|---|---|
-| A model call | Any string that occurs in the prompt's text. The longest match wins | The answer, or a callable taking the prompt text |
 | A tool call | The tool or its name | The result, or a callable taking the args |
 | An approval | Its name | A `Decision`, or `"approved"`, `"rejected"` or `"edited"` |
 | An awaited effect | The action or its name | The action's result |
@@ -74,9 +73,9 @@ check_stable(
     world={orders: {"o-1": Order(total_cents=9000, tracking_no=None)},
            payments: {"o-1": Payment(open_chargeback=False, refunded_cents=0)},
            policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000)},
-    answers={"Classify": Intent(kind="damaged", claims=[]),
-             "Pick a remedy": Remedy(kind="refund", amount_cents=4000, rationale="damaged"),
-             "Write a short reply": "Sorry about the lid."},
+    answers={classify: Intent(kind="damaged", claims=[]),
+             decide: Remedy(kind="refund", amount_cents=4000, rationale="damaged"),
+             write_reply: "Sorry about the lid."},
     apply={refund: refunded},
     endpoint=ENDPOINT,
 )
@@ -92,14 +91,14 @@ from mz_agents.testing import Simulation
 
 
 def test_refund_after_approval() -> None:
-    with Simulation(wf, fraud_review, actions=[refund, reverse, send_email], tools=[track],
+    with Simulation(wf, fraud_review, actions=[refund, reverse, send_email], tools=[track, classify, decide, risk_vote, write_reply],
                     views=[orders, payments, policy, signals]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 60000, "tracking_no": None})
         sim.table(payments).insert({"order_id": "o-1", "open_chargeback": False, "refunded_cents": 0})
         sim.table(policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
-        sim.model.on(Intent, Intent(kind="damaged", claims=[]))
-        sim.model.on(Remedy, Remedy(kind="refund", amount_cents=50000, rationale="damaged"))
-        sim.model.on(str, "Sorry about the lid.")
+        sim.tool(classify).returns(Intent(kind="damaged", claims=[]))
+        sim.tool(decide).returns(Remedy(kind="refund", amount_cents=50000, rationale="damaged"))
+        sim.tool(write_reply).returns("Sorry about the lid.")
         sim.action(refund).succeeds(lambda r: sim.table(payments).update(r.order_id, refunded_cents=r.amount_cents))
 
         sim.cases(wf).insert({"case_id": "case-1", "order_id": "o-1", "customer_id": "cust-1",
@@ -114,7 +113,7 @@ def test_refund_after_approval() -> None:
 ```
 
 - A `Simulation` creates a scratch database, deploys the engine, serves your workflows in-process, and runs the real runtime. It drops the database on `close`. It needs a Materialize, from `url=` or `$MZ_URL`.
-- Models are scripted with `sim.model.on(output_type, reply)`, tools with `sim.tool(t).returns(...)`, actions with `sim.action(a).succeeds(...)`, `.fails()`, `.unknown()` or `.runs(body)`.
+- Tools, a model behind one included, are scripted with `sim.tool(t).returns(...)` or `.raises(...)`, and `sim.tool(t).calls()` lists what each was asked. Actions are scripted with `sim.action(a).succeeds(...)`, `.fails()`, `.unknown()` or `.runs(body)`.
 - Writes return at once. Call `sim.settle()` to wait until the runtime has nothing left to do, and `sim.advance(by)` to let time pass and then settle.
 - `sim.action(a).calls()` lists every attempt the target received. `.applied()` lists what a deduplicating target would have applied, one per idempotency key.
 

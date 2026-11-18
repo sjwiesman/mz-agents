@@ -15,7 +15,7 @@ Sources, in order of authority:
 | Workflow shape | Steps (`@wf.step(after=...)`) from v1. SQL changes this needs are recorded below. |
 | Topology | Split from day one: a **runtime** process that talks to Materialize, and a stateless **SDK endpoint** (user code) that it pushes to over HTTP. The endpoint never connects to Materialize. |
 | Testing | pytest against the Materialize emulator in Docker. Notion scenarios become tests. In-memory `Simulation` is deferred. |
-| Models | Pluggable backend interface on the runtime. Only a deterministic fake for now. |
+| Models | Not a runtime concept. A model is called from a `@tool` body in the endpoint, memoized like any tool call by (tool, version, args). The examples' model tools are deterministic stand-ins. |
 | Runtimes | One runtime at a time. No admitter contention or fencing. |
 
 ## Architecture
@@ -23,8 +23,8 @@ Sources, in order of authority:
 ```
             SUBSCRIBE claimable / open_calls / eligible / approvals
  Materialize ─────────────────────────────────────────────▶ runtime (mz-agents run)
-     ▲                                                        │   │   │
-     │ INSERT runs, intents, calls, results, outbox, ...      │   │   └─ model backends (fake)
+     ▲                                                        │   │
+     │ INSERT runs, intents, calls, results, outbox, ...      │   │
      └────────────────────────────────────────────────────────┘   │
                                          POST /invoke /tool /act  ▼
                                                    SDK endpoint (user workflows, stateless)
@@ -40,8 +40,8 @@ Sources, in order of authority:
   transaction. When there are too many rounds, the invocation restarts at a fresh
   timestamp.
 - **The endpoint is a pure function** from an invocation to an emission, as in
-  agents-poc `handle_invoke`. Tools and actions run in the endpoint. Model calls run
-  in the runtime's backends.
+  agents-poc `handle_invoke`. Tools and actions run in the endpoint, and a model runs
+  inside a tool body.
 
 ### Wire protocol
 
@@ -59,7 +59,6 @@ src/mz_agents/
     sql/      engine SQL: tables, views template, maintenance
     schema.py generates world, cases and steps arms from manifests
     loops/    invoker, caller (open_calls), admitter, executor, maintenance
-    models/   Backend interface and a fake backend
     db.py     psycopg connections, SUBSCRIBE helpers
   client.py   application-side: start, signal, cancel, respond to approvals
   cli.py      mz-agents deploy | reset | sql | run | serve
@@ -188,12 +187,11 @@ write-up needs no engine support: it is a user view declared like any other.
 
 ### Phase 6: the rest of the walkthrough — done (2026-11-05)
 Committed one feature at a time:
-- **Claude backend** (`runtime/anthropic_backend.py`, `mz-agents run --claude`):
-  `claude-opus-5-5` at an explicit effort, structured outputs for typed answers,
-  refusal fallbacks on by default. The model version (`claude-opus-5-5@medium`)
-  is in every fingerprint. Tested against a mocked Messages API; no live
-  credentials were available. The runtime now validates every model answer
-  against its `output_schema` (protocol §8.4).
+- **Claude backend** on the runtime: `claude-opus-5-5` at an explicit effort,
+  structured outputs for typed answers, refusal fallbacks on by default. The model
+  version was in every fingerprint. Tested against a mocked Messages API; no live
+  credentials were available. Later removed with runtime model calls: a model is
+  called from a tool body in the endpoint.
 - **`@action.confirmed` and `@action.hold_while`** (docs/sql-deltas.md D7):
   checks are virtual workflows, re-evaluated when their reads change. Tested end
   to end (`tests/sim/test_effects.py`).

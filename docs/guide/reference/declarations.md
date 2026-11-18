@@ -2,7 +2,7 @@
 
 This page is the reference for everything you declare at module level: workflows, steps, views, actions, tools and their policies. Declaring runs no workflow code. An [`Endpoint`](endpoint.md) collects the declarations into the manifest the engine is deployed from.
 
-For how-tos, see [Workflows and cases](../programming/workflows-and-cases.md), [Reading data](../programming/reading-data.md), [Declaring effects](../programming/actions.md) and [Models and tools](../programming/models-and-tools.md).
+For how-tos, see [Workflows and cases](../programming/workflows-and-cases.md), [Reading data](../programming/reading-data.md), [Declaring effects](../programming/actions.md) and [Tools](../programming/tools.md).
 
 ## `Workflow`
 
@@ -64,7 +64,7 @@ Raises `UsageError` if a step of the same function name is already declared on t
 ```python
 @wf.step
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
-    return await ctx.model(decide_prompt(ev.intent, ev.tracking), output=Remedy)
+    return await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking))
 ```
 
 ### `Workflow.revisit`
