@@ -195,6 +195,7 @@ class Invoker:
                     "key": e.key,
                     "args": e.args,
                     "ready_at": prev_ready.get(e.effect_id, req.read_at + settle),
+                    "value": e.value,
                     "scope": e.scope,
                     "workflow": req.workflow,
                 }
@@ -427,7 +428,10 @@ class DdirRuntime:
         )
         self.engine = engine
         self.store = store = Store(engine)
-        await engine.write([("workflows", (names.name(w),), (), 1) for w in self._workflows()])
+        await engine.write(
+            [("workflows", (names.name(w),), (), 1) for w in self._workflows()]
+            + store.manifest_rows(self.registry.manifests)
+        )
         invoker = Invoker(engine, store, self.registry, max_keys=cfg.max_keys)
         caller = DdirCaller(engine, store, self.registry, error_retry=cfg.error_retry)
         effects = Effects(engine, store, self.registry)

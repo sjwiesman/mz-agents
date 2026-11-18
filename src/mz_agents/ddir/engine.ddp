@@ -1,7 +1,7 @@
 -- The mz-agents engine as a ddir program: the slice of the Materialize engine's views
 -- (runtime/sql/views) that decides cases, runs and reads, steps, children, approvals, tool
--- calls, events, loops, effects and seals. Undo, revisit and hold handlers, budgets, pauses, conflict
--- resolutions and rollouts are not here.
+-- calls, events, loops, effects and seals. Undo, revisit and hold handlers, and
+-- rollouts are not here.
 --
 -- Every name and JSON value is an integer (mz_agents.ddir.codec): equal text, equal integer.
 -- 0 stands for SQL NULL. Times are epochs: a row delayed to epoch t is present from t on,
@@ -10,7 +10,7 @@
 --
 -- Codes: run status 1 done, 2 pending, 3 failed. Request kind 1 tool, 2 person.
 -- Declaration kind 1 effect, 2 child. Outbox state 2 attempting, 3 confirmed, 4 failed, 5 unknown.
--- @CASE@ is the scope of a case seal, @SUPERSEDED@ the value of a superseded effect's
+-- @STAR@ is the action `*` of a pause on every action. @CASE@ is the scope of a case seal, @SUPERSEDED@ the value of a superseded effect's
 -- `outcome:` key, and @TIMED_OUT@ the value of a race lost to its deadline.
 
 -- Inputs: the engine's tables.
@@ -48,6 +48,16 @@ let seals = input "seals" : ((int, int, int), (int, int, int, int, int, int));
 let values = input "values" : ((int), (int, int));
 -- run -> (result:case: key, value) of a run that failed.
 let failures = input "failures" : ((int), (int, int));
+-- From the manifests: action -> (rate count or 0, rate window in epochs, value limit or -1, value window in
+-- epochs), the actions whose conflicts go to the version ready first, and each effect's value (as an
+-- integer: the declared value times 1000) by effect.
+let budgets = input "budgets" : ((int), (int, int, int, int));
+let first_actions = input "first_actions" : ((int), ());
+let effect_values = input "effect_values" : ((int), (int));
+-- Operators: pauses (workflow or 0 for any, action or @STAR@ for any) and conflict resolutions
+-- ((action, key) -> (at, chosen effect)).
+let pauses = input "pauses" : ((int, int), ());
+let resolutions = input "resolutions" : ((int, int), (int, int));
 -- Requests to admit an effect: request -> (effect, action, key).
 let admit_requests = input "admit_requests" : ((int), (int, int, int));
 -- Requests to seal: request -> (workflow, case, scope, run).
@@ -267,11 +277,25 @@ let unsettled = case_keys - (case_keys | join(settling::settled, (c, (), ()) -> 
 output "unsettled" = unsettled;
 
 -- The gate.
-let valid_effects = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((run), (fixed, eff, action, key, ready)));
-let valid = valid_effects - (valid_effects | filter((_, (fixed, _, _, _, _)) -> (fixed, 0) eq) | join(rollback, (r, v, ()) -> (r, v)));
+let valid_effects = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((run), (fixed, eff, action, key, ready, wf)));
+let valid = valid_effects - (valid_effects | filter((_, (fixed, _, _, _, _, _)) -> (fixed, 0) eq) | join(rollback, (r, v, ()) -> (r, v)));
 -- versions: (effect, action, key) -> (ready_at): what valid runs want.
-let versions = valid | map((_, (fixed, eff, action, key, ready)) -> ((eff, action, key), (ready))) | min;
-let per_key = versions | map(((eff, action, key), _) -> ((action, key), (eff)))
+let versions = valid | map((_, (fixed, eff, action, key, ready, wf)) -> ((eff, action, key), (ready))) | min;
+output "versions" = versions;
+-- candidates: the version an operator chose most recently, when the key has a resolution; else, for an
+-- action whose conflicts go to the first, the version ready first; else every version.
+let res_newest = resolutions | map((k, (at, eff)) -> (k, (at neg, eff))) | min | map((k, (nat, eff)) -> (k, (eff)));
+let v_by_key = versions | map(((eff, action, key), (ready)) -> ((action, key), (eff, ready)));
+let chosen = v_by_key | join(res_newest, (k, (eff, ready), (pick)) -> (k, (eff, ready, pick)))
+           | filter((_, (eff, _, pick)) -> (eff, pick) eq) | map((k, (eff, ready, pick)) -> (k, (eff, ready)));
+let unresolved = v_by_key - (v_by_key | join(res_newest | map((k, _) -> (k, ())), (k, v, ()) -> (k, v)));
+let by_action = unresolved | map(((action, key), (eff, ready)) -> ((action), (key, eff, ready)));
+let firsts = by_action | join(first_actions, ((action), (key, eff, ready), ()) -> ((action, key), (ready, eff)))
+           | min | map((k, (ready, eff)) -> (k, (eff, ready)));
+let plain = unresolved - (by_action | join(first_actions, ((action), (key, eff, ready), ()) -> ((action, key), (eff, ready))));
+-- (effect, action, key) -> (ready_at)
+let candidates = (chosen + firsts + plain) | map(((action, key), (eff, ready)) -> ((eff, action, key), (ready)));
+let per_key = candidates | map(((eff, action, key), _) -> ((action, key), (eff)))
               | reduce((_, vals) -> ((vals len), 1) enlist);
 let conflicted = per_key | filter((_, (n)) -> (n, 1) gt) | map((k, _) -> (k, ()));
 -- held_effects: effects every owner of which holds them, or that only unsettled cases own.
@@ -281,7 +305,47 @@ let unsettled_owned = owned_effects | join(unsettled, (c, (eff, held), ()) -> (c
 let firm = (owned_effects - unsettled_owned) | filter((_, (eff, held)) -> (held, 0) eq) | map((_, (eff, held)) -> ((eff), ())) | distinct;
 let all_owned = owned_effects | map((_, (eff, held)) -> ((eff), ())) | distinct;
 let held_effects = all_owned - (all_owned | join(firm, (e, (), ()) -> (e, ())));
-let ripe = versions | delay((_, (ready)) -> (ready)) | map(((eff, action, key), _) -> ((eff), (action, key)));
+-- paused: candidates a valid declaration of which a pause matches, by workflow (or any) and action (or any).
+let declared_by = valid | map((_, (fixed, eff, action, key, ready, wf)) -> ((eff), (action, wf))) | distinct;
+let pause_targets = (declared_by | map(((eff), (action, wf)) -> ((action), (eff, wf))))
+                  + (declared_by | map(((eff), (action, wf)) -> ((@STAR@), (eff, wf))));
+let by_pause = pauses | map(((pwf, action), ()) -> ((action), (pwf)));
+let paused = pause_targets | join(by_pause, ((action), (eff, wf), (pwf)) -> ((eff), (wf, pwf)))
+           | filter((_, (wf, pwf)) -> ((pwf, 0) eq, (pwf, wf) eq) or) | map((e, _) -> (e, ())) | distinct;
+-- over_budget: candidates whose admission would pass a budget. Spend is every effect admitted, from its first
+-- attempt, until the window after it passes; it excludes the candidate itself.
+let first_attempt = outbox | filter((_, (_, _, state, _, _, _)) -> (state, 2) eq)
+                  | map(((eff), (action, key, state, at, ok, ov)) -> ((eff), (at, action))) | min;
+let valued = first_attempt | join(effect_values, ((eff), (at, action), (v)) -> ((eff), (at, action, v)));
+let spent = valued + ((first_attempt - (first_attempt | join(effect_values, (e, w, _) -> (e, w))))
+                      | map((e, (at, action)) -> (e, (at, action, 0))));
+let budget_spend = spent | map(((eff), (at, action, v)) -> ((action), (eff, at, v)))
+                 | join(budgets, ((action), (eff, at, v), (rc, rw, vl, vw)) -> ((action), (eff, v, at, rc, rw, vl, vw)));
+let rate_spend = budget_spend | filter((_, (_, _, _, rc, _, _, _)) -> (rc, 0) gt)
+               | map((a, (eff, v, at, rc, rw, vl, vw)) -> (a, (eff, (at, rw) add)));
+let rate_live = (rate_spend - (rate_spend | delay((_, (eff, until)) -> (until)))) | map((a, (eff, until)) -> (a, (eff)));
+let value_spend = budget_spend | filter((_, (_, _, _, _, _, vl, _)) -> (vl, 0) ge)
+                | map((a, (eff, v, at, rc, rw, vl, vw)) -> (a, (eff, v, (at, vw) add)));
+let value_live = (value_spend - (value_spend | delay((_, (eff, v, until)) -> (until)))) | map((a, (eff, v, until)) -> (a, (eff, v)));
+let cand_budget = candidates | map(((eff, action, key), _) -> ((action), (eff)))
+                | join(budgets, ((action), (eff), (rc, rw, vl, vw)) -> ((action), (eff, rc, vl)));
+let rate_used = cand_budget | join(rate_live, ((action), (eff, rc, vl), (other)) -> ((action, eff), (other, rc)))
+              | filter((_, (other, rc)) -> ((other, 0) ne, (rc, 0) gt) and)
+              | reduce((_, vals) -> ((vals map (((o, rc), d) -> d) fold_add, vals head.0.1), 1) enlist);
+let over_rate = rate_used | filter((_, (n, rc)) -> (n, rc) ge) | map(((action, eff), _) -> ((eff), ()));
+let value_used = cand_budget | filter((_, (_, _, vl)) -> (vl, 0) ge)
+               | join(value_live, ((action), (eff, rc, vl), (other, v)) -> ((action, eff), (other, v, vl)))
+               | reduce((_, vals) -> ((vals map (((o, v, vl), d) -> ((o, 0) ne, (v, d) mul, 0) select) fold_add, vals head.0.2), 1) enlist);
+let own_value = cand_budget | filter((_, (_, _, vl)) -> (vl, 0) ge) | map(((action), (eff, rc, vl)) -> ((eff), (action, vl)))
+              | join(effect_values, ((eff), (action, vl), (v)) -> ((action, eff), (v, vl)));
+let value_with_own = own_value | join(value_used, ((action, eff), (v, vl), (used, l)) -> ((eff), ((v, used) add, vl)));
+let value_alone = own_value - (own_value | join(value_used, (k, w, _) -> (k, w)))
+                | map(((action, eff), (v, vl)) -> ((eff), (v, vl)));
+let over_value = (value_with_own + value_alone) | filter((_, (total, vl)) -> (total, vl) gt) | map((e, _) -> (e, ()));
+let over_budget = (over_rate + over_value) | distinct;
+let blocked = (paused + over_budget) | distinct;
+let ripe_all = candidates | delay((_, (ready)) -> (ready)) | map(((eff, action, key), _) -> ((eff), (action, key)));
+let ripe = ripe_all - (ripe_all | join(blocked, (e, v, ()) -> (e, v)));
 let unheld = ripe - (ripe | join(held_effects, (e, v, ()) -> (e, v)));
 let by_key = unheld | map(((eff), (action, key)) -> ((action, key), (eff)));
 -- admissible: (action, key) -> (effect)
@@ -291,9 +355,14 @@ output "eligible" = eligible;
 output "effect_state" = effect_state;
 
 -- Admission, decided here: of the requests for one (action, key), the first whose effect is eligible.
+-- An action with a budget admits one request per epoch, so each admission's spend counts against the next.
 let asks = admit_requests | map(((req), (eff, action, key)) -> ((action, key), (req, eff)));
 let fit = asks | join(eligible, (k, (req, eff), (e)) -> (k, (req, eff, e))) | filter((_, (_, eff, e)) -> (eff, e) eq);
-output "admitted" = fit | map((k, (req, eff, e)) -> (k, (req))) | min | map((_, (req)) -> ((req), ()));
+let per_key_win = fit | map((k, (req, eff, e)) -> (k, (req))) | min | map(((action, key), (req)) -> ((action), (req)));
+let budgeted = budgets | map((a, _) -> (a, ()));
+let budget_win = per_key_win | join(budgeted, (a, (req), ()) -> (a, (req))) | min;
+let free_win = per_key_win - (per_key_win | join(budgeted, (a, (req), ()) -> (a, (req))));
+output "admitted" = (budget_win + free_win) | map((_, (req)) -> ((req), ()));
 
 -- sealable: (workflow, case, scope) -> (run). A case seal: the latest run of a settled case, done,
 -- finishing, not rolled back. A step: one that ended in the latest run, done or pending, of a settled

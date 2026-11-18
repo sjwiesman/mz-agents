@@ -205,6 +205,44 @@ class DdirSimulation:
         self._raise_if_dead()
         self._call(write())
 
+    @property
+    def client(self) -> DdirSimulation:
+        """The operations a Client offers, on this simulation: pauses and conflict resolutions among them."""
+        return self
+
+    def pause(self, *, workflow: Workflow | str | None = None, action: str = "*") -> None:
+        wf = None if workflow is None else name_of(workflow)
+        self._write_with(lambda s: s.record_pause(wf, action, True))
+
+    def resume(self, *, workflow: Workflow | str | None = None, action: str = "*") -> None:
+        wf = None if workflow is None else name_of(workflow)
+        self._write_with(lambda s: s.record_pause(wf, action, False))
+
+    def resolve_conflict(self, action: str, key: str, effect_id: str, *, resolver: str) -> None:
+        self._write_with(lambda s: s.record_resolution(action, key, effect_id))
+
+    def effects(self, action: Action) -> list[dict]:
+        """Every effect of `action` ever declared, with its status: emitted (wanted, not yet admitted),
+        dropped (no longer wanted, never admitted), or its newest outbox state (as Simulation.effects)."""
+        store = self._store
+        declared: dict[str, Any] = {}
+        for run in store.runs.values():
+            for e in run.effects:
+                if e["action"] == action.name:
+                    declared.setdefault(e["effect_id"], e["args"])
+
+        async def wanted() -> set[int]:
+            return {k[0] for k, _ in await self.runtime.engine.peek("versions")}
+
+        live = self._call(wanted())
+        names = self.runtime.engine.names
+        out = []
+        for eff, args in sorted(declared.items()):
+            rows = store.outbox.get(eff)
+            status = rows[-1]["state"] if rows else ("emitted" if names.name(eff) in live else "dropped")
+            out.append({"effect_id": eff, "args": args, "status": status})
+        return out
+
     def tool(self, tool: Tool) -> ToolScript:
         return self._tools[tool.name]
 

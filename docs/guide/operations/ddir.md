@@ -4,9 +4,9 @@ mz-agents can also run on **ddir**, the interpreted dataflow language and server
 
 ## What it covers
 
-The ddir engine decides cases from a case relation and from code, child cases, runs and their reads, steps, loops (`ctx.each`, `ctx.loop`), events and signals, `ctx.first`, approvals with or without a deadline, tool calls with `fresh_for` and failures, sleeps and other timers, effects with settle windows, shared effects, conflicting versions, cancellation, and case, step and iteration seals.
+The ddir engine decides cases from a case relation and from code, child cases, runs and their reads, steps, loops (`ctx.each`, `ctx.loop`), events and signals, `ctx.first`, approvals with or without a deadline, tool calls with `fresh_for` and failures, sleeps and other timers, effects with settle windows, shared effects, conflicting versions and their resolution by an operator, `on_conflict="first"`, pauses, rate and value budgets, cancellation, and case, step and iteration seals.
 
-It does not cover undo, revisit and `hold_while` handlers, budgets, pauses, conflict resolutions, rollouts, retained child results, maintenance or audit export. A workflow that uses one of them does not run on it.
+It does not cover undo, revisit and `hold_while` handlers, rollouts, retained child results, maintenance or audit export. A workflow that uses one of them does not run on it.
 
 It keeps everything in memory. Stopping the server or the runtime loses every case.
 
@@ -14,7 +14,8 @@ It keeps everything in memory. Stopping the server or the runtime loses every ca
 
 - **No SQL.** The program holds integers: every name and JSON value is hashed, and the runtime keeps the text. There are no source tables to connect: the runtime feeds every row, and tests write user relations through `DdirSimulation.table`.
 - **Aggregated keys come from the runtime.** The value of an `events:`, `events_since:` or `checkpoint:` key is a JSON aggregate the program cannot build, of rows only the runtime writes, so the runtime computes it with each such write and feeds it with them. Every decision that reads those keys is still the program's.
-- **Admission and sealing are decided in the dataflow.** The runtime writes a request to admit an effect, or to seal a case or step, and the program grants, per key, the first request whose effect or run still holds in the epoch it lands. The runtime then writes the outcome and withdraws the request together. Nothing is reserved, rechecked or released.
+- **Admission and sealing are decided in the dataflow.** The runtime writes a request to admit an effect, or to seal a case or step, and the program grants, per key, the first request whose effect or run still holds in the epoch it lands. The runtime then writes the outcome and withdraws the request together. Nothing is reserved, rechecked or released. An action with a budget admits one request per epoch, so each admission's spend counts against the next.
+- **Operators act through the simulation.** `DdirSimulation.client` offers `pause`, `resume` and `resolve_conflict`.
 - **Time is the server's epoch.** One epoch stands for one millisecond, and the runtime closes epochs as the wall clock passes them, never ahead of it. A write is visible once the next epoch closes.
 
 ## Build the server
@@ -38,4 +39,4 @@ with DdirSimulation(wf, fraud_review, actions=[refund, send_email], tools=[class
     ...
 ```
 
-`tests/ddir/test_engines.py` and `tests/ddir/test_bodies.py` run the same scenarios on both engines, and skips the ddir runs when `MZ_AGENTS_DDIR_SERVER` is unset.
+`tests/ddir/` runs the same scenarios on both engines, and skips the ddir runs when `MZ_AGENTS_DDIR_SERVER` is unset.

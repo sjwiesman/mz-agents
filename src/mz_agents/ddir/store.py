@@ -100,6 +100,9 @@ class Store:
         self.events: dict[tuple[str, str, str], list[tuple[Any, int]]] = defaultdict(list)  # (payload, at)
         self._tails: dict[str, set[int]] = defaultdict(set)  # events: key -> the starts of its events_since: keys
         self._values: dict[str, tuple[int, int]] = {}  # key -> (since, value) fed to `values`
+        self.effect_values: dict[str, int] = {}  # effect -> the largest value declared for it, times 1000
+        self.pauses: set[tuple[str | None, str]] = set()
+        self.resolutions: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         self._requests = itertools.count(1)
 
     # Names.
@@ -164,6 +167,15 @@ class Store:
                 )
             )
         for e in run.effects:
+            if e.get("value") is not None:
+                milli = round(float(e["value"]) * 1000)
+                old = self.effect_values.get(e["effect_id"])
+                if old is None or milli > old:
+                    self.effect_values[e["effect_id"]] = milli
+                    eff = (self._n(e["effect_id"]),)
+                    if old is not None:
+                        rows.append(("effect_values", eff, (old,), -1))
+                    rows.append(("effect_values", eff, (milli,), 1))
             ready = self._epoch(e["ready_at"])
             payload = (self._n(e["action"]), self._n(e["key"]), ready, self._n(outcome_key(e["effect_id"])))
             rows.append(
@@ -327,6 +339,52 @@ class Store:
             rest = payloads[start:]
             rows += self._set_value(events_since_key(wf, case, name, start), 0, rest or None)
         return rows
+
+    def manifest_rows(self, manifests: list[Any]) -> list[Row]:
+        """Each action's budget, in epochs and value times 1000, and the actions whose conflicts go to the
+        version ready first."""
+        rows: list[Row] = []
+        seen: set[str] = set()
+        per = self.engine.epoch_ms
+        for m in manifests:
+            for a in m.actions:
+                if a.name in seen:
+                    continue
+                seen.add(a.name)
+                if a.budget is not None:
+                    b = a.budget
+                    rows.append(
+                        (
+                            "budgets",
+                            (self._n(a.name),),
+                            (
+                                b.rate_count or 0,
+                                -(-(b.rate_ms or 0) // per),
+                                -1 if b.value_limit is None else round(b.value_limit * 1000),
+                                -(-(b.value_ms or 0) // per),
+                            ),
+                            1,
+                        )
+                    )
+                if a.on_conflict == "first":
+                    rows.append(("first_actions", (self._n(a.name),), (), 1))
+        return rows
+
+    def record_pause(self, workflow: str | None, action: str, paused: bool) -> list[Row]:
+        """Pauses or resumes the effects of `action` (`*` for every action) declared by `workflow` (None for
+        every workflow)."""
+        if ((workflow, action) in self.pauses) == paused:
+            return []
+        if paused:
+            self.pauses.add((workflow, action))
+        else:
+            self.pauses.discard((workflow, action))
+        return [("pauses", (self.names.opt(workflow), self._n(action)), (), 1 if paused else -1)]
+
+    def record_resolution(self, action: str, key: str, effect_id: str) -> list[Row]:
+        """An operator's choice of the version of (action, key) that may run."""
+        self.resolutions[(action, key)].append((self.engine.write_time(), effect_id))
+        return [("resolutions", (self._n(action), self._n(key)), (self.engine.epoch, self._n(effect_id)), 1)]
 
     def record_start(self, workflow: str, case_id: str, input: Any) -> list[Row]:
         self.starts[(workflow, case_id)] = input

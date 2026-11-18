@@ -47,6 +47,7 @@ def program(names: Names) -> str:
         text.replace("@CASE@", str(names.name(CASE_SCOPE)))
         .replace("@SUPERSEDED@", str(names.value(SUPERSEDED)))
         .replace("@TIMED_OUT@", str(names.value(TIMED_OUT)))
+        .replace("@STAR@", str(names.name("*")))
     )
 
 
