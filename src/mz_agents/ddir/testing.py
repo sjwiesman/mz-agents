@@ -79,7 +79,7 @@ class DdirSimulation:
         tools: Sequence[Tool] = (),
         views: Sequence[View] = (),
         time_scale: float = 600.0,
-        epoch_ms: int = 1,
+        epoch_ms: int = 10,
     ) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")

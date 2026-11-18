@@ -196,6 +196,7 @@ class Invoker:
                     "args": e.args,
                     "ready_at": prev_ready.get(e.effect_id, req.read_at + settle),
                     "value": e.value,
+                    "compensates": e.compensates,
                     "scope": e.scope,
                     "workflow": req.workflow,
                 }
@@ -283,17 +284,30 @@ class Effects:
 
     def _effect(self, effect_id: str, action: str, key: str) -> dict:
         """The effect as the newest run that declared it declared it."""
-        for run in sorted(self.store.runs.values(), key=lambda r: r.at, reverse=True):
-            for e in run.effects:
-                if e["effect_id"] == effect_id:
-                    return {
-                        "effect_id": effect_id,
-                        "action": action,
-                        "key": key,
-                        "args": e["args"],
-                        "workflow": e["workflow"],
-                    }
-        raise LookupError(f"no run declared effect {effect_id}")
+        e = self.store.declared(effect_id)
+        if e is None:
+            raise LookupError(f"no run declared effect {effect_id}")
+        return {
+            "effect_id": effect_id,
+            "action": action,
+            "key": key,
+            "args": e["args"],
+            "workflow": e["workflow"],
+            "compensates": e.get("compensates"),
+        }
+
+    def _confirm(self, eff: dict, result: Any) -> list:
+        """The `confirmed` row of `eff`, and when it compensates an effect, that effect's `compensated` row with
+        the result it was confirmed with, in one write."""
+        rows = self.store.record_outbox(eff, "confirmed", result=result)
+        target_id = eff.get("compensates")
+        if target_id and self.store.outbox.get(target_id):
+            last = self.store.outbox[target_id][-1]
+            if last["state"] != "compensated":
+                target = {k: last[k] for k in ("effect_id", "action", "key", "args", "workflow")}
+                target["compensates"] = last.get("compensates")
+                rows += self.store.record_outbox(target, "compensated", result=self.store.confirmed_result(target_id))
+        return rows
 
     async def _execute(self, eff: dict, attempt: int) -> None:
         """Calls the action for an admitted effect, whose first `attempting` row is written, until it reaches a
@@ -316,7 +330,7 @@ class Effects:
                     )
                 )
                 if isinstance(res, Ok):
-                    await self.engine.write(self.store.record_outbox(eff, "confirmed", result=res.result))
+                    await self.engine.write(self._confirm(eff, res.result))
                     log.info("effect %s %s confirmed", eff["action"], eff["key"])
                     return
                 last, error = res.error_class, f"{res.error.type}: {res.error.message}"
@@ -378,7 +392,7 @@ class DdirConfig:
 
     endpoints: list[EndpointClient]
     server: DdirServer | None = None
-    epoch_ms: int = 1
+    epoch_ms: int = 10
     invoke_concurrency: int = 16
     call_concurrency: int = 128
     effect_concurrency: int = 32
@@ -399,6 +413,7 @@ class DdirRuntime:
         self.store: Store | None = None
         self.started = asyncio.Event()
         self.queues: list[WorkQueue] = []
+        self._derived_at: tuple[int, ...] = ()
 
     async def run(self) -> None:
         cfg = self.config
@@ -424,6 +439,10 @@ class DdirRuntime:
                 "case_results": lambda k, v: (text(k[0]), text(k[1]), v[0], text(v[1])),
                 "admitted": lambda k, v: k,
                 "sealed": lambda k, v: k,
+                "cases": lambda k, v: (text(k[0]), text(k[1])),
+                "orphans": lambda k, v: (text(k[0]), v[0]),
+                "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
+                "undoable": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), v[0]),
             }
         )
         self.engine = engine
@@ -452,6 +471,7 @@ class DdirRuntime:
             WorkQueue("seal", m["sealing"], lambda r: r[:3], sealer.handle, now=now, concurrency=cfg.seal_concurrency),
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]
+        tasks.append(asyncio.create_task(self._derive(), name="derive"))
         self.started.set()
         log.info("ddir runtime started: %d endpoints", len(self.registry.clients))
         try:
@@ -471,8 +491,35 @@ class DdirRuntime:
     def _workflows(self) -> list[str]:
         return sorted({w.name for m in self.registry.manifests for w in m.workflows})
 
+    _DERIVED_FROM = ("cases", "orphans", "voided", "undoable")
+
+    def _derived_versions(self) -> tuple[int, ...]:
+        assert self.engine is not None
+        return tuple(self.engine.mirrors[n].version for n in self._DERIVED_FROM)
+
+    async def _derive(self) -> None:
+        """Feeds the `values` the program's outputs imply (Store.derived_rows) whenever those outputs change."""
+        assert self.engine is not None and self.store is not None
+        m = self.engine.mirrors
+        while True:
+            await self.engine.ticked.wait()
+            self.engine.ticked.clear()
+            seen = self._derived_versions()
+            if seen == self._derived_at:
+                continue
+            rows = self.store.derived_rows(
+                [r for r in m["cases"].snapshot()],
+                dict(m["orphans"].snapshot()),
+                set(m["voided"].snapshot()),
+                m["undoable"].snapshot(),
+            )
+            if rows:
+                await self.engine.write(rows)
+            self._derived_at = seen
+
     def busy(self) -> bool:
-        return any(q.busy() for q in self.queues)
+        derived = self.engine is not None and self._derived_versions() != self._derived_at
+        return derived or any(q.busy() for q in self.queues)
 
     async def write(self, rows: list) -> int:
         assert self.engine is not None

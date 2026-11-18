@@ -32,12 +32,14 @@ from mz_agents.ddir.server import Connection
 log = logging.getLogger("mz_agents.ddir")
 
 PROGRAM = "e"
+# Epochs one tick command closes at most. Closing an epoch costs the server time even when nothing changed,
+# so a clock that falls behind catches up in bounded steps, and a write waits for one of them at most.
+MAX_TICK = 100
 CASE_SCOPE = ""  # The scope of a case seal.
 SUPERSEDED = {"state": "superseded", "result": None, "error": None}
 TIMED_OUT = {"timed_out": True}
 
 # Outputs every runtime follows.
-TAILED = ("due", "open_calls", "eligible", "sealing", "approvals", "case_results", "admitted", "sealed")
 
 
 def program(names: Names) -> str:
@@ -48,6 +50,7 @@ def program(names: Names) -> str:
         .replace("@SUPERSEDED@", str(names.value(SUPERSEDED)))
         .replace("@TIMED_OUT@", str(names.value(TIMED_OUT)))
         .replace("@STAR@", str(names.name("*")))
+        .replace("@FALSE@", str(names.value(False)))
     )
 
 
@@ -64,12 +67,15 @@ class Mirror:
         self.changed = asyncio.Event()
         self.ready = asyncio.Event()
         self._pending: list[tuple[int, int, Any, Any]] = []
+        self.version = 0  # Counts the ticks that changed its rows.
 
     def _add(self, key: Any, val: Any, at: int, diff: int) -> None:
         self._pending.append((at, diff, key, val))
 
     def _advance(self, frontier: int) -> None:
         keep = []
+        if any(at < frontier for at, _, _, _ in self._pending):
+            self.version += 1
         for at, diff, key, val in self._pending:
             if at < frontier:
                 self.raw[(key, val)] += diff
@@ -167,7 +173,7 @@ class CurrentMirror:
 class Engine:
     """The engine program on one `ddir_server`. Start it with `start`, inside the event loop that uses it."""
 
-    def __init__(self, port: int, *, epoch_ms: int = 1, idle: float = 0.01, names: Names | None = None) -> None:
+    def __init__(self, port: int, *, epoch_ms: int = 10, idle: float = 0.01, names: Names | None = None) -> None:
         self.port = port
         self.epoch_ms = epoch_ms
         self.idle = idle
@@ -183,6 +189,7 @@ class Engine:
         self._ticked = asyncio.Condition()
         self._wake = asyncio.Event()
         self._clock: asyncio.Task | None = None
+        self.ticked = asyncio.Event()  # Set after every tick that closed an epoch.
 
     async def start(self, decoders: dict[str, Callable[[Any, Any], tuple]]) -> None:
         """Connects, installs the program, follows `current` and every output in `decoders`, and starts the
@@ -248,6 +255,7 @@ class Engine:
         self.current._advance(reached)
         for m in self.mirrors.values():
             m._advance(reached)
+        self.ticked.set()
         async with self._ticked:
             self._completed = ticket
             self._ticked.notify_all()
@@ -268,7 +276,10 @@ class Engine:
                         await asyncio.wait_for(self._wake.wait(), timeout=max(due_in, self.idle))
                 continue
             self._wake.clear()
-            await self._tick(target - self.frontier)
+            behind = target - self.frontier
+            if behind > MAX_TICK:
+                log.warning("the ddir clock is %d epochs behind the wall clock", behind)
+            await self._tick(min(behind, MAX_TICK))
 
     async def committed(self, ticket: int) -> None:
         """Waits until a tick sent after `ticket` ticks were sent has returned."""

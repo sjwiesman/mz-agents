@@ -32,13 +32,16 @@ from mz_agents.protocol.keys import (
     result_key,
     row_key,
     sealed_key,
+    undoable_key,
 )
 
 Row = tuple[str, Any, Any, int]
 
 STATUS = {"done": 1, "pending": 2, "failed": 3}
 KIND = {"tool": 1, "person": 2}
-STATE = {"attempting": 2, "confirmed": 3, "failed": 4, "unknown": 5}
+STATE = {"attempting": 2, "confirmed": 3, "failed": 4, "unknown": 5, "compensated": 6}
+STATE_NAME = {code: name for name, code in STATE.items()}
+AUTO_UNDO = ("undo:", "revisit:")  # Workflows whose compensations void the seals of the effects they undo.
 
 
 def chain(scope: str | None) -> list[str]:
@@ -102,6 +105,9 @@ class Store:
         self._values: dict[str, tuple[int, int]] = {}  # key -> (since, value) fed to `values`
         self.effect_values: dict[str, int] = {}  # effect -> the largest value declared for it, times 1000
         self.pauses: set[tuple[str | None, str]] = set()
+        self.voided: set[tuple[str, str, str]] = set()  # Seals an automatic undo voided, as the engine reports them.
+        self.undo_actions: dict[str, str] = {}  # action -> its undo action
+        self.handlers: dict[str, str] = {}  # workflow -> its revisit handler
         self.resolutions: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         self._requests = itertools.count(1)
 
@@ -149,7 +155,12 @@ class Store:
         rn, wf, case = self._n(run.run_id), self._n(run.workflow), self._n(run.case_id)
         at = self.engine.epoch
         rows: list[Row] = [
-            ("runs", (rn,), (wf, case, run.version, STATUS[run.status], int(run.finished), at), 1),
+            (
+                "runs",
+                (rn,),
+                (wf, case, run.version, STATUS[run.status], int(run.finished), at, self._v(run.output)),
+                1,
+            ),
         ]
         for r in run.reads:
             val = NULL if r["val"] is None else self.names.value_of_text(r["val"])
@@ -176,6 +187,8 @@ class Store:
                     if old is not None:
                         rows.append(("effect_values", eff, (old,), -1))
                     rows.append(("effect_values", eff, (milli,), 1))
+            if e.get("compensates"):
+                rows.append(("effect_compensates", (self._n(e["effect_id"]),), (self._n(e["compensates"]),), 1))
             ready = self._epoch(e["ready_at"])
             payload = (self._n(e["action"]), self._n(e["key"]), ready, self._n(outcome_key(e["effect_id"])))
             rows.append(
@@ -243,7 +256,7 @@ class Store:
         error: str | None = None,
         result: Any = None,
     ) -> list[Row]:
-        """One outbox row of an effect: {effect_id, action, key, args, workflow}."""
+        """One outbox row of an effect: {effect_id, action, key, args, workflow, compensates}."""
         at = self.engine.write_time()
         self.outbox[effect["effect_id"]].append({**effect, "state": state, "error": error, "result": result, "at": at})
         outcome = NULL
@@ -260,10 +273,19 @@ class Store:
                     self.engine.epoch,
                     self._n(outcome_key(effect["effect_id"])),
                     outcome,
+                    self.names.opt(effect.get("compensates")),
+                    int(str(effect.get("workflow", "")).startswith(AUTO_UNDO)),
                 ),
                 1,
             )
         ]
+
+    def confirmed_result(self, effect_id: str) -> Any:
+        """What the action body returned when the effect confirmed, or None."""
+        for row in reversed(self.outbox.get(effect_id, [])):
+            if row["state"] == "confirmed":
+                return row["result"]
+        return None
 
     def record_seal(self, workflow: str, case_id: str, scope: str, run_id: str, output: Any, input: Any) -> list[Row]:
         """A `sealed` row. A case seal's key is the case's `result:case:` key, a step's its `sealed:` key. An
@@ -277,6 +299,7 @@ class Store:
             key = sealed_key(workflow, case_id, scope)
             val = {"status": "done", "output": output, "input": input}
         prev = input.get("prev") if isinstance(input, dict) and scope != CASE_SCOPE else None
+        void = NULL if scope == CASE_SCOPE else self._v({"status": "voided", "output": output, "input": input})
         iteration = loop_of(scope) if scope != CASE_SCOPE else None
         checkpoint = None if iteration is None else checkpoint_key(workflow, case_id, iteration[0])
         rows: list[Row] = [
@@ -290,24 +313,30 @@ class Store:
                     self._v(val),
                     self.names.opt(checkpoint),
                     self.names.opt(prev),
+                    void,
+                    [] if scope == CASE_SCOPE else [self._n(s) for s in chain(scope)],
                 ),
                 1,
             )
         ]
         if iteration is not None:
-            loop, _ = iteration
-            newest = max(
-                (
-                    (loop_of(sc)[1], row)
-                    for (wf, case, sc), row in self.seals.items()
-                    if wf == workflow and case == case_id and sc != CASE_SCOPE and (loop_of(sc) or ("",))[0] == loop
-                ),
-                key=lambda x: x[0],
-            )
-            idx, row = newest
-            point = {"status": "done", "index": idx, "output": row["output"], "input": row["input"]}
-            rows += self._set_value(checkpoint, self.engine.epoch_at(row["at"]), point)
+            rows += self._checkpoint(workflow, case_id, iteration[0])
         return rows
+
+    def _checkpoint(self, workflow: str, case_id: str, loop: str) -> list[Row]:
+        """The `checkpoint:` value of a loop: its newest sealed iteration, `voided` once an automatic undo
+        voided one of its iterations."""
+
+        def in_loop(wf: str, case: str, sc: str) -> bool:
+            return wf == workflow and case == case_id and sc != CASE_SCOPE and (loop_of(sc) or ("",))[0] == loop
+
+        idx, row = max(
+            ((loop_of(sc)[1], row) for (wf, case, sc), row in self.seals.items() if in_loop(wf, case, sc)),
+            key=lambda x: x[0],
+        )
+        status = "voided" if any(in_loop(*v) for v in self.voided) else "done"
+        point = {"status": status, "index": idx, "output": row["output"], "input": row["input"]}
+        return self._set_value(checkpoint_key(workflow, case_id, loop), self.engine.epoch_at(row["at"]), point)
 
     def _set_value(self, key: str, since: int, value: Any) -> list[Row]:
         """Rows replacing the `values` row of `key` with (since, value), or removing it when value is None."""
@@ -368,7 +397,88 @@ class Store:
                     )
                 if a.on_conflict == "first":
                     rows.append(("first_actions", (self._n(a.name),), (), 1))
-        return rows
+                if a.undo is not None:
+                    self.undo_actions[a.name] = a.undo
+                    rows.append(("undo_actions", (self._n(a.name),), (self._n(f"undo:{a.name}"),), 1))
+            for w in m.workflows:
+                if w.check is not None and w.check.kind == "hold":
+                    rows.append(("hold_actions", (self._n(w.check.action),), (self._n(w.name),), 1))
+                if w.revisit is not None and w.revisit.workflow not in self.handlers:
+                    self.handlers[w.revisit.workflow] = w.name
+                    rows.append(("revisit_handlers", (self._n(w.revisit.workflow),), (self._n(w.name),), 1))
+        return _consolidate(rows)
+
+    def declared(self, effect_id: str) -> dict | None:
+        """The effect as the newest run that declared it declared it, with that run's workflow and case."""
+        for run in sorted(self.runs.values(), key=lambda r: (r.at, r.version), reverse=True):
+            for e in run.effects:
+                if e["effect_id"] == effect_id:
+                    return {**e, "case_id": run.case_id}
+        return None
+
+    def declarers(self, effect_id: str) -> set[tuple[str, str]]:
+        return {(r.workflow, r.case_id) for r in self.runs.values() for e in r.effects if e["effect_id"] == effect_id}
+
+    def derived_rows(
+        self,
+        cases: list[tuple[str, str]],
+        orphans: dict[str, int],
+        voided: set[tuple[str, str, str]],
+        undoable: list[tuple[str, str, str, int]],
+    ) -> list[Row]:
+        """The `values` rows the program's outputs imply: the inputs of hold, undo and revisit cases, each
+        case's `undoable:` key, and the checkpoints of loops whose voided iterations changed."""
+        wanted: dict[str, Any] = {}
+        for wf, case in cases:
+            if wf.startswith("hold:"):
+                e = self.declared(case)
+                if e is not None:
+                    wanted[input_key(wf, case)] = {"effect_id": case, "args": e["args"]}
+            elif wf.startswith("undo:"):
+                e = self.declared(case)
+                if e is not None:
+                    wanted[input_key(wf, case)] = {
+                        "effect_id": case,
+                        "args": e["args"],
+                        "result": self.confirmed_result(case),
+                    }
+        handled: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        for eff, state in sorted(orphans.items()):
+            e = self.declared(eff)
+            if e is None or e["action"] in self.undo_actions:
+                continue
+            for wf, case in self.declarers(eff):
+                if wf in self.handlers:
+                    item = {"effect_id": eff, "action": e["action"], "args": e["args"], "state": STATE_NAME[state]}
+                    handled[(self.handlers[wf], case)].append(item)
+        live = set(cases)
+        for (handler, case), effects in handled.items():
+            if (handler, case) in live:
+                wanted[input_key(handler, case)] = {"effects": effects}
+        per_case: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
+        for wf, case, eff, at in undoable:
+            per_case[(wf, case)].append((at, eff))
+        for (wf, case), items in per_case.items():
+            listed = []
+            for _at, eff in sorted(items, key=lambda x: (-x[0], x[1])):
+                e = self.declared(eff)
+                listed.append(
+                    {"effect_id": eff, "action": e["action"], "args": e["args"], "result": self.confirmed_result(eff)}
+                )
+            wanted[undoable_key(wf, case)] = listed
+        rows: list[Row] = []
+        for key in [k for k in self._values if k.startswith(("input:", "undoable:")) and k not in wanted]:
+            rows += self._set_value(key, 0, None)
+        for key, value in wanted.items():
+            if self._values.get(key, (None, None))[1] != self._v(value):
+                rows += self._set_value(key, 0, value)
+        if voided != self.voided:
+            changed = voided ^ self.voided
+            self.voided = set(voided)
+            for wf, case in {(wf, case) for wf, case, _ in changed}:
+                for loop in {loop_of(sc)[0] for (w, c, sc) in self.seals if w == wf and c == case and loop_of(sc)}:
+                    rows += self._checkpoint(wf, case, loop)
+        return _consolidate(rows)
 
     def record_pause(self, workflow: str | None, action: str, paused: bool) -> list[Row]:
         """Pauses or resumes the effects of `action` (`*` for every action) declared by `workflow` (None for

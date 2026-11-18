@@ -1,22 +1,25 @@
 -- The mz-agents engine as a ddir program: the slice of the Materialize engine's views
 -- (runtime/sql/views) that decides cases, runs and reads, steps, children, approvals, tool
--- calls, events, loops, effects and seals. Undo, revisit and hold handlers, and
--- rollouts are not here.
+-- calls, events, loops, effects, the gate's predicates, undo, revisit and hold handlers, and seals.
+-- Rollouts and maintenance are not here.
 --
 -- Every name and JSON value is an integer (mz_agents.ddir.codec): equal text, equal integer.
 -- 0 stands for SQL NULL. Times are epochs: a row delayed to epoch t is present from t on,
 -- as `mz_now() >= t` is. The runtime computes every key and value a view outputs when it
--- writes the row the view reads it from, so no view builds text.
+-- writes the row the view reads it from, so no view builds text. The JSON inputs of undo, hold and
+-- revisit cases, and of `undoable:` keys, are built by the runtime from this program's outputs and fed
+-- back through `values`.
 --
 -- Codes: run status 1 done, 2 pending, 3 failed. Request kind 1 tool, 2 person.
--- Declaration kind 1 effect, 2 child. Outbox state 2 attempting, 3 confirmed, 4 failed, 5 unknown.
+-- Declaration kind 1 effect, 2 child. Outbox state 2 attempting, 3 confirmed, 4 failed, 5 unknown,
+-- 6 compensated. @FALSE@ is the JSON value false, a hold check's verdict that clears its effect.
 -- @STAR@ is the action `*` of a pause on every action. @CASE@ is the scope of a case seal, @SUPERSEDED@ the value of a superseded effect's
 -- `outcome:` key, and @TIMED_OUT@ the value of a race lost to its deadline.
 
 -- Inputs: the engine's tables.
 let workflows = input "workflows" : ((int), ());
--- run -> (workflow, case, version, status, finished, at)
-let runs = input "runs" : ((int), (int, int, int, int, int, int));
+-- run -> (workflow, case, version, status, finished, at, output)
+let runs = input "runs" : ((int), (int, int, int, int, int, int, int));
 -- (run, key, scope) -> (value seen or 0 when absent, deadline or 0, the value of a fired after: key, the
 -- raced key of a race: read or 0, and the scope with every scope enclosing it)
 let reads = input "reads" : ((int, int, int), (int, int, int, int, List(int)));
@@ -38,11 +41,13 @@ let cancels = input "cancels" : ((int, int), ());
 let case_rows = input "case_rows" : ((int, int), ());
 -- key -> value: user relation rows as `row:` keys.
 let world = input "world" : ((int), (int));
--- effect -> (action, key, state, at, outcome key, outcome value)
-let outbox = input "outbox" : ((int), (int, int, int, int, int, int));
+-- effect -> (action, key, state, at, outcome key, outcome value, the effect it compensates or 0, 1 when an
+-- undo or revisit case declared it)
+let outbox = input "outbox" : ((int), (int, int, int, int, int, int, int, int));
 -- (workflow, case, scope) -> (run, at, sealed: key, its value, the checkpoint: key of an iteration's loop or
--- 0, the iteration before it or 0). The case seal's key is result:case:.
-let seals = input "seals" : ((int, int, int), (int, int, int, int, int, int));
+-- 0, the iteration before it or 0, its sealed: key's value once voided, the scope with every scope
+-- enclosing it). The case seal's key is result:case:.
+let seals = input "seals" : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
 -- key -> (since, value): values the runtime keeps from rows only it writes, events:, events_since: and
 -- checkpoint: keys.
 let values = input "values" : ((int), (int, int));
@@ -58,13 +63,20 @@ let effect_values = input "effect_values" : ((int), (int));
 -- ((action, key) -> (at, chosen effect)).
 let pauses = input "pauses" : ((int, int), ());
 let resolutions = input "resolutions" : ((int, int), (int, int));
+-- From the manifests: action -> (its undo workflow) for each action that declares an undo, action -> (its
+-- hold workflow) for each action with a hold check, and workflow -> (its revisit handler). And each
+-- compensating effect -> (the effect it compensates).
+let undo_actions = input "undo_actions" : ((int), (int));
+let hold_actions = input "hold_actions" : ((int), (int));
+let revisit_handlers = input "revisit_handlers" : ((int), (int));
+let effect_compensates = input "effect_compensates" : ((int), (int));
 -- Requests to admit an effect: request -> (effect, action, key).
 let admit_requests = input "admit_requests" : ((int), (int, int, int));
 -- Requests to seal: request -> (workflow, case, scope, run).
 let seal_requests = input "seal_requests" : ((int), (int, int, int, int));
 
 -- Runs, newest first per case. A newer version wins; two runs of one version, the larger run.
-let by_case = runs | map(((run), (wf, case, ver, st, fin, at)) -> ((wf, case), (ver neg, run neg, st, fin, at)));
+let by_case = runs | map(((run), (wf, case, ver, st, fin, at, out)) -> ((wf, case), (ver neg, run neg, st, fin, at)));
 let newest = by_case | min
            | map(((wf, case), (nv, nr, st, fin, at)) -> ((wf, case), (nv neg, nr neg, st, fin, at)));
 let done_ver = by_case | filter((_, (_, _, st, _, _)) -> (st, 1) eq) | min
@@ -82,7 +94,8 @@ let owning = by_case | join(nd, ((wf, case), (rv, rr, rst, rfin, rat), (nv, nr, 
 -- owning: run -> (workflow, case, version, held), held 1 unless the run is the newest and did not fail.
 
 -- Seals. One sealed row per case and scope; the earliest wins if two were written.
-let seal_full = seals | map(((wf, case, sc), (run, at, k, v, lp, prev)) -> ((wf, case, sc), (at, run, k, v, lp, prev))) | min;
+let seal_full = seals | map(((wf, case, sc), (run, at, k, v, lp, prev, vv, chain)) -> ((wf, case, sc), (at, run, k, v, lp, prev))) | min;
+let seal_extra = seals | map(((wf, case, sc), (run, at, k, v, lp, prev, vv, chain)) -> ((wf, case, sc), (vv, chain))) | min;
 let seal_state = seal_full | map((c, (at, run, k, v, lp, prev)) -> (c, (at, run, k, v)));
 let finished = seal_state | filter(((_, _, sc), _) -> (sc, @CASE@) eq)
              | map(((wf, case, _), (at, run, k, v)) -> ((wf, case), (run, k, v)));
@@ -95,16 +108,42 @@ let read_in = reads | flatmap(((run, key, sc), (val, fire, fval, ref, chain)) ->
 let decl_in = decls | flatmap(((run, kind, id), (p1, p2, p3, p4, chain)) ->
                   ((run, kind, id), chain) cap_list map (((run, kind, id), s) -> ((run, s), (kind, id))));
 
+-- Effects: each one's newest outbox row, and the keys effects hold. A compensated effect frees its key.
+-- effect -> (action, key, state, outcome key, outcome value, at, compensates, auto)
+let effect_state = outbox | map(((eff), (action, key, state, at, ok, ov, comp, auto)) -> ((eff), (at neg, state neg, action, key, ok, ov, comp, auto))) | min
+                 | map(((eff), (nat, ns, action, key, ok, ov, comp, auto)) -> ((eff), (action, key, ns neg, ok, ov, nat neg, comp, auto)));
+let claims = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) ne)
+           | map((_, (action, key, state, ok, ov, at, comp, auto)) -> ((action, key), ())) | distinct;
+let compensated = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) eq) | map((e, _) -> (e, ()));
+
+-- voided: sealed steps and iterations an automatic undo voided: the scope, or a sealed scope under it,
+-- declared in the run that sealed it an effect that an undo or revisit case compensated.
+let auto_undone = effect_state | filter((_, (_, _, state, _, _, _, comp, auto)) -> (((state, 3) eq, (comp, 0) ne) and, (auto, 1) eq) and)
+                | map((_, (_, _, _, _, _, _, comp, _)) -> ((comp), ()))
+                | join(compensated, (e, (), ()) -> (e, ())) | distinct;
+let undone_in = decl_in | filter((_, (kind, _)) -> (kind, 1) eq) | map(((run, s), (kind, eff)) -> ((eff), (run, s)))
+              | join(auto_undone, ((eff), (run, s), ()) -> ((run, s), ())) | distinct;
+let seal_runs = seal_state | filter(((_, _, sc), _) -> (sc, @CASE@) ne) | map(((wf, case, sc), (at, run, k, v)) -> ((run, sc), (wf, case)));
+let voided_under = seal_runs | join(undone_in, ((run, sc), (wf, case), ()) -> ((wf, case, sc), ()))
+                 | join(seal_extra, ((wf, case, sc), (), (vv, chain)) -> ((wf, case, sc), (chain)))
+                 | flatmap(((wf, case, sc), (chain)) -> ((wf, case), chain) cap_list map (((wf, case), a) -> ((wf, case, a), ())));
 -- reached: the sealed steps and iterations each case reaches, with the run that sealed each and whether
 -- only held runs reach it. A scope is reached when an owning run read its sealed: key, when it is an
 -- iteration of a loop whose checkpoint: key an owning run read, when the run that sealed a reached scope
 -- read the key of a scope under it, or when it is the iteration before a reached one (`chained` only:
 -- the iterations of a loop reached through its checkpoint are each reached directly).
-let seal_by_key = step_seals | map(((wf, case, sc), (at, run, k, v)) -> ((wf, case, k), (sc, run)));
+let voided = voided_under | join(step_seals | map((k, _) -> (k, ())), (k, (), ()) -> (k, ())) | distinct;
+output "voided" = voided;
+let live_step_seals = step_seals - (step_seals | join(voided, (k, v, ()) -> (k, v)));
+let seal_by_key = live_step_seals | map(((wf, case, sc), (at, run, k, v)) -> ((wf, case, k), (sc, run)));
 let owning_reads = reads | map(((run, key, sc), _) -> ((run), (key))) | distinct
                  | join(owning, ((run), (key), (wf, case, ver, held)) -> ((wf, case, key), (held)));
-let by_checkpoint = seal_full | filter((_, (_, _, _, _, lp, _)) -> (lp, 0) ne)
-                  | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, lp), (sc, run)));
+let iterations = seal_full | filter((_, (_, _, _, _, lp, _)) -> (lp, 0) ne);
+-- A loop one of whose iterations was voided is reached through its checkpoint no more.
+let loop_voided = iterations | join(voided, (k, (at, run, kk, v, lp, prev), ()) -> (k, (lp)))
+                | map(((wf, case, sc), (lp)) -> ((wf, case, lp), ())) | distinct;
+let by_checkpoint_all = iterations | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, lp), (sc, run)));
+let by_checkpoint = by_checkpoint_all - (by_checkpoint_all | join(loop_voided, (k, v, ()) -> (k, v)));
 let seal_prev = seal_full | filter((_, (_, _, _, _, _, prev)) -> (prev, 0) ne)
               | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, prev), (sc)));
 let reach_base = (owning_reads | join(seal_by_key, ((wf, case, k), (held), (sc, run)) ->
@@ -113,7 +152,7 @@ let reach_base = (owning_reads | join(seal_by_key, ((wf, case, k), (held), (sc, 
                      ((wf, case, sc), (run, held, sc, 0))));
 let prev_of = seal_full | map(((wf, case, sc), (at, run, k, v, lp, prev)) -> ((wf, case, sc), (prev)))
             | filter((_, (prev)) -> (prev, 0) ne);
-let seal_at = seal_state | map((c, (at, run, k, v)) -> (c, (run)));
+let seal_at = live_step_seals | map((c, (at, run, k, v)) -> (c, (run)));
 reaching: {
     let from = reach | map(((wf, case, sc), (run, held, via, ch)) -> ((run, sc), (wf, case, held, via)));
     let under = from | join(read_in, ((run, sc), (wf, case, held, via), (key, rsc)) ->
@@ -156,10 +195,44 @@ let child_decls = declarations | filter(((_, _, kind, _), _) -> (kind, 2) eq)
 let rooted = (case_rows | map((c, ()) -> (c, (0, 0, 0, 0, 0))))
            + (starts | map((c, (ik, iv)) -> (c, (0, 0, 0, ik, iv))))
            + (finished | map((c, _) -> (c, (1, 0, 0, 0, 0))));
+-- The cases that declared each effect, and the effects past the gate that may be orphaned: admitted, not
+-- compensating another.
+let effect_declarers = decls | filter(((_, kind, _), _) -> (kind, 1) eq) | map(((run, kind, eff), _) -> ((run), (eff)))
+                     | join(runs, ((run), (eff), (wf, case, _, _, _, _, _)) -> ((eff), (wf, case))) | distinct;
+let past_gate = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) eq, (state, 3) eq) or, (comp, 0) eq) and)
+              | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, state, at)));
+let decl_effects = declarations | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((wf, case), (eff)));
+let hold_decls = declarations | filter(((_, _, kind, _), (held, _, _, _, _, _)) -> ((kind, 1) eq, (held, 0) eq) and)
+               | map(((wf, case, _, eff), (held, run, action, key, ready, ok)) -> ((action), (wf, case, eff)))
+               | join(hold_actions, ((action), (wf, case, eff), (hwf)) -> ((eff), (wf, case, hwf)));
+let hold_open = hold_decls - (hold_decls | join(effect_state, (e, v, _) -> (e, v)));
 existing: {
     let parents = found | map((c, _) -> (c, ())) | distinct;
     let children = child_decls | join(parents, ((pwf, pcase), (cwf, ccase, ik, iv), ()) -> ((cwf, ccase), (0, pwf, pcase, ik, iv)));
-    let sourced = (rooted + children) | distinct;
+    -- orphaned: effects past the gate that no existing case declares or holds.
+    let owned_effs = decl_effects | join(parents, (c, (eff), ()) -> ((eff), ())) | distinct;
+    let orphans = past_gate - (past_gate | join(owned_effs, (e, v, ()) -> (e, v)));
+    -- An orphan whose action declares an undo gets a case of its undo workflow, keyed by the effect, once
+    -- confirmed. Orphans one case declared are undone newest confirmed first.
+    let with_undo = orphans | map(((eff), (action, state, at)) -> ((action), (eff, state, at)))
+                  | join(undo_actions, ((action), (eff, state, at), (uwf)) -> ((eff), (uwf, state, at)));
+    let undo_by_case = with_undo | join(effect_declarers, ((eff), (uwf, state, at), (wf, case)) -> ((wf, case), (eff, state, at)));
+    let waiting = undo_by_case | join(undo_by_case, (c, (o, ost, oat), (n, nst, nat)) -> ((o), (n, nst, nat, oat)))
+                | filter(((o), (n, nst, nat, oat)) -> ((n, o) ne, (((nst, 3) ne, (nat, oat) gt) or, ((nat, oat) eq, (n, o) gt) and) or) and)
+                | map((o, _) -> (o, ())) | distinct;
+    let undo_ready = with_undo | filter((_, (_, state, _)) -> (state, 3) eq);
+    let undo_cases = (undo_ready - (undo_ready | join(waiting, (e, v, ()) -> (e, v))))
+                   | map(((eff), (uwf, state, at)) -> ((uwf, eff), (0, 0, 0, 0, 0)));
+    -- Every other orphan goes to the revisit handler of its declaring case's workflow.
+    let no_undo = orphans - (orphans | map(((eff), (action, state, at)) -> ((action), (eff, state, at)))
+                                     | join(undo_actions, ((action), (eff, state, at), _) -> ((eff), (action, state, at))));
+    let handler_cases = no_undo | join(effect_declarers, ((eff), _, (wf, case)) -> ((wf), (case)))
+                      | join(revisit_handlers, ((wf), (case), (hwf)) -> ((hwf, case), (0, 0, 0, 0, 0)));
+    -- A hold check case per effect a live case declares, not held, of an action with a hold check, until it
+    -- is past the gate.
+    let hold_cases = hold_open | map(((eff), (wf, case, hwf)) -> ((wf, case), (eff, hwf)))
+                   | join(parents, (c, (eff, hwf), ()) -> ((hwf, eff), (0, 0, 0, 0, 0)));
+    let sourced = (rooted + children + undo_cases + handler_cases + hold_cases) | distinct;
     set found = sourced - (sourced | join(cancels, (c, v, ()) -> (c, v)));
 }
 -- (workflow, case) -> (by seal, parent workflow, parent case, input key, input value)
@@ -199,11 +272,6 @@ let live_decls = (open_latest | map((k, (wf, case, st, p1, p2, p3, p4)) -> (k, (
                                 | join(case_keys, ((wf, case), (run, kind, id, p1, p2, p3, p4), ()) -> ((run, kind, id), (wf, case, 1, p1, p2, p3, p4))));
 let live_effects = live_decls | filter(((_, kind, _), _) -> (kind, 1) eq);
 
--- Effects: each one's newest outbox row, and the keys effects hold.
--- effect -> (action, key, state, outcome key, outcome value, at)
-let effect_state = outbox | map(((eff), (action, key, state, at, ok, ov)) -> ((eff), (at neg, state neg, action, key, ok, ov))) | min
-                 | map(((eff), (nat, ns, action, key, ok, ov)) -> ((eff), (action, key, ns neg, ok, ov, nat neg)));
-let claims = effect_state | map((_, (action, key, state, ok, ov, at)) -> ((action, key), ())) | distinct;
 
 -- current: every key's committed value. A value of a key a run can race on has `since`, the epoch it
 -- appeared; the others 0.
@@ -211,12 +279,26 @@ let fired = live_reads | filter((_, (_, _, _, fire, _, ref, _)) -> ((fire, 0) ne
           | map(((run, key, sc), (wf, case, val, fire, fval, ref, chain)) -> ((key), (fire, fval))) | distinct
           | delay((_, (fire, fval)) -> (fire));
 let newest_results = results | map(((fp), (k, v, at, exp)) -> ((fp), (at neg, k, v, exp))) | min;
-let effect_outcomes = effect_state | filter((_, (_, _, state, _, _, _)) -> (state, 2) ne)
-                    | map((_, (action, key, state, ok, ov, at)) -> ((ok), (at, ov)));
+let effect_outcomes = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 2) ne)
+                    | map((_, (action, key, state, ok, ov, at, comp, auto)) -> ((ok), (at, ov)));
 let unstated = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((eff), (action, key, ok))) | distinct;
 let unstated_live = unstated - (unstated | join(effect_state, (e, v, _) -> (e, v)));
+-- compensating: effects a live run declares an effect to compensate, unless that effect failed or is
+-- unknown, or that a compensating effect is being sent for. A version whose key such an effect holds
+-- waits for the key instead of being superseded.
+let live_compensators = live_effects | map(((run, kind, eff), _) -> ((eff), ())) | distinct
+                      | join(effect_compensates, ((eff), (), (target)) -> ((eff), (target)));
+let dead_compensators = live_compensators | join(effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> ((state, 4) eq, (state, 5) eq) or),
+                                                (e, (t), _) -> (e, (t)));
+let in_flight = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((comp, 0) ne, (state, 2) eq) and)
+              | map((_, (_, _, _, _, _, _, comp, _)) -> ((comp), ()));
+let compensating = ((live_compensators - dead_compensators) | map((_, (t)) -> ((t), ()))) + in_flight | distinct;
+let compensating_keys = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) ne)
+                      | join(compensating, (e, (action, key, state, ok, ov, at, comp, auto), ()) -> ((action, key), ())) | distinct;
 let superseded = unstated_live | map((_, (action, key, ok)) -> ((action, key), (ok)))
-               | join(claims, (_, (ok), ()) -> ((ok), (0, @SUPERSEDED@)));
+               | join(claims, (k, (ok), ()) -> (k, (ok)));
+let superseded_free = superseded - (superseded | join(compensating_keys, (k, v, ()) -> (k, v)))
+                    | map((_, (ok)) -> ((ok), (0, @SUPERSEDED@)));
 let failed_latest = latest | filter((_, (r, st, fin, at)) -> (st, 3) eq)
                   | map((c, (r, st, fin, at)) -> ((r), (c, at)))
                   | join(failures, ((run), (c, at), (k, v)) -> (c, (k, v, at)));
@@ -229,10 +311,12 @@ let current_base = (world | map((k, (v)) -> (k, (0, v))))
                  + (responses | map(((fp), (k, v, at)) -> ((fp), (at neg, k, v))) | min | map((_, (nat, k, v)) -> ((k), (nat neg, v))))
                  + fired
                  + effect_outcomes
-                 + superseded
+                 + superseded_free
                  + finished_at
                  + (failed_open | map((_, (k, v, at)) -> ((k), (at, v))))
-                 + (step_seals | map((_, (at, run, k, v)) -> ((k), (at, v))))
+                 + (live_step_seals | map((_, (at, run, k, v)) -> ((k), (at, v))))
+                 + (step_seals | join(voided, (c, (at, run, k, v), ()) -> (c, (at, k)))
+                               | join(seal_extra, (c, (at, k), (vv, chain)) -> ((k), (at, vv))))
                  + values;
 -- Races: a race: key takes the raced key's value if it appeared before the deadline, else the timeout
 -- value once the deadline passes. A late answer never replaces a timeout.
@@ -280,7 +364,9 @@ output "unsettled" = unsettled;
 let valid_effects = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((run), (fixed, eff, action, key, ready, wf)));
 let valid = valid_effects - (valid_effects | filter((_, (fixed, _, _, _, _, _)) -> (fixed, 0) eq) | join(rollback, (r, v, ()) -> (r, v)));
 -- versions: (effect, action, key) -> (ready_at): what valid runs want.
-let versions = valid | map((_, (fixed, eff, action, key, ready, wf)) -> ((eff, action, key), (ready))) | min;
+let wanted_versions = valid | map((_, (fixed, eff, action, key, ready, wf)) -> ((eff), (action, key, ready)));
+let versions = wanted_versions - (wanted_versions | join(compensated, (e, v, ()) -> (e, v)))
+             | map(((eff), (action, key, ready)) -> ((eff, action, key), (ready))) | min;
 output "versions" = versions;
 -- candidates: the version an operator chose most recently, when the key has a resolution; else, for an
 -- action whose conflicts go to the first, the version ready first; else every version.
@@ -314,8 +400,8 @@ let paused = pause_targets | join(by_pause, ((action), (eff, wf), (pwf)) -> ((ef
            | filter((_, (wf, pwf)) -> ((pwf, 0) eq, (pwf, wf) eq) or) | map((e, _) -> (e, ())) | distinct;
 -- over_budget: candidates whose admission would pass a budget. Spend is every effect admitted, from its first
 -- attempt, until the window after it passes; it excludes the candidate itself.
-let first_attempt = outbox | filter((_, (_, _, state, _, _, _)) -> (state, 2) eq)
-                  | map(((eff), (action, key, state, at, ok, ov)) -> ((eff), (at, action))) | min;
+let first_attempt = outbox | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 2) eq)
+                  | map(((eff), (action, key, state, at, ok, ov, comp, auto)) -> ((eff), (at, action))) | min;
 let valued = first_attempt | join(effect_values, ((eff), (at, action), (v)) -> ((eff), (at, action, v)));
 let spent = valued + ((first_attempt - (first_attempt | join(effect_values, (e, w, _) -> (e, w))))
                       | map((e, (at, action)) -> (e, (at, action, 0))));
@@ -343,7 +429,18 @@ let value_alone = own_value - (own_value | join(value_used, (k, w, _) -> (k, w))
                 | map(((action, eff), (v, vl)) -> ((eff), (v, vl)));
 let over_value = (value_with_own + value_alone) | filter((_, (total, vl)) -> (total, vl) gt) | map((e, _) -> (e, ()));
 let over_budget = (over_rate + over_value) | distinct;
-let blocked = (paused + over_budget) | distinct;
+-- held by hold_while: a candidate of an action with a hold check, unless the newest run of its check case
+-- returned false and holds.
+let run_out = runs | map(((run), (wf, case, _, st, _, _, out)) -> ((run), (st, out)));
+let hold_wfs = hold_actions | map((_, (hwf)) -> ((hwf), ()));
+let hold_clear = latest_runs | map(((run), (wf, case, st, fin)) -> ((wf), (run, case)))
+               | join(hold_wfs, ((wf), (run, case), ()) -> ((run), (case)))
+               | join(run_out, ((run), (case), (st, out)) -> ((run), (case, st, out)))
+               | filter((_, (_, st, out)) -> ((st, 1) eq, (out, @FALSE@) eq) and);
+let cleared = (hold_clear - (hold_clear | join(rollback, (r, v, ()) -> (r, v)))) | map((_, (case, st, out)) -> ((case), ()));
+let checked = candidates | map(((eff, action, key), _) -> ((action), (eff))) | join(hold_actions, ((action), (eff), _) -> ((eff), ()));
+let on_hold = checked - (checked | join(cleared, (e, (), ()) -> (e, ())));
+let blocked = (paused + over_budget + on_hold) | distinct;
 let ripe_all = candidates | delay((_, (ready)) -> (ready)) | map(((eff, action, key), _) -> ((eff), (action, key)));
 let ripe = ripe_all - (ripe_all | join(blocked, (e, v, ()) -> (e, v)));
 let unheld = ripe - (ripe | join(held_effects, (e, v, ()) -> (e, v)));
@@ -353,6 +450,17 @@ let admissible = by_key - (by_key | join(conflicted, (k, v, ()) -> (k, v)));
 let eligible = admissible - (admissible | join(claims, (k, v, ()) -> (k, v)));
 output "eligible" = eligible;
 output "effect_state" = effect_state;
+
+-- orphans: effects past the gate no live case declares or holds.
+let owned_now = decl_effects | join(case_keys, (c, (eff), ()) -> ((eff), ())) | distinct;
+output "orphans" = (past_gate - (past_gate | join(owned_now, (e, v, ()) -> (e, v)))) | map((e, (action, state, at)) -> (e, (state)));
+-- undoable: what `ctx.undo()` may undo for a case: the confirmed effects it owns whose action declares an
+-- undo, as (workflow, case, effect) -> (at). Compensating effects are never listed.
+let confirmed_plain = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((state, 3) eq, (comp, 0) eq) and)
+                    | map(((e), (action, key, state, ok, ov, at, comp, auto)) -> ((action), (e, at)))
+                    | join(undo_actions, ((action), (e, at), _) -> ((e), (at)));
+output "undoable" = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((eff), (wf, case))) | distinct
+                  | join(confirmed_plain, ((eff), (wf, case), (at)) -> ((wf, case, eff), (at)));
 
 -- Admission, decided here: of the requests for one (action, key), the first whose effect is eligible.
 -- An action with a budget admits one request per epoch, so each admission's spend counts against the next.
@@ -393,7 +501,7 @@ let seal_fit = seal_asks | join(sealable, (k, (req, run), (r)) -> (k, (req, run,
 output "sealed" = seal_fit | map((k, (req, run, r)) -> (k, (req))) | min | map((_, (req)) -> ((req), ()));
 
 -- due: cases that need a run, with one reason: a new case (0), or a live read that changed.
-let ran = runs | map(((run), (wf, case, _, _, _, _)) -> ((wf, case), ())) | distinct;
+let ran = runs | map(((run), (wf, case, _, _, _, _, _)) -> ((wf, case), ())) | distinct;
 let declared = case_keys | map(((wf, case), ()) -> ((wf), (case))) | join(workflows, ((wf), (case), ()) -> ((wf, case), ()));
 let fresh = declared - (declared | join(ran, (c, (), ()) -> (c, ())));
 let changed = stale | map(((run, key, sc), (wf, case, chain)) -> ((run), (wf, case, key)))
