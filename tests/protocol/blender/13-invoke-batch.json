@@ -1,0 +1,176 @@
+{
+  "kind": "invoke_batch",
+  "description": "POST /invoke: three cases in one batch, answered in order. The third names a code version this endpoint does not serve and is refused alone, as a lone request would be with 409.",
+  "request": {
+    "protocol": 1,
+    "deadline_ms": 48000,
+    "requests": [
+      {
+        "protocol": 1,
+        "invocation_id": "11cdc2a6-16a1-580c-a858-70f2d6445864",
+        "round": 1,
+        "code_version": "2026-11-05.1",
+        "workflow": "order_exception",
+        "case_id": "case-3",
+        "reason": "new case",
+        "read_at": 1793905200000,
+        "snapshot": {
+          "values": {
+            "row:support.open_tickets/case-3/order_id": "o-3",
+            "row:support.open_tickets/case-3/customer_id": "cust-9",
+            "row:support.open_tickets/case-3/channel": "email",
+            "row:support.open_tickets/case-3/body": "My blender arrived broken"
+          }
+        }
+      },
+      {
+        "protocol": 1,
+        "invocation_id": "d7a21280-3a8f-5da5-93d6-72352b340427",
+        "round": 1,
+        "code_version": "2026-11-05.1",
+        "workflow": "order_exception",
+        "case_id": "case-4",
+        "reason": "read result:dc2c551dbf9a05329e82e52bab2985f2",
+        "read_at": 1793905290000,
+        "snapshot": {
+          "values": {
+            "row:support.open_tickets/case-4/order_id": "o-4",
+            "row:support.open_tickets/case-4/customer_id": "cust-9",
+            "row:support.open_tickets/case-4/channel": "email",
+            "row:support.open_tickets/case-4/body": "The lid is cracked",
+            "row:support.orders/o-4/total_cents": 9000,
+            "row:support.orders/o-4/tracking_no": null,
+            "result:a967fc85b4086aa1893f116a16be9b4d": {
+              "result": {
+                "kind": "damaged",
+                "claims": [
+                  "lid cracked"
+                ]
+              },
+              "error": null
+            },
+            "row:payments.payment_state/o-4/refunded_cents": 0,
+            "row:payments.payment_state/o-4/open_chargeback": false,
+            "row:support.refund_policy/_/auto_limit_cents": 20000,
+            "result:dc2c551dbf9a05329e82e52bab2985f2": {
+              "result": {
+                "kind": "refund",
+                "amount_cents": 4000,
+                "rationale": "lid cracked"
+              },
+              "error": null
+            }
+          },
+          "absent": [
+            "outcome:d1b6a72504d8ea822f8c264c056c8d7f"
+          ]
+        }
+      },
+      {
+        "protocol": 1,
+        "invocation_id": "11cdc2a6-16a1-580c-a858-70f2d6445864",
+        "round": 1,
+        "code_version": "v0",
+        "workflow": "order_exception",
+        "case_id": "case-7",
+        "reason": "new case",
+        "read_at": 1793905200000,
+        "snapshot": {
+          "values": {
+            "row:support.open_tickets/case-3/order_id": "o-3",
+            "row:support.open_tickets/case-3/customer_id": "cust-9",
+            "row:support.open_tickets/case-3/channel": "email",
+            "row:support.open_tickets/case-3/body": "My blender arrived broken"
+          }
+        }
+      }
+    ]
+  },
+  "response": {
+    "protocol": 1,
+    "results": [
+      {
+        "response": {
+          "protocol": 1,
+          "status": "needs",
+          "missing": [
+            "row:support.orders/o-3/total_cents",
+            "row:support.orders/o-3/tracking_no"
+          ]
+        }
+      },
+      {
+        "response": {
+          "protocol": 1,
+          "status": "pending",
+          "reads": [
+            {
+              "key": "row:support.open_tickets/case-4/order_id"
+            },
+            {
+              "key": "row:support.open_tickets/case-4/customer_id"
+            },
+            {
+              "key": "row:support.open_tickets/case-4/channel"
+            },
+            {
+              "key": "row:support.open_tickets/case-4/body"
+            },
+            {
+              "key": "row:support.orders/o-4/total_cents"
+            },
+            {
+              "key": "row:support.orders/o-4/tracking_no"
+            },
+            {
+              "key": "result:a967fc85b4086aa1893f116a16be9b4d"
+            },
+            {
+              "key": "row:payments.payment_state/o-4/refunded_cents"
+            },
+            {
+              "key": "row:payments.payment_state/o-4/open_chargeback"
+            },
+            {
+              "key": "row:support.refund_policy/_/auto_limit_cents"
+            },
+            {
+              "key": "result:dc2c551dbf9a05329e82e52bab2985f2"
+            },
+            {
+              "key": "outcome:d1b6a72504d8ea822f8c264c056c8d7f"
+            }
+          ],
+          "effects": [
+            {
+              "effect_id": "d1b6a72504d8ea822f8c264c056c8d7f",
+              "action": "payments.refund",
+              "key": "[\"o-4\"]",
+              "args": {
+                "order_id": "o-4",
+                "amount_cents": 4000
+              }
+            }
+          ],
+          "logs": [
+            {
+              "msg": "triaged",
+              "fields": {
+                "intent": "damaged"
+              }
+            }
+          ],
+          "suspended_on": [
+            "outcome:d1b6a72504d8ea822f8c264c056c8d7f"
+          ]
+        }
+      },
+      {
+        "error": {
+          "type": "code_version",
+          "message": "this endpoint serves '2026-11-05.1', not 'v0'"
+        }
+      }
+    ]
+  }
+}

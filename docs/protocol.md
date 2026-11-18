@@ -53,16 +53,54 @@ endpoints, and the runtime routes each case to the version it is assigned (§4.3
 |---|---|---|---|
 | `GET` | `/manifest` | Declarations served by this endpoint | Yes |
 | `GET` | `/healthz` | Liveness | Yes |
-| `POST` | `/invoke` | Run one round of a workflow's body for one case | Yes (pure) |
-| `POST` | `/tool` | Run a tool body | Yes, by contract: tools must be safe to repeat |
+| `POST` | `/invoke` | Run one round of a workflow's body for each case in a batch | Yes (pure) |
+| `POST` | `/tool` | Run the tool bodies of a batch | Yes, by contract: tools must be safe to repeat |
 | `POST` | `/act` | Run an action body for an admitted effect | Only with the same idempotency key, subject to the action's idempotency class (§8.2) |
+
+### Batches
+
+`/invoke` and `/tool` take a batch, and answer it in order:
+
+```json
+POST /invoke | /tool
+{"protocol": 1, "deadline_ms": 48000, "requests": [<InvokeRequest | ToolRequest>, ...]}
+
+200
+{"protocol": 1, "results": [{"response": <InvokeResponse | ToolResponse>}
+                          | {"error": {"type": "...", "message": "..."}}, ...]}
+```
+
+- One result per request, in the requests' order, with exactly one of `response`
+  and `error`. A batch of one is a single request.
+- A batch carries at most 256 requests (`MAX_BATCH`). A larger one is refused
+  whole with `413` and `{"error": {"type": "too_large"}}`, and the runtime
+  splits it and sends the halves.
+- A batch never carries two invocations of one case, or two tool calls with one
+  fingerprint.
+- An item's `error.type` is `bad_request`, `not_found` or `code_version` where a
+  lone request would get `400`, `404` or `409`; `internal` when the endpoint
+  failed without the body's answer; or `deadline`. An item error never fails the
+  other items. A malformed envelope, a missing secret or an unsupported protocol
+  is refused whole, with the status codes below.
+- `deadline_ms`, optional, is how long after the batch arrives the endpoint may
+  keep answering it. Invocations run one after another, and one not started by
+  then is answered `deadline`. Tool calls run concurrently, and one still running
+  by then is cancelled and answered `deadline`. The runtime sends 80% of its
+  request timeout, so the answer arrives before the request times out.
+- The runtime sends a batch whenever fewer than four of a route are in flight,
+  with whatever is pending, oldest first: up to 16 invocations or 64 tool calls.
+  It never waits for a batch to fill, so a lone request goes out at once. Each
+  invocation keeps its own read transaction and `read_at` (§5.3): a batch shares
+  a request, not a snapshot.
 
 ### HTTP status codes
 
 - `200`: a protocol-valid response. That includes user-code failures, which are
-  reported in the body (`status: "failed"`), not as HTTP errors.
+  reported in the body (`status: "failed"`), not as HTTP errors, and the item
+  errors of a batch.
 - `400`: malformed request. `404`: unknown workflow, tool or action.
-  `409`: `code_version` mismatch. `401`, `426` as above. All 4xx bodies are
+  `409`: `code_version` mismatch. `413`: a batch over 256 requests. `401`, `426`
+  as above. All 4xx bodies are
   `{"error": {"type": ..., "message": ...}}`. The runtime treats a 4xx as a
   configuration error. It records nothing, logs an error, and does not retry the
   work until the runtime restarts and reloads the manifests.
@@ -280,8 +318,9 @@ it. Serve the new version beside the old one and use `rollout plan` and
 
 ## 5. `POST /invoke`
 
-One request runs **one round**: one pass of a workflow's body, for one case, from
-the top, until the body returns, raises, waits, or touches a key it was not given.
+Each request in the batch runs **one round**: one pass of a workflow's body, for one
+case, from the top, until the body returns, raises, waits, or touches a key it was
+not given.
 
 ### 5.1 Request
 
@@ -404,7 +443,8 @@ runtime                                         endpoint
 ```
 
 - The runtime holds one read transaction for all rounds of an invocation, so every
-  round reads at the same `read_at`.
+  round reads at the same `read_at`. Each round of each case is one item of some
+  batch; the rounds of other cases in that batch read at their own `read_at`.
 - **Round limit.** After 8 rounds (configurable), or if the read transaction has
   been open longer than 5 s, the runtime starts again with a fresh `read_at` and
   every key learned so far in the warm set. The limit keeps one invocation from
@@ -778,19 +818,22 @@ a restart extends neither. Once any attempt may have run, the final state is
 
 ### 8.3 `POST /tool`
 
+Each request in the batch is
+
 ```json
 {"protocol": 1, "tool": "carrier.track", "version": "2", "args": ["TRK-1"],
  "fingerprint": "77ab…", "attempt": 1, "workflow": "order_exception"}
 ```
 
-The response is `{"status": "ok", "result": <json>}` or
+and its response is `{"status": "ok", "result": <json>}` or
 `{"status": "error", "class": "retryable"|"permanent", "error": {...}}`.
 The runtime retries `retryable` errors (and HTTP failures) up to
 `retry.max_attempts`, then records the error in `results.error`. The body sees a
 `ToolError` raised from `await ctx.tool(...)`. An error result expires after the
 runtime's `error_retry` (default 5 minutes): while a run still awaits it, the call
 is made again, and a new answer re-runs the body. A `version` that doesn't match the
-endpoint's declaration is a `404`.
+endpoint's declaration is the item error `not_found`. An item answered `internal`
+or `deadline` counts as a failed attempt, as an HTTP failure does.
 
 ## 9. Failures
 
@@ -798,7 +841,9 @@ endpoint's declaration is a `404`.
 |---|---|
 | User code raises in a body | Records `failed` with its reads. The case re-runs when one of them changes. |
 | Endpoint unreachable, 5xx or timeout on `/invoke` | Records nothing. The runtime retries with backoff, and the case stays in `due`. |
-| 4xx from the endpoint | Records nothing, logs an error, and parks the work until the runtime restarts. |
+| A batch lost whole (unreachable, 5xx, timeout) | Every item fails as above. Each one's next attempt is sent alone, so an item that breaks its batch does not keep failing the others. |
+| An invoke item answered `internal` or `deadline` | Records nothing for that case and retries it with backoff. The other items are recorded. |
+| 4xx from the endpoint, or an item refused `bad_request`, `not_found` or `code_version` | Records nothing, logs an error, and parks that work until the runtime restarts. |
 | Malformed response, or an identity mismatch (§7) | Records nothing, alerts, and backs off that case. |
 | Round limit reached | Restarts the invocation at a new `read_at` (§5.3). |
 | Request over 16 MiB | Records a `failed` run with type `SnapshotTooLarge` and **no reads**, so it is not retried automatically. An operator must intervene. *Not implemented.* |
@@ -881,6 +926,7 @@ These go into `docs/sql-deltas.md`.
   types?
 - **Q4. Conflicting child inputs.** Pick one deterministically and alert (the
   current proposal), or fail the later parent?
-- **Q5. Batching invocations.** One `/invoke` per case is simple. A batch
-  form (many cases per request) would amortize HTTP overhead when a policy change
-  makes 100k cases due. Defer until measured.
+- **Q5. One read transaction per batch.** Each invocation in a batch keeps its
+  own read transaction. Sharing one across a batch would cut database
+  transactions by the batch size, at the cost of coupling slow cases to fast
+  ones. Defer until a benchmark shows the database side dominates.

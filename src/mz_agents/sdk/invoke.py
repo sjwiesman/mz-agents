@@ -1,19 +1,28 @@
-"""Running a workflow body, a tool or an action for one endpoint request.
+"""Running workflow bodies, tools and actions for endpoint requests.
 
 `handle_invoke` is a pure function of (workflow code, invocation): the same
 request always produces the same response. `run_tool` and `run_act` run user
 bodies and classify their failures as retryable, permanent or unknown, which
 decides whether the runtime retries. `run_act` returns the body's return value
 as `Ok.result`, which the runtime records with the confirmed effect.
+`invoke_batch` and `tool_batch` answer the batches `/invoke` and `/tool` carry,
+one item at a time.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import inspect
 import logging
+import time
 import traceback
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, ValidationError
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.keys import input_key, row_id_text, row_key
@@ -175,12 +184,21 @@ def _invoke_response(
     )
 
 
+# How many tool bodies of one batch run at once, and the threads sync tool and
+# action bodies run on: the default executor's min(32, CPUs + 4) would cap them lower.
+BODY_CONCURRENCY = 64
+_BODIES = ThreadPoolExecutor(max_workers=BODY_CONCURRENCY, thread_name_prefix="mz-agents-body")
+
+
 async def _call(fn: Any, *args: Any) -> Any:
-    """Runs a tool or action body. A sync body runs in a worker thread, so a
-    blocking call in it cannot stall the endpoint's other requests."""
+    """Runs a tool or action body. A sync body runs in a worker thread, in the
+    caller's context (the time scale is a context variable), so a blocking call
+    in it cannot stall the endpoint's other requests."""
     if inspect.iscoroutinefunction(fn):
         return await fn(*args)
-    result = await asyncio.to_thread(fn, *args)
+    ctx = contextvars.copy_context()
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(_BODIES, functools.partial(ctx.run, fn, *args))
     if inspect.isawaitable(result):
         result = await result
     return result
@@ -242,3 +260,86 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
             )
             return Ok(status="ok", result=None)
     return ActFailure(status="error", error_class=cls, error=_error(err))
+
+
+# Batches. An item is answered {"response": ...} or {"error": {"type", "message"}}:
+# the refusal a lone request would have got as an HTTP status (bad_request,
+# not_found, code_version), `internal`, or `deadline`.
+
+
+def _item_error(type_: str, message: str) -> dict[str, Any]:
+    return {"error": {"type": type_, "message": message}}
+
+
+def _answer(response: BaseModel) -> dict[str, Any]:
+    return {"response": response.model_dump(by_alias=True)}
+
+
+def _refused(e: BaseException) -> dict[str, Any]:
+    if isinstance(e, ValidationError):
+        return _item_error("bad_request", str(e))
+    if isinstance(e, NotFound):
+        return _item_error("not_found", str(e))
+    if isinstance(e, VersionMismatch):
+        return _item_error("code_version", str(e))
+    log.error("a batch item failed", exc_info=e)
+    return _item_error("internal", f"{type(e).__name__}: {e}")
+
+
+def invoke_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
+    """Runs one round for each invocation, one after another: bodies are
+    synchronous and CPU-bound, so running them at once gains nothing. A body
+    cannot be stopped midway, so the deadline (a `time.monotonic()` instant)
+    is checked between items: those not started by then are answered
+    `deadline`. One item's refusal never fails the others."""
+    out: list[dict[str, Any]] = []
+    for raw in items:
+        if deadline is not None and time.monotonic() >= deadline:
+            out.append(_item_error("deadline", "not started before the batch's deadline"))
+            continue
+        try:
+            out.append(_answer(handle_invoke(endpoint, InvokeRequest.model_validate(raw))))
+        except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
+            out.append(_refused(e))
+    return out
+
+
+async def _concurrently(
+    items: list[Any], run: Callable[[Any], Awaitable[dict[str, Any]]], deadline: float | None
+) -> list[dict[str, Any]]:
+    """Runs `run` on every item, at most BODY_CONCURRENCY at once. An item not
+    done by `deadline` is cancelled and answered `deadline`."""
+    gate = asyncio.Semaphore(BODY_CONCURRENCY)
+
+    async def one(raw: Any) -> dict[str, Any]:
+        async with gate:
+            try:
+                return await run(raw)
+            except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
+                return _refused(e)
+
+    tasks = [asyncio.ensure_future(one(raw)) for raw in items]
+    if not tasks:
+        return []
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+    await asyncio.wait(tasks, timeout=timeout)
+    out: list[dict[str, Any]] = []
+    for t in tasks:
+        if t.done():
+            out.append(t.result())
+        else:
+            t.cancel()
+            out.append(_item_error("deadline", "not finished before the batch's deadline"))
+    return out
+
+
+async def tool_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
+    """Runs the tool calls concurrently. A tool not done by the deadline is
+    cancelled: tools are repeatable, and the runtime takes `deadline` as no
+    answer and tries again. A sync body already running in a thread finishes
+    there, and its answer is dropped."""
+
+    async def run(raw: Any) -> dict[str, Any]:
+        return _answer(await run_tool(endpoint, ToolRequest.model_validate(raw)))
+
+    return await _concurrently(items, run, deadline)

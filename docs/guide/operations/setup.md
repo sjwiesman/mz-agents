@@ -106,16 +106,33 @@ asyncio.run(Runtime(config).run())
 | Field | Default | Meaning |
 |---|---|---|
 | `url` | required | Materialize connection URL. |
-| `endpoints` | required | One `EndpointClient` per endpoint. The runtime loads each manifest at start. |
+| `endpoints` | required | One `EndpointClient` per endpoint. The runtime loads each manifest at start. See [batching](#batching). |
 | `schema` | `agents` | The engine schema. |
 | `deploy` | `False` | Deploy the engine from the endpoints' manifests before starting the loops. |
-| `concurrency` | 16 | Handlers in flight per loop. |
+| `invoke_concurrency` | 16 | Cases invoked at once. Each holds a database connection for its read transaction, so the connection pool has this many plus 16. |
+| `call_concurrency` | 128 | Tool calls in flight at once. A call holds no connection while its tool runs. |
+| `effect_concurrency` | 32 | Effects admitted or sent at once, and effects recovered at once at start and by the sweep. An effect holds no connection while its action runs. |
+| `seal_concurrency` | 16 | Seals in flight at once. |
 | `max_rounds`, `max_hold`, `max_keys` | 8, 5.0 s, 10,000 | Bounds on one invocation's read transaction: rounds of `needs`, time held open, and distinct keys learned. An invocation that runs out of rounds or time starts again at a fresh `read_at` with what it learned. |
 | `eager_calls`, `eager_time` | 4, 30 s | How many first-time tool calls one invocation answers inline, and for how long. `eager_calls=0` leaves every call to the Caller loop. |
 | `error_retry` | 5 minutes | How long a tool error stands before the call opens again. |
 | `sweep` | 60 s | How often the sweep looks for `attempting` effects this process is not sending. |
 | `maintenance_every` | 5 minutes | How often maintenance runs. `None` turns it off. |
 | `retention` | 7 days | How long a finished case stays in the hot tables before it may be archived. Keep it longer than every budget window and every wait a reader of a case's result may have. |
+
+### Batching
+
+The runtime sends invocations and tool calls to an endpoint in batches. Whenever fewer than `max_in_flight` batches of a route are in flight, it sends whatever is waiting, oldest first, without waiting for a batch to fill. Under light load each request goes out alone; under load, requests that queue behind the ones in flight share the next batch. `EndpointClient` takes the knobs:
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `timeout` | 60 s | The HTTP timeout of one request or batch. |
+| `invoke_batch` | 16 | Invocations per batch. The endpoint runs them one after another. |
+| `tool_batch` | 64 | Tool calls per batch. The endpoint runs them concurrently. |
+| `max_in_flight` | 4 | Batches of one route in flight at once. |
+| `deadline_ratio` | 0.8 | The share of `timeout` the endpoint may spend on a batch. Items it has not answered by then come back as `deadline` and are retried. |
+
+`invoke_batch=1, tool_batch=1` sends every request alone.
 
 ### Endpoint settings
 

@@ -9,18 +9,34 @@ from pydantic.json_schema import models_json_schema
 from mz_agents.protocol.models import (
     ActFailure,
     ActRequest,
+    BatchResults,
     HttpError,
+    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     Manifest,
     Ok,
+    ToolBatch,
     ToolFailure,
     ToolRequest,
 )
 
 
 def schema() -> dict:
-    models = [Manifest, InvokeRequest, InvokeResponse, ToolRequest, ActRequest, Ok, ToolFailure, ActFailure, HttpError]
+    models = [
+        Manifest,
+        InvokeBatch,
+        InvokeRequest,
+        InvokeResponse,
+        ToolBatch,
+        ToolRequest,
+        BatchResults,
+        ActRequest,
+        Ok,
+        ToolFailure,
+        ActFailure,
+        HttpError,
+    ]
     _, top = models_json_schema([(m, "validation") for m in models], title="mz-agents protocol v1", by_alias=True)
     return top
 

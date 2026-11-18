@@ -14,7 +14,9 @@ from tests.engine.harness import (
     admit,
     chargeback_key,
     eligible_row,
+    outbox,
     payment,
+    recover,
     refund,
     refunded_key,
     set_payment,
@@ -155,3 +157,20 @@ def test_two_runtimes_reserving_one_effect_act_once(engine: Engine, ns: str) -> 
         decide(engine, case, order, eff)
         row = eligible_row(engine, eff["effect_id"])
         assert len(admit(engine, row, row, owners=("one", "two"))) <= 1
+
+
+def test_recovery_adopts_stuck_effects_in_parallel_each_once(engine: Engine, ns: str) -> None:
+    """Effects a stopped runtime left reserved are recovered concurrently, on fewer connections than
+    effects, and each is acted on once."""
+    effects = []
+    for i in range(8):
+        case, order, eff = refund_case(engine, ns, f"s{i}")
+        decide(engine, case, order, eff)
+        engine.wait_for(lambda eff=eff: admissible(engine, eff["effect_id"]))
+        outbox(engine, eff, "admitted")
+        effects.append(eff)
+    ours = {eff["effect_id"] for eff in effects}
+    acted = [a["effect_id"] for a in recover(engine, concurrency=8) if a["effect_id"] in ours]
+    assert sorted(acted) == sorted(ours)
+    for eff in effects:
+        assert outbox_states(engine, eff["effect_id"])[-1] == "confirmed"

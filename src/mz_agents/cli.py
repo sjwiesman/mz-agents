@@ -216,7 +216,10 @@ def cmd_run(args: argparse.Namespace) -> None:
         url=args.url,
         schema=args.schema,
         deploy=args.deploy,
-        concurrency=args.concurrency,
+        invoke_concurrency=args.invoke_concurrency,
+        call_concurrency=args.call_concurrency,
+        effect_concurrency=args.effect_concurrency,
+        seal_concurrency=args.seal_concurrency,
         endpoints=[EndpointClient(u, secret=secret) for u in args.endpoint],
     )
     try:
@@ -355,7 +358,10 @@ def main(argv: list[str] | None = None) -> None:
     common(p, manifests=False)
     p.add_argument("--endpoint", action="append", required=True, help="SDK endpoint URL (repeatable)")
     p.add_argument("--deploy", action="store_true", help="deploy the engine from the endpoints' manifests first")
-    p.add_argument("--concurrency", type=int, default=16)
+    p.add_argument("--invoke-concurrency", type=int, default=16, help="invocations in flight")
+    p.add_argument("--call-concurrency", type=int, default=128, help="tool calls in flight")
+    p.add_argument("--effect-concurrency", type=int, default=32, help="effects in flight")
+    p.add_argument("--seal-concurrency", type=int, default=16, help="seals in flight")
     p.add_argument("--log-level", default="info")
     p.set_defaults(fn=cmd_run)
 

@@ -10,9 +10,12 @@ from mz_agents.protocol import (
     ACT_RESPONSE,
     TOOL_RESPONSE,
     ActRequest,
+    BatchResults,
+    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     Manifest,
+    ToolBatch,
     ToolRequest,
     call_fingerprint,
     verify_invoke,
@@ -59,6 +62,20 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
         req = ActRequest.model_validate(fx["request"])
         ACT_RESPONSE.validate_python(fx["response"])
         assert manifest.action(req.action) is not None
+    elif kind == "invoke_batch":
+        batch = InvokeBatch.model_validate(fx["request"])
+        results = BatchResults.model_validate(fx["response"]).results
+        assert len(results) == len(batch.requests)
+        for req, item in zip(batch.requests, results, strict=True):
+            if item.response is not None:
+                assert verify_invoke(manifest, req, InvokeResponse.model_validate(item.response)) == []
+    elif kind == "tool_batch":
+        batch = ToolBatch.model_validate(fx["request"])
+        results = BatchResults.model_validate(fx["response"]).results
+        assert len(results) == len(batch.requests)
+        for item in results:
+            assert item.response is not None
+            TOOL_RESPONSE.validate_python(item.response)
     else:
         pytest.fail(f"unknown fixture kind {kind}")
 

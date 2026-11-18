@@ -1,12 +1,15 @@
-"""The SDK reproduces every golden invoke fixture exactly."""
+"""The SDK reproduces every golden invoke and batch fixture exactly."""
 
+import asyncio
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
-from mz_agents.protocol import InvokeRequest, InvokeResponse, verify_invoke
-from mz_agents.sdk.invoke import handle_invoke
+from mz_agents.protocol import TOOL_RESPONSE, BatchItem, InvokeRequest, InvokeResponse, verify_invoke
+from mz_agents.sdk.invoke import handle_invoke, invoke_batch, tool_batch
 from tests.protocol.fixtures import OUT
 from tests.sdk.blender_app import ENDPOINT
 
@@ -21,3 +24,32 @@ def test_handle_invoke_matches_fixture(path: Path) -> None:
     got = handle_invoke(ENDPOINT, request)
     assert got.model_dump(mode="json") == expected.model_dump(mode="json")
     assert verify_invoke(ENDPOINT.manifest(), request, got) == []
+
+
+def _items(results: list[dict], parse: Callable[[dict], BaseModel]) -> list:
+    """Each item as its parsed response, without the traceback a failure carries, or as its error."""
+    out = []
+    for r in results:
+        item = BatchItem.model_validate(r)
+        if item.error is not None:
+            out.append(item.error)
+            continue
+        res = parse(item.response).model_dump(mode="json", by_alias=True)
+        if isinstance(res.get("error"), dict):
+            res["error"].pop("traceback", None)
+        out.append(res)
+    return out
+
+
+def test_invoke_batch_matches_fixture() -> None:
+    fx = json.loads((OUT / "13-invoke-batch.json").read_text())
+    got = invoke_batch(ENDPOINT, fx["request"]["requests"])
+    parse = InvokeResponse.model_validate
+    assert _items(got, parse) == _items(fx["response"]["results"], parse)
+
+
+def test_tool_batch_matches_fixture() -> None:
+    fx = json.loads((OUT / "14-tool-batch.json").read_text())
+    got = asyncio.run(tool_batch(ENDPOINT, fx["request"]["requests"]))
+    parse = TOOL_RESPONSE.validate_python
+    assert _items(got, parse) == _items(fx["response"]["results"], parse)

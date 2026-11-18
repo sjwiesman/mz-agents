@@ -4,8 +4,10 @@
     serve(endpoint, port=8765)
 
 It never connects to Materialize: the runtime calls it. `GET /manifest` returns
-the declarations, `POST /invoke` runs one round of a workflow's body, `POST /tool` and
-`POST /act` run tool and action bodies, and `GET /healthz` answers liveness.
+the declarations, `POST /invoke` runs one round of each workflow body in a batch,
+`POST /tool` runs a batch of tool bodies, `POST /act` runs one action body, and
+`GET /healthz` answers liveness. A batch is `{"protocol", "deadline_ms",
+"requests": [...]}`, answered `{"protocol", "results": [...]}` in order.
 Every route but /healthz requires the protocol version header, and the bearer
 secret when one is set.
 """
@@ -13,6 +15,7 @@ secret when one is set.
 from __future__ import annotations
 
 import hmac
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from importlib.metadata import PackageNotFoundError, version
@@ -28,17 +31,16 @@ from starlette.routing import Route
 from mz_agents.protocol import wire
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
 from mz_agents.protocol.models import (
+    MAX_BATCH,
     PROTOCOL_HEADER,
     SUPPORTED_VERSIONS,
     ActRequest,
-    InvokeRequest,
     Manifest,
     SdkInfo,
-    ToolRequest,
 )
 from mz_agents.sdk.declarations import Action, Tool, View, Workflow
 from mz_agents.sdk.errors import UsageError
-from mz_agents.sdk.invoke import NotFound, VersionMismatch, handle_invoke, run_act, run_tool
+from mz_agents.sdk.invoke import NotFound, VersionMismatch, invoke_batch, run_act, tool_batch
 from mz_agents.sdk.timescale import scale
 from mz_agents.sdk.virtual import check_workflows, handler_workflows, undo_workflows, world_views
 
@@ -185,6 +187,29 @@ async def _parse[M: BaseModel](request: Request, model: type[M]) -> M:
         raise _BadRequest(str(e)) from e
 
 
+async def _batch(request: Request) -> tuple[list[Any], float | None]:
+    """A batch's requests, still JSON (each is validated as its item runs), and
+    its deadline as a `time.monotonic()` instant."""
+    try:
+        body = wire.loads(await request.body())
+    except ValueError as e:
+        raise _BadRequest(str(e)) from e
+    if not isinstance(body, dict) or set(body) - {"protocol", "deadline_ms", "requests"}:
+        raise _BadRequest("a batch is {protocol, deadline_ms, requests}")
+    requests, deadline_ms = body.get("requests"), body.get("deadline_ms")
+    if body.get("protocol") not in SUPPORTED_VERSIONS or not isinstance(requests, list):
+        raise _BadRequest("a batch needs a supported protocol and a list of requests")
+    if deadline_ms is not None and (type(deadline_ms) is not int or deadline_ms < 0):
+        raise _BadRequest("deadline_ms must be a count of milliseconds")
+    if len(requests) > MAX_BATCH:
+        raise _TooLarge(f"{len(requests)} requests; a batch carries at most {MAX_BATCH}")
+    return requests, None if deadline_ms is None else time.monotonic() + deadline_ms / 1000
+
+
+def _results(results: list[dict[str, Any]]) -> str:
+    return wire.dumps({"protocol": PROTOCOL_VERSION, "results": results})
+
+
 def _handler(
     endpoint: Endpoint,
     fn: Callable[[Request], Awaitable[str]],
@@ -196,6 +221,8 @@ def _handler(
             return Response(await fn(request), media_type="application/json")
         except _BadRequest as e:
             return _error(400, "bad_request", str(e))
+        except _TooLarge as e:
+            return _error(413, "too_large", str(e))
         except NotFound as e:
             return _error(404, "not_found", str(e))
         except VersionMismatch as e:
@@ -209,13 +236,14 @@ def build_app(endpoint: Endpoint) -> Starlette:
         return _text(endpoint.manifest())
 
     async def invoke(request: Request) -> str:
-        req = await _parse(request, InvokeRequest)
-        # Body code is synchronous (ctx never really awaits), and a response can be
-        # large, so run and serialize it off the event loop.
-        return await run_in_threadpool(lambda: _text(handle_invoke(endpoint, req)))
+        reqs, deadline = await _batch(request)
+        # Body code is synchronous (ctx never really awaits), and responses can be
+        # large, so run and serialize the batch off the event loop, in one hop.
+        return await run_in_threadpool(lambda: _results(invoke_batch(endpoint, reqs, deadline)))
 
     async def tool(request: Request) -> str:
-        return _text(await run_tool(endpoint, await _parse(request, ToolRequest)))
+        reqs, deadline = await _batch(request)
+        return _results(await tool_batch(endpoint, reqs, deadline))
 
     async def act(request: Request) -> str:
         return _text(await run_act(endpoint, await _parse(request, ActRequest)))
@@ -235,6 +263,10 @@ def build_app(endpoint: Endpoint) -> Starlette:
 
 
 class _BadRequest(Exception):
+    pass
+
+
+class _TooLarge(Exception):
     pass
 
 

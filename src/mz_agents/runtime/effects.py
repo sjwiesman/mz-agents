@@ -130,10 +130,12 @@ def _effect(row: tuple) -> dict:
 
 
 class Effects:
-    """Admits, executes and recovers effects. `owner` names this runtime on every outbox row it writes."""
+    """Admits, executes and recovers effects. `owner` names this runtime on every outbox row it writes.
+    Recovery and the sweep work on at most `concurrency` effects at once."""
 
-    def __init__(self, pool: Pool, registry: Registry, owner: str) -> None:
+    def __init__(self, pool: Pool, registry: Registry, owner: str, *, concurrency: int = 32) -> None:
         self.pool = pool
+        self.concurrency = concurrency
         self.registry = registry
         self.owner = owner
         self._budget_locks: dict[str, asyncio.Lock] = {}
@@ -152,16 +154,34 @@ class Effects:
         async with self.pool.connection() as conn:
             cur = await conn.execute(_ELIGIBLE_SQL, [action, key])
             fresh = min(await cur.fetchall(), default=None)
-            if fresh is None or fresh[0] in self._live:
-                return
-            self._live.add(fresh[0])
-            try:
-                await self._admit(conn, _effect(fresh))
-            finally:
-                self._live.discard(fresh[0])
+        if fresh is None or fresh[0] in self._live:
+            return
+        self._live.add(fresh[0])
+        try:
+            await self._admit(_effect(fresh))
+        finally:
+            self._live.discard(fresh[0])
 
-    async def _admit(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
-        """Reserves `eff`, rechecks it, and executes it or releases the reservation."""
+    async def _admit(self, eff: dict) -> None:
+        """Reserves `eff`, rechecks it on the same connection, and executes it or releases the reservation."""
+        async with self.pool.connection() as conn:
+            admissible, others = await self._reserve(conn, eff)
+        k = (eff["action"], eff["key"])
+        rivals = [owner or "" for state, owner in others if state == "admitted"]
+        if rivals:
+            n = self._contended[k] = self._contended.get(k, 0) + 1
+            if self.owner > min(rivals):
+                await asyncio.sleep(random.uniform(0, min(CONTENTION_BACKOFF * 2 ** (n - 1), CONTENTION_CAP)))
+            return
+        self._contended.pop(k, None)
+        if not admissible or others:
+            return
+        log.info("effect %s %s admitted", eff["action"], eff["key"])
+        await self.execute(eff)
+
+    async def _reserve(self, conn: psycopg.AsyncConnection, eff: dict) -> tuple[bool, set[tuple[str, str | None]]]:
+        """Writes the `admitted` reservation of `eff` and rechecks it, releasing it when it does not stand.
+        Returns the recheck."""
         decl, _ = self.registry.action(eff["action"])
         # Admissions under one budget are serialized: concurrent rechecks would each
         # count the other's reservation, both release, and retry without end.
@@ -175,18 +195,7 @@ class Effects:
                     await _outbox(conn, eff, "released", self.owner)
                     why = "another reservation or holder of its key" if admissible else "invalidated before admission"
                     log.info("effect %s %s released: %s", eff["action"], eff["key"], why)
-        k = (eff["action"], eff["key"])
-        rivals = [owner or "" for state, owner in others if state == "admitted"]
-        if rivals:
-            n = self._contended[k] = self._contended.get(k, 0) + 1
-            if self.owner > min(rivals):
-                await asyncio.sleep(random.uniform(0, min(CONTENTION_BACKOFF * 2 ** (n - 1), CONTENTION_CAP)))
-            return
-        self._contended.pop(k, None)
-        if not admissible or others:
-            return
-        log.info("effect %s %s admitted", eff["action"], eff["key"])
-        await self.execute(conn, eff)
+        return admissible, others
 
     async def _recheck(self, conn: psycopg.AsyncConnection, eff: dict) -> tuple[bool, set[tuple[str, str | None]]]:
         """Whether `eff` is admissible, and the (state, owner) of everything other than this runtime's
@@ -202,7 +211,7 @@ class Effects:
         }
         return admissible, others
 
-    async def execute(self, conn: psycopg.AsyncConnection, eff: dict) -> None:
+    async def execute(self, eff: dict) -> None:
         """Calls the action for an admitted effect until it reaches a final outbox state.
 
         `ok` becomes `confirmed`, recording the body's result, and marks the effect it compensates, if any,
@@ -213,11 +222,13 @@ class Effects:
         the window nor `retry.max_attempts` restarts when another runtime or a restart resumes the effect.
         The final state is `unknown` once the body may have run, else `failed`. An endpoint refusal (4xx)
         records nothing past `attempting` and raises EndpointError: the body did not run, and recovery
-        resumes the effect like any other `attempting` one."""
+        resumes the effect like any other `attempting` one. Each outbox write takes a connection of its own,
+        so none is held while the action runs; `attempting` is committed before the request is sent."""
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
-        cur = await conn.execute(_ATTEMPTS_SQL, [eff["effect_id"]])
-        made = [int(at) for (at,) in await cur.fetchall()]
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(_ATTEMPTS_SQL, [eff["effect_id"]])
+            made = [int(at) for (at,) in await cur.fetchall()]
         first, attempt = min(made, default=None), len(made)
         uncertain = attempt > 0
         last, error = ("unknown", "runtime restarted mid-attempt") if attempt else (None, None)
@@ -225,14 +236,17 @@ class Effects:
             if last is not None:
                 retry = last != "permanent" and attempt < decl.retry.max_attempts
                 if retry and uncertain:
-                    retry = idempotent and await logical_now(conn) - first < decl.idempotency.ttl_ms
+                    async with self.pool.connection() as conn:
+                        retry = idempotent and await logical_now(conn) - first < decl.idempotency.ttl_ms
                 if not retry:
                     final = "unknown" if uncertain else "failed"
-                    await _outbox(conn, eff, final, self.owner, error=error)
+                    async with self.pool.connection() as conn:
+                        await _outbox(conn, eff, final, self.owner, error=error)
                     log.warning("effect %s %s %s: %s", eff["action"], eff["key"], final, error)
                     return
             attempt += 1
-            at = await _outbox(conn, eff, "attempting", self.owner)
+            async with self.pool.connection() as conn:
+                at = await _outbox(conn, eff, "attempting", self.owner)
             first = at if first is None else first
             with span("act", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"], attempt=attempt) as s:
                 try:
@@ -249,7 +263,8 @@ class Effects:
                     )
                     if isinstance(res, Ok):
                         s.set_attribute("mz_agents.outcome", "ok")
-                        await _confirm(conn, eff, res.result, self.owner)
+                        async with self.pool.connection() as conn:
+                            await _confirm(conn, eff, res.result, self.owner)
                         log.info("effect %s %s confirmed", eff["action"], eff["key"])
                         return
                     last, error = res.error_class, f"{res.error.type}: {res.error.message}"
@@ -280,16 +295,16 @@ class Effects:
         )
 
     async def _adopt(self, query: str) -> None:
+        """Recovers the effects `query` returns, at most `concurrency` at once."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(query)
             rows = await cur.fetchall()
-            for *row, state, owner in rows:
-                eff = _effect(tuple(row))
-                if eff["effect_id"] in self._live:
-                    continue
-                self._live.add(eff["effect_id"])
+        gate = asyncio.Semaphore(self.concurrency)
+
+        async def one(eff: dict, state: str, owner: str | None) -> None:
+            async with gate:
                 try:
-                    await self._recover_one(conn, eff, state, owner)
+                    await self._recover_one(eff, state, owner)
                 except Exception:  # one effect must not stop the others
                     log.exception(
                         "could not recover effect %s %s; stuck_effects will show it", eff["action"], eff["key"]
@@ -297,19 +312,30 @@ class Effects:
                 finally:
                     self._live.discard(eff["effect_id"])
 
-    async def _recover_one(self, conn: psycopg.AsyncConnection, eff: dict, state: str, owner: str | None) -> None:
+        adopted = []
+        for *row, state, owner in rows:
+            eff = _effect(tuple(row))
+            if eff["effect_id"] in self._live:
+                continue
+            self._live.add(eff["effect_id"])
+            adopted.append(one(eff, state, owner))
+        await asyncio.gather(*adopted)
+
+    async def _recover_one(self, eff: dict, state: str, owner: str | None) -> None:
         """An `admitted` reservation is released in its owner's name and the effect reserved and rechecked
         afresh. An `attempting` effect may have run: an idempotent one is resumed with the same idempotency
         key, within its window, and any other goes to `unknown` for an operator."""
         action, key = eff["action"], eff["key"]
         if state == "admitted":
-            await _outbox(conn, eff, "released", owner)
-            await self._admit(conn, eff)
+            async with self.pool.connection() as conn:
+                await _outbox(conn, eff, "released", owner)
+            await self._admit(eff)
             return
         decl, _ = self.registry.action(action)
         if isinstance(decl.idempotency, Idempotent):
             log.info("recovering %s %s: retrying with the same idempotency key", action, key)
-            await self.execute(conn, eff)
+            await self.execute(eff)
         else:
-            await _outbox(conn, eff, "unknown", self.owner, error="runtime restarted mid-attempt")
+            async with self.pool.connection() as conn:
+                await _outbox(conn, eff, "unknown", self.owner, error="runtime restarted mid-attempt")
             log.warning("effect %s %s unknown: runtime restarted mid-attempt", action, key)

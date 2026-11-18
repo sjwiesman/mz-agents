@@ -36,10 +36,16 @@ from mz_agents.runtime.watch import Watcher, WorkQueue
 
 log = logging.getLogger("mz_agents.runtime")
 
+# Connections beyond one per invocation, for the calls, effects and seals that each write briefly.
+POOL_HEADROOM = 16
+
 
 @dataclass
 class RuntimeConfig:
-    """`concurrency` caps in-flight handlers per work queue. `max_rounds` and `max_hold` (seconds) bound one
+    """`invoke_concurrency`, `call_concurrency`, `effect_concurrency` and `seal_concurrency` cap the handlers
+    in flight on each work queue; `effect_concurrency` also caps the effects recovery and the sweep work on at
+    once. An invocation holds a database connection throughout, so the pool has `invoke_concurrency` connections
+    plus headroom for the short writes of the other queues. `max_rounds` and `max_hold` (seconds) bound one
     invocation's read transaction, and `max_keys` the distinct keys it may learn. `maintenance_every` of None
     disables the maintenance timer. Maintenance archives a sealed case `retention` after it sealed, or once
     its retained result expired (`ctx.child(retain=)`), when its effects are settled: keep `retention` longer
@@ -53,7 +59,10 @@ class RuntimeConfig:
     url: str
     endpoints: Sequence[EndpointClient]
     schema: str = DEFAULT_SCHEMA
-    concurrency: int = 16
+    invoke_concurrency: int = 16
+    call_concurrency: int = 128
+    effect_concurrency: int = 32
+    seal_concurrency: int = 16
     max_rounds: int = 8
     max_hold: float = 5.0
     maintenance_every: timedelta | None = timedelta(minutes=5)
@@ -76,7 +85,7 @@ class Runtime:
         self.owner = uuid.uuid4().hex
         self.db = Database(config.url, config.schema)
         self.registry = Registry(list(config.endpoints))
-        self.pool = Pool(self.db, config.concurrency + 4)
+        self.pool = Pool(self.db, config.invoke_concurrency + POOL_HEADROOM)
         self.started = asyncio.Event()
         self.queues: list[WorkQueue] = []
         self.watchers: tuple[Watcher, ...] = ()
@@ -92,7 +101,7 @@ class Runtime:
         if cfg.deploy:
             await self._deploy()
         await self._pin_single_versions()
-        effects = Effects(self.pool, self.registry, self.owner)
+        effects = Effects(self.pool, self.registry, self.owner, concurrency=cfg.effect_concurrency)
         await effects.recover()
         sealer = Sealer(self.pool, self.owner)
         await sealer.recover()
@@ -120,14 +129,25 @@ class Runtime:
         )
         sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output, input, scope FROM sealing")
         queues = [
-            WorkQueue("invoke", due, lambda r: r[:3], invoker.handle, db=self.db, concurrency=cfg.concurrency),
-            WorkQueue("call", calls, lambda r: r[1], caller.handle, db=self.db, concurrency=cfg.concurrency),
+            # One task per case, whatever reasons `due` gives for it.
+            WorkQueue("invoke", due, lambda r: r[:2], invoker.handle, db=self.db, concurrency=cfg.invoke_concurrency),
+            WorkQueue("call", calls, lambda r: r[1], caller.handle, db=self.db, concurrency=cfg.call_concurrency),
             # One task per (action, key): versions of one key are never admitted concurrently.
             WorkQueue(
-                "effect", eligible, lambda r: (r[1], r[2]), effects.handle, db=self.db, concurrency=cfg.concurrency
+                "effect",
+                eligible,
+                lambda r: (r[1], r[2]),
+                effects.handle,
+                db=self.db,
+                concurrency=cfg.effect_concurrency,
             ),
             WorkQueue(
-                "seal", sealing, lambda r: (r[0], r[1], r[5]), sealer.handle, db=self.db, concurrency=cfg.concurrency
+                "seal",
+                sealing,
+                lambda r: (r[0], r[1], r[5]),
+                sealer.handle,
+                db=self.db,
+                concurrency=cfg.seal_concurrency,
             ),
         ]
         watchers = (due, calls, eligible, sealing)

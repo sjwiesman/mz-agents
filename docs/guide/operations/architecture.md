@@ -150,15 +150,15 @@ The runtime runs four subscription loops, an effect sweep and a maintenance time
 | Loop | Watches | Does |
 |---|---|---|
 | Invoker | `due` | Runs a due case's body on its endpoint and records the run. |
-| Caller | `open_calls` | Answers a model or tool call and records the result. |
+| Caller | `open_calls` | Answers a tool call and records the result. |
 | Gate | `admissible` | Attempts and sends an effect and records outbox rows. |
 | Settler | `acceptable` | Rechecks a run and records its acceptance. |
 | Sweep | `attempting` effects this process is not working on | Passes each to the gate's attempt step. Runs at start and every `RuntimeConfig.sweep`. |
 | Maintenance | a timer | Deletes stale rows and archives finished cases every `RuntimeConfig.maintenance_every`. |
 
-**Watching.** Each loop holds a `SUBSCRIBE` on its view and keeps the view's rows in memory. A work queue hands each row to a handler, at most one in flight per row key, with bounded concurrency (`RuntimeConfig.concurrency`) and backoff on failure. Every handler takes its decision from a fresh read of its own, so a stale row in memory never causes a wrong write.
+**Watching.** Each loop holds a `SUBSCRIBE` on its view and keeps the view's rows in memory. A work queue hands each row to a handler, at most one in flight per row key, with bounded concurrency per loop (`RuntimeConfig.invoke_concurrency`, `call_concurrency`, `effect_concurrency`, `seal_concurrency`) and backoff on failure. Requests to an endpoint's `/invoke` and `/tool` are coalesced into batches; see [batching](setup.md#batching). Every handler takes its decision from a fresh read of its own, so a stale row in memory never causes a wrong write.
 
-**Invoking.** For a due case, the Invoker opens a read transaction and fixes a logical time `read_at`. It sends the body a snapshot of the keys it expects the body to read. If the body touches a key not in the snapshot, the endpoint answers `needs`, and the Invoker reads the missing keys at the same `read_at` and invokes again. When the body returns, waits or fails, the Invoker records the run, its reads and its declarations in one write transaction. If the run waits only on model or tool calls it asked for the first time, the Invoker answers them at once and runs the case again, up to `RuntimeConfig.eager_calls` calls and `eager_time` per invocation.
+**Invoking.** For a due case, the Invoker opens a read transaction and fixes a logical time `read_at`. It sends the body a snapshot of the keys it expects the body to read. If the body touches a key not in the snapshot, the endpoint answers `needs`, and the Invoker reads the missing keys at the same `read_at` and invokes again. When the body returns, waits or fails, the Invoker records the run, its reads and its declarations in one write transaction. If the run waits only on tool calls it asked for the first time, the Invoker answers them at once and runs the case again, up to `RuntimeConfig.eager_calls` calls and `eager_time` per invocation.
 
 **The gate** has one handler per action and business key, with two steps. *Attempt* reads the effect's state. An `idle` effect is checked against `admissible` and gets an `attempting` row if it passes. An `attempting` effect that this process is not already sending is *uncertain*: a request may have reached the target. It gets another `attempting` row if its [idempotency window](../concepts/effects.md) is still open, and `unknown` if the window has closed. *Send* calls `POST /act` and writes the answer: `confirmed`, `retryable`, `failed` or `unknown`, or nothing for a lost response. The full table is on the [effects](../concepts/effects.md) concept page.
 

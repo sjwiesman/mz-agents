@@ -47,7 +47,8 @@ Imports the `Endpoint` object `ENDPOINT` from `module` (with the working directo
 
 ```
 mz-agents run [--url URL] [--schema agents] --endpoint URL [--endpoint URL]...
-              [--deploy] [--concurrency 16] [--log-level info]
+              [--deploy] [--invoke-concurrency 16] [--call-concurrency 128]
+              [--effect-concurrency 32] [--seal-concurrency 16] [--log-level info]
 ```
 
 Runs the runtime until it is stopped or a loop fails. Run exactly one per engine schema.
@@ -56,7 +57,10 @@ Runs the runtime until it is stopped or a loop fails. Run exactly one per engine
 |---|---|
 | `--endpoint URL` | An endpoint to serve. Repeat it for each code version and each endpoint. Required. |
 | `--deploy` | Deploy the engine from the endpoints' manifests before starting. |
-| `--concurrency N` | Handlers in flight per loop. |
+| `--invoke-concurrency N` | Cases invoked at once. Each holds a database connection. |
+| `--call-concurrency N` | Tool calls in flight at once. |
+| `--effect-concurrency N` | Effects admitted, sent or recovered at once. |
+| `--seal-concurrency N` | Seals in flight at once. |
 | `--log-level LEVEL` | Python log level. |
 
 Other settings need a [`RuntimeConfig`](setup.md#runtime-settings).

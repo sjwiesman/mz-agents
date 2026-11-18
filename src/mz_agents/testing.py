@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import os
 import re
 import threading
@@ -159,7 +160,7 @@ class ToolScript:
         self.log: list[tuple] = []
 
     def returns(self, value: Any) -> ToolScript:
-        """Each call returns `value`, or `value(*args)` if it is callable."""
+        """Each call returns `value`, or `value(*args)` if it is callable, awaited if that is awaitable."""
         self._result, self._error = value, None
         return self
 
@@ -177,7 +178,10 @@ class ToolScript:
         self.log.append(args)
         if self._error is not None:
             raise self._error
-        return self._result(*args) if callable(self._result) else self._result
+        result = self._result(*args) if callable(self._result) else self._result
+        if inspect.isawaitable(result):
+            result = await result
+        return result
 
 
 class ActionScript:
@@ -279,6 +283,7 @@ class _FaultTransport(httpx.AsyncBaseTransport):
     def __init__(self) -> None:
         self.inners: dict[str, httpx.AsyncBaseTransport] = {}
         self.faults: list[_Fault] = []
+        self.batches: list[tuple[str, int]] = []  # (path, items) of every batch sent.
         self._lock = threading.Lock()
 
     def _take(self, path: str) -> _Fault | None:
@@ -291,6 +296,9 @@ class _FaultTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         inner = self.inners[request.url.host]
+        if request.url.path in ("/invoke", "/tool"):
+            with self._lock:
+                self.batches.append((request.url.path, len(json.loads(request.content)["requests"])))
         fault = self._take(request.url.path)
         if fault is None:
             return await inner.handle_async_request(request)
@@ -332,7 +340,10 @@ class Simulation:
     not run. It archives a settled case `retention` (real time) after it sealed, or once its
     retained result expired (scaled, as `ctx.child(retain=)` is). `max_rounds`
     bounds the rounds of one invocation, and `eager_calls` the calls it
-    answers inline, as in RuntimeConfig. `runtimes` runs
+    answers inline, as in RuntimeConfig, as do `invoke_concurrency` and
+    `call_concurrency`. `invoke_batch` and `tool_batch` are the most items one
+    batch to the endpoint carries, as in EndpointClient; `batches` lists the
+    batches sent. `runtimes` runs
     that many runtimes against the one engine, each with its own owner, as
     during a rolling deploy.
     """
@@ -350,6 +361,10 @@ class Simulation:
         max_rounds: int = 8,
         runtimes: int = 1,
         eager_calls: int = 4,
+        invoke_concurrency: int = 16,
+        call_concurrency: int = 128,
+        invoke_batch: int = 16,
+        tool_batch: int = 64,
     ) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
@@ -359,6 +374,8 @@ class Simulation:
         self._retention = retention
         self._max_rounds = max_rounds
         self._eager_calls = eager_calls
+        self._concurrency = {"invoke_concurrency": invoke_concurrency, "call_concurrency": call_concurrency}
+        self._batch = {"invoke_batch": invoke_batch, "tool_batch": tool_batch}
         self._runtime_count = runtimes
         self._lock = threading.Lock()
         self._tools: dict[str, ToolScript] = {}
@@ -398,9 +415,13 @@ class Simulation:
                     retention=self._retention,
                     max_rounds=self._max_rounds,
                     eager_calls=self._eager_calls,
+                    **self._concurrency,
                     sweep=timedelta(minutes=1) / self.time_scale,
                     error_retry=timedelta(minutes=5) / self.time_scale,
-                    endpoints=[EndpointClient(f"http://{host}", transport=self._transport) for host in self._endpoints],
+                    endpoints=[
+                        EndpointClient(f"http://{host}", transport=self._transport, **self._batch)
+                        for host in self._endpoints
+                    ],
                 )
             )
             for _ in range(self._runtime_count)
@@ -535,7 +556,7 @@ class Simulation:
 
         async def run() -> RolloutPlan | None:
             with scaled(self._factor):
-                endpoint = EndpointClient(f"http://{hosts[0]}", transport=self._transport)
+                endpoint = EndpointClient(f"http://{hosts[0]}", transport=self._transport, **self._batch)
                 conn = await Database(self.url, "agents").connect()
                 try:
                     if plan:
@@ -570,11 +591,17 @@ class Simulation:
         asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result(timeout=30)
         self._start_runtime()
 
+    def batches(self, path: str) -> list[int]:
+        """The number of items in each batch the runtime sent to `path` (`/invoke` or `/tool`), oldest first."""
+        with self._transport._lock:
+            return [n for p, n in self._transport.batches if p == path]
+
     def fail_requests(
         self, path: str, *, status: int = 503, timeout: bool = False, after_running: bool = False, times: int = 1
     ) -> None:
         """Makes the next `times` runtime requests to `path` (`/invoke`, `/tool`,
         `/act`) fail: with HTTP `status`, or with a timeout when `timeout` is set.
+        A request to `/invoke` or `/tool` is a batch, and every item in it fails.
         With `after_running`, the endpoint handles the request first and only the
         response is lost, so an action body runs and the runtime cannot tell.
 

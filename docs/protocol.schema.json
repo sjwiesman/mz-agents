@@ -228,6 +228,91 @@
       "title": "Approval",
       "type": "object"
     },
+    "BatchItem": {
+      "additionalProperties": false,
+      "description": "One item's answer: exactly one of `response` (an InvokeResponse, or a tool's Ok or ToolFailure) and\n`error`.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchItemError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "response": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Response"
+        }
+      },
+      "title": "BatchItem",
+      "type": "object"
+    },
+    "BatchItemError": {
+      "additionalProperties": false,
+      "description": "Why one item of a batch has no response. `bad_request`, `not_found` and `code_version` are the\nrefusals a lone request would get as 400, 404 and 409. `internal` is a failure of the endpoint, not of\nthe body, and `deadline` an item not answered by the batch's deadline.",
+      "properties": {
+        "message": {
+          "default": "",
+          "title": "Message",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "bad_request",
+            "not_found",
+            "code_version",
+            "internal",
+            "deadline"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "BatchItemError",
+      "type": "object"
+    },
+    "BatchResults": {
+      "additionalProperties": false,
+      "description": "The body of a 200 answer to a batch: one item per request, in the requests' order.",
+      "properties": {
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/BatchItem"
+          },
+          "title": "Results",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "results"
+      ],
+      "title": "BatchResults",
+      "type": "object"
+    },
     "BudgetDecl": {
       "additionalProperties": false,
       "description": "Limits shared by every effect of an action, across cases and workflows: at\nmost `rate_count` admissions per `rate_ms`, and at most `value_limit` total\nvalue (each effect's `value`) per `value_ms`.",
@@ -585,7 +670,8 @@
             "bad_request",
             "not_found",
             "code_version",
-            "unauthorized"
+            "unauthorized",
+            "too_large"
           ],
           "title": "Type",
           "type": "string"
@@ -617,6 +703,46 @@
         "ttl_ms"
       ],
       "title": "Idempotent",
+      "type": "object"
+    },
+    "InvokeBatch": {
+      "additionalProperties": false,
+      "description": "The body of `POST /invoke`: invocations of distinct cases, answered in order. Items whose run has not\nstarted `deadline_ms` after the batch arrived are answered `deadline`.",
+      "properties": {
+        "deadline_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline Ms"
+        },
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "requests": {
+          "items": {
+            "$ref": "#/$defs/InvokeRequest"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "title": "Requests",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "requests"
+      ],
+      "title": "InvokeBatch",
       "type": "object"
     },
     "InvokeRequest": {
@@ -1127,6 +1253,46 @@
         }
       },
       "title": "Snapshot",
+      "type": "object"
+    },
+    "ToolBatch": {
+      "additionalProperties": false,
+      "description": "The body of `POST /tool`: calls with distinct fingerprints, run concurrently and answered in order.\nA call still running `deadline_ms` after the batch arrived is cancelled and answered `deadline`.",
+      "properties": {
+        "deadline_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline Ms"
+        },
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "requests": {
+          "items": {
+            "$ref": "#/$defs/ToolRequest"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "title": "Requests",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "requests"
+      ],
+      "title": "ToolBatch",
       "type": "object"
     },
     "ToolCallRequest": {

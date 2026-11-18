@@ -527,11 +527,73 @@ TOOL_RESPONSE = TypeAdapter(ToolResponse)
 ACT_RESPONSE = TypeAdapter(ActResponse)
 
 
+# The most requests one `/invoke` or `/tool` batch carries. A larger batch is refused with 413 `too_large`.
+MAX_BATCH = 256
+
+
+class InvokeBatch(_Model):
+    """The body of `POST /invoke`: invocations of distinct cases, answered in order. Items whose run has not
+    started `deadline_ms` after the batch arrived are answered `deadline`."""
+
+    protocol: Version
+    deadline_ms: Ms | None = None
+    requests: Annotated[list[InvokeRequest], Field(min_length=1, max_length=MAX_BATCH)]
+
+    @model_validator(mode="after")
+    def _distinct_cases(self) -> InvokeBatch:
+        _unique([(r.workflow, r.case_id) for r in self.requests], "case")
+        return self
+
+
+class ToolBatch(_Model):
+    """The body of `POST /tool`: calls with distinct fingerprints, run concurrently and answered in order.
+    A call still running `deadline_ms` after the batch arrived is cancelled and answered `deadline`."""
+
+    protocol: Version
+    deadline_ms: Ms | None = None
+    requests: Annotated[list[ToolRequest], Field(min_length=1, max_length=MAX_BATCH)]
+
+    @model_validator(mode="after")
+    def _distinct_calls(self) -> ToolBatch:
+        _unique([r.fingerprint for r in self.requests], "fingerprint")
+        return self
+
+
+class BatchItemError(_Model):
+    """Why one item of a batch has no response. `bad_request`, `not_found` and `code_version` are the
+    refusals a lone request would get as 400, 404 and 409. `internal` is a failure of the endpoint, not of
+    the body, and `deadline` an item not answered by the batch's deadline."""
+
+    type: Literal["bad_request", "not_found", "code_version", "internal", "deadline"]
+    message: str = ""
+
+
+class BatchItem(_Model):
+    """One item's answer: exactly one of `response` (an InvokeResponse, or a tool's Ok or ToolFailure) and
+    `error`."""
+
+    response: JsonObject | None = None
+    error: BatchItemError | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> BatchItem:
+        if (self.response is None) == (self.error is None):
+            raise ValueError("a batch item has exactly one of response and error")
+        return self
+
+
+class BatchResults(_Model):
+    """The body of a 200 answer to a batch: one item per request, in the requests' order."""
+
+    protocol: Version
+    results: list[BatchItem]
+
+
 class HttpErrorInfo(_Model):
     """The body of a non-2xx endpoint response. `supported` lists the accepted protocol versions on a
     `protocol_version` error."""
 
-    type: Literal["protocol_version", "bad_request", "not_found", "code_version", "unauthorized"]
+    type: Literal["protocol_version", "bad_request", "not_found", "code_version", "unauthorized", "too_large"]
     message: str = ""
     supported: list[int] | None = None
 

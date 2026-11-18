@@ -329,6 +329,32 @@ def eligible_row(e: Engine, eid: str) -> tuple:
     return row
 
 
+def recover(e: Engine, *, concurrency: int = 32) -> list[dict]:
+    """Runs Effects.recover, at most `concurrency` effects at once, against an endpoint that answers every
+    /act with ok. Returns the /act requests it received."""
+    acts: list[dict] = []
+    served = manifest().model_dump(mode="json", by_alias=True)
+
+    def endpoint(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/manifest":
+            return httpx.Response(200, content=wire.dumps(served))
+        acts.append(json.loads(req.content))
+        return httpx.Response(200, json={"status": "ok"})
+
+    async def run() -> None:
+        registry = Registry([EndpointClient("http://endpoint", transport=httpx.MockTransport(endpoint))])
+        pool = Pool(Database(e.url, e.schema), size=4)
+        try:
+            await registry.load()
+            await Effects(pool, registry, "recovering", concurrency=concurrency).recover()
+        finally:
+            await pool.close()
+            await registry.close()
+
+    asyncio.run(run())
+    return acts
+
+
 def admit(e: Engine, *rows: tuple, owners: tuple[str, ...] = ()) -> list[dict]:
     """Reserves, rechecks and executes `rows` concurrently, as given, against an endpoint that answers
     every /act with ok. Row i is admitted by the runtime `owners[i]`, default one runtime for all. Returns
@@ -351,8 +377,7 @@ def admit(e: Engine, *rows: tuple, owners: tuple[str, ...] = ()) -> list[dict]:
             runtimes = {o: Effects(pool, registry, o) for o in names}
 
             async def one(owner: str, row: tuple) -> None:
-                async with pool.connection() as conn:
-                    await runtimes[owner]._admit(conn, _effect(row))
+                await runtimes[owner]._admit(_effect(row))
 
             await asyncio.gather(*(one(o, r) for o, r in zip(names, rows, strict=False)))
         finally:

@@ -4,7 +4,9 @@ Run `uv run python -m tests.protocol.fixtures` to regenerate tests/protocol/blen
 `test_fixtures.py` fails if the files on disk differ from what this builds.
 
 Each file is {"kind", "description", "request", "response"}, where kind is one of
-manifest, invoke, tool, act. Fingerprints and effect IDs are computed with the
+manifest, invoke, tool, act, invoke_batch, tool_batch. An invoke or tool fixture is
+one item of a batch; the batch fixtures show the envelopes `/invoke` and `/tool`
+carry, with item errors beside answered items. Fingerprints and effect IDs are computed with the
 real identity functions, so the fixtures double as identity test vectors.
 """
 
@@ -19,16 +21,22 @@ from mz_agents.protocol import (
     ActFailure,
     ActRequest,
     Approval,
+    BatchItem,
+    BatchItemError,
+    BatchResults,
     Call,
     Effect,
     ErrorInfo,
+    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     LogEntry,
     Ok,
     Read,
     Snapshot,
+    ToolBatch,
     ToolCallRequest,
+    ToolFailure,
     ToolRequest,
     approval_fingerprint,
     call_fingerprint,
@@ -428,6 +436,67 @@ def build() -> dict[str, dict]:
             ),
         )
     )
+
+    needs, pending = fixtures["01-run1-r1-needs.json"], fixtures["12-refund-pending-effect.json"]
+    stale = needs["request"].model_copy(update={"case_id": "case-7", "code_version": "v0"})
+    fixtures["13-invoke-batch.json"] = {
+        "kind": "invoke_batch",
+        "description": "POST /invoke: three cases in one batch, answered in order. The third names a code version "
+        "this endpoint does not serve and is refused alone, as a lone request would be with 409.",
+        "request": InvokeBatch(protocol=1, deadline_ms=48000, requests=[needs["request"], pending["request"], stale]),
+        "response": BatchResults(
+            protocol=1,
+            results=[
+                BatchItem(response=_jsonable(needs["response"])),
+                BatchItem(response=_jsonable(pending["response"])),
+                BatchItem(
+                    error=BatchItemError(
+                        type="code_version", message=f"this endpoint serves {CODE_VERSION!r}, not 'v0'"
+                    )
+                ),
+            ],
+        ),
+    }
+    track_ok = fixtures["10-tool-track-ok.json"]
+    bad = ToolCallRequest(kind="tool", tool="carrier.track", version="2", args=["TRK-3", "extra"])
+    fixtures["14-tool-batch.json"] = {
+        "kind": "tool_batch",
+        "description": "POST /tool: two calls run concurrently and answered in order. The second passes two "
+        "arguments to a tool that takes one, a permanent failure of that call alone.",
+        "request": ToolBatch(
+            protocol=1,
+            deadline_ms=48000,
+            requests=[
+                track_ok["request"],
+                ToolRequest(
+                    protocol=1,
+                    workflow=WF,
+                    tool="carrier.track",
+                    version="2",
+                    args=bad.args,
+                    fingerprint=call_fingerprint(WF, CASE, bad),
+                    attempt=1,
+                ),
+            ],
+        ),
+        "response": BatchResults(
+            protocol=1,
+            results=[
+                BatchItem(response=_jsonable(track_ok["response"])),
+                BatchItem(
+                    response=_jsonable(
+                        ToolFailure.model_validate(
+                            {
+                                "status": "error",
+                                "class": "permanent",
+                                "error": ErrorInfo(type="UsageError", message="carrier.track takes 1 arguments, not 2"),
+                            }
+                        )
+                    )
+                ),
+            ],
+        ),
+    }
     return fixtures
 
 
