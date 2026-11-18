@@ -226,8 +226,9 @@ class Engine:
         return self.origin + epoch * self.epoch_ms
 
     def epoch_at(self, ms: int) -> int:
-        """The first epoch whose time is at or after `ms`."""
-        return max(1, math.ceil((ms - self.origin) / self.epoch_ms))
+        """The first epoch whose time is at or after `ms`. One before the engine started is below 1, which
+        the program reads as in the past."""
+        return math.ceil((ms - self.origin) / self.epoch_ms)
 
     @property
     def frontier(self) -> int:

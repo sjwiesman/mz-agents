@@ -30,7 +30,7 @@ import httpx
 from mz_agents.ddir.codec import NULL
 from mz_agents.ddir.engine import CASE_SCOPE, Engine
 from mz_agents.ddir.server import DdirServer
-from mz_agents.ddir.store import Request, Run, Store
+from mz_agents.ddir.store import Request, Run, Store, Wal
 from mz_agents.protocol import (
     PROTOCOL_VERSION,
     ActRequest,
@@ -49,6 +49,8 @@ from mz_agents.runtime.invoker import ProtocolViolation, _call_request, input_ke
 from mz_agents.runtime.watch import WorkQueue
 
 log = logging.getLogger("mz_agents.ddir")
+
+REPLAY_CHUNK = 20_000  # Rows per feed when restoring a log.
 
 
 class Invoker:
@@ -180,7 +182,7 @@ class Invoker:
             at=self.engine.write_time(),
             code_version=req.code_version,
             input=case_input,
-            logs=list(res.logs),
+            logs=[e.model_dump(mode="json") for e in res.logs],
         )
         for r in res.reads:
             run.reads.append(
@@ -309,13 +311,42 @@ class Effects:
                 rows += self.store.record_outbox(target, "compensated", result=self.store.confirmed_result(target_id))
         return rows
 
-    async def _execute(self, eff: dict, attempt: int) -> None:
-        """Calls the action for an admitted effect, whose first `attempting` row is written, until it reaches a
-        final outbox state, as the Materialize runtime's Effects.execute does."""
+    async def recover(self) -> list[asyncio.Task]:
+        """Finishes the effects a previous runtime left `attempting`, as the Materialize runtime's recovery
+        does: an idempotent one is sent again with the same key while its window from the first attempt is
+        open and attempts remain; any other goes to `unknown`. Returns the tasks resuming effects."""
+        tasks = []
+        for effect_id, rows in list(self.store.outbox.items()):
+            last = rows[-1]
+            if last["state"] != "attempting":
+                continue
+            eff = {k: last.get(k) for k in ("effect_id", "action", "key", "args", "workflow", "compensates")}
+            decl, _ = self.registry.action(eff["action"])
+            attempts = [r["at"] for r in rows if r["state"] == "attempting"]
+            if (
+                isinstance(decl.idempotency, Idempotent)
+                and len(attempts) < decl.retry.max_attempts
+                and self.engine.now() - min(attempts) < decl.idempotency.ttl_ms
+            ):
+                log.info("recovering %s %s: retrying with the same idempotency key", eff["action"], eff["key"])
+
+                async def resume(eff: dict = eff, n: int = len(attempts) + 1, first: int = min(attempts)) -> None:
+                    await self.engine.write(self.store.record_outbox(eff, "attempting"))
+                    await self._execute(eff, n, first=first, uncertain=True)
+
+                tasks.append(asyncio.create_task(resume(), name=f"recover:{effect_id}"))
+            else:
+                await self.engine.write(self.store.record_outbox(eff, "unknown", error="runtime restarted mid-attempt"))
+                log.warning("effect %s %s unknown: runtime restarted mid-attempt", eff["action"], eff["key"])
+        return tasks
+
+    async def _execute(self, eff: dict, attempt: int, *, first: int | None = None, uncertain: bool = False) -> None:
+        """Calls the action for an admitted effect, whose `attempting` row for this attempt is written, until it
+        reaches a final outbox state, as the Materialize runtime's Effects.execute does. `first` is the time of
+        its first attempt, and `uncertain` whether an earlier attempt may have run."""
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
-        first = self.engine.now()
-        uncertain = False
+        first = self.engine.now() if first is None else first
         while True:
             try:
                 res = await client.act(
@@ -399,6 +430,7 @@ class DdirConfig:
     seal_concurrency: int = 16
     max_keys: int = 10_000
     error_retry: timedelta = timedelta(minutes=5)
+    wal: str | None = None  # A write-ahead log: replayed on start, appended to after.
 
 
 class DdirRuntime:
@@ -447,6 +479,13 @@ class DdirRuntime:
         )
         self.engine = engine
         self.store = store = Store(engine)
+        wal = None if cfg.wal is None else Wal(cfg.wal)
+        if wal is not None:
+            restored = store.replay(wal.read())
+            for i in range(0, len(restored), REPLAY_CHUNK):
+                await engine.write(restored[i : i + REPLAY_CHUNK])
+            store.wal = wal
+            log.info("replayed %d engine rows from %s", len(restored), cfg.wal)
         await engine.write(
             [("workflows", (names.name(w),), (), 1) for w in self._workflows()]
             + store.manifest_rows(self.registry.manifests)
@@ -472,6 +511,7 @@ class DdirRuntime:
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]
         tasks.append(asyncio.create_task(self._derive(), name="derive"))
+        recovering = await effects.recover()
         self.started.set()
         log.info("ddir runtime started: %d endpoints", len(self.registry.clients))
         try:
@@ -482,8 +522,12 @@ class DdirRuntime:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            for t in recovering:
+                t.cancel()
             await caller.close()
             await engine.close()
+            if wal is not None:
+                wal.close()
             await self.registry.close()
             if own_server and self.server is not None:
                 self.server.stop()

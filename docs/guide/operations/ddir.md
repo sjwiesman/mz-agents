@@ -8,7 +8,11 @@ The ddir engine decides cases from a case relation and from code, child cases, r
 
 It does not cover rollouts, retained child results, maintenance or audit export. A workflow that uses one of them does not run on it.
 
-It keeps everything in memory. Stopping the server or the runtime loses every case.
+## Durability
+
+The server keeps everything in memory. The runtime is the engine's only writer, and with `DdirConfig(wal=path)` it appends every write to a write-ahead log before sending it, one JSON line with its logical time, and fsyncs it. On start it replays the log into a fresh server: each write at its own logical time, so a deadline that passed while it was down fires at once and newer rows stay newer. Then, as the Materialize runtime does, it resumes each effect left `attempting`: an idempotent one is sent again with the same key while its window is open and attempts remain, and any other goes to `unknown`.
+
+`DdirSimulation` always keeps a log, and `restart()` stops the runtime and the server and starts both again from it. Nothing is ever compacted out of the log, so it grows with every write.
 
 ## How it differs from the Materialize engine
 

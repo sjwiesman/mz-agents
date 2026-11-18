@@ -12,8 +12,10 @@ Each `record_*` method updates the tables and returns the engine rows to write, 
 from __future__ import annotations
 
 import itertools
+import os
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 from mz_agents.ddir.codec import NULL, Names
@@ -110,6 +112,8 @@ class Store:
         self.handlers: dict[str, str] = {}  # workflow -> its revisit handler
         self.resolutions: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         self._requests = itertools.count(1)
+        self.wal: Wal | None = None
+        self._pinned: int | None = None  # The logged time of the write being replayed.
 
     # Names.
 
@@ -120,7 +124,24 @@ class Store:
         return self.names.value(value)
 
     def _epoch(self, ms: int | None) -> int:
+        """The epoch of a deadline: the first at or after it, 0 for none."""
         return 0 if ms is None else self.engine.epoch_at(ms)
+
+    def _now(self) -> int:
+        """The logical time a write is stamped with, in ms: the open epoch's, or the logged time of a write
+        being replayed."""
+        return self.engine.write_time() if self._pinned is None else self._pinned
+
+    def _stamp(self) -> int:
+        """The epoch a write is stamped with. A replayed write keeps its place in time: one from before the
+        engine started has an epoch below 1, which the program reads as in the past."""
+        return (
+            self.engine.epoch if self._pinned is None else (self._pinned - self.engine.origin) // self.engine.epoch_ms
+        )
+
+    def _log(self, op: str, **args: Any) -> None:
+        if self.wal is not None and self._pinned is None:
+            self.wal.append({"op": op, "at": self._now(), "args": args})
 
     def request_id(self) -> int:
         """A fresh ID for an admission or seal request. Later requests have larger IDs."""
@@ -150,10 +171,11 @@ class Store:
     def record_run(self, run: Run, new_requests: list[Request], timers: dict[str, int]) -> list[Row]:
         """A run, its intents, the requests it makes for the first time or again, and the deadlines it
         moves (`timers`, by timed read key, kept here only: no view reads them)."""
+        self._log("record_run", run=asdict(run), new_requests=[asdict(r) for r in new_requests], timers=timers)
         self.runs[run.run_id] = run
         self.by_case[(run.workflow, run.case_id)].append(run)
         rn, wf, case = self._n(run.run_id), self._n(run.workflow), self._n(run.case_id)
-        at = self.engine.epoch
+        at = self._stamp()
         rows: list[Row] = [
             (
                 "runs",
@@ -234,19 +256,21 @@ class Store:
 
     def record_result(self, fingerprint: str, result: Any, error: str | None, expires_in: int | None) -> list[Row]:
         """A call's answer, expiring `expires_in` ms after it lands when set."""
-        at = self.engine.write_time()
+        self._log("record_result", fingerprint=fingerprint, result=result, error=error, expires_in=expires_in)
+        at = self._now()
         expires_at = None if expires_in is None else at + expires_in
         self.results[fingerprint].append((None if error else result, error, at, expires_at))
         val = self._v({"result": None if error else result, "error": error})
         key = self._n(result_key(fingerprint))
-        return [("results", (self._n(fingerprint),), (key, val, self.engine.epoch, self._epoch(expires_at)), 1)]
+        return [("results", (self._n(fingerprint),), (key, val, self._stamp(), self._epoch(expires_at)), 1)]
 
     def record_response(self, fingerprint: str, response: dict) -> list[Row]:
         """An answer to a request to a person: {outcome, note, approver, shown, edited}."""
+        self._log("record_response", fingerprint=fingerprint, response=response)
         self.responses[fingerprint].append(response)
         result = {k: response[k] for k in ("outcome", "note", "approver", "edited")}
         val = self._v({"result": result, "error": None})
-        return [("responses", (self._n(fingerprint),), (self._n(result_key(fingerprint)), val, self.engine.epoch), 1)]
+        return [("responses", (self._n(fingerprint),), (self._n(result_key(fingerprint)), val, self._stamp()), 1)]
 
     def record_outbox(
         self,
@@ -257,7 +281,8 @@ class Store:
         result: Any = None,
     ) -> list[Row]:
         """One outbox row of an effect: {effect_id, action, key, args, workflow, compensates}."""
-        at = self.engine.write_time()
+        self._log("record_outbox", effect=effect, state=state, error=error, result=result)
+        at = self._now()
         self.outbox[effect["effect_id"]].append({**effect, "state": state, "error": error, "result": result, "at": at})
         outcome = NULL
         if state != "attempting":
@@ -270,7 +295,7 @@ class Store:
                     self._n(effect["action"]),
                     self._n(effect["key"]),
                     STATE[state],
-                    self.engine.epoch,
+                    self._stamp(),
                     self._n(outcome_key(effect["effect_id"])),
                     outcome,
                     self.names.opt(effect.get("compensates")),
@@ -290,7 +315,10 @@ class Store:
     def record_seal(self, workflow: str, case_id: str, scope: str, run_id: str, output: Any, input: Any) -> list[Row]:
         """A `sealed` row. A case seal's key is the case's `result:case:` key, a step's its `sealed:` key. An
         iteration's seal also moves its loop's `checkpoint:` key to the newest sealed iteration."""
-        at = self.engine.write_time()
+        self._log(
+            "record_seal", workflow=workflow, case_id=case_id, scope=scope, run_id=run_id, output=output, input=input
+        )
+        at = self._now()
         self.seals[(workflow, case_id, scope)] = {"run_id": run_id, "output": output, "input": input, "at": at}
         if scope == CASE_SCOPE:
             key = child_result_key(workflow, case_id)
@@ -308,7 +336,7 @@ class Store:
                 (self._n(workflow), self._n(case_id), self._n(scope)),
                 (
                     self._n(run_id),
-                    self.engine.epoch,
+                    self._stamp(),
                     self._n(key),
                     self._v(val),
                     self.names.opt(checkpoint),
@@ -353,8 +381,9 @@ class Store:
     def record_event(self, workflow: str, case_id: str, name: str, payload: Any) -> list[Row]:
         """An event sent to a case: its `events:` key holds every payload in order, appeared with the first,
         and each `events_since:` key a run read holds those after its start."""
+        self._log("record_event", workflow=workflow, case_id=case_id, name=name, payload=payload)
         stream = self.events[(workflow, case_id, name)]
-        stream.append((payload, self.engine.write_time()))
+        stream.append((payload, self._now()))
         source = events_key(workflow, case_id, name)
         since = self.engine.epoch_at(stream[0][1])
         return self._set_value(source, since, [p for p, _ in stream]) + self._tail_values(source)
@@ -368,6 +397,22 @@ class Store:
             rest = payloads[start:]
             rows += self._set_value(events_since_key(wf, case, name, start), 0, rest or None)
         return rows
+
+    def replay(self, records: list[dict]) -> list[Row]:
+        """Applies logged writes again, each at the logical time it was made, and returns the engine rows that
+        restore them, consolidated."""
+        rows: list[Row] = []
+        for rec in records:
+            self._pinned = rec["at"]
+            try:
+                args = dict(rec["args"])
+                if rec["op"] == "record_run":
+                    args["run"] = Run(**args["run"])
+                    args["new_requests"] = [Request(**r) for r in args["new_requests"]]
+                rows += getattr(self, rec["op"])(**args)
+            finally:
+                self._pinned = None
+        return _consolidate(rows)
 
     def manifest_rows(self, manifests: list[Any]) -> list[Row]:
         """Each action's budget, in epochs and value times 1000, and the actions whose conflicts go to the
@@ -485,6 +530,7 @@ class Store:
         every workflow)."""
         if ((workflow, action) in self.pauses) == paused:
             return []
+        self._log("record_pause", workflow=workflow, action=action, paused=paused)
         if paused:
             self.pauses.add((workflow, action))
         else:
@@ -493,10 +539,12 @@ class Store:
 
     def record_resolution(self, action: str, key: str, effect_id: str) -> list[Row]:
         """An operator's choice of the version of (action, key) that may run."""
-        self.resolutions[(action, key)].append((self.engine.write_time(), effect_id))
-        return [("resolutions", (self._n(action), self._n(key)), (self.engine.epoch, self._n(effect_id)), 1)]
+        self._log("record_resolution", action=action, key=key, effect_id=effect_id)
+        self.resolutions[(action, key)].append((self._now(), effect_id))
+        return [("resolutions", (self._n(action), self._n(key)), (self._stamp(), self._n(effect_id)), 1)]
 
     def record_start(self, workflow: str, case_id: str, input: Any) -> list[Row]:
+        self._log("record_start", workflow=workflow, case_id=case_id, input=input)
         self.starts[(workflow, case_id)] = input
         wf, case = self._n(workflow), self._n(case_id)
         return [("starts", (wf, case), (self._n(input_key(workflow, case_id)), self._v(input)), 1)]
@@ -504,6 +552,7 @@ class Store:
     def record_cancel(self, workflow: str, case_id: str) -> list[Row]:
         if (workflow, case_id) in self.cancels:
             return []
+        self._log("record_cancel", workflow=workflow, case_id=case_id)
         self.cancels.add((workflow, case_id))
         return [("cancels", (self._n(workflow), self._n(case_id)), (), 1)]
 
@@ -512,6 +561,7 @@ class Store:
     ) -> list[Row]:
         """Replaces the row `row_id` of a user relation (None deletes it): one `row:` key per column, and a
         case of each workflow in `case_of` whose case relation it is."""
+        self._log("world_rows", relation=relation, row_id=row_id, row=row, columns=columns, case_of=case_of)
         old = self.world[relation].get(row_id)
         rows: list[Row] = []
         for value, diff in ((old, -1), (row, 1)):
@@ -555,3 +605,33 @@ def wire_value(text: str | None) -> Any:
 def _stream(source: str) -> tuple[str, str, str]:
     wf, case, name = parse_key(source).components
     return wf, case, name
+
+
+class Wal:
+    """The runtime's write-ahead log: one JSON line per write to the engine's tables, with the logical time
+    it was made. With `sync`, each line is on disk before the write it records is sent to the engine."""
+
+    def __init__(self, path: str | Path, *, sync: bool = True) -> None:
+        self.path = Path(path)
+        self.sync = sync
+        self._file = open(self.path, "a", encoding="utf-8")  # noqa: SIM115 - held open for the runtime's life
+
+    def read(self) -> list[dict]:
+        """Every record written so far, oldest first. A torn last line, from a crash mid-write, is dropped."""
+        records = []
+        with open(self.path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    records.append(wire.loads(line))
+                except ValueError:
+                    break
+        return records
+
+    def append(self, record: dict) -> None:
+        self._file.write(wire.dumps(record) + "\n")
+        self._file.flush()
+        if self.sync:
+            os.fsync(self._file.fileno())
+
+    def close(self) -> None:
+        self._file.close()

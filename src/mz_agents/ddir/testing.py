@@ -13,10 +13,12 @@ workflows that use events, loops, undo, budgets or rollouts do not run on it.
 from __future__ import annotations
 
 import asyncio
+import tempfile
 import threading
 import time
 from collections.abc import Sequence
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -112,16 +114,24 @@ class DdirSimulation:
         self._transport = _FaultTransport()
         self._transport.inners["sim"] = httpx.ASGITransport(app=self.endpoint.app())
 
-        self.server = DdirServer()
+        self._epoch_ms = epoch_ms
+        self._dir = tempfile.TemporaryDirectory(prefix="mz-agents-ddir-")
+        self.wal = Path(self._dir.name) / "wal.jsonl"
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._thread.start()
+        self._boot()
+
+    def _boot(self) -> None:
+        """Starts a server and a runtime that replays the simulation's log."""
+        self.server = DdirServer()
         self.runtime = DdirRuntime(
             DdirConfig(
                 endpoints=[EndpointClient("http://sim", transport=self._transport)],
                 server=self.server,
-                epoch_ms=epoch_ms,
-                error_retry=timedelta(minutes=5) / time_scale,
+                epoch_ms=self._epoch_ms,
+                error_retry=timedelta(minutes=5) / self.time_scale,
+                wal=str(self.wal),
             )
         )
         self._task = self._call(self._spawn())
@@ -131,6 +141,22 @@ class DdirSimulation:
             if time.monotonic() > deadline:
                 raise TimeoutError("the ddir runtime did not start")
             time.sleep(0.02)
+
+    def _halt(self) -> None:
+        async def stop() -> None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+
+        try:
+            self._call(stop(), timeout=30)
+        finally:
+            self.server.stop()
+
+    def restart(self) -> None:
+        """Stops the runtime and the server, losing everything held in memory, then starts both again from the
+        write-ahead log, as a crash and a restart would."""
+        self._halt()
+        self._boot()
 
     async def _spawn(self) -> asyncio.Task:
         async def run() -> None:
@@ -357,16 +383,12 @@ class DdirSimulation:
         self._write_with(lambda s: s.record_response(fingerprint_of(approval), response))
 
     def close(self) -> None:
-        async def stop() -> None:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
-
         try:
-            self._call(stop(), timeout=30)
+            self._halt()
         finally:
             self._loop.call_soon_threadsafe(self._loop.stop)
             self._thread.join(timeout=5)
-            self.server.stop()
+            self._dir.cleanup()
 
     def __enter__(self) -> DdirSimulation:
         return self
