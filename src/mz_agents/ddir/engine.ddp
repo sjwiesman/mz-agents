@@ -87,8 +87,9 @@ let nd_with = newest | join(done_ver, ((wf, case), (v, r, st, fin, at), (dv)) ->
 let nd_none = (newest | map((c, (v, r, st, fin, at)) -> (c, (v, r, st))))
             - (newest | join(done_ver, (c, (v, r, st, fin, at), (dv)) -> (c, (v, r, st))));
 let nd = nd_with + (nd_none | map((c, (v, r, st)) -> (c, (v, r, st, 0))));
+-- by_case holds the version and run negated; flip both back before comparing them with nd's.
 let owning = by_case | join(nd, ((wf, case), (rv, rr, rst, rfin, rat), (nv, nr, nst, dv)) ->
-                 ((wf, case), (rr neg, rv, nr, nst, dv)))
+                 ((wf, case), (rr neg, rv neg, nr, nst, dv)))
            | filter((_, (r, rv, nr, nst, dv)) -> ((r, nr) eq, ((nst, 1) ne, (rv, dv) ge) and) or)
            | map(((wf, case), (r, rv, nr, nst, dv)) -> ((r), (wf, case, rv, (1, ((r, nr) eq, (nst, 3) ne) and) sub)));
 -- owning: run -> (workflow, case, version, held), held 1 unless the run is the newest and did not fail.
