@@ -32,6 +32,7 @@ from mz_agents.ddir.server import Connection
 log = logging.getLogger("mz_agents.ddir")
 
 PROGRAM = "e"
+SOURCE = "engine.ddp.md"  # The program and its explanation. `tangle` extracts the program.
 # Epochs one tick command closes at most. Closing an epoch costs the server time even when nothing changed,
 # so a clock that falls behind catches up in bounded steps, and a write waits for one of them at most.
 MAX_TICK = 100
@@ -43,9 +44,22 @@ TIMED_OUT = {"timed_out": True}
 # Outputs every runtime follows.
 
 
+def tangle(source: str) -> str:
+    """The program in a literate source: the lines inside its ```ddp fences, with every other line blank,
+    so line N of the program is line N of the source and a server error points at the document."""
+    out, code = [], False
+    for line in source.split("\n"):
+        if line.startswith("```"):
+            code = not code and line.strip() == "```ddp"
+            out.append("")
+        else:
+            out.append(line if code else "")
+    return "\n".join(out)
+
+
 def program(names: Names) -> str:
-    """The engine program with its constants filled in."""
-    text = files("mz_agents.ddir").joinpath("engine.ddp").read_text()
+    """The engine program, from the literate `engine.ddp.md`, with its constants filled in."""
+    text = tangle(files("mz_agents.ddir").joinpath(SOURCE).read_text())
     return (
         text.replace("@CASE@", str(names.name(CASE_SCOPE)))
         .replace("@SUPERSEDED@", str(names.value(SUPERSEDED)))
@@ -376,3 +390,8 @@ def _elapsed_seconds(ok: str) -> float:
                 if text.endswith(unit):
                     return float(text.removesuffix(unit)) * _UNITS[unit]
     return 0.0
+
+
+if __name__ == "__main__":
+    # The bare program, placeholders unfilled: python -m mz_agents.ddir.engine
+    print("\n".join(line for line in tangle(files("mz_agents.ddir").joinpath(SOURCE).read_text()).split("\n") if line))

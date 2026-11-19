@@ -6,7 +6,7 @@
         assert sim.start(wf, "c-1", ticket).result(timedelta(seconds=30)).output["kind"] == "refund"
 
 It starts a `ddir_server` (`$MZ_AGENTS_DDIR_SERVER`), installs the engine program and runs the ddir runtime
-on a background event loop. No database is involved. The engine covers what `engine.ddp` lists, so
+on a background event loop. No database is involved. The engine covers what `engine.ddp.md` lists, so
 workflows that use events, loops, undo, budgets or rollouts do not run on it.
 """
 

@@ -1,7 +1,7 @@
 """The engine's tables, held by the runtime, and the rows each write feeds to the engine program.
 
 The runtime is the engine's only writer. It keeps every row it writes, with its text and JSON, and feeds
-the engine the integers the program decides on (`engine.ddp` documents each input). Lookups of what the
+the engine the integers the program decides on (`engine.ddp.md` documents each input). Lookups of what the
 runtime wrote itself, such as a case's previous run or a call's request, read these tables; every
 decision reads the program's outputs.
 

@@ -1,6 +1,6 @@
 # The ddir engine
 
-mz-agents can also run on **ddir**, the interpreted dataflow language and server on differential dataflow's `master-next` branch, in place of Materialize. The engine's views are written once more as a ddir program (`src/mz_agents/ddir/engine.ddp`), and a ddir runtime drives it with the same endpoints, protocol and workflow code. It is an experiment for tests and development, and covers part of the engine.
+mz-agents can also run on **ddir**, the interpreted dataflow language and server on differential dataflow's `master-next` branch, in place of Materialize. The engine's views are written once more as a ddir program ([`src/mz_agents/ddir/engine.ddp.md`](../../../src/mz_agents/ddir/engine.ddp.md), a literate program: the document explains each view next to its code), and a ddir runtime drives it with the same endpoints, protocol and workflow code. It is an experiment for tests and development, and covers part of the engine.
 
 ## What it covers
 
