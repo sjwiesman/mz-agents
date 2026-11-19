@@ -66,18 +66,18 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
     if wf.cases is not None:
         cols = wf.cases.columns
         keys = [row_key(wf.cases.relation, ctx.key, c) for c in cols]
-        vals = ctx._probe(keys)
+        vals = ctx._round.probe(keys)
         if all(v is ABSENT for v in vals):
             raise Suspend(keys)
         val = {c: (None if v is ABSENT else normalize_world(v)) for c, v in zip(cols, vals, strict=False)}
     else:
         key = input_key(wf.name, ctx.key)
-        (val,) = ctx._probe([key])
+        (val,) = ctx._round.probe([key])
         if val is ABSENT:
             raise Suspend([key])
         if val is None:
             return None
-    ctx._input_json = val
+    ctx._round.input_json = val
     return from_json(wf.input_type, val)
 
 
@@ -89,8 +89,8 @@ def _lint_changes(endpoint: Endpoint, wf: Workflow, ctx: Ctx) -> None:
     iterations are not checked."""
     if not wf.seals:
         return
-    reads = {k for k, r in ctx._reads.items() if r.scope is None}
-    for e in ctx._effects.values():
+    reads = {k for k, r in ctx._round.reads.items() if r.scope is None}
+    for e in ctx._round.effects.values():
         if e.scope is not None:
             continue
         a = endpoint.action(e.action)
@@ -149,7 +149,7 @@ def _run_body(ctx: Ctx, wf: Workflow) -> Any:
     result = wf.body(ctx, _input(ctx, wf))
     if inspect.iscoroutine(result):
         result = drive(result)
-    if unawaited := ctx._unawaited():
+    if unawaited := ctx._round.unawaited():
         raise UsageError(
             "never awaited, so it did nothing: " + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited)
         )
@@ -165,23 +165,24 @@ def _invoke_response(
     waits: list[str],
 ) -> InvokeResponse:
     """Failed rounds publish only reads and logs; other rounds publish their emissions."""
-    reads = list(ctx._reads.values())
+    rnd = ctx._round
+    reads = list(rnd.reads.values())
     suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
     if status == "failed":
-        return InvokeResponse(protocol=PROTOCOL_VERSION, status="failed", reads=reads, error=error, logs=ctx._logs)
+        return InvokeResponse(protocol=PROTOCOL_VERSION, status="failed", reads=reads, error=error, logs=rnd.logs)
     return InvokeResponse(
         protocol=PROTOCOL_VERSION,
         status=status,
         reads=reads,
-        calls=list(ctx._calls.values()),
-        approvals=list(ctx._approvals.values()),
-        effects=list(ctx._effects.values()),
-        children=list(ctx._children.values()),
+        calls=list(rnd.calls.values()),
+        approvals=list(rnd.approvals.values()),
+        effects=list(rnd.effects.values()),
+        children=list(rnd.children.values()),
         output=output,
-        finished=status == "done" and wf.seals and not ctx._open,
-        logs=ctx._logs,
+        finished=status == "done" and wf.seals and not rnd.open,
+        logs=rnd.logs,
         suspended_on=suspended_on if status == "pending" else [],
-        scopes_done=list(ctx._scopes_done.values()),
+        scopes_done=list(rnd.scopes_done.values()),
     )
 
 
