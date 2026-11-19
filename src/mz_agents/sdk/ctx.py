@@ -33,8 +33,6 @@ from mz_agents.protocol.identity import (
 )
 from mz_agents.protocol.keys import (
     after_key,
-    child_race_name,
-    child_result_key,
     outcome_key,
     race_key,
     row_id_text,
@@ -64,13 +62,11 @@ from mz_agents.sdk._pending import (
     _Signal,
     _Sleep,
     _Step,
-    _timed_out,
     _Undo,
     _Until,
 )
 from mz_agents.sdk._replay import _ABSENT, _common_scope, ms_of
 from mz_agents.sdk.errors import (
-    ChildTimeoutError,
     EffectFailedError,
     NeedKeys,
     Suspend,
@@ -191,13 +187,9 @@ class Ctx:
         self._note(key, fire_at, ref, scope)
         return self._values.get(key, _ABSENT)
 
-    def _inner(self, segment: str) -> str:
-        """The scope `segment` names inside the scope the body is in."""
-        return segment if self._scope is None else f"{self._scope}/{segment}"
-
-    def _local(self, name: str) -> str:
-        """A timer, race or approval name, qualified by the scope the body is in, so that steps and
-        iterations never share one."""
+    def _scoped(self, name: str) -> str:
+        """`name` inside the scope the body is in: a nested step's scope, or a timer, race or approval
+        name, qualified so that steps and iterations never share one."""
         return name if self._scope is None else f"{self._scope}/{name}"
 
     def _enter(self, scope: str, generation: int) -> None:
@@ -220,36 +212,6 @@ class Ctx:
         `scope`."""
         common = _common_scope(prior.scope, scope)
         return prior if common == prior.scope else prior.model_copy(update={"scope": common})
-
-    def _await_child(
-        self, workflow: str, case_id: str, inp: Any, timeout: timedelta | None, retain_ms: int | None
-    ) -> Any:
-        """Declares the child (workflow, case_id) with `inp`, its result kept `retain_ms` after it seals,
-        and returns its `result:case:` value. Suspends while it is absent, and raises
-        ChildTimeoutError once `timeout` passes first. Declared twice in one run, the child keeps the
-        longer retention, and no expiry when either has none."""
-        prior = self._children.get((workflow, case_id))
-        if prior is not None and prior.input != inp:
-            raise UsageError(f"child {workflow}/{case_id} started twice with different input")
-        if prior is None:
-            child = Child(workflow=workflow, case_id=case_id, input=inp, retain_ms=retain_ms, scope=self._scope)
-        else:
-            child = self._tagged(prior, self._scope)
-            kept = None if prior.retain_ms is None or retain_ms is None else max(prior.retain_ms, retain_ms)
-            if kept != child.retain_ms:
-                child = child.model_copy(update={"retain_ms": kept})
-        self._children[(workflow, case_id)] = child
-        key = child_result_key(workflow, case_id)
-        awaited, val = self._lookup_result(key, timeout, race=self._local(child_race_name(workflow, case_id)))
-        if timeout is not None and _timed_out(val):
-            raise ChildTimeoutError(workflow, case_id, timeout)
-        if val is _ABSENT:
-            raise Suspend([awaited])
-        return val
-
-    def _compensated(self, eid: str) -> bool:
-        val = self._get(outcome_key(eid))
-        return val is not _ABSENT and val.get("state") == "compensated"
 
     def _race_key(self, name: str) -> str:
         return race_key(self.workflow.name, self.key, name)
@@ -792,7 +754,10 @@ class Ctx:
         eid = effect_id(action.name, key, args_json, issue)
         if reissue is None and compensates is None:
             # A step run again after an automatic undo redoes what was undone.
-            while issue < self._generation and self._compensated(eid):
+            while issue < self._generation:
+                outcome = self._get(outcome_key(eid))
+                if outcome is _ABSENT or outcome.get("state") != "compensated":
+                    break
                 issue += 1
                 eid = effect_id(action.name, key, args_json, issue)
         return eid, issue

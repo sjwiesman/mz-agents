@@ -16,6 +16,8 @@ from mz_agents.protocol.identity import (
 )
 from mz_agents.protocol.keys import (
     after_key,
+    child_race_name,
+    child_result_key,
     confirm_race_name,
     events_key,
     outcome_key,
@@ -27,6 +29,7 @@ from mz_agents.protocol.keys import (
 from mz_agents.protocol.models import (
     Approval,
     Call,
+    Child,
     ScopeDone,
     ToolCallRequest,
 )
@@ -176,7 +179,7 @@ class _Approval(Pending[Decision]):
         ctx._approvals[(ctx._scope, self.name)] = Approval(
             fingerprint=fp, name=self.name, queue=self.queue, show=show, material=material, scope=ctx._scope
         )
-        awaited, val = ctx._lookup_result(result_key(fp), self.timeout, race=ctx._local(self.name))
+        awaited, val = ctx._lookup_result(result_key(fp), self.timeout, race=ctx._scoped(self.name))
         if self.timeout is not None and _timed_out(val):
             return Decision(outcome="timed_out")
         if val is _ABSENT:
@@ -234,7 +237,7 @@ class _Sleep(Pending[None]):
         self._type = None
 
     def _resolve(self, ctx: Ctx) -> None:
-        key = after_key(ctx.workflow.name, ctx.key, ctx._local(self.name))
+        key = after_key(ctx.workflow.name, ctx.key, ctx._scoped(self.name))
         if self.until is not None:
             fire_at = ms_of(self.until)
         else:
@@ -260,7 +263,7 @@ class _Until(Pending[Any]):
         rows = ctx._row_keys(self.view, self.key, self.view.columns)
         if self.timeout is None:
             raise Suspend(rows)
-        key = after_key(ctx.workflow.name, ctx.key, ctx._local(f"until:{self.name}"))
+        key = after_key(ctx.workflow.name, ctx.key, ctx._scoped(f"until:{self.name}"))
         if ctx._get(key, fire_at=ctx._timers.get(key, ctx._read_at + ms(self.timeout))) is _ABSENT:
             raise Suspend([key, *rows])
         return None
@@ -273,7 +276,7 @@ class _Signal(Pending[Any]):
 
     def _resolve(self, ctx: Ctx) -> Any:
         key = events_key(ctx.workflow.name, ctx.key, self.name)
-        awaited, val = ctx._lookup_result(key, self.timeout, race=ctx._local(f"signal:{self.name}"))
+        awaited, val = ctx._lookup_result(key, self.timeout, race=ctx._scoped(f"signal:{self.name}"))
         if self.timeout is not None and _timed_out(val):
             raise SignalTimeoutError(self.name, self.timeout)
         if val is _ABSENT:
@@ -317,12 +320,30 @@ class _Child(Pending[Any]):
         self._type = output
 
     def _resolve(self, ctx: Ctx) -> Any:
-        if self.workflow not in ctx._allowed_children:
-            raise UsageError(f"{ctx.workflow.name} may not start {self.workflow}; add it to Workflow(children=...)")
+        """Declares the child with its input, and returns what it returned. Declared twice in one run,
+        the child keeps the longer retention, and no expiry when either has none."""
+        wf, case_id = self.workflow, self.case_id
+        if wf not in ctx._allowed_children:
+            raise UsageError(f"{ctx.workflow.name} may not start {wf}; add it to Workflow(children=...)")
         inp = to_json(self.input)
-        val = ctx._await_child(
-            self.workflow, self.case_id, inp, self.timeout, None if self.retain is None else ms(self.retain)
-        )
+        retain_ms = None if self.retain is None else ms(self.retain)
+        prior = ctx._children.get((wf, case_id))
+        if prior is None:
+            child = Child(workflow=wf, case_id=case_id, input=inp, retain_ms=retain_ms, scope=ctx._scope)
+        elif prior.input != inp:
+            raise UsageError(f"child {wf}/{case_id} started twice with different input")
+        else:
+            child = ctx._tagged(prior, ctx._scope)
+            kept = None if prior.retain_ms is None or retain_ms is None else max(prior.retain_ms, retain_ms)
+            if kept != child.retain_ms:
+                child = child.model_copy(update={"retain_ms": kept})
+        ctx._children[(wf, case_id)] = child
+        key = child_result_key(wf, case_id)
+        awaited, val = ctx._lookup_result(key, self.timeout, race=ctx._scoped(child_race_name(wf, case_id)))
+        if self.timeout is not None and _timed_out(val):
+            raise ChildTimeoutError(wf, case_id, self.timeout)
+        if val is _ABSENT:
+            raise Suspend([awaited])
         if val.get("input") != inp:
             raise ChildInputMismatchError(self.workflow, self.case_id, inp, val.get("input"))
         if val.get("status") == "failed":
@@ -358,7 +379,7 @@ class _Step(Pending[Any]):
         """Find the first seal that automatic undo has not voided."""
         generation = 0
         while True:
-            scope = ctx._inner(step_scope(self.step, self.args, self.key, generation))
+            scope = ctx._scoped(step_scope(self.step, self.args, self.key, generation))
             val = ctx._get(sealed_key(ctx.workflow.name, ctx.key, scope), scope=scope)
             if val is _ABSENT or val.get("status") != "voided":
                 return scope, generation, val
@@ -443,7 +464,7 @@ class _First(Pending[tuple[int, Any]]):
     def _resolve(self, ctx: Ctx) -> tuple[int, Any]:
         generation = 0
         while True:  # Past every seal of it an automatic undo voided.
-            scope = ctx._inner(first_scope(self.name, generation))
+            scope = ctx._scoped(first_scope(self.name, generation))
             val = ctx._get(sealed_key(ctx.workflow.name, ctx.key, scope), scope=scope)
             if val is _ABSENT:
                 break
