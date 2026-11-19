@@ -57,7 +57,7 @@ def test_call_fingerprints(v: dict) -> None:
     assert call_fingerprint(v["workflow"], v["case"], req, v["scope"]) == v["fingerprint"]
 
 
-def test_fresh_for_is_not_identity() -> None:
+def test_expire_after_is_not_identity() -> None:
     tools = V["tool_call_fingerprint"]
     assert tools[0]["fingerprint"] == tools[1]["fingerprint"] != tools[2]["fingerprint"]
 

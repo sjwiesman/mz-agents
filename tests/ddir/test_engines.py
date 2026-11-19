@@ -65,7 +65,7 @@ watch = Workflow("watch")
 @watch.run
 async def poll(ctx: Ctx, inp: dict) -> str:
     ctx.keep_open(timedelta(days=1))  # Stays reactive, so the answer is refreshed.
-    return await ctx.tool(status, inp["tracking_no"], fresh_for=timedelta(hours=2))
+    return await ctx.tool(status, inp["tracking_no"], expire_after=timedelta(hours=2))
 
 
 class Errand(BaseModel):
@@ -348,7 +348,7 @@ def test_a_lost_parcel_is_reshipped(sim: Any) -> None:
     assert [r.order_id for r in sim.action(app.reship).applied()] == ["o-lost"]
 
 
-def test_fresh_for_asks_again_once_the_answer_expires(sim: Any) -> None:
+def test_expire_after_asks_again_once_the_answer_expires(sim: Any) -> None:
     sim.start(watch, "w-1", {"tracking_no": "T1"})
     sim.settle()
     asked = len(sim.tool(status).calls())

@@ -358,10 +358,10 @@ def build() -> dict[str, dict]:
 
     # Beyond the trace: a tool call, an act failure, and a refund effect.
     track_args = ["TRK-3"]
-    track = ToolCallRequest(kind="tool", tool="carrier.track", version="2", args=track_args, fresh_for_ms=600000)
+    track = ToolCallRequest(kind="tool", tool="carrier.track", version="2", args=track_args, expire_after_ms=600000)
     fixtures["10-tool-track-ok.json"] = {
         "kind": "tool",
-        "description": "A tool call from open_calls. fresh_for_ms is not part of the fingerprint.",
+        "description": "A tool call from open_calls. expire_after_ms is not part of the fingerprint.",
         "request": ToolRequest(
             protocol=1,
             workflow=WF,

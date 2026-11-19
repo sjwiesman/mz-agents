@@ -208,7 +208,7 @@ Runs workflows on the real engine and runtime, for tests. It creates a scratch d
 
 Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call `settle` or `advance` before asserting on what the workflows did.
 
-**Time.** Materialize's clock cannot be stopped, so time is compressed: every duration the SDK uses (settle windows, sleeps, timeouts, `fresh_for`, budget windows, `retain`) is divided by `time_scale`. Absolute times are not scaled: `ctx.sleep_until` waits for the real wall-clock time. Deadlines fire up to about a second of real time late, so a scale that makes the durations a test cares about shorter than a second makes the test flaky.
+**Time.** Materialize's clock cannot be stopped, so time is compressed: every duration the SDK uses (settle windows, sleeps, timeouts, `expire_after`, budget windows, `retain`) is divided by `time_scale`. Absolute times are not scaled: `ctx.sleep_until` waits for the real wall-clock time. Deadlines fire up to about a second of real time late, so a scale that makes the durations a test cares about shorter than a second makes the test flaky.
 
 #### World and cases
 

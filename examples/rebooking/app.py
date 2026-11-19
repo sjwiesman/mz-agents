@@ -173,7 +173,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
         )
         return {"action": "hold"}
 
-    q = await ctx.tool(quote, alert.container_id, to, fresh_for=timedelta(minutes=15))
+    q = await ctx.tool(quote, alert.container_id, to, expire_after=timedelta(minutes=15))
     limit = ctx.get(policy).auto_limit_cents
     if q.cost_cents > limit:
         decision = await ctx.approval(

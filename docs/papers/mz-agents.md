@@ -146,13 +146,13 @@ In the running example a chargeback appears on the order, the key `row:payments.
 
 ### 3.4 Everything a body waits for is a read
 
-A **key** names one readable value. The view `current` gives each key its value and, for a key whose value arrives at an instant, a `since` time. Each kind of key changes on its own schedule, and that schedule decides when a run that read the key is rolled back. A tool answer without `fresh_for` never changes, so reading it never causes a re-run. A row changes whenever its source does. *The world* is the set of relations the workflows read.
+A **key** names one readable value. The view `current` gives each key its value and, for a key whose value arrives at an instant, a `since` time. Each kind of key changes on its own schedule, and that schedule decides when a run that read the key is rolled back. A tool answer without `expire_after` never changes, so reading it never causes a re-run. A row changes whenever its source does. *The world* is the set of relations the workflows read.
 
 | The body waits for | Key | Who writes it | When it changes |
 |---|---|---|---|
 | a row | `row:<relation>/<id>/<field>` | the source system | whenever the row changes |
 | the case input | `input:<wf>/<case>` | the case's source | never while the case exists |
-| a tool, a model behind one included | `result:<fp>` | the Caller, once or on `fresh_for` expiry | on expiry, when the new answer differs. Other arguments are a different key |
+| a tool, a model behind one included | `result:<fp>` | the Caller, once or when `expire_after` runs out | on expiry, when the new answer differs. Other arguments are a different key |
 | a person | `result:<fp>` | the reviewer | each time an approver answers |
 | a timer | `after:<wf>/<case>/<name>` | the clock | once, at its fixed deadline |
 | a deadline race | `race:<wf>/<case>/<name>` | the raced key, or the clock | once: the answer if it is stamped before the deadline, else `timed_out` |
@@ -169,7 +169,7 @@ A **key** names one readable value. The view `current` gives each key its value 
 
 **Tool calls** are reads of `result:<fp>`. The fingerprint hashes the request (tool name, tool version and arguments) and the case. A model is asked from a tool body, so a model call is a tool call whose arguments carry the prompt. An unanswered call is also a request: the Caller sees it in the `open_calls` view and writes the answer to `results`. An answered call is a plain read, so memoization is what a keyed read is. To fix an answer under a name, a body calls the tool from a step with `key=`, and a changed request under the same name raises `StepInputChangedError`. An error result expires after `RuntimeConfig.error_retry` (default 5 minutes), so a failed call opens again.
 
-**`fresh_for`** is the one place a recorded observation expires on purpose. Without it, a tool answer is the case's memory of what it observed. With it, `open_calls` lists the call again once `expires_at` passes while a live read still names it. A new answer equal to the old changes nothing, so nothing re-runs.
+**`expire_after`** is the one place a recorded observation expires on purpose. Without it, a tool answer is the case's memory of what it observed. With it, `open_calls` lists the call again once `expires_at` passes while a live read still names it. A new answer equal to the old changes nothing, so nothing re-runs.
 
 **Approvals** are a request posted to a queue and a read of the answer. Showing a request to a person is a commit (Section 3.6): the request is in the `approvals` view only while its case stands, and it leaves the view the moment the case stops standing. The identity hashes the *material* fields of what the reviewer sees. A re-run that rewords the request keeps an answer already given. A re-run that changes the amount opens another request with no answer.
 
@@ -405,7 +405,7 @@ Once a scope is sealed, its reads stop being live. A later run of the body that 
 
 **K8 Time.** Every stamp a view compares comes from Materialize's logical clock, and stamp order is commit order for the rows of one case, one scope and one effect.
 
-Every durable row carries a stamp `at`, read from `mz_now()` just before the row is written. Settle windows, timers, budget windows, `fresh_for` expiry, error-result expiry and the window of an effect are comparisons of those stamps on the logical clock. No rule compares a process clock with a logical one. Where a view picks the newest row of a case, a scope or an effect by `at`, it needs the stamps of those rows to be in commit order. That holds because one runtime writes them and a write commits after every time already read.
+Every durable row carries a stamp `at`, read from `mz_now()` just before the row is written. Settle windows, timers, budget windows, `expire_after` deadlines, error-result expiry and the window of an effect are comparisons of those stamps on the logical clock. No rule compares a process clock with a logical one. Where a view picks the newest row of a case, a scope or an effect by `at`, it needs the stamps of those rows to be in commit order. That holds because one runtime writes them and a write commits after every time already read.
 
 ### 3.11 Maintenance and recovery
 
@@ -480,7 +480,7 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
     order = ctx.get(orders, ticket.order_id)
     category, tracking = await ctx.all(          # one round: the model and the carrier in parallel
         ctx.tool(classify, classify_prompt(ticket)),
-        ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10)) if order.tracking_no else None,
+        ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
     )
     return Evidence(order_id=ticket.order_id, customer_id=ticket.customer_id, total_cents=order.total_cents,
                     category=category, tracking=tracking.status if tracking else None)
@@ -538,7 +538,7 @@ Prompts are memo keys. A recorded model answer is read back only while the tool,
 | `ctx.read(view, key, fields=)` | a typed row or `None`, at once | one `row:` key per field |
 | `ctx.get(view, key, fields=)` | a typed row, pending until it exists | the same |
 | `await ctx.until(view, key, predicate, timeout=)` | the row once the predicate holds, or `None` at the deadline | the row and an `after:` timer |
-| `await ctx.tool(tool, *args, fresh_for=, timeout=)` | the tool's result | `result:<fp>`, and a request if unanswered, or a `race:` key with a timeout |
+| `await ctx.tool(tool, *args, expire_after=, timeout=)` | the tool's result | `result:<fp>`, and a request if unanswered, or a `race:` key with a timeout |
 | `await ctx.approval(name, show=, material=, queue=, timeout=)` | a `Decision` | `result:<fp>`, or a `race:` key with a timeout |
 | `await ctx.act(action, args, timeout=, reissue=, compensates=, on_unknown="wait")` | the action's result | `issue:` and `outcome:<id>`, and declares the effect. `decision:<id>` when the effect is `unknown`. Unawaited, fire and forget |
 | `await ctx.step(fn, *args, key=, timeout=)` | the step's result | `sealed:` once sealed, else the step's own reads |
@@ -654,7 +654,7 @@ The engine's state is a small set of tables, all insert-only. Rows are never upd
 | `intents` | thing a run read or declared, with the scope it was made in: kind `read` (key, value seen or NULL, `fire_at`, race `ref`), `effect` (action, business key, args, issue, `reissue_of`, `ready_at`), `child` (workflow, case, input, retention), `scope` (output and arguments of a scope that ended in the run) |
 | `accepted` | acceptance: (run, scope, at). Scope `''` accepts the body, and any other scope is that scope's seal |
 | `declared` | (case, kind, ref): one for every effect and every child a recorded run of the case declared. Written with the run, deleted only when the case is archived |
-| `requests`, `results` | tool or person request by fingerprint, and each answer, with `expires_at` for `fresh_for` and error results |
+| `requests`, `results` | tool or person request by fingerprint, and each answer, with `expires_at` for `expire_after` and error results |
 | `facts` | client write: `start` with the input, `event` with a payload, `cancel` |
 | `outbox` | effect transition: `attempting`, `retryable`, `confirmed`, `failed` or `unknown`, with `result`, `compensates` and `retired` |
 | `seals` | fixed deadline of a timed read (`timer:`, with `fire_at`), and the `expires_at` of a retained child's result |
@@ -752,7 +752,7 @@ WHERE mz_now() >= c.ready_at
 
 **One definition, evaluated continuously.** "Is this run still valid" is a join of recorded reads with current values. Written once as `rollback`, it is evaluated for every live read on every change to any input, by the dataflow, at the cost of the change rather than the cost of a scan. A scheduler that polled would either scan everything or maintain its own index of who read what. A rolled back run still costs a full execution of the body over HTTP and two transactions.
 
-**Time is data.** Timers, settle windows, budget windows, `fresh_for` expiry and retained-child expiry are all `mz_now()` predicates. Each becomes true at its instant and propagates. The runtime has no timer wheel and no cron. A restart loses no deadline because no deadline lives in a process.
+**Time is data.** Timers, settle windows, budget windows, `expire_after` deadlines and retained-child expiry are all `mz_now()` predicates. Each becomes true at its instant and propagates. The runtime has no timer wheel and no cron. A restart loses no deadline because no deadline lives in a process.
 
 **Consistency comes from the database.** Every view is consistent as of one logical timestamp, and every runtime read is strictly serializable with respect to every write. Every commit relies on exactly this: a read issued strictly after a run's record sees the record and every invalidation committed before the read. The recursive views make a child's existence depend on its parent's owning runs, and an undo's existence depend on its target being an orphan, without any process tracking either.
 

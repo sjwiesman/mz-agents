@@ -98,7 +98,7 @@ The price is read inside the step `lock_price`. A step is live while it runs and
 | Technique | What it fixes | Use it when |
 |---|---|---|
 | Read inside a `@wf.step` | The step's result, once sealed. Its reads stop counting. | A decision must be made once from the data as it was. This recipe, and the `choose` steps of the refund recipes. |
-| Call a tool without `fresh_for` | The tool's first answer, for the life of the case. | The fact comes from an API, not a view. The answer is the case's memory of what it observed. |
+| Call a tool without `expire_after` | The tool's first answer, for the life of the case. | The fact comes from an API, not a view. The answer is the case's memory of what it observed. |
 | Return without `ctx.keep_open` | The whole case, at its seal. | Nothing after the decision should be seen. |
 | `ctx.first(..., name=)` | Which of several waits won, once sealed. | A race, such as an answer against a deadline, must not be re-decided when a loser resolves later. |
 
@@ -128,4 +128,4 @@ In a replay-based engine, a value a step read stays read: the recorded result is
 
 - [Acceptance and seals](../concepts/acceptance-and-seals.md), [Runs and reads](../concepts/runs-and-reads.md), [Reacting to change](../concepts/reacting-to-change.md)
 - [Revise a decision when data changes](revise-on-change.md), the opposite case
-- [Reference](../reference/index.md) for `@wf.step`, `ctx.step`, `ctx.tool(fresh_for=)` and `ctx.first`
+- [Reference](../reference/index.md) for `@wf.step`, `ctx.step`, `ctx.tool(expire_after=)` and `ctx.first`

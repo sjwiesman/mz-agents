@@ -1,7 +1,7 @@
 """Duration scaling, for Simulation.
 
 Every duration the SDK turns into milliseconds (settle windows, sleeps,
-timeouts, fresh_for, budget windows) goes through `ms`. A Simulation compresses
+timeouts, expire_after, budget windows) goes through `ms`. A Simulation compresses
 time by setting a scale below 1. None of these durations enters a fingerprint,
 so scaling changes no identity.
 

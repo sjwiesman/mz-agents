@@ -41,7 +41,7 @@ A **key** names one value the body can read. A **read** is the body looking up o
 |---|---|---|
 | a row field | `ctx.read`, `ctx.get` | the source row changes. Each field is its own key, so a change to a field you did not read re-runs nothing |
 | the case input | the body's parameter | never, while the case exists |
-| a tool, including a model behind one | `ctx.tool` | never, unless `fresh_for=` lets the answer expire and the new answer differs. Other arguments are a different key |
+| a tool, including a model behind one | `ctx.tool` | never, unless `expire_after=` lets the answer expire and the new answer differs. Other arguments are a different key |
 | a person | `ctx.approval` | when the reviewer answers |
 | a timer | `ctx.sleep`, `timeout=` | once, at its deadline |
 | its own effect | `await ctx.act` | when the effect reaches a final state, and once more if it is undone |
@@ -73,7 +73,7 @@ category, tracking = await ctx.all(
 
 A tool call's key is a fingerprint of the tool, its version, its arguments and the case. The first run that asks records a request. The runtime calls the tool once and records the answer under that key. Every later run reads the answer back. A model is called through a tool, so **a prompt is a memo key**: put in it only what the answer should depend on. A prompt that includes the current time or a counter is a new key on every run, and calls the model every run. Bump the tool's `version` when the model behind it changes, so the recorded answers are asked again.
 
-With `fresh_for=timedelta(minutes=10)`, a recorded answer expires and the tool is called again while a run still reads it. A new answer equal to the old one re-runs nothing.
+With `expire_after=timedelta(minutes=10)`, a recorded answer expires and the tool is called again while a run still reads it. A new answer equal to the old one re-runs nothing.
 
 An approval's key hashes the **material** fields of what the reviewer sees, named by `material=`. A re-run that rewords the request keeps the answer already given. A re-run that changes the amount opens a new request.
 

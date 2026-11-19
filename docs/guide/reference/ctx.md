@@ -11,7 +11,7 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.read(view, key, *, fields)`](#ctxread) | a row or `None`, at once | read |
 | [`ctx.get(view, key, *, fields)`](#ctxget) | a row, waiting until it exists | read |
 | [`ctx.events(name)`](#ctxevents) | `Events`, at once | read |
-| [`ctx.tool(tool, *args, fresh_for, timeout)`](#ctxtool) | `Pending[T]` | call |
+| [`ctx.tool(tool, *args, expire_after, timeout)`](#ctxtool) | `Pending[T]` | call |
 | [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `Pending[Decision]` | request to a person |
 | [`ctx.act(action, args, *, timeout, reissue, compensates, on_unknown)`](#ctxact) | `EffectHandle[R]` | declares an effect |
 | [`ctx.undo()`](#ctxundo) | `Pending[None]` | declares undos |
@@ -112,7 +112,7 @@ def tool(
     self,
     tool: Tool[..., T],
     *args: Any,
-    fresh_for: timedelta | None = None,
+    expire_after: timedelta | None = None,
     timeout: timedelta | None = None,
 ) -> Pending[T]
 ```
@@ -123,13 +123,13 @@ Calls a declared tool with positional `args`. Await it for the result, validated
 |---|---|
 | `tool` | A tool registered on the endpoint |
 | `args` | Positional arguments, JSON-able |
-| `fresh_for` | The answer expires after this long and is fetched again. A different answer re-runs the body. Without it, the answer is kept for the life of the case |
+| `expire_after` | The answer expires after this long and is fetched again. A different answer re-runs the body. Without it, the answer is kept for the life of the case |
 | `timeout` | A deadline, fixed when the body first awaits the call |
 
 **Raises** on await `ToolError` if the recorded answer is an error (the body raised `PermanentError`, failed on every retry, or returned something that does not validate into the return annotation), and with `timeout`, `ToolTimeoutError` if no answer is recorded by the deadline. An answer recorded after the deadline is ignored.
 
 ```python
-tracking = await ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10))
+tracking = await ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10))
 intent = await ctx.tool(classify, classify_prompt(ticket))
 votes = await ctx.all(*(ctx.tool(risk_vote, prompt, i) for i in range(3)))  # i tells repeats apart
 ```

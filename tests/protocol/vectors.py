@@ -106,7 +106,7 @@ SCOPE = "step:choose:9f86d081884c7d65"  # A step of the case, as a body's ctx.st
 
 TOOL_CALLS = [
     ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], None),
-    ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], 600000),  # fresh_for is not identity
+    ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], 600000),  # expire_after is not identity
     ("order_exception", "case-3", "carrier.track", "3", ["TRK-3"], None),
     ("rebooking", "case-7", "carrier.quote", "1", ["C-7", "S-3"], None),
     ("order_exception", "case-4", "carrier.track", "2", ["TRK-3"], None),
@@ -245,9 +245,9 @@ def build() -> dict[str, Any]:
                 "workflow": w,
                 "case": c,
                 "scope": (scope := rest[0] if rest else None),
-                "request": (req := ToolCallRequest(kind="tool", tool=t, version=v, args=a, fresh_for_ms=f)).model_dump(
-                    mode="json"
-                ),
+                "request": (
+                    req := ToolCallRequest(kind="tool", tool=t, version=v, args=a, expire_after_ms=f)
+                ).model_dump(mode="json"),
                 "fingerprint": call_fingerprint(w, c, req, scope),
             }
             for w, c, t, v, a, f, *rest in TOOL_CALLS

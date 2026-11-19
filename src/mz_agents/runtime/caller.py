@@ -144,7 +144,7 @@ class Caller:
                 error = f"{type(e).__name__}: {e}"
             else:
                 if isinstance(res, Ok):
-                    return res.result, None, req.fresh_for_ms
+                    return res.result, None, req.expire_after_ms
                 error = f"{res.error.type}: {res.error.message}"
                 if res.error_class == "permanent":
                     return None, error, None

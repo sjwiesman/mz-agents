@@ -97,7 +97,7 @@ async def running_demo(
     afterwards unless `keep`.
 
     `endpoint` may be several endpoints, for example two code versions of a workflow. `time_scale` is how
-    many times faster than real time every SDK duration passes (settle windows, timeouts, fresh_for), as in
+    many times faster than real time every SDK duration passes (settle windows, timeouts, expire_after), as in
     Simulation: at 10, a ten-second settle window takes one second."""
     if time_scale <= 0:
         raise ValueError(f"time_scale must be positive, not {time_scale}")

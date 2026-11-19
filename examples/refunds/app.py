@@ -244,7 +244,7 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
     # Independent calls in one round: the model and the carrier are asked in parallel.
     intent, tracking = await ctx.all(
         ctx.tool(classify, classify_prompt(ticket)),
-        ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10)) if order.tracking_no else None,
+        ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
     )
     return Evidence(
         order_id=ticket.order_id,

@@ -20,7 +20,7 @@ tools and actions scripted. Unlike an in-memory model of the engine, it
 cannot drift from production semantics.
 
 Time is compressed instead of faked: Materialize's clock cannot be stopped, so
-every duration the SDK uses (settle windows, sleeps, timeouts, fresh_for, budget
+every duration the SDK uses (settle windows, sleeps, timeouts, expire_after, budget
 windows) is divided by `time_scale` (default 600: ten minutes take one second).
 `advance(by)` waits for the scaled duration, then settles. Absolute times are
 not scaled: `ctx.sleep_until` waits for the real wall-clock time.

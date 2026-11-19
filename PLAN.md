@@ -201,7 +201,7 @@ Committed one feature at a time:
 - **Budgets** (docs/sql-deltas.md D9): `Budget(rate=Rate(n, per=...), value=...,
   value_limit=..., window=...)`, enforced at the gate with sliding temporal windows.
   Tested end to end (`tests/sim/test_effects.py`).
-- **Operations** (`tests/sim/test_waits.py`, `tests/e2e/test_rollout_e2e.py`): `fresh_for` refreshes end to
+- **Operations** (`tests/sim/test_waits.py`, `tests/e2e/test_rollout_e2e.py`): `expire_after` refreshes end to
   end (the same answer re-runs nothing, a different one re-runs the step); rollout
   and canary across two endpoints, with each run recording a read of its
   `version:` key so a rollout change re-runs exactly the cases it moves; `ctx.log`
@@ -216,7 +216,7 @@ Committed one feature at a time:
   (`examples/<name>/fake.py`) and `python -m examples.setup <name>` creates its
   tables. The README's two-process path was run verbatim and resolved a ticket.
 - `@action.confirmed` and `hold_while` checks, budgets, `revisit`,
-  `on_effect_failed`, `supersedes`, `material` approvals, `fresh_for`, rollout and
+  `on_effect_failed`, `supersedes`, `material` approvals, `expire_after`, rollout and
   canary, `Simulation`, and a real model backend.
 
 ### Phase 7: clean slate, done (2026-11-09)

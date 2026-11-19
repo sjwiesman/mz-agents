@@ -1,6 +1,6 @@
 {
   "kind": "tool",
-  "description": "A tool call from open_calls. fresh_for_ms is not part of the fingerprint.",
+  "description": "A tool call from open_calls. expire_after_ms is not part of the fingerprint.",
   "request": {
     "protocol": 1,
     "workflow": "order_exception",

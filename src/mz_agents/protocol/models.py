@@ -320,7 +320,7 @@ class ToolCallRequest(_Model):
     tool: Name
     version: Name
     args: JsonValue
-    fresh_for_ms: Ms | None = None
+    expire_after_ms: Ms | None = None
 
 
 class Call(_Model):

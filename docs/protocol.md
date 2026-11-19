@@ -661,7 +661,7 @@ rejected, nothing is recorded, and the runtime alerts.
 
 ```
 request     = {"kind": "tool", "tool": <name>, "version": <str>, "args": <json>,
-               "fresh_for_ms": <int|null>}
+               "expire_after_ms": <int|null>}
 fingerprint = H("call", {"workflow": wf, "case": case_id, "request": request})
               -- in a step or iteration:
 fingerprint = H("call", {"workflow": wf, "case": case_id, "scope": scope, "request": request})
@@ -672,7 +672,7 @@ fingerprint = H("call", {"workflow": wf, "case": case_id, "scope": scope, "reque
   one case making the same request in the same scope share one answer.
 - A model is called from a tool body, so a model call is a tool call: the tool's
   `version` names the model and prompt it asks, and the arguments carry the prompt.
-- `fresh_for_ms` is outside the fingerprint and stored on the call. It is shown
+- `expire_after_ms` is outside the fingerprint and stored on the call. It is shown
   here for completeness: it only determines `results.expires_at`.
 - The runtime stores `{case: case_id, scope, ...request}` as `requests.request`
   (the Notion SQL reads `request ->> 'case'`), `scope` only when the call has one.

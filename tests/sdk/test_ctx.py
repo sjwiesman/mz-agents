@@ -494,13 +494,13 @@ def test_undeclared_child_fails() -> None:
 
 def test_tool_call_request() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.tool(look, "abc", fresh_for=timedelta(minutes=10))
+        return await ctx.tool(look, "abc", expire_after=timedelta(minutes=10))
 
     ep = build(root)
     missing = invoke(ep).missing
     res = invoke(ep, absent=missing)
     call = res.calls[0].request
-    assert (call.tool, call.version, call.args, call.fresh_for_ms) == ("t.look", "3", ["abc"], 600_000)
+    assert (call.tool, call.version, call.args, call.expire_after_ms) == ("t.look", "3", ["abc"], 600_000)
     assert invoke(ep, values={missing[0]: {"result": 3, "error": None}}).output == 3
     assert invoke(ep, values={missing[0]: {"result": None, "error": "down"}}).error.type == "ToolError"
 

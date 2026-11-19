@@ -31,7 +31,7 @@ Waiting is the same mechanism as reacting. A run that awaits a tool records a re
 
 - **A field you did not read.** Each field of a row is its own key. `ctx.get(payments, order_id, fields=("open_chargeback",))` reads one field, so a change to `refunded_cents` does not re-run the body. Without `fields=`, every field of the row model is read.
 - **A read inside a sealed step.** Once `triage` is sealed, its reads stop counting. A later change to the order's tracking number does not re-run the case, and does not re-classify the ticket.
-- **A recorded tool answer**, such as a model's, unless you passed `fresh_for=` and the new answer differs. The same tool, version and arguments are the same key.
+- **A recorded tool answer**, such as a model's, unless you passed `expire_after=` and the new answer differs. The same tool, version and arguments are the same key.
 - **Anything, once the case is finished.**
 
 ## What a re-run repeats and what it does not
@@ -41,7 +41,7 @@ A re-run executes your body code again from the first line. That is cheap compar
 | On a re-run | Repeated? |
 |---|---|
 | Your Python code | Yes, from the top |
-| A tool call with the same arguments, such as a model's prompt | No, unless `fresh_for=` expired. The answer is read back by key |
+| A tool call with the same arguments, such as a model's prompt | No, unless `expire_after=` expired. The answer is read back by key |
 | An approval with the same material fields | No. The reviewer's answer is read back |
 | A sealed step | No. Its result is read from its seal |
 | An effect with the same arguments | No. Same arguments, same effect, sent at most once |

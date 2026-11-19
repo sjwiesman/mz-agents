@@ -25,11 +25,11 @@ def _where(workflow: str, case_id: str, scope: str | None) -> dict[str, Any]:
 def call_fingerprint(workflow: str, case_id: str, request: ToolCallRequest, scope: str | None = None) -> str:
     """Fingerprint of a tool call, which is also its `result:` key component.
 
-    Hashes the request with every field present (defaults included), minus `fresh_for_ms`, which only sets
+    Hashes the request with every field present (defaults included), minus `expire_after_ms`, which only sets
     the answer's expiry. Calls are scoped to a case, and to the step or iteration `scope` that makes them:
     two runs of one case making the same request there share one answer."""
     doc = request.model_dump(mode="json")
-    doc.pop("fresh_for_ms", None)
+    doc.pop("expire_after_ms", None)
     return identity_hash("call", {**_where(workflow, case_id, scope), "request": doc})
 
 

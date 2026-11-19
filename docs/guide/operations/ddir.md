@@ -4,7 +4,7 @@ mz-agents can also run on **ddir**, the interpreted dataflow language and server
 
 ## What it covers
 
-The ddir engine decides cases from a case relation and from code, child cases, runs and their reads, steps, loops (`ctx.each`, `ctx.loop`), events and signals, `ctx.first`, approvals with or without a deadline, tool calls with `fresh_for` and failures, sleeps and other timers, effects with settle windows, shared effects, conflicting versions and their resolution by an operator, `on_conflict="first"`, pauses, rate and value budgets, `hold_while` checks, undo of orphaned effects and `ctx.undo()`, revisit handlers, voided steps and iterations, cancellation, and case, step and iteration seals.
+The ddir engine decides cases from a case relation and from code, child cases, runs and their reads, steps, loops (`ctx.each`, `ctx.loop`), events and signals, `ctx.first`, approvals with or without a deadline, tool calls with `expire_after` and failures, sleeps and other timers, effects with settle windows, shared effects, conflicting versions and their resolution by an operator, `on_conflict="first"`, pauses, rate and value budgets, `hold_while` checks, undo of orphaned effects and `ctx.undo()`, revisit handlers, voided steps and iterations, cancellation, and case, step and iteration seals.
 
 It does not cover rollouts, retained child results, maintenance or audit export. A workflow that uses one of them does not run on it.
 

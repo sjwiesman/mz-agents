@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS results (
     result      jsonb,
     error       text,
     at          mz_timestamp,
-    expires_at  mz_timestamp    -- a tool's fresh_for_ms: the call reopens at this instant
+    expires_at  mz_timestamp    -- a tool's expire_after_ms: the call reopens at this instant
 );
 
 -- What applications and operators tell a case, stamped with logical times:

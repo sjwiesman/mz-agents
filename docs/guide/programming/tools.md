@@ -105,7 +105,7 @@ def decide_prompt(ev: Evidence) -> str:
     return f"Pick a remedy for {ev.model_dump_json()}"
 ```
 
-Without `fresh_for=`, an answer is kept for the life of the case, so reading it never causes a re-run. Changing the arguments or the version asks again.
+Without `expire_after=`, an answer is kept for the life of the case, so reading it never causes a re-run. Changing the arguments or the version asks again.
 
 ### Ask the same thing several times
 
@@ -138,13 +138,13 @@ The keyed step runs once and its result is fixed. Calling it again with other ar
 
 ## Refresh an answer
 
-Without `fresh_for=`, a tool answer is the case's memory of what it observed, for the life of the case. With it, the answer expires and is fetched again. A new answer that differs re-runs the body. One that is equal changes nothing.
+Without `expire_after=`, a tool answer is the case's memory of what it observed, for the life of the case. With it, the answer expires and is fetched again. A new answer that differs re-runs the body. One that is equal changes nothing.
 
 ```python
-tracking = await ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10))
+tracking = await ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10))
 ```
 
-Leave `fresh_for` off for a model: a model answer is a judgment the case made, not an observation to keep current.
+Leave `expire_after` off for a model: a model answer is a judgment the case made, not an observation to keep current.
 
 ## Time out a call
 
@@ -167,7 +167,7 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
     order = ctx.read(orders, ticket.order_id)
     intent, tracking = await ctx.all(
         ctx.tool(classify, classify_prompt(ticket)),
-        ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10)) if order.tracking_no else None,
+        ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
     )
     return Evidence(order_id=ticket.order_id, customer_id=ticket.customer_id,
                     total_cents=order.total_cents, intent=intent,

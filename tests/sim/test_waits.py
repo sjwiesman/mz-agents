@@ -55,7 +55,7 @@ watch = Workflow("watch")
 @watch.run
 async def poll(ctx: Ctx, inp: dict) -> str:
     ctx.keep_open(timedelta(days=1))  # Stays reactive, so the answer is refreshed.
-    answer = await ctx.tool(status, inp["tracking_no"], fresh_for=timedelta(hours=2))
+    answer = await ctx.tool(status, inp["tracking_no"], expire_after=timedelta(hours=2))
     ctx.log("tracked", status=answer)
     return answer
 
@@ -300,7 +300,7 @@ def test_sleep_until_moves_with_its_data(sim: Simulation) -> None:
     assert sim.result(alarm, "r-1") == CaseResult("done", "rang")
 
 
-def test_fresh_for_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation) -> None:
+def test_expire_after_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation) -> None:
     sim.start(watch, "w-1", {"tracking_no": "T1"})
     sim.settle()
     sim.advance(timedelta(hours=2))

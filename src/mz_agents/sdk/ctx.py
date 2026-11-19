@@ -347,18 +347,18 @@ class Ctx:
             raise UsageError(f"a check may only read; it cannot {what}")
 
     def tool(
-        self, tool: Tool[..., T], *args: Any, fresh_for: timedelta | None = None, timeout: timedelta | None = None
+        self, tool: Tool[..., T], *args: Any, expire_after: timedelta | None = None, timeout: timedelta | None = None
     ) -> Pending[T]:
         """Calls a declared tool with positional `args`. Await it for the result,
         validated into the tool's return annotation.
 
         The call is memoized within the case by (tool, version, args): the body
         runs in the endpoint only when no answer is recorded, and replays get the
-        recorded one. Without `fresh_for` the answer is kept for the life of the
-        case. With it, the answer expires after `fresh_for` and is fetched again,
-        and a different answer re-runs the body:
+        recorded one. Without `expire_after` the answer is kept for the life of the
+        case. With it, the answer expires once `expire_after` has passed and is
+        fetched again, and a different answer re-runs the body:
 
-            tracking = await ctx.tool(track, order.tracking_no, fresh_for=timedelta(minutes=10))
+            tracking = await ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10))
 
         Awaiting raises ToolError if the recorded answer is an error (the body
         raised PermanentError, or failed on every retry). With `timeout`, it
@@ -371,7 +371,7 @@ class Ctx:
             tool=tool.name,
             version=tool.version,
             args=[to_identity_json(a) for a in args],
-            fresh_for_ms=None if fresh_for is None else ms(fresh_for),
+            expire_after_ms=None if expire_after is None else ms(expire_after),
         )
         return _Call(self, f"ctx.tool({tool.name})", req, tool.result_type, ToolError, timeout=timeout)
 

@@ -1301,7 +1301,7 @@
         "args": {
           "$ref": "#/$defs/JsonValue"
         },
-        "fresh_for_ms": {
+        "expire_after_ms": {
           "anyOf": [
             {
               "description": "Milliseconds, or an mz_timestamp in epoch ms",
@@ -1313,7 +1313,7 @@
             }
           ],
           "default": null,
-          "title": "Fresh For Ms"
+          "title": "Expire After Ms"
         },
         "kind": {
           "const": "tool",
