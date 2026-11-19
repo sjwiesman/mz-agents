@@ -12,6 +12,7 @@ A row is written and read in the server's syntax: an integer, `tuple(a,b)`, `lis
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from typing import Any
 
@@ -159,3 +160,23 @@ def parse_row(rest: str) -> tuple[Any, Any, int | None, int]:
         elif name == "diff":
             diff = int(v)
     return key, val, time, diff
+
+
+_INT = re.compile(r"-?\d+")
+
+
+def parse_flat(rest: str) -> tuple[tuple[int, ...], tuple[int, ...], int, int]:
+    """A `data` line of a row of integers, nested tuples flattened, as (key, val, time, diff). Every output
+    of the engine program is such a row, and this reads it without building the nesting."""
+    parts = rest.split(" ")
+    key = tuple(int(x) for x in _INT.findall(parts[0])) if parts[0] not in ("", "_") else ()
+    val: tuple[int, ...] = ()
+    at, diff = 0, 1
+    for part in parts[1:]:
+        if part.startswith("val="):
+            val = tuple(int(x) for x in _INT.findall(part[4:]))
+        elif part.startswith("time="):
+            at = int(part[5:])
+        elif part.startswith("diff="):
+            diff = int(part[5:])
+    return key, val, at, diff

@@ -82,6 +82,10 @@ class DdirSimulation:
         views: Sequence[View] = (),
         time_scale: float = 600.0,
         epoch_ms: int = 10,
+        concurrency: int | None = None,
+        invoke_batch: int = 16,
+        tool_batch: int = 64,
+        wal_sync: bool = True,
     ) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
@@ -115,6 +119,11 @@ class DdirSimulation:
         self._transport.inners["sim"] = httpx.ASGITransport(app=self.endpoint.app())
 
         self._epoch_ms = epoch_ms
+        self._wal_sync = wal_sync
+        # One limit for every queue, when given, in place of their defaults.
+        queues = ("invoke", "call", "effect", "seal")
+        self._limits = {} if concurrency is None else {f"{q}_concurrency": concurrency for q in queues}
+        self._batch = {"invoke_batch": invoke_batch, "tool_batch": tool_batch}
         self._dir = tempfile.TemporaryDirectory(prefix="mz-agents-ddir-")
         self.wal = Path(self._dir.name) / "wal.jsonl"
         self._loop = asyncio.new_event_loop()
@@ -127,11 +136,13 @@ class DdirSimulation:
         self.server = DdirServer()
         self.runtime = DdirRuntime(
             DdirConfig(
-                endpoints=[EndpointClient("http://sim", transport=self._transport)],
+                endpoints=[EndpointClient("http://sim", transport=self._transport, **self._batch)],
                 server=self.server,
                 epoch_ms=self._epoch_ms,
                 error_retry=timedelta(minutes=5) / self.time_scale,
                 wal=str(self.wal),
+                wal_sync=self._wal_sync,
+                **self._limits,
             )
         )
         self._task = self._call(self._spawn())

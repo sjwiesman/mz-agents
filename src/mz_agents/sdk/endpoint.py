@@ -14,6 +14,9 @@ secret when one is set.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import functools
 import hmac
 import time
 from collections import Counter
@@ -23,7 +26,6 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from starlette.applications import Starlette
-from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -238,8 +240,12 @@ def build_app(endpoint: Endpoint) -> Starlette:
     async def invoke(request: Request) -> str:
         reqs, deadline = await _batch(request)
         # Body code is synchronous (ctx never really awaits), and responses can be
-        # large, so run and serialize the batch off the event loop, in one hop.
-        return await run_in_threadpool(lambda: _results(invoke_batch(endpoint, reqs, deadline)))
+        # large, so run and serialize the batch off the event loop, in one hop, in
+        # this request's context (the time scale is a context variable).
+        work = functools.partial(
+            contextvars.copy_context().run, lambda: _results(invoke_batch(endpoint, reqs, deadline))
+        )
+        return await asyncio.get_running_loop().run_in_executor(None, work)
 
     async def tool(request: Request) -> str:
         reqs, deadline = await _batch(request)

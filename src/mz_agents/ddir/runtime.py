@@ -71,8 +71,7 @@ class Invoker:
         workflow, case_id, reason = row
         lock = self._locks.setdefault((workflow, case_id), asyncio.Lock())
         async with lock:
-            due = self.engine.mirrors["due"]
-            if not any(r[0] == workflow and r[1] == case_id for r in due.rows):
+            if not self.engine.mirrors["due"].indexed[(workflow, case_id)]:
                 return
             await self.run(workflow, case_id, reason)
 
@@ -431,6 +430,7 @@ class DdirConfig:
     max_keys: int = 10_000
     error_retry: timedelta = timedelta(minutes=5)
     wal: str | None = None  # A write-ahead log: replayed on start, appended to after.
+    wal_sync: bool = True  # Whether a write waits for its log records to be fsynced.
 
 
 class DdirRuntime:
@@ -475,16 +475,18 @@ class DdirRuntime:
                 "orphans": lambda k, v: (text(k[0]), v[0]),
                 "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
                 "undoable": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), v[0]),
-            }
+            },
+            {"due": lambda r: r[:2]},
         )
         self.engine = engine
         self.store = store = Store(engine)
-        wal = None if cfg.wal is None else Wal(cfg.wal)
+        wal = None if cfg.wal is None else Wal(cfg.wal, sync=cfg.wal_sync)
         if wal is not None:
             restored = store.replay(wal.read())
             for i in range(0, len(restored), REPLAY_CHUNK):
                 await engine.write(restored[i : i + REPLAY_CHUNK])
             store.wal = wal
+            engine.before_send = wal.commit
             log.info("replayed %d engine rows from %s", len(restored), cfg.wal)
         await engine.write(
             [("workflows", (names.name(w),), (), 1) for w in self._workflows()]

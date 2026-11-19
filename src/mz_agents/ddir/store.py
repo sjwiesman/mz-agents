@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import itertools
 import os
+import pickle
 from collections import defaultdict
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +113,9 @@ class Store:
         self.handlers: dict[str, str] = {}  # workflow -> its revisit handler
         self.resolutions: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         self._requests = itertools.count(1)
+        self._declared: dict[str, dict] = {}  # effect -> its newest declaration, with the declaring case
+        self._declarers: dict[str, set[tuple[str, str]]] = {}  # effect -> every case that declared it
+        self._timers: dict[tuple[str, str], dict[str, int]] = {}  # case -> deadline by timed read key
         self.wal: Wal | None = None
         self._pinned: int | None = None  # The logged time of the write being replayed.
 
@@ -155,11 +159,7 @@ class Store:
 
     def timers(self, workflow: str, case_id: str) -> dict[str, int]:
         """The case's deadlines by their timed read key."""
-        return {
-            scope.removeprefix("timer:"): row["fire_at"]
-            for (wf, case, scope), row in self.seals.items()
-            if wf == workflow and case == case_id and scope.startswith("timer:")
-        }
+        return dict(self._timers.get((workflow, case_id), {}))
 
     def case_input(self, workflow: str, case_id: str) -> Any:
         """The input the case's newest run read, or None."""
@@ -171,7 +171,7 @@ class Store:
     def record_run(self, run: Run, new_requests: list[Request], timers: dict[str, int]) -> list[Row]:
         """A run, its intents, the requests it makes for the first time or again, and the deadlines it
         moves (`timers`, by timed read key, kept here only: no view reads them)."""
-        self._log("record_run", run=asdict(run), new_requests=[asdict(r) for r in new_requests], timers=timers)
+        self._log("record_run", run=run, new_requests=new_requests, timers=timers)
         self.runs[run.run_id] = run
         self.by_case[(run.workflow, run.case_id)].append(run)
         rn, wf, case = self._n(run.run_id), self._n(run.workflow), self._n(run.case_id)
@@ -252,6 +252,10 @@ class Store:
                 )
         for key, fire_at in timers.items():
             self.seals[(run.workflow, run.case_id, "timer:" + key)] = {"run_id": run.run_id, "fire_at": fire_at}
+            self._timers.setdefault((run.workflow, run.case_id), {})[key] = fire_at
+        for e in run.effects:
+            self._declared[e["effect_id"]] = {**e, "case_id": run.case_id}
+            self._declarers.setdefault(e["effect_id"], set()).add((run.workflow, run.case_id))
         return rows
 
     def record_result(self, fingerprint: str, result: Any, error: str | None, expires_in: int | None) -> list[Row]:
@@ -406,7 +410,7 @@ class Store:
             self._pinned = rec["at"]
             try:
                 args = dict(rec["args"])
-                if rec["op"] == "record_run":
+                if rec["op"] == "record_run" and isinstance(args["run"], dict):
                     args["run"] = Run(**args["run"])
                     args["new_requests"] = [Request(**r) for r in args["new_requests"]]
                 rows += getattr(self, rec["op"])(**args)
@@ -455,14 +459,10 @@ class Store:
 
     def declared(self, effect_id: str) -> dict | None:
         """The effect as the newest run that declared it declared it, with that run's workflow and case."""
-        for run in sorted(self.runs.values(), key=lambda r: (r.at, r.version), reverse=True):
-            for e in run.effects:
-                if e["effect_id"] == effect_id:
-                    return {**e, "case_id": run.case_id}
-        return None
+        return self._declared.get(effect_id)
 
     def declarers(self, effect_id: str) -> set[tuple[str, str]]:
-        return {(r.workflow, r.case_id) for r in self.runs.values() for e in r.effects if e["effect_id"] == effect_id}
+        return set(self._declarers.get(effect_id, ()))
 
     def derived_rows(
         self,
@@ -608,30 +608,42 @@ def _stream(source: str) -> tuple[str, str, str]:
 
 
 class Wal:
-    """The runtime's write-ahead log: one JSON line per write to the engine's tables, with the logical time
-    it was made. With `sync`, each line is on disk before the write it records is sent to the engine."""
+    """The runtime's write-ahead log: one pickled record per write to the engine's tables, with the logical
+    time it was made, each prefixed by its length. `append` buffers a record; `commit`, which the engine calls
+    before it sends any write, puts every buffered record on disk (with `sync`, through fsync), so a write is
+    durable before the engine sees it and one fsync covers every write of an epoch."""
 
     def __init__(self, path: str | Path, *, sync: bool = True) -> None:
         self.path = Path(path)
         self.sync = sync
-        self._file = open(self.path, "a", encoding="utf-8")  # noqa: SIM115 - held open for the runtime's life
+        self._file = open(self.path, "ab")  # noqa: SIM115 - held open for the runtime's life
+        self._dirty = False
 
     def read(self) -> list[dict]:
-        """Every record written so far, oldest first. A torn last line, from a crash mid-write, is dropped."""
+        """Every record written so far, oldest first. A torn last record, from a crash mid-write, is dropped."""
         records = []
-        with open(self.path, encoding="utf-8") as f:
-            for line in f:
+        with open(self.path, "rb") as f:
+            while len(head := f.read(4)) == 4:
+                body = f.read(int.from_bytes(head, "little"))
                 try:
-                    records.append(wire.loads(line))
-                except ValueError:
+                    records.append(pickle.loads(body))
+                except (pickle.UnpicklingError, EOFError, ValueError):
                     break
         return records
 
     def append(self, record: dict) -> None:
-        self._file.write(wire.dumps(record) + "\n")
+        body = pickle.dumps(record, protocol=pickle.HIGHEST_PROTOCOL)
+        self._file.write(len(body).to_bytes(4, "little") + body)
+        self._dirty = True
+
+    def commit(self) -> None:
+        if not self._dirty:
+            return
         self._file.flush()
         if self.sync:
             os.fsync(self._file.fileno())
+        self._dirty = False
 
     def close(self) -> None:
+        self.commit()
         self._file.close()

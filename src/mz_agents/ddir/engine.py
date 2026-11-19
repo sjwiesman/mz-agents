@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable
 from importlib.resources import files
 from typing import Any
 
-from mz_agents.ddir.codec import NULL, Names, encode, parse_row
+from mz_agents.ddir.codec import NULL, Names, encode, parse_flat, parse_row
 from mz_agents.ddir.server import Connection
 
 log = logging.getLogger("mz_agents.ddir")
@@ -35,6 +35,7 @@ PROGRAM = "e"
 # Epochs one tick command closes at most. Closing an epoch costs the server time even when nothing changed,
 # so a clock that falls behind catches up in bounded steps, and a write waits for one of them at most.
 MAX_TICK = 100
+PRUNE_EVERY = 64  # Ticks between prunings of `current`'s history.
 CASE_SCOPE = ""  # The scope of a case seal.
 SUPERSEDED = {"state": "superseded", "result": None, "error": None}
 TIMED_OUT = {"timed_out": True}
@@ -58,9 +59,13 @@ class Mirror:
     """An output's rows as of `frontier - 1`, each the tuple `decode(key, val)` gives. It has what a
     `Watcher` has, so a `WorkQueue` dispatches its rows."""
 
-    def __init__(self, name: str, decode: Callable[[Any, Any], tuple]) -> None:
+    def __init__(
+        self, name: str, decode: Callable[[Any, Any], tuple], index: Callable[[tuple], Any] | None = None
+    ) -> None:
         self.name = name
         self.decode = decode
+        self.index = index
+        self.indexed: Counter = Counter()  # index(row) of every row, when an index is given
         self.rows: Counter[tuple] = Counter()
         self.raw: Counter[tuple] = Counter()  # (key, val) as the engine sent them.
         self.frontier = 0
@@ -85,6 +90,11 @@ class Mirror:
                 self.rows[row] += diff
                 if self.rows[row] <= 0:
                     del self.rows[row]
+                if self.index is not None:
+                    i = self.index(row)
+                    self.indexed[i] += diff
+                    if self.indexed[i] <= 0:
+                        del self.indexed[i]
             else:
                 keep.append((at, diff, key, val))
         self._pending = keep
@@ -109,6 +119,8 @@ class CurrentMirror:
         self._values: dict[int, Counter[int]] = defaultdict(Counter)  # key -> values present now
         self._pending: list[tuple[int, int, int, int]] = []
         self._pins: Counter[int] = Counter()
+        self._prunable: set[int] = set()  # Keys with history older than their present value, or absent now.
+        self._advances = 0
 
     def _add(self, key: Any, val: Any, at: int, diff: int) -> None:
         self._pending.append((at, diff, key[0], val[0]))
@@ -133,15 +145,22 @@ class CurrentMirror:
                 hist[-1] = (at, now)
             else:
                 hist.append((at, now))
+            if len(hist) > 1 or now == NULL:
+                self._prunable.add(key)
         self.frontier = frontier
-        self._prune()
+        self._advances += 1
+        if self._advances % PRUNE_EVERY == 0:
+            self._prune()
         self.ready.set()
         self.changed.set()
 
     def _prune(self) -> None:
         floor = min([*self._pins, self.frontier - self.keep])
-        for key in list(self._history):
-            hist = self._history[key]
+        for key in list(self._prunable):
+            hist = self._history.get(key)
+            if hist is None:
+                self._prunable.discard(key)
+                continue
             i = 0
             while i + 1 < len(hist) and hist[i + 1][0] < floor:
                 i += 1
@@ -149,6 +168,9 @@ class CurrentMirror:
                 del hist[:i]
             if len(hist) == 1 and hist[0][1] == NULL and hist[0][0] < floor:
                 del self._history[key]
+                self._prunable.discard(key)
+            elif len(hist) == 1 and hist[0][1] != NULL:
+                self._prunable.discard(key)
 
     def pin(self) -> int:
         """Pins the current frontier, so `get` at it keeps working until `unpin`."""
@@ -190,14 +212,19 @@ class Engine:
         self._wake = asyncio.Event()
         self._clock: asyncio.Task | None = None
         self.ticked = asyncio.Event()  # Set after every tick that closed an epoch.
+        self.before_send: Callable[[], None] | None = None  # Called before any write is sent, as a WAL commit.
+        self.ticked_epochs = 0  # Epochs closed so far,
+        self.tick_seconds = 0.0  # and the server's time closing them.
 
-    async def start(self, decoders: dict[str, Callable[[Any, Any], tuple]]) -> None:
-        """Connects, installs the program, follows `current` and every output in `decoders`, and starts the
-        clock."""
+    async def start(
+        self, decoders: dict[str, Callable[[Any, Any], tuple]], indexes: dict[str, Callable[[tuple], Any]] | None = None
+    ) -> None:
+        """Connects, installs the program, follows `current` and every output in `decoders`, indexing the rows
+        of those in `indexes`, and starts the clock."""
         self.conn = await Connection.open(self.port)
         await self.conn.command(f"load {PROGRAM} begin", program(self.names).split("\n"), f"{PROGRAM} end-load")
         for name, decode in decoders.items():
-            self.mirrors[name] = Mirror(name, decode)
+            self.mirrors[name] = Mirror(name, decode, (indexes or {}).get(name))
         await self.conn.tail(f"{PROGRAM}::current", self._receiver(self.current))
         for name, mirror in self.mirrors.items():
             await self.conn.tail(f"{PROGRAM}::{name}", self._receiver(mirror))
@@ -207,8 +234,7 @@ class Engine:
 
     def _receiver(self, mirror: Mirror | CurrentMirror) -> Callable[[str], None]:
         def receive(text: str) -> None:
-            key, val, at, diff = parse_row(text)
-            mirror._add(key if isinstance(key, tuple) else (key,), val if isinstance(val, tuple) else (val,), at, diff)
+            mirror._add(*parse_flat(text))
 
         return receive
 
@@ -252,6 +278,8 @@ class Engine:
             self.epoch += n  # Feeds sent after this land in the next epoch.
         ok, _ = await fut
         reached = int(ok.split()[0].removeprefix("t="))
+        self.ticked_epochs += n
+        self.tick_seconds += _elapsed_seconds(ok)
         self.epoch = max(self.epoch, reached)
         self.current._advance(reached)
         for m in self.mirrors.values():
@@ -312,6 +340,8 @@ class Engine:
         if not by_input:
             return self.write_time()
         async with self._order:
+            if self.before_send is not None:
+                self.before_send()
             at = self.write_time()
             futs = [
                 self.conn.send(f"feed {PROGRAM} {name} begin", lines, "end-feed") for name, lines in by_input.items()
@@ -332,3 +362,17 @@ class Engine:
             key, val, _, diff = parse_row(text)
             out += [(key, val)] * diff
         return out
+
+
+_UNITS = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0}
+
+
+def _elapsed_seconds(ok: str) -> float:
+    """The `elapsed=` of a tick's `ok`, in seconds, or 0 when it has none."""
+    for part in ok.split():
+        if part.startswith("elapsed="):
+            text = part.removeprefix("elapsed=")
+            for unit in ("ns", "µs", "us", "ms", "s"):
+                if text.endswith(unit):
+                    return float(text.removesuffix(unit)) * _UNITS[unit]
+    return 0.0
