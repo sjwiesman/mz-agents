@@ -1,4 +1,4 @@
-"""The errors the SDK raises, and the errors your code raises to say what went wrong.
+"""Errors. The SDK raises some of them. Your code raises others to say what went wrong.
 
 Every exception workflow code can see derives from `MzAgentsError`:
 

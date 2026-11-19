@@ -1,5 +1,6 @@
-"""Names for the parts of a workflow, like a step or one turn of a loop. These names are called
-scopes. Each part has its own scope, so it can be saved and found again.
+"""Names for the parts of a workflow. A step has a name. So does each turn of a loop. These names are
+called scopes. Each part has its own scope. That is how the workflow saves a part and finds it
+again.
 
 A scope is a path of segments joined by `/`, one per nested step or iteration: `step:<fn>:<label>`,
 `each:<name>:<index>`, `loop:<name>:<index>` or `first:<name>`. The runtime keys a scope's seal by

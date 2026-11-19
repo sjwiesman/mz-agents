@@ -1,4 +1,4 @@
-"""Things a workflow waits for, like a tool's answer, a person's answer, or a timer."""
+"""Things a workflow waits for. It might wait for a tool's answer, a person's answer or a timer."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ class Pending(Generic[T]):
 
 
 class _Call(Pending[Any]):
-    """A call to a tool, and the wait for its answer."""
+    """A call to a tool. The workflow waits for the tool to answer."""
 
     def __init__(
         self,
@@ -157,7 +157,7 @@ class _Call(Pending[Any]):
 
 
 class _Approval(Pending[Decision]):
-    """A question for a person, and the wait for their answer."""
+    """A question for a person. The workflow waits for the person to answer."""
 
     def __init__(
         self, ctx: Ctx, name: str, show: Any, material: Sequence[str] | None, queue: str, timeout: timedelta | None
@@ -190,7 +190,7 @@ class _Approval(Pending[Decision]):
 
 
 class EffectHandle(Pending[R]):
-    """A change the workflow asked for, like a refund.
+    """A change the workflow asked for. A refund is one example.
 
     One declared effect, as `ctx.act` returns it. `effect_id`, `action` and
     `issue` name it. Await it for what the action body returned, or leave it
@@ -309,7 +309,7 @@ class _Undo(Pending[None]):
 
 
 class _Child(Pending[Any]):
-    """A case of another workflow that this one starts, and the wait for its result."""
+    """A case of another workflow. This workflow starts it and waits for its result."""
 
     def __init__(
         self,
@@ -358,7 +358,7 @@ class _Child(Pending[Any]):
 
 
 class _Step(Pending[Any]):
-    """A part of a workflow that is saved when it finishes, so it runs only once."""
+    """A part of a workflow that runs one time. The workflow saves its result and never runs it again."""
 
     def __init__(self, ctx: Ctx, step: StepFn[Any], args: tuple[Any, ...], key: Any, timeout: timedelta | None) -> None:
         super().__init__(ctx, "ctx.step")

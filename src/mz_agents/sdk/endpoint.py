@@ -55,7 +55,7 @@ def _sdk_version() -> str:
 
 
 class Endpoint:
-    """Everything one version of your code offers: its workflows, actions, tools and views.
+    """Everything one version of your code offers. That means its workflows, actions, tools and views.
 
     Every action, tool and view a workflow uses must be listed here. `code_version`
     names this build of the code: the runtime records it on every run, and the

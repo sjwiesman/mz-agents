@@ -1,5 +1,5 @@
-"""Loops a workflow can run, and the list of messages sent to a case. Each turn of a loop is saved
-when it ends, so it never runs again."""
+"""Loops a workflow can run. Also the list of messages sent to a case. The workflow saves each turn of
+a loop when the turn ends. A saved turn never runs again."""
 
 from __future__ import annotations
 

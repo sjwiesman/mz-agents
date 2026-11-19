@@ -1,5 +1,5 @@
-"""The things you describe before any code runs: workflows, the data they read, the changes they make,
-and the tools they call.
+"""The things you describe before any code runs. These are workflows, the data they read, the changes
+they make and the tools they call.
 
 Everything here is declarative: building a Workflow, decorating an action or a
 tool, and declaring views runs no workflow code. An `Endpoint` collects the
@@ -70,7 +70,7 @@ def _param_types(fn: Callable) -> list[Any]:
 
 @dataclass(frozen=True, kw_only=True)
 class Retry:
-    """How many times to try again after a failure, and how long to wait in between.
+    """How many times to try again after a failure. Also how long to wait between tries.
 
     How a tool call or an action attempt is retried: at most `max_attempts`
     attempts in all (1 means no retry), waiting `backoff` before the second and
@@ -86,7 +86,7 @@ class Retry:
 
 @dataclass(frozen=True, kw_only=True)
 class Idempotent:
-    """A promise that an action is safe to send twice, because the other side spots the repeat.
+    """A promise that an action is safe to send twice. The other side spots the repeat and ignores it.
 
     The action's target deduplicates requests by idempotency key for at least
     `ttl`, so retrying is safe.
@@ -119,7 +119,7 @@ class NotIdempotent:
 
 @dataclass(frozen=True)
 class Rate:
-    """A speed limit: no more than some number in each stretch of time.
+    """A speed limit. It allows only so many in each stretch of time.
 
     At most `count` admissions per sliding window `per`, for `Budget(rate=...)`:
     `Rate(10, per=timedelta(seconds=1))`."""
@@ -130,7 +130,7 @@ class Rate:
 
 @dataclass(frozen=True, kw_only=True)
 class Budget:
-    """Limits on how often an action can happen, and how much it can spend.
+    """Limits on an action. They cap how often it happens and how much it spends.
 
     Limits on how fast an action's effects are admitted, shared by every effect
     of the action across all cases and workflows. An effect over budget waits at
@@ -166,7 +166,7 @@ class Budget:
 
 @dataclass(frozen=True)
 class View(Generic[T]):
-    """A table a workflow can read, one row at a time.
+    """A table a workflow can read. It reads one row at a time.
 
     A relation bound for point reads by key, as `view` declares it. `row` is
     the pydantic model a read returns, and its field names are the columns the
@@ -226,7 +226,7 @@ class Changes:
 
 
 class Action(Generic[A, R]):
-    """A change in the world, like sending money or an email.
+    """A change in the world. Sending money is one. Sending an email is another.
 
     A side effect, declared with `@action(...)`. Steps declare effects of it with
     `ctx.act`, and the body runs only after the gate admits one. `A` is the args
@@ -437,7 +437,8 @@ def action(
 
 
 class Tool(Generic[P, R]):
-    """A way to look something up outside the workflow, like where a package is or what a model thinks.
+    """A way to look something up outside the workflow. It might find where a package is. It might ask a
+    model a question.
 
     An external read, declared with `@tool(...)` and called with `ctx.tool`. The
     body runs in the endpoint only when the case has no recorded answer for the
@@ -531,7 +532,7 @@ class CommittedEffect(Generic[A]):
 
 @dataclass(frozen=True)
 class Revisit:
-    """Changes that already happened, but that no case wants anymore.
+    """Changes that already happened. No case wants them anymore.
 
     What a `@wf.revisit` handler receives: the case's admitted effects that no
     live case declares or holds anymore, and whose action declares no undo."""
@@ -543,7 +544,7 @@ Body = Callable[..., Any]
 
 
 class StepFn(Generic[R]):
-    """A part of a workflow that runs once and is then saved.
+    """A part of a workflow that runs one time. The workflow saves its result.
 
     A step of a workflow, as `@wf.step` returns it. The body runs it with
     `await ctx.step(fn, *args)`, inline as a sealed scope of the case.
@@ -571,7 +572,7 @@ class StepFn(Generic[R]):
 
 
 class Workflow:
-    """A job your code does over and over, once for each case.
+    """A job your code does over and over. It does the job once for each case.
 
         tickets = view("support.open_tickets", key="case_id", row=Ticket)
         wf = Workflow("refund", cases=tickets)

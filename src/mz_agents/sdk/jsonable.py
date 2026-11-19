@@ -1,4 +1,4 @@
-"""Turns Python values into JSON, and JSON back into Python values.
+"""Turns Python values into JSON. Also turns JSON back into Python values.
 
 Two encodings: `to_json` for values that are stored (exact Decimals kept), and
 `to_identity_json` for documents that are hashed into an identity (Decimals as

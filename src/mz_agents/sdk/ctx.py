@@ -1,4 +1,4 @@
-"""`ctx`, the toolbox a workflow uses for everything it does.
+"""`ctx` is the toolbox a workflow uses for everything it does.
 
 A body runs from the top every round, and every ctx read or await looks one key
 up in the snapshot the runtime sent with the invocation:
