@@ -1,5 +1,4 @@
-"""Extra workflows the endpoint makes by itself. It builds them from what you declared. One example
-undoes an action.
+"""Workflows the endpoint builds by itself from your declarations. One of them undoes an action.
 
 The virtual workflows an Endpoint derives from its declarations, and the
 merged relations it reads.

@@ -1,4 +1,4 @@
-"""Things a workflow waits for. It might wait for a tool's answer, a person's answer or a timer."""
+"""Things a workflow waits for."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ class Pending(Generic[T]):
 
 
 class _Call(Pending[Any]):
-    """A call to a tool. The workflow waits for the tool to answer."""
+    """A tool call."""
 
     def __init__(
         self,
@@ -157,7 +157,7 @@ class _Call(Pending[Any]):
 
 
 class _Approval(Pending[Decision]):
-    """A question for a person. The workflow waits for the person to answer."""
+    """A request for a person's approval."""
 
     def __init__(
         self, ctx: Ctx, name: str, show: Any, material: Sequence[str] | None, queue: str, timeout: timedelta | None
@@ -190,7 +190,7 @@ class _Approval(Pending[Decision]):
 
 
 class EffectHandle(Pending[R]):
-    """A change the workflow asked for. A refund is one example.
+    """A side effect the workflow asked for.
 
     One declared effect, as `ctx.act` returns it. `effect_id`, `action` and
     `issue` name it. Await it for what the action body returned, or leave it
@@ -246,7 +246,7 @@ class _Sleep(Pending[None]):
 
 
 class _Until(Pending[Any]):
-    """A wait until a row of data looks the way the workflow wants."""
+    """A wait until a row matches a condition."""
 
     def __init__(
         self, ctx: Ctx, view: View[Any], key: Any, predicate: Any, timeout: timedelta | None, name: str | None
@@ -309,7 +309,7 @@ class _Undo(Pending[None]):
 
 
 class _Child(Pending[Any]):
-    """A case of another workflow. This workflow starts it and waits for its result."""
+    """A case of another workflow that this one starts and waits for."""
 
     def __init__(
         self,
@@ -358,7 +358,7 @@ class _Child(Pending[Any]):
 
 
 class _Step(Pending[Any]):
-    """A part of a workflow that runs one time. The workflow saves its result and never runs it again."""
+    """A part of a workflow that runs once. Its result is saved."""
 
     def __init__(self, ctx: Ctx, step: StepFn[Any], args: tuple[Any, ...], key: Any, timeout: timedelta | None) -> None:
         super().__init__(ctx, "ctx.step")

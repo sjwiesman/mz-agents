@@ -1,5 +1,4 @@
-"""Loops a workflow can run. Also the list of messages sent to a case. The workflow saves each turn of
-a loop when the turn ends. A saved turn never runs again."""
+"""Loops a workflow can run, and the events sent to a case. Each loop turn is saved when it ends."""
 
 from __future__ import annotations
 
@@ -63,7 +62,7 @@ def _decode_like(example: Any, value: Any) -> Any:
 
 
 class Events(Sequence[Any]):
-    """The list of messages of one kind that were sent to a case.
+    """The events of one name sent to a case.
 
     The payloads of the events of one name sent to the case, oldest first, as
     `ctx.events` returns them. The events are read when the sequence is first

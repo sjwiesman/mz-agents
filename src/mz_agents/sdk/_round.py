@@ -1,4 +1,4 @@
-"""A record of one run of a workflow. It holds what the run looked at and what it asked for.
+"""A record of what one run of a workflow read and wrote.
 
 A body runs from the top every round. Every key it reads is looked up in the snapshot the runtime
 sent with the invocation, and recorded as a read of the scope (step or iteration) the body is in at

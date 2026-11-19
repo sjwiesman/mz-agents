@@ -1,4 +1,4 @@
-"""The web server that holds your workflow code. The runtime calls it to run that code.
+"""The HTTP server that runs your workflow code for the runtime.
 
     endpoint = Endpoint([wf], actions=[refund], tools=[track], views=[orders], code_version="v1")
     serve(endpoint, port=8765)
@@ -55,7 +55,7 @@ def _sdk_version() -> str:
 
 
 class Endpoint:
-    """Everything one version of your code offers. That means its workflows, actions, tools and views.
+    """The workflows, actions, tools and views that one version of your code offers.
 
     Every action, tool and view a workflow uses must be listed here. `code_version`
     names this build of the code: the runtime records it on every run, and the
