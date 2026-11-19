@@ -5,10 +5,10 @@ Durable, reactive workflows and agents on Materialize. A workflow is one async P
 ```python
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    ctx.keep_open(timedelta(days=120))                    # keep reacting to chargebacks
+    ctx.keep_open(timedelta(days=120))  # keep reacting to chargebacks
     if ctx.get(payments, ticket.order_id).open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
-    remedy = await ctx.step(choose, ticket)               # a model and a person, fixed once chosen
+    remedy = await ctx.step(choose, ticket)  # a model and a person, fixed once chosen
     if remedy.kind == "refund":
         await ctx.act(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
     return remedy
