@@ -1,4 +1,4 @@
-"""The SDK endpoint: an HTTP service hosting workflow code.
+"""The HTTP server that runs your workflow code for the runtime.
 
     endpoint = Endpoint([wf], actions=[refund], tools=[track], views=[orders], code_version="v1")
     serve(endpoint, port=8765)
@@ -55,7 +55,7 @@ def _sdk_version() -> str:
 
 
 class Endpoint:
-    """The workflows, actions, tools and views one code version serves.
+    """The workflows, actions, tools and views that one version of your code offers.
 
     Every action, tool and view a workflow uses must be listed here. `code_version`
     names this build of the code: the runtime records it on every run, and the
@@ -269,10 +269,14 @@ def build_app(endpoint: Endpoint) -> Starlette:
 
 
 class _BadRequest(Exception):
+    """A request the endpoint cannot read."""
+
     pass
 
 
 class _TooLarge(Exception):
+    """A request that is too big."""
+
     pass
 
 

@@ -1,4 +1,4 @@
-"""Event sequences and checkpointed iteration replay."""
+"""Loops a workflow can run, and the events sent to a case. Each loop turn is saved when it ends."""
 
 from __future__ import annotations
 
@@ -12,13 +12,13 @@ from mz_agents.protocol.identity import (
 )
 from mz_agents.protocol.keys import (
     checkpoint_key,
-    escape,
     events_key,
     events_since_key,
     sealed_key,
 )
 from mz_agents.protocol.models import ScopeDone
-from mz_agents.sdk._replay import _ABSENT, each_scope
+from mz_agents.sdk._round import ABSENT
+from mz_agents.sdk._scopes import each_scope, loop_id, loop_scope
 from mz_agents.sdk.errors import (
     NeedKeys,
     StepInputChangedError,
@@ -27,7 +27,7 @@ from mz_agents.sdk.errors import (
 from mz_agents.sdk.jsonable import fields_of, from_json, to_json
 
 if TYPE_CHECKING:
-    from mz_agents.sdk.ctx import Ctx
+    from mz_agents.sdk._round import Round
 
 T = TypeVar("T")
 S = TypeVar("S")
@@ -35,7 +35,9 @@ S = TypeVar("S")
 
 @dataclass
 class Iteration(Generic[T, S]):
-    """One iteration of `ctx.each` or `ctx.loop`: the `item` (None in a `ctx.loop`),
+    """One turn of a loop.
+
+    One iteration of `ctx.each` or `ctx.loop`: the `item` (None in a `ctx.loop`),
     its `index`, and the `state` the previous iteration left (`init` for the
     first). Set `state` to what the next iteration should see, and in a
     `ctx.loop` call `stop()` to make this iteration the last."""
@@ -59,35 +61,31 @@ def _decode_like(example: Any, value: Any) -> Any:
     return from_json(tp, value) if fields_of(tp) is not None else value
 
 
-def _loop_id(kind: str, name: str, generation: int = 0) -> str:
-    """The scope of a loop's iterations without their index: `<kind>:<name>`, with `~<generation>` once an
-    automatic undo voided it `generation` times."""
-    return f"{kind}:{escape(name)}{'' if generation == 0 else f'~{generation}'}"
-
-
 class Events(Sequence[Any]):
-    """The payloads of the events of one name sent to the case, oldest first, as
+    """The events of one name sent to a case.
+
+    The payloads of the events of one name sent to the case, oldest first, as
     `ctx.events` returns them. The events are read when the sequence is first
     used, as a read of the code that called `ctx.events`. `ctx.each` over it
     reads only the events its sealed iterations have not consumed."""
 
-    def __init__(self, ctx: Ctx, name: str) -> None:
-        self._ctx, self.name, self._scope = ctx, name, ctx._scope
+    def __init__(self, rnd: Round, name: str) -> None:
+        self._round, self.name, self._scope = rnd, name, rnd.scope
         self._items: list[Any] | None = None
 
     def _load(self) -> list[Any]:
         if self._items is None:
-            val = self._ctx._get(events_key(self._ctx.workflow.name, self._ctx.key, self.name), scope=self._scope)
-            self._items = [] if val is _ABSENT else list(val)
+            val = self._round.get(events_key(self._round.workflow, self._round.case_id, self.name), scope=self._scope)
+            self._items = [] if val is ABSENT else list(val)
         return self._items
 
     def tail(self, start: int) -> list[Any]:
         """The events after the first `start`, read as `events_since:` without reading the others."""
         if self._items is not None:
             return self._items[start:]
-        ctx = self._ctx
-        val = ctx._get(events_since_key(ctx.workflow.name, ctx.key, self.name, start), scope=self._scope)
-        return [] if val is _ABSENT else list(val)
+        rnd = self._round
+        val = rnd.get(events_since_key(rnd.workflow, rnd.case_id, self.name, start), scope=self._scope)
+        return [] if val is ABSENT else list(val)
 
     @overload
     def __getitem__(self, i: int) -> Any: ...
@@ -115,11 +113,13 @@ class Events(Sequence[Any]):
 
 
 class Each(Generic[T, S]):
-    """The loop `ctx.each` returns. Iterate it with `async for`, and read the final
+    """A loop that takes one item from a list on each turn.
+
+    The loop `ctx.each` returns. Iterate it with `async for`, and read the final
     state from `.state` after the loop."""
 
-    def __init__(self, ctx: Ctx, name: str, items: Sequence[T], init: S) -> None:
-        self._ctx, self._name, self._source, self._init = ctx, name, items, init
+    def __init__(self, rnd: Round, name: str, items: Sequence[T], init: S) -> None:
+        self._round, self._name, self._source, self._init = rnd, name, items, init
         self.state: S = init
         self._items: list[T] = []
         self._offset = 0  # The index of self._items[0].
@@ -136,9 +136,9 @@ class Each(Generic[T, S]):
         return self
 
     async def __anext__(self) -> Iteration[T, S]:
-        ctx = self._ctx
+        rnd = self._round
         if self._next is None:
-            self._seed = self._chain = each_seed(ctx._input_json, to_json(self._init))
+            self._seed = self._chain = each_seed(rnd.input_json, to_json(self._init))
             if not (isinstance(self._source, Events) and self._resume_from_checkpoint(self._source)):
                 self._start()
         else:
@@ -150,7 +150,7 @@ class Each(Generic[T, S]):
             raise StopAsyncIteration
         item = self._items[i - self._offset]
         generation = self._generations.get(i, 0)
-        ctx._enter(each_scope(self._name, i, generation), generation)
+        rnd.enter(each_scope(self._name, i, generation), generation)
         self._open_chain = each_chain(self._chain, to_json(item))
         self._open = Iteration(item=item, index=i, state=self._state)
         return self._open
@@ -161,16 +161,14 @@ class Each(Generic[T, S]):
         Returns False, reading nothing, once an iteration of the loop was voided: the loop then resumes
         from the seals of its items. Raises NeedKeys while the snapshot lacks the checkpoint or the tail,
         and StepInputChangedError when the body's input or `init` changed."""
-        ctx = self._ctx
-        key = checkpoint_key(ctx.workflow.name, ctx.key, _loop_id("each", self._name))
-        if not ctx._knows(key):
-            raise NeedKeys([key])
-        val = ctx._values.get(key, _ABSENT)
-        if val is not _ABSENT and val.get("status") != "done":
+        rnd = self._round
+        key = checkpoint_key(rnd.workflow, rnd.case_id, loop_id("each", self._name))
+        val = rnd.peek(key)  # Read below, as the next iteration's read, unless it returns False.
+        if val is not ABSENT and val.get("status") != "done":
             return False
-        start = 0 if val is _ABSENT else val["index"] + 1
-        ctx._get(key, scope=each_scope(self._name, start))
-        if val is not _ABSENT:
+        start = 0 if val is ABSENT else val["index"] + 1
+        rnd.get(key, scope=each_scope(self._name, start))
+        if val is not ABSENT:
             got = val.get("input") or {}
             if got.get("seed") != self._seed:
                 raise StepInputChangedError(f"loop {self._name!r}", self._seed, got.get("seed"))
@@ -192,11 +190,11 @@ class Each(Generic[T, S]):
             chain = each_chain(chain, to_json(item))
             chains.append(chain)
         missing: list[str] = []
-        top, val = -1, _ABSENT
+        top, val = -1, ABSENT
         for i in reversed(range(len(self._items))):
             generation, val = self._item_seal(i, missing)
             self._generations[i] = generation
-            if val is not _ABSENT:
+            if val is not ABSENT:
                 top = i
                 break
         if missing:
@@ -212,30 +210,30 @@ class Each(Generic[T, S]):
 
     def _item_seal(self, index: int, missing: list[str]) -> tuple[int, Any]:
         """Skip voided generations; collect unknown seals so other items can be probed."""
-        ctx = self._ctx
+        rnd = self._round
         generation = 0
         while True:
             scope = each_scope(self._name, index, generation)
-            key = sealed_key(ctx.workflow.name, ctx.key, scope)
-            if not ctx._knows(key):
+            key = sealed_key(rnd.workflow, rnd.case_id, scope)
+            if not rnd.knows(key):
                 missing.append(key)
-                return generation, _ABSENT
-            val = ctx._get(key, scope=scope)
-            if val is _ABSENT or val.get("status") != "voided":
+                return generation, ABSENT
+            val = rnd.get(key, scope=scope)
+            if val is ABSENT or val.get("status") != "voided":
                 return generation, val
             generation += 1
 
     def _close(self) -> None:
         """Ends the open iteration: its state is its output, and the next iteration starts from it."""
-        ctx, it = self._ctx, self._open
-        assert it is not None and ctx._scope is not None
+        rnd, it = self._round, self._open
+        assert it is not None and rnd.scope is not None
         if it._stop:
             raise UsageError(f"ctx.each({self._name!r}) ends when its items run out; stop() ends a ctx.loop")
-        scope, out = ctx._scope, to_json(it.state)
-        ctx._scopes_done[scope] = ScopeDone(
+        scope, out = rnd.scope, to_json(it.state)
+        rnd.scopes_done[scope] = ScopeDone(
             scope=scope, output=out, input={"chain": self._open_chain, "prev": self._prev, "seed": self._seed}
         )
-        ctx._leave()
+        rnd.leave()
         self._state = _decode_like(self._init, out)
         self._chain = self._open_chain
         self._prev = scope
@@ -244,11 +242,13 @@ class Each(Generic[T, S]):
 
 
 class Loop(Generic[S]):
-    """The loop `ctx.loop` returns. Iterate it with `async for`, and read the final
+    """A loop that keeps going until a turn tells it to stop.
+
+    The loop `ctx.loop` returns. Iterate it with `async for`, and read the final
     state from `.state` after the loop."""
 
-    def __init__(self, ctx: Ctx, name: str, init: S) -> None:
-        self._ctx, self._name, self._init = ctx, name, init
+    def __init__(self, rnd: Round, name: str, init: S) -> None:
+        self._round, self._name, self._init = rnd, name, init
         self.state: S = init
         self._state: Any = init
         self._seed = ""
@@ -262,10 +262,10 @@ class Loop(Generic[S]):
         return self
 
     def _scope(self, i: int) -> str:
-        return f"{_loop_id('loop', self._name, self._generation)}:{i}"
+        return loop_scope(self._name, i, self._generation)
 
     async def __anext__(self) -> Iteration[None, S]:
-        ctx = self._ctx
+        rnd = self._round
         if self._next is None:
             self._start()
         else:
@@ -274,7 +274,7 @@ class Loop(Generic[S]):
         if self._stopped:
             self.state = self._state
             raise StopAsyncIteration
-        ctx._enter(self._scope(self._next), self._generation)
+        rnd.enter(self._scope(self._next), self._generation)
         self._open = Iteration(item=None, index=self._next, state=self._state)
         return self._open
 
@@ -283,19 +283,17 @@ class Loop(Generic[S]):
         generation an automatic undo voided. The checkpoint read is the next iteration's, so its seal never
         rolls the run back, or the body's once the loop stopped. Raises NeedKeys while the snapshot lacks a
         checkpoint, and StepInputChangedError when the body's input or `init` changed."""
-        ctx = self._ctx
-        self._seed = each_seed(ctx._input_json, to_json(self._init))
+        rnd = self._round
+        self._seed = each_seed(rnd.input_json, to_json(self._init))
         while True:
-            key = checkpoint_key(ctx.workflow.name, ctx.key, _loop_id("loop", self._name, self._generation))
-            if not ctx._knows(key):
-                raise NeedKeys([key])
-            val = ctx._values.get(key, _ABSENT)
-            if val is _ABSENT or val.get("status") == "done":
+            key = checkpoint_key(rnd.workflow, rnd.case_id, loop_id("loop", self._name, self._generation))
+            val = rnd.peek(key)  # Read below, as the next iteration's read.
+            if val is ABSENT or val.get("status") == "done":
                 break
-            ctx._get(key, scope=None)
+            rnd.get(key, scope=None)
             self._generation += 1
         top = -1
-        if val is not _ABSENT:
+        if val is not ABSENT:
             got = val.get("input") or {}
             if got.get("seed") != self._seed:
                 raise StepInputChangedError(f"loop {self._name!r}", self._seed, got.get("seed"))
@@ -303,17 +301,17 @@ class Loop(Generic[S]):
             self._state = _decode_like(self._init, out.get("state"))
             self._stopped = bool(out.get("stop"))
             self._prev = self._scope(top)
-        ctx._get(key, scope=None if self._stopped else self._scope(top + 1))
+        rnd.get(key, scope=None if self._stopped else self._scope(top + 1))
         self._next = top + 1
 
     def _close(self) -> None:
         """Ends the open iteration: its state is its output, and the next iteration starts from it unless
         it stopped the loop."""
-        ctx, it = self._ctx, self._open
-        assert it is not None and ctx._scope is not None
-        scope, out = ctx._scope, {"state": to_json(it.state), "stop": it._stop}
-        ctx._scopes_done[scope] = ScopeDone(scope=scope, output=out, input={"seed": self._seed, "prev": self._prev})
-        ctx._leave()
+        rnd, it = self._round, self._open
+        assert it is not None and rnd.scope is not None
+        scope, out = rnd.scope, {"state": to_json(it.state), "stop": it._stop}
+        rnd.scopes_done[scope] = ScopeDone(scope=scope, output=out, input={"seed": self._seed, "prev": self._prev})
+        rnd.leave()
         self._state = _decode_like(self._init, out["state"])
         self._stopped = it._stop
         self._prev = scope

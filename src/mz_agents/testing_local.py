@@ -45,12 +45,12 @@ from mz_agents.protocol.keys import (
 from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeResponse, LogEntry
 from mz_agents.protocol.rounds import invoke_rounds, run_sync
 from mz_agents.sdk._pending import Decision
-from mz_agents.sdk._replay import ms_of
 from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
 from mz_agents.sdk.endpoint import Endpoint
 from mz_agents.sdk.errors import UsageError
 from mz_agents.sdk.invoke import handle_invoke
 from mz_agents.sdk.jsonable import from_json, to_json
+from mz_agents.sdk.timescale import ms_of
 
 ROOT_CASE = "case"  # The case ID a run gets unless `case_id=` names one.
 MAX_ROUNDS = 64  # `needs` rounds of one invocation.

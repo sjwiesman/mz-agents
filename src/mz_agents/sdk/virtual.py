@@ -1,4 +1,6 @@
-"""The virtual workflows an Endpoint derives from its declarations, and the
+"""Workflows the endpoint builds by itself from your declarations. One of them undoes an action.
+
+The virtual workflows an Endpoint derives from its declarations, and the
 merged relations it reads.
 
 A check (`@action.hold_while`) runs as a workflow named `hold:<action>` whose

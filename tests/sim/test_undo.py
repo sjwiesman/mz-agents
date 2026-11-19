@@ -10,7 +10,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.sdk import Ctx, EffectFailedError, EffectUndoneError, Revisit, Workflow, action, view
-from mz_agents.sdk._replay import step_scope
+from mz_agents.sdk._scopes import step_scope
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")

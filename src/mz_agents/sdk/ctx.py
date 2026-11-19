@@ -1,4 +1,4 @@
-"""The `ctx` API: everything a workflow body can do.
+"""`ctx` is the toolbox a workflow uses for everything it does.
 
 A body runs from the top every round, and every ctx read or await looks one key
 up in the snapshot the runtime sent with the invocation:
@@ -14,9 +14,9 @@ randomness of its own (use `ctx.now`). Everything it reads or declares (calls,
 approvals, effects, children, logs) is recorded as the run's emission, and a
 change to anything it read re-runs it.
 
-Wait resolution lives in `_pending`, checkpointed iteration in `_loops`, and
-scope identities and coroutine execution in `_replay`. This module assembles
-those operations behind the public context methods.
+The round's snapshot and what the body recorded so far live in `_round`, wait
+resolution in `_pending`, checkpointed iteration in `_loops`, and scope names in
+`_scopes`. This module assembles those behind the public context methods.
 """
 
 from __future__ import annotations
@@ -33,22 +33,14 @@ from mz_agents.protocol.identity import (
 )
 from mz_agents.protocol.keys import (
     after_key,
-    child_race_name,
-    child_result_key,
     outcome_key,
-    race_key,
     row_id_text,
     row_key,
 )
 from mz_agents.protocol.models import (
-    Approval,
-    Call,
-    Child,
     Effect,
     InvokeRequest,
     LogEntry,
-    Read,
-    ScopeDone,
     ToolCallRequest,
 )
 from mz_agents.sdk._loops import Each, Events, Loop
@@ -64,15 +56,12 @@ from mz_agents.sdk._pending import (
     _Signal,
     _Sleep,
     _Step,
-    _timed_out,
     _Undo,
     _Until,
 )
-from mz_agents.sdk._replay import _ABSENT, _common_scope, ms_of
+from mz_agents.sdk._round import ABSENT, Round
 from mz_agents.sdk.errors import (
-    ChildTimeoutError,
     EffectFailedError,
-    NeedKeys,
     Suspend,
     ToolError,
     UsageError,
@@ -107,7 +96,9 @@ def _partial(model: Any, data: dict[str, Any]) -> Any:
 
 
 class Ctx:
-    """What a body can do. The runtime passes one to every body: `async def body(ctx, input)`.
+    """The toolbox a workflow uses to read data, call tools, wait, and make changes.
+
+    The runtime passes one to every body: `async def body(ctx, input)`.
 
     key       the case ID.
     now       the snapshot's time, an aware UTC datetime. Use it instead of the
@@ -136,144 +127,8 @@ class Ctx:
         self.key: str = request.case_id
         self.reason: str = request.reason
         self.now: datetime = datetime.fromtimestamp(request.read_at / 1000, tz=UTC)
-        self._read_at = request.read_at
-        self._values = request.snapshot.values
-        self._absent = set(request.snapshot.absent)
-        self._timers = request.timers
         self._allowed_children = set(allowed_children)
-        self._reads: dict[str, Read] = {}
-        self._calls: dict[str, Call] = {}
-        self._approvals: dict[str, Approval] = {}
-        self._effects: dict[str, Effect] = {}
-        self._children: dict[tuple[str, str], Child] = {}
-        self._logs: list[LogEntry] = []
-        self._pending: list[Pending[Any]] = []
-        self._scopes_done: dict[str, ScopeDone] = {}
-        self._loops: set[tuple[str, str]] = set()  # The (kind, name) of every ctx.each and ctx.loop reached.
-        self._firsts: set[str] = set()  # The scope of every ctx.first run in this run.
-        self._input_json: Any = None
-        # The step or iteration the body is in, as a scope path, and the stack of the ones it is nested in.
-        self._scope: str | None = None
-        self._stack: list[tuple[str | None, int]] = []
-        # Whether a `keep_open` timer has not fired: a done run then does not
-        # finish its case.
-        self._open = False
-        # How many times an automatic undo voided the step or iteration the body is in, or one it runs
-        # under. Effects it declares may take up to this many issues past their compensated ones.
-        self._generation = 0
-
-    def _knows(self, key: str) -> bool:
-        return key in self._values or key in self._absent
-
-    def _note(self, key: str, fire_at: int | None = None, ref: str | None = None, scope: Any = _ABSENT) -> None:
-        """Records a read of `key` in `scope`, by default the scope the body is in. A key read in
-        several scopes is recorded in the innermost scope that contains them all."""
-        scope = self._scope if scope is _ABSENT else scope
-        prior = self._reads.get(key)
-        if prior is None:
-            self._reads[key] = Read(key=key, fire_at=fire_at, ref=ref, scope=scope)
-        elif prior.scope != scope and (common := _common_scope(prior.scope, scope)) != prior.scope:
-            self._reads[key] = prior.model_copy(update={"scope": common})
-
-    def _probe(self, keys: Sequence[str]) -> list[Any]:
-        """Values of `keys` (or _ABSENT), recording each read. Raises NeedKeys
-        naming every key the snapshot does not know."""
-        unknown = [k for k in keys if not self._knows(k)]
-        if unknown:
-            raise NeedKeys(unknown)
-        for k in keys:
-            self._note(k)
-        return [self._values.get(k, _ABSENT) for k in keys]
-
-    def _get(self, key: str, *, fire_at: int | None = None, ref: str | None = None, scope: Any = _ABSENT) -> Any:
-        if not self._knows(key):
-            raise NeedKeys([key])
-        self._note(key, fire_at, ref, scope)
-        return self._values.get(key, _ABSENT)
-
-    def _inner(self, segment: str) -> str:
-        """The scope `segment` names inside the scope the body is in."""
-        return segment if self._scope is None else f"{self._scope}/{segment}"
-
-    def _local(self, name: str) -> str:
-        """A timer, race or approval name, qualified by the scope the body is in, so that steps and
-        iterations never share one."""
-        return name if self._scope is None else f"{self._scope}/{name}"
-
-    def _enter(self, scope: str, generation: int) -> None:
-        self._stack.append((self._scope, self._generation))
-        self._scope, self._generation = scope, self._generation + generation
-
-    def _leave(self) -> None:
-        self._scope, self._generation = self._stack.pop()
-
-    def _in_scope(self, scope: str, generation: int, run: Callable[[], Any]) -> Any:
-        """Runs `run()` in `scope`, a step reached at `generation`, and returns what it returns."""
-        self._enter(scope, generation)
-        try:
-            return run()
-        finally:
-            self._leave()
-
-    def _tagged(self, prior: Any, scope: str | None) -> Any:
-        """`prior`, a recorded effect or child, moved to the innermost scope that contains its scope and
-        `scope`."""
-        common = _common_scope(prior.scope, scope)
-        return prior if common == prior.scope else prior.model_copy(update={"scope": common})
-
-    def _await_child(
-        self, workflow: str, case_id: str, inp: Any, timeout: timedelta | None, retain_ms: int | None
-    ) -> Any:
-        """Declares the child (workflow, case_id) with `inp`, its result kept `retain_ms` after it seals,
-        and returns its `result:case:` value. Suspends while it is absent, and raises
-        ChildTimeoutError once `timeout` passes first. Declared twice in one run, the child keeps the
-        longer retention, and no expiry when either has none."""
-        prior = self._children.get((workflow, case_id))
-        if prior is not None and prior.input != inp:
-            raise UsageError(f"child {workflow}/{case_id} started twice with different input")
-        if prior is None:
-            child = Child(workflow=workflow, case_id=case_id, input=inp, retain_ms=retain_ms, scope=self._scope)
-        else:
-            child = self._tagged(prior, self._scope)
-            kept = None if prior.retain_ms is None or retain_ms is None else max(prior.retain_ms, retain_ms)
-            if kept != child.retain_ms:
-                child = child.model_copy(update={"retain_ms": kept})
-        self._children[(workflow, case_id)] = child
-        key = child_result_key(workflow, case_id)
-        awaited, val = self._lookup_result(key, timeout, race=self._local(child_race_name(workflow, case_id)))
-        if timeout is not None and _timed_out(val):
-            raise ChildTimeoutError(workflow, case_id, timeout)
-        if val is _ABSENT:
-            raise Suspend([awaited])
-        return val
-
-    def _compensated(self, eid: str) -> bool:
-        val = self._get(outcome_key(eid))
-        return val is not _ABSENT and val.get("state") == "compensated"
-
-    def _race_key(self, name: str) -> str:
-        return race_key(self.workflow.name, self.key, name)
-
-    def _row_keys(self, view: View[Any], key: Any, fields: Sequence[str]) -> list[str]:
-        row_id = None if view.key is None else row_id_text(key)
-        return [row_key(view.relation, row_id, f) for f in fields]
-
-    def _get_race(self, name: str, ref: str, timeout: timedelta) -> Any:
-        key = self._race_key(name)
-        fire_at = self._timers.get(key, self._read_at + ms(timeout))
-        return self._get(key, fire_at=fire_at, ref=ref)
-
-    def _lookup_result(self, key: str, timeout: timedelta | None, *, race: str) -> tuple[str, Any]:
-        """Read a result directly or through a deadline race, returning the key to wait on.
-
-        The caller interprets timeouts and decides what to emit for an absent result.
-        """
-        if timeout is None:
-            return key, self._get(key)
-        return self._race_key(race), self._get_race(race, key, timeout)
-
-    def _unawaited(self) -> list[Pending[Any]]:
-        return [p for p in self._pending if p._must_await and not p._awaited]
+        self._round = Round(request, workflow.name)
 
     def read(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T | None:
         """Reads one row of `view` as of `ctx.now`, as an instance of the view's row
@@ -308,10 +163,10 @@ class Ctx:
         undeclared = [f for f in fields if f not in columns]
         if undeclared:
             raise UsageError(f"{view.relation}: {undeclared} are not fields of {view.row.__name__} {list(columns)}")
-        vals = self._probe([row_key(view.relation, row_id, f) for f in fields])
-        if all(v is _ABSENT for v in vals):
+        vals = self._round.probe([row_key(view.relation, row_id, f) for f in fields])
+        if all(v is ABSENT for v in vals):
             return None
-        data = {f: (None if v is _ABSENT else normalize_world(v)) for f, v in zip(fields, vals, strict=True)}
+        data = {f: (None if v is ABSENT else normalize_world(v)) for f, v in zip(fields, vals, strict=True)}
         if set(fields) == set(columns):
             return from_json(view.row, data)
         return _partial(view.row, data)
@@ -340,11 +195,7 @@ class Ctx:
         `ctx.each` over it reads only the events its sealed iterations have
         not consumed, so a run of a long conversation reads no more than a run
         of a short one."""
-        return Events(self, name)
-
-    def _no_check(self, what: str) -> None:
-        if self.workflow.is_check:
-            raise UsageError(f"a check may only read; it cannot {what}")
+        return Events(self._round, name)
 
     def tool(
         self, tool: Tool[..., T], *args: Any, expire_after: timedelta | None = None, timeout: timedelta | None = None
@@ -513,7 +364,7 @@ class Ctx:
         `items` and every state must be JSON-able, and a state that is a model or
         dataclass is validated back into the type of `init`."""
         self._claim("each", name)
-        return Each(self, name, items, init)
+        return Each(self._round, name, items, init)
 
     def loop(self, name: str, *, init: S) -> Loop[S]:
         """Loops until an iteration calls `it.stop()`, each iteration a sealed
@@ -548,17 +399,7 @@ class Ctx:
         state must be JSON-able, and a state that is a model or dataclass is
         validated back into the type of `init`."""
         self._claim("loop", name)
-        return Loop(self, name, init)
-
-    def _claim(self, kind: str, name: str) -> None:
-        """Checks that a `ctx.each` or `ctx.loop` named `name` may start here, once per run."""
-        if self._scope is not None or self.workflow.is_check or not self.workflow.seals:
-            raise UsageError(
-                f"ctx.{kind} runs only in a workflow body, not in a step, an iteration, a check or a handler"
-            )
-        if (kind, name) in self._loops:
-            raise UsageError(f"ctx.{kind}({name!r}) reached twice in one run; give each loop its own name")
-        self._loops.add((kind, name))
+        return Loop(self._round, name, init)
 
     def step(self, step: StepFn[T], *args: Any, key: Any = None, timeout: timedelta | None = None) -> Pending[T]:
         """Runs `step` (a `@wf.step` of this workflow) on `args`. Await it for
@@ -712,14 +553,14 @@ class Ctx:
         handler."""
         if (duration is None) == (until is None):
             raise UsageError("keep_open takes a duration or until=, exactly one of them")
-        if self._scope is not None or not self.workflow.seals:
+        if self._round.scope is not None or not self.workflow.seals:
             raise UsageError(
                 "ctx.keep_open runs only in a workflow body, not in a step, an iteration, a check or a handler"
             )
-        key = after_key(self.workflow.name, self.key, f"keep_open:{name}")
-        fire_at = ms_of(until) if until is not None else self._timers.get(key, self._read_at + ms(duration))
-        if self._get(key, fire_at=fire_at) is _ABSENT:
-            self._open = True
+        if not self._round.timer_fired(
+            after_key(self.workflow.name, self.key, f"keep_open:{name}"), after=duration, at=until
+        ):
+            self._round.open = True
 
     def until(
         self,
@@ -760,51 +601,6 @@ class Ctx:
         Use `events` to see every event of a name."""
         self._no_check("wait")
         return _Signal(self, name, timeout)
-
-    def _effect_args(self, action: Action[A, Any], args: A | Mapping[str, Any]) -> tuple[A, dict[str, Any]]:
-        """Validate arguments and retain key fields in their identity encoding."""
-        tp = action.args_type
-        args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else action.decode_args(to_identity_json(args))
-        args_json = to_identity_json(args_obj, keep=action.key)
-        if not isinstance(args_json, dict):
-            raise UsageError(f"{action.name}: args must serialize to an object")
-        missing = [f for f in action.key if f not in args_json]
-        if missing:
-            raise UsageError(f"{action.name}: args lack key fields {missing}")
-        return args_obj, args_json
-
-    def _effect_issue(
-        self,
-        action: Action[Any, Any],
-        key: str,
-        args_json: dict[str, Any],
-        reissue: EffectFailedError | None,
-        compensates: str | None,
-    ) -> tuple[str, int]:
-        """Choose an explicit reissue, or advance past compensated generations."""
-        issue = 0
-        if reissue is not None:
-            if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):
-                raise UsageError(
-                    f"{action.name}: reissue= is the error of effect {reissue.effect_id}, not of this action and args"
-                )
-            issue = reissue.issue + 1
-        eid = effect_id(action.name, key, args_json, issue)
-        if reissue is None and compensates is None:
-            # A step run again after an automatic undo redoes what was undone.
-            while issue < self._generation and self._compensated(eid):
-                issue += 1
-                eid = effect_id(action.name, key, args_json, issue)
-        return eid, issue
-
-    @staticmethod
-    def _budget_value(action: Action[A, Any], args_obj: A) -> float | None:
-        value = None
-        if action.budget is not None and action.budget.value is not None:
-            value = float(action.budget.value(args_obj))
-            if not math.isfinite(value):
-                raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
-        return value
 
     def act(
         self,
@@ -874,8 +670,8 @@ class Ctx:
         key = effect_key(action.key, args_json, compensates)
         eid, issue = self._effect_issue(action, key, args_json, reissue, compensates)
         value = self._budget_value(action, args_obj)
-        prior = self._effects.get(eid)
-        self._effects[eid] = (
+        prior = self._round.effects.get(eid)
+        self._round.effects[eid] = (
             Effect(
                 effect_id=eid,
                 action=action.name,
@@ -884,14 +680,82 @@ class Ctx:
                 issue=issue,
                 value=value,
                 compensates=compensates,
-                scope=self._scope,
+                scope=self._round.scope,
             )
             if prior is None
-            else self._tagged(prior, self._scope)
+            else self._round.tagged(prior, self._round.scope)
         )
         return EffectHandle(self, eid, action.name, issue, action.result_type, timeout)
 
     def log(self, msg: str, *, level: LogLevel = "info", **fields: Any) -> None:
         """Records a log line with structured `fields`. It is kept once per recorded
         run, not once per round or replay, so it is safe to log from replayed code."""
-        self._logs.append(LogEntry(level=level, msg=msg, fields=to_json(fields)))
+        self._round.logs.append(LogEntry(level=level, msg=msg, fields=to_json(fields)))
+
+    # Private helpers of the methods above.
+
+    def _no_check(self, what: str) -> None:
+        if self.workflow.is_check:
+            raise UsageError(f"a check may only read; it cannot {what}")
+
+    def _claim(self, kind: str, name: str) -> None:
+        """Checks that a `ctx.each` or `ctx.loop` named `name` may start here, once per run."""
+        if self._round.scope is not None or self.workflow.is_check or not self.workflow.seals:
+            raise UsageError(
+                f"ctx.{kind} runs only in a workflow body, not in a step, an iteration, a check or a handler"
+            )
+        if (kind, name) in self._round.loops:
+            raise UsageError(f"ctx.{kind}({name!r}) reached twice in one run; give each loop its own name")
+        self._round.loops.add((kind, name))
+
+    def _row_keys(self, view: View[Any], key: Any, fields: Sequence[str]) -> list[str]:
+        row_id = None if view.key is None else row_id_text(key)
+        return [row_key(view.relation, row_id, f) for f in fields]
+
+    def _effect_args(self, action: Action[A, Any], args: A | Mapping[str, Any]) -> tuple[A, dict[str, Any]]:
+        """Validate arguments and retain key fields in their identity encoding."""
+        tp = action.args_type
+        args_obj = args if inspect.isclass(tp) and isinstance(args, tp) else action.decode_args(to_identity_json(args))
+        args_json = to_identity_json(args_obj, keep=action.key)
+        if not isinstance(args_json, dict):
+            raise UsageError(f"{action.name}: args must serialize to an object")
+        missing = [f for f in action.key if f not in args_json]
+        if missing:
+            raise UsageError(f"{action.name}: args lack key fields {missing}")
+        return args_obj, args_json
+
+    def _effect_issue(
+        self,
+        action: Action[Any, Any],
+        key: str,
+        args_json: dict[str, Any],
+        reissue: EffectFailedError | None,
+        compensates: str | None,
+    ) -> tuple[str, int]:
+        """Choose an explicit reissue, or advance past compensated generations."""
+        issue = 0
+        if reissue is not None:
+            if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):
+                raise UsageError(
+                    f"{action.name}: reissue= is the error of effect {reissue.effect_id}, not of this action and args"
+                )
+            issue = reissue.issue + 1
+        eid = effect_id(action.name, key, args_json, issue)
+        if reissue is None and compensates is None:
+            # A step run again after an automatic undo redoes what was undone.
+            while issue < self._round.generation:
+                outcome = self._round.get(outcome_key(eid))
+                if outcome is ABSENT or outcome.get("state") != "compensated":
+                    break
+                issue += 1
+                eid = effect_id(action.name, key, args_json, issue)
+        return eid, issue
+
+    @staticmethod
+    def _budget_value(action: Action[A, Any], args_obj: A) -> float | None:
+        value = None
+        if action.budget is not None and action.budget.value is not None:
+            value = float(action.budget.value(args_obj))
+            if not math.isfinite(value):
+                raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
+        return value

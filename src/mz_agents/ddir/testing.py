@@ -40,7 +40,7 @@ from mz_agents.protocol.keys import row_id_text
 from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.sdk import Action, Endpoint, StepFn, Tool, View, Workflow
-from mz_agents.sdk._replay import step_scope
+from mz_agents.sdk._scopes import step_scope
 from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.timescale import scaled
 from mz_agents.testing import ActionScript, ToolScript, _Fault, _FaultTransport

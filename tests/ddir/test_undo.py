@@ -11,9 +11,11 @@ from typing import Any
 import pytest
 
 from mz_agents.ddir.server import server_binary
+from mz_agents.sdk import Ctx, Workflow
 from tests.sim import test_effects as fx
 from tests.sim.test_undo import (
     WAIT,
+    Ship,
     assign,
     book_car,
     book_flight,
@@ -37,6 +39,18 @@ from tests.sim.test_undo import (
     watch,
 )
 
+# Ships, and once the flag is 2 first waits for a signal: a pending run that stops before the shipment.
+waiter = Workflow("waiter")
+
+
+@waiter.run
+async def waiter_body(ctx: Ctx, inp: dict) -> str:
+    ctx.keep_open(timedelta(days=1))
+    if ctx.get(flags, inp["order"]).n == 2:
+        await ctx.signal("go")
+    await ctx.act(ship, Ship(order=inp["order"]))
+    return "shipped"
+
 
 @pytest.fixture(scope="module", params=["materialize", "ddir"])
 def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
@@ -55,6 +69,7 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
         looper,
         seater,
         trip,
+        waiter,
         fx.wf,
         actions=[
             book_flight,
@@ -141,6 +156,18 @@ def test_s2_reversal_without_handler(sim: Any) -> None:
     sim.table(flags).update("w1", n=1)  # The body sees the undone shipment.
     sim.settle()
     assert deciding(sim, "watch", "w1") == "recalled" and len(ships(sim, "w1")) == 1
+
+
+def test_a_pending_run_withdraws_nothing(sim: Any) -> None:
+    """While the newest run waits, every run since the newest done one still owns the case, so an effect
+    the done run declared is not orphaned, though the waiting run has not reached it."""
+    sim.table(flags).insert({"id": "p1", "n": 1})
+    sim.start(waiter, "p1", {"order": "p1"})
+    sim.settle()
+    assert deciding(sim, "waiter", "p1") == "shipped" and len(ships(sim, "p1")) == 1
+    sim.table(flags).update("p1", n=2)
+    sim.settle()
+    assert recalls(sim, "p1") == []
 
 
 def test_reached_again_after_undo_runs_the_step_fresh(sim: Any) -> None:

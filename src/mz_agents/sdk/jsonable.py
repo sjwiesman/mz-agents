@@ -1,4 +1,4 @@
-"""Converting between Python values and protocol JSON.
+"""Converts Python values to and from JSON.
 
 Two encodings: `to_json` for values that are stored (exact Decimals kept), and
 `to_identity_json` for documents that are hashed into an identity (Decimals as

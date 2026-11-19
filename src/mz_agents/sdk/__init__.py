@@ -1,4 +1,6 @@
-"""The mz-agents Python SDK: declare workflows, actions and tools, and serve them
+"""Everything you need to write a workflow. Import it from here.
+
+The mz-agents Python SDK: declare workflows, actions and tools, and serve them
 to the runtime from an `Endpoint`.
 
 Workflow code imports from here (or from `mz_agents`). `Client` (application
