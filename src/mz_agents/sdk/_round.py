@@ -8,6 +8,7 @@ run's emission. `Ctx` is the public face of a Round. `_pending` and `_loops` rea
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -22,10 +23,22 @@ from mz_agents.sdk.timescale import ms, ms_of
 if TYPE_CHECKING:
     from mz_agents.sdk._pending import Pending
 
-# A key the snapshot knows has no value: a row that does not exist, a call not yet answered.
-ABSENT = object()
-# What Round.await_key returns when the awaited key's timeout passed first.
-TIMED_OUT = object()
+
+class Absent(enum.Enum):
+    """A key the snapshot knows has no value, such as a row that does not exist or a call not yet
+    answered. JSON null is a value, so None cannot mean this."""
+
+    ABSENT = enum.auto()
+
+
+class TimedOut(enum.Enum):
+    """What `Round.await_key` returns when the timeout passed before the key got a value."""
+
+    TIMED_OUT = enum.auto()
+
+
+ABSENT = Absent.ABSENT
+TIMED_OUT = TimedOut.TIMED_OUT
 
 
 class Round:
