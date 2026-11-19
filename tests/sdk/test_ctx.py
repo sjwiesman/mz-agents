@@ -57,7 +57,7 @@ from mz_agents.sdk import (
     tool,
     view,
 )
-from mz_agents.sdk._replay import step_scope
+from mz_agents.sdk._scopes import step_scope
 from mz_agents.sdk.invoke import handle_invoke, run_act
 
 T0 = 1_793_905_200_000

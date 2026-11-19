@@ -12,13 +12,13 @@ from mz_agents.protocol.identity import (
 )
 from mz_agents.protocol.keys import (
     checkpoint_key,
-    escape,
     events_key,
     events_since_key,
     sealed_key,
 )
 from mz_agents.protocol.models import ScopeDone
-from mz_agents.sdk._replay import _ABSENT, each_scope
+from mz_agents.sdk._round import ABSENT
+from mz_agents.sdk._scopes import each_scope, loop_id, loop_scope
 from mz_agents.sdk.errors import (
     NeedKeys,
     StepInputChangedError,
@@ -59,12 +59,6 @@ def _decode_like(example: Any, value: Any) -> Any:
     return from_json(tp, value) if fields_of(tp) is not None else value
 
 
-def _loop_id(kind: str, name: str, generation: int = 0) -> str:
-    """The scope of a loop's iterations without their index: `<kind>:<name>`, with `~<generation>` once an
-    automatic undo voided it `generation` times."""
-    return f"{kind}:{escape(name)}{'' if generation == 0 else f'~{generation}'}"
-
-
 class Events(Sequence[Any]):
     """The payloads of the events of one name sent to the case, oldest first, as
     `ctx.events` returns them. The events are read when the sequence is first
@@ -78,7 +72,7 @@ class Events(Sequence[Any]):
     def _load(self) -> list[Any]:
         if self._items is None:
             val = self._ctx._get(events_key(self._ctx.workflow.name, self._ctx.key, self.name), scope=self._scope)
-            self._items = [] if val is _ABSENT else list(val)
+            self._items = [] if val is ABSENT else list(val)
         return self._items
 
     def tail(self, start: int) -> list[Any]:
@@ -87,7 +81,7 @@ class Events(Sequence[Any]):
             return self._items[start:]
         ctx = self._ctx
         val = ctx._get(events_since_key(ctx.workflow.name, ctx.key, self.name, start), scope=self._scope)
-        return [] if val is _ABSENT else list(val)
+        return [] if val is ABSENT else list(val)
 
     @overload
     def __getitem__(self, i: int) -> Any: ...
@@ -162,15 +156,15 @@ class Each(Generic[T, S]):
         from the seals of its items. Raises NeedKeys while the snapshot lacks the checkpoint or the tail,
         and StepInputChangedError when the body's input or `init` changed."""
         ctx = self._ctx
-        key = checkpoint_key(ctx.workflow.name, ctx.key, _loop_id("each", self._name))
+        key = checkpoint_key(ctx.workflow.name, ctx.key, loop_id("each", self._name))
         if not ctx._knows(key):
             raise NeedKeys([key])
-        val = ctx._values.get(key, _ABSENT)
-        if val is not _ABSENT and val.get("status") != "done":
+        val = ctx._values.get(key, ABSENT)
+        if val is not ABSENT and val.get("status") != "done":
             return False
-        start = 0 if val is _ABSENT else val["index"] + 1
+        start = 0 if val is ABSENT else val["index"] + 1
         ctx._get(key, scope=each_scope(self._name, start))
-        if val is not _ABSENT:
+        if val is not ABSENT:
             got = val.get("input") or {}
             if got.get("seed") != self._seed:
                 raise StepInputChangedError(f"loop {self._name!r}", self._seed, got.get("seed"))
@@ -192,11 +186,11 @@ class Each(Generic[T, S]):
             chain = each_chain(chain, to_json(item))
             chains.append(chain)
         missing: list[str] = []
-        top, val = -1, _ABSENT
+        top, val = -1, ABSENT
         for i in reversed(range(len(self._items))):
             generation, val = self._item_seal(i, missing)
             self._generations[i] = generation
-            if val is not _ABSENT:
+            if val is not ABSENT:
                 top = i
                 break
         if missing:
@@ -219,9 +213,9 @@ class Each(Generic[T, S]):
             key = sealed_key(ctx.workflow.name, ctx.key, scope)
             if not ctx._knows(key):
                 missing.append(key)
-                return generation, _ABSENT
+                return generation, ABSENT
             val = ctx._get(key, scope=scope)
-            if val is _ABSENT or val.get("status") != "voided":
+            if val is ABSENT or val.get("status") != "voided":
                 return generation, val
             generation += 1
 
@@ -262,7 +256,7 @@ class Loop(Generic[S]):
         return self
 
     def _scope(self, i: int) -> str:
-        return f"{_loop_id('loop', self._name, self._generation)}:{i}"
+        return loop_scope(self._name, i, self._generation)
 
     async def __anext__(self) -> Iteration[None, S]:
         ctx = self._ctx
@@ -286,16 +280,16 @@ class Loop(Generic[S]):
         ctx = self._ctx
         self._seed = each_seed(ctx._input_json, to_json(self._init))
         while True:
-            key = checkpoint_key(ctx.workflow.name, ctx.key, _loop_id("loop", self._name, self._generation))
+            key = checkpoint_key(ctx.workflow.name, ctx.key, loop_id("loop", self._name, self._generation))
             if not ctx._knows(key):
                 raise NeedKeys([key])
-            val = ctx._values.get(key, _ABSENT)
-            if val is _ABSENT or val.get("status") == "done":
+            val = ctx._values.get(key, ABSENT)
+            if val is ABSENT or val.get("status") == "done":
                 break
             ctx._get(key, scope=None)
             self._generation += 1
         top = -1
-        if val is not _ABSENT:
+        if val is not ABSENT:
             got = val.get("input") or {}
             if got.get("seed") != self._seed:
                 raise StepInputChangedError(f"loop {self._name!r}", self._seed, got.get("seed"))

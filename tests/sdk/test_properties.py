@@ -326,7 +326,7 @@ def _in_subprocess(code: str, env: dict[str, str]) -> str:
 
 def test_aware_sleep_until_is_host_independent() -> None:
     code = (
-        "from datetime import datetime, UTC; from mz_agents.sdk._replay import ms_of; "
+        "from datetime import datetime, UTC; from mz_agents.sdk.timescale import ms_of; "
         "print(ms_of(datetime(2026, 11, 17, tzinfo=UTC)))"
     )
     assert len({_in_subprocess(code, {"TZ": tz}) for tz in ("UTC", "America/New_York")}) == 1

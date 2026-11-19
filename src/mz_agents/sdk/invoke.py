@@ -36,7 +36,8 @@ from mz_agents.protocol.models import (
     ToolFailure,
     ToolRequest,
 )
-from mz_agents.sdk._replay import _ABSENT, _drive
+from mz_agents.sdk._pending import drive
+from mz_agents.sdk._round import ABSENT
 from mz_agents.sdk.ctx import Ctx
 from mz_agents.sdk.declarations import Idempotent, Workflow
 from mz_agents.sdk.errors import NeedKeys, OutcomeUnknownError, PermanentError, RetryableError, Suspend, UsageError
@@ -66,13 +67,13 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
         cols = wf.cases.columns
         keys = [row_key(wf.cases.relation, ctx.key, c) for c in cols]
         vals = ctx._probe(keys)
-        if all(v is _ABSENT for v in vals):
+        if all(v is ABSENT for v in vals):
             raise Suspend(keys)
-        val = {c: (None if v is _ABSENT else normalize_world(v)) for c, v in zip(cols, vals, strict=False)}
+        val = {c: (None if v is ABSENT else normalize_world(v)) for c, v in zip(cols, vals, strict=False)}
     else:
         key = input_key(wf.name, ctx.key)
         (val,) = ctx._probe([key])
-        if val is _ABSENT:
+        if val is ABSENT:
             raise Suspend([key])
         if val is None:
             return None
@@ -147,7 +148,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
 def _run_body(ctx: Ctx, wf: Workflow) -> Any:
     result = wf.body(ctx, _input(ctx, wf))
     if inspect.iscoroutine(result):
-        result = _drive(result)
+        result = drive(result)
     if unawaited := ctx._unawaited():
         raise UsageError(
             "never awaited, so it did nothing: " + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited)

@@ -15,8 +15,8 @@ approvals, effects, children, logs) is recorded as the run's emission, and a
 change to anything it read re-runs it.
 
 Wait resolution lives in `_pending`, checkpointed iteration in `_loops`, and
-scope identities and coroutine execution in `_replay`. This module assembles
-those operations behind the public context methods.
+scope names in `_scopes`. This module assembles those operations behind the
+public context methods.
 """
 
 from __future__ import annotations
@@ -65,7 +65,8 @@ from mz_agents.sdk._pending import (
     _Undo,
     _Until,
 )
-from mz_agents.sdk._replay import _ABSENT, TIMED_OUT, _common_scope, ms_of
+from mz_agents.sdk._round import ABSENT, TIMED_OUT
+from mz_agents.sdk._scopes import common_scope
 from mz_agents.sdk.errors import (
     EffectFailedError,
     NeedKeys,
@@ -74,7 +75,7 @@ from mz_agents.sdk.errors import (
     UsageError,
 )
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_identity_json, to_json
-from mz_agents.sdk.timescale import ms
+from mz_agents.sdk.timescale import ms, ms_of
 
 if TYPE_CHECKING:
     from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
@@ -161,31 +162,31 @@ class Ctx:
     def _knows(self, key: str) -> bool:
         return key in self._values or key in self._absent
 
-    def _note(self, key: str, fire_at: int | None = None, ref: str | None = None, scope: Any = _ABSENT) -> None:
+    def _note(self, key: str, fire_at: int | None = None, ref: str | None = None, scope: Any = ABSENT) -> None:
         """Records a read of `key` in `scope`, by default the scope the body is in. A key read in
         several scopes is recorded in the innermost scope that contains them all."""
-        scope = self._scope if scope is _ABSENT else scope
+        scope = self._scope if scope is ABSENT else scope
         prior = self._reads.get(key)
         if prior is None:
             self._reads[key] = Read(key=key, fire_at=fire_at, ref=ref, scope=scope)
-        elif prior.scope != scope and (common := _common_scope(prior.scope, scope)) != prior.scope:
+        elif prior.scope != scope and (common := common_scope(prior.scope, scope)) != prior.scope:
             self._reads[key] = prior.model_copy(update={"scope": common})
 
     def _probe(self, keys: Sequence[str]) -> list[Any]:
-        """Values of `keys` (or _ABSENT), recording each read. Raises NeedKeys
+        """Values of `keys` (or ABSENT), recording each read. Raises NeedKeys
         naming every key the snapshot does not know."""
         unknown = [k for k in keys if not self._knows(k)]
         if unknown:
             raise NeedKeys(unknown)
         for k in keys:
             self._note(k)
-        return [self._values.get(k, _ABSENT) for k in keys]
+        return [self._values.get(k, ABSENT) for k in keys]
 
-    def _get(self, key: str, *, fire_at: int | None = None, ref: str | None = None, scope: Any = _ABSENT) -> Any:
+    def _get(self, key: str, *, fire_at: int | None = None, ref: str | None = None, scope: Any = ABSENT) -> Any:
         if not self._knows(key):
             raise NeedKeys([key])
         self._note(key, fire_at, ref, scope)
-        return self._values.get(key, _ABSENT)
+        return self._values.get(key, ABSENT)
 
     def _scoped(self, name: str) -> str:
         """`name` inside the scope the body is in: a nested step's scope, or a timer, race or approval
@@ -210,7 +211,7 @@ class Ctx:
     def _tagged(self, prior: Any, scope: str | None) -> Any:
         """`prior`, a recorded effect or child, moved to the innermost scope that contains its scope and
         `scope`."""
-        common = _common_scope(prior.scope, scope)
+        common = common_scope(prior.scope, scope)
         return prior if common == prior.scope else prior.model_copy(update={"scope": common})
 
     def _row_keys(self, view: View[Any], key: Any, fields: Sequence[str]) -> list[str]:
@@ -230,7 +231,7 @@ class Ctx:
         else:
             assert after is not None
             fire_at = self._fire_at(key, after)
-        return self._get(key, fire_at=fire_at) is not _ABSENT
+        return self._get(key, fire_at=fire_at) is not ABSENT
 
     def _await_key(self, key: str, *, timeout: timedelta | None, race: str) -> Any:
         """The value of `key`, or TIMED_OUT once `timeout` passes first. Raises Suspend while it has
@@ -247,7 +248,7 @@ class Ctx:
             val = self._get(awaited, fire_at=self._fire_at(awaited, timeout), ref=key)
             if isinstance(val, dict) and val.get("timed_out"):
                 return TIMED_OUT
-        if val is _ABSENT:
+        if val is ABSENT:
             raise Suspend([awaited])
         return val
 
@@ -288,9 +289,9 @@ class Ctx:
         if undeclared:
             raise UsageError(f"{view.relation}: {undeclared} are not fields of {view.row.__name__} {list(columns)}")
         vals = self._probe([row_key(view.relation, row_id, f) for f in fields])
-        if all(v is _ABSENT for v in vals):
+        if all(v is ABSENT for v in vals):
             return None
-        data = {f: (None if v is _ABSENT else normalize_world(v)) for f, v in zip(fields, vals, strict=True)}
+        data = {f: (None if v is ABSENT else normalize_world(v)) for f, v in zip(fields, vals, strict=True)}
         if set(fields) == set(columns):
             return from_json(view.row, data)
         return _partial(view.row, data)
@@ -773,7 +774,7 @@ class Ctx:
             # A step run again after an automatic undo redoes what was undone.
             while issue < self._generation:
                 outcome = self._get(outcome_key(eid))
-                if outcome is _ABSENT or outcome.get("state") != "compensated":
+                if outcome is ABSENT or outcome.get("state") != "compensated":
                     break
                 issue += 1
                 eid = effect_id(action.name, key, args_json, issue)

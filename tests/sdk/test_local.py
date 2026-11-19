@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from mz_agents.protocol.keys import input_key, sealed_key
 from mz_agents.sdk import Ctx, Decision, EffectFailedError, Endpoint, Idempotent, Workflow, action, tool, view
-from mz_agents.sdk._replay import step_scope
+from mz_agents.sdk._scopes import step_scope
 from mz_agents.testing import check_stable, run_step
 
 NOW = datetime(2026, 11, 10, 12, tzinfo=UTC)

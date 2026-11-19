@@ -15,16 +15,28 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+
+from mz_agents.sdk.errors import UsageError
 
 _scale: ContextVar[float] = ContextVar("mz_agents_time_scale", default=1.0)
 _MS = timedelta(milliseconds=1)
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def ms(d: timedelta) -> int:
     """Milliseconds, rounded to the nearest. timedelta / timedelta divides the
     exact integer microseconds, so a whole number of milliseconds is exact."""
     return round(d / _MS * _scale.get())
+
+
+def ms_of(t: datetime) -> int:
+    """Unix milliseconds of an aware datetime. An absolute time is not scaled. A naive one is
+    refused: it would be read in the host's timezone, so the same request would get different
+    deadlines on different hosts."""
+    if t.tzinfo is None or t.utcoffset() is None:
+        raise UsageError(f"needs a timezone-aware datetime, not {t!r} (for example, tzinfo=UTC)")
+    return (t - _EPOCH) // _MS
 
 
 def scale() -> float:

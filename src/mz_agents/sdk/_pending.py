@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Generator, Sequence
+from collections.abc import Coroutine, Generator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
@@ -33,7 +33,8 @@ from mz_agents.protocol.models import (
     ScopeDone,
     ToolCallRequest,
 )
-from mz_agents.sdk._replay import _ABSENT, TIMED_OUT, _drive, first_scope, step_scope
+from mz_agents.sdk._round import ABSENT, TIMED_OUT
+from mz_agents.sdk._scopes import first_scope, step_scope
 from mz_agents.sdk.errors import (
     ChildFailedError,
     ChildInputMismatchError,
@@ -269,7 +270,7 @@ class _Undo(Pending[None]):
 
     def _resolve(self, ctx: Ctx) -> None:
         val = ctx._get(undoable_key(ctx.workflow.name, ctx.key))
-        for e in [] if val is _ABSENT else val:  # Newest confirmed first.
+        for e in [] if val is ABSENT else val:  # Newest confirmed first.
             action = ctx._actions.get(e["action"])
             if action is None or action.undo is None:
                 raise UsageError(
@@ -344,7 +345,7 @@ class _Step(Pending[Any]):
             raise UsageError(f"{fn!r} takes {len(fn.param_types)} args, not {len(self.args)}")
         inp = {"args": to_identity_json(list(self.args))}
         scope, generation, val = self._seal(ctx)
-        if val is not _ABSENT:
+        if val is not ABSENT:
             return self._sealed_output(val, inp)
         output = self._run(ctx, scope, generation)
         out = to_json(output)
@@ -357,7 +358,7 @@ class _Step(Pending[Any]):
         while True:
             scope = ctx._scoped(step_scope(self.step, self.args, self.key, generation))
             val = ctx._get(sealed_key(ctx.workflow.name, ctx.key, scope), scope=scope)
-            if val is _ABSENT or val.get("status") != "voided":
+            if val is ABSENT or val.get("status") != "voided":
                 return scope, generation, val
             generation += 1
 
@@ -375,7 +376,7 @@ class _Step(Pending[Any]):
         fn = self.step
         args = [from_json(t, to_json(a)) for t, a in zip(fn.param_types, self.args, strict=False)]
         try:
-            return ctx._in_scope(scope, generation, lambda: _drive(fn._fn(ctx, *args)))
+            return ctx._in_scope(scope, generation, lambda: drive(fn._fn(ctx, *args)))
         except Suspend as e:
             if self.timeout is None:
                 raise
@@ -383,6 +384,19 @@ class _Step(Pending[Any]):
             if not ctx._timer_fired(timer, after=self.timeout):
                 raise Suspend([*e.keys, timer]) from None
             raise ChildTimeoutError(ctx.workflow.name, f"{ctx.key}/{scope}", self.timeout) from None
+
+
+def drive(coro: Coroutine[Any, Any, Any]) -> Any:
+    """Runs a body or step coroutine to completion without an event loop. Every ctx await
+    resolves synchronously, so the coroutine never yields. If it yields, it awaited
+    something other than ctx, which is a UsageError."""
+    try:
+        coro.send(None)
+    except StopIteration as stop:
+        return stop.value
+    finally:
+        coro.close()
+    raise UsageError("a body awaited something other than ctx (bodies may not do their own I/O)")
 
 
 class _All(Pending[tuple[Any, ...]]):
@@ -441,7 +455,7 @@ class _First(Pending[tuple[int, Any]]):
         while True:  # Past every seal of it an automatic undo voided.
             scope = ctx._scoped(first_scope(self.name, generation))
             val = ctx._get(sealed_key(ctx.workflow.name, ctx.key, scope), scope=scope)
-            if val is _ABSENT:
+            if val is ABSENT:
                 break
             if val.get("status") != "voided":
                 out = val.get("output") or {}
