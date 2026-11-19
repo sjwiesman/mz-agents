@@ -1,4 +1,4 @@
-"""The `ctx` API: everything a workflow body can do.
+"""`ctx`, the toolbox a workflow uses for everything it does.
 
 A body runs from the top every round, and every ctx read or await looks one key
 up in the snapshot the runtime sent with the invocation:
@@ -96,7 +96,9 @@ def _partial(model: Any, data: dict[str, Any]) -> Any:
 
 
 class Ctx:
-    """What a body can do. The runtime passes one to every body: `async def body(ctx, input)`.
+    """The toolbox a workflow uses to read data, call tools, wait, and make changes.
+
+    The runtime passes one to every body: `async def body(ctx, input)`.
 
     key       the case ID.
     now       the snapshot's time, an aware UTC datetime. Use it instead of the

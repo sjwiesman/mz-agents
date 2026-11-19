@@ -1,4 +1,5 @@
-"""Declaring workflows, views, actions and tools.
+"""The things you describe before any code runs: workflows, the data they read, the changes they make,
+and the tools they call.
 
 Everything here is declarative: building a Workflow, decorating an action or a
 tool, and declaring views runs no workflow code. An `Endpoint` collects the
@@ -69,7 +70,9 @@ def _param_types(fn: Callable) -> list[Any]:
 
 @dataclass(frozen=True, kw_only=True)
 class Retry:
-    """How a tool call or an action attempt is retried: at most `max_attempts`
+    """How many times to try again after a failure, and how long to wait in between.
+
+    How a tool call or an action attempt is retried: at most `max_attempts`
     attempts in all (1 means no retry), waiting `backoff` before the second and
     twice as long before each later one. An action reuses its idempotency key on
     every retry."""
@@ -83,7 +86,9 @@ class Retry:
 
 @dataclass(frozen=True, kw_only=True)
 class Idempotent:
-    """The action's target deduplicates requests by idempotency key for at least
+    """A promise that an action is safe to send twice, because the other side spots the repeat.
+
+    The action's target deduplicates requests by idempotency key for at least
     `ttl`, so retrying is safe.
 
     An attempt whose outcome is unknown is retried with the same key while
@@ -99,7 +104,9 @@ class Idempotent:
 
 @dataclass(frozen=True)
 class NotIdempotent:
-    """The action's target cannot deduplicate requests. The default.
+    """A warning that an action is not safe to send twice.
+
+    The action's target cannot deduplicate requests. The default.
 
     An attempt whose outcome is unknown is never retried: the effect becomes
     `unknown` and goes to an operator. A body exception that is not one of
@@ -112,7 +119,9 @@ class NotIdempotent:
 
 @dataclass(frozen=True)
 class Rate:
-    """At most `count` admissions per sliding window `per`, for `Budget(rate=...)`:
+    """A speed limit: no more than some number in each stretch of time.
+
+    At most `count` admissions per sliding window `per`, for `Budget(rate=...)`:
     `Rate(10, per=timedelta(seconds=1))`."""
 
     count: int
@@ -121,7 +130,9 @@ class Rate:
 
 @dataclass(frozen=True, kw_only=True)
 class Budget:
-    """Limits on how fast an action's effects are admitted, shared by every effect
+    """Limits on how often an action can happen, and how much it can spend.
+
+    Limits on how fast an action's effects are admitted, shared by every effect
     of the action across all cases and workflows. An effect over budget waits at
     the gate until older spend leaves the window. Nothing fails.
 
@@ -155,7 +166,9 @@ class Budget:
 
 @dataclass(frozen=True)
 class View(Generic[T]):
-    """A relation bound for point reads by key, as `view` declares it. `row` is
+    """A table a workflow can read, one row at a time.
+
+    A relation bound for point reads by key, as `view` declares it. `row` is
     the pydantic model a read returns, and its field names are the columns the
     view reads. `key=None` binds a single-row relation."""
 
@@ -193,7 +206,9 @@ def view(relation: str, *, key: str | None, row: type[T]) -> View[T]:
 
 @dataclass(frozen=True)
 class Changes:
-    """What an action changes: the `field` of the row of `view` whose key is
+    """The piece of data an action changes.
+
+    What an action changes: the `field` of the row of `view` whose key is
     the action's arg `key_arg`. Declared with `@action(changes=[...])`.
 
         Changes(payments, "order_id", "refunded_cents")
@@ -211,7 +226,9 @@ class Changes:
 
 
 class Action(Generic[A, R]):
-    """A side effect, declared with `@action(...)`. Steps declare effects of it with
+    """A change in the world, like sending money or an email.
+
+    A side effect, declared with `@action(...)`. Steps declare effects of it with
     `ctx.act`, and the body runs only after the gate admits one. `A` is the args
     type and `R` what the body returns. Calling the action runs its body
     directly, for tests."""
@@ -329,6 +346,8 @@ class Action(Generic[A, R]):
 
 
 class _ActionDecorator(Protocol):
+    """What `@action(...)` gives back. It turns a function into an Action."""
+
     @overload
     def __call__(self, fn: Callable[[A, str], Awaitable[R]], /) -> Action[A, R]: ...
     @overload
@@ -418,7 +437,9 @@ def action(
 
 
 class Tool(Generic[P, R]):
-    """An external read, declared with `@tool(...)` and called with `ctx.tool`. The
+    """A way to look something up outside the workflow, like where a package is or what a model thinks.
+
+    An external read, declared with `@tool(...)` and called with `ctx.tool`. The
     body runs in the endpoint only when the case has no recorded answer for the
     call. Calling the tool runs its body directly, for tests."""
 
@@ -462,6 +483,8 @@ class Tool(Generic[P, R]):
 
 
 class _ToolDecorator(Protocol):
+    """What `@tool(...)` gives back. It turns a function into a Tool."""
+
     @overload
     def __call__(self, fn: Callable[P, Awaitable[R]], /) -> Tool[P, R]: ...
     @overload
@@ -494,7 +517,9 @@ EffectState = Literal["admitted", "attempting", "confirmed"]
 
 @dataclass(frozen=True)
 class CommittedEffect(Generic[A]):
-    """An effect already admitted, as a revisit handler sees it. `args` are
+    """A change that already happened.
+
+    An effect already admitted, as a revisit handler sees it. `args` are
     decoded to the action's args type when the endpoint serves the action, and
     left as JSON otherwise."""
 
@@ -506,7 +531,9 @@ class CommittedEffect(Generic[A]):
 
 @dataclass(frozen=True)
 class Revisit:
-    """What a `@wf.revisit` handler receives: the case's admitted effects that no
+    """Changes that already happened, but that no case wants anymore.
+
+    What a `@wf.revisit` handler receives: the case's admitted effects that no
     live case declares or holds anymore, and whose action declares no undo."""
 
     effects: list[CommittedEffect[Any]]
@@ -516,7 +543,9 @@ Body = Callable[..., Any]
 
 
 class StepFn(Generic[R]):
-    """A step of a workflow, as `@wf.step` returns it. The body runs it with
+    """A part of a workflow that runs once and is then saved.
+
+    A step of a workflow, as `@wf.step` returns it. The body runs it with
     `await ctx.step(fn, *args)`, inline as a sealed scope of the case.
     Calling it runs it directly, for tests: `await choose(ctx, ticket)`."""
 
@@ -542,7 +571,7 @@ class StepFn(Generic[R]):
 
 
 class Workflow:
-    """A named workflow: one body, run for each of its cases.
+    """A job your code does over and over, once for each case.
 
         tickets = view("support.open_tickets", key="case_id", row=Ticket)
         wf = Workflow("refund", cases=tickets)

@@ -1,4 +1,5 @@
-"""Event sequences and checkpointed iteration replay."""
+"""Loops a workflow can run, and the list of messages sent to a case. Each turn of a loop is saved
+when it ends, so it never runs again."""
 
 from __future__ import annotations
 
@@ -35,7 +36,9 @@ S = TypeVar("S")
 
 @dataclass
 class Iteration(Generic[T, S]):
-    """One iteration of `ctx.each` or `ctx.loop`: the `item` (None in a `ctx.loop`),
+    """One turn of a loop.
+
+    One iteration of `ctx.each` or `ctx.loop`: the `item` (None in a `ctx.loop`),
     its `index`, and the `state` the previous iteration left (`init` for the
     first). Set `state` to what the next iteration should see, and in a
     `ctx.loop` call `stop()` to make this iteration the last."""
@@ -60,7 +63,9 @@ def _decode_like(example: Any, value: Any) -> Any:
 
 
 class Events(Sequence[Any]):
-    """The payloads of the events of one name sent to the case, oldest first, as
+    """The list of messages of one kind that were sent to a case.
+
+    The payloads of the events of one name sent to the case, oldest first, as
     `ctx.events` returns them. The events are read when the sequence is first
     used, as a read of the code that called `ctx.events`. `ctx.each` over it
     reads only the events its sealed iterations have not consumed."""
@@ -109,7 +114,9 @@ class Events(Sequence[Any]):
 
 
 class Each(Generic[T, S]):
-    """The loop `ctx.each` returns. Iterate it with `async for`, and read the final
+    """A loop that takes one item from a list on each turn.
+
+    The loop `ctx.each` returns. Iterate it with `async for`, and read the final
     state from `.state` after the loop."""
 
     def __init__(self, rnd: Round, name: str, items: Sequence[T], init: S) -> None:
@@ -236,7 +243,9 @@ class Each(Generic[T, S]):
 
 
 class Loop(Generic[S]):
-    """The loop `ctx.loop` returns. Iterate it with `async for`, and read the final
+    """A loop that keeps going until a turn tells it to stop.
+
+    The loop `ctx.loop` returns. Iterate it with `async for`, and read the final
     state from `.state` after the loop."""
 
     def __init__(self, rnd: Round, name: str, init: S) -> None:

@@ -1,4 +1,4 @@
-"""Running workflow bodies, tools and actions for endpoint requests.
+"""The code that runs your workflows, tools and actions when the runtime asks.
 
 `handle_invoke` is a pure function of (workflow code, invocation): the same
 request always produces the same response. `run_tool` and `run_act` run user
@@ -50,11 +50,15 @@ log = logging.getLogger(__name__)
 
 
 class NotFound(LookupError):
-    """Unknown workflow, tool or action: HTTP 404."""
+    """The request asked for something this endpoint does not have.
+
+    Unknown workflow, tool or action: HTTP 404."""
 
 
 class VersionMismatch(Exception):
-    """The request names another code version: HTTP 409."""
+    """The request was for a different version of the code.
+
+    The request names another code version: HTTP 409."""
 
 
 def _input(ctx: Ctx, wf: Workflow) -> Any:

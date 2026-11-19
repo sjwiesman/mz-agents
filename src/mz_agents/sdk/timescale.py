@@ -1,4 +1,4 @@
-"""Duration scaling, for Simulation.
+"""Makes time pass faster in tests.
 
 Every duration the SDK turns into milliseconds (settle windows, sleeps,
 timeouts, expire_after, budget windows) goes through `ms`. A Simulation compresses

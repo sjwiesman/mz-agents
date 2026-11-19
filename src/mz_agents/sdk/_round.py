@@ -1,4 +1,4 @@
-"""What one round of a body reads and declares.
+"""A record of one run of a workflow: what it looked at, and what it asked for.
 
 A body runs from the top every round. Every key it reads is looked up in the snapshot the runtime
 sent with the invocation, and recorded as a read of the scope (step or iteration) the body is in at
@@ -29,7 +29,9 @@ TIMED_OUT = object()
 
 
 class Round:
-    """The snapshot one round reads from, and what the body read and declared in it so far."""
+    """A record of one run of a workflow.
+
+    The snapshot one round reads from, and what the body read and declared in it so far."""
 
     def __init__(self, request: InvokeRequest, workflow: str) -> None:
         self.workflow = workflow

@@ -1,4 +1,4 @@
-"""Awaitable operations: resolve a snapshot value or suspend the current round."""
+"""Things a workflow waits for, like a tool's answer, a person's answer, or a timer."""
 
 from __future__ import annotations
 
@@ -82,8 +82,10 @@ class Decision:
 
 
 class Pending(Generic[T]):
-    """Something a body awaits, as `ctx.tool`, `ctx.approval`,
-    `ctx.child`, `ctx.sleep`, `ctx.first` and `ctx.act` return it. Creating one does
+    """Something a workflow waits for.
+
+    `ctx.tool`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.first` and
+    `ctx.act` return one. Creating one does
     nothing, except for `ctx.act`, which declares its effect at once. Awaiting it
     records its emission and looks its key up: it returns the value, or ends the
     round.
@@ -118,6 +120,8 @@ class Pending(Generic[T]):
 
 
 class _Call(Pending[Any]):
+    """A call to a tool, and the wait for its answer."""
+
     def __init__(
         self,
         ctx: Ctx,
@@ -153,6 +157,8 @@ class _Call(Pending[Any]):
 
 
 class _Approval(Pending[Decision]):
+    """A question for a person, and the wait for their answer."""
+
     def __init__(
         self, ctx: Ctx, name: str, show: Any, material: Sequence[str] | None, queue: str, timeout: timedelta | None
     ) -> None:
@@ -184,7 +190,9 @@ class _Approval(Pending[Decision]):
 
 
 class EffectHandle(Pending[R]):
-    """One declared effect, as `ctx.act` returns it. `effect_id`, `action` and
+    """A change the workflow asked for, like a refund.
+
+    One declared effect, as `ctx.act` returns it. `effect_id`, `action` and
     `issue` name it. Await it for what the action body returned, or leave it
     unawaited to fire and forget."""
 
@@ -223,6 +231,8 @@ class EffectHandle(Pending[R]):
 
 
 class _Sleep(Pending[None]):
+    """A wait until a set time."""
+
     def __init__(self, ctx: Ctx, name: str, until: datetime | None, duration: timedelta | None) -> None:
         super().__init__(ctx, "ctx.sleep")
         self.name, self.until, self.duration = name, until, duration
@@ -236,6 +246,8 @@ class _Sleep(Pending[None]):
 
 
 class _Until(Pending[Any]):
+    """A wait until a row of data looks the way the workflow wants."""
+
     def __init__(
         self, ctx: Ctx, view: View[Any], key: Any, predicate: Any, timeout: timedelta | None, name: str | None
     ) -> None:
@@ -259,6 +271,8 @@ class _Until(Pending[Any]):
 
 
 class _Signal(Pending[Any]):
+    """A wait for a message sent to the case."""
+
     def __init__(self, ctx: Ctx, name: str, timeout: timedelta | None) -> None:
         super().__init__(ctx, "ctx.signal")
         self.name, self.timeout = name, timeout
@@ -273,6 +287,8 @@ class _Signal(Pending[Any]):
 
 
 class _Undo(Pending[None]):
+    """A request to take back the changes this case made."""
+
     def __init__(self, ctx: Ctx) -> None:
         super().__init__(ctx, "ctx.undo")
         self._type = None
@@ -293,6 +309,8 @@ class _Undo(Pending[None]):
 
 
 class _Child(Pending[Any]):
+    """A case of another workflow that this one starts, and the wait for its result."""
+
     def __init__(
         self,
         ctx: Ctx,
@@ -340,6 +358,8 @@ class _Child(Pending[Any]):
 
 
 class _Step(Pending[Any]):
+    """A part of a workflow that is saved when it finishes, so it runs only once."""
+
     def __init__(self, ctx: Ctx, step: StepFn[Any], args: tuple[Any, ...], key: Any, timeout: timedelta | None) -> None:
         super().__init__(ctx, "ctx.step")
         self.step, self.args, self.key, self.timeout = step, args, key, timeout
@@ -405,6 +425,8 @@ def drive(coro: Coroutine[Any, Any, Any]) -> Any:
 
 
 class _All(Pending[tuple[Any, ...]]):
+    """A wait for several things at once."""
+
     def __init__(self, ctx: Ctx, items: Sequence[Pending[Any] | None]) -> None:
         super().__init__(ctx, "ctx.all")
         self.items = items
@@ -449,6 +471,8 @@ class _All(Pending[tuple[Any, ...]]):
 
 
 class _First(Pending[tuple[int, Any]]):
+    """A wait for whichever of several things happens first."""
+
     def __init__(self, ctx: Ctx, waits: Sequence[Pending[Any]], name: str) -> None:
         super().__init__(ctx, "ctx.first")
         self.waits, self.name = waits, name

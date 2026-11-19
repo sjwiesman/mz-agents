@@ -1,4 +1,4 @@
-"""Exceptions of the SDK.
+"""The errors the SDK raises, and the errors your code raises to say what went wrong.
 
 Every exception workflow code can see derives from `MzAgentsError`:
 
@@ -161,11 +161,15 @@ class OutcomeUnknownError(MzAgentsError):
 
 
 class Interrupt(BaseException):
-    """Ends a round. Never catch this in workflow code."""
+    """A signal that stops this run of the workflow early.
+
+    Ends a round. Never catch this in workflow code."""
 
 
 class NeedKeys(Interrupt):
-    """The body touched keys missing from the snapshot (status `needs`)."""
+    """The run stopped because it needs data it does not have yet.
+
+    The body touched keys missing from the snapshot (status `needs`)."""
 
     def __init__(self, keys: list[str]) -> None:
         super().__init__(f"needs {keys}")
@@ -173,7 +177,9 @@ class NeedKeys(Interrupt):
 
 
 class Suspend(Interrupt):
-    """The body waits (status `pending`). `keys` are the keys read whose values
+    """The run stopped to wait for something.
+
+    The body waits (status `pending`). `keys` are the keys read whose values
     made it wait, reported as `suspended_on`."""
 
     def __init__(self, keys: Sequence[str]) -> None:
