@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
 
 _ABSENT = object()
+# What Ctx._await_key returns when the awaited key's timeout passed first.
+TIMED_OUT = object()
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 

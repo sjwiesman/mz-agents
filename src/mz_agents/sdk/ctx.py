@@ -65,7 +65,7 @@ from mz_agents.sdk._pending import (
     _Undo,
     _Until,
 )
-from mz_agents.sdk._replay import _ABSENT, _common_scope, ms_of
+from mz_agents.sdk._replay import _ABSENT, TIMED_OUT, _common_scope, ms_of
 from mz_agents.sdk.errors import (
     EffectFailedError,
     NeedKeys,
@@ -213,26 +213,43 @@ class Ctx:
         common = _common_scope(prior.scope, scope)
         return prior if common == prior.scope else prior.model_copy(update={"scope": common})
 
-    def _race_key(self, name: str) -> str:
-        return race_key(self.workflow.name, self.key, name)
-
     def _row_keys(self, view: View[Any], key: Any, fields: Sequence[str]) -> list[str]:
         row_id = None if view.key is None else row_id_text(key)
         return [row_key(view.relation, row_id, f) for f in fields]
 
-    def _get_race(self, name: str, ref: str, timeout: timedelta) -> Any:
-        key = self._race_key(name)
-        fire_at = self._timers.get(key, self._read_at + ms(timeout))
-        return self._get(key, fire_at=fire_at, ref=ref)
+    def _fire_at(self, key: str, after: timedelta) -> int:
+        """When the timer or race `key` fires: `after` past the first round that reached it. The runtime
+        sends the instant it recorded then, so a re-run does not push the deadline back."""
+        return self._timers.get(key, self._read_at + ms(after))
 
-    def _lookup_result(self, key: str, timeout: timedelta | None, *, race: str) -> tuple[str, Any]:
-        """Read a result directly or through a deadline race, returning the key to wait on.
+    def _timer_fired(self, key: str, *, after: timedelta | None = None, at: datetime | None = None) -> bool:
+        """Whether the timer `key` fired, reading it. It fires at the aware datetime `at`, which moves
+        with the data it is computed from, or `after` past the first round that reached it."""
+        if at is not None:
+            fire_at = ms_of(at)
+        else:
+            assert after is not None
+            fire_at = self._fire_at(key, after)
+        return self._get(key, fire_at=fire_at) is not _ABSENT
 
-        The caller interprets timeouts and decides what to emit for an absent result.
-        """
+    def _await_key(self, key: str, *, timeout: timedelta | None, race: str) -> Any:
+        """The value of `key`, or TIMED_OUT once `timeout` passes first. Raises Suspend while it has
+        neither.
+
+        With a timeout, the body reads the race `race` in place of `key`: the runtime resolves it to
+        `key`'s value, or to a timeout once the deadline passes, whichever comes first, and keeps that.
+        So an answer that arrives after the deadline is ignored."""
         if timeout is None:
-            return key, self._get(key)
-        return self._race_key(race), self._get_race(race, key, timeout)
+            awaited = key
+            val = self._get(key)
+        else:
+            awaited = race_key(self.workflow.name, self.key, race)
+            val = self._get(awaited, fire_at=self._fire_at(awaited, timeout), ref=key)
+            if isinstance(val, dict) and val.get("timed_out"):
+                return TIMED_OUT
+        if val is _ABSENT:
+            raise Suspend([awaited])
+        return val
 
     def _unawaited(self) -> list[Pending[Any]]:
         return [p for p in self._pending if p._must_await and not p._awaited]
@@ -678,9 +695,9 @@ class Ctx:
             raise UsageError(
                 "ctx.keep_open runs only in a workflow body, not in a step, an iteration, a check or a handler"
             )
-        key = after_key(self.workflow.name, self.key, f"keep_open:{name}")
-        fire_at = ms_of(until) if until is not None else self._timers.get(key, self._read_at + ms(duration))
-        if self._get(key, fire_at=fire_at) is _ABSENT:
+        if not self._timer_fired(
+            after_key(self.workflow.name, self.key, f"keep_open:{name}"), after=duration, at=until
+        ):
             self._open = True
 
     def until(

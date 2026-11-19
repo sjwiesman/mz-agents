@@ -33,7 +33,7 @@ from mz_agents.protocol.models import (
     ScopeDone,
     ToolCallRequest,
 )
-from mz_agents.sdk._replay import _ABSENT, _drive, first_scope, ms_of, step_scope
+from mz_agents.sdk._replay import _ABSENT, TIMED_OUT, _drive, first_scope, step_scope
 from mz_agents.sdk.errors import (
     ChildFailedError,
     ChildInputMismatchError,
@@ -115,11 +115,6 @@ class Pending(Generic[T]):
         yield  # pragma: no cover - makes this a generator, though nothing ever yields
 
 
-def _timed_out(val: Any) -> bool:
-    """Whether a race key resolved by its deadline rather than by the awaited key."""
-    return isinstance(val, dict) and bool(val.get("timed_out"))
-
-
 class _Call(Pending[Any]):
     def __init__(
         self,
@@ -139,21 +134,16 @@ class _Call(Pending[Any]):
 
     def _resolve(self, ctx: Ctx) -> Any:
         fp = call_fingerprint(ctx.workflow.name, ctx.key, self.request, ctx._scope)
-        awaited, val = ctx._lookup_result(result_key(fp), self.timeout, race=f"call:{fp}")
-        if self.timeout is not None and _timed_out(val):
-            raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
-        if val is _ABSENT:
+        try:
+            val = ctx._await_key(result_key(fp), timeout=self.timeout, race=f"call:{fp}")
+        except Suspend:
             # Only an unanswered call is emitted: an answered one is already in the ledger.
             ctx._calls.setdefault(
-                fp,
-                Call(
-                    fingerprint=fp,
-                    kind=self.request.kind,
-                    request=self.request,
-                    scope=ctx._scope,
-                ),
+                fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request, scope=ctx._scope)
             )
-            raise Suspend([awaited])
+            raise
+        if val is TIMED_OUT:
+            raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
         if val.get("error") is not None:
             raise self.error(val["error"])
         return from_json(self.output, val.get("result"))
@@ -179,11 +169,9 @@ class _Approval(Pending[Decision]):
         ctx._approvals[(ctx._scope, self.name)] = Approval(
             fingerprint=fp, name=self.name, queue=self.queue, show=show, material=material, scope=ctx._scope
         )
-        awaited, val = ctx._lookup_result(result_key(fp), self.timeout, race=ctx._scoped(self.name))
-        if self.timeout is not None and _timed_out(val):
+        val = ctx._await_key(result_key(fp), timeout=self.timeout, race=ctx._scoped(self.name))
+        if val is TIMED_OUT:
             return Decision(outcome="timed_out")
-        if val is _ABSENT:
-            raise Suspend([awaited])
         r = val.get("result") or {}
         outcome: Any = r.get("outcome")  # One of ApprovalOutcome, written by the runtime.
         return Decision(outcome=outcome, note=r.get("note"), approver=r.get("approver"), edited=r.get("edited"))
@@ -206,14 +194,11 @@ class EffectHandle(Pending[R]):
 
     def _resolve(self, ctx: Ctx) -> R:
         eid = self.effect_id
-        key = outcome_key(eid)
-        awaited, val = ctx._lookup_result(key, self.timeout, race=confirm_race_name(eid))
-        if self.timeout is not None and _timed_out(val):
+        val = ctx._await_key(outcome_key(eid), timeout=self.timeout, race=confirm_race_name(eid))
+        if val is TIMED_OUT:
             raise EffectTimeoutError(
                 eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}", issue=self.issue
             )
-        if val is _ABSENT:
-            raise Suspend([awaited])
         state = val.get("state")
         if state == "confirmed":
             return from_json(self.result_type, val.get("result"))
@@ -238,12 +223,7 @@ class _Sleep(Pending[None]):
 
     def _resolve(self, ctx: Ctx) -> None:
         key = after_key(ctx.workflow.name, ctx.key, ctx._scoped(self.name))
-        if self.until is not None:
-            fire_at = ms_of(self.until)
-        else:
-            assert self.duration is not None
-            fire_at = ctx._timers.get(key, ctx._read_at + ms(self.duration))
-        if ctx._get(key, fire_at=fire_at) is _ABSENT:
+        if not ctx._timer_fired(key, after=self.duration, at=self.until):
             raise Suspend([key])
 
 
@@ -264,7 +244,7 @@ class _Until(Pending[Any]):
         if self.timeout is None:
             raise Suspend(rows)
         key = after_key(ctx.workflow.name, ctx.key, ctx._scoped(f"until:{self.name}"))
-        if ctx._get(key, fire_at=ctx._timers.get(key, ctx._read_at + ms(self.timeout))) is _ABSENT:
+        if not ctx._timer_fired(key, after=self.timeout):
             raise Suspend([key, *rows])
         return None
 
@@ -276,11 +256,9 @@ class _Signal(Pending[Any]):
 
     def _resolve(self, ctx: Ctx) -> Any:
         key = events_key(ctx.workflow.name, ctx.key, self.name)
-        awaited, val = ctx._lookup_result(key, self.timeout, race=ctx._scoped(f"signal:{self.name}"))
-        if self.timeout is not None and _timed_out(val):
+        val = ctx._await_key(key, timeout=self.timeout, race=ctx._scoped(f"signal:{self.name}"))
+        if val is TIMED_OUT:
             raise SignalTimeoutError(self.name, self.timeout)
-        if val is _ABSENT:
-            raise Suspend([awaited])
         return val[0]
 
 
@@ -339,11 +317,9 @@ class _Child(Pending[Any]):
                 child = child.model_copy(update={"retain_ms": kept})
         ctx._children[(wf, case_id)] = child
         key = child_result_key(wf, case_id)
-        awaited, val = ctx._lookup_result(key, self.timeout, race=ctx._scoped(child_race_name(wf, case_id)))
-        if self.timeout is not None and _timed_out(val):
+        val = ctx._await_key(key, timeout=self.timeout, race=ctx._scoped(child_race_name(wf, case_id)))
+        if val is TIMED_OUT:
             raise ChildTimeoutError(wf, case_id, self.timeout)
-        if val is _ABSENT:
-            raise Suspend([awaited])
         if val.get("input") != inp:
             raise ChildInputMismatchError(self.workflow, self.case_id, inp, val.get("input"))
         if val.get("status") == "failed":
@@ -404,8 +380,7 @@ class _Step(Pending[Any]):
             if self.timeout is None:
                 raise
             timer = after_key(ctx.workflow.name, ctx.key, f"{scope}/timeout")
-            fired = ctx._get(timer, fire_at=ctx._timers.get(timer, ctx._read_at + ms(self.timeout)))
-            if fired is _ABSENT:
+            if not ctx._timer_fired(timer, after=self.timeout):
                 raise Suspend([*e.keys, timer]) from None
             raise ChildTimeoutError(ctx.workflow.name, f"{ctx.key}/{scope}", self.timeout) from None
 
