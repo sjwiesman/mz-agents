@@ -8,7 +8,8 @@ run's emission. `Ctx` is the public face of a Round. `_pending` and `_loops` rea
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -31,7 +32,8 @@ class Round:
     """The snapshot one round reads from, and what the body read and declared in it so far."""
 
     def __init__(self, request: InvokeRequest, workflow: str) -> None:
-        self.workflow, self.case_id = workflow, request.case_id
+        self.workflow = workflow
+        self.case_id = request.case_id
         # The snapshot. A key in neither `_values` nor `_absent` is unknown: reading it ends the
         # round with NeedKeys, and the runtime runs it again with the key.
         self.read_at = request.read_at
@@ -147,16 +149,18 @@ class Round:
     def enter(self, scope: str, generation: int) -> None:
         """Runs what follows in `scope`, a step or iteration reached at `generation`, until `leave`."""
         self._stack.append((self.scope, self.generation))
-        self.scope, self.generation = scope, self.generation + generation
+        self.scope = scope
+        self.generation += generation
 
     def leave(self) -> None:
         self.scope, self.generation = self._stack.pop()
 
-    def in_scope(self, scope: str, generation: int, run: Callable[[], Any]) -> Any:
-        """Runs `run()` in `scope`, a step reached at `generation`, and returns what it returns."""
+    @contextmanager
+    def in_scope(self, scope: str, generation: int) -> Iterator[None]:
+        """Runs the block in `scope`, a step reached at `generation`."""
         self.enter(scope, generation)
         try:
-            return run()
+            yield
         finally:
             self.leave()
 
@@ -167,9 +171,9 @@ class Round:
         generation = 0
         while True:
             scope = scope_of(generation)
-            val = self.get(sealed_key(self.workflow, self.case_id, scope), scope=scope)
-            if val is ABSENT or val.get("status") != "voided":
-                return scope, generation, val
+            seal = self.get(sealed_key(self.workflow, self.case_id, scope), scope=scope)
+            if seal is ABSENT or seal.get("status") != "voided":
+                return scope, generation, seal
             generation += 1
 
     @staticmethod

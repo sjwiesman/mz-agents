@@ -135,13 +135,15 @@ class _Call(Pending[Any]):
         self.timeout = timeout
 
     def _resolve(self) -> Any:
-        ctx, r = self._ctx, self._round
-        fp = call_fingerprint(ctx.workflow.name, ctx.key, self.request, r.scope)
+        ctx, rnd = self._ctx, self._round
+        fp = call_fingerprint(ctx.workflow.name, ctx.key, self.request, rnd.scope)
         try:
-            val = r.await_key(result_key(fp), timeout=self.timeout, race=f"call:{fp}")
+            val = rnd.await_key(result_key(fp), timeout=self.timeout, race=f"call:{fp}")
         except Suspend:
             # Only an unanswered call is emitted: an answered one is already in the ledger.
-            r.calls.setdefault(fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request, scope=r.scope))
+            rnd.calls.setdefault(
+                fp, Call(fingerprint=fp, kind=self.request.kind, request=self.request, scope=rnd.scope)
+            )
             raise
         if val is TIMED_OUT:
             raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
@@ -159,24 +161,26 @@ class _Approval(Pending[Decision]):
         self._type = Decision
 
     def _resolve(self) -> Decision:
-        ctx, r = self._ctx, self._round
+        ctx, rnd = self._ctx, self._round
         show = to_identity_json(self.show)
         material = material_of(show, self.material)
-        fp = approval_fingerprint(ctx.workflow.name, ctx.key, self.name, material, r.scope)
-        prior = r.approvals.get((r.scope, self.name))
+        fp = approval_fingerprint(ctx.workflow.name, ctx.key, self.name, material, rnd.scope)
+        prior = rnd.approvals.get((rnd.scope, self.name))
         if prior is not None and prior.fingerprint != fp:
             raise UsageError(
                 f"approval {self.name!r} asked twice in one run with different material; use distinct names"
             )
-        r.approvals[(r.scope, self.name)] = Approval(
-            fingerprint=fp, name=self.name, queue=self.queue, show=show, material=material, scope=r.scope
+        rnd.approvals[(rnd.scope, self.name)] = Approval(
+            fingerprint=fp, name=self.name, queue=self.queue, show=show, material=material, scope=rnd.scope
         )
-        val = r.await_key(result_key(fp), timeout=self.timeout, race=r.scoped(self.name))
+        val = rnd.await_key(result_key(fp), timeout=self.timeout, race=rnd.scoped(self.name))
         if val is TIMED_OUT:
             return Decision(outcome="timed_out")
-        r = val.get("result") or {}
-        outcome: Any = r.get("outcome")  # One of ApprovalOutcome, written by the runtime.
-        return Decision(outcome=outcome, note=r.get("note"), approver=r.get("approver"), edited=r.get("edited"))
+        answer = val.get("result") or {}
+        outcome: Any = answer.get("outcome")  # One of ApprovalOutcome, written by the runtime.
+        return Decision(
+            outcome=outcome, note=answer.get("note"), approver=answer.get("approver"), edited=answer.get("edited")
+        )
 
 
 class EffectHandle(Pending[R]):
@@ -195,9 +199,9 @@ class EffectHandle(Pending[R]):
         self._type = result_type
 
     def _resolve(self) -> R:
-        r = self._round
+        rnd = self._round
         eid = self.effect_id
-        val = r.await_key(outcome_key(eid), timeout=self.timeout, race=confirm_race_name(eid))
+        val = rnd.await_key(outcome_key(eid), timeout=self.timeout, race=confirm_race_name(eid))
         if val is TIMED_OUT:
             raise EffectTimeoutError(
                 eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}", issue=self.issue
@@ -225,9 +229,9 @@ class _Sleep(Pending[None]):
         self._type = None
 
     def _resolve(self) -> None:
-        ctx, r = self._ctx, self._round
-        key = after_key(ctx.workflow.name, ctx.key, r.scoped(self.name))
-        if not r.timer_fired(key, after=self.duration, at=self.until):
+        ctx, rnd = self._ctx, self._round
+        key = after_key(ctx.workflow.name, ctx.key, rnd.scoped(self.name))
+        if not rnd.timer_fired(key, after=self.duration, at=self.until):
             raise Suspend([key])
 
 
@@ -241,15 +245,15 @@ class _Until(Pending[Any]):
         self.name = name if name is not None else f"{view.relation}:{row_id_text(key)}"
 
     def _resolve(self) -> Any:
-        ctx, r = self._ctx, self._round
+        ctx, rnd = self._ctx, self._round
         row = ctx.read(self.view, self.key)
         if row is not None and self.predicate(row):
             return row
         rows = ctx._row_keys(self.view, self.key, self.view.columns)
         if self.timeout is None:
             raise Suspend(rows)
-        key = after_key(ctx.workflow.name, ctx.key, r.scoped(f"until:{self.name}"))
-        if not r.timer_fired(key, after=self.timeout):
+        key = after_key(ctx.workflow.name, ctx.key, rnd.scoped(f"until:{self.name}"))
+        if not rnd.timer_fired(key, after=self.timeout):
             raise Suspend([key, *rows])
         return None
 
@@ -260,9 +264,9 @@ class _Signal(Pending[Any]):
         self.name, self.timeout = name, timeout
 
     def _resolve(self) -> Any:
-        ctx, r = self._ctx, self._round
+        ctx, rnd = self._ctx, self._round
         key = events_key(ctx.workflow.name, ctx.key, self.name)
-        val = r.await_key(key, timeout=self.timeout, race=r.scoped(f"signal:{self.name}"))
+        val = rnd.await_key(key, timeout=self.timeout, race=rnd.scoped(f"signal:{self.name}"))
         if val is TIMED_OUT:
             raise SignalTimeoutError(self.name, self.timeout)
         return val[0]
@@ -274,8 +278,8 @@ class _Undo(Pending[None]):
         self._type = None
 
     def _resolve(self) -> None:
-        ctx, r = self._ctx, self._round
-        val = r.get(undoable_key(ctx.workflow.name, ctx.key))
+        ctx, rnd = self._ctx, self._round
+        val = rnd.get(undoable_key(ctx.workflow.name, ctx.key))
         for e in [] if val is ABSENT else val:  # Newest confirmed first.
             action = ctx._actions.get(e["action"])
             if action is None or action.undo is None:
@@ -307,25 +311,25 @@ class _Child(Pending[Any]):
     def _resolve(self) -> Any:
         """Declares the child with its input, and returns what it returned. Declared twice in one run,
         the child keeps the longer retention, and no expiry when either has none."""
-        ctx, r = self._ctx, self._round
+        ctx, rnd = self._ctx, self._round
         wf, case_id = self.workflow, self.case_id
         if wf not in ctx._allowed_children:
             raise UsageError(f"{ctx.workflow.name} may not start {wf}; add it to Workflow(children=...)")
         inp = to_json(self.input)
         retain_ms = None if self.retain is None else ms(self.retain)
-        prior = r.children.get((wf, case_id))
+        prior = rnd.children.get((wf, case_id))
         if prior is None:
-            child = Child(workflow=wf, case_id=case_id, input=inp, retain_ms=retain_ms, scope=r.scope)
+            child = Child(workflow=wf, case_id=case_id, input=inp, retain_ms=retain_ms, scope=rnd.scope)
         elif prior.input != inp:
             raise UsageError(f"child {wf}/{case_id} started twice with different input")
         else:
-            child = r.tagged(prior, r.scope)
+            child = rnd.tagged(prior, rnd.scope)
             kept = None if prior.retain_ms is None or retain_ms is None else max(prior.retain_ms, retain_ms)
             if kept != child.retain_ms:
                 child = child.model_copy(update={"retain_ms": kept})
-        r.children[(wf, case_id)] = child
+        rnd.children[(wf, case_id)] = child
         key = child_result_key(wf, case_id)
-        val = r.await_key(key, timeout=self.timeout, race=r.scoped(child_race_name(wf, case_id)))
+        val = rnd.await_key(key, timeout=self.timeout, race=rnd.scoped(child_race_name(wf, case_id)))
         if val is TIMED_OUT:
             raise ChildTimeoutError(wf, case_id, self.timeout)
         if val.get("input") != inp:
@@ -345,19 +349,19 @@ class _Step(Pending[Any]):
         return self.step.result_type
 
     def _resolve(self) -> Any:
-        ctx, r = self._ctx, self._round
+        ctx, rnd = self._ctx, self._round
         fn = self.step
         if fn.workflow is not ctx.workflow.origin:
             raise UsageError(f"{fn!r} is a step of {fn.workflow.name}, not of {ctx.workflow.origin.name}")
         if len(self.args) != len(fn.param_types):
             raise UsageError(f"{fn!r} takes {len(fn.param_types)} args, not {len(self.args)}")
         inp = {"args": to_identity_json(list(self.args))}
-        scope, generation, val = r.live_seal(lambda g: r.scoped(step_scope(fn, self.args, self.key, g)))
+        scope, generation, val = rnd.live_seal(lambda g: rnd.scoped(step_scope(fn, self.args, self.key, g)))
         if val is not ABSENT:
             return self._sealed_output(val, inp)
         output = self._run(scope, generation)
         out = to_json(output)
-        r.scopes_done[scope] = ScopeDone(scope=scope, output=out, input=inp)
+        rnd.scopes_done[scope] = ScopeDone(scope=scope, output=out, input=inp)
         return from_json(fn.result_type, out)
 
     def _sealed_output(self, val: Any, inp: dict[str, Any]) -> Any:
@@ -373,15 +377,16 @@ class _Step(Pending[Any]):
     def _run(self, scope: str, generation: int) -> Any:
         """Runs the step's body in its scope. With a timeout, a step that still waits once the deadline
         passed raises ChildTimeoutError."""
-        ctx, r, fn = self._ctx, self._round, self.step
+        ctx, rnd, fn = self._ctx, self._round, self.step
         args = [from_json(t, to_json(a)) for t, a in zip(fn.param_types, self.args, strict=False)]
         try:
-            return r.in_scope(scope, generation, lambda: drive(fn._fn(ctx, *args)))
+            with rnd.in_scope(scope, generation):
+                return drive(fn._fn(ctx, *args))
         except Suspend as e:
             if self.timeout is None:
                 raise
             timer = after_key(ctx.workflow.name, ctx.key, f"{scope}/timeout")
-            if not r.timer_fired(timer, after=self.timeout):
+            if not rnd.timer_fired(timer, after=self.timeout):
                 raise Suspend([*e.keys, timer]) from None
             raise ChildTimeoutError(ctx.workflow.name, f"{ctx.key}/{scope}", self.timeout) from None
 
@@ -451,8 +456,8 @@ class _First(Pending[tuple[int, Any]]):
             wait._awaited = True  # Awaited through this.
 
     def _resolve(self) -> tuple[int, Any]:
-        r = self._round
-        scope, generation, val = r.live_seal(lambda g: r.scoped(first_scope(self.name, g)))
+        rnd = self._round
+        scope, generation, val = rnd.live_seal(lambda g: rnd.scoped(first_scope(self.name, g)))
         if val is not ABSENT:
             out = val.get("output") or {}
             index = out.get("index")
@@ -462,15 +467,16 @@ class _First(Pending[tuple[int, Any]]):
                     f"passes {len(self.waits)} waits"
                 )
             return index, from_json(self.waits[index]._type, out.get("value"))
-        if scope in r.firsts:
+        if scope in rnd.firsts:
             raise UsageError(f"ctx.first(name={self.name!r}) reached twice in one run; give each its own name")
-        r.firsts.add(scope)
-        return r.in_scope(scope, generation, lambda: self._race(scope))
+        rnd.firsts.add(scope)
+        with rnd.in_scope(scope, generation):
+            return self._race(scope)
 
     def _race(self, scope: str) -> tuple[int, Any]:
         """The earliest wait in argument order that resolves wins. A wait whose keys this round does not
         know yet comes before every later one, so the round learns them first."""
-        r = self._round
+        rnd = self._round
         missing: list[str] = []
         waiting: list[str] = []
         for index, wait in enumerate(self.waits):
@@ -488,7 +494,7 @@ class _First(Pending[tuple[int, Any]]):
                 raise
             if missing:
                 break
-            r.scopes_done[scope] = ScopeDone(scope=scope, output={"index": index, "value": to_json(value)})
+            rnd.scopes_done[scope] = ScopeDone(scope=scope, output={"index": index, "value": to_json(value)})
             return index, value
         if missing:
             raise NeedKeys(missing)
