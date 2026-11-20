@@ -42,3 +42,21 @@ def test_a_pinned_read_keeps_its_snapshot_through_writes_and_trims(monkeypatch: 
             server.stop()
 
     asyncio.run(run())
+
+
+def test_a_large_write_split_into_frames_lands_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_module, "FRAME_ROWS", 3)
+
+    async def run() -> None:
+        server = DdirServer()
+        try:
+            e = Engine(server.port)
+            await e.start({})
+            await e.write([("world", (k,), (k * 10,), 1) for k in range(1, 11)])
+            assert await e.read(list(range(1, 11)), e.frontier) == [k * 10 for k in range(1, 11)]
+            assert e.ticks == 2, "one tick for the start, one for the write"
+            await e.close()
+        finally:
+            server.stop()
+
+    asyncio.run(run())

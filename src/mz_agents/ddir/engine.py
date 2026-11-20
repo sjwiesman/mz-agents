@@ -40,6 +40,7 @@ from mz_agents.ddir.server import Connection
 log = logging.getLogger("mz_agents.ddir")
 
 PROGRAM = "e"
+FRAME_ROWS = 250_000  # Rows per frame at most, which keeps a frame well under the server's feed limit.
 PRUNE_EVERY = 64  # Ticks between prunings of `current`'s history, and between trims of the outputs.
 CASE_SCOPE = ""  # The scope of a case seal.
 SUPERSEDED = {"state": "superseded", "result": None, "error": None}
@@ -244,8 +245,10 @@ class Engine:
             diffs.append(diff)
         group: list[str | bytes] = []
         for name, (keys, vals, diffs) in by_input.items():
-            payload = frames.encode(self.shapes[name], keys, vals, diffs)
-            group.append(f"feed {PROGRAM} {name} time={self.epoch} frame {len(payload)}\n".encode() + payload)
+            for i in range(0, len(diffs), FRAME_ROWS):
+                part = slice(i, i + FRAME_ROWS)
+                payload = frames.encode(self.shapes[name], keys[part], vals[part], diffs[part])
+                group.append(f"feed {PROGRAM} {name} time={self.epoch} frame {len(payload)}\n".encode() + payload)
         reached = self.epoch + n
         group += [f"seal {PROGRAM} {name} {reached}" for name in self.inputs]
         group.append("spin")

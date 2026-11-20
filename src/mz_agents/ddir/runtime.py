@@ -50,7 +50,6 @@ from mz_agents.runtime.watch import WorkQueue
 
 log = logging.getLogger("mz_agents.ddir")
 
-REPLAY_CHUNK = 20_000  # Rows per feed when restoring a log.
 FRESH_MS = 10  # How far `now` may trail the wall clock when an invocation fixes its `read_at`.
 
 
@@ -487,8 +486,7 @@ class DdirRuntime:
         wal = None if cfg.wal is None else Wal(cfg.wal, sync=cfg.wal_sync)
         if wal is not None:
             restored = store.replay(wal.read())
-            for i in range(0, len(restored), REPLAY_CHUNK):
-                await engine.write(restored[i : i + REPLAY_CHUNK])
+            await engine.write(restored)  # One tick: each row carries its logical times in its columns.
             store.wal = wal
             engine.before_send = wal.commit
             log.info("replayed %d engine rows from %s", len(restored), cfg.wal)
