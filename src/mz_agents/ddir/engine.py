@@ -11,12 +11,13 @@ round trip after it is made. With nothing written, no tick is sent until the ear
 reports (`next_deadline`) or a `sync`. A deadline `t` is delayed to the first epoch at or after it, so a
 row with `mz_now() >= t` appears with the first snapshot whose time is at least `t`.
 
-Reads. Each output the runtime reads is followed with `tail` into a `Mirror`, which applies the changes
-before an epoch once a tick closes it, so a mirror is always a consistent snapshot as of `frontier - 1`.
-A `spin` returns after every tail has sent the changes before the frontier it waited for, so on the one
-connection a tail's rows arrive before the answer of the tick that closed their epoch.
-`CurrentMirror` keeps recent history of `current`, so an invocation reads every key at one snapshot
-however many rounds it takes, as a held read transaction does.
+Reads. Each output the runtime dispatches work from is followed with `tail` into a `Mirror`, which applies
+the changes before an epoch once a tick closes it, so a mirror is always a consistent snapshot as of
+`frontier - 1`. A `spin` returns after every tail has sent the changes before the frontier it waited for,
+so on the one connection a tail's rows arrive before the answer of the tick that closed their epoch.
+Values of `current` are not mirrored: `read` peeks the server for each key as of a pinned epoch, so an
+invocation reads every key at one snapshot however many rounds it takes, as a held read transaction does.
+A pin holds the server's history: no output is trimmed past the oldest pinned epoch.
 """
 
 from __future__ import annotations
@@ -110,92 +111,6 @@ class Mirror:
         return list(self.rows)
 
 
-class CurrentMirror:
-    """`current` with recent history: each key's values by the epoch they changed at, so `get` reads a key as
-    of any pinned frontier. History older than every pin, and older than `keep` epochs, is dropped."""
-
-    def __init__(self, keep: int = 4096) -> None:
-        self.frontier = 0
-        self.keep = keep
-        self.changed = asyncio.Event()
-        self.ready = asyncio.Event()
-        self._history: dict[int, list[tuple[int, int]]] = {}  # key -> [(epoch, value or NULL)], oldest first
-        self._values: dict[int, Counter[int]] = defaultdict(Counter)  # key -> values present now
-        self._pending: list[tuple[int, int, int, int]] = []
-        self._pins: Counter[int] = Counter()
-        self._prunable: set[int] = set()  # Keys with history older than their present value, or absent now.
-        self._advances = 0
-
-    def _add(self, key: Any, val: Any, at: int, diff: int) -> None:
-        self._pending.append((at, diff, key[0], val[0]))
-
-    def _advance(self, frontier: int) -> None:
-        due = sorted((p for p in self._pending if p[0] < frontier), key=lambda p: p[0])
-        self._pending = [p for p in self._pending if p[0] >= frontier]
-        touched: dict[int, int] = {}
-        for at, diff, key, val in due:
-            vals = self._values[key]
-            vals[val] += diff
-            if vals[val] == 0:
-                del vals[val]
-            touched[key] = at
-        for key, at in touched.items():
-            vals = self._values.get(key)
-            now = min(vals) if vals else NULL
-            if not vals:
-                self._values.pop(key, None)
-            hist = self._history.setdefault(key, [])
-            if hist and hist[-1][0] == at:
-                hist[-1] = (at, now)
-            else:
-                hist.append((at, now))
-            if len(hist) > 1 or now == NULL:
-                self._prunable.add(key)
-        self.frontier = frontier
-        self._advances += 1
-        if self._advances % PRUNE_EVERY == 0:
-            self._prune()
-        self.ready.set()
-        self.changed.set()
-
-    def _prune(self) -> None:
-        floor = min([*self._pins, self.frontier - self.keep])
-        for key in list(self._prunable):
-            hist = self._history.get(key)
-            if hist is None:
-                self._prunable.discard(key)
-                continue
-            i = 0
-            while i + 1 < len(hist) and hist[i + 1][0] < floor:
-                i += 1
-            if i:
-                del hist[:i]
-            if len(hist) == 1 and hist[0][1] == NULL and hist[0][0] < floor:
-                del self._history[key]
-                self._prunable.discard(key)
-            elif len(hist) == 1 and hist[0][1] != NULL:
-                self._prunable.discard(key)
-
-    def pin(self) -> int:
-        """Pins the current frontier, so `get` at it keeps working until `unpin`."""
-        self._pins[self.frontier] += 1
-        return self.frontier
-
-    def unpin(self, frontier: int) -> None:
-        self._pins[frontier] -= 1
-        if self._pins[frontier] <= 0:
-            del self._pins[frontier]
-
-    def get(self, key: int, frontier: int) -> int:
-        """The value of `key` as of `frontier - 1`, or NULL when absent."""
-        found = NULL
-        for at, val in self._history.get(key, ()):
-            if at >= frontier:
-                break
-            found = val
-        return found
-
-
 class Engine:
     """The engine program on one `ddir_server`. Start it with `start`, inside the event loop that uses it."""
 
@@ -206,7 +121,9 @@ class Engine:
         self.conn: Connection | None = None
         self.epoch = 0  # The open epoch: every write lands in it.
         self.origin = 0  # The logical time of epoch 0, in ms.
-        self.current = CurrentMirror()
+        self._frontier = 0  # Every epoch before it is closed.
+        self._pins: Counter[int] = Counter()  # Pinned frontiers, which hold the server's history.
+        self.peeks = 0  # Keys read from the server.
         self.mirrors: dict[str, Mirror] = {}
         self.deadlines = Mirror("next_deadline", lambda key, val: val)  # The program's earliest pending deadline.
         self._waiting: list[tuple[list, asyncio.Future]] = []  # Writes for the next tick, with their futures.
@@ -235,7 +152,6 @@ class Engine:
         await self.conn.command(f"load {PROGRAM} begin", text.split("\n"), f"{PROGRAM} end-load")
         for name, decode in decoders.items():
             self.mirrors[name] = Mirror(name, decode, (indexes or {}).get(name))
-        await self.conn.tail(f"{PROGRAM}::current", self._receiver(self.current))
         await self.conn.tail(f"{PROGRAM}::next_deadline", self._receiver(self.deadlines))
         for name, mirror in self.mirrors.items():
             await self.conn.tail(f"{PROGRAM}::{name}", self._receiver(mirror))
@@ -243,7 +159,7 @@ class Engine:
         await self._tick(1, [])
         self._committer = asyncio.create_task(self._commit(), name="ddir:committer")
 
-    def _receiver(self, mirror: Mirror | CurrentMirror) -> Callable[[str, bytes], None]:
+    def _receiver(self, mirror: Mirror) -> Callable[[str, bytes], None]:
         def receive(kind: str, payload: bytes) -> None:
             if kind == "data":
                 for key, val, at, diff in frames.decode(payload):
@@ -272,7 +188,7 @@ class Engine:
     @property
     def frontier(self) -> int:
         """Every epoch before it is closed."""
-        return self.current.frontier
+        return self._frontier
 
     def now(self) -> int:
         """The logical time of the newest closed epoch, in ms: what `mz_now()` reads."""
@@ -281,6 +197,37 @@ class Engine:
     def write_time(self) -> int:
         """The logical time a write sent now is stamped with."""
         return self.ms(self.epoch)
+
+    # Reads.
+
+    def pin(self) -> int:
+        """Pins the frontier, so `read` at it keeps working until `unpin`, and returns it."""
+        self._pins[self._frontier] += 1
+        return self._frontier
+
+    def unpin(self, frontier: int) -> None:
+        self._pins[frontier] -= 1
+        if self._pins[frontier] <= 0:
+            del self._pins[frontier]
+
+    async def read(self, keys: list[int], frontier: int) -> list[int]:
+        """The values of `current`'s `keys` as of `frontier - 1`, a pinned frontier, each NULL when absent. The
+        peeks are sent together and answered in order."""
+        assert self.conn is not None
+        futs = [self.conn.send(f"peek {PROGRAM}::current {key} as-of {frontier - 1} as corgi") for key in keys]
+        self.peeks += len(keys)
+        out = []
+        for fut in futs:
+            _, replies = await fut
+            values = [
+                val[0]
+                for kind, payload in replies
+                if kind == "data"
+                for _, val, _, diff in frames.decode(payload)
+                if diff > 0
+            ]
+            out.append(min(values) if values else NULL)
+        return out
 
     def next_deadline(self) -> int | None:
         """The earliest epoch at which a delayed row of the program is still to appear, or None."""
@@ -304,8 +251,9 @@ class Engine:
         group.append("spin")
         self.ticks += 1
         if self.ticks % PRUNE_EVERY == 0:
-            # Older snapshots are released; a peek reads the newest closed epoch, `reached - 1`.
-            group += [f"trim {PROGRAM}::{name} {reached - 1}" for name in self.outputs]
+            # Snapshots before the oldest pinned one, and before the newest closed epoch, are released.
+            floor = min([*self._pins, reached]) - 1
+            group += [f"trim {PROGRAM}::{name} {floor}" for name in self.outputs]
         if rows and self.before_send is not None:
             self.before_send()
         sent = time.perf_counter()
@@ -313,7 +261,7 @@ class Engine:
         self.epoch = reached
         self.ticked_epochs += n
         self.tick_seconds += time.perf_counter() - sent
-        self.current._advance(reached)
+        self._frontier = reached
         self.deadlines._advance(reached)
         for m in self.mirrors.values():
             m._advance(reached)

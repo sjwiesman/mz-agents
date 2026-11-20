@@ -76,24 +76,25 @@ class Invoker:
                 return
             await self.run(workflow, case_id, reason)
 
-    def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
+    async def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
         """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`.
         `current` holds an `events_since:` key only once a run read it, so one it lacks is sliced from its
         `events:` key, as `current` will hold it."""
         names = self.engine.names
-        for k in keys:
-            if k in snapshot:
-                continue
-            v = self.engine.current.get(names.name(k), frontier)
+        wanted = list(dict.fromkeys(k for k in keys if k not in snapshot))
+        sliced = []
+        for k, v in zip(wanted, await self.engine.read([names.name(k) for k in wanted], frontier), strict=True):
             if v != NULL:
                 snapshot[k] = names.wire(v)
             elif k.startswith("events_since:"):
-                source, start = events_since_source(k)
-                events = self.engine.current.get(names.name(source), frontier)
-                rest = [] if events == NULL else wire.loads(names.wire(events))[start:]
-                snapshot[k] = wire.dumps(rest) if rest else None
+                sliced.append(k)
             else:
                 snapshot[k] = None
+        sources = [events_since_source(k) for k in sliced]
+        found = await self.engine.read([names.name(source) for source, _ in sources], frontier)
+        for k, (_, start), events in zip(sliced, sources, found, strict=True):
+            rest = [] if events == NULL else wire.loads(names.wire(events))[start:]
+            snapshot[k] = wire.dumps(rest) if rest else None
 
     async def run(self, workflow: str, case_id: str, reason: str) -> InvokeResponse:
         """Runs the case to a recorded run and returns the run's response. Raises ProtocolViolation when the
@@ -105,16 +106,15 @@ class Invoker:
         prev_reads = [r["key"] for r in prev.reads] if prev else []
         prev_ready = {e["effect_id"]: e["ready_at"] for e in prev.effects} if prev else {}
         timers = self.store.timers(workflow, case_id)
-        current = self.engine.current
         # After a quiet stretch no tick has moved `now`; `read_at`, and every `ready_at` set from it, must
         # not lag the wall clock.
         await self.engine.fresh(FRESH_MS)
-        frontier = current.pin()
+        frontier = self.engine.pin()
         try:
             read_at = self.engine.ms(frontier - 1)
             snapshot: dict[str, str | None] = {}
             keys = input_keys(wf, case_id)
-            self._read(snapshot, frontier, [*keys, *prev_reads])
+            await self._read(snapshot, frontier, [*keys, *prev_reads])
             invocation_id = str(uuid.uuid4())
             rnd = 0
             while True:
@@ -143,9 +143,9 @@ class Invoker:
                     raise RuntimeError(f"{workflow}/{case_id}: a round learned no new key")
                 if len(snapshot) + len(fresh) > self.max_keys:
                     raise RuntimeError(f"{workflow}/{case_id}: read more than {self.max_keys} keys")
-                self._read(snapshot, frontier, fresh)
+                await self._read(snapshot, frontier, fresh)
         finally:
-            current.unpin(frontier)
+            self.engine.unpin(frontier)
         problems = verify_invoke(endpoint.manifest, req, res)
         if problems:
             raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
