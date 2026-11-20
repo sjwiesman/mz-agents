@@ -5,7 +5,8 @@ Every command is one line, or a `begin` ... `end` body, prefixed with a request 
 `<id> data <row> time=<epoch>` for every change. The server orders every command of a connection, and a
 `spin` does not answer until every tail on it has sent the changes before the frontier its program's
 inputs are sealed to, so on one connection a tail's rows arrive before the `ok` of the spin that follows
-the seals closing their epoch.
+the seals closing their epoch. The commands between `<id> open` and `<id> shut` run as one group, back to
+back, and only the group is answered.
 
 The binary is `$MZ_AGENTS_DDIR_SERVER`, built from differential dataflow's `master-next` branch
 (`cargo build --release -p ddir-server`; see `scripts/build_ddir.sh`).
@@ -138,6 +139,22 @@ class Connection:
         if body is not None:
             text += "".join(f"{b}\n" for b in body) + f"{end}\n"
         self._writer.write(text.encode())
+        return p.done
+
+    def send_group(self, commands: list[tuple[str, list[str] | None, str | None]]) -> asyncio.Future:
+        """Writes `commands`, each a line with its body lines and end line when it has a body, as one group
+        between `open` and `shut`, and returns a future of the group's one answer, as `send` does. The server
+        runs them back to back, and their own request IDs would get no answer, so they are written without."""
+        rid = f"r{next(self._ids)}"
+        p = _Pending()
+        self._pending[rid] = p
+        text = [f"{rid} open\n"]
+        for line, body, end in commands:
+            text.append(f"{line}\n")
+            if body is not None:
+                text.append("".join(f"{b}\n" for b in body) + f"{end}\n")
+        text.append(f"{rid} shut\n")
+        self._writer.write("".join(text).encode())
         return p.done
 
     async def command(self, line: str, body: list[str] | None = None, end: str | None = None) -> tuple[str, list[str]]:

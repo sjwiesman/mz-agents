@@ -240,7 +240,7 @@ class Engine:
         self.before_send: Callable[[], None] | None = None  # Called before any write is sent, as a WAL commit.
         self._buffer: dict[str, list[str]] = defaultdict(list)  # The open epoch's writes, by input, not yet sent.
         self.ticked_epochs = 0  # Epochs closed so far,
-        self.tick_seconds = 0.0  # and the time from sending each tick to the answer of its `spin`.
+        self.tick_seconds = 0.0  # and the time from sending each tick to its answer.
         self.inputs: list[str] = []  # The program's inputs, every one of which a tick seals,
         self.outputs: list[str] = []  # and its outputs, every one of which a tick trims.
         self._clock_at: int | None = None  # The epoch the `clock` input holds.
@@ -310,34 +310,33 @@ class Engine:
         return self.ms(self.epoch)
 
     async def _tick(self, n: int) -> None:
-        """Closes the open epoch and the `n - 1` after it. Every command is written before any answer is
-        awaited, and the server runs them in order: the writes, at the open epoch; the clock; a seal of every
-        input to the new frontier; a `spin`, which answers once every tail has sent the changes before that
-        frontier; and a trim of every output to the newest closed epoch."""
+        """Closes the open epoch and the `n - 1` after it, with one group of commands, which the server runs
+        back to back and answers once: the writes, at the open epoch; the clock; a seal of every input to the
+        new frontier; a `spin`, which waits until every tail has sent the changes before that frontier; and a
+        trim of every output to the newest closed epoch."""
         assert self.conn is not None
         async with self._order:
             at, reached = self.epoch, self.epoch + n
-            sent = []
+            commands: list[tuple[str, list[str] | None, str | None]] = []
             if self._buffer:
                 if self.before_send is not None:
                     self.before_send()
-                sent = [
-                    self.conn.send(f"feed {PROGRAM} {name} time={at} begin", lines, "end-feed")
+                commands = [
+                    (f"feed {PROGRAM} {name} time={at} begin", lines, "end-feed")
                     for name, lines in self._buffer.items()
                 ]
                 self._buffer = defaultdict(list)
-            sent.append(self.conn.send(f"feed {PROGRAM} clock begin", self._clock_rows(at, reached), "end-feed"))
-            sent += [self.conn.send(f"seal {PROGRAM}::{name} {reached}") for name in self.inputs]
+            commands.append((f"feed {PROGRAM} clock begin", self._clock_rows(at, reached), "end-feed"))
+            commands += [(f"seal {PROGRAM}::{name} {reached}", None, None) for name in self.inputs]
             self._started += 1
             ticket = self._started
-            fut = self.conn.send("spin")
-            sent += [self.conn.send(f"trim {PROGRAM}::{name} {reached - 1}") for name in self.outputs]
+            commands.append(("spin", None, None))
+            commands += [(f"trim {PROGRAM}::{name} {reached - 1}", None, None) for name in self.outputs]
+            fut = self.conn.send_group(commands)
             self.epoch = reached  # Feeds sent after this land in the next epoch.
             began = time.perf_counter()
         await fut
         self.tick_seconds += time.perf_counter() - began
-        for f in sent:
-            await f
         self.ticked_epochs += n
         self.current._advance(reached)
         self.parts._advance(reached)
