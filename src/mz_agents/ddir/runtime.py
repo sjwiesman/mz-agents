@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 
 from mz_agents.ddir.codec import NULL
+from mz_agents.ddir.dispatch import DeltaQueue
 from mz_agents.ddir.engine import CASE_SCOPE, Engine
 from mz_agents.ddir.server import DdirServer
 from mz_agents.ddir.store import Request, Run, Store, Wal
@@ -518,14 +519,16 @@ class DdirRuntime:
 
         m = engine.mirrors
         self.queues = [
-            WorkQueue("invoke", m["due"], lambda r: r[:2], invoker.handle, now=now, concurrency=cfg.invoke_concurrency),
-            WorkQueue(
+            DeltaQueue(
+                "invoke", m["due"], lambda r: r[:2], invoker.handle, now=now, concurrency=cfg.invoke_concurrency
+            ),
+            DeltaQueue(
                 "call", m["open_calls"], lambda r: r[1], caller.handle, now=now, concurrency=cfg.call_concurrency
             ),
-            WorkQueue(
+            DeltaQueue(
                 "effect", m["eligible"], lambda r: r[:2], effects.handle, now=now, concurrency=cfg.effect_concurrency
             ),
-            WorkQueue("seal", m["sealing"], lambda r: r[:3], sealer.handle, now=now, concurrency=cfg.seal_concurrency),
+            DeltaQueue("seal", m["sealing"], lambda r: r[:3], sealer.handle, now=now, concurrency=cfg.seal_concurrency),
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]
         recovering = await effects.recover()

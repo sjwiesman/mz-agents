@@ -78,6 +78,8 @@ class Mirror:
         self.ready = asyncio.Event()
         self._pending: list[tuple[int, int, Any, Any]] = []
         self.version = 0  # Counts the ticks that changed its rows.
+        # Called after every advance with the rows that entered and left, and the new frontier.
+        self.listeners: list[Callable[[list[tuple], list[tuple], int], None]] = []
 
     def _add(self, key: Any, val: Any, at: int, diff: int) -> None:
         self._pending.append((at, diff, key, val))
@@ -86,12 +88,15 @@ class Mirror:
         keep = []
         if any(at < frontier for at, _, _, _ in self._pending):
             self.version += 1
+        touched: dict[tuple, bool] = {}  # Each row changed, and whether it was present before.
         for at, diff, key, val in self._pending:
             if at < frontier:
                 self.raw[(key, val)] += diff
                 if self.raw[(key, val)] == 0:
                     del self.raw[(key, val)]
                 row = self.decode(key, val)
+                if row not in touched:
+                    touched[row] = row in self.rows
                 self.rows[row] += diff
                 if self.rows[row] <= 0:
                     del self.rows[row]
@@ -104,6 +109,11 @@ class Mirror:
                 keep.append((at, diff, key, val))
         self._pending = keep
         self.frontier = frontier
+        if self.listeners:
+            added = [r for r, was in touched.items() if not was and r in self.rows]
+            removed = [r for r, was in touched.items() if was and r not in self.rows]
+            for listener in self.listeners:
+                listener(added, removed, frontier)
         self.ready.set()
         self.changed.set()
 
