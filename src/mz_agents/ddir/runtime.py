@@ -3,13 +3,14 @@
     due          -> Invoker  (run a case's body)
     open_calls   -> Caller   (answer a tool call)
     eligible     -> Effects  (admit and execute an effect)
-    sealing      -> Sealer   (seal a case or step whose run still holds)
 
 Admission and sealing are decided in the dataflow. To admit an effect the runtime writes an admission
 request and reads `admitted`, which holds, per (action, key), the first request whose effect is eligible
 in the epoch it lands. The runtime then writes the effect's `attempting` row and withdraws the request in
-one epoch, and calls the action. Sealing is the same with `seal_requests` and `sealed`. Nothing is
-reserved, rechecked or released, and two requests for one key never both win.
+one epoch, and calls the action. Nothing is reserved, rechecked or released, and two requests for one key
+never both win. The program seals on its own: it grants every scope sealable at an epoch and holds the
+seal from the next epoch on. The runtime journals each grant it sees, before it acts on anything of a
+later epoch, so a restored log brings every seal back as it was.
 
 An invocation reads every key at one pinned snapshot of `current`, as of the epoch it started at, and
 records its run in one write.
@@ -404,41 +405,31 @@ class Effects:
             await self.engine.write(self.store.record_outbox(eff, "attempting"))
 
 
-class Sealer:
-    """Seals cases and steps through the dataflow."""
+class SealJournal:
+    """Journals the seals the program grants. A grant is in `granted` for its epoch only, so the journal
+    reads every update the mirror applies, and runs as a tick applies the program's outputs, before any
+    queue sees them: each seal is in the log before anything the runtime does could depend on it."""
 
     def __init__(self, engine: Engine, store: Store) -> None:
         self.engine = engine
         self.store = store
 
-    async def handle(self, row: tuple) -> None:
-        """Asks to seal a `sealing` row `(workflow, case_id, scope, run_id)`, and writes the seal if the
-        dataflow grants this request."""
-        workflow, case_id, scope, run_id = row
-        names = self.store.names
-        req = self.store.request_id()
-        ask = (
-            "seal_requests",
-            (req,),
-            (names.name(workflow), names.name(case_id), names.name(scope), names.name(run_id)),
-            1,
-        )
-        await self.engine.write([ask])
-        won = (req,) in self.engine.mirrors["sealed"].rows
-        withdraw = [(ask[0], ask[1], ask[2], -1)]
-        if not won:
-            await self.engine.write(withdraw, wait=False)
-            return
-        run = self.store.runs[run_id]
-        if scope == CASE_SCOPE:
-            output, input = run.output, run.input
-        else:
-            done = next(d for d in run.scopes if d["scope"] == scope)
-            output, input = done["output"], done["input"]
-        await self.engine.write(
-            [*withdraw, *self.store.record_seal(workflow, case_id, scope, run_id, output, input)], wait=False
-        )
-        log.info("%s/%s %ssealed by run %s", workflow, case_id, f"{scope} " if scope else "", run_id)
+    def updates(self, applied: list[tuple[int, int, tuple]]) -> None:
+        journaled = False
+        for _, diff, (workflow, case_id, scope, run_id, epoch) in applied:
+            if diff <= 0 or (workflow, case_id, scope) in self.store.seals:
+                continue
+            run = self.store.runs[run_id]
+            if scope == CASE_SCOPE:
+                output, input = run.output, run.input
+            else:
+                done = next(d for d in run.scopes if d["scope"] == scope)
+                output, input = done["output"], done["input"]
+            self.store.record_seal(workflow, case_id, scope, run_id, output, input, self.engine.ms(epoch))
+            journaled = True
+            log.info("%s/%s %ssealed by run %s", workflow, case_id, f"{scope} " if scope else "", run_id)
+        if journaled and self.store.wal is not None:
+            self.store.wal.commit()
 
 
 @dataclass
@@ -491,11 +482,10 @@ class DdirRuntime:
                 "due": due,
                 "open_calls": lambda k, v: (text(v[0]), text(k[0])),
                 "eligible": lambda k, v: (text(k[0]), text(k[1]), text(v[0])),
-                "sealing": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), text(v[0])),
                 "approvals": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
                 "case_results": lambda k, v: (text(k[0]), text(k[1]), v[0], text(v[1])),
                 "admitted": lambda k, v: k,
-                "sealed": lambda k, v: k,
+                "granted": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), text(v[0]), v[1]),
             },
             {"due": lambda r: r[:2]},
         )
@@ -503,18 +493,22 @@ class DdirRuntime:
         self.store = store = Store(engine)
         manifest = store.manifest_rows(self.registry.manifests)  # Before replay: runs read its actions' names.
         wal = None if cfg.wal is None else Wal(cfg.wal, sync=cfg.wal_sync)
+        journal = SealJournal(engine, store)
+        engine.mirrors["granted"].update_listeners.append(journal.updates)
         if wal is not None:
             restored = store.replay(wal.read())
-            for i in range(0, len(restored), REPLAY_CHUNK):
-                await engine.write(restored[i : i + REPLAY_CHUNK])
+            # Journaled seals first, so no scope sealed before is granted again while the rest restores.
+            # The log is attached before any is fed: what the program grants while restoring is journaled.
+            restored.sort(key=lambda row: row[0] != "seals")
             store.wal = wal
             engine.before_send = wal.commit
+            for i in range(0, len(restored), REPLAY_CHUNK):
+                await engine.write(restored[i : i + REPLAY_CHUNK])
             log.info("replayed %d engine rows from %s", len(restored), cfg.wal)
         await engine.write([("workflows", (names.name(w),), (), 1) for w in self._workflows()] + manifest)
         invoker = Invoker(engine, store, self.registry, max_keys=cfg.max_keys)
         caller = DdirCaller(engine, store, self.registry, error_retry=cfg.error_retry)
         effects = Effects(engine, store, self.registry)
-        sealer = Sealer(engine, store)
 
         async def now() -> int:
             # The open epoch: a handler's last write may not have been waited for, and lands in it.
@@ -531,7 +525,6 @@ class DdirRuntime:
             DeltaQueue(
                 "effect", m["eligible"], lambda r: r[:2], effects.handle, now=now, concurrency=cfg.effect_concurrency
             ),
-            DeltaQueue("seal", m["sealing"], lambda r: r[:3], sealer.handle, now=now, concurrency=cfg.seal_concurrency),
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]
         recovering = await effects.recover()

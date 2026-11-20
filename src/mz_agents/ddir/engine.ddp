@@ -48,8 +48,16 @@ let world = input "world" : ((int), (int));
 let outbox = input "outbox" : ((int), (int, int, int, int, int, int, int, int));
 -- (workflow, case, scope) -> (run, at, sealed: key, its value, the checkpoint: key of an iteration's loop or
 -- 0, the iteration before it or 0, its sealed: key's value once voided, the scope with every scope
--- enclosing it). The case seal's key is result:case:.
+-- enclosing it). The case seal's key is result:case:. The program decides seals itself (`granted`
+-- below); this input holds only the seals the runtime journaled, fed back when it restores its log.
 let seals = input "seals" : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
+-- What sealing a scope that ended in a run would record, fed with the run: (run, scope) -> (sealed: key,
+-- its value, the checkpoint: key of an iteration's loop or 0, the iteration before it or 0, its sealed:
+-- key's value once voided, the scope with every scope enclosing it). The case scope is @CASE@.
+let seal_payloads = input "seal_payloads" : ((int, int), (int, int, int, int, int, List(int)));
+-- The open epoch, one row, for stamping what the program decides. The runtime feeds it: at each epoch it
+-- retracts the epoch before and adds this one.
+let clock = input "clock" : ((int), ());
 -- Names the runtime feeds as it first learns them, for the values below: the input key of each case an
 -- undo, a hold check or a revisit handler may run, with its kind (1 for an undo or hold check case, whose
 -- case is its effect, 2 for a revisit handler); each case's undoable: key; and each iteration's index.
@@ -82,8 +90,6 @@ let revisit_handlers = input "revisit_handlers" : ((int), (int));
 let effect_compensates = input "effect_compensates" : ((int), (int));
 -- Requests to admit an effect: request -> (effect, action, key).
 let admit_requests = input "admit_requests" : ((int), (int, int, int));
--- Requests to seal: request -> (workflow, case, scope, run).
-let seal_requests = input "seal_requests" : ((int), (int, int, int, int));
 
 -- Runs, newest first per case. A newer version wins; two runs of one version, the larger run.
 let by_case = runs | map(((run), (wf, case, ver, st, fin, at, out)) -> ((wf, case), (ver neg, run neg, st, fin, at)));
@@ -104,9 +110,12 @@ let owning = by_case | join(nd, ((wf, case), (rv, rr, rst, rfin, rat), (nv, nr, 
            | map(((wf, case), (r, rv, nr, nst, dv)) -> ((r), (wf, case, rv, (1, ((r, nr) eq, (nst, 3) ne) and) sub)));
 -- owning: run -> (workflow, case, version, held), held 1 unless the run is the newest and did not fail.
 
--- Seals. One sealed row per case and scope; the earliest wins if two were written.
-let seal_full = seals | map(((wf, case, sc), (run, at, k, v, lp, prev, vv, chain)) -> ((wf, case, sc), (at, run, k, v, lp, prev))) | min;
-let seal_extra = seals | map(((wf, case, sc), (run, at, k, v, lp, prev, vv, chain)) -> ((wf, case, sc), (vv, chain))) | min;
+-- Seals: those the program granted, which it holds from the epoch after each grant on, and those the
+-- runtime journaled and restored. One sealed row per case and scope; the earliest wins if two were written.
+var granted_seals : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
+let all_seals = seals + granted_seals;
+let seal_full = all_seals | map(((wf, case, sc), (run, at, k, v, lp, prev, vv, chain)) -> ((wf, case, sc), (at, run, k, v, lp, prev))) | min;
+let seal_extra = all_seals | map(((wf, case, sc), (run, at, k, v, lp, prev, vv, chain)) -> ((wf, case, sc), (vv, chain))) | min;
 let seal_state = seal_full | map((c, (at, run, k, v, lp, prev)) -> (c, (at, run, k, v)));
 let finished = seal_state | filter(((_, _, sc), _) -> (sc, @CASE@) eq)
              | map(((wf, case, _), (at, run, k, v)) -> ((wf, case), (run, k, v)));
@@ -546,12 +555,17 @@ let unsealed = scoped - (scoped | join(sealed_scopes, (k, v, ()) -> (k, v)));
 let stale_in = stale | flatmap(((run, key, sc), (wf, case, chain)) -> ((run, wf, case), chain) cap_list map (((run, wf, case), s) -> ((wf, case, s), (run)))) | distinct;
 let step_sealable = unsealed - (unsealed | join(stale_in, (k, (run), (r2)) -> (k, (run, r2))) | filter((_, (run, r2)) -> (run, r2) eq) | map((k, (run, r2)) -> (k, (run))));
 let sealable = case_sealable + step_sealable;
-output "sealing" = sealable;
 
--- Sealing, decided here: of the requests for one seal, the first whose run is still sealable.
-let seal_asks = seal_requests | map(((req), (wf, case, sc, run)) -> ((wf, case, sc), (req, run)));
-let seal_fit = seal_asks | join(sealable, (k, (req, run), (r)) -> (k, (req, run, r))) | filter((_, (_, run, r)) -> (run, r) eq);
-output "sealed" = seal_fit | map((k, (req, run, r)) -> (k, (req))) | min | map((_, (req)) -> ((req), ()));
+-- Sealing, decided here: every scope sealable at an epoch is granted at that epoch, with what its run
+-- recorded for it and the epoch as its stamp, and is sealed from the next epoch on. A granted scope is
+-- sealed at the next epoch, so it is granted once. The runtime journals each grant before it acts on
+-- anything of the epoch after.
+let now = clock | map(((t), ()) -> ((), (t)));
+let granted = sealable | map(((wf, case, sc), (run)) -> ((run, sc), (wf, case)))
+            | join(seal_payloads, ((run, sc), (wf, case), (k, v, lp, prev, vv, chain)) -> ((), (wf, case, sc, run, k, v, lp, prev, vv, chain)))
+            | join(now, ((), (wf, case, sc, run, k, v, lp, prev, vv, chain), (t)) -> ((wf, case, sc), (run, t, k, v, lp, prev, vv, chain)));
+set granted_seals = granted_seals + granted;
+output "granted" = granted | map((k, (run, t, k2, v, lp, prev, vv, chain)) -> (k, (run, t)));
 
 -- due: cases that need a run, with one reason: a new case (0), or a live read that changed.
 let ran = runs | map(((run), (wf, case, _, _, _, _, _)) -> ((wf, case), ())) | distinct;

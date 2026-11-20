@@ -1,12 +1,13 @@
 """The ddir engine as the runtime sees it: writes that land in one epoch, a clock that closes epochs, and
 in-memory mirrors of the program's outputs.
 
-Time. The server's time is an epoch, and the engine moves it: a tick seals every input of the program
-past the epochs it closes, and spins until every output and tail has caught up. Writes are fed at the open
-epoch. Epoch `e` stands for the logical time `origin + e * epoch_ms` milliseconds, and the clock closes an
-epoch once the wall clock has passed it, never before, so logical time trails the wall clock as `mz_now()`
-does. Every write lands in the open epoch and is visible once a tick closes it, so a write is committed when
-the next tick returns, at most about `epoch_ms` later. A deadline `t` is delayed to the first epoch at or after it, so a
+Time. The server's time is an epoch, and the engine moves it: a tick feeds the open epoch's writes at that
+epoch, feeds the `clock` input the epochs it closes, seals every input of the program past them, and spins
+until every output and tail has caught up. Epoch `e` stands for the logical time
+`origin + e * epoch_ms` milliseconds, and the clock closes an epoch once the wall clock has passed it,
+never before, so logical time trails the wall clock as `mz_now()` does. Every write lands in the open
+epoch and is visible once a tick closes it, so a write is committed when the next tick returns, at most
+about `epoch_ms` later. A deadline `t` is delayed to the first epoch at or after it, so a
 row with `mz_now() >= t` appears with the first snapshot whose time is at least `t`.
 
 Reads. Each output the runtime reads is followed with `tail` into a `Mirror`, which applies the changes
@@ -80,6 +81,9 @@ class Mirror:
         self.version = 0  # Counts the ticks that changed its rows.
         # Called after every advance with the rows that entered and left, and the new frontier.
         self.listeners: list[Callable[[list[tuple], list[tuple], int], None]] = []
+        # Called after every advance with each update applied, as (epoch, diff, row): a row that came and
+        # went within one advance is in it, and entered and left are not.
+        self.update_listeners: list[Callable[[list[tuple[int, int, tuple]]], None]] = []
 
     def _add(self, key: Any, val: Any, at: int, diff: int) -> None:
         self._pending.append((at, diff, key, val))
@@ -89,12 +93,15 @@ class Mirror:
         if any(at < frontier for at, _, _, _ in self._pending):
             self.version += 1
         touched: dict[tuple, bool] = {}  # Each row changed, and whether it was present before.
+        applied: list[tuple[int, int, tuple]] = []
         for at, diff, key, val in self._pending:
             if at < frontier:
                 self.raw[(key, val)] += diff
                 if self.raw[(key, val)] == 0:
                     del self.raw[(key, val)]
                 row = self.decode(key, val)
+                if self.update_listeners:
+                    applied.append((at, diff, row))
                 if row not in touched:
                     touched[row] = row in self.rows
                 self.rows[row] += diff
@@ -109,6 +116,8 @@ class Mirror:
                 keep.append((at, diff, key, val))
         self._pending = keep
         self.frontier = frontier
+        for listener in self.update_listeners:
+            listener(sorted(applied, key=lambda u: u[0]))
         if self.listeners:
             added = [r for r, was in touched.items() if not was and r in self.rows]
             removed = [r for r, was in touched.items() if was and r not in self.rows]
@@ -234,6 +243,7 @@ class Engine:
         self.tick_seconds = 0.0  # and the time from sending each tick to the answer of its `spin`.
         self.inputs: list[str] = []  # The program's inputs, every one of which a tick seals,
         self.outputs: list[str] = []  # and its outputs, every one of which a tick trims.
+        self._clock_at: int | None = None  # The epoch the `clock` input holds.
 
     async def start(
         self, decoders: dict[str, Callable[[Any, Any], tuple]], indexes: dict[str, Callable[[tuple], Any]] | None = None
@@ -301,9 +311,9 @@ class Engine:
 
     async def _tick(self, n: int) -> None:
         """Closes the open epoch and the `n - 1` after it. Every command is written before any answer is
-        awaited, and the server runs them in order: the writes, at the open epoch; a seal of every input to
-        the new frontier; a `spin`, which answers once every tail has sent the changes before that frontier;
-        and a trim of every output to the newest closed epoch."""
+        awaited, and the server runs them in order: the writes, at the open epoch; the clock; a seal of every
+        input to the new frontier; a `spin`, which answers once every tail has sent the changes before that
+        frontier; and a trim of every output to the newest closed epoch."""
         assert self.conn is not None
         async with self._order:
             at, reached = self.epoch, self.epoch + n
@@ -316,6 +326,7 @@ class Engine:
                     for name, lines in self._buffer.items()
                 ]
                 self._buffer = defaultdict(list)
+            sent.append(self.conn.send(f"feed {PROGRAM} clock begin", self._clock_rows(at, reached), "end-feed"))
             sent += [self.conn.send(f"seal {PROGRAM}::{name} {reached}") for name in self.inputs]
             self._started += 1
             ticket = self._started
@@ -336,6 +347,17 @@ class Engine:
         async with self._ticked:
             self._completed = ticket
             self._ticked.notify_all()
+
+    def _clock_rows(self, at: int, reached: int) -> list[str]:
+        """The `clock` input's updates for epochs `at` to `reached - 1`: at each, the epoch before it leaves
+        and the epoch itself enters, so the input holds one row, the epoch, as of every epoch."""
+        lines = []
+        for t in range(at, reached):
+            if self._clock_at is not None:
+                lines.append(f"{encode((self._clock_at,))} time={t} diff=-1")
+            lines.append(f"{encode((t,))} time={t}")
+            self._clock_at = t
+        return lines
 
     async def _run_clock(self) -> None:
         """Closes epochs as the wall clock passes them, never ahead of it, so `now` trails the wall clock and

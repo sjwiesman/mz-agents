@@ -2,7 +2,7 @@
 
 Requests that land in one epoch are decided together: of the requests for one (action, key), only the
 first whose effect is eligible is admitted, and once its `attempting` row is written no request for that
-key is. A seal is granted only to a request whose run is still sealable."""
+key is. The program seals on its own: it grants each sealable scope once, with no request."""
 
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ def with_engine(scenario: Callable[[Engine, Store], Awaitable[None]]) -> None:
         server = DdirServer()
         engine = Engine(server.port)
         try:
-            await engine.start({"admitted": lambda k, v: k, "sealed": lambda k, v: k, "eligible": lambda k, v: (k, v)})
+            await engine.start(
+                {"admitted": lambda k, v: k, "granted": lambda k, v: (k, v), "eligible": lambda k, v: (k, v)}
+            )
             await engine.write([("workflows", (engine.names.name("w"),), (), 1)])
             await scenario(engine, Store(engine))
         finally:
@@ -112,13 +114,17 @@ def test_a_request_for_an_effect_no_run_wants_is_not_admitted() -> None:
     with_engine(scenario)
 
 
-def test_a_seal_is_granted_only_to_a_sealable_run() -> None:
+def test_the_program_seals_a_finished_run_once_and_nothing_else() -> None:
     async def scenario(engine: Engine, store: Store) -> None:
+        grants: list[tuple] = []
+        engine.mirrors["granted"].update_listeners.append(
+            lambda applied: grants.extend(r for _, d, r in applied if d > 0)
+        )
+        n = engine.names.name
         run = await declare(engine, store, "c1", E1, finished=True)
-        n = engine.names
-        stale = ("seal_requests", (1,), (n.name("w"), n.name("c1"), n.name(CASE_SCOPE), n.name("not-a-run")), 1)
-        good = ("seal_requests", (2,), (n.name("w"), n.name("c1"), n.name(CASE_SCOPE), n.name(run.run_id)), 1)
-        await engine.write([stale, good])
-        assert {k[0] for k, _ in engine.mirrors["sealed"].raw} == {2}
+        await declare(engine, store, "c2", E_OTHER, finished=False)
+        for _ in range(3):
+            await engine.sync()
+        assert [(k, v[0]) for k, v in grants] == [((n("w"), n("c1"), n(CASE_SCOPE)), n(run.run_id))]
 
     with_engine(scenario)
