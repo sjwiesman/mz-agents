@@ -129,6 +129,7 @@ class Engine:
         self.deadlines = Mirror("next_deadline", lambda key, val: val)  # The program's earliest pending deadline.
         self._waiting: list[tuple[list, asyncio.Future]] = []  # Writes for the next tick, with their futures.
         self._syncs: list[asyncio.Future] = []  # Callers of `sync`, answered after the next tick.
+        self._next: list[asyncio.Future] = []  # Callers of `next_tick`, answered after the next tick.
         self._wake = asyncio.Event()
         self._committer: asyncio.Task | None = None
         self.ticked = asyncio.Event()  # Set after every tick.
@@ -269,6 +270,10 @@ class Engine:
         for m in self.mirrors.values():
             m._advance(reached)
         self.ticked.set()
+        waiting, self._next = self._next, []
+        for fut in waiting:
+            if not fut.done():
+                fut.set_result(reached)
 
     def _due_in(self) -> float | None:
         """Seconds until a tick is due: 0 when one may go now, None when nothing calls for one."""
@@ -319,6 +324,12 @@ class Engine:
         fut = asyncio.get_running_loop().create_future()
         self._syncs.append(fut)
         self._wake.set()
+        return await fut
+
+    async def next_tick(self) -> int:
+        """Waits for the next tick, whatever causes it, and returns the frontier it reached."""
+        fut = asyncio.get_running_loop().create_future()
+        self._next.append(fut)
         return await fut
 
     async def fresh(self, within_ms: int) -> None:

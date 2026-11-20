@@ -36,8 +36,10 @@ def with_engine(scenario: Callable[[Engine, Store], Awaitable[None]]) -> None:
     asyncio.run(main())
 
 
-async def declare(engine: Engine, store: Store, case: str, effect_id: str, *, finished: bool = False) -> Run:
-    """A case whose one done run declares the effect `effect_id` on key ("k",) of action `a`, ready now."""
+async def declare(
+    engine: Engine, store: Store, case: str, effect_id: str, *, finished: bool = False, key: str = '["k"]'
+) -> Run:
+    """A case whose one done run declares the effect `effect_id` on `key` of action `a`, ready now."""
     await engine.write(store.record_start("w", case, {}))
     run = Run(
         run_id=uuid.uuid4().hex,
@@ -57,7 +59,7 @@ async def declare(engine: Engine, store: Store, case: str, effect_id: str, *, fi
             {
                 "effect_id": effect_id,
                 "action": "a",
-                "key": '["k"]',
+                "key": key,
                 "args": {"id": case},
                 "ready_at": engine.now(),
                 "scope": None,
@@ -120,5 +122,30 @@ def test_a_seal_is_granted_only_to_a_sealable_run() -> None:
         good = ("seal_requests", (2,), (n.name("w"), n.name("c1"), n.name(CASE_SCOPE), n.name(run.run_id)), 1)
         await engine.write([stale, good])
         assert {k[0] for k, _ in engine.mirrors["sealed"].raw} == {2}
+
+    with_engine(scenario)
+
+
+def test_a_budgeted_action_admits_one_request_per_tick_up_to_its_budget() -> None:
+    """Three requests for keys of one action with a rate budget of two: one is admitted per tick, each as
+    the one before is attempted, and the third waits once two are spent."""
+
+    async def scenario(engine: Engine, store: Store) -> None:
+        n = engine.names
+        await engine.write([("budgets", (n.name("a"),), (2, 10**9, -1, 0), 1)])
+        effects = [f"e{i}".ljust(32, "0") for i in range(3)]
+        for i, effect_id in enumerate(effects):
+            await declare(engine, store, f"c{i}", effect_id, key=f'["k{i}"]')
+        asks = [
+            ("admit_requests", (i + 1,), (n.name(e), n.name("a"), n.name(f'["k{i}"]')), 1)
+            for i, e in enumerate(effects)
+        ]
+        await engine.write(asks)
+        assert admitted(engine) == {1}
+        for i in range(2):
+            effect = {"effect_id": effects[i], "action": "a", "key": f'["k{i}"]', "args": {}, "workflow": "w"}
+            await engine.write([(*asks[i][:3], -1), *store.record_outbox(effect, "attempting")])
+            assert admitted(engine) == ({2} if i == 0 else set()), f"after attempt {i + 1}"
+        assert not any(n.text(k[0]) == "a" for k, _ in engine.mirrors["eligible"].rows), "the budget is spent"
 
     with_engine(scenario)

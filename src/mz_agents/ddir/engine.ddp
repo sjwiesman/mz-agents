@@ -400,7 +400,8 @@ let by_pause = pauses | map(((pwf, action), ()) -> ((action), (pwf)));
 let paused = pause_targets | join(by_pause, ((action), (eff, wf), (pwf)) -> ((eff), (wf, pwf)))
            | filter((_, (wf, pwf)) -> ((pwf, 0) eq, (pwf, wf) eq) or) | map((e, _) -> (e, ())) | distinct;
 -- over_budget: candidates whose admission would pass a budget. Spend is every effect admitted, from its first
--- attempt, until the window after it passes; it excludes the candidate itself.
+-- attempt until the window after it passes, and before that from its grant (`provisional`); a candidate's own
+-- spend never counts against it.
 let first_attempt = outbox | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 2) eq)
                   | map(((eff), (action, key, state, at, ok, ov, comp, auto)) -> ((eff), (at, action))) | min;
 let valued = first_attempt | join(effect_values, ((eff), (at, action), (v)) -> ((eff), (at, action, v)));
@@ -411,19 +412,32 @@ let budget_spend = spent | map(((eff), (at, action, v)) -> ((action), (eff, at, 
 let rate_spend = budget_spend | filter((_, (_, _, _, rc, _, _, _)) -> (rc, 0) gt)
                | map((a, (eff, v, at, rc, rw, vl, vw)) -> (a, (eff, (at, rw) add)));
 let rate_open = rate_spend - (rate_spend | delay((_, (eff, until)) -> (until)));
-let rate_live = rate_open | map((a, (eff, until)) -> (a, (eff)));
+-- provisional: req -> (eff, action), the budgeted grants of earlier epochs. `granting`, eff -> (action), is
+-- those whose request stands and whose effect's `attempting` row has not landed: a grant the runtime never
+-- took ends with its request.
+var provisional : ((int), (int, int));
+let standing = provisional | join(admit_requests, ((req), (eff, a), _) -> ((eff), (req, a)));
+let granting_reqs = standing - (standing | join(first_attempt, (e, w, _) -> (e, w)));
+let granting = granting_reqs | map((e, (req, a)) -> (e, (a)));
+let rate_live = (rate_open | map((a, (eff, until)) -> (a, (eff))))
+              + (granting | map(((eff), (a)) -> ((a), (eff))));
 let value_spend = budget_spend | filter((_, (_, _, _, _, _, vl, _)) -> (vl, 0) ge)
                 | map((a, (eff, v, at, rc, rw, vl, vw)) -> (a, (eff, v, (at, vw) add)));
 let value_open = value_spend - (value_spend | delay((_, (eff, v, until)) -> (until)));
-let value_live = value_open | map((a, (eff, v, until)) -> (a, (eff, v)));
+let granting_valued = granting | join(effect_values, ((eff), (a), (v)) -> ((a), (eff, v)));
+let value_live = (value_open | map((a, (eff, v, until)) -> (a, (eff, v))))
+               + granting_valued
+               + ((granting - (granting | join(effect_values, (e, w, _) -> (e, w))))
+                  | map(((eff), (a)) -> ((a), (eff, 0))));
 let cand_budget = candidates | map(((eff, action, key), _) -> ((action), (eff)))
                 | join(budgets, ((action), (eff), (rc, rw, vl, vw)) -> ((action), (eff, rc, vl)));
 let rate_used = cand_budget | join(rate_live, ((action), (eff, rc, vl), (other)) -> ((action, eff), (other, rc)))
-              | filter((_, (other, rc)) -> ((other, 0) ne, (rc, 0) gt) and)
+              | filter(((action, eff), (other, rc)) -> ((other, eff) ne, (rc, 0) gt) and)
               | reduce((_, vals) -> ((vals map (((o, rc), d) -> d) fold_add, vals head.0.1), 1) enlist);
 let over_rate = rate_used | filter((_, (n, rc)) -> (n, rc) ge) | map(((action, eff), _) -> ((eff), ()));
 let value_used = cand_budget | filter((_, (_, _, vl)) -> (vl, 0) ge)
                | join(value_live, ((action), (eff, rc, vl), (other, v)) -> ((action, eff), (other, v, vl)))
+               | filter(((action, eff), (other, v, vl)) -> (other, eff) ne)
                | reduce((_, vals) -> ((vals map (((o, v, vl), d) -> ((o, 0) ne, (v, d) mul, 0) select) fold_add, vals head.0.2), 1) enlist);
 let own_value = cand_budget | filter((_, (_, _, vl)) -> (vl, 0) ge) | map(((action), (eff, rc, vl)) -> ((eff), (action, vl)))
               | join(effect_values, ((eff), (action, vl), (v)) -> ((action, eff), (v, vl)));
@@ -467,7 +481,8 @@ output "undoable" = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map((
                   | join(confirmed_plain, ((eff), (wf, case), (at)) -> ((wf, case, eff), (at)));
 
 -- Admission, decided here: of the requests for one (action, key), the first whose effect is eligible.
--- An action with a budget admits one request per epoch, so each admission's spend counts against the next.
+-- An action with a budget admits one request per epoch: its grant is spend from the next epoch on, through
+-- `provisional`, so each admission counts against the next.
 let asks = admit_requests | map(((req), (eff, action, key)) -> ((action, key), (req, eff)));
 let fit = asks | join(eligible, (k, (req, eff), (e)) -> (k, (req, eff, e))) | filter((_, (_, eff, e)) -> (eff, e) eq);
 let per_key_win = fit | map((k, (req, eff, e)) -> (k, (req))) | min | map(((action, key), (req)) -> ((action), (req)));
@@ -475,6 +490,8 @@ let budgeted = budgets | map((a, _) -> (a, ()));
 let budget_win = per_key_win | join(budgeted, (a, (req), ()) -> (a, (req))) | min;
 let free_win = per_key_win - (per_key_win | join(budgeted, (a, (req), ()) -> (a, (req))));
 output "admitted" = (budget_win + free_win) | map((_, (req)) -> ((req), ()));
+let budget_grants = admit_requests | join(budget_win | map((a, (req)) -> ((req), ())), ((req), (eff, action, key), ()) -> ((req), (eff, action)));
+set provisional = ((granting_reqs | map(((e), (req, a)) -> ((req), (e, a)))) + budget_grants) | distinct;
 
 -- sealable: (workflow, case, scope) -> (run). A case seal: the latest run of a settled case, done,
 -- finishing, not rolled back. A step: one that ended in the latest run, done or pending, of a settled

@@ -270,18 +270,21 @@ class Effects:
 
     async def handle(self, row: tuple) -> None:
         """Asks to admit the effect of an `eligible` row `(action, key, effect_id)`, and executes it if the
-        dataflow admits this request."""
+        dataflow admits this request. A request for an action with a budget that loses stays, and is decided
+        again at each tick, while its effect is eligible: the dataflow admits one such request per epoch."""
         action, key, effect_id = row
         names = self.store.names
         req = self.store.request_id()
         ask = ("admit_requests", (req,), (names.name(effect_id), names.name(action), names.name(key)), 1)
         await self.engine.write([ask])
-        won = (req,) in {k for k, _ in self.engine.mirrors["admitted"].raw}
-        effect = self._effect(effect_id, action, key)
+        decl, _ = self.registry.action(action)
         withdraw = [(ask[0], ask[1], ask[2], -1)]
-        if not won:
-            await self.engine.write(withdraw)
-            return
+        while (req,) not in {k for k, _ in self.engine.mirrors["admitted"].raw}:
+            if decl.budget is None or row not in self.engine.mirrors["eligible"].rows:
+                await self.engine.write(withdraw)
+                return
+            await self.engine.next_tick()
+        effect = self._effect(effect_id, action, key)
         log.info("effect %s %s admitted", action, key)
         await self.engine.write([*withdraw, *self.store.record_outbox(effect, "attempting")])
         await self._execute(effect, attempt=1)
