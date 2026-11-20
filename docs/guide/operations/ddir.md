@@ -20,7 +20,7 @@ The server keeps everything in memory. The runtime is the engine's only writer, 
 - **The runtime builds the JSON the program cannot.** The value of an `events:`, `events_since:` or `checkpoint:` key is an aggregate of rows only the runtime writes, so the runtime computes it with each such write. The inputs of undo, hold and revisit cases and the `undoable:` keys depend on what the program decides: the program outputs which cases and effects they cover, and the runtime builds their JSON and feeds it back, one epoch later. Every decision is still the program's.
 - **Admission and sealing are decided in the dataflow.** The runtime writes a request to admit an effect, or to seal a case or step, and the program grants, per key, the first request whose effect or run still holds in the epoch it lands. The runtime then writes the outcome and withdraws the request together. Nothing is reserved, rechecked or released. An action with a budget admits one request per epoch, so each admission's spend counts against the next.
 - **Operators act through the simulation.** `DdirSimulation.client` offers `pause`, `resume` and `resolve_conflict`.
-- **Time is the server's epoch.** One epoch stands for ten milliseconds, and the runtime closes epochs as the wall clock passes them, never ahead of it. A write is visible once the next epoch closes. Closing an epoch costs the server about a millisecond however little changed, which is why an epoch is not one millisecond.
+- **Time is the server's epoch, and the runtime moves it.** One epoch stands for ten milliseconds. The runtime feeds every write at the open epoch and closes epochs as the wall clock passes them, never ahead of it, by sealing every input of the program past them and waiting for the outputs to catch up. A write is visible once the next epoch closes. Closing many epochs at once costs the same as closing one. Every 64 closes the runtime trims each output to the newest closed epoch, which releases older snapshots.
 
 ## Build the server
 
@@ -29,7 +29,7 @@ scripts/build_ddir.sh            # clones and builds ddir_server, then prints:
 export MZ_AGENTS_DDIR_SERVER=~/.cache/mz-agents/differential-dataflow/target/release/ddir_server
 ```
 
-The script pins the revision of `master-next` the engine program is written against. ddir's language is still changing, so a newer revision may not load the program.
+The script pins the revision of `master-next` the engine program and runtime are written against. ddir's language and server protocol are still changing, so a newer revision may not load the program or speak the same commands.
 
 ## Run workflows on it
 

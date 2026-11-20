@@ -5,7 +5,7 @@
 #   scripts/build_ddir.sh [directory]    # default: ~/.cache/mz-agents/differential-dataflow
 set -euo pipefail
 
-REV=b0e0738625c892d2f2df4e6d7112d9530c7e4168
+REV=12472000a74c46be439cc4258297d201c3cdc589
 DIR=${1:-$HOME/.cache/mz-agents/differential-dataflow}
 
 if [ ! -d "$DIR/.git" ]; then
