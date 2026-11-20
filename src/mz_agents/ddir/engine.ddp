@@ -6,11 +6,11 @@
 -- Every name and JSON value is an integer (mz_agents.ddir.codec): equal text, equal integer.
 -- 0 stands for SQL NULL. Times are epochs: a row delayed to epoch t is present from t on,
 -- as `mz_now() >= t` is. The runtime computes every key and value a view outputs when it
--- writes the row the view reads it from, so no view builds text. The JSON inputs of undo, hold and
--- revisit cases, and of `undoable:` keys, are built by the runtime from this program's outputs and fed
--- back through `values`. The one exception is an event stream: events are only ever appended, so the
--- value of an `events:` or `events_since:` key is its number of events, and the runtime renders the
--- payloads it holds.
+-- writes the row the view reads it from, so no view builds text. Two kinds of value are the exception, and
+-- the runtime renders them from what it holds. Events are only ever appended, so the value of an
+-- `events:` or `events_since:` key is its number of events. A value this program derives from its own
+-- decisions (the input of an undo, hold or revisit case, and the value of an `undoable:` or `checkpoint:`
+-- key) is the hash of its parts, which `current_parts` publishes.
 --
 -- Codes: run status 1 done, 2 pending, 3 failed. Request kind 1 tool, 2 person.
 -- Declaration kind 1 effect, 2 child. Outbox state 2 attempting, 3 confirmed, 4 failed, 5 unknown,
@@ -50,8 +50,12 @@ let outbox = input "outbox" : ((int), (int, int, int, int, int, int, int, int));
 -- 0, the iteration before it or 0, its sealed: key's value once voided, the scope with every scope
 -- enclosing it). The case seal's key is result:case:.
 let seals = input "seals" : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
--- key -> (since, value): values the runtime keeps from rows only it writes, such as checkpoint: keys.
-let values = input "values" : ((int), (int, int));
+-- Names the runtime feeds as it first learns them, for the values below: the input key of each case an
+-- undo, a hold check or a revisit handler may run, with its kind (1 for an undo or hold check case, whose
+-- case is its effect, 2 for a revisit handler); each case's undoable: key; and each iteration's index.
+let derived_keys = input "derived_keys" : ((int, int), (int, int));
+let undoable_keys = input "undoable_keys" : ((int, int), (int));
+let iteration_index = input "iteration_index" : ((int, int, int), (int));
 -- One row per event sent: its stream's events: key -> (the epoch of the stream's first event). Every row
 -- of a stream is the same, so a stream is one record whose count is its number of events.
 let events = input "events" : ((int), (int));
@@ -334,7 +338,8 @@ let current_base = (world | map((k, (v)) -> (k, (0, v))))
                                | join(seal_extra, (c, (at, k), (vv, chain)) -> ((k), (at, vv))))
                  + event_values
                  + tail_values
-                 + values;
+                 + (current_parts | map((k, parts) -> (k, (0, parts hash))))
+                 + (checkpoint_parts | map((k, (at, parts)) -> (k, (at, parts hash))));
 -- Races: a race: key takes the raced key's value if it appeared before the deadline, else the timeout
 -- value once the deadline passes. A late answer never replaces a timeout.
 let races = live_reads | filter((_, (_, _, _, _, _, ref, _)) -> (ref, 0) ne)
@@ -470,14 +475,45 @@ output "effect_state" = effect_state;
 
 -- orphans: effects past the gate no live case declares or holds.
 let owned_now = decl_effects | join(case_keys, (c, (eff), ()) -> ((eff), ())) | distinct;
-output "orphans" = (past_gate - (past_gate | join(owned_now, (e, v, ()) -> (e, v)))) | map((e, (action, state, at)) -> (e, (state)));
+let orphans_now = past_gate - (past_gate | join(owned_now, (e, v, ()) -> (e, v)));
+output "orphans" = orphans_now | map((e, (action, state, at)) -> (e, (state)));
 -- undoable: what `ctx.undo()` may undo for a case: the confirmed effects it owns whose action declares an
 -- undo, as (workflow, case, effect) -> (at). Compensating effects are never listed.
 let confirmed_plain = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((state, 3) eq, (comp, 0) eq) and)
                     | map(((e), (action, key, state, ok, ov, at, comp, auto)) -> ((action), (e, at)))
                     | join(undo_actions, ((action), (e, at), _) -> ((e), (at)));
-output "undoable" = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((eff), (wf, case))) | distinct
-                  | join(confirmed_plain, ((eff), (wf, case), (at)) -> ((wf, case, eff), (at)));
+let undoable_now = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((eff), (wf, case))) | distinct
+                 | join(confirmed_plain, ((eff), (wf, case), (at)) -> ((wf, case, eff), (at)));
+output "undoable" = undoable_now;
+
+-- Values derived from this program's decisions, each as its parts, a list of pairs of integers; current
+-- holds the hash of the parts, and the runtime renders the JSON from them. The input of an undo or hold
+-- check case is its effect. A revisit handler's input is the orphans without an undo that the case it
+-- handles declared, with their states. An undoable: key lists the case's undoable effects, newest
+-- confirmed first. A checkpoint: key is the newest sealed iteration of its loop, and whether one of the
+-- loop's iterations was voided.
+let derived = case_keys | join(derived_keys, ((wf, case), (), (ik, kind)) -> ((wf, case), (ik, kind)));
+let effect_parts = derived | filter((_, (_, kind)) -> (kind, 1) eq)
+                 | map(((wf, case), (ik, kind)) -> ((ik), (case, 0) enlist));
+let orphan_actions = orphans_now | map(((eff), (action, state, at)) -> ((action), (eff, state)));
+let revisit_orphans = (orphan_actions - (orphan_actions | join(undo_actions, ((action), (eff, state), _) -> ((action), (eff, state)))))
+                    | map(((action), (eff, state)) -> ((eff), (state)))
+                    | join(effect_declarers, ((eff), (state), (wf, case)) -> ((wf), (case, eff, state)))
+                    | join(revisit_handlers, ((wf), (case, eff, state), (hwf)) -> ((hwf, case), (eff, state)))
+                    | join(case_keys, (c, (eff, state), ()) -> (c, (eff, state)));
+let revisit_parts = revisit_orphans | collect
+                  | join(derived_keys, (c, parts, (ik, kind)) -> ((ik), parts));
+let undoable_parts = undoable_now | map(((wf, case, eff), (at)) -> ((wf, case), (at neg, eff))) | collect
+                   | join(undoable_keys, (c, parts, (k)) -> ((k), parts));
+let newest_iteration = iterations
+                     | join(iteration_index, ((wf, case, sc), (at, run, k, v, lp, prev), (idx)) -> ((wf, case, lp), (idx neg, sc, at)))
+                     | min;
+let newest_voided = newest_iteration | join(loop_voided, (l, (ni, sc, at), ()) -> (l, (sc, at)));
+let newest_plain = (newest_iteration | map((l, (ni, sc, at)) -> (l, (sc, at)))) - newest_voided;
+let checkpoint_parts = (newest_voided | map(((wf, case, lp), (sc, at)) -> ((lp), (at, (sc, 1) enlist))))
+                     + (newest_plain | map(((wf, case, lp), (sc, at)) -> ((lp), (at, (sc, 0) enlist))));
+let current_parts = effect_parts + revisit_parts + undoable_parts;
+output "current_parts" = current_parts + (checkpoint_parts | map((k, (at, parts)) -> (k, parts)));
 
 -- Admission, decided here: of the requests for one (action, key), the first whose effect is eligible.
 -- An action with a budget admits one request per epoch, so each admission's spend counts against the next.

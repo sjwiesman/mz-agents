@@ -75,24 +75,32 @@ class Invoker:
                 return
             await self.run(workflow, case_id, reason)
 
-    def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
-        """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`.
+    def _read(self, snapshot: dict[str, str | None], ids: dict[str, int], frontier: int, keys: list[str]) -> None:
+        """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`, and
+        to `ids` the integer `current` holds for each, which the run records as the value it read.
         An event stream's value in `current` is its count, so an `events:` or `events_since:` key, and a race
         an event won, is rendered from the payloads the store holds, at the stream's count as of `frontier`.
-        `current` holds an `events_since:` key only once a run read it, so every tail is cut from its stream."""
+        `current` holds an `events_since:` key only once a run read it, so every tail is cut from its stream,
+        and its integer is the count it will hold. A value the program derives is rendered from its parts."""
         names = self.engine.names
-        current = self.engine.current
+        current, parts = self.engine.current, self.engine.parts
         for k in keys:
             if k in snapshot:
                 continue
-            v = current.get(names.name(k), frontier)
+            n = names.name(k)
+            v = current.get(n, frontier)
+            ids[k] = v
             if k.startswith("events:"):
                 snapshot[k] = self.store.stream_text(k, 0, v)
             elif k.startswith("events_since:"):
                 source, start = events_since_source(k)
-                snapshot[k] = self.store.stream_text(source, start, current.get(names.name(source), frontier))
+                count = current.get(names.name(source), frontier)
+                snapshot[k] = self.store.stream_text(source, start, count)
+                ids[k] = NULL if snapshot[k] is None else count - start
             elif v == NULL:
                 snapshot[k] = None
+            elif (p := parts.get(n, frontier)) != NULL:
+                snapshot[k] = wire.dumps(self.store.derived_value(k, p))
             elif not names.known(v) and self.store.refs.get(k, "").startswith("events:"):
                 snapshot[k] = self.store.stream_text(self.store.refs[k], 0, v)
             else:
@@ -110,11 +118,13 @@ class Invoker:
         timers = self.store.timers(workflow, case_id)
         current = self.engine.current
         frontier = current.pin()
+        self.engine.parts.pin()
         try:
             read_at = self.engine.ms(frontier - 1)
             snapshot: dict[str, str | None] = {}
+            ids: dict[str, int] = {}
             keys = input_keys(wf, case_id)
-            self._read(snapshot, frontier, [*keys, *prev_reads])
+            self._read(snapshot, ids, frontier, [*keys, *prev_reads])
             invocation_id = str(uuid.uuid4())
             rnd = 0
             while True:
@@ -143,13 +153,14 @@ class Invoker:
                     raise RuntimeError(f"{workflow}/{case_id}: a round learned no new key")
                 if len(snapshot) + len(fresh) > self.max_keys:
                     raise RuntimeError(f"{workflow}/{case_id}: read more than {self.max_keys} keys")
-                self._read(snapshot, frontier, fresh)
+                self._read(snapshot, ids, frontier, fresh)
         finally:
             current.unpin(frontier)
+            self.engine.parts.unpin(frontier)
         problems = verify_invoke(endpoint.manifest, req, res)
         if problems:
             raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
-        await self._record(endpoint, req, res, snapshot, version, prev_ready, timers, keys)
+        await self._record(endpoint, req, res, snapshot, ids, version, prev_ready, timers, keys)
         for entry in res.logs:
             log.log(
                 logging.getLevelName(entry.level.upper()), "%s/%s: %s %s", workflow, case_id, entry.msg, entry.fields
@@ -162,6 +173,7 @@ class Invoker:
         req: InvokeRequest,
         res: InvokeResponse,
         snapshot: dict[str, str | None],
+        ids: dict[str, int],
         version: int,
         prev_ready: dict[str, int],
         timers: dict[str, int],
@@ -189,7 +201,14 @@ class Invoker:
         )
         for r in res.reads:
             run.reads.append(
-                {"key": r.key, "val": snapshot.get(r.key), "ref": r.ref, "fire_at": r.fire_at, "scope": r.scope}
+                {
+                    "key": r.key,
+                    "val": snapshot.get(r.key),
+                    "id": ids.get(r.key, NULL),
+                    "ref": r.ref,
+                    "fire_at": r.fire_at,
+                    "scope": r.scope,
+                }
             )
         for e in res.effects:
             settle = manifest.action(e.action).settle_ms
@@ -449,7 +468,6 @@ class DdirRuntime:
         self.store: Store | None = None
         self.started = asyncio.Event()
         self.queues: list[WorkQueue] = []
-        self._derived_at: tuple[int, ...] = ()
 
     async def run(self) -> None:
         cfg = self.config
@@ -475,15 +493,12 @@ class DdirRuntime:
                 "case_results": lambda k, v: (text(k[0]), text(k[1]), v[0], text(v[1])),
                 "admitted": lambda k, v: k,
                 "sealed": lambda k, v: k,
-                "cases": lambda k, v: (text(k[0]), text(k[1])),
-                "orphans": lambda k, v: (text(k[0]), v[0]),
-                "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
-                "undoable": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), v[0]),
             },
             {"due": lambda r: r[:2]},
         )
         self.engine = engine
         self.store = store = Store(engine)
+        manifest = store.manifest_rows(self.registry.manifests)  # Before replay: runs read its actions' names.
         wal = None if cfg.wal is None else Wal(cfg.wal, sync=cfg.wal_sync)
         if wal is not None:
             restored = store.replay(wal.read())
@@ -492,10 +507,7 @@ class DdirRuntime:
             store.wal = wal
             engine.before_send = wal.commit
             log.info("replayed %d engine rows from %s", len(restored), cfg.wal)
-        await engine.write(
-            [("workflows", (names.name(w),), (), 1) for w in self._workflows()]
-            + store.manifest_rows(self.registry.manifests)
-        )
+        await engine.write([("workflows", (names.name(w),), (), 1) for w in self._workflows()] + manifest)
         invoker = Invoker(engine, store, self.registry, max_keys=cfg.max_keys)
         caller = DdirCaller(engine, store, self.registry, error_retry=cfg.error_retry)
         effects = Effects(engine, store, self.registry)
@@ -516,7 +528,6 @@ class DdirRuntime:
             WorkQueue("seal", m["sealing"], lambda r: r[:3], sealer.handle, now=now, concurrency=cfg.seal_concurrency),
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]
-        tasks.append(asyncio.create_task(self._derive(), name="derive"))
         recovering = await effects.recover()
         self.started.set()
         log.info("ddir runtime started: %d endpoints", len(self.registry.clients))
@@ -541,35 +552,8 @@ class DdirRuntime:
     def _workflows(self) -> list[str]:
         return sorted({w.name for m in self.registry.manifests for w in m.workflows})
 
-    _DERIVED_FROM = ("cases", "orphans", "voided", "undoable")
-
-    def _derived_versions(self) -> tuple[int, ...]:
-        assert self.engine is not None
-        return tuple(self.engine.mirrors[n].version for n in self._DERIVED_FROM)
-
-    async def _derive(self) -> None:
-        """Feeds the `values` the program's outputs imply (Store.derived_rows) whenever those outputs change."""
-        assert self.engine is not None and self.store is not None
-        m = self.engine.mirrors
-        while True:
-            await self.engine.ticked.wait()
-            self.engine.ticked.clear()
-            seen = self._derived_versions()
-            if seen == self._derived_at:
-                continue
-            rows = self.store.derived_rows(
-                [r for r in m["cases"].snapshot()],
-                dict(m["orphans"].snapshot()),
-                set(m["voided"].snapshot()),
-                m["undoable"].snapshot(),
-            )
-            if rows:
-                await self.engine.write(rows)
-            self._derived_at = seen
-
     def busy(self) -> bool:
-        derived = self.engine is not None and self._derived_versions() != self._derived_at
-        return derived or any(q.busy() for q in self.queues)
+        return any(q.busy() for q in self.queues)
 
     async def write(self, rows: list) -> int:
         assert self.engine is not None

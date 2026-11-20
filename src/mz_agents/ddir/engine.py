@@ -14,7 +14,8 @@ before an epoch once a tick closes it, so a mirror is always a consistent snapsh
 Each tick trims every output to `frontier - 1`: the server keeps no history the mirrors would need, and a
 `peek` reads the newest closed epoch.
 `CurrentMirror` keeps recent history of `current`, so an invocation reads every key at one snapshot
-however many rounds it takes, as a held read transaction does.
+however many rounds it takes, as a held read transaction does. `parts` does the same for `current_parts`,
+the parts of the values the program derives, which the runtime renders.
 """
 
 from __future__ import annotations
@@ -208,6 +209,7 @@ class Engine:
         self.epoch = 0  # The open epoch: every write lands in it.
         self.origin = 0  # The logical time of epoch 0, in ms.
         self.current = CurrentMirror()
+        self.parts = CurrentMirror()  # `current_parts`: each value a tuple of (int, int) pairs.
         self.mirrors: dict[str, Mirror] = {}
         self._order = asyncio.Lock()  # Orders feeds against ticks.
         self._started = 0  # Ticks sent.
@@ -235,6 +237,7 @@ class Engine:
         for name, decode in decoders.items():
             self.mirrors[name] = Mirror(name, decode, (indexes or {}).get(name))
         await self.conn.tail(f"{PROGRAM}::current", self._receiver(self.current))
+        await self.conn.tail(f"{PROGRAM}::current_parts", self._parts_receiver(self.parts))
         for name, mirror in self.mirrors.items():
             await self.conn.tail(f"{PROGRAM}::{name}", self._receiver(mirror))
         self.origin = int(time.time() * 1000) - self.epoch_ms
@@ -244,6 +247,13 @@ class Engine:
     def _receiver(self, mirror: Mirror | CurrentMirror) -> Callable[[str], None]:
         def receive(text: str) -> None:
             mirror._add(*parse_flat(text))
+
+        return receive
+
+    def _parts_receiver(self, mirror: CurrentMirror) -> Callable[[str], None]:
+        def receive(text: str) -> None:
+            key, val, at, diff = parse_row(text)
+            mirror._pending.append((at, diff, key[0], tuple(tuple(pair) for pair in val)))
 
         return receive
 
@@ -299,6 +309,7 @@ class Engine:
             await f
         self.ticked_epochs += n
         self.current._advance(reached)
+        self.parts._advance(reached)
         for m in self.mirrors.values():
             m._advance(reached)
         self.ticked.set()
