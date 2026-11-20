@@ -297,7 +297,7 @@ class Effects:
         req = self.store.request_id()
         ask = ("admit_requests", (req,), (names.name(effect_id), names.name(action), names.name(key)), 1)
         await self.engine.write([ask])
-        won = (req,) in {k for k, _ in self.engine.mirrors["admitted"].raw}
+        won = (req,) in self.engine.mirrors["admitted"].rows
         effect = self._effect(effect_id, action, key)
         withdraw = [(ask[0], ask[1], ask[2], -1)]
         if not won:
@@ -424,7 +424,7 @@ class Sealer:
             1,
         )
         await self.engine.write([ask])
-        won = (req,) in {k for k, _ in self.engine.mirrors["sealed"].raw}
+        won = (req,) in self.engine.mirrors["sealed"].rows
         withdraw = [(ask[0], ask[1], ask[2], -1)]
         if not won:
             await self.engine.write(withdraw, wait=False)
