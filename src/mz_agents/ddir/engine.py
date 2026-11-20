@@ -31,7 +31,8 @@ from collections.abc import Callable, Iterable
 from importlib.resources import files
 from typing import Any
 
-from mz_agents.ddir.codec import NULL, Names, encode, parse_flat, parse_row
+from mz_agents.ddir import frames
+from mz_agents.ddir.codec import NULL, Names
 from mz_agents.ddir.server import Connection
 
 log = logging.getLogger("mz_agents.ddir")
@@ -219,6 +220,7 @@ class Engine:
         self.ticked_epochs = 0  # Epochs closed so far,
         self.tick_seconds = 0.0  # and the time ticks took, from sending to their answer.
         self.inputs: list[str] = []  # The program's inputs, which every tick seals.
+        self.shapes: dict[str, tuple] = {}  # Each input's (key, val) shapes, which its frames are written at.
         self.outputs: list[str] = []  # Its outputs, which ticks trim.
 
     async def start(
@@ -229,6 +231,7 @@ class Engine:
         self.conn = await Connection.open(self.port)
         text = program(self.names)
         self.inputs = re.findall(r'input "(\w+)"', text)
+        self.shapes = frames.input_shapes(text)
         self.outputs = re.findall(r'output "(\w+)"', text)
         await self.conn.command(f"load {PROGRAM} begin", text.split("\n"), f"{PROGRAM} end-load")
         for name, decode in decoders.items():
@@ -240,9 +243,11 @@ class Engine:
         await self._tick(1)
         self._clock = asyncio.create_task(self._run_clock(), name="ddir:clock")
 
-    def _receiver(self, mirror: Mirror | CurrentMirror) -> Callable[[str], None]:
-        def receive(text: str) -> None:
-            mirror._add(*parse_flat(text))
+    def _receiver(self, mirror: Mirror | CurrentMirror) -> Callable[[str, bytes], None]:
+        def receive(kind: str, payload: bytes) -> None:
+            if kind == "data":
+                for key, val, at, diff in frames.decode(payload):
+                    mirror._add(key, val, at, diff)
 
         return receive
 
@@ -341,24 +346,23 @@ class Engine:
         """Feeds `(input, key, val, diff)` rows in one epoch and waits until they are visible. Returns the
         logical time they were stamped with."""
         assert self.conn is not None
-        by_input: dict[str, list[str]] = defaultdict(list)
+        by_input: dict[str, tuple[list, list, list]] = defaultdict(lambda: ([], [], []))
         for name, key, val, diff in rows:
-            line = encode(key if isinstance(key, tuple) else (key,))
-            if val != ():
-                line += " val=" + encode(val if isinstance(val, tuple) else (val,))
-            if diff != 1:
-                line += f" diff={diff}"
-            by_input[name].append(line)
+            keys, vals, diffs = by_input[name]
+            keys.append(key)
+            vals.append(val)
+            diffs.append(diff)
         if not by_input:
             return self.write_time()
         async with self._order:
             if self.before_send is not None:
                 self.before_send()
             at = self.write_time()
-            futs = [
-                self.conn.send(f"feed {PROGRAM} {name} time={self.epoch} begin", lines, "end-feed")
-                for name, lines in by_input.items()
-            ]
+            futs = []
+            for name, (keys, vals, diffs) in by_input.items():
+                payload = frames.encode(self.shapes[name], keys, vals, diffs)
+                line = f"feed {PROGRAM} {name} time={self.epoch} frame {len(payload)}"
+                futs.append(self.conn.send(line, payload=payload))
             ticket = self._started
         for f in futs:
             await f
@@ -369,9 +373,10 @@ class Engine:
     async def peek(self, trace: str) -> list[tuple[Any, Any]]:
         """The contents of an output as of the newest closed epoch, as (key, val) pairs with multiplicity."""
         assert self.conn is not None
-        _, rows = await self.conn.command(f"peek {PROGRAM}::{trace}")
+        _, replies = await self.conn.command(f"peek {PROGRAM}::{trace} as corgi")
         out = []
-        for text in rows:
-            key, val, _, diff = parse_row(text)
-            out += [(key, val)] * diff
+        for kind, payload in replies:
+            if kind == "data":
+                for key, val, _, diff in frames.decode(payload):
+                    out += [(key, val)] * diff
         return out
