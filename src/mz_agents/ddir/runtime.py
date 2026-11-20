@@ -2,16 +2,16 @@
 
     due          -> Invoker  (run a case's body)
     open_calls   -> Caller   (answer a tool call)
-    eligible     -> Effects  (admit and execute an effect)
+    admitted     -> Effects  (execute an effect the program admitted)
     seals        -> Seals    (log each seal the program granted)
 
-Admission and sealing are decided in the dataflow. To admit an effect the runtime writes an admission
-request and reads `admitted`, which holds, per (action, key), the first request whose effect is eligible
-in the epoch it lands. The runtime then writes the effect's `attempting` row and withdraws the request in
-one epoch, and calls the action. Nothing is reserved, rechecked or released, and two requests for one key
-never both win. The program seals on its own: it grants each sealable scope and keeps the seal from the
-next epoch. The runtime logs each seal as it appears, before it sends any later write, and moves loop
-checkpoints to it.
+Admission and sealing are decided in the dataflow, with no request from the runtime. The program grants
+each eligible effect and holds its key from the next epoch, until the effect's `attempting` row lands; the
+runtime writes that row for each grant in `admitted`, and calls the action once it is logged. Two effects
+of one key are never both granted. A grant is never logged: one the runtime had not written `attempting`
+for when it stopped was not acted on, and is granted again. The program also seals on its own: it grants
+each sealable scope and keeps the seal from the next epoch. The runtime logs each seal as it appears,
+before it sends any later write, and moves loop checkpoints to it.
 
 An invocation reads every key at one pinned snapshot of `current`, as of the epoch it started at, and
 records its run in one write.
@@ -263,7 +263,7 @@ class DdirCaller(Caller):
 
 
 class Effects:
-    """Admits effects through the dataflow and executes them."""
+    """Executes the effects the dataflow admits."""
 
     def __init__(self, engine: Engine, store: Store, registry: Registry) -> None:
         self.engine = engine
@@ -271,24 +271,12 @@ class Effects:
         self.registry = registry
 
     async def handle(self, row: tuple) -> None:
-        """Asks to admit the effect of an `eligible` row `(action, key, effect_id)`, and executes it if the
-        dataflow admits this request. A request for an action with a budget that loses stays, and is decided
-        again at each tick, while its effect is eligible: the dataflow admits one such request per epoch."""
-        action, key, effect_id = row
-        names = self.store.names
-        req = self.store.request_id()
-        ask = ("admit_requests", (req,), (names.name(effect_id), names.name(action), names.name(key)), 1)
-        await self.engine.write([ask])
-        decl, _ = self.registry.action(action)
-        withdraw = [(ask[0], ask[1], ask[2], -1)]
-        while (req,) not in {k for k, _ in self.engine.mirrors["admitted"].raw}:
-            if decl.budget is None or row not in self.engine.mirrors["eligible"].rows:
-                await self.engine.write(withdraw)
-                return
-            await self.engine.next_tick()
+        """Writes the `attempting` row of an `admitted` row `(effect_id, action, key)`, which ends its grant,
+        and executes the effect once that row is logged and visible."""
+        effect_id, action, key = row
         effect = self._effect(effect_id, action, key)
         log.info("effect %s %s admitted", action, key)
-        await self.engine.write([*withdraw, *self.store.record_outbox(effect, "attempting")])
+        await self.engine.write(self.store.record_outbox(effect, "attempting"))
         await self._execute(effect, attempt=1)
 
     def _effect(self, effect_id: str, action: str, key: str) -> dict:
@@ -467,11 +455,10 @@ class DdirRuntime:
             {
                 "due": due,
                 "open_calls": lambda k, v: (text(v[0]), text(k[0])),
-                "eligible": lambda k, v: (text(k[0]), text(k[1]), text(v[0])),
                 "seals": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), text(v[0]), v[1]),
                 "approvals": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
                 "case_results": lambda k, v: (text(k[0]), text(k[1]), v[0], text(v[1])),
-                "admitted": lambda k, v: k,
+                "admitted": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
                 "cases": lambda k, v: (text(k[0]), text(k[1])),
                 "orphans": lambda k, v: (text(k[0]), v[0]),
                 "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
@@ -511,7 +498,7 @@ class DdirRuntime:
                 "call", m["open_calls"], lambda r: r[1], caller.handle, now=now, concurrency=cfg.call_concurrency
             ),
             WorkQueue(
-                "effect", m["eligible"], lambda r: r[:2], effects.handle, now=now, concurrency=cfg.effect_concurrency
+                "effect", m["admitted"], lambda r: r[0], effects.handle, now=now, concurrency=cfg.effect_concurrency
             ),
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]

@@ -11,7 +11,6 @@ Each `record_*` method updates the tables and returns the engine rows to write, 
 
 from __future__ import annotations
 
-import itertools
 import os
 import pickle
 from collections import defaultdict
@@ -112,7 +111,6 @@ class Store:
         self.undo_actions: dict[str, str] = {}  # action -> its undo action
         self.handlers: dict[str, str] = {}  # workflow -> its revisit handler
         self.resolutions: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
-        self._requests = itertools.count(1)
         self._declared: dict[str, dict] = {}  # effect -> its newest declaration, with the declaring case
         self._declarers: dict[str, set[tuple[str, str]]] = {}  # effect -> every case that declared it
         self._timers: dict[tuple[str, str], dict[str, int]] = {}  # case -> deadline by timed read key
@@ -146,10 +144,6 @@ class Store:
     def _log(self, op: str, **args: Any) -> None:
         if self.wal is not None and self._pinned is None:
             self.wal.append({"op": op, "at": self._now(), "args": args})
-
-    def request_id(self) -> int:
-        """A fresh ID for an admission request. Later requests have larger IDs."""
-        return next(self._requests)
 
     # Lookups.
 
