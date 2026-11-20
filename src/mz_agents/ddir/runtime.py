@@ -258,7 +258,7 @@ class Invoker:
             if old is None or old.request != request:
                 requests.append(Request(req.workflow, a.fingerprint, "person", request, at, req.code_version))
         moved = {r.key: r.fire_at for r in res.reads if r.fire_at is not None and timers.get(r.key) != r.fire_at}
-        await self.engine.write(self.store.record_run(run, requests, moved))
+        await self.engine.write(self.store.record_run(run, requests, moved), wait=False)
         log.debug("%s/%s v%d: %s", req.workflow, req.case_id, version, res.status)
 
 
@@ -278,7 +278,7 @@ class DdirCaller(Caller):
         result, error, expires = await self._tool(workflow, fingerprint, ToolCallRequest.model_validate(request))
         if error is not None:
             expires = self.error_retry_ms
-        await self.engine.write(self.store.record_result(fingerprint, result, error, expires))
+        await self.engine.write(self.store.record_result(fingerprint, result, error, expires), wait=False)
 
 
 class Effects:
@@ -301,7 +301,7 @@ class Effects:
         effect = self._effect(effect_id, action, key)
         withdraw = [(ask[0], ask[1], ask[2], -1)]
         if not won:
-            await self.engine.write(withdraw)
+            await self.engine.write(withdraw, wait=False)
             return
         log.info("effect %s %s admitted", action, key)
         await self.engine.write([*withdraw, *self.store.record_outbox(effect, "attempting")])
@@ -427,7 +427,7 @@ class Sealer:
         won = (req,) in {k for k, _ in self.engine.mirrors["sealed"].raw}
         withdraw = [(ask[0], ask[1], ask[2], -1)]
         if not won:
-            await self.engine.write(withdraw)
+            await self.engine.write(withdraw, wait=False)
             return
         run = self.store.runs[run_id]
         if scope == CASE_SCOPE:
@@ -435,7 +435,9 @@ class Sealer:
         else:
             done = next(d for d in run.scopes if d["scope"] == scope)
             output, input = done["output"], done["input"]
-        await self.engine.write([*withdraw, *self.store.record_seal(workflow, case_id, scope, run_id, output, input)])
+        await self.engine.write(
+            [*withdraw, *self.store.record_seal(workflow, case_id, scope, run_id, output, input)], wait=False
+        )
         log.info("%s/%s %ssealed by run %s", workflow, case_id, f"{scope} " if scope else "", run_id)
 
 
@@ -515,7 +517,8 @@ class DdirRuntime:
         sealer = Sealer(engine, store)
 
         async def now() -> int:
-            return engine.frontier - 1
+            # The open epoch: a handler's last write may not have been waited for, and lands in it.
+            return engine.epoch
 
         m = engine.mirrors
         self.queues = [

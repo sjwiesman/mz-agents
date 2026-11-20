@@ -229,6 +229,7 @@ class Engine:
         self._clock: asyncio.Task | None = None
         self.ticked = asyncio.Event()  # Set after every tick that closed an epoch.
         self.before_send: Callable[[], None] | None = None  # Called before any write is sent, as a WAL commit.
+        self._buffer: dict[str, list[str]] = defaultdict(list)  # The open epoch's writes, by input, not yet sent.
         self.ticked_epochs = 0  # Epochs closed so far,
         self.tick_seconds = 0.0  # and the time from sending each tick to the answer of its `spin`.
         self.inputs: list[str] = []  # The program's inputs, every one of which a tick seals,
@@ -300,13 +301,22 @@ class Engine:
 
     async def _tick(self, n: int) -> None:
         """Closes the open epoch and the `n - 1` after it. Every command is written before any answer is
-        awaited, and the server runs them in order: a seal of every input to the new frontier; a `spin`,
-        which answers once every tail has sent the changes before that frontier; and a trim of every output
-        to the newest closed epoch."""
+        awaited, and the server runs them in order: the writes, at the open epoch; a seal of every input to
+        the new frontier; a `spin`, which answers once every tail has sent the changes before that frontier;
+        and a trim of every output to the newest closed epoch."""
         assert self.conn is not None
         async with self._order:
-            reached = self.epoch + n
-            sent = [self.conn.send(f"seal {PROGRAM}::{name} {reached}") for name in self.inputs]
+            at, reached = self.epoch, self.epoch + n
+            sent = []
+            if self._buffer:
+                if self.before_send is not None:
+                    self.before_send()
+                sent = [
+                    self.conn.send(f"feed {PROGRAM} {name} time={at} begin", lines, "end-feed")
+                    for name, lines in self._buffer.items()
+                ]
+                self._buffer = defaultdict(list)
+            sent += [self.conn.send(f"seal {PROGRAM}::{name} {reached}") for name in self.inputs]
             self._started += 1
             ticket = self._started
             fut = self.conn.send("spin")
@@ -363,10 +373,11 @@ class Engine:
 
     # Writes.
 
-    async def write(self, rows: Iterable[tuple[str, Any, Any, int]]) -> int:
-        """Feeds `(input, key, val, diff)` rows in one epoch and waits until they are visible. Returns the
-        logical time they were stamped with."""
-        assert self.conn is not None
+    async def write(self, rows: Iterable[tuple[str, Any, Any, int]], *, wait: bool = True) -> int:
+        """Feeds `(input, key, val, diff)` rows in one epoch, the open one, and with `wait` waits until they are
+        visible. Returns the logical time they were stamped with. Every write of an epoch is sent together,
+        one feed per input after one write-ahead-log commit, just before the tick that closes the epoch. A
+        write that is not waited for is durable and visible once that tick returns, as a waited one is."""
         by_input: dict[str, list[str]] = defaultdict(list)
         for name, key, val, diff in rows:
             line = encode(key if isinstance(key, tuple) else (key,))
@@ -378,18 +389,13 @@ class Engine:
         if not by_input:
             return self.write_time()
         async with self._order:
-            if self.before_send is not None:
-                self.before_send()
             at = self.write_time()
-            futs = [
-                self.conn.send(f"feed {PROGRAM} {name} time={self.epoch} begin", lines, "end-feed")
-                for name, lines in by_input.items()
-            ]
+            for name, lines in by_input.items():
+                self._buffer[name].extend(lines)
             ticket = self._started
-        for f in futs:
-            await f
         self._wake.set()
-        await self.committed(ticket)
+        if wait:
+            await self.committed(ticket)
         return at
 
     async def peek(self, trace: str) -> list[tuple[Any, Any]]:
