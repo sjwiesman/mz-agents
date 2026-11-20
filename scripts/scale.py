@@ -12,7 +12,7 @@ cases_per_second    the wave's cases over park_seconds
 probe_ms            the median, over five, of starting a case that asks a tool and returns, to its result
 memory_mb           resident memory: the ddir server, or the Materialize container, and this process,
                     which holds the runtime and the endpoint
-tick_ms             ddir only: the mean time per epoch closed while idle, from sending the seals to their answer
+idle_ticks          ddir only: ticks per second while nothing is written, which deadlines alone cause
 
 After the last wave every parked case is signalled in one write, and finish_seconds is the time until all
 have finished. Prints one JSON object per line.
@@ -145,12 +145,11 @@ class Ddir:
     def memory(self) -> dict:
         return {"server": round(rss_mb(self.sim.server.process.pid)), "runtime": round(self_mb())}
 
-    def tick_ms(self) -> float:
+    def idle_ticks(self) -> float:
         engine = self.sim.runtime.engine
-        before, ticks = engine.tick_seconds, engine.ticked_epochs
+        before = engine.ticks
         time.sleep(2)
-        epochs = engine.ticked_epochs - ticks
-        return round((engine.tick_seconds - before) / max(epochs, 1) * 1000, 3)
+        return (engine.ticks - before) / 2
 
     def close(self) -> None:
         self.sim.close()
@@ -210,7 +209,7 @@ class Materialize:
         )
         return {"materialize": out, "runtime": round(self_mb())}
 
-    def tick_ms(self) -> None:
+    def idle_ticks(self) -> None:
         return None
 
     def close(self) -> None:
@@ -286,7 +285,7 @@ def main() -> None:
                         "cases_per_second": round(size / took, 1),
                         "probe_ms": round(statistics.median(probes), 1),
                         "memory_mb": run.memory(),
-                        "tick_ms": run.tick_ms(),
+                        "idle_ticks": run.idle_ticks(),
                     }
                 ),
                 flush=True,

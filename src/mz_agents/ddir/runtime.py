@@ -51,6 +51,7 @@ from mz_agents.runtime.watch import WorkQueue
 log = logging.getLogger("mz_agents.ddir")
 
 REPLAY_CHUNK = 20_000  # Rows per feed when restoring a log.
+FRESH_MS = 10  # How far `now` may trail the wall clock when an invocation fixes its `read_at`.
 
 
 class Invoker:
@@ -105,6 +106,9 @@ class Invoker:
         prev_ready = {e["effect_id"]: e["ready_at"] for e in prev.effects} if prev else {}
         timers = self.store.timers(workflow, case_id)
         current = self.engine.current
+        # After a quiet stretch no tick has moved `now`; `read_at`, and every `ready_at` set from it, must
+        # not lag the wall clock.
+        await self.engine.fresh(FRESH_MS)
         frontier = current.pin()
         try:
             read_at = self.engine.ms(frontier - 1)
@@ -422,7 +426,7 @@ class DdirConfig:
 
     endpoints: list[EndpointClient]
     server: DdirServer | None = None
-    epoch_ms: int = 10
+    epoch_ms: int = 1
     invoke_concurrency: int = 16
     call_concurrency: int = 128
     effect_concurrency: int = 32

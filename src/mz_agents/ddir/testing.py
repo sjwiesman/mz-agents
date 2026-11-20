@@ -81,7 +81,7 @@ class DdirSimulation:
         tools: Sequence[Tool] = (),
         views: Sequence[View] = (),
         time_scale: float = 600.0,
-        epoch_ms: int = 10,
+        epoch_ms: int = 1,
         concurrency: int | None = None,
         invoke_batch: int = 16,
         tool_batch: int = 64,
@@ -306,7 +306,8 @@ class DdirSimulation:
         target = (time.time() + by.total_seconds() / self.time_scale) * 1000
         while self.runtime.engine.now() < target:
             self._raise_if_dead()
-            time.sleep(0.02)
+            time.sleep(max(0.0, min(0.02, (target - time.time() * 1000) / 1000)))
+            self._call(self.runtime.engine.sync())
         self.settle()
 
     # Results.

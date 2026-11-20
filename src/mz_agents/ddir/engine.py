@@ -1,14 +1,15 @@
-"""The ddir engine as the runtime sees it: writes that land in one epoch, a clock that closes epochs, and
-in-memory mirrors of the program's outputs.
+"""The ddir engine as the runtime sees it: writes committed in epochs, and in-memory mirrors of the
+program's outputs.
 
-Time. The server's time is an epoch, and the runtime alone moves it: it feeds every write at the open
-epoch and closes epochs by sealing every input of the program past them. Epoch `e` stands for the logical
-time `origin + e * epoch_ms` milliseconds, and the clock closes an epoch once the wall clock has passed it,
-never before, so logical time trails the wall clock as `mz_now()` does. A write is visible once a tick, the
-seals and a `spin` sent as one group, closes its epoch, so a write is committed when the next tick returns,
-at most about `epoch_ms` later. A tick seals past every epoch it closes at once, at the cost of one. A
-deadline `t` is delayed to the first epoch at or after it, so a row with `mz_now() >= t` appears with the
-first snapshot whose time is at least `t`.
+Time. The server's time is an epoch, and the runtime alone moves it. Epoch `e` stands for the logical time
+`origin + e * epoch_ms` milliseconds. A tick is one request: the writes waiting, fed at the open epoch,
+then a seal of every input of the program to the wall clock's epoch, then a `spin`. A tick never closes an
+epoch before the wall clock has passed it, so logical time trails the wall clock as `mz_now()` does, and
+it seals past every epoch it closes at once, at the cost of one. A write waits for the tick that carries
+it, which is sent as soon as the open epoch's time has passed, so it is committed about one epoch and one
+round trip after it is made. With nothing written, no tick is sent until the earliest deadline the program
+reports (`next_deadline`) or a `sync`. A deadline `t` is delayed to the first epoch at or after it, so a
+row with `mz_now() >= t` appears with the first snapshot whose time is at least `t`.
 
 Reads. Each output the runtime reads is followed with `tail` into a `Mirror`, which applies the changes
 before an epoch once a tick closes it, so a mirror is always a consistent snapshot as of `frontier - 1`.
@@ -38,7 +39,6 @@ from mz_agents.ddir.server import Connection
 log = logging.getLogger("mz_agents.ddir")
 
 PROGRAM = "e"
-BEHIND_WARNING = 100  # Epochs behind the wall clock at which the clock logs a warning.
 PRUNE_EVERY = 64  # Ticks between prunings of `current`'s history, and between trims of the outputs.
 CASE_SCOPE = ""  # The scope of a case seal.
 SUPERSEDED = {"state": "superseded", "result": None, "error": None}
@@ -199,26 +199,25 @@ class CurrentMirror:
 class Engine:
     """The engine program on one `ddir_server`. Start it with `start`, inside the event loop that uses it."""
 
-    def __init__(self, port: int, *, epoch_ms: int = 10, idle: float = 0.01, names: Names | None = None) -> None:
+    def __init__(self, port: int, *, epoch_ms: int = 1, names: Names | None = None) -> None:
         self.port = port
         self.epoch_ms = epoch_ms
-        self.idle = idle
         self.names = names or Names()
         self.conn: Connection | None = None
         self.epoch = 0  # The open epoch: every write lands in it.
         self.origin = 0  # The logical time of epoch 0, in ms.
         self.current = CurrentMirror()
         self.mirrors: dict[str, Mirror] = {}
-        self._order = asyncio.Lock()  # Orders feeds against ticks.
-        self._started = 0  # Ticks sent.
-        self._completed = 0  # Ticks answered.
-        self._ticked = asyncio.Condition()
+        self.deadlines = Mirror("next_deadline", lambda key, val: val)  # The program's earliest pending deadline.
+        self._waiting: list[tuple[list, asyncio.Future]] = []  # Writes for the next tick, with their futures.
+        self._syncs: list[asyncio.Future] = []  # Callers of `sync`, answered after the next tick.
         self._wake = asyncio.Event()
-        self._clock: asyncio.Task | None = None
-        self.ticked = asyncio.Event()  # Set after every tick that closed an epoch.
+        self._committer: asyncio.Task | None = None
+        self.ticked = asyncio.Event()  # Set after every tick.
         self.before_send: Callable[[], None] | None = None  # Called before any write is sent, as a WAL commit.
-        self.ticked_epochs = 0  # Epochs closed so far,
-        self.tick_seconds = 0.0  # and the time ticks took, from sending to their answer.
+        self.ticks = 0  # Ticks sent so far,
+        self.ticked_epochs = 0  # the epochs they closed,
+        self.tick_seconds = 0.0  # and the time they took, from sending to their answer.
         self.inputs: list[str] = []  # The program's inputs, which every tick seals.
         self.shapes: dict[str, tuple] = {}  # Each input's (key, val) shapes, which its frames are written at.
         self.outputs: list[str] = []  # Its outputs, which ticks trim.
@@ -237,11 +236,12 @@ class Engine:
         for name, decode in decoders.items():
             self.mirrors[name] = Mirror(name, decode, (indexes or {}).get(name))
         await self.conn.tail(f"{PROGRAM}::current", self._receiver(self.current))
+        await self.conn.tail(f"{PROGRAM}::next_deadline", self._receiver(self.deadlines))
         for name, mirror in self.mirrors.items():
             await self.conn.tail(f"{PROGRAM}::{name}", self._receiver(mirror))
         self.origin = int(time.time() * 1000) - self.epoch_ms
-        await self._tick(1)
-        self._clock = asyncio.create_task(self._run_clock(), name="ddir:clock")
+        await self._tick(1, [])
+        self._committer = asyncio.create_task(self._commit(), name="ddir:committer")
 
     def _receiver(self, mirror: Mirror | CurrentMirror) -> Callable[[str, bytes], None]:
         def receive(kind: str, payload: bytes) -> None:
@@ -252,10 +252,10 @@ class Engine:
         return receive
 
     async def close(self) -> None:
-        if self._clock is not None:
-            self._clock.cancel()
+        if self._committer is not None:
+            self._committer.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await self._clock
+                await self._committer
         if self.conn is not None:
             await self.conn.close()
 
@@ -282,69 +282,12 @@ class Engine:
         """The logical time a write sent now is stamped with."""
         return self.ms(self.epoch)
 
-    async def _tick(self, n: int) -> None:
-        assert self.conn is not None
-        async with self._order:
-            self._started += 1
-            ticket = self._started
-            reached = self.epoch + n
-            group = [f"seal {PROGRAM} {name} {reached}" for name in self.inputs] + ["spin"]
-            if ticket % PRUNE_EVERY == 0:
-                # Older snapshots are released; a peek reads the newest closed epoch, `reached - 1`.
-                group += [f"trim {PROGRAM}::{name} {reached - 1}" for name in self.outputs]
-            sent = time.perf_counter()
-            fut = self.conn.send("open", group, "shut")
-            self.epoch = reached  # Feeds sent after this land in the next open epoch.
-        await fut
-        self.ticked_epochs += n
-        self.tick_seconds += time.perf_counter() - sent
-        self.current._advance(reached)
-        for m in self.mirrors.values():
-            m._advance(reached)
-        self.ticked.set()
-        async with self._ticked:
-            self._completed = ticket
-            self._ticked.notify_all()
+    def next_deadline(self) -> int | None:
+        """The earliest epoch at which a delayed row of the program is still to appear, or None."""
+        return min((v[0] for v in self.deadlines.rows), default=None)
 
-    async def _run_clock(self) -> None:
-        """Closes epochs as the wall clock passes them, never ahead of it, so `now` trails the wall clock and
-        a deadline computed from it is a deadline in real time. While writes wait, it closes each epoch as
-        soon as its time has passed; otherwise every `idle` seconds."""
-        while True:
-            wall = int(time.time() * 1000)
-            target = (wall - self.origin) // self.epoch_ms + 1  # The frontier that puts `now` at the wall clock.
-            if target <= self.frontier:
-                due_in = (self.ms(self.frontier) - wall) / 1000
-                if self._wake.is_set():
-                    await asyncio.sleep(max(due_in, 0.0005))
-                else:
-                    with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(self._wake.wait(), timeout=max(due_in, self.idle))
-                continue
-            self._wake.clear()
-            behind = target - self.frontier
-            if behind > BEHIND_WARNING:
-                log.warning("the ddir clock is %d epochs behind the wall clock", behind)
-            await self._tick(behind)
-
-    async def committed(self, ticket: int) -> None:
-        """Waits until a tick sent after `ticket` ticks were sent has returned."""
-        async with self._ticked:
-            await self._ticked.wait_for(lambda: self._completed > ticket)
-
-    async def sync(self) -> int:
-        """Waits until everything written so far is visible, and returns the frontier."""
-        async with self._order:
-            ticket = self._started
-        self._wake.set()
-        await self.committed(ticket)
-        return self.frontier
-
-    # Writes.
-
-    async def write(self, rows: Iterable[tuple[str, Any, Any, int]]) -> int:
-        """Feeds `(input, key, val, diff)` rows in one epoch and waits until they are visible. Returns the
-        logical time they were stamped with."""
+    async def _tick(self, n: int, rows: list) -> None:
+        """Feeds `rows` at the open epoch and closes it and the `n - 1` after it, in one request."""
         assert self.conn is not None
         by_input: dict[str, tuple[list, list, list]] = defaultdict(lambda: ([], [], []))
         for name, key, val, diff in rows:
@@ -352,23 +295,98 @@ class Engine:
             keys.append(key)
             vals.append(val)
             diffs.append(diff)
-        if not by_input:
-            return self.write_time()
-        async with self._order:
-            if self.before_send is not None:
-                self.before_send()
+        group: list[str | bytes] = []
+        for name, (keys, vals, diffs) in by_input.items():
+            payload = frames.encode(self.shapes[name], keys, vals, diffs)
+            group.append(f"feed {PROGRAM} {name} time={self.epoch} frame {len(payload)}\n".encode() + payload)
+        reached = self.epoch + n
+        group += [f"seal {PROGRAM} {name} {reached}" for name in self.inputs]
+        group.append("spin")
+        self.ticks += 1
+        if self.ticks % PRUNE_EVERY == 0:
+            # Older snapshots are released; a peek reads the newest closed epoch, `reached - 1`.
+            group += [f"trim {PROGRAM}::{name} {reached - 1}" for name in self.outputs]
+        if rows and self.before_send is not None:
+            self.before_send()
+        sent = time.perf_counter()
+        await self.conn.command("open", group, "shut")
+        self.epoch = reached
+        self.ticked_epochs += n
+        self.tick_seconds += time.perf_counter() - sent
+        self.current._advance(reached)
+        self.deadlines._advance(reached)
+        for m in self.mirrors.values():
+            m._advance(reached)
+        self.ticked.set()
+
+    def _due_in(self) -> float | None:
+        """Seconds until a tick is due: 0 when one may go now, None when nothing calls for one."""
+        wall = time.time() * 1000
+        if self._waiting or self._syncs:
+            return max(0.0, (self.ms(self.epoch) - wall) / 1000)
+        deadline = self.next_deadline()
+        if deadline is None:
+            return None
+        return max(0.0, (self.ms(max(deadline, self.epoch)) - wall) / 1000)
+
+    async def _commit(self) -> None:
+        """Sends a tick whenever writes or `sync` callers wait, or the program's next deadline passes, once
+        the open epoch's time has passed, closing every epoch up to the wall clock's. Writes made while a tick
+        is in flight go together in the next."""
+        while True:
+            due_in = self._due_in()
+            if due_in is None or due_in > 0:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), timeout=due_in)
+                self._wake.clear()
+                continue
+            wall = int(time.time() * 1000)
+            target = (wall - self.origin) // self.epoch_ms + 1  # The frontier that puts `now` at the wall clock.
+            batch, self._waiting = self._waiting, []
+            syncs, self._syncs = self._syncs, []
             at = self.write_time()
-            futs = []
-            for name, (keys, vals, diffs) in by_input.items():
-                payload = frames.encode(self.shapes[name], keys, vals, diffs)
-                line = f"feed {PROGRAM} {name} time={self.epoch} frame {len(payload)}"
-                futs.append(self.conn.send(line, payload=payload))
-            ticket = self._started
-        for f in futs:
-            await f
+            try:
+                await self._tick(max(target - self.epoch, 1), [row for rows, _ in batch for row in rows])
+            except Exception as e:
+                for _, fut in batch:
+                    if not fut.done():
+                        fut.set_exception(e)
+                for fut in syncs:
+                    if not fut.done():
+                        fut.set_exception(e)
+                raise
+            for _, fut in batch:
+                if not fut.done():
+                    fut.set_result(at)
+            for fut in syncs:
+                if not fut.done():
+                    fut.set_result(self.frontier)
+
+    async def sync(self) -> int:
+        """Waits for a tick that closes every epoch up to the wall clock's, so everything written so far is
+        visible and `now` is current, and returns the frontier."""
+        fut = asyncio.get_running_loop().create_future()
+        self._syncs.append(fut)
         self._wake.set()
-        await self.committed(ticket)
-        return at
+        return await fut
+
+    async def fresh(self, within_ms: int) -> None:
+        """Ensures `now` is within `within_ms` of the wall clock, ticking only when it is not."""
+        if self.now() < time.time() * 1000 - within_ms:
+            await self.sync()
+
+    # Writes.
+
+    async def write(self, rows: Iterable[tuple[str, Any, Any, int]]) -> int:
+        """Commits `(input, key, val, diff)` rows in one epoch and waits until they are visible. Returns the
+        logical time they were stamped with."""
+        rows = list(rows)
+        if not rows:
+            return self.write_time()
+        fut = asyncio.get_running_loop().create_future()
+        self._waiting.append((rows, fut))
+        self._wake.set()
+        return await fut
 
     async def peek(self, trace: str) -> list[tuple[Any, Any]]:
         """The contents of an output as of the newest closed epoch, as (key, val) pairs with multiplicity."""
