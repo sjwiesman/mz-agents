@@ -12,7 +12,7 @@ cases_per_second    the wave's cases over park_seconds
 probe_ms            the median, over five, of starting a case that asks a tool and returns, to its result
 memory_mb           resident memory: the ddir server, or the Materialize container, and this process,
                     which holds the runtime and the endpoint
-tick_ms             ddir only: the server's mean time to close an epoch while idle
+tick_ms             ddir only: the mean time per epoch closed while idle, from sending a tick to its answer
 
 After the last wave every parked case is signalled in one write, and finish_seconds is the time until all
 have finished. Prints one JSON object per line.

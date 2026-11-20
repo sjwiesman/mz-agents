@@ -3,8 +3,9 @@
 Every command is one line, or a `begin` ... `end` body, prefixed with a request ID. The server answers
 `<id> data ...` lines, then `<id> ok ...` or `<id> err ...`. A `tail` stays open after its `ok` and sends
 `<id> data <row> time=<epoch>` for every change. The server orders every command of a connection, and a
-`tick` does not answer until every tail on it has sent the changes before the epoch it reached, so on one
-connection a tail's rows arrive before the `ok` of the tick that closed their epoch.
+`spin` does not answer until every tail on it has sent the changes before the frontier its program's
+inputs are sealed to, so on one connection a tail's rows arrive before the `ok` of the spin that follows
+the seals closing their epoch.
 
 The binary is `$MZ_AGENTS_DDIR_SERVER`, built from differential dataflow's `master-next` branch
 (`cargo build --release -p ddir-server`; see `scripts/build_ddir.sh`).

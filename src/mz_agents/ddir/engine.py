@@ -1,15 +1,18 @@
 """The ddir engine as the runtime sees it: writes that land in one epoch, a clock that closes epochs, and
 in-memory mirrors of the program's outputs.
 
-Time. The server's time is an epoch that only a `tick` advances. Epoch `e` stands for the logical time
-`origin + e * epoch_ms` milliseconds, and the clock closes an epoch once the wall clock has passed it,
-never before, so logical time trails the wall clock as `mz_now()` does. Every write lands in the open
-epoch and is visible once a tick closes it, so a write is committed when the next tick returns, at most
-about `epoch_ms` later. A deadline `t` is delayed to the first epoch at or after it, so a
+Time. The server's time is an epoch, and the engine moves it: a tick seals every input of the program
+past the epochs it closes, and spins until every output and tail has caught up. Writes are fed at the open
+epoch. Epoch `e` stands for the logical time `origin + e * epoch_ms` milliseconds, and the clock closes an
+epoch once the wall clock has passed it, never before, so logical time trails the wall clock as `mz_now()`
+does. Every write lands in the open epoch and is visible once a tick closes it, so a write is committed when
+the next tick returns, at most about `epoch_ms` later. A deadline `t` is delayed to the first epoch at or after it, so a
 row with `mz_now() >= t` appears with the first snapshot whose time is at least `t`.
 
 Reads. Each output the runtime reads is followed with `tail` into a `Mirror`, which applies the changes
 before an epoch once a tick closes it, so a mirror is always a consistent snapshot as of `frontier - 1`.
+Each tick trims every output to `frontier - 1`: the server keeps no history the mirrors would need, and a
+`peek` reads the newest closed epoch.
 `CurrentMirror` keeps recent history of `current`, so an invocation reads every key at one snapshot
 however many rounds it takes, as a held read transaction does.
 """
@@ -20,6 +23,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import re
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
@@ -32,8 +36,8 @@ from mz_agents.ddir.server import Connection
 log = logging.getLogger("mz_agents.ddir")
 
 PROGRAM = "e"
-# Epochs one tick command closes at most. Closing an epoch costs the server time even when nothing changed,
-# so a clock that falls behind catches up in bounded steps, and a write waits for one of them at most.
+# Epochs one tick closes at most. Closing an epoch costs the server time even when nothing changed, so a
+# clock that falls behind catches up in bounded steps, and a write waits for one of them at most.
 MAX_TICK = 100
 PRUNE_EVERY = 64  # Ticks between prunings of `current`'s history.
 CASE_SCOPE = ""  # The scope of a case seal.
@@ -214,7 +218,9 @@ class Engine:
         self.ticked = asyncio.Event()  # Set after every tick that closed an epoch.
         self.before_send: Callable[[], None] | None = None  # Called before any write is sent, as a WAL commit.
         self.ticked_epochs = 0  # Epochs closed so far,
-        self.tick_seconds = 0.0  # and the server's time closing them.
+        self.tick_seconds = 0.0  # and the time from sending each tick to the answer of its `spin`.
+        self.inputs: list[str] = []  # The program's inputs, every one of which a tick seals,
+        self.outputs: list[str] = []  # and its outputs, every one of which a tick trims.
 
     async def start(
         self, decoders: dict[str, Callable[[Any, Any], tuple]], indexes: dict[str, Callable[[tuple], Any]] | None = None
@@ -222,7 +228,10 @@ class Engine:
         """Connects, installs the program, follows `current` and every output in `decoders`, indexing the rows
         of those in `indexes`, and starts the clock."""
         self.conn = await Connection.open(self.port)
-        await self.conn.command(f"load {PROGRAM} begin", program(self.names).split("\n"), f"{PROGRAM} end-load")
+        text = program(self.names)
+        self.inputs = re.findall(r'^let \w+ = input "(\w+)"', text, re.M)
+        self.outputs = re.findall(r'^output "(\w+)"', text, re.M)
+        await self.conn.command(f"load {PROGRAM} begin", text.split("\n"), f"{PROGRAM} end-load")
         for name, decode in decoders.items():
             self.mirrors[name] = Mirror(name, decode, (indexes or {}).get(name))
         await self.conn.tail(f"{PROGRAM}::current", self._receiver(self.current))
@@ -270,17 +279,25 @@ class Engine:
         return self.ms(self.epoch)
 
     async def _tick(self, n: int) -> None:
+        """Closes the open epoch and the `n - 1` after it. Every command is written before any answer is
+        awaited, and the server runs them in order: a seal of every input to the new frontier; a `spin`,
+        which answers once every tail has sent the changes before that frontier; and a trim of every output
+        to the newest closed epoch."""
         assert self.conn is not None
         async with self._order:
+            reached = self.epoch + n
+            sent = [self.conn.send(f"seal {PROGRAM}::{name} {reached}") for name in self.inputs]
             self._started += 1
             ticket = self._started
-            fut = self.conn.send(f"tick {n}")
-            self.epoch += n  # Feeds sent after this land in the next epoch.
-        ok, _ = await fut
-        reached = int(ok.split()[0].removeprefix("t="))
+            fut = self.conn.send("spin")
+            sent += [self.conn.send(f"trim {PROGRAM}::{name} {reached - 1}") for name in self.outputs]
+            self.epoch = reached  # Feeds sent after this land in the next epoch.
+            began = time.perf_counter()
+        await fut
+        self.tick_seconds += time.perf_counter() - began
+        for f in sent:
+            await f
         self.ticked_epochs += n
-        self.tick_seconds += _elapsed_seconds(ok)
-        self.epoch = max(self.epoch, reached)
         self.current._advance(reached)
         for m in self.mirrors.values():
             m._advance(reached)
@@ -344,7 +361,8 @@ class Engine:
                 self.before_send()
             at = self.write_time()
             futs = [
-                self.conn.send(f"feed {PROGRAM} {name} begin", lines, "end-feed") for name, lines in by_input.items()
+                self.conn.send(f"feed {PROGRAM} {name} time={self.epoch} begin", lines, "end-feed")
+                for name, lines in by_input.items()
             ]
             ticket = self._started
         for f in futs:
@@ -362,17 +380,3 @@ class Engine:
             key, val, _, diff = parse_row(text)
             out += [(key, val)] * diff
         return out
-
-
-_UNITS = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0}
-
-
-def _elapsed_seconds(ok: str) -> float:
-    """The `elapsed=` of a tick's `ok`, in seconds, or 0 when it has none."""
-    for part in ok.split():
-        if part.startswith("elapsed="):
-            text = part.removeprefix("elapsed=")
-            for unit in ("ns", "µs", "us", "ms", "s"):
-                if text.endswith(unit):
-                    return float(text.removesuffix(unit)) * _UNITS[unit]
-    return 0.0
