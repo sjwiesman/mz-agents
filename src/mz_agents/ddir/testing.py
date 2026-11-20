@@ -121,7 +121,7 @@ class DdirSimulation:
         self._epoch_ms = epoch_ms
         self._wal_sync = wal_sync
         # One limit for every queue, when given, in place of their defaults.
-        queues = ("invoke", "call", "effect", "seal")
+        queues = ("invoke", "call", "effect")
         self._limits = {} if concurrency is None else {f"{q}_concurrency": concurrency for q in queues}
         self._batch = {"invoke_batch": invoke_batch, "tool_batch": tool_batch}
         self._dir = tempfile.TemporaryDirectory(prefix="mz-agents-ddir-")

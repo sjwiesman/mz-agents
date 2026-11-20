@@ -3,13 +3,15 @@
     due          -> Invoker  (run a case's body)
     open_calls   -> Caller   (answer a tool call)
     eligible     -> Effects  (admit and execute an effect)
-    sealing      -> Sealer   (seal a case or step whose run still holds)
+    seals        -> Seals    (log each seal the program granted)
 
 Admission and sealing are decided in the dataflow. To admit an effect the runtime writes an admission
 request and reads `admitted`, which holds, per (action, key), the first request whose effect is eligible
 in the epoch it lands. The runtime then writes the effect's `attempting` row and withdraws the request in
-one epoch, and calls the action. Sealing is the same with `seal_requests` and `sealed`. Nothing is
-reserved, rechecked or released, and two requests for one key never both win.
+one epoch, and calls the action. Nothing is reserved, rechecked or released, and two requests for one key
+never both win. The program seals on its own: it grants each sealable scope and keeps the seal from the
+next epoch. The runtime logs each seal as it appears, before it sends any later write, and moves loop
+checkpoints to it.
 
 An invocation reads every key at one pinned snapshot of `current`, as of the epoch it started at, and
 records its run in one write.
@@ -28,7 +30,7 @@ from typing import Any
 import httpx
 
 from mz_agents.ddir.codec import NULL
-from mz_agents.ddir.engine import CASE_SCOPE, Engine
+from mz_agents.ddir.engine import Engine
 from mz_agents.ddir.server import DdirServer
 from mz_agents.ddir.store import Request, Run, Store, Wal
 from mz_agents.protocol import (
@@ -386,39 +388,33 @@ class Effects:
             await self.engine.write(self.store.record_outbox(eff, "attempting"))
 
 
-class Sealer:
-    """Seals cases and steps through the dataflow."""
+class Seals:
+    """Follows the seals the program grants: logs each one as it appears, ahead of any later write, and
+    writes the `checkpoint:` value an iteration's seal moves."""
 
     def __init__(self, engine: Engine, store: Store) -> None:
         self.engine = engine
         self.store = store
+        self._rows: list = []
+        self._more = asyncio.Event()
 
-    async def handle(self, row: tuple) -> None:
-        """Asks to seal a `sealing` row `(workflow, case_id, scope, run_id)`, and writes the seal if the
-        dataflow grants this request."""
-        workflow, case_id, scope, run_id = row
-        names = self.store.names
-        req = self.store.request_id()
-        ask = (
-            "seal_requests",
-            (req,),
-            (names.name(workflow), names.name(case_id), names.name(scope), names.name(run_id)),
-            1,
-        )
-        await self.engine.write([ask])
-        won = (req,) in {k for k, _ in self.engine.mirrors["sealed"].raw}
-        withdraw = [(ask[0], ask[1], ask[2], -1)]
-        if not won:
-            await self.engine.write(withdraw)
-            return
-        run = self.store.runs[run_id]
-        if scope == CASE_SCOPE:
-            output, input = run.output, run.input
-        else:
-            done = next(d for d in run.scopes if d["scope"] == scope)
-            output, input = done["output"], done["input"]
-        await self.engine.write([*withdraw, *self.store.record_seal(workflow, case_id, scope, run_id, output, input)])
-        log.info("%s/%s %ssealed by run %s", workflow, case_id, f"{scope} " if scope else "", run_id)
+    def appeared(self, row: tuple, present: bool) -> None:
+        """A `seals` row `(workflow, case_id, scope, run_id, epoch)`. Called as the tick that closed its epoch
+        returns, so it is logged before the runtime writes anything after seeing it."""
+        if present:
+            self._rows += self.store.granted_seal(*row)
+            self._more.set()
+
+    def busy(self) -> bool:
+        return bool(self._rows)
+
+    async def run(self) -> None:
+        while True:
+            await self._more.wait()
+            self._more.clear()
+            rows, self._rows = self._rows, []
+            if rows:
+                await self.engine.write(rows)
 
 
 @dataclass
@@ -432,7 +428,6 @@ class DdirConfig:
     invoke_concurrency: int = 16
     call_concurrency: int = 128
     effect_concurrency: int = 32
-    seal_concurrency: int = 16
     max_keys: int = 10_000
     error_retry: timedelta = timedelta(minutes=5)
     wal: str | None = None  # A write-ahead log: replayed on start, appended to after.
@@ -452,6 +447,7 @@ class DdirRuntime:
         self.started = asyncio.Event()
         self.queues: list[WorkQueue] = []
         self._derived_at: tuple[int, ...] = ()
+        self.seals: Seals | None = None
 
     async def run(self) -> None:
         cfg = self.config
@@ -472,11 +468,10 @@ class DdirRuntime:
                 "due": due,
                 "open_calls": lambda k, v: (text(v[0]), text(k[0])),
                 "eligible": lambda k, v: (text(k[0]), text(k[1]), text(v[0])),
-                "sealing": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), text(v[0])),
+                "seals": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), text(v[0]), v[1]),
                 "approvals": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
                 "case_results": lambda k, v: (text(k[0]), text(k[1]), v[0], text(v[1])),
                 "admitted": lambda k, v: k,
-                "sealed": lambda k, v: k,
                 "cases": lambda k, v: (text(k[0]), text(k[1])),
                 "orphans": lambda k, v: (text(k[0]), v[0]),
                 "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
@@ -486,12 +481,17 @@ class DdirRuntime:
         )
         self.engine = engine
         self.store = store = Store(engine)
+        # Seals are followed before anything is written: the program may grant one in any tick, the replay's
+        # included, and each must be logged.
+        seals = Seals(engine, store)
+        engine.mirrors["seals"].listeners.append(seals.appeared)
+        self.seals = seals
         wal = None if cfg.wal is None else Wal(cfg.wal, sync=cfg.wal_sync)
         if wal is not None:
             restored = store.replay(wal.read())
-            await engine.write(restored)  # One tick: each row carries its logical times in its columns.
             store.wal = wal
             engine.before_send = wal.commit
+            await engine.write(restored)  # One tick: each row carries its logical times in its columns.
             log.info("replayed %d engine rows from %s", len(restored), cfg.wal)
         await engine.write(
             [("workflows", (names.name(w),), (), 1) for w in self._workflows()]
@@ -500,7 +500,6 @@ class DdirRuntime:
         invoker = Invoker(engine, store, self.registry, max_keys=cfg.max_keys)
         caller = DdirCaller(engine, store, self.registry, error_retry=cfg.error_retry)
         effects = Effects(engine, store, self.registry)
-        sealer = Sealer(engine, store)
 
         async def now() -> int:
             return engine.frontier - 1
@@ -514,10 +513,10 @@ class DdirRuntime:
             WorkQueue(
                 "effect", m["eligible"], lambda r: r[:2], effects.handle, now=now, concurrency=cfg.effect_concurrency
             ),
-            WorkQueue("seal", m["sealing"], lambda r: r[:3], sealer.handle, now=now, concurrency=cfg.seal_concurrency),
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]
         tasks.append(asyncio.create_task(self._derive(), name="derive"))
+        tasks.append(asyncio.create_task(seals.run(), name="seals"))
         recovering = await effects.recover()
         self.started.set()
         log.info("ddir runtime started: %d endpoints", len(self.registry.clients))
@@ -570,7 +569,8 @@ class DdirRuntime:
 
     def busy(self) -> bool:
         derived = self.engine is not None and self._derived_versions() != self._derived_at
-        return derived or any(q.busy() for q in self.queues)
+        sealing = self.seals is not None and self.seals.busy()
+        return derived or sealing or any(q.busy() for q in self.queues)
 
     async def write(self, rows: list) -> int:
         assert self.engine is not None

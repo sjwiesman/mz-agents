@@ -8,8 +8,10 @@ epoch before the wall clock has passed it, so logical time trails the wall clock
 it seals past every epoch it closes at once, at the cost of one. A write waits for the tick that carries
 it, which is sent as soon as the open epoch's time has passed, so it is committed about one epoch and one
 round trip after it is made. With nothing written, no tick is sent until the earliest deadline the program
-reports (`next_deadline`) or a `sync`. A deadline `t` is delayed to the first epoch at or after it, so a
-row with `mz_now() >= t` appears with the first snapshot whose time is at least `t`.
+reports (`next_deadline`) or a `sync`. While the program has granted something in the last closed epoch
+(`feedback`), the next tick goes as soon as the open epoch's time passes, so the grant lands. A deadline
+`t` is delayed to the first epoch at or after it, so a row with `mz_now() >= t` appears with the first
+snapshot whose time is at least `t`.
 
 Reads. Each output the runtime dispatches work from is followed with `tail` into a `Mirror`, which applies
 the changes before an epoch once a tick closes it, so a mirror is always a consistent snapshot as of
@@ -134,6 +136,7 @@ class Engine:
         self.peeks = 0  # Keys read from the server.
         self.mirrors: dict[str, Mirror] = {}
         self.deadlines = Mirror("next_deadline", lambda key, val: val)  # The program's earliest pending deadline.
+        self.feedback = Mirror("feedback", lambda key, val: ())  # Nonempty while a grant waits for the next epoch.
         self._waiting: list[tuple[list, asyncio.Future]] = []  # Writes for the next tick, with their futures.
         self._syncs: list[asyncio.Future] = []  # Callers of `sync`, answered after the next tick.
         self._next: list[asyncio.Future] = []  # Callers of `next_tick`, answered after the next tick.
@@ -162,6 +165,7 @@ class Engine:
         for name, decode in decoders.items():
             self.mirrors[name] = Mirror(name, decode, (indexes or {}).get(name))
         await self.conn.tail(f"{PROGRAM}::next_deadline", self._receiver(self.deadlines))
+        await self.conn.tail(f"{PROGRAM}::feedback", self._receiver(self.feedback))
         for name, mirror in self.mirrors.items():
             await self.conn.tail(f"{PROGRAM}::{name}", self._receiver(mirror))
         self.origin = int(time.time() * 1000) - self.epoch_ms
@@ -277,6 +281,7 @@ class Engine:
         self.tick_seconds += time.perf_counter() - sent
         self._frontier = reached
         self.deadlines._advance(reached)
+        self.feedback._advance(reached)
         for m in self.mirrors.values():
             m._advance(reached)
         self.ticked.set()
@@ -288,7 +293,7 @@ class Engine:
     def _due_in(self) -> float | None:
         """Seconds until a tick is due: 0 when one may go now, None when nothing calls for one."""
         wall = time.time() * 1000
-        if self._waiting or self._syncs:
+        if self._waiting or self._syncs or self.feedback.rows:
             return max(0.0, (self.ms(self.epoch) - wall) / 1000)
         deadline = self.next_deadline()
         if deadline is None:

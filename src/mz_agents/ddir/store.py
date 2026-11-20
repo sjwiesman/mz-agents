@@ -148,7 +148,7 @@ class Store:
             self.wal.append({"op": op, "at": self._now(), "args": args})
 
     def request_id(self) -> int:
-        """A fresh ID for an admission or seal request. Later requests have larger IDs."""
+        """A fresh ID for an admission request. Later requests have larger IDs."""
         return next(self._requests)
 
     # Lookups.
@@ -228,6 +228,11 @@ class Store:
         for d in run.scopes:
             prev = d["input"].get("prev") if isinstance(d["input"], dict) else None
             rows.append(("scopes_done", (rn, self._n(d["scope"])), (self.names.opt(prev),), 1))
+            cols = self._seal_values(run.workflow, run.case_id, d["scope"], d["output"], d["input"])
+            rows.append(("seal_values", (rn, self._n(d["scope"])), cols, 1))
+        if run.status == "done" and run.finished:
+            cols = self._seal_values(run.workflow, run.case_id, CASE_SCOPE, run.output, run.input)
+            rows.append(("seal_values", (rn, self._n(CASE_SCOPE)), cols, 1))
         for r in run.reads:
             if r["key"].startswith("events_since:"):
                 source, start = events_since_source(r["key"])
@@ -316,14 +321,9 @@ class Store:
                 return row["result"]
         return None
 
-    def record_seal(self, workflow: str, case_id: str, scope: str, run_id: str, output: Any, input: Any) -> list[Row]:
-        """A `sealed` row. A case seal's key is the case's `result:case:` key, a step's its `sealed:` key. An
-        iteration's seal also moves its loop's `checkpoint:` key to the newest sealed iteration."""
-        self._log(
-            "record_seal", workflow=workflow, case_id=case_id, scope=scope, run_id=run_id, output=output, input=input
-        )
-        at = self._now()
-        self.seals[(workflow, case_id, scope)] = {"run_id": run_id, "output": output, "input": input, "at": at}
+    def _seal_values(self, workflow: str, case_id: str, scope: str, output: Any, input: Any) -> tuple:
+        """The `seal_values` columns of sealing `scope` (CASE_SCOPE: the case) with `output` and `input`. A case
+        seal's key is the case's `result:case:` key, a step's its `sealed:` key."""
         if scope == CASE_SCOPE:
             key = child_result_key(workflow, case_id)
             val = {"status": "done", "output": output, "error": None, "input": input}
@@ -334,23 +334,43 @@ class Store:
         void = NULL if scope == CASE_SCOPE else self._v({"status": "voided", "output": output, "input": input})
         iteration = loop_of(scope) if scope != CASE_SCOPE else None
         checkpoint = None if iteration is None else checkpoint_key(workflow, case_id, iteration[0])
-        rows: list[Row] = [
-            (
-                "seals",
-                (self._n(workflow), self._n(case_id), self._n(scope)),
-                (
-                    self._n(run_id),
-                    self._stamp(),
-                    self._n(key),
-                    self._v(val),
-                    self.names.opt(checkpoint),
-                    self.names.opt(prev),
-                    void,
-                    [] if scope == CASE_SCOPE else [self._n(s) for s in chain(scope)],
-                ),
-                1,
-            )
-        ]
+        return (
+            self._n(key),
+            self._v(val),
+            self.names.opt(checkpoint),
+            self.names.opt(prev),
+            void,
+            [] if scope == CASE_SCOPE else [self._n(s) for s in chain(scope)],
+        )
+
+    def _sealed_io(self, run_id: str, scope: str) -> tuple[Any, Any]:
+        """The output and input a seal of `scope` by `run_id` records."""
+        run = self.runs[run_id]
+        if scope == CASE_SCOPE:
+            return run.output, run.input
+        done = next(d for d in run.scopes if d["scope"] == scope)
+        return done["output"], done["input"]
+
+    def granted_seal(self, workflow: str, case_id: str, scope: str, run_id: str, epoch: int) -> list[Row]:
+        """Keeps a seal the program granted, which appeared at `epoch`, and logs it so a restart restores it.
+        Returns the rows that move an iteration's loop `checkpoint:` key to it."""
+        output, input = self._sealed_io(run_id, scope)
+        at = self.engine.ms(epoch)
+        if self.wal is not None:
+            args = {"workflow": workflow, "case_id": case_id, "scope": scope, "run_id": run_id}
+            self.wal.append({"op": "record_seal", "at": at, "args": {**args, "output": output, "input": input}})
+        self.seals[(workflow, case_id, scope)] = {"run_id": run_id, "output": output, "input": input, "at": at}
+        iteration = loop_of(scope) if scope != CASE_SCOPE else None
+        return [] if iteration is None else self._checkpoint(workflow, case_id, iteration[0])
+
+    def record_seal(self, workflow: str, case_id: str, scope: str, run_id: str, output: Any, input: Any) -> list[Row]:
+        """A seal granted before a restart, as its log record restores it: its `seals_restored` row and, for an
+        iteration, its loop's `checkpoint:` key. Only `replay` calls it; the program grants every other seal."""
+        self.seals[(workflow, case_id, scope)] = {"run_id": run_id, "output": output, "input": input, "at": self._now()}
+        cols = self._seal_values(workflow, case_id, scope, output, input)
+        key = (self._n(workflow), self._n(case_id), self._n(scope))
+        rows: list[Row] = [("seals_restored", key, (self._n(run_id), self._stamp(), *cols), 1)]
+        iteration = loop_of(scope) if scope != CASE_SCOPE else None
         if iteration is not None:
             rows += self._checkpoint(workflow, case_id, iteration[0])
         return rows

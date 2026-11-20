@@ -2,38 +2,57 @@
 
 Requests that land in one epoch are decided together: of the requests for one (action, key), only the
 first whose effect is eligible is admitted, and once its `attempting` row is written no request for that
-key is. A seal is granted only to a request whose run is still sealable."""
+key is. Seals need no request: the program grants each sealable scope and keeps it."""
 
 from __future__ import annotations
 
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import pytest
 
 from mz_agents.ddir.engine import CASE_SCOPE, Engine
 from mz_agents.ddir.server import DdirServer, server_binary
-from mz_agents.ddir.store import Run, Store
+from mz_agents.ddir.store import Run, Store, Wal
 
 pytestmark = pytest.mark.skipif(server_binary() is None, reason="set $MZ_AGENTS_DDIR_SERVER")
 
 E1, E_OTHER = "e1".ljust(32, "0"), "e2".ljust(32, "0")
 
 
+async def started(server: DdirServer) -> Engine:
+    engine = Engine(server.port)
+    await engine.start({"admitted": lambda k, v: k, "seals": lambda k, v: (k, v), "eligible": lambda k, v: (k, v)})
+    await engine.write([("workflows", (engine.names.name("w"),), (), 1)])
+    return engine
+
+
 def with_engine(scenario: Callable[[Engine, Store], Awaitable[None]]) -> None:
     async def main() -> None:
         server = DdirServer()
-        engine = Engine(server.port)
+        engine = await started(server)
         try:
-            await engine.start({"admitted": lambda k, v: k, "sealed": lambda k, v: k, "eligible": lambda k, v: (k, v)})
-            await engine.write([("workflows", (engine.names.name("w"),), (), 1)])
             await scenario(engine, Store(engine))
         finally:
             await engine.close()
             server.stop()
 
     asyncio.run(main())
+
+
+async def landed(engine: Engine) -> None:
+    """Waits until no grant waits for its epoch to close."""
+    await engine.sync()
+    while engine.feedback.rows:
+        await engine.next_tick()
+
+
+def sealed(engine: Engine) -> dict[tuple[str, str, str], tuple[str, int]]:
+    """Every seal the program granted: (workflow, case, scope) -> (run, epoch it appeared in)."""
+    t = engine.names.text
+    return {(t(k[0]), t(k[1]), t(k[2])): (t(v[0]), v[1]) for k, v in engine.mirrors["seals"].raw}
 
 
 async def declare(
@@ -114,16 +133,88 @@ def test_a_request_for_an_effect_no_run_wants_is_not_admitted() -> None:
     with_engine(scenario)
 
 
-def test_a_seal_is_granted_only_to_a_sealable_run() -> None:
+def test_a_finished_run_seals_its_case_with_no_request() -> None:
     async def scenario(engine: Engine, store: Store) -> None:
+        open_run = await declare(engine, store, "c0", E_OTHER, key='["k0"]')
         run = await declare(engine, store, "c1", E1, finished=True)
-        n = engine.names
-        stale = ("seal_requests", (1,), (n.name("w"), n.name("c1"), n.name(CASE_SCOPE), n.name("not-a-run")), 1)
-        good = ("seal_requests", (2,), (n.name("w"), n.name("c1"), n.name(CASE_SCOPE), n.name(run.run_id)), 1)
-        await engine.write([stale, good])
-        assert {k[0] for k, _ in engine.mirrors["sealed"].raw} == {2}
+        await landed(engine)
+        assert {k: r for k, (r, _) in sealed(engine).items()} == {("w", "c1", CASE_SCOPE): run.run_id}
+        assert open_run.run_id not in {r for r, _ in sealed(engine).values()}
 
     with_engine(scenario)
+
+
+def test_a_loops_iterations_seal_in_order_with_no_write_between() -> None:
+    """Each iteration seals once the one before it is sealed. The program grants them one epoch apart, on
+    its own, after the one write of the run."""
+
+    async def scenario(engine: Engine, store: Store) -> None:
+        await engine.write(store.record_start("w", "c1", {}))
+        scopes = [f"loop:x:{i}" for i in range(5)]
+        run = Run(
+            run_id=uuid.uuid4().hex,
+            workflow="w",
+            case_id="c1",
+            version=1,
+            status="done",
+            finished=False,
+            output=None,
+            error=None,
+            reason="new case",
+            read_at=engine.now(),
+            at=engine.write_time(),
+            code_version="v",
+            input={},
+            scopes=[
+                {"scope": sc, "output": i, "input": {"prev": scopes[i - 1] if i else None}}
+                for i, sc in enumerate(scopes)
+            ],
+        )
+        writes = engine.ticks
+        await engine.write(store.record_run(run, [], {}))
+        await landed(engine)
+        got = sealed(engine)
+        assert sorted(got) == [("w", "c1", sc) for sc in scopes]
+        epochs = [got[("w", "c1", sc)][1] for sc in scopes]
+        assert epochs == sorted(set(epochs)), "each iteration after the one before it"
+        assert engine.ticks - writes <= 1 + len(scopes), "no runtime round trip per seal"
+
+    with_engine(scenario)
+
+
+def test_a_restart_restores_a_granted_seal_and_grants_it_no_more(tmp_path: Path) -> None:
+    async def main() -> None:
+        wal_path = tmp_path / "wal"
+        server = DdirServer()
+        engine = await started(server)
+        store = Store(engine)
+        store.wal = Wal(wal_path)
+        engine.before_send = store.wal.commit
+        engine.mirrors["seals"].listeners.append(lambda row, present: None)
+        try:
+            run = await declare(engine, store, "c1", E1, finished=True)
+            await landed(engine)
+            ((key, (run_id, epoch)),) = sealed(engine).items()
+            store.granted_seal(*key, run_id, epoch)
+            store.wal.close()
+        finally:
+            await engine.close()
+            server.stop()
+
+        server = DdirServer()
+        engine = await started(server)
+        try:
+            fresh = Store(engine)
+            await engine.write(fresh.replay(Wal(wal_path).read()))
+            await landed(engine)
+            assert sealed(engine) == {}, "restored, not granted again"
+            assert fresh.seals[("w", "c1", CASE_SCOPE)]["run_id"] == run.run_id
+            assert len(await engine.peek("case_results")) == 1
+        finally:
+            await engine.close()
+            server.stop()
+
+    asyncio.run(main())
 
 
 def test_a_budgeted_action_admits_one_request_per_tick_up_to_its_budget() -> None:

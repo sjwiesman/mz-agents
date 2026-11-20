@@ -44,10 +44,14 @@ let world = input "world" : ((int), (int));
 -- effect -> (action, key, state, at, outcome key, outcome value, the effect it compensates or 0, 1 when an
 -- undo or revisit case declared it)
 let outbox = input "outbox" : ((int), (int, int, int, int, int, int, int, int));
--- (workflow, case, scope) -> (run, at, sealed: key, its value, the checkpoint: key of an iteration's loop or
--- 0, the iteration before it or 0, its sealed: key's value once voided, the scope with every scope
--- enclosing it). The case seal's key is result:case:.
-let seals = input "seals" : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
+-- What sealing a scope a run ended, or the case a run finished (scope @CASE@), would record: (run, scope) ->
+-- (sealed: key, its value, the checkpoint: key of an iteration's loop or 0, the iteration before it or 0,
+-- its sealed: key's value once voided, the scope with every scope enclosing it). The case seal's key is
+-- result:case:.
+let seal_values = input "seal_values" : ((int, int), (int, int, int, int, int, List(int)));
+-- The seals granted before a restart, from the runtime's log: (workflow, case, scope) -> (run, at, then
+-- the columns of seal_values). The program keeps every seal it grants after that itself.
+let seals_restored = input "seals_restored" : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
 -- key -> (since, value): values the runtime keeps from rows only it writes, events:, events_since: and
 -- checkpoint: keys.
 let values = input "values" : ((int), (int, int));
@@ -72,8 +76,13 @@ let revisit_handlers = input "revisit_handlers" : ((int), (int));
 let effect_compensates = input "effect_compensates" : ((int), (int));
 -- Requests to admit an effect: request -> (effect, action, key).
 let admit_requests = input "admit_requests" : ((int), (int, int, int));
--- Requests to seal: request -> (workflow, case, scope, run).
-let seal_requests = input "seal_requests" : ((int), (int, int, int, int));
+
+-- Seals: those restored, and every seal granted since (`granted_seals`, set below), each from the epoch
+-- after its grant. A granted seal's `at` is the epoch it appears in.
+var granted_seals : ((int, int, int), (int, int, int, int, int, int, List(int)));
+let granted_at = granted_seals | lift
+               | map((c, ((run, k, v, lp, prev, vv, chain), (at))) -> (c, (run, at, k, v, lp, prev, vv, chain)));
+let seals = seals_restored + granted_at;
 
 -- Runs, newest first per case. A newer version wins; two runs of one version, the larger run.
 let by_case = runs | map(((run), (wf, case, ver, st, fin, at, out)) -> ((wf, case), (ver neg, run neg, st, fin, at)));
@@ -514,12 +523,19 @@ let unsealed = scoped - (scoped | join(sealed_scopes, (k, v, ()) -> (k, v)));
 let stale_in = stale | flatmap(((run, key, sc), (wf, case, chain)) -> ((run, wf, case), chain) cap_list map (((run, wf, case), s) -> ((wf, case, s), (run)))) | distinct;
 let step_sealable = unsealed - (unsealed | join(stale_in, (k, (run), (r2)) -> (k, (run, r2))) | filter((_, (run, r2)) -> (run, r2) eq) | map((k, (run, r2)) -> (k, (run))));
 let sealable = case_sealable + step_sealable;
-output "sealing" = sealable;
 
--- Sealing, decided here: of the requests for one seal, the first whose run is still sealable.
-let seal_asks = seal_requests | map(((req), (wf, case, sc, run)) -> ((wf, case, sc), (req, run)));
-let seal_fit = seal_asks | join(sealable, (k, (req, run), (r)) -> (k, (req, run, r))) | filter((_, (_, run, r)) -> (run, r) eq);
-output "sealed" = seal_fit | map((k, (req, run, r)) -> (k, (req))) | min | map((_, (req)) -> ((req), ()));
+-- Sealing, decided and kept here: each sealable scope is granted in the epoch it becomes sealable, and is in
+-- `seals` from the next, which stops it being sealable. An iteration whose previous iteration was just
+-- sealed is granted in that next epoch, so a loop's iterations seal one epoch apart with no write between.
+let seal_grants = sealable | map(((wf, case, sc), (run)) -> ((run, sc), (wf, case)))
+                | join(seal_values, ((run, sc), (wf, case), (k, v, lp, prev, vv, chain)) ->
+                    ((wf, case, sc), (run, k, v, lp, prev, vv, chain)))
+                | min;
+set granted_seals = granted_seals + seal_grants;
+-- seals: (workflow, case, scope) -> (run, at), every seal granted since the program started, for the
+-- runtime to log and to follow. `feedback` is nonempty while a grant waits for the next epoch to land.
+output "seals" = granted_at | map((c, (run, at, k, v, lp, prev, vv, chain)) -> (c, (run, at)));
+output "feedback" = seal_grants | map(_ -> ((), ())) | distinct;
 
 -- due: cases that need a run, with one reason: a new case (0), or a live read that changed.
 let ran = runs | map(((run), (wf, case, _, _, _, _, _)) -> ((wf, case), ())) | distinct;
