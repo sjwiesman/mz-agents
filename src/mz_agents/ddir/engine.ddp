@@ -8,7 +8,9 @@
 -- as `mz_now() >= t` is. The runtime computes every key and value a view outputs when it
 -- writes the row the view reads it from, so no view builds text. The JSON inputs of undo, hold and
 -- revisit cases, and of `undoable:` keys, are built by the runtime from this program's outputs and fed
--- back through `values`.
+-- back through `values`. The one exception is an event stream: events are only ever appended, so the
+-- value of an `events:` or `events_since:` key is its number of events, and the runtime renders the
+-- payloads it holds.
 --
 -- Codes: run status 1 done, 2 pending, 3 failed. Request kind 1 tool, 2 person.
 -- Declaration kind 1 effect, 2 child. Outbox state 2 attempting, 3 confirmed, 4 failed, 5 unknown,
@@ -48,9 +50,13 @@ let outbox = input "outbox" : ((int), (int, int, int, int, int, int, int, int));
 -- 0, the iteration before it or 0, its sealed: key's value once voided, the scope with every scope
 -- enclosing it). The case seal's key is result:case:.
 let seals = input "seals" : ((int, int, int), (int, int, int, int, int, int, int, List(int)));
--- key -> (since, value): values the runtime keeps from rows only it writes, events:, events_since: and
--- checkpoint: keys.
+-- key -> (since, value): values the runtime keeps from rows only it writes, such as checkpoint: keys.
 let values = input "values" : ((int), (int, int));
+-- One row per event sent: its stream's events: key -> (the epoch of the stream's first event). Every row
+-- of a stream is the same, so a stream is one record whose count is its number of events.
+let events = input "events" : ((int), (int));
+-- Each events_since: key a run read -> (the events: key it is a tail of, the events it skips).
+let tails = input "tails" : ((int), (int, int));
 -- run -> (result:case: key, value) of a run that failed.
 let failures = input "failures" : ((int), (int, int));
 -- From the manifests: action -> (rate count or 0, rate window in epochs, value limit or -1, value window in
@@ -305,6 +311,14 @@ let failed_latest = latest | filter((_, (r, st, fin, at)) -> (st, 3) eq)
                   | join(failures, ((run), (c, at), (k, v)) -> (c, (k, v, at)));
 let failed_open = failed_latest - (failed_latest | join(finished_cases, (c, v, ()) -> (c, v)));
 let finished_at = seal_state | filter(((_, _, sc), _) -> (sc, @CASE@) eq) | map((_, (at, run, k, v)) -> ((k), (at, v)));
+-- Event streams: an events: key's value is its count, appeared with its first event. An events_since: key
+-- a live run reads holds the count after its start, and is absent when that is none, as an empty tail is.
+let event_values = events | reduce((_, vals) -> ((vals head.0.0, vals map ((_, d) -> d) fold_add), 1) enlist);
+let live_keys = live_reads | map(((run, key, sc), _) -> ((key), ())) | distinct;
+let tail_values = tails | join(live_keys, ((t), (src, start), ()) -> ((src), (t, start)))
+                | join(event_values, ((src), (t, start), (first, n)) -> ((t), ((n, start) sub)))
+                | filter((_, (left)) -> (left, 0) gt)
+                | map(((t), (left)) -> ((t), (0, left)));
 -- key -> (since, value)
 let current_base = (world | map((k, (v)) -> (k, (0, v))))
                  + (cases | filter((_, (_, _, _, ik, _)) -> (ik, 0) ne) | map((_, (_, _, _, ik, iv)) -> ((ik), (0, iv))))
@@ -318,6 +332,8 @@ let current_base = (world | map((k, (v)) -> (k, (0, v))))
                  + (live_step_seals | map((_, (at, run, k, v)) -> ((k), (at, v))))
                  + (step_seals | join(voided, (c, (at, run, k, v), ()) -> (c, (at, k)))
                                | join(seal_extra, (c, (at, k), (vv, chain)) -> ((k), (at, vv))))
+                 + event_values
+                 + tail_values
                  + values;
 -- Races: a race: key takes the raced key's value if it appeared before the deadline, else the timeout
 -- value once the deadline passes. A late answer never replaces a timeout.

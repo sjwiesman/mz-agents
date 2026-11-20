@@ -77,22 +77,26 @@ class Invoker:
 
     def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
         """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`.
-        `current` holds an `events_since:` key only once a run read it, so one it lacks is sliced from its
-        `events:` key, as `current` will hold it."""
+        An event stream's value in `current` is its count, so an `events:` or `events_since:` key, and a race
+        an event won, is rendered from the payloads the store holds, at the stream's count as of `frontier`.
+        `current` holds an `events_since:` key only once a run read it, so every tail is cut from its stream."""
         names = self.engine.names
+        current = self.engine.current
         for k in keys:
             if k in snapshot:
                 continue
-            v = self.engine.current.get(names.name(k), frontier)
-            if v != NULL:
-                snapshot[k] = names.wire(v)
+            v = current.get(names.name(k), frontier)
+            if k.startswith("events:"):
+                snapshot[k] = self.store.stream_text(k, 0, v)
             elif k.startswith("events_since:"):
                 source, start = events_since_source(k)
-                events = self.engine.current.get(names.name(source), frontier)
-                rest = [] if events == NULL else wire.loads(names.wire(events))[start:]
-                snapshot[k] = wire.dumps(rest) if rest else None
-            else:
+                snapshot[k] = self.store.stream_text(source, start, current.get(names.name(source), frontier))
+            elif v == NULL:
                 snapshot[k] = None
+            elif not names.known(v) and self.store.refs.get(k, "").startswith("events:"):
+                snapshot[k] = self.store.stream_text(self.store.refs[k], 0, v)
+            else:
+                snapshot[k] = names.wire(v)
 
     async def run(self, workflow: str, case_id: str, reason: str) -> InvokeResponse:
         """Runs the case to a recorded run and returns the run's response. Raises ProtocolViolation when the

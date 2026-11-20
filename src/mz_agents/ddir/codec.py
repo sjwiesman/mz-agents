@@ -70,6 +70,10 @@ class Names:
     def text_or_none(self, n: int) -> str | None:
         return None if n == NULL else self._text[n]
 
+    def known(self, n: int) -> bool:
+        """Whether `n` is the integer of a value hashed here."""
+        return n in self._values
+
     def wire(self, n: int) -> str:
         """The wire JSON text of a value hashed here."""
         return self._values[n]

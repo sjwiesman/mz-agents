@@ -26,7 +26,6 @@ from mz_agents.protocol.keys import (
     checkpoint_key,
     child_result_key,
     events_key,
-    events_since_key,
     events_since_source,
     input_key,
     loop_of,
@@ -105,6 +104,7 @@ class Store:
         self.world: dict[str, dict[str, dict]] = defaultdict(dict)  # relation -> row id -> row
         self.events: dict[tuple[str, str, str], list[tuple[Any, int]]] = defaultdict(list)  # (payload, at)
         self._tails: dict[str, set[int]] = defaultdict(set)  # events: key -> the starts of its events_since: keys
+        self.refs: dict[str, str] = {}  # race: key -> the key it races, from the reads recorded
         self._values: dict[str, tuple[int, int]] = {}  # key -> (since, value) fed to `values`
         self.effect_values: dict[str, int] = {}  # effect -> the largest value declared for it, times 1000
         self.pauses: set[tuple[str | None, str]] = set()
@@ -185,7 +185,9 @@ class Store:
             ),
         ]
         for r in run.reads:
-            val = NULL if r["val"] is None else self.names.value_of_text(r["val"])
+            val = self._read_value(r)
+            if r["ref"] is not None:
+                self.refs[r["key"]] = r["ref"]
             fire = self._epoch(r["fire_at"])
             fired = NULL
             if r["fire_at"] is not None and r["ref"] is None:
@@ -233,7 +235,7 @@ class Store:
                 source, start = events_since_source(r["key"])
                 if start not in self._tails[source]:
                     self._tails[source].add(start)
-                    rows += self._tail_values(source)
+                    rows.append(("tails", (self._n(r["key"]),), (self._n(source), start), 1))
         if run.status == "failed":
             failed = {"status": "failed", "output": None, "error": run.error, "input": run.input}
             rows.append(("failures", (rn,), (self._n(child_result_key(run.workflow, run.case_id)), self._v(failed)), 1))
@@ -384,23 +386,32 @@ class Store:
 
     def record_event(self, workflow: str, case_id: str, name: str, payload: Any) -> list[Row]:
         """An event sent to a case: its `events:` key holds every payload in order, appeared with the first,
-        and each `events_since:` key a run read holds those after its start."""
+        and each `events_since:` key a run read holds those after its start. The program counts the stream's
+        `events` rows; the payloads stay here, and `stream_text` renders a key's value from its count."""
         self._log("record_event", workflow=workflow, case_id=case_id, name=name, payload=payload)
         stream = self.events[(workflow, case_id, name)]
         stream.append((payload, self._now()))
         source = events_key(workflow, case_id, name)
-        since = self.engine.epoch_at(stream[0][1])
-        return self._set_value(source, since, [p for p, _ in stream]) + self._tail_values(source)
+        return [("events", (self._n(source),), (self.engine.epoch_at(stream[0][1]),), 1)]
 
-    def _tail_values(self, source: str) -> list[Row]:
-        """The `events_since:` values of every tail of `source` a run read."""
-        wf, case, name = _stream(source)
-        payloads = [p for p, _ in self.events.get((wf, case, name), [])]
-        rows: list[Row] = []
-        for start in sorted(self._tails[source]):
-            rest = payloads[start:]
-            rows += self._set_value(events_since_key(wf, case, name, start), 0, rest or None)
-        return rows
+    def stream_text(self, source: str, start: int, count: int) -> str | None:
+        """The wire text of the events of `source` after the first `start`, of the first `count` sent, or
+        None when there are none: the value of `source` (start 0) or of one of its `events_since:` keys at
+        the time `source` held `count` events."""
+        payloads = [p for p, _ in self.events.get(_stream(source), [])[start:count]]
+        return wire.dumps(payloads) if payloads else None
+
+    def _read_value(self, r: dict) -> int:
+        """The integer `current` holds for a value a run read: the number of events read, for an `events:`
+        or `events_since:` key and for a race on an `events:` key that an event won, and otherwise the value's
+        integer."""
+        if r["val"] is None:
+            return NULL
+        if r["key"].startswith(("events:", "events_since:")) or (r["ref"] or "").startswith("events:"):
+            v = wire.loads(r["val"])
+            if isinstance(v, list):
+                return len(v)
+        return self.names.value_of_text(r["val"])
 
     def replay(self, records: list[dict]) -> list[Row]:
         """Applies logged writes again, each at the logical time it was made, and returns the engine rows that
