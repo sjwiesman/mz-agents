@@ -63,7 +63,8 @@ def program(names: Names) -> str:
 
 class Mirror:
     """An output's rows as of `frontier - 1`, each the tuple `decode(key, val)` gives. It has what a
-    `Watcher` has, so a `WorkQueue` dispatches its rows."""
+    `Watcher` has, so a `WorkQueue` dispatches its rows: each of `listeners` is called with a row and True
+    when it appears, False when it leaves."""
 
     def __init__(
         self, name: str, decode: Callable[[Any, Any], tuple], index: Callable[[tuple], Any] | None = None
@@ -73,6 +74,7 @@ class Mirror:
         self.index = index
         self.indexed: Counter = Counter()  # index(row) of every row, when an index is given
         self.rows: Counter[tuple] = Counter()
+        self.listeners: list[Callable[[tuple, bool], None]] = []
         self.raw: Counter[tuple] = Counter()  # (key, val) as the engine sent them.
         self.frontier = 0
         self.changed = asyncio.Event()
@@ -93,9 +95,13 @@ class Mirror:
                 if self.raw[(key, val)] == 0:
                     del self.raw[(key, val)]
                 row = self.decode(key, val)
+                was = self.rows[row] > 0
                 self.rows[row] += diff
                 if self.rows[row] <= 0:
                     del self.rows[row]
+                if was != (row in self.rows):
+                    for listener in self.listeners:
+                        listener(row, not was)
                 if self.index is not None:
                     i = self.index(row)
                     self.indexed[i] += diff
@@ -124,6 +130,7 @@ class Engine:
         self.origin = 0  # The logical time of epoch 0, in ms.
         self._frontier = 0  # Every epoch before it is closed.
         self._pins: Counter[int] = Counter()  # Pinned frontiers, which hold the server's history.
+        self._trimmed = 0  # The floor every output was last trimmed to.
         self.peeks = 0  # Keys read from the server.
         self.mirrors: dict[str, Mirror] = {}
         self.deadlines = Mirror("next_deadline", lambda key, val: val)  # The program's earliest pending deadline.
@@ -255,9 +262,12 @@ class Engine:
         group.append("spin")
         self.ticks += 1
         if self.ticks % PRUNE_EVERY == 0:
-            # Snapshots before the oldest pinned one, and before the newest closed epoch, are released.
-            floor = min([*self._pins, reached]) - 1
-            group += [f"trim {PROGRAM}::{name} {floor}" for name in self.outputs]
+            # Snapshots before the oldest pinned one are released. A pin taken while this tick is in flight
+            # pins the frontier before it, so the floor never passes that.
+            floor = min([*self._pins, self._frontier]) - 1
+            if floor > self._trimmed:  # The server refuses a trim that does not advance, and the tick with it.
+                group += [f"trim {PROGRAM}::{name} {floor}" for name in self.outputs]
+                self._trimmed = floor
         if rows and self.before_send is not None:
             self.before_send()
         sent = time.perf_counter()

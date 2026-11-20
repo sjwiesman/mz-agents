@@ -9,6 +9,9 @@ time per row key. When the handler finishes, the queue records a logical time
 after its writes, and does not offer that row again until the watcher's
 frontier has passed it. Otherwise a row whose work just completed would be
 dispatched again before the subscription caught up with the work's writes.
+The queue looks only at the keys something happened to: a row appeared or
+left, a handler finished, a backoff ended, or the frontier passed the time a
+handler finished at, so the cost of a dispatch does not grow with the view.
 """
 
 from __future__ import annotations
@@ -27,14 +30,15 @@ log = logging.getLogger("mz_agents.runtime")
 
 class Watcher:
     """Follows `SUBSCRIBE (select)` on its own connection. `rows` counts each row's multiplicity at
-    `frontier - 1`. `run` returns or raises when the subscription ends, for example when a deploy drops the
-    view."""
+    `frontier - 1`, and each of `listeners` is called with a row and True when it appears, False when it
+    leaves. `run` returns or raises when the subscription ends, for example when a deploy drops the view."""
 
     def __init__(self, db: Database, name: str, select: str) -> None:
         self.db = db
         self.name = name
         self.select = select
         self.rows: Counter[tuple] = Counter()
+        self.listeners: list[Callable[[tuple, bool], None]] = []
         self.frontier = 0
         self.changed = asyncio.Event()
         self.ready = asyncio.Event()  # The initial snapshot has been applied.
@@ -54,9 +58,13 @@ class Watcher:
                     keep = []
                     for t, d, row in pending:
                         if t < ts:
+                            was = self.rows[row] > 0
                             self.rows[row] += d
                             if self.rows[row] <= 0:
                                 del self.rows[row]
+                            if was != (row in self.rows):
+                                for listener in self.listeners:
+                                    listener(row, not was)
                         else:
                             keep.append((t, d, row))
                     pending = keep
@@ -84,7 +92,8 @@ class WorkQueue:
     so a handler must leave its row's view or be safe to repeat.
 
     The logical time after a handler is read on a connection of `db`'s, or from `now` when given. The
-    watcher is anything with a Watcher's `rows`, `frontier`, `changed`, `ready` and `snapshot`."""
+    watcher is anything with a Watcher's `rows`, `listeners`, `frontier`, `changed`, `ready` and
+    `snapshot`."""
 
     def __init__(
         self,
@@ -113,10 +122,25 @@ class WorkQueue:
         self._parked: set[Hashable] = set()
         self._tasks: set[asyncio.Task] = set()
         self._conn = None
+        self._rows: dict[Hashable, tuple] = {}  # The row in the view for each key.
+        self._dirty: set[Hashable] = set()  # Keys to look at in the next dispatch.
+        self._waiting: dict[Hashable, int] = {}  # Keys in the view whose handler's time the frontier must pass.
+        self._seen_frontier = -1
+        watcher.listeners.append(self._row_changed)
+        for row in watcher.snapshot():
+            self._row_changed(row, True)
+
+    def _row_changed(self, row: tuple, present: bool) -> None:
+        k = self.key(row)
+        if present:
+            self._rows[k] = row
+        elif self._rows.get(k) == row:
+            del self._rows[k]
+        self._dirty.add(k)
 
     def busy(self) -> bool:
         """Whether a handler is running, or the view holds a row that is not parked."""
-        return bool(self._in_flight) or any(self.key(r) not in self._parked for r in self.watcher.rows)
+        return bool(self._in_flight) or any(k not in self._parked for k in self._rows)
 
     async def run(self) -> None:
         if self._now is None:
@@ -138,24 +162,40 @@ class WorkQueue:
 
     def _dispatch(self) -> None:
         now = time.monotonic()
-        live = set()
-        for row in self.watcher.snapshot():
-            k = self.key(row)
-            live.add(k)
+        frontier = self.watcher.frontier
+        if frontier != self._seen_frontier:
+            self._seen_frontier = frontier
+            passed = [k for k, t in self._waiting.items() if t < frontier]
+            for k in passed:
+                del self._waiting[k]
+            self._dirty.update(passed)
+        dirty, self._dirty = self._dirty, set()
+        for k in dirty:
+            row = self._rows.get(k)
+            if row is None:
+                # The row left the view: forget its bookkeeping unless its handler still runs.
+                if k not in self._in_flight:
+                    for d in (self._settled_until, self._retry_at, self._failures, self._waiting):
+                        d.pop(k, None)
+                continue
             if k in self._in_flight or k in self._parked:
                 continue
-            if self._settled_until.get(k, -1) >= self.watcher.frontier:
+            settled = self._settled_until.get(k, -1)
+            if settled >= frontier:
+                self._waiting[k] = settled
                 continue
-            if self._retry_at.get(k, 0) > now:
+            retry = self._retry_at.get(k, 0)
+            if retry > now:
+                asyncio.get_running_loop().call_later(retry - now, self._wake, k)
                 continue
             self._in_flight.add(k)
             task = asyncio.create_task(self._handle(k, row), name=f"{self.name}:{k}")
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-        # Forget bookkeeping for rows that left the view.
-        for d in (self._settled_until, self._retry_at, self._failures):
-            for k in [k for k in d if k not in live and k not in self._in_flight]:
-                del d[k]
+
+    def _wake(self, k: Hashable) -> None:
+        self._dirty.add(k)
+        self.watcher.changed.set()
 
     async def _handle(self, k: Hashable, row: tuple) -> None:
         try:
@@ -183,4 +223,4 @@ class WorkQueue:
         except Exception:
             log.exception("%s: could not read the logical time after %s", self.name, k)
         self._in_flight.discard(k)
-        self.watcher.changed.set()
+        self._wake(k)

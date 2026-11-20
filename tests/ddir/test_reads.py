@@ -60,3 +60,32 @@ def test_a_large_write_split_into_frames_lands_whole(monkeypatch: pytest.MonkeyP
             server.stop()
 
     asyncio.run(run())
+
+
+def test_a_pin_taken_while_a_trimming_tick_is_in_flight_stays_readable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_module, "PRUNE_EVERY", 1)  # Every tick trims.
+
+    async def run() -> None:
+        server = DdirServer()
+        try:
+            e = Engine(server.port)
+            await e.start({})
+            await e.write([("world", (KEY,), (1,), 1)])
+            assert e.conn is not None
+            send = e.conn.command
+            pins: list[int] = []
+
+            async def command(line: str, *args: object, **kwargs: object) -> object:
+                if line == "open" and not pins:
+                    pins.append(e.pin())  # The tick's request is built; the frontier has not moved yet.
+                return await send(line, *args, **kwargs)  # type: ignore[arg-type]
+
+            monkeypatch.setattr(e.conn, "command", command)
+            await e.write([("world", (KEY,), (1,), -1), ("world", (KEY,), (2,), 1)])
+            await e.write([("world", (OTHER,), (3,), 1)])
+            assert await e.read([KEY], pins[0]) == [1]
+            await e.close()
+        finally:
+            server.stop()
+
+    asyncio.run(run())
