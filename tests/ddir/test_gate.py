@@ -80,6 +80,7 @@ async def declare(
                 "action": "a",
                 "key": key,
                 "args": {"id": case},
+                "spend": [{"budget": "budget", "part": "[]"}],
                 "ready_at": engine.now(),
                 "scope": None,
                 "workflow": "w",
@@ -256,7 +257,7 @@ def test_a_budgeted_action_admits_one_effect_per_epoch_up_to_its_budget() -> Non
 
     async def scenario(engine: Engine, store: Store) -> None:
         n = engine.names
-        await engine.write([("budgets", (n.name("a"),), (2, 10**9, -1, 0), 1)])
+        await engine.write([("budgets", (n.name("a"), n.name("budget")), (2, 10**9, -1, 0, 0, 0), 1)])
         effects = [f"e{i}".ljust(32, "0") for i in range(3)]
         for i, effect_id in enumerate(effects):
             await declare(engine, store, f"c{i}", effect_id, key=f'["k{i}"]')
@@ -274,7 +275,7 @@ def test_a_budgeted_action_admits_one_effect_per_epoch_up_to_its_budget() -> Non
 def test_a_budgeted_action_admits_one_of_two_effects_eligible_together() -> None:
     async def scenario(engine: Engine, store: Store) -> None:
         n = engine.names
-        await engine.write([("budgets", (n.name("a"),), (1, 10**9, -1, 0), 1)])
+        await engine.write([("budgets", (n.name("a"), n.name("budget")), (1, 10**9, -1, 0, 0, 0), 1)])
         effects = [f"e{i}".ljust(32, "0") for i in range(2)]
         await engine.write(store.record_start("w", "c0", {}))
         await engine.write(store.record_start("w", "c1", {}))
@@ -300,6 +301,7 @@ def test_a_budgeted_action_admits_one_of_two_effects_eligible_together() -> None
                         "action": "a",
                         "key": f'["k{i}"]',
                         "args": {},
+                        "spend": [{"budget": "budget", "part": "[]"}],
                         "ready_at": engine.now(),
                         "scope": None,
                         "workflow": "w",

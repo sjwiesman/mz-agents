@@ -1,17 +1,20 @@
-"""Budgets through the real engine and runtime: partitions, refusal, several budgets on one action, spend that
-stops counting when an effect fails or is undone, first-come admission, and the `budget_usage` view.
+"""Budgets through the real engines and runtimes: partitions, refusal, several budgets on one action, spend
+that stops counting when an effect fails or is undone, and first-come admission. On Materialize, also the
+`budget_usage` and `held` views.
 
-One Simulation serves the module. Each test uses its own case IDs and customers.
+One simulation per engine serves the module. Each test uses its own case IDs and customers.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
+from mz_agents.ddir.server import server_binary
 from mz_agents.sdk import (
     Budget,
     BudgetExceededError,
@@ -24,8 +27,6 @@ from mz_agents.sdk import (
     view,
 )
 from mz_agents.testing import Simulation
-
-pytestmark = pytest.mark.usefixtures("mz")
 
 
 class Job(BaseModel):
@@ -86,23 +87,35 @@ async def body(ctx: Ctx, job: Job) -> str:
     return "refunded"
 
 
-@pytest.fixture(scope="module")
-def sim() -> Iterator[Simulation]:
-    with Simulation(wf, actions=[refund, reverse, ship], views=[jobs]) as sim:
+@pytest.fixture(scope="module", params=["materialize", "ddir"])
+def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
+    if request.param == "ddir":
+        if server_binary() is None:
+            pytest.skip("set $MZ_AGENTS_DDIR_SERVER to a ddir_server binary")
+        from mz_agents.ddir.testing import DdirSimulation as make
+    else:
+        request.getfixturevalue("mz")
+        make = Simulation
+    with make(wf, actions=[refund, reverse, ship], views=[jobs]) as sim:
         sim.action(refund).runs(refund)  # The real body: it declines some orders.
         yield sim
 
 
-def start(sim: Simulation, case: str, customer: str, cents: int = 100, mode: str = "refund") -> None:
+def on_materialize(sim: Any) -> bool:
+    """Whether `sim` runs the Materialize engine, whose SQL views tests may query."""
+    return isinstance(sim, Simulation)
+
+
+def start(sim: Any, case: str, customer: str, cents: int = 100, mode: str = "refund") -> None:
     sim.cases(wf).insert({"id": case, "mode": mode, "customer": customer, "cents": cents})
 
 
-def output(sim: Simulation, case: str) -> object:
+def output(sim: Any, case: str) -> object:
     result = sim.result(wf, case)
     return None if result is None else result.output
 
 
-def usage(sim: Simulation, action_name: str, budget: str) -> list[tuple]:
+def usage(sim: Any, action_name: str, budget: str) -> list[tuple]:
     return sim._query(
         "SELECT part, rate_used, rate_count, value_used, value_limit, over FROM budget_usage"
         " WHERE action = %s AND budget = %s ORDER BY part",
@@ -110,7 +123,7 @@ def usage(sim: Simulation, action_name: str, budget: str) -> list[tuple]:
     )
 
 
-def test_a_partitioned_budget_limits_each_customer_and_refuses_past_it(sim: Simulation) -> None:
+def test_a_partitioned_budget_limits_each_customer_and_refuses_past_it(sim: Any) -> None:
     for case in ("p-1", "p-2"):
         start(sim, case, "alice")
     sim.settle()
@@ -121,10 +134,11 @@ def test_a_partitioned_budget_limits_each_customer_and_refuses_past_it(sim: Simu
     assert output(sim, "p-4") == "refunded", "another customer has a budget of its own"
     applied = sorted(r.order_id for r in sim.action(refund).applied())
     assert "p-3" not in applied and {"p-1", "p-2", "p-4"} <= set(applied)
-    assert ('["alice"]', 2, 2, 0, None, 0) in usage(sim, "b.refund", "per_customer")
+    if on_materialize(sim):
+        assert ('["alice"]', 2, 2, 0, None, 0) in usage(sim, "b.refund", "per_customer")
 
 
-def test_an_undone_effect_returns_its_spend(sim: Simulation) -> None:
+def test_an_undone_effect_returns_its_spend(sim: Any) -> None:
     for case in ("u-1", "u-2"):
         start(sim, case, "carol")
     sim.settle()
@@ -136,7 +150,7 @@ def test_an_undone_effect_returns_its_spend(sim: Simulation) -> None:
     assert output(sim, "u-3") == "refunded", "the compensated refund no longer counts"
 
 
-def test_a_failed_effect_spends_nothing(sim: Simulation) -> None:
+def test_a_failed_effect_spends_nothing(sim: Any) -> None:
     start(sim, "f-1-declined", "dave")
     sim.settle()
     assert output(sim, "f-1-declined") == "failed"
@@ -146,7 +160,7 @@ def test_a_failed_effect_spends_nothing(sim: Simulation) -> None:
     assert [output(sim, c) for c in ("f-2", "f-3")] == ["refunded", "refunded"]
 
 
-def test_every_budget_of_an_action_must_have_room(sim: Simulation) -> None:
+def test_every_budget_of_an_action_must_have_room(sim: Any) -> None:
     """The hourly value budget is shared by every customer and waits: a refund that would pass it is held,
     while the customer's own budget has room."""
     sim.advance(timedelta(hours=1))  # Earlier tests' refunds leave the hourly window.
@@ -155,14 +169,15 @@ def test_every_budget_of_an_action_must_have_room(sim: Simulation) -> None:
     start(sim, "d-2", "frank", 300)
     sim.settle()
     assert output(sim, "d-1") == "refunded" and output(sim, "d-2") is None, "d-2 waits for the hourly budget"
-    held = sim._query("SELECT why FROM held WHERE action = 'b.refund' AND key = %s", ['["d-2"]'])
-    assert held == [("over budget",)]
+    if on_materialize(sim):
+        held = sim._query("SELECT why FROM held WHERE action = 'b.refund' AND key = %s", ['["d-2"]'])
+        assert held == [("over budget",)]
     sim.advance(timedelta(hours=1))
     assert output(sim, "d-2") == "refunded"
 
 
 def test_effects_competing_for_a_budget_are_admitted_in_the_order_their_settle_windows_ended(
-    sim: Simulation,
+    sim: Any,
 ) -> None:
     start(sim, "s-0", "-", mode="ship")
     sim.settle()  # The hourly budget is spent.

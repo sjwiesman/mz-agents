@@ -3,6 +3,7 @@
     due          -> Invoker  (run a case's body)
     open_calls   -> Caller   (answer a tool call)
     admitted     -> Effects  (execute an effect the program admitted)
+    refused      -> Effects  (record an effect the program refused for a budget as failed)
     seals        -> Seals    (log each seal the program granted)
     commitments  -> Store    (log each commitment the program granted)
 
@@ -48,7 +49,7 @@ from mz_agents.protocol import (
     wire,
 )
 from mz_agents.protocol.keys import events_since_source
-from mz_agents.protocol.models import Idempotent, ToolCallRequest
+from mz_agents.protocol.models import BUDGET_EXCEEDED, Idempotent, ToolCallRequest
 from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.invoker import ProtocolViolation, _call_request, input_keys
@@ -205,7 +206,7 @@ class Invoker:
                     "key": e.key,
                     "args": e.args,
                     "ready_at": prev_ready.get(e.effect_id, req.read_at + settle),
-                    "value": e.spend[0].value if e.spend else None,
+                    "spend": [sp.model_dump() for sp in e.spend],
                     "compensates": e.compensates,
                     "scope": e.scope,
                     "workflow": req.workflow,
@@ -291,6 +292,15 @@ class Effects:
         log.info("effect %s %s admitted", action, key)
         await self.engine.write(self.store.record_outbox(effect, "attempting", admission=True, ended=ended))
         await self._execute(effect, attempt=1)
+
+    async def refuse(self, row: tuple) -> None:
+        """Writes the `failed` row of a `refused` row `(effect_id, action, key, budget)`, which ends its refusal.
+        The program refused the effect for a budget declared with on_exceed "fail": nothing was sent, so
+        `failed` is the truth, and the error names the budget."""
+        effect_id, action, key, budget = row
+        effect = self._effect(effect_id, action, key)
+        log.info("effect %s %s refused: over budget %s", action, key, budget)
+        await self.engine.write(self.store.record_outbox(effect, "failed", error=f"{BUDGET_EXCEEDED}{budget}"))
 
     def _effect(self, effect_id: str, action: str, key: str) -> dict:
         """The effect as the newest run that declared it declared it."""
@@ -489,6 +499,7 @@ class DdirRuntime:
                 ),
                 "admitted_ended": lambda k, v: (text(k[0]), text(k[1])),
                 "commitments": lambda k, v: (text(k[0]),),
+                "refused": lambda k, v: (text(k[0]), text(v[0]), text(v[1]), text(v[2])),
                 "cases": lambda k, v: (text(k[0]), text(k[1])),
                 "orphans": lambda k, v: (text(k[0]), v[0]),
                 "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
@@ -535,6 +546,9 @@ class DdirRuntime:
             ),
             WorkQueue(
                 "effect", m["admitted"], lambda r: r[0], effects.handle, now=now, concurrency=cfg.effect_concurrency
+            ),
+            WorkQueue(
+                "refuse", m["refused"], lambda r: r[0], effects.refuse, now=now, concurrency=cfg.effect_concurrency
             ),
         ]
         tasks = [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in self.queues]
