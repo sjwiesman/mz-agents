@@ -12,7 +12,8 @@ Exception
     │   └── ToolTimeoutError              (also TimeoutError)
     ├── EffectError
     │   ├── EffectFailedError
-    │   │   └── EffectUndoneError
+    │   │   ├── EffectUndoneError
+    │   │   └── BudgetExceededError
     │   ├── EffectUnknownError
     │   ├── EffectSupersededError
     │   └── EffectTimeoutError            (also TimeoutError)
@@ -82,6 +83,15 @@ class EffectFailedError(EffectError)
 ```
 
 The effect failed: its body raised `PermanentError`, or ran out of retries. `state` is `"failed"`. Pass it as `ctx.maintain(..., reissue=e)` to declare the effect again under a new issue. A failed effect keeps its business key against other versions until it is reissued, unless an operator's conflict resolution chooses another version.
+
+### `BudgetExceededError`
+
+```python
+class BudgetExceededError(EffectFailedError):
+    budget: str | None
+```
+
+The gate refused the effect because admitting it would exceed a budget of its action declared with `on_exceed="fail"`. `budget` names that budget. Nothing was written, so `state` is `"failed"` and the effect keeps its business key like any failed effect. Pass the error as `ctx.act(..., reissue=e)` to try again under a new issue, for example once a read shows the budget has room. See [`Budget`](declarations.md#budget).
 
 ### `EffectUndoneError`
 

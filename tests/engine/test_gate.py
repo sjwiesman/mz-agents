@@ -107,7 +107,12 @@ def test_budget_admits_one_of_two_concurrent_effects(engine: Engine, ns: str) ->
             }
         )
         decide(engine, case, order, effs[-1])
-    rows = [eligible_row(engine, e["effect_id"]) for e in effs]
+    # Only the first in line is eligible. A stale subscription may still offer both: the per-partition lock and
+    # the recheck admit one.
+    first = min(e["effect_id"] for e in effs)  # Equal settle times: the smaller effect ID is first in line.
+    ids = [e["effect_id"] for e in effs]
+    assert engine.query("SELECT effect_id FROM eligible WHERE effect_id = ANY(%s)", [ids]) == [(first,)]
+    rows = [(e["effect_id"], e["action"], e["key"], json.dumps(e["args"]), "order_exception", None, None) for e in effs]
     assert len(admit(engine, *rows)) == 1
     finals = sorted(outbox_states(engine, e["effect_id"])[-1] for e in effs)
     assert finals == ["confirmed", "released"]

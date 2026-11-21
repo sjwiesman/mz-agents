@@ -134,7 +134,7 @@ def action(
     settle: timedelta = timedelta(0),
     idempotency: Idempotent | NotIdempotent | None = None,
     retry: Retry | None = None,
-    budget: Budget | None = None,
+    budget: Budget | Sequence[Budget] | None = None,
     permanent: tuple[type[BaseException], ...] = (),
     on_conflict: Literal["hold", "first"] = "hold",
     undo: Action[Any, Any] | None = None,
@@ -154,7 +154,7 @@ Declares an action: a side effect a body asks for with `ctx.maintain` or `ctx.co
 | `settle` | `timedelta(0)` | The settle window: how long an effect must stay declared before the gate sends it |
 | `idempotency` | `NotIdempotent()` | The idempotency window. See [`Idempotent`](#idempotent) and [`NotIdempotent`](#notidempotent) |
 | `retry` | `Retry()`, one attempt | Bounds the requests of one effect ID over its whole life. See [`Retry`](#retry) |
-| `budget` | `None` | A rate and value limit shared by every effect of the action. See [`Budget`](#budget) |
+| `budget` | `None` | A budget, or a list of them, limiting how often effects are sent and how much they spend, across cases. See [`Budget`](#budget) |
 | `permanent` | `()` | Exception types that mean "this request did not write, and retrying cannot fix it". The effect fails at once |
 | `on_conflict` | `"hold"` | When cases want different versions of one business key: `"hold"` waits for an operator to choose with `Client.resolve_conflict`. `"first"` sends the version whose settle window ended first, and the others are superseded |
 | `undo` | `None` | The action that reverses a confirmed effect of this one. The endpoint must serve it too. `ctx.maintain` needs it. The engine declares it for a maintained effect the case stops declaring, or whose case ends because its row left or it was stopped, and `ctx.undo()` declares it too |
@@ -211,7 +211,7 @@ class Action(Generic[A, R]):
     settle: timedelta
     idempotency: Idempotent | NotIdempotent
     retry: Retry
-    budget: Budget | None
+    budgets: tuple[tuple[str, Budget], ...]  # (name, budget) for each budget
     permanent: tuple[type[BaseException], ...]
     on_conflict: Literal["hold", "first"]
     undo: Action[Any, Any] | None
@@ -334,22 +334,41 @@ class Budget:
     value: Callable[[Any], float] | None = None
     value_limit: float | None = None
     window: timedelta = timedelta(days=1)
+    per: Sequence[str] = ()
+    on_exceed: Literal["wait", "fail"] = "wait"
+    count_undone: bool = False
+    name: str | None = None
 ```
 
-Limits on how fast an action's effects are sent, shared by every effect of the action across all cases and workflows. An effect over budget waits at the gate until older spend leaves the window. Nothing fails.
+A limit on how often an action's effects are sent and how much they spend. By default one budget covers every effect of the action, across all cases and workflows. With `per=`, each value of some argument fields gets a budget of its own.
 
 | Field | Meaning |
 |---|---|
-| `rate` | At most `rate.count` effects sent per sliding window `rate.per` |
+| `rate` | At most `rate.count` effects sent per sliding window `rate.per`, per partition |
 | `value` | `args -> the effect's value`, for example `lambda r: r.amount_cents`. Must return a finite number |
-| `value_limit` | The most total value sent per `window`. Needs `value` |
+| `value_limit` | The most total value sent per `window`, per partition. Needs `value` |
 | `window` | The sliding window of `value_limit` |
+| `per` | Argument fields that partition the budget: `per=("customer_id",)` gives each customer its own limits. Default: none, one partition for the whole action |
+| `on_exceed` | `"wait"`: an effect over the budget waits at the gate until older spend leaves the window. `"fail"`: the gate refuses it at once. It ends `failed` with nothing written, and awaiting it raises [`BudgetExceededError`](errors.md) |
+| `count_undone` | Whether an effect whose undo confirmed still counts. Default `False`: a reversed refund gives its spend back |
+| `name` | Names the budget in errors and in the `budget_usage` view. Default `"budget"`, or `"budget1"`, `"budget2"`, ... when an action declares several |
 
 Raises `UsageError` when exactly one of `value` and `value_limit` is given. `ctx.maintain` and `ctx.commit` raise `UsageError` when `value` returns NaN or an infinity.
 
+An action may declare several budgets, as a list: an effect is sent only when every one of them has room, and it is refused when it is over any budget declared with `on_exceed="fail"`.
+
 ```python
-budget=Budget(rate=Rate(100, per=timedelta(minutes=1)), value=lambda r: r.amount_cents, value_limit=5_000_000)
+@action("payments.refund", key=("order_id",), undo=reverse,
+        budget=[Budget(value=lambda r: r.amount_cents, value_limit=5_000_000, name="daily"),
+                Budget(per=("customer_id",), rate=Rate(3, per=timedelta(days=30)),
+                       on_exceed="fail", name="per_customer")])
 ```
+
+What counts: an effect spends from the moment the gate admits it, for each window. An effect that ends `failed` stops counting, because it wrote nothing. An effect whose undo confirmed (it is `compensated`) stops counting unless `count_undone=True`.
+
+Who goes first: when several effects compete for the room left in one partition, the gate admits them in the order their settle windows ended, then by effect ID. A refused effect does not hold room for the effects behind it.
+
+Raises `UsageError` when exactly one of `value` and `value_limit` is given, when neither `rate` nor `value` is given, for an `on_exceed` other than `"wait"` or `"fail"`, for a string `per`, and for two budgets of one action with the same name. A `per` field that is not an argument field fails when the endpoint builds its manifest. `ctx.act` raises `UsageError` when `value` returns NaN or an infinity.
 
 ## `Rate`
 

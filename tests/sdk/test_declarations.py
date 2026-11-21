@@ -53,9 +53,72 @@ ENDPOINT = Endpoint([wf, live], actions=[ping, pay], code_version="v")
 
 
 def test_budgets_in_the_manifest() -> None:
-    budgets = {a.name: a.budget for a in ENDPOINT.manifest().actions}
+    budgets = {a.name: a.budget("budget") for a in ENDPOINT.manifest().actions}
     assert (budgets["g.ping"].rate_count, budgets["g.ping"].rate_ms) == (2, 4000)
     assert (budgets["g.pay"].value_limit, budgets["g.pay"].value_ms) == (250, 3_600_000)
+    assert budgets["g.ping"].per == [] and budgets["g.ping"].on_exceed == "wait"
+
+
+class Refund(BaseModel):
+    order_id: str
+    customer_id: str
+    amount: int
+
+
+def test_several_named_partitioned_budgets_in_the_manifest() -> None:
+    @action(
+        "g.refund",
+        key=("order_id",),
+        budget=[
+            Budget(rate=Rate(100, per=timedelta(minutes=1)), name="global"),
+            Budget(per=("customer_id",), rate=Rate(3, per=timedelta(days=30)), on_exceed="fail"),
+            Budget(per=["customer_id"], value=lambda r: r.amount, value_limit=500, count_undone=True),
+        ],
+    )
+    def refund(args: Refund, idempotency_key: str) -> None: ...
+
+    (decl,) = Endpoint([], actions=[refund], code_version="v").manifest().actions
+    assert [b.name for b in decl.budgets] == ["global", "budget2", "budget3"]
+    per_customer = decl.budget("budget2")
+    assert per_customer.per == ["customer_id"] and per_customer.on_exceed == "fail"
+    assert per_customer.rate_ms == 30 * 24 * 3_600_000
+    assert decl.budget("budget3").count_undone and decl.budget("budget3").value_limit == 500
+
+
+def test_budget_declarations_are_checked() -> None:
+    with pytest.raises(UsageError, match="needs rate="):
+        Budget()
+    with pytest.raises(UsageError, match="on_exceed"):
+        Budget(rate=Rate(1, per=timedelta(seconds=1)), on_exceed="drop")  # type: ignore[arg-type]
+    with pytest.raises(UsageError, match="tuple of args fields"):
+        Budget(rate=Rate(1, per=timedelta(seconds=1)), per="customer_id")
+    with pytest.raises(UsageError, match="unique"):
+        action("g.x", key=("order_id",), budget=[Budget(rate=Rate(1, per=timedelta(seconds=1)), name="a")] * 2)(
+            lambda args, k: None
+        )
+
+
+def test_a_budget_per_field_must_be_an_args_field() -> None:
+    @action("g.bad", key=("order_id",), budget=Budget(per=("tenant",), rate=Rate(1, per=timedelta(seconds=1))))
+    def bad(args: Refund, idempotency_key: str) -> None: ...
+
+    with pytest.raises(ValueError, match="per 'tenant'"):
+        Endpoint([], actions=[bad], code_version="v").manifest()
+
+
+def test_a_manifest_with_the_single_budget_of_earlier_versions_still_parses() -> None:
+    from mz_agents.protocol import ActionDecl
+
+    decl = ActionDecl.model_validate(
+        {
+            "name": "a",
+            "key": ["id"],
+            "args_schema": {"type": "object"},
+            "idempotency": {"kind": "not_idempotent"},
+            "budget": {"rate_count": 2, "rate_ms": 1000},
+        }
+    )
+    assert [(b.name, b.rate_count, b.per) for b in decl.budgets] == [("budget", 2, [])]
 
 
 def test_checks_are_virtual_workflows() -> None:

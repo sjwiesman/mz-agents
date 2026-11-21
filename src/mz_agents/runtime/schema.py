@@ -11,7 +11,7 @@ views and the maintenance are templates, with these generated parts:
     /*@GRACES@*/            (workflow, grace_ms) for every workflow whose cases come from a relation
     /*@CHECK_ARMS@*/        `cases` arms for hold check workflows
     /*@CHECKED_ACTIONS@*/   (action, kind) for every action with a check
-    /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
+    /*@BUDGETS@*/           (action, budget, rate_count, rate_ms, value_limit, value_ms, on_exceed, count_undone)
     /*@FIRST_ACTIONS@*/     (action) for every action with on_conflict "first"
     /*@UNDO_ACTIONS@*/      (action, undo) for every action that declares an undo
     /*@UPDATE_ACTIONS@*/    (action, update) for every action that declares an update
@@ -150,26 +150,30 @@ class EngineSchema:
         return f"SELECT * FROM (VALUES {rows}) AS t({cols[0]}, {cols[1]})"
 
     def _budgets(self) -> str:
-        actions: dict = {}
+        budgets: dict = {}
         for m in self.manifests:
             for a in m.actions:
-                if a.budget is not None:
-                    actions[a.name] = a.budget
+                if a.budgets:
+                    budgets[a.name] = a.budgets
 
         def num(v: Any) -> str:
             return "NULL" if v is None else repr(v)
 
+        cols = "action, budget, rate_count, rate_ms, value_limit, value_ms, on_exceed, count_undone"
         rows = [
-            f"({lit(n)}::text, {num(b.rate_count)}::int, {num(b.rate_ms)}::bigint, "
-            f"{num(b.value_limit)}::numeric, {num(b.value_ms)}::bigint)"
-            for n, b in sorted(actions.items())
+            f"({lit(n)}::text, {lit(b.name)}::text, {num(b.rate_count)}::int, {num(b.rate_ms)}::bigint, "
+            f"{num(b.value_limit)}::numeric, {num(b.value_ms)}::bigint, {lit(b.on_exceed)}::text, "
+            f"{'true' if b.count_undone else 'false'})"
+            for n, bs in sorted(budgets.items())
+            for b in bs
         ]
         if not rows:
             return (
-                "SELECT NULL::text AS action, NULL::int AS rate_count, NULL::bigint AS rate_ms, "
-                "NULL::numeric AS value_limit, NULL::bigint AS value_ms WHERE false"
+                "SELECT NULL::text AS action, NULL::text AS budget, NULL::int AS rate_count, NULL::bigint AS rate_ms, "
+                "NULL::numeric AS value_limit, NULL::bigint AS value_ms, NULL::text AS on_exceed, "
+                "NULL::bool AS count_undone WHERE false"
             )
-        return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(action, rate_count, rate_ms, value_limit, value_ms)"
+        return "SELECT * FROM (VALUES " + ", ".join(rows) + f") AS t({cols})"
 
     def _first_actions(self) -> str:
         policy: dict[str, str] = {}

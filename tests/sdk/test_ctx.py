@@ -44,6 +44,7 @@ from mz_agents.protocol.keys import (
 )
 from mz_agents.sdk import (
     Budget,
+    BudgetExceededError,
     Changes,
     Ctx,
     EffectError,
@@ -52,6 +53,7 @@ from mz_agents.sdk import (
     Endpoint,
     Idempotent,
     MzAgentsError,
+    Rate,
     UsageError,
     Workflow,
     action,
@@ -1572,3 +1574,61 @@ def test_first_learns_an_earlier_unknown_wait_before_accepting_a_later_answer() 
 
     res = invoke(ep, values={later: {"result": "later"}}, absent=[seal, earlier])
     assert res.status == "done" and res.output == [1, "later"]
+
+
+# --- budgets ------------------------------------------------------------------------------
+
+
+class Payout(BaseModel):
+    order_id: str
+    customer_id: str
+    cents: int
+
+
+@action("act.claw_back", key=("order_id",))
+async def claw_back(a: Payout, idempotency_key: str) -> None: ...
+
+
+@action(
+    "act.payout",
+    key=("order_id",),
+    undo=claw_back,
+    budget=[
+        Budget(rate=Rate(10, per=timedelta(minutes=1)), name="global"),
+        Budget(per=("customer_id",), value=lambda p: p.cents, value_limit=500, on_exceed="fail", name="customer"),
+    ],
+)
+async def payout(a: Payout, idempotency_key: str) -> None: ...
+
+
+def _payout_effect(args: Payout) -> Any:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.maintain(payout, args)
+        return "ok"
+
+    wf = Workflow("w")
+    wf.run(root)
+    res = invoke(Endpoint([wf], actions=[payout, claw_back], code_version=CODE))
+    assert res.status == "done", res.error
+    return res.effects[0]
+
+
+def test_an_effect_carries_what_it_spends_against_each_budget() -> None:
+    effect = _payout_effect(Payout(order_id="o1", customer_id="c7", cents=120))
+    spend = {s.budget: (s.part, s.value) for s in effect.spend}
+    assert spend == {"global": ("[]", None), "customer": ('["c7"]', 120.0)}
+
+
+def test_a_budget_refusal_raises_budget_exceeded() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        try:
+            await ctx.maintain(payout, Payout(order_id="o1", customer_id="c7", cents=900))
+        except BudgetExceededError as e:
+            return {"budget": e.budget, "failed": isinstance(e, EffectFailedError)}
+
+    wf = Workflow("w")
+    wf.run(root)
+    ep = Endpoint([wf], actions=[payout, claw_back], code_version=CODE)
+    eid = _payout_effect(Payout(order_id="o1", customer_id="c7", cents=900)).effect_id
+    res = invoke(ep, values={outcome_key(eid): outcome("failed", error="budget exceeded: customer")})
+    assert res.status == "done" and res.output == {"budget": "customer", "failed": True}

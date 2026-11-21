@@ -152,7 +152,7 @@ SELECT action, key, versions, emitters, why FROM agents.held ORDER BY action, ke
 | `conflict` | Two versions compete. | [Conflicts](#conflicts-between-versions). |
 | `paused` | An operator paused it. | `Client.resume(...)` with the same arguments as the pause. |
 | `held by hold_while` | The action's `hold_while` check says hold. | Look at the data the check reads. It goes once the check clears. |
-| `over budget` | The action's rate or value budget is spent for the current window. | Wait for the window, or raise the budget in code and redeploy. |
+| `over budget` | A rate or value budget of the action is spent for the current window, in this effect's partition, or effects whose settle windows ended earlier are ahead of it. `SELECT * FROM budget_usage WHERE action = '...'` shows each partition. | Wait for the window, or raise the budget in code and redeploy. A budget declared with `on_exceed="fail"` refuses instead of holding. |
 
 A business key that is held by a `failed` effect does not appear in `held`, because it has a holder. See [the next runbook](#a-failed-effect-blocks-a-business-key).
 

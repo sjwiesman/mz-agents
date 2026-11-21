@@ -2,16 +2,16 @@
 
 This recipe covers work where many cases compete for something limited: the last seat, a customer's credit, the next invoice number, a per-customer allowance. It is for developers who reach for a shared variable, a counter or a lock, and find that mz-agents has none.
 
-mz-agents has no shared variables on purpose. A case's state is a function of current data, and that is what lets the engine re-run a body and reconcile what it wants with what happened. Shared capacity is handled in three other places instead: a business key, when the units have names; the target system, when the capacity is a quantity it already keeps; and `Budget`, when the cap is global to an action. This page shows each, and the designs that look right but are not.
+mz-agents has no shared variables on purpose. A case's state is a function of current data, and that is what lets the engine re-run a body and reconcile what it wants with what happened. Shared capacity is handled in three other places instead: a business key, when the units have names; the target system, when the capacity is a quantity it already keeps; and `Budget`, when the limit is a policy on how often an action runs or how much it spends, for the whole action or per customer. This page shows each, and the designs that look right but are not.
 
 ## Pick by what is being shared
 
 | What cases compete for | Example | Use |
 |---|---|---|
 | A unit with a name, picked by the requester | Seat 12A, the 10:00 slot, a username | [A business key per unit](#a-business-key-per-named-unit) |
-| A quantity or balance some system keeps | Units of a SKU in stock, a customer's credit, refunds left this month | [A conditional write at the target](#a-conditional-write-at-the-target) |
+| A quantity or balance some system keeps | Units of a SKU in stock, a customer's store credit | [A conditional write at the target](#a-conditional-write-at-the-target) |
 | The next number in a sequence | Invoice numbers, gap-free per legal entity | [Let the target assign it](#let-the-target-assign-the-number) |
-| A cap on an action across all cases | At most $50,000 refunded per day | [`Budget` on the action](#a-global-cap-budget) |
+| A limit on an action, overall or per customer, over a window | At most $50,000 refunded per day; three refunds per customer per 30 days | [`Budget` on the action](#a-limit-on-the-action-budget) |
 
 ## The problem
 
@@ -67,7 +67,7 @@ Use this only when the requester picks the unit. Do not loop over unit numbers l
 
 ## A conditional write at the target
 
-When the capacity is a quantity (units in stock, cents of credit, refunds left this month), the system that keeps the quantity is the only place the check and the write can be one operation. The action body asks the target to do both, and reports a shortfall as a refusal.
+When the capacity is a quantity some system keeps (units in stock, cents of credit), the system that keeps the quantity is the only place the check and the write can be one operation. The action body asks the target to do both, and reports a shortfall as a refusal.
 
 ```python
 from mz_agents.sdk import Ctx, EffectFailedError, Idempotent, PermanentError, Retry, action, view
@@ -128,7 +128,7 @@ Three things make this safe:
 - **A refusal is `failed`, and `failed` means nothing was written.** The body can act on it at once. `Insufficient` subclasses `PermanentError`, so the effect ends `failed` on the first refusal instead of retrying.
 - **The retry is gated on data.** A failed effect is never sent again under its ID. The body passes the error as `reissue=` to declare a fresh effect, but only when the credit view shows enough, so a refused case waits for a top-up instead of retrying in a loop. Reading the credit view here is safe because the read decides only whether to try again; the target still decides whether the debit happens.
 
-Stock works the same way, with a `reserve` action whose target decrements units on hand only when enough remain. A per-customer allowance ("three refunds per customer per 30 days", "$500 per customer per month") works the same way too, with the allowance kept in a table your service owns and checked in the same transaction as the write.
+Stock works the same way, with a `reserve` action whose target decrements units on hand only when enough remain. A limit that is your own policy, such as "three refunds per customer per 30 days", needs no target of its own: declare it as a [budget](#a-limit-on-the-action-budget).
 
 ## Let the target assign the number
 
@@ -159,17 +159,41 @@ await ctx.commit(send_mail, invoice_mail(t, issued.number))
 
 The action is `Idempotent`, so a request that may have been sent is sent again with the same key and gets the same number back. Declare no `undo=`: an issued invoice is voided by a credit note, not renumbered. The invoice is committed, so nothing undoes it: if the refund is later withdrawn, the body's withdrawal branch commits a credit note of its own.
 
-## A global cap: `Budget`
+## A limit on the action: `Budget`
 
-When the limit applies to an action across every case and workflow, declare it on the action. The gate admits effects against the cap atomically, in one place, and an effect over the cap waits until older spend leaves the window.
+When the limit is a policy on the action itself (how many refunds, how much money, over what window), declare it on the action. The gate admits effects against it atomically: it serializes admissions in each partition and rechecks spend after reserving, so two cases cannot both take the last of it.
 
 ```python
-@action("payments.refund", key=("order_id",),
-        budget=Budget(rate=Rate(100, per=timedelta(minutes=1)),
-                      value=lambda r: r.amount_cents, value_limit=5_000_000, window=DAY))
+@action(
+    "payments.refund",
+    key=("order_id",),
+    undo=reverse_refund,
+    budget=[
+        Budget(value=lambda r: r.amount_cents, value_limit=5_000_000, window=DAY, name="daily"),
+        Budget(per=("customer_id",), rate=Rate(3, per=timedelta(days=30)), on_exceed="fail", name="per_customer"),
+    ],
+)
+async def refund(args: Refund, idempotency_key: str) -> None: ...
+
+
+@wf.run
+async def handle(ctx: Ctx, t: Ticket) -> str:
+    choice = await ctx.step(choose, t)
+    try:
+        await ctx.act(refund, Refund(order_id=t.order_id, customer_id=t.customer_id, amount_cents=choice.amount_cents))
+    except BudgetExceededError:
+        ctx.act(send_mail, outcome_mail(ctx.key, t, "limit_reached"))
+        return "limit_reached"
+    ...
 ```
 
-A budget is shared by the whole action. It cannot be scoped to a customer or a SKU, and an effect over budget waits rather than fails. For per-customer limits, use a conditional write at the target.
+- **`per=("customer_id",)` partitions the budget.** Each customer gets three refunds per 30 days; one customer's refunds do not use another's.
+- **`on_exceed="fail"` refuses instead of holding.** The fourth refund in a window ends `failed`, nothing is sent, and the body sees `BudgetExceededError`. The daily budget keeps the default, `"wait"`: a refund that would pass it waits until older spend leaves the window.
+- **Several budgets all apply.** An effect is sent only when every budget of its action has room.
+- **Only real writes count.** A refund that ended `failed` never counts. A refund reversed by its undo gives its spend back, unless the budget sets `count_undone=True`.
+- **First come, first served.** When several refunds compete for the last of a budget, the one whose settle window ended first is admitted first.
+
+`SELECT * FROM budget_usage WHERE action = 'payments.refund'` shows what each customer's partition has used. A budget's limit is a fixed number in code. When the limit is a balance that changes (a credit line, stock on hand), use a conditional write at the target, which reads the current balance in the same transaction as the write.
 
 ## When the data changes
 

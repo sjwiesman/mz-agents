@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from mz_agents.protocol.identity import (
     approval_fingerprint,
+    budget_part,
     call_fingerprint,
     commit_effect_id,
     effect_id,
@@ -80,8 +81,19 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
             ids.add(commit_effect_id(e.action, key, request.workflow, request.case_id))
         if e.effect_id not in ids:
             problems.append(f"effect id {e.effect_id} != recomputed {sorted(ids)}")
-        if action.budget is not None and action.budget.value_limit is not None and e.value is None:
-            problems.append(f"effect {e.effect_id}: {e.action} has a value budget but the effect carries no value")
+        spend = {s.budget: s for s in e.spend}
+        for b in action.budgets:
+            s = spend.pop(b.name, None)
+            missing = [f for f in b.per if f not in e.args]
+            if s is None or missing:
+                what = "a value budget" if b.value_limit is not None else "a budget"
+                problems.append(f"effect {e.effect_id}: {e.action} has {what} {b.name!r} the effect spends nothing on")
+            elif s.part != budget_part(b.per, e.args):
+                problems.append(f"effect {e.effect_id}: budget {b.name!r} part {s.part!r} != recomputed")
+            elif b.value_limit is not None and s.value is None:
+                problems.append(f"effect {e.effect_id}: {e.action} has a value budget {b.name!r} but no value")
+        for name in spend:
+            problems.append(f"effect {e.effect_id}: {e.action} has no budget {name!r}")
 
     for c in response.children:
         if c.workflow not in wf.uses.children:

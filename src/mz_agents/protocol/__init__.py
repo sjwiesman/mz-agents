@@ -3,6 +3,7 @@
 from mz_agents.protocol.canonical import PROTOCOL_VERSION, CanonicalizationError, canonical, identity_hash
 from mz_agents.protocol.identity import (
     approval_fingerprint,
+    budget_part,
     call_fingerprint,
     effect_id,
     effect_key,
@@ -44,6 +45,7 @@ from mz_agents.protocol.models import (
     ScopeDone,
     SdkInfo,
     Snapshot,
+    Spend,
     ToolBatch,
     ToolCallRequest,
     ToolDecl,
@@ -93,6 +95,7 @@ __all__ = [
     "ScopeDone",
     "SdkInfo",
     "Snapshot",
+    "Spend",
     "ToolBatch",
     "ToolCallRequest",
     "ToolDecl",
@@ -103,6 +106,7 @@ __all__ = [
     "WorkflowDecl",
     "WorkflowUses",
     "approval_fingerprint",
+    "budget_part",
     "call_fingerprint",
     "canonical",
     "effect_id",

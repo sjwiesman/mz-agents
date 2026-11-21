@@ -128,7 +128,9 @@ class Runtime:
             self.db, "open_calls", "SELECT workflow, fingerprint, kind, request, code_version FROM open_calls"
         )
         eligible = Watcher(
-            self.db, "eligible", "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible"
+            self.db,
+            "eligible",
+            "SELECT effect_id, action, key, args::text, workflow, compensates, refuse FROM eligible",
         )
         sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output, input, scope FROM sealing")
         stays = Watcher(self.db, "stay_changes", "SELECT workflow, row_key, n, event FROM stay_changes")

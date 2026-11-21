@@ -81,6 +81,14 @@ def effect_key(key_fields: Sequence[str], args: dict[str, Any], compensates: str
     return canonical(values if compensates is None else [*values, compensates])
 
 
+def budget_part(per: Sequence[str], args: dict[str, Any]) -> str:
+    """The partition an effect spends in under a budget `per` the args fields `per`: JCS of those fields'
+    values, in `per` order. A budget with no `per` has one partition, `[]`.
+
+    Raises KeyError when `args` lacks a field, and CanonicalizationError when a value has no canonical form."""
+    return canonical([args[f] for f in per])
+
+
 def effect_id(action: str, key: str, args: Any, issue: int = 0) -> str:
     """The effect ID, which is also the idempotency key passed to the action body.
 

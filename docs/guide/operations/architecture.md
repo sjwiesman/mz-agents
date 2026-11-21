@@ -121,7 +121,10 @@ The views are organized in layers. Each layer reads only the layers before it. Y
 | `key_holders`, `claims` | The effects that hold each business key, among live cases. |
 | `versions`, `candidates` | The versions of each business key that valid runs declare, and the ones that may take the key. |
 | `held_effects` | Effects every owner of which holds them, because its newest run waits or failed. |
-| `blocked_admissions` | Effects blocked by a conflict, a pause, a `hold_while` check or a budget. |
+| `blocked_admissions` | Effects blocked by a conflict, a pause, a `hold_while` check (`gate_blocks`) or a budget (`over_budget`). |
+| `budget_spend`, `over_budget` | What admitted effects spend in each budget partition, and the candidates that would exceed a budget, alone or behind the contenders admitted first. |
+| `refusable` | Candidates over a budget declared with `on_exceed="fail"`. The runtime records each as `failed`. |
+| `budget_usage` **ops** | Per budget partition: what is used against each limit, and how many effects are over it. |
 | `admissible`, `eligible` | Effects that may be sent now, and those whose key is free: the gate's queue. |
 | `conflicts` **ops** | Business keys with more than one wanted version and no operator choice. |
 | `held` **ops** | Every wanted business key with no holder, and the first reason it waits. |

@@ -98,6 +98,13 @@ SELECT action, state, count(*) FROM effect_state GROUP BY action, state ORDER BY
 
 **`held`**: every wanted business key that no effect holds yet, with the first reason it waits (`settling`, `paused`, `conflict`, `over budget`, and so on). The reasons are listed in [the runbook](runbooks.md#effects-waiting-at-the-gate).
 
+**`budget_usage`**: one row per budget partition that has spend in its window or effects over it: `action`, `budget`, `part` (the partition, the JSON array of the budget's `per` field values, `[]` for an unpartitioned budget), `on_exceed`, `rate_used` against `rate_count`, `value_used` against `value_limit`, and `over`, how many effects it holds back or is refusing.
+
+```sql
+SELECT action, budget, part, rate_used, rate_count, value_used, value_limit, over
+FROM budget_usage ORDER BY over DESC, action, budget, part;
+```
+
 **`conflicts`**: business keys with competing versions and no operator choice. Each needs a person.
 
 **`stuck_effects`**: effects `admitted` or `attempting` for more than five minutes, which the sweep picks up. Its columns are `effect_id`, `workflow`, `action`, `key`, `args`, `compensates`, `state`, `owner` and `at`.

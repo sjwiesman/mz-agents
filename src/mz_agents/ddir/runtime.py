@@ -205,7 +205,7 @@ class Invoker:
                     "key": e.key,
                     "args": e.args,
                     "ready_at": prev_ready.get(e.effect_id, req.read_at + settle),
-                    "value": e.value,
+                    "value": e.spend[0].value if e.spend else None,
                     "compensates": e.compensates,
                     "scope": e.scope,
                     "workflow": req.workflow,

@@ -13,7 +13,6 @@ SELECT i.ref AS effect_id,
        min(i.ready_at) AS ready_at,
        min(i.workflow) AS workflow,
        count(*) AS emitters,
-       max((i.val ->> 'value')::numeric) AS value,
        min(i.val ->> 'compensates') AS compensates
 FROM valid_intents i
 WHERE i.kind = 'effect'
@@ -40,45 +39,6 @@ WHERE CASE
     ELSE true
 END;
 
--- Candidates whose admission would exceed a budget. `spend` is the effects
--- admitted and not released, with when they were first admitted and what they
--- spent. Usage windows (`rate_use`, `value_use`) are temporal filters, so held
--- effects drain on their own as old spend leaves the window. Usage excludes the
--- effect itself, so the admission recheck (which sees its own reservation)
--- agrees.
-CREATE VIEW over_budget AS
-WITH spend AS (
-    SELECT a.effect_id, a.action, a.admitted_at, v.value
-    FROM (SELECT effect_id, action, min(at) AS admitted_at FROM outbox WHERE state = 'admitted'
-          GROUP BY effect_id, action) a
-    JOIN effect_state s USING (effect_id)
-    LEFT JOIN (SELECT ref, max((val ->> 'value')::numeric) AS value FROM intents WHERE kind = 'effect'
-               GROUP BY ref) v ON v.ref = a.effect_id
-    WHERE s.state <> 'released'
-), rate_use AS (
-    SELECT u.action, u.effect_id
-    FROM spend u
-    JOIN budgets b USING (action)
-    WHERE b.rate_count IS NOT NULL
-      AND mz_now() < u.admitted_at::timestamptz + b.rate_ms * INTERVAL '1 millisecond'
-), value_use AS (
-    SELECT u.action, u.effect_id, coalesce(u.value, 0) AS value
-    FROM spend u
-    JOIN budgets b USING (action)
-    WHERE b.value_limit IS NOT NULL
-      AND mz_now() < u.admitted_at::timestamptz + b.value_ms * INTERVAL '1 millisecond'
-)
-SELECT c.effect_id
-FROM candidates c
-JOIN budgets b ON b.action = c.action
-WHERE (b.rate_count IS NOT NULL
-       AND (SELECT count(*) FROM rate_use u
-            WHERE u.action = c.action AND u.effect_id <> c.effect_id) >= b.rate_count)
-   OR (b.value_limit IS NOT NULL
-       AND coalesce((SELECT sum(u.value) FROM value_use u
-                     WHERE u.action = c.action AND u.effect_id <> c.effect_id), 0)
-           + coalesce(c.value, 0) > b.value_limit);
-
 -- Effects every owner of which holds them: each declaration of the effect is
 -- held, or is of an unsettled case.
 CREATE VIEW held_effects AS
@@ -90,13 +50,12 @@ WHERE o.kind = 'effect'
       WHERE p.kind = 'effect' AND p.ref = o.ref AND NOT p.held
         AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = p.workflow AND u.case_id = p.case_id));
 
--- Candidates a gate predicate stops from being admitted, each with why: a conflict
--- with another candidate of its key, a pause, a hold_while check that has not
--- cleared it, or a budget it would exceed. An effect may appear once per reason.
--- `hold_clear` is the effects whose check returned false on current data. It
--- fails closed: an effect whose check has not run, failed, or is being
--- re-evaluated is held.
-CREATE VIEW blocked_admissions AS
+-- Gate predicates other than budgets that stop a candidate being admitted, each
+-- with why: a conflict with another candidate of its key, a pause, or a
+-- hold_while check that has not cleared it. `hold_clear` is the effects whose
+-- check returned false on current data. It fails closed: an effect whose check
+-- has not run, failed, or is being re-evaluated is held.
+CREATE VIEW gate_blocks AS
 WITH hold_clear AS (
     SELECT l.case_id AS effect_id
     FROM latest l
@@ -115,9 +74,124 @@ UNION ALL
 SELECT c.effect_id, 'held by hold_while'
 FROM candidates c
 JOIN checked_actions k ON k.action = c.action AND k.kind = 'hold'
-WHERE NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id)
+WHERE NOT EXISTS (SELECT FROM hold_clear h WHERE h.effect_id = c.effect_id);
+
+-- Budgets. Each effect spends, against each budget of its action, in one
+-- partition (the values of the budget's `per` args fields) and, for a value
+-- budget, some value. The declaring run records both, so they come from the
+-- effect's intents.
+CREATE VIEW effect_spend AS
+SELECT i.ref AS effect_id,
+       i.val ->> 'action' AS action,
+       e.elem ->> 'budget' AS budget,
+       e.elem ->> 'part' AS part,
+       max((e.elem ->> 'value')::numeric) AS value
+FROM intents i, jsonb_array_elements(i.val -> 'spend') AS e(elem)
+WHERE i.kind = 'effect'
+GROUP BY i.ref, i.val ->> 'action', e.elem ->> 'budget', e.elem ->> 'part';
+
+-- Spend: every effect admitted and not released, from its first admission.
+-- An effect that ended failed wrote nothing and does not count, nor does a
+-- compensated one, unless its budget counts undone effects.
+CREATE VIEW budget_spend AS
+SELECT a.effect_id, a.action, x.budget, x.part, coalesce(x.value, 0) AS value, a.admitted_at
+FROM (SELECT effect_id, action, min(at) AS admitted_at FROM outbox WHERE state = 'admitted'
+      GROUP BY effect_id, action) a
+JOIN effect_state s ON s.effect_id = a.effect_id
+JOIN effect_spend x ON x.effect_id = a.effect_id
+JOIN budgets b ON b.action = x.action AND b.budget = x.budget
+WHERE s.state NOT IN ('released', 'failed') AND (s.state <> 'compensated' OR b.count_undone);
+
+-- Spend inside each budget's windows. The windows are temporal filters, so
+-- waiting effects drain on their own as old spend leaves them.
+CREATE VIEW budget_rate_use AS
+SELECT u.action, u.budget, u.part, u.effect_id
+FROM budget_spend u
+JOIN budgets b ON b.action = u.action AND b.budget = u.budget
+WHERE b.rate_count IS NOT NULL
+  AND mz_now() < u.admitted_at::timestamptz + b.rate_ms * INTERVAL '1 millisecond';
+
+CREATE VIEW budget_value_use AS
+SELECT u.action, u.budget, u.part, u.effect_id, u.value
+FROM budget_spend u
+JOIN budgets b ON b.action = u.action AND b.budget = u.budget
+WHERE b.value_limit IS NOT NULL
+  AND mz_now() < u.admitted_at::timestamptz + b.value_ms * INTERVAL '1 millisecond';
+
+-- What each candidate still to be decided would spend, one row per budget of
+-- its action. A candidate the gate has admitted (its own reservation counts)
+-- or decided (attempted, confirmed, failed, refused) claims nothing more.
+CREATE VIEW budget_claims AS
+SELECT c.effect_id, c.action, c.key, c.ready_at, x.budget, x.part, coalesce(x.value, 0) AS value,
+       b.rate_count, b.value_limit, b.on_exceed
+FROM candidates c
+JOIN effect_spend x ON x.effect_id = c.effect_id
+JOIN budgets b ON b.action = c.action AND b.budget = x.budget
+WHERE NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = c.effect_id
+                  AND s.state NOT IN ('released', 'admitted'));
+
+-- Claims that exceed their budget on their own, whatever else waits: the
+-- spend of other effects in the window, plus this one, is over the limit.
+-- Usage excludes the effect itself, so the admission recheck, which sees its
+-- own reservation, agrees.
+CREATE VIEW budget_alone AS
+SELECT q.*
+FROM budget_claims q
+WHERE (q.rate_count IS NOT NULL
+       AND (SELECT count(*) FROM budget_rate_use u
+            WHERE u.action = q.action AND u.budget = q.budget AND u.part = q.part
+              AND u.effect_id <> q.effect_id) >= q.rate_count)
+   OR (q.value_limit IS NOT NULL
+       AND coalesce((SELECT sum(u.value) FROM budget_value_use u
+                     WHERE u.action = q.action AND u.budget = q.budget AND u.part = q.part
+                       AND u.effect_id <> q.effect_id), 0) + q.value > q.value_limit);
+
+-- Contenders: candidates that would be admitted now but for budgets, and that
+-- fit every budget of theirs on their own. They queue for the room left in
+-- each partition in the order their settle windows ended, then by effect ID,
+-- the order on_conflict "first" uses. An effect being admitted is not a
+-- contender: its reservation already counts as spend.
+CREATE VIEW budget_contenders AS
+SELECT q.*
+FROM budget_claims q
+WHERE mz_now() >= q.ready_at
+  AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = q.effect_id)
+  AND NOT EXISTS (SELECT FROM gate_blocks g WHERE g.effect_id = q.effect_id)
+  AND NOT EXISTS (SELECT FROM claims k WHERE k.action = q.action AND k.key = q.key)
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = q.effect_id AND s.state <> 'released')
+  AND NOT EXISTS (SELECT FROM budget_alone a WHERE a.effect_id = q.effect_id);
+
+-- Candidates whose admission would exceed a budget: alone, or after the
+-- contenders ahead of them in the same partition. `on_exceed` says whether
+-- the effect waits or is refused.
+CREATE VIEW over_budget AS
+SELECT effect_id, action, budget, part, on_exceed FROM budget_alone
+UNION
+SELECT q.effect_id, q.action, q.budget, q.part, q.on_exceed
+FROM budget_claims q
+WHERE (q.rate_count IS NOT NULL
+       AND (SELECT count(*) FROM budget_rate_use u
+            WHERE u.action = q.action AND u.budget = q.budget AND u.part = q.part
+              AND u.effect_id <> q.effect_id)
+         + (SELECT count(*) FROM budget_contenders o
+            WHERE o.action = q.action AND o.budget = q.budget AND o.part = q.part
+              AND (o.ready_at < q.ready_at OR (o.ready_at = q.ready_at AND o.effect_id < q.effect_id)))
+         >= q.rate_count)
+   OR (q.value_limit IS NOT NULL
+       AND coalesce((SELECT sum(u.value) FROM budget_value_use u
+                     WHERE u.action = q.action AND u.budget = q.budget AND u.part = q.part
+                       AND u.effect_id <> q.effect_id), 0)
+         + coalesce((SELECT sum(o.value) FROM budget_contenders o
+                     WHERE o.action = q.action AND o.budget = q.budget AND o.part = q.part
+                       AND (o.ready_at < q.ready_at OR (o.ready_at = q.ready_at AND o.effect_id < q.effect_id))), 0)
+         + q.value > q.value_limit);
+
+-- Candidates a gate predicate stops from being admitted, each with why. An
+-- effect may appear once per reason.
+CREATE VIEW blocked_admissions AS
+SELECT effect_id, why FROM gate_blocks
 UNION ALL
-SELECT effect_id, 'over budget'
+SELECT DISTINCT effect_id, 'over budget'
 FROM over_budget;
 
 -- May this effect run now, ignoring whether its key is already claimed? A
@@ -136,14 +210,37 @@ WHERE mz_now() >= c.ready_at
 
 CREATE INDEX admissible_effect_id ON admissible (effect_id);
 
+-- Candidates the gate refuses: past their settle window, not held by a
+-- re-deciding owner, blocked by nothing but budgets, and over a budget
+-- declared with on_exceed "fail". `budget` names the first such budget. The
+-- runtime records the refusal as `failed`, with nothing written. Its recheck
+-- reads this view after writing its reservation, so the view must not
+-- exclude an effect for its own reservation.
+CREATE VIEW refusable AS
+SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates, min(o.budget) AS budget
+FROM candidates c
+JOIN over_budget o ON o.effect_id = c.effect_id AND o.on_exceed = 'fail'
+WHERE mz_now() >= c.ready_at
+  AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = c.effect_id)
+  AND NOT EXISTS (SELECT FROM gate_blocks b WHERE b.effect_id = c.effect_id)
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = c.effect_id AND s.state NOT IN ('released', 'admitted'))
+GROUP BY c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates;
+
+CREATE INDEX refusable_effect_id ON refusable (effect_id);
+
 -- What the runtime may try to admit: admissible, past the gate never before
 -- (or only released), and its key unclaimed. An ended case's effect frees its
 -- key but is never admitted again.
+-- A row whose `refuse` names a budget is one to refuse instead.
 CREATE VIEW eligible AS
-SELECT a.*
+SELECT a.effect_id, a.action, a.key, a.args, a.workflow, a.compensates, NULL::text AS refuse
 FROM admissible a
 WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = a.action AND k.key = a.key)
-  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = a.effect_id AND s.state <> 'released');
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = a.effect_id AND s.state <> 'released')
+UNION ALL
+SELECT r.effect_id, r.action, r.key, r.args, r.workflow, r.compensates, r.budget
+FROM refusable r
+WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = r.action AND k.key = r.key);
 
 CREATE DEFAULT INDEX ON eligible;
 
@@ -173,3 +270,20 @@ FROM (SELECT action, key, count(*) AS versions, sum(emitters) AS emitters
       FROM versions
       GROUP BY action, key) w
 WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = w.action AND k.key = w.key);
+
+-- Each budget partition with spend in its window or effects over it: what is
+-- used against each limit, and how many effects it holds back or refuses.
+CREATE VIEW budget_usage AS
+SELECT p.action, p.budget, p.part, b.on_exceed,
+       (SELECT count(*) FROM budget_rate_use u
+        WHERE u.action = p.action AND u.budget = p.budget AND u.part = p.part) AS rate_used,
+       b.rate_count,
+       (SELECT coalesce(sum(u.value), 0) FROM budget_value_use u
+        WHERE u.action = p.action AND u.budget = p.budget AND u.part = p.part) AS value_used,
+       b.value_limit,
+       (SELECT count(*) FROM over_budget o
+        WHERE o.action = p.action AND o.budget = p.budget AND o.part = p.part) AS over
+FROM (SELECT action, budget, part FROM budget_rate_use
+      UNION SELECT action, budget, part FROM budget_value_use
+      UNION SELECT action, budget, part FROM over_budget) p
+JOIN budgets b ON b.action = p.action AND b.budget = p.budget;

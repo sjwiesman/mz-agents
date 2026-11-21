@@ -500,8 +500,12 @@ class Store:
                 if a.name in seen:
                     continue
                 seen.add(a.name)
-                if a.budget is not None:
-                    b = a.budget
+                if len(a.budgets) > 1 or any(b.per or b.on_exceed != "wait" or b.count_undone for b in a.budgets):
+                    raise ValueError(
+                        f"action {a.name}: the ddir engine covers one budget per action, unpartitioned, that waits"
+                        " and does not count undone effects"
+                    )
+                for b in a.budgets:
                     rows.append(
                         (
                             "budgets",

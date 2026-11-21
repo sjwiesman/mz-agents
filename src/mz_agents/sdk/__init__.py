@@ -28,6 +28,7 @@ from mz_agents.sdk.declarations import (
 )
 from mz_agents.sdk.endpoint import Endpoint, serve
 from mz_agents.sdk.errors import (
+    BudgetExceededError,
     ChildFailedError,
     ChildInputMismatchError,
     ChildTimeoutError,
@@ -84,6 +85,7 @@ __all__ = [
     "UsageError",
     "ToolError",
     "EffectError",
+    "BudgetExceededError",
     "EffectFailedError",
     "EffectUnknownError",
     "EffectSupersededError",

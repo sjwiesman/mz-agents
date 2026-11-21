@@ -26,6 +26,7 @@ from mz_agents.protocol.keys import (
     undoable_key,
 )
 from mz_agents.protocol.models import (
+    BUDGET_EXCEEDED,
     Approval,
     Call,
     Child,
@@ -35,6 +36,7 @@ from mz_agents.protocol.models import (
 from mz_agents.sdk._round import ABSENT, TIMED_OUT
 from mz_agents.sdk._scopes import first_scope, step_scope
 from mz_agents.sdk.errors import (
+    BudgetExceededError,
     ChildFailedError,
     ChildInputMismatchError,
     ChildTimeoutError,
@@ -236,7 +238,10 @@ class EffectHandle(Pending[R]):
             )
         cls = {"unknown": EffectUnknownError, "superseded": EffectSupersededError}.get(state, EffectFailedError)
         error = val.get("error")
-        raise cls(eid, state, None if error is None else f"effect {eid} is {state}: {error}", issue=self.issue)
+        message = None if error is None else f"effect {eid} is {state}: {error}"
+        if state == "failed" and isinstance(error, str) and error.startswith(BUDGET_EXCEEDED):
+            raise BudgetExceededError(eid, state, message, issue=self.issue, budget=error[len(BUDGET_EXCEEDED) :])
+        raise cls(eid, state, message, issue=self.issue)
 
 
 class _Sleep(Pending[None]):

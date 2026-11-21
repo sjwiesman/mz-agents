@@ -73,6 +73,19 @@ class EffectUndoneError(EffectFailedError):
         self.result = result
 
 
+class BudgetExceededError(EffectFailedError):
+    """The gate refused the effect because admitting it would exceed a budget of
+    its action declared with `on_exceed="fail"`. Nothing was written. `budget`
+    names the budget. Pass it as `ctx.maintain(..., reissue=e)` to try again under a
+    new issue, for example once a read shows the budget has room."""
+
+    def __init__(
+        self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0, budget: str | None = None
+    ) -> None:
+        super().__init__(effect_id, state, message, issue=issue)
+        self.budget = budget
+
+
 class EffectUnknownError(EffectError):
     """The effect's outcome cannot be known, so an operator must reconcile it."""
 
