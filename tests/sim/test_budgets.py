@@ -49,6 +49,9 @@ jobs = view("b.jobs", key="id", row=Job)
 wf = Workflow("budget_jobs", cases=jobs)
 
 MONTH = timedelta(days=30)
+# The shared value budget's window. Simulations compress time 600 times, so this is 24 seconds of real time:
+# long enough that a slow run decides d-2 while d-1 still counts.
+WINDOW = timedelta(hours=4)
 
 
 @action("b.reverse", key=("order_id",))
@@ -61,7 +64,7 @@ def reverse(args: Refund, idempotency_key: str) -> None: ...
     undo=reverse,
     budget=[
         Budget(per=("customer",), rate=Rate(2, per=MONTH), on_exceed="fail", name="per_customer"),
-        Budget(value=lambda r: r.cents, value_limit=1_000, window=timedelta(hours=1), name="hourly"),
+        Budget(value=lambda r: r.cents, value_limit=1_000, window=WINDOW, name="shared"),
     ],
 )
 def refund(args: Refund, idempotency_key: str) -> None:
@@ -161,18 +164,18 @@ def test_a_failed_effect_spends_nothing(sim: Any) -> None:
 
 
 def test_every_budget_of_an_action_must_have_room(sim: Any) -> None:
-    """The hourly value budget is shared by every customer and waits: a refund that would pass it is held,
+    """The shared value budget covers every customer and waits: a refund that would pass it is held,
     while the customer's own budget has room."""
-    sim.advance(timedelta(hours=1))  # Earlier tests' refunds leave the hourly window.
+    sim.advance(WINDOW)  # Earlier tests' refunds leave the window.
     start(sim, "d-1", "erin", 900)
     sim.settle()
     start(sim, "d-2", "frank", 300)
     sim.settle()
-    assert output(sim, "d-1") == "refunded" and output(sim, "d-2") is None, "d-2 waits for the hourly budget"
+    assert output(sim, "d-1") == "refunded" and output(sim, "d-2") is None, "d-2 waits for the shared budget"
     if on_materialize(sim):
         held = sim._query("SELECT why FROM held WHERE action = 'b.refund' AND key = %s", ['["d-2"]'])
         assert held == [("over budget",)]
-    sim.advance(timedelta(hours=1))
+    sim.advance(WINDOW)
     assert output(sim, "d-2") == "refunded"
 
 

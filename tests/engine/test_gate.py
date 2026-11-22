@@ -111,7 +111,7 @@ def test_budget_admits_one_of_two_concurrent_effects(engine: Engine, ns: str) ->
     # the recheck admit one.
     first = min(e["effect_id"] for e in effs)  # Equal settle times: the smaller effect ID is first in line.
     ids = [e["effect_id"] for e in effs]
-    assert engine.query("SELECT effect_id FROM eligible WHERE effect_id = ANY(%s)", [ids]) == [(first,)]
+    assert engine.query("SELECT effect_id FROM eligible WHERE effect_id IN (%s, %s)", ids) == [(first,)]
     rows = [(e["effect_id"], e["action"], e["key"], json.dumps(e["args"]), "order_exception", None, None) for e in effs]
     assert len(admit(engine, *rows)) == 1
     finals = sorted(outbox_states(engine, e["effect_id"])[-1] for e in effs)
