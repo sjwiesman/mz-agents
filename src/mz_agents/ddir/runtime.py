@@ -205,6 +205,9 @@ class Invoker:
                     "compensates": e.compensates,
                     "scope": e.scope,
                     "workflow": req.workflow,
+                    "mode": e.mode,
+                    "commit_after_ms": e.commit_after_ms,
+                    "commit_at_ms": e.commit_at_ms,
                 }
             )
         for c in res.children:
@@ -272,9 +275,14 @@ class Effects:
 
     async def handle(self, row: tuple) -> None:
         """Writes the `attempting` row of an `admitted` row `(effect_id, action, key)`, which ends its grant,
-        and executes the effect once that row is logged and visible."""
+        and executes the effect once that row is logged and visible. An effect that replaces a confirmed
+        effect of its action (the `updates` output) calls the action's update, and its confirmation
+        compensates the replaced effect."""
         effect_id, action, key = row
         effect = self._effect(effect_id, action, key)
+        for eff, replaces, update in self.engine.mirrors["updates"].snapshot():
+            if eff == effect_id:
+                effect.update(replaces=replaces, via=update)
         log.info("effect %s %s admitted", action, key)
         await self.engine.write(self.store.record_outbox(effect, "attempting"))
         await self._execute(effect, attempt=1)
@@ -297,7 +305,7 @@ class Effects:
         """The `confirmed` row of `eff`, and when it compensates an effect, that effect's `compensated` row with
         the result it was confirmed with, in one write."""
         rows = self.store.record_outbox(eff, "confirmed", result=result)
-        target_id = eff.get("compensates")
+        target_id = eff.get("compensates") or eff.get("replaces")
         if target_id and self.store.outbox.get(target_id):
             last = self.store.outbox[target_id][-1]
             if last["state"] != "compensated":
@@ -307,7 +315,7 @@ class Effects:
                     target,
                     "compensated",
                     result=self.store.confirmed_result(target_id),
-                    auto=str(eff.get("workflow", "")).startswith(AUTO_UNDO),
+                    auto=bool(eff.get("replaces")) or str(eff.get("workflow", "")).startswith(AUTO_UNDO),
                 )
         return rows
 
@@ -320,7 +328,11 @@ class Effects:
             last = rows[-1]
             if last["state"] != "attempting":
                 continue
-            eff = {k: last.get(k) for k in ("effect_id", "action", "key", "args", "workflow", "compensates")}
+            eff = {
+                k: last.get(k)
+                for k in ("effect_id", "action", "key", "args", "workflow", "compensates", "replaces", "via")
+                if k in last
+            }
             decl, _ = self.registry.action(eff["action"])
             attempts = [r["at"] for r in rows if r["state"] == "attempting"]
             if (
@@ -353,7 +365,7 @@ class Effects:
                     ActRequest(
                         protocol=PROTOCOL_VERSION,
                         workflow=eff["workflow"],
-                        action=eff["action"],
+                        action=eff.get("via") or eff["action"],
                         effect_id=eff["effect_id"],
                         idempotency_key=eff["effect_id"],
                         args=eff["args"],
@@ -468,6 +480,8 @@ class DdirRuntime:
                 "orphans": lambda k, v: (text(k[0]), v[0]),
                 "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
                 "undoable": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), v[0]),
+                "case_outputs": lambda k, v: (text(k[0]), text(k[1]), text(v[0])),
+                "updates": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
             },
             {"due": lambda r: r[:2]},
         )
@@ -478,6 +492,8 @@ class DdirRuntime:
         seals = Seals(engine, store)
         engine.mirrors["seals"].listeners.append(seals.appeared)
         self.seals = seals
+        # A replayed stay keeps its grace, so the graces are known before the replay.
+        store.graces = {w.name: w.grace_ms for m in self.registry.manifests for w in m.workflows if w.cases}
         wal = None if cfg.wal is None else Wal(cfg.wal, sync=cfg.wal_sync)
         if wal is not None:
             restored = store.replay(wal.read())

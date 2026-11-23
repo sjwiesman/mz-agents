@@ -14,6 +14,7 @@ views and the maintenance are templates, with these generated parts:
     /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
     /*@FIRST_ACTIONS@*/     (action) for every action with on_conflict "first"
     /*@UNDO_ACTIONS@*/      (action, undo) for every action that declares an undo
+    /*@UPDATE_ACTIONS@*/    (action, update) for every action that declares an update
     /*@WORLD_ROWS@*/        one `world_rows` arm per (relation, column) any workflow may read
     /*@WORLD_ARMS@*/        the same arms in `world`, each over the rows of its relation some live run reads
     /*@CASE_RELATIONS@*/    (maintenance) (workflow, case_id) for every row of a case relation
@@ -187,6 +188,13 @@ class EngineSchema:
                 undo[a.name] = a.undo
         return self._pairs("undo", ("action", "undo"), [(a, u) for a, u in undo.items() if u is not None])
 
+    def _update_actions(self) -> str:
+        update: dict[str, str | None] = {}
+        for m in self.manifests:
+            for a in m.actions:
+                update[a.name] = a.update
+        return self._pairs("update", ("action", "update"), [(a, u) for a, u in update.items() if u is not None])
+
     def _check_arms(self) -> str:
         """Cases of hold check workflows, keyed by effect ID with input {effect_id, args}: an effect a live
         case declares, not held, that has no outbox row past a reservation."""
@@ -279,6 +287,7 @@ class EngineSchema:
             ("BUDGETS", self._budgets()),
             ("FIRST_ACTIONS", self._first_actions()),
             ("UNDO_ACTIONS", self._undo_actions()),
+            ("UPDATE_ACTIONS", self._update_actions()),
             ("WORLD_ROWS", self._world_rows()),
             ("WORLD_ARMS", self._world_arms()),
         ):

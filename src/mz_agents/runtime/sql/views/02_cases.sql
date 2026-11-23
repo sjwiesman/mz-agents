@@ -296,7 +296,9 @@ WHERE i.kind = 'effect';
 -- undo gets a case of `undo:<action>`, keyed by its effect ID, once it is
 -- confirmed: the case declares the undo. Orphans one case declared are undone
 -- newest confirmed first: an orphan waits while a related orphan with an undo
--- is in flight, or confirmed later and not yet compensated.
+-- is in flight, or confirmed later and not yet compensated. An orphan that a
+-- live case replaces with other args under its key, of an action that
+-- declares an update, is updated by its replacement instead (`updates`).
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     sourced (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
@@ -311,6 +313,11 @@ WITH MUTUALLY RECURSIVE
         FROM orphaned o
         WHERE o.state = 'confirmed'
           AND EXISTS (SELECT FROM undo_actions u WHERE u.action = o.action)
+          AND NOT EXISTS (SELECT FROM declarations d
+                          JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
+                          JOIN update_actions ua ON ua.action = o.action
+                          WHERE d.kind = 'effect' AND d.ref <> o.effect_id
+                            AND d.val ->> 'action' = o.action AND d.val ->> 'key' = o.key)
           AND NOT EXISTS (
               SELECT FROM orphaned n
               JOIN effect_declarers dn ON dn.effect_id = n.effect_id
@@ -339,8 +346,8 @@ WITH MUTUALLY RECURSIVE
                           WHERE x.kind = 'stop' AND x.workflow = s.workflow AND x.case_id = s.case_id)
            OR EXISTS (SELECT FROM finished f WHERE f.workflow = s.workflow AND f.case_id = s.case_id)
     ),
-    orphaned (effect_id text, action text, args jsonb, state text, result jsonb, at mz_timestamp) AS (
-        SELECT s.effect_id, s.action, s.args, s.state, s.result, s.at
+    orphaned (effect_id text, action text, key text, args jsonb, state text, result jsonb, at mz_timestamp) AS (
+        SELECT s.effect_id, s.action, s.key, s.args, s.state, s.result, s.at
         FROM effect_state s
         WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
           AND s.retired IS NOT TRUE

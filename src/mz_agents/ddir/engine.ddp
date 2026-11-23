@@ -1,14 +1,15 @@
 -- The mz-agents engine as a ddir program: the slice of the Materialize engine's views
 -- (runtime/sql/views) that decides cases, runs and reads, steps, children, approvals, tool
--- calls, events, loops, effects, the gate's predicates, undo, revisit and hold handlers, and seals.
+-- calls, events, loops, effects, the gate's predicates, committed effects, undo and hold cases, stays, and
+-- seals.
 -- Rollouts and maintenance are not here.
 --
 -- Every name and JSON value is an integer (mz_agents.ddir.codec): equal text, equal integer.
 -- 0 stands for SQL NULL. Times are epochs: a row delayed to epoch t is present from t on,
 -- as `mz_now() >= t` is. The runtime computes every key and value a view outputs when it
--- writes the row the view reads it from, so no view builds text. The JSON inputs of undo, hold and
--- revisit cases, and of `undoable:` keys, are built by the runtime from this program's outputs and fed
--- back through `values`.
+-- writes the row the view reads it from, so no view builds text. The JSON inputs of undo and hold cases,
+-- and of `undoable:` keys, are built by the runtime from this program's outputs and fed back through
+-- `values`.
 --
 -- Codes: run status 1 done, 2 pending, 3 failed. Request kind 1 tool, 2 person.
 -- Declaration kind 1 effect, 2 child. Outbox state 2 attempting, 3 confirmed, 4 failed, 5 unknown,
@@ -36,9 +37,12 @@ let results = input "results" : ((int), (int, int, int, int));
 let responses = input "responses" : ((int), (int, int, int));
 -- (workflow, case) -> (input key, input value)
 let starts = input "starts" : ((int, int), (int, int));
-let cancels = input "cancels" : ((int, int), ());
--- Cases a case relation names.
+-- Cases stopped by `Client.stop`.
+let stops = input "stops" : ((int, int), ());
+-- The open stays of rows of case relations, by case: a stay is open from its row's arrival. A stay whose
+-- row left has a `stay_leaves` row with the epoch its grace ends, from which it has departed.
 let case_rows = input "case_rows" : ((int, int), ());
+let stay_leaves = input "stay_leaves" : ((int, int), (int));
 -- key -> value: user relation rows as `row:` keys.
 let world = input "world" : ((int), (int));
 -- effect -> (action, key, state, at, outcome key, outcome value, the effect it compensates or 0, 1 when an
@@ -63,16 +67,20 @@ let failures = input "failures" : ((int), (int, int));
 let budgets = input "budgets" : ((int), (int, int, int, int));
 let first_actions = input "first_actions" : ((int), ());
 let effect_values = input "effect_values" : ((int), (int));
+-- (run, effect) -> (1 when the run commits it else 0, its commit_at epoch or 0, its commit_after in epochs
+-- or 0), for each effect a run declares with mode commit or a commit time.
+let commits = input "commits" : ((int, int), (int, int, int));
 -- Operators: pauses (workflow or 0 for any, action or @STAR@ for any) and conflict resolutions
 -- ((action, key) -> (at, chosen effect)).
 let pauses = input "pauses" : ((int, int), ());
 let resolutions = input "resolutions" : ((int, int), (int, int));
--- From the manifests: action -> (its undo workflow) for each action that declares an undo, action -> (its
--- hold workflow) for each action with a hold check, and workflow -> (its revisit handler). And each
--- compensating effect -> (the effect it compensates).
+-- From the manifests: action -> (its undo workflow) for each action that declares an undo, and action ->
+-- (its hold workflow) for each action with a hold check. And each compensating effect -> (the effect it
+-- compensates).
 let undo_actions = input "undo_actions" : ((int), (int));
 let hold_actions = input "hold_actions" : ((int), (int));
-let revisit_handlers = input "revisit_handlers" : ((int), (int));
+-- action -> (its update action), for each action that declares an update.
+let update_actions = input "update_actions" : ((int), (int));
 let effect_compensates = input "effect_compensates" : ((int), (int));
 
 -- Seals: those restored, and every seal granted since (`granted_seals`, set below), each from the epoch
@@ -120,12 +128,10 @@ let decl_in = decls | flatmap(((run, kind, id), (p1, p2, p3, p4, chain)) ->
 -- effect -> (action, key, state, outcome key, outcome value, at, compensates, auto)
 let effect_state = outbox | map(((eff), (action, key, state, at, ok, ov, comp, auto)) -> ((eff), (at neg, state neg, action, key, ok, ov, comp, auto))) | min
                  | map(((eff), (nat, ns, action, key, ok, ov, comp, auto)) -> ((eff), (action, key, ns neg, ok, ov, nat neg, comp, auto)));
-let claims = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) ne)
-           | map((_, (action, key, state, ok, ov, at, comp, auto)) -> ((action, key), ())) | distinct;
 let compensated = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) eq) | map((e, _) -> (e, ()));
 
 -- voided: sealed steps and iterations an automatic undo voided: the scope, or a sealed scope under it,
--- declared in the run that sealed it an effect that an undo or revisit case compensated.
+-- declared in the run that sealed it an effect that an undo case compensated.
 let auto_undone = effect_state | filter((_, (_, _, state, _, _, _, comp, auto)) -> (((state, 3) eq, (comp, 0) ne) and, (auto, 1) eq) and)
                 | map((_, (_, _, _, _, _, _, comp, _)) -> ((comp), ()))
                 | join(compensated, (e, (), ()) -> (e, ())) | distinct;
@@ -195,20 +201,42 @@ let declarations = (open_decls + reached_decls)
                  | min
                  | map((k, (held, nv, run, p1, p2, p3, p4)) -> (k, (held, run, p1, p2, p3, p4)));
 
--- cases: a case exists while a case relation names it, a start fact or a live case declares it, or it
--- is finished. A cancelled case never exists. When several sources name one case, a source other than
--- the seal wins, then the root, then the smallest parent and input.
+-- cases: a case exists while a stay of a row of a case relation is open, a start fact or a live case
+-- declares it, or it is finished. A stopped case that did not finish never exists. When several sources
+-- name one case, a source other than the seal wins, then the root, then the smallest parent and input.
+let departed = stay_leaves | delay((_, (until)) -> (until)) | map((c, _) -> (c, ()));
+let open_stays = case_rows - departed;
+let leaving = stay_leaves - (stay_leaves | join(departed, (c, v, ()) -> (c, v)));
+let stopping = stops - (stops | join(finished_cases, (c, (), ()) -> (c, ())));
 let child_decls = declarations | filter(((_, _, kind, _), _) -> (kind, 2) eq)
                 | map(((pwf, pcase, _, _), (held, run, cwf, ccase, ik, iv)) -> ((pwf, pcase), (cwf, ccase, ik, iv)));
-let rooted = (case_rows | map((c, ()) -> (c, (0, 0, 0, 0, 0))))
+let rooted = (open_stays | map((c, ()) -> (c, (0, 0, 0, 0, 0))))
            + (starts | map((c, (ik, iv)) -> (c, (0, 0, 0, ik, iv))))
            + (finished | map((c, _) -> (c, (1, 0, 0, 0, 0))));
 -- The cases that declared each effect, and the effects past the gate that may be orphaned: admitted, not
 -- compensating another.
 let effect_declarers = decls | filter(((_, kind, _), _) -> (kind, 1) eq) | map(((run, kind, eff), _) -> ((run), (eff)))
                      | join(runs, ((run), (eff), (wf, case, _, _, _, _, _)) -> ((eff), (wf, case))) | distinct;
-let past_gate = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) eq, (state, 3) eq) or, (comp, 0) eq) and)
-              | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, state, at)));
+-- committed: effects that are facts. Sent (attempting, confirmed, failed or unknown), not compensating, and
+-- declared by a done or pending run that commits it, or with a commit time that has passed: commit_at, or
+-- commit_after since the effect confirmed. A committed effect is never orphaned.
+let sent = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) ge, (state, 5) le) and, (comp, 0) eq) and)
+         | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (state, at)));
+let run_ok = runs | filter((_, (_, _, _, st, _, _, _)) -> (st, 3) ne) | map((r, _) -> (r, ()));
+let commit_decls = commits | map(((run, eff), (mc, cat, caf)) -> ((run), (eff, mc, cat, caf)))
+                 | join(run_ok, ((run), (eff, mc, cat, caf), ()) -> ((eff), (mc, cat, caf)))
+                 | join(sent, ((eff), (mc, cat, caf), (state, at)) -> ((eff), (mc, cat, caf, state, at)));
+let commit_now = commit_decls | filter((_, (mc, _, _, _, _)) -> (mc, 1) eq) | map((e, _) -> (e, ()));
+let commit_at = commit_decls | filter((_, (_, cat, _, _, _)) -> (cat, 0) ne) | map((e, (mc, cat, caf, state, at)) -> (e, (cat)));
+let commit_after = commit_decls | filter((_, (_, _, caf, state, _)) -> ((caf, 0) ne, (state, 3) eq) and)
+                 | map((e, (mc, cat, caf, state, at)) -> (e, ((at, caf) add)));
+let commit_due = commit_at + commit_after;
+let committed_at = commit_due | delay((_, (t)) -> (t));
+let committed = (commit_now + (committed_at | map((e, _) -> (e, ())))) | distinct;
+let past_gate_all = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) eq, (state, 3) eq) or, (comp, 0) eq) and)
+                  | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, state, at)));
+let past_gate = past_gate_all - (past_gate_all | join(committed, (e, v, ()) -> (e, v)));
+let effect_keys = effect_state | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, key)));
 let decl_effects = declarations | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((wf, case), (eff)));
 let hold_decls = declarations | filter(((_, _, kind, _), (held, _, _, _, _, _)) -> ((kind, 1) eq, (held, 0) eq) and)
                | map(((wf, case, _, eff), (held, run, action, key, ready, ok)) -> ((action), (wf, case, eff)))
@@ -228,25 +256,42 @@ existing: {
     let waiting = undo_by_case | join(undo_by_case, (c, (o, ost, oat), (n, nst, nat)) -> ((o), (n, nst, nat, oat)))
                 | filter(((o), (n, nst, nat, oat)) -> ((n, o) ne, (((nst, 3) ne, (nat, oat) gt) or, ((nat, oat) eq, (n, o) gt) and) or) and)
                 | map((o, _) -> (o, ())) | distinct;
-    let undo_ready = with_undo | filter((_, (_, state, _)) -> (state, 3) eq);
+    -- An orphan that a live case replaces with other args under its key, of an action with an update, is
+    -- updated by its replacement instead of undone.
+    let successors = declarations | filter(((_, _, kind, _), _) -> (kind, 1) eq)
+                   | map(((wf, case, _, eff), (held, run, action, key, ready, ok)) -> ((wf, case), (eff, action, key)))
+                   | join(parents, (c, (eff, action, key), ()) -> ((action), (key, eff)))
+                   | join(update_actions, ((action), (key, eff), _) -> ((action, key), (eff)));
+    let replaced = orphans | join(effect_keys, ((eff), _, (action, key)) -> ((action, key), (eff)))
+                 | join(successors, (k, (eff), (succ)) -> ((eff), (succ)))
+                 | filter(((eff), (succ)) -> (eff, succ) ne) | map((e, _) -> (e, ())) | distinct;
+    let undo_unreplaced = with_undo - (with_undo | join(replaced, (e, v, ()) -> (e, v)));
+    let undo_ready = undo_unreplaced | filter((_, (_, state, _)) -> (state, 3) eq);
     let undo_cases = (undo_ready - (undo_ready | join(waiting, (e, v, ()) -> (e, v))))
                    | map(((eff), (uwf, state, at)) -> ((uwf, eff), (0, 0, 0, 0, 0)));
-    -- Every other orphan goes to the revisit handler of its declaring case's workflow.
-    let no_undo = orphans - (orphans | map(((eff), (action, state, at)) -> ((action), (eff, state, at)))
-                                     | join(undo_actions, ((action), (eff, state, at), _) -> ((eff), (action, state, at))));
-    let handler_cases = no_undo | join(effect_declarers, ((eff), _, (wf, case)) -> ((wf), (case)))
-                      | join(revisit_handlers, ((wf), (case), (hwf)) -> ((hwf, case), (0, 0, 0, 0, 0)));
     -- A hold check case per effect a live case declares, not held, of an action with a hold check, until it
     -- is past the gate.
     let hold_cases = hold_open | map(((eff), (wf, case, hwf)) -> ((wf, case), (eff, hwf)))
                    | join(parents, (c, (eff, hwf), ()) -> ((hwf, eff), (0, 0, 0, 0, 0)));
-    let sourced = (rooted + children + undo_cases + handler_cases + hold_cases) | distinct;
-    set found = sourced - (sourced | join(cancels, (c, v, ()) -> (c, v)));
+    let sourced = (rooted + children + undo_cases + hold_cases) | distinct;
+    set found = sourced - (sourced | join(stopping, (c, v, ()) -> (c, v)));
 }
 -- (workflow, case) -> (by seal, parent workflow, parent case, input key, input value)
 let cases = existing::found | min;
 let case_keys = cases | map((c, _) -> (c, ()));
 output "cases" = cases;
+
+-- ended_effects: confirmed or failed effects, not compensating, that are committed or declared by a finished
+-- case, and that no live unfinished case declares. They free their keys, so business-key conflicts are
+-- enforced among live cases only.
+let live_decl = decl_effects | join(case_keys, (c, (eff), ()) -> (c, (eff)));
+let live_unfinished = (live_decl - (live_decl | join(finished_cases, (c, v, ()) -> (c, v)))) | map((_, (eff)) -> ((eff), ())) | distinct;
+let finished_decl = decl_effects | join(finished_cases, (c, (eff), ()) -> ((eff), ())) | distinct;
+let kept = (committed + finished_decl) | distinct;
+let settled_effects = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 3) eq, (state, 4) eq) or, (comp, 0) eq) and)
+                    | map((e, _) -> (e, ())) | join(kept, (e, (), ()) -> (e, ()));
+let ended_effects = settled_effects - (settled_effects | join(live_unfinished, (e, (), ()) -> (e, ())));
+output "ended_effects" = ended_effects;
 
 -- The newest run of each live case.
 let latest = newest | join(case_keys, (c, (v, r, st, fin, at), ()) -> (c, (r, st, fin, at)));
@@ -279,6 +324,29 @@ let live_decls = (open_latest | map((k, (wf, case, st, p1, p2, p3, p4)) -> (k, (
                + (reached_decls | map(((run, kind, id), (wf, case, z, held, p1, p2, p3, p4)) -> ((wf, case), (run, kind, id, p1, p2, p3, p4)))
                                 | join(case_keys, ((wf, case), (run, kind, id, p1, p2, p3, p4), ()) -> ((run, kind, id), (wf, case, 1, p1, p2, p3, p4))));
 let live_effects = live_decls | filter(((_, kind, _), _) -> (kind, 1) eq);
+
+-- updates: effect -> (the effect it replaces, the update action): a confirmed maintained effect no live
+-- case declares, of an action with an update, that a live run replaces with other args under its key. The
+-- replacement runs the update action, and its confirmation compensates the replaced effect.
+let owned_effects_now = live_decl | map((_, (eff)) -> ((eff), ())) | distinct;
+let confirmed_kept = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((state, 3) eq, (comp, 0) eq) and)
+                   | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, key)));
+let confirmed_free = confirmed_kept - (confirmed_kept | join(committed, (e, v, ()) -> (e, v)));
+let replaceable = (confirmed_free - (confirmed_free | join(owned_effects_now, (e, v, ()) -> (e, v))))
+                | map(((old), (action, key)) -> ((action), (key, old)))
+                | join(update_actions, ((action), (key, old), (upd)) -> ((action, key), (old, upd)));
+let replacing = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((action, key), (eff))) | distinct;
+let updates = replacing | join(replaceable, (k, (eff), (old, upd)) -> ((eff), (old, upd)))
+            | filter(((eff), (old, upd)) -> (eff, old) ne) | min;
+output "updates" = updates;
+let being_updated = updates | map((_, (old, upd)) -> ((old), ())) | distinct;
+
+-- claims: the keys effects hold until compensated, except an ended case's effects and those being updated.
+let holding = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) ne);
+let holding_ended = holding | join(ended_effects, (e, v, ()) -> (e, v));
+let holding_updated = holding | join(being_updated, (e, v, ()) -> (e, v));
+let claims = ((holding - holding_ended) - holding_updated)
+           | map((_, (action, key, state, ok, ov, at, comp, auto)) -> ((action, key), ())) | distinct;
 
 
 -- current: every key's recorded value. A value of a key a run can race on has `since`, the epoch it
@@ -465,7 +533,9 @@ let blocked = (paused + over_budget + on_hold) | distinct;
 let ripened = candidates | delay((_, (ready)) -> (ready));
 let ripe_all = ripened | map(((eff, action, key), _) -> ((eff), (action, key)));
 let ripe = ripe_all - (ripe_all | join(blocked, (e, v, ()) -> (e, v)));
-let unheld = ripe - (ripe | join(held_effects, (e, v, ()) -> (e, v)));
+let unheld_all = ripe - (ripe | join(held_effects, (e, v, ()) -> (e, v)));
+-- An effect past the gate is never admitted again, though an ended case's effect frees its key.
+let unheld = unheld_all - (unheld_all | join(effect_state, (e, v, _) -> (e, v)));
 let by_key = unheld | map(((eff), (action, key)) -> ((action, key), (eff)));
 -- admissible: (action, key) -> (effect)
 let admissible = by_key - (by_key | join(conflicted, (k, v, ()) -> (k, v)));
@@ -478,9 +548,12 @@ output "effect_state" = effect_state;
 let owned_now = decl_effects | join(case_keys, (c, (eff), ()) -> ((eff), ())) | distinct;
 output "orphans" = (past_gate - (past_gate | join(owned_now, (e, v, ()) -> (e, v)))) | map((e, (action, state, at)) -> (e, (state)));
 -- undoable: what `ctx.undo()` may undo for a case: the confirmed effects it owns whose action declares an
--- undo, as (workflow, case, effect) -> (at). Compensating effects are never listed.
-let confirmed_plain = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((state, 3) eq, (comp, 0) eq) and)
-                    | map(((e), (action, key, state, ok, ov, at, comp, auto)) -> ((action), (e, at)))
+-- undo and that are not committed, as (workflow, case, effect) -> (at). Compensating effects are never
+-- listed.
+let confirmed_all = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((state, 3) eq, (comp, 0) eq) and)
+                  | map(((e), (action, key, state, ok, ov, at, comp, auto)) -> ((e), (action, at)));
+let confirmed_plain = (confirmed_all - (confirmed_all | join(committed, (e, v, ()) -> (e, v))))
+                    | map(((e), (action, at)) -> ((action), (e, at)))
                     | join(undo_actions, ((action), (e, at), _) -> ((e), (at)));
 output "undoable" = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((eff), (wf, case))) | distinct
                   | join(confirmed_plain, ((eff), (wf, case), (at)) -> ((wf, case, eff), (at)));
@@ -570,7 +643,9 @@ let pending = ((timed - fired) | map((_, (fire, fval)) -> ((), (fire))))
             + (rate_open | map((_, (eff, until)) -> ((), (until))))
             + (value_open | map((_, (eff, v, until)) -> ((), (until))))
             + ((candidates - ripened) | map((_, (ready)) -> ((), (ready))))
-            + ((expiring - lapsed) | map((_, (wf, exp)) -> ((), (exp))));
+            + ((expiring - lapsed) | map((_, (wf, exp)) -> ((), (exp))))
+            + (leaving | map((_, (until)) -> ((), (until))))
+            + ((commit_due - committed_at) | map((_, (t)) -> ((), (t))));
 output "next_deadline" = pending | min;
 
 -- approvals: requests to a person a live run awaits, with no answer, of a run that holds in a settled case.
@@ -590,6 +665,16 @@ let queued_settled = queued | map(((wf, case, k), (fp)) -> ((wf, case), (k, fp))
                    | join(settled_open, (c, (k, fp), ()) -> ((k), (fp, c)));
 let unanswered_q = queued_settled - (queued_settled | join(current, (k, v, _) -> (k, v)));
 output "approvals" = unanswered_q | map((_, (fp, (wf, case))) -> ((fp), (wf, case)));
+
+-- case_outputs: (workflow, case) -> (run): the newest done run of a live unfinished case that holds, whose
+-- output is the case's current outcome.
+let newest_done = runs | filter((_, (_, _, _, st, _, _, _)) -> (st, 1) eq)
+                | map(((run), (wf, case, ver, st, fin, at, out)) -> ((wf, case), (ver neg, run neg))) | min
+                | map((c, (nv, nr)) -> ((nr neg), (c)));
+let live_done = (newest_done - (newest_done | join(rollback, (r, v, ()) -> (r, v))))
+              | map(((run), (c)) -> (c, (run)))
+              | join(case_keys, (c, (run), ()) -> (c, (run)));
+output "case_outputs" = live_done - (live_done | join(finished_cases, (c, v, ()) -> (c, v)));
 
 -- case_results: (workflow, case) -> (status, run): sealed done, or the latest run failed.
 let failed_cases = latest | filter((_, (r, st, fin, at)) -> (st, 3) eq) | map((c, (r, st, fin, at)) -> (c, (3, r)));

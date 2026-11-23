@@ -95,6 +95,13 @@ class Endpoint:
         )
         if unserved:
             raise UsageError(f"undo actions are not served: {unserved}; pass them in actions=")
+        unserved = sorted(
+            f"{a.name} -> {a.update.name}"
+            for a in self.actions
+            if a.update is not None and a.update.name not in self._actions
+        )
+        if unserved:
+            raise UsageError(f"update actions are not served: {unserved}; pass them in actions=")
         checks = [c for a in self.actions for c in check_workflows(a)]
         unique_actions = [self._actions[name] for name in dict.fromkeys(a.name for a in self.actions)]
         undos = undo_workflows(unique_actions)

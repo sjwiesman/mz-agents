@@ -133,11 +133,14 @@ WHERE mz_now() >= c.ready_at
 
 CREATE INDEX admissible_effect_id ON admissible (effect_id);
 
--- What the runtime may try to admit: admissible, and its key unclaimed.
+-- What the runtime may try to admit: admissible, past the gate never before
+-- (or only released), and its key unclaimed. An ended case's effect frees its
+-- key but is never admitted again.
 CREATE VIEW eligible AS
 SELECT a.*
 FROM admissible a
-WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = a.action AND k.key = a.key);
+WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = a.action AND k.key = a.key)
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = a.effect_id AND s.state <> 'released');
 
 CREATE DEFAULT INDEX ON eligible;
 

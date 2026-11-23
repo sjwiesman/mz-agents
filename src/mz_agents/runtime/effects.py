@@ -76,16 +76,20 @@ async def _outbox(
 
 
 async def _confirm(conn: psycopg.AsyncConnection, eff: dict, result: Any, owner: str) -> None:
-    """Writes `confirmed` for `eff`, and, when it compensates an effect past the gate, that effect's
-    `compensated` row with its recorded result, in one transaction. Both rows carry `owner`."""
+    """Writes `confirmed` for `eff`, and, when it compensates an effect past the gate or updates one
+    (`replaces`), that effect's `compensated` row with its recorded result, in one transaction. Both rows
+    carry `owner`. An updated effect's row names `update:<action>` as its workflow, which marks it as
+    replaced by the engine, so a run that declares its args again does it again."""
     target = None
-    if eff.get("compensates"):
+    if eff.get("compensates") or eff.get("replaces"):
         cur = await conn.execute(
             "SELECT workflow, effect_id, action, key, args::text, result::text FROM effect_state "
             "WHERE effect_id = %s AND state NOT IN ('released', 'compensated')",
-            [eff["compensates"]],
+            [eff.get("compensates") or eff["replaces"]],
         )
         target = await cur.fetchone()
+        if target is not None and eff.get("replaces"):
+            target = (f"update:{eff['action']}", *target[1:])
     at = await logical_now(conn)
     async with conn.transaction():
         await _outbox(conn, eff, "confirmed", owner, result=result, at=at)
@@ -115,6 +119,7 @@ _ELIGIBLE_SQL = (
     "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE action = %s AND key = %s"
 )
 _ATTEMPTS_SQL = "SELECT at::text FROM outbox WHERE effect_id = %s AND state = 'attempting'"
+_UPDATES_SQL = "SELECT replaces, update FROM updates WHERE effect_id = %s ORDER BY replaces LIMIT 1"
 
 
 def _effect(row: tuple) -> dict:
@@ -223,12 +228,22 @@ class Effects:
         The final state is `unknown` once the body may have run, else `failed`. An endpoint refusal (4xx)
         records nothing past `attempting` and raises EndpointError: the body did not run, and recovery
         resumes the effect like any other `attempting` one. Each outbox write takes a connection of its own,
-        so none is held while the action runs; `attempting` is committed before the request is sent."""
+        so none is held while the action runs; `attempting` is committed before the request is sent.
+
+        An effect that replaces a confirmed effect of its action under its key (`updates`) calls the
+        action's update with its args instead, and its confirmation compensates the replaced one."""
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
         async with self.pool.connection() as conn:
             cur = await conn.execute(_ATTEMPTS_SQL, [eff["effect_id"]])
             made = [int(at) for (at,) in await cur.fetchall()]
+            cur = await conn.execute(_UPDATES_SQL, [eff["effect_id"]])
+            update = await cur.fetchone()
+        called = eff["action"]
+        if update is not None:
+            eff = {**eff, "replaces": update[0]}
+            called = update[1]
+            _, client = self.registry.action(called)
         first, attempt = min(made, default=None), len(made)
         uncertain = attempt > 0
         last, error = ("unknown", "runtime restarted mid-attempt") if attempt else (None, None)
@@ -254,7 +269,7 @@ class Effects:
                         ActRequest(
                             protocol=PROTOCOL_VERSION,
                             workflow=eff["workflow"],
-                            action=eff["action"],
+                            action=called,
                             effect_id=eff["effect_id"],
                             idempotency_key=eff["effect_id"],
                             args=eff["args"],

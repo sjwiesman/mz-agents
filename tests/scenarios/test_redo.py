@@ -1,4 +1,4 @@
-"""Redo after undo: a body that declares an effect again after the engine undid it gets it done again,
+"""Redo after undo: a body that maintains an effect again after the engine undid it gets it done again,
 under the effect's next issue. An effect the case itself undid with `ctx.undo()` stays undone."""
 
 from __future__ import annotations
@@ -41,9 +41,8 @@ entitle = Workflow("redo.entitle")
 
 @entitle.run
 async def entitle_body(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(timedelta(days=1))
     if ctx.get(flags, inp["user"]).n == 1:
-        await ctx.act(grant, Grant(user=inp["user"]))
+        await ctx.maintain(grant, Grant(user=inp["user"]))
         return "granted"
     return "not granted"
 
@@ -54,10 +53,9 @@ unwind = Workflow("redo.unwind")
 
 @unwind.run
 async def unwind_body(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(timedelta(days=1))
     n = ctx.get(flags, inp["user"]).n
     try:
-        await ctx.act(grant, Grant(user=inp["user"]))
+        await ctx.maintain(grant, Grant(user=inp["user"]))
     except EffectUndoneError:
         return "stays undone"
     if n == 2:

@@ -30,3 +30,7 @@ CREATE VIEW first_actions AS
 -- Actions that declare an undo, and the undo action (generated): (action, undo).
 CREATE VIEW undo_actions AS
 /*@UNDO_ACTIONS@*/;
+
+-- Actions that declare an update, and the update action (generated): (action, update).
+CREATE VIEW update_actions AS
+/*@UPDATE_ACTIONS@*/;

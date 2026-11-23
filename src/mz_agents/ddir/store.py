@@ -34,6 +34,7 @@ from mz_agents.protocol.keys import (
     result_key,
     row_key,
     sealed_key,
+    stay_case_id,
     undoable_key,
 )
 
@@ -43,7 +44,7 @@ STATUS = {"done": 1, "pending": 2, "failed": 3}
 KIND = {"tool": 1, "person": 2}
 STATE = {"attempting": 2, "confirmed": 3, "failed": 4, "unknown": 5, "compensated": 6}
 STATE_NAME = {code: name for name, code in STATE.items()}
-AUTO_UNDO = ("undo:", "revisit:")  # Workflows whose compensations void the seals of the effects they undo.
+AUTO_UNDO = ("undo:",)  # Workflows whose compensations void the seals of the effects they undo.
 
 
 def chain(scope: str | None) -> list[str]:
@@ -99,7 +100,11 @@ class Store:
         self.outbox: dict[str, list[dict]] = defaultdict(list)
         self.seals: dict[tuple[str, str, str], dict] = {}  # Sealed rows, timers included.
         self.starts: dict[tuple[str, str], Any] = {}
-        self.cancels: set[tuple[str, str]] = set()
+        self.stops: set[tuple[str, str]] = set()
+        # The stays of each row of a case relation, by (workflow, row key), oldest first: the ms its row
+        # left, None while it is in the relation.
+        self.stays: dict[tuple[str, str], list[int | None]] = defaultdict(list)
+        self.graces: dict[str, int] = {}  # workflow -> its grace in ms
         self.responses: dict[str, list[dict]] = defaultdict(list)
         self.world: dict[str, dict[str, dict]] = defaultdict(dict)  # relation -> row id -> row
         self.events: dict[tuple[str, str, str], list[tuple[Any, int]]] = defaultdict(list)  # (payload, at)
@@ -109,7 +114,6 @@ class Store:
         self.pauses: set[tuple[str | None, str]] = set()
         self.voided: set[tuple[str, str, str]] = set()  # Seals an automatic undo voided, as the engine reports them.
         self.undo_actions: dict[str, str] = {}  # action -> its undo action
-        self.handlers: dict[str, str] = {}  # workflow -> its revisit handler
         self.resolutions: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         self._declared: dict[str, dict] = {}  # effect -> its newest declaration, with the declaring case
         self._declarers: dict[str, set[tuple[str, str]]] = {}  # effect -> every case that declared it
@@ -205,6 +209,15 @@ class Store:
                     rows.append(("effect_values", eff, (milli,), 1))
             if e.get("compensates"):
                 rows.append(("effect_compensates", (self._n(e["effect_id"]),), (self._n(e["compensates"]),), 1))
+            commit_at, commit_after = e.get("commit_at_ms"), e.get("commit_after_ms")
+            if e.get("mode") == "commit" or commit_at is not None or commit_after is not None:
+                per = self.engine.epoch_ms
+                cols = (
+                    int(e.get("mode") == "commit"),
+                    self._epoch(commit_at),
+                    0 if commit_after is None else -(-commit_after // per),
+                )
+                rows.append(("commits", (rn, self._n(e["effect_id"])), cols, 1))
             ready = self._epoch(e["ready_at"])
             payload = (self._n(e["action"]), self._n(e["key"]), ready, self._n(outcome_key(e["effect_id"])))
             rows.append(
@@ -468,12 +481,13 @@ class Store:
                 if a.undo is not None:
                     self.undo_actions[a.name] = a.undo
                     rows.append(("undo_actions", (self._n(a.name),), (self._n(f"undo:{a.name}"),), 1))
+                if a.update is not None:
+                    rows.append(("update_actions", (self._n(a.name),), (self._n(a.update),), 1))
             for w in m.workflows:
                 if w.check is not None and w.check.kind == "hold":
                     rows.append(("hold_actions", (self._n(w.check.action),), (self._n(w.name),), 1))
-                if w.revisit is not None and w.revisit.workflow not in self.handlers:
-                    self.handlers[w.revisit.workflow] = w.name
-                    rows.append(("revisit_handlers", (self._n(w.revisit.workflow),), (self._n(w.name),), 1))
+                if w.cases is not None:
+                    self.graces.setdefault(w.name, w.grace_ms)
         return _consolidate(rows)
 
     def declared(self, effect_id: str) -> dict | None:
@@ -490,8 +504,8 @@ class Store:
         voided: set[tuple[str, str, str]],
         undoable: list[tuple[str, str, str, int]],
     ) -> list[Row]:
-        """The `values` rows the program's outputs imply: the inputs of hold, undo and revisit cases, each
-        case's `undoable:` key, and the checkpoints of loops whose voided iterations changed."""
+        """The `values` rows the program's outputs imply: the inputs of hold and undo cases, each case's
+        `undoable:` key, and the checkpoints of loops whose voided iterations changed."""
         wanted: dict[str, Any] = {}
         for wf, case in cases:
             if wf.startswith("hold:"):
@@ -506,19 +520,6 @@ class Store:
                         "args": e["args"],
                         "result": self.confirmed_result(case),
                     }
-        handled: dict[tuple[str, str], list[dict]] = defaultdict(list)
-        for eff, state in sorted(orphans.items()):
-            e = self.declared(eff)
-            if e is None or e["action"] in self.undo_actions:
-                continue
-            for wf, case in self.declarers(eff):
-                if wf in self.handlers:
-                    item = {"effect_id": eff, "action": e["action"], "args": e["args"], "state": STATE_NAME[state]}
-                    handled[(self.handlers[wf], case)].append(item)
-        live = set(cases)
-        for (handler, case), effects in handled.items():
-            if (handler, case) in live:
-                wanted[input_key(handler, case)] = {"effects": effects}
         per_case: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         for wf, case, eff, at in undoable:
             per_case[(wf, case)].append((at, eff))
@@ -568,12 +569,47 @@ class Store:
         wf, case = self._n(workflow), self._n(case_id)
         return [("starts", (wf, case), (self._n(input_key(workflow, case_id)), self._v(input)), 1)]
 
-    def record_cancel(self, workflow: str, case_id: str) -> list[Row]:
-        if (workflow, case_id) in self.cancels:
+    def record_stop(self, workflow: str, case_id: str) -> list[Row]:
+        if (workflow, case_id) in self.stops:
             return []
-        self._log("record_cancel", workflow=workflow, case_id=case_id)
-        self.cancels.add((workflow, case_id))
-        return [("cancels", (self._n(workflow), self._n(case_id)), (), 1)]
+        self._log("record_stop", workflow=workflow, case_id=case_id)
+        self.stops.add((workflow, case_id))
+        return [("stops", (self._n(workflow), self._n(case_id)), (), 1)]
+
+    def stay_case(self, workflow: str, row_id: str) -> str | None:
+        """The case ID of the newest stay of a row of `workflow`'s case relation, None for a row that never
+        entered it."""
+        stays = self.stays.get((workflow, row_id))
+        return None if not stays else stay_case_id(row_id, len(stays) - 1)
+
+    def _stay_rows(self, workflow: str, row_id: str, present: bool) -> list[Row]:
+        """The rows that record a row of `workflow`'s case relation entering it (`present`) or leaving it. A
+        row that enters with no stay, or after its newest stay departed, starts a stay. One that leaves
+        starts its stay's grace, and one back within the grace resumes the stay."""
+        stays = self.stays[(workflow, row_id)]
+        wf = self._n(workflow)
+        now, grace = self._now(), self.graces.get(workflow, 0)
+        rows: list[Row] = []
+        if present:
+            if stays and stays[-1] is not None and now < stays[-1] + grace:
+                case = self._n(stay_case_id(row_id, len(stays) - 1))
+                rows.append(("stay_leaves", (wf, case), (self._epoch(stays[-1] + grace),), -1))
+                stays[-1] = None
+                return rows
+            if stays and stays[-1] is None:
+                return rows
+            if stays:
+                old = self._n(stay_case_id(row_id, len(stays) - 1))
+                rows.append(("case_rows", (wf, old), (), -1))
+                rows.append(("stay_leaves", (wf, old), (self._epoch(stays[-1] + grace),), -1))
+            stays.append(None)
+            rows.append(("case_rows", (wf, self._n(stay_case_id(row_id, len(stays) - 1))), (), 1))
+            return rows
+        if stays and stays[-1] is None:
+            stays[-1] = now
+            case = self._n(stay_case_id(row_id, len(stays) - 1))
+            rows.append(("stay_leaves", (wf, case), (self._epoch(now + grace),), 1))
+        return rows
 
     def world_rows(
         self, relation: str, row_id: str, row: dict | None, columns: list[str], case_of: list[str]
@@ -588,8 +624,9 @@ class Store:
                 continue
             for c in columns:
                 rows.append(("world", (self._n(row_key(relation, row_id, c)),), (self._v(value.get(c)),), diff))
+        if (old is None) != (row is None):
             for wf in case_of:
-                rows.append(("case_rows", (self._n(wf), self._n(row_id)), (), diff))
+                rows += self._stay_rows(wf, row_id, row is not None)
         if row is None:
             self.world[relation].pop(row_id, None)
         else:

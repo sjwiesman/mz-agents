@@ -50,8 +50,10 @@ DELETE FROM logs WHERE (workflow, case_id) IN (
 DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
     SELECT workflow, case_id FROM finished WHERE at < now() - /*@RETENTION@*/);
 
--- Archiving. A case is archived once it sealed over the retention period ago,
--- or its retained result expired, and is settled: every effect it owns has its
+-- Archiving. A case is archived once it ended over the retention period ago
+-- (it sealed with `ctx.end`, or its newest run is that old and it no longer
+-- exists: its row left, or it was stopped), or its retained result expired,
+-- and is settled: every effect it owns has its
 -- key claimed or was compensated, none it declared is reserved, in flight or
 -- unknown, or still counts against a budget window, no orphan it declared
 -- awaits its undo, and every child it declares is finished. Its runs, intents
@@ -79,7 +81,13 @@ SELECT f.workflow, f.case_id,
                   WHERE i.kind = 'read' AND i.key = 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id))
        OR (f.workflow LIKE 'hold:%' AND EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = f.case_id))
        OR (f.workflow LIKE 'undo:%' AND EXISTS (SELECT FROM orphans s WHERE s.effect_id = f.case_id)))
-FROM finished f
+FROM (SELECT workflow, case_id, at, expires_at FROM finished
+      UNION ALL
+      SELECT r.workflow, r.case_id, max(r.at), NULL::mz_timestamp
+      FROM runs r
+      WHERE NOT EXISTS (SELECT FROM cases c WHERE c.workflow = r.workflow AND c.case_id = r.case_id)
+        AND NOT EXISTS (SELECT FROM finished g WHERE g.workflow = r.workflow AND g.case_id = r.case_id)
+      GROUP BY r.workflow, r.case_id) f
 WHERE (f.at < now() - /*@RETENTION@*/ OR f.expires_at <= now())
   AND NOT EXISTS (
       SELECT FROM owned o

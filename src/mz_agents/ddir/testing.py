@@ -36,7 +36,7 @@ from mz_agents.client import (
 from mz_agents.ddir.engine import CASE_SCOPE
 from mz_agents.ddir.runtime import DdirConfig, DdirRuntime
 from mz_agents.ddir.server import DdirServer
-from mz_agents.protocol.keys import row_id_text
+from mz_agents.protocol.keys import row_id_text, stay_case_id
 from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.sdk import Action, Endpoint, StepFn, Tool, View, Workflow
@@ -227,9 +227,47 @@ class DdirSimulation:
         check_case_id(case_id)
         return CaseHandle(name_of(workflow), case_id, self)  # type: ignore[arg-type]
 
-    def cancel(self, workflow: Workflow | str, case_id: str) -> None:
-        check_case_id(case_id)
-        self._write_with(lambda s: s.record_cancel(name_of(workflow), case_id))
+    def _case_id(self, workflow: Workflow | str, key: str) -> str:
+        """The case of `key`: for a workflow with a case relation, its row's newest stay, else `key`."""
+        return self._store.stay_case(name_of(workflow), key) or key
+
+    def stop(self, workflow: Workflow | str, key: str) -> None:
+        """Stops a case (as Client.stop): for a workflow with a case relation, the newest stay of the row
+        `key`."""
+        check_case_id(key)
+        case_id = self._case_id(workflow, key)
+        self._write_with(lambda s: s.record_stop(name_of(workflow), case_id))
+
+    def stays(self, workflow: Workflow | str, key: str) -> list[str]:
+        """The case IDs of every stay of the row `key`, oldest first (as Client.stays)."""
+        return [stay_case_id(key, n) for n in range(len(self._store.stays.get((name_of(workflow), key), [])))]
+
+    def outcome(self, workflow: Workflow | str, key: str) -> Any:
+        """The case's current outcome (as Client.outcome)."""
+        wf, case = name_of(workflow), self._case_id(workflow, key)
+        seal = self._store.seals.get((wf, case, CASE_SCOPE))
+        if seal is not None:
+            return seal["output"]
+        for w, c, run_id in self._mirror("case_outputs"):
+            if (w, c) == (wf, case):
+                return self._store.runs[run_id].output
+        return None
+
+    def notices(self) -> list[tuple]:
+        """Commits a live run declares again with other args than the ones sent, as (workflow, case_id,
+        action, key) (as Simulation.notices)."""
+        out = []
+        for wf, case in self._mirror("cases"):
+            run = self._store.newest(wf, case)
+            if run is None or run.status == "failed":
+                continue
+            for e in run.effects:
+                if e.get("mode") != "commit" or e.get("compensates"):
+                    continue
+                rows = self._store.outbox.get(e["effect_id"])
+                if rows and rows[-1]["state"] not in ("released", "compensated") and rows[-1]["args"] != e["args"]:
+                    out.append((wf, case, e["action"], e["key"]))
+        return sorted(out)
 
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None:
         """Sends an event to a case (as Client.send)."""
@@ -295,10 +333,13 @@ class DdirSimulation:
     # Waiting.
 
     def settle(self, timeout: timedelta = timedelta(seconds=30)) -> None:
-        """Waits until every write so far is visible and the runtime has nothing left to do."""
+        """Waits until every write so far is visible and the runtime has nothing left to do. Raises
+        AssertionError when there are notices (as Simulation.settle)."""
         self._raise_if_dead()
         self._call(self.runtime.idle(timeout.total_seconds()), timeout=timeout.total_seconds() + 5)
         self._raise_if_dead()
+        if notices := self.notices():
+            raise AssertionError(f"commits declared again with other args: {notices}")
 
     def advance(self, by: timedelta) -> None:
         """Lets `by` pass, scaled by `time_scale`, until the engine's logical time has passed it too, then
@@ -313,6 +354,7 @@ class DdirSimulation:
     # Results.
 
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
+        case_id = self._case_id(workflow, case_id)
         for wf, case, status, run_id in self._mirror("case_results"):
             if wf == name_of(workflow) and case == case_id:
                 run = self._store.runs[run_id]

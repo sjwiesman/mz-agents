@@ -44,26 +44,43 @@ WHERE s.state IN ('confirmed', 'failed') AND s.compensates IS NULL
                   WHERE o.kind = 'effect' AND o.ref = s.effect_id
                     AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = o.workflow AND f.case_id = o.case_id));
 
+-- Confirmed maintained effects no live case declares, of an action that
+-- declares an update, that a live run replaces with other args under the same
+-- key: the replacing effect (`effect_id`) runs the update action and takes the
+-- key, and once it confirms the replaced one is compensated.
+CREATE VIEW updates AS
+SELECT DISTINCT i.ref AS effect_id, s.effect_id AS replaces, u.update
+FROM live_intents i
+JOIN update_actions u ON u.action = i.val ->> 'action'
+JOIN effect_state s ON s.action = i.val ->> 'action' AND s.key = i.val ->> 'key' AND s.effect_id <> i.ref
+WHERE i.kind = 'effect' AND i.val ->> 'compensates' IS NULL
+  AND s.state = 'confirmed' AND s.compensates IS NULL
+  AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
+  AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id);
+
 -- (action, key) pairs held by an effect whose reservation was not released,
--- that was not compensated, and that is not an ended case's. Only one effect
+-- that was not compensated, and that is not an ended case's (maintenance's
+-- retired rows included) or being updated. Only one effect
 -- can hold a key, and it keeps it until an effect that compensates it
 -- confirms, or its case ends.
 CREATE VIEW claims AS
 SELECT DISTINCT action, key
 FROM effect_state s
-WHERE state NOT IN ('released', 'compensated')
-  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = s.effect_id);
+WHERE state NOT IN ('released', 'compensated') AND retired IS NOT TRUE
+  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = s.effect_id)
+  AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = s.effect_id);
 
 -- Every runtime that reserves or holds each (action, key): its head for an
 -- effect, unless that head is `released`, the effect was compensated, or it
--- is an ended case's. The admission recheck reads it: a reservation stands
+-- is an ended case's or being updated. The admission recheck reads it: a reservation stands
 -- only when no other effect, and no other runtime, appears here for its key.
 CREATE VIEW key_holders AS
 SELECT h.action, h.key, h.effect_id, h.owner, h.state, h.at
 FROM outbox_heads h
-WHERE h.state NOT IN ('released', 'compensated')
+WHERE h.state NOT IN ('released', 'compensated') AND h.retired IS NOT TRUE
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = h.effect_id AND s.state = 'compensated')
-  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = h.effect_id);
+  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = h.effect_id)
+  AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = h.effect_id);
 
 CREATE INDEX key_holders_action_key ON key_holders (action, key);
 
@@ -186,16 +203,18 @@ UNION ALL SELECT 'result:' || r.fingerprint,
 UNION ALL SELECT DISTINCT i.key, jsonb_build_object('fired_at', i.fire_at), i.fire_at
           FROM live_intents i
           WHERE i.kind = 'read' AND i.key LIKE 'after:%' AND mz_now() >= i.fire_at
--- A `compensated` outcome carries `auto`: whether an `undo:` case the engine
--- started, not the owning case, undid it. A body that declares an effect
--- whose issue was undone that way declares the next issue.
+-- A `compensated` outcome carries `auto`: whether the engine undid it (an
+-- `undo:` case) or replaced it with an update, not the owning case. A body
+-- that declares an effect whose issue was undone that way declares the next
+-- issue.
 UNION ALL SELECT 'outcome:' || s.effect_id,
                  jsonb_build_object('state', s.state, 'result', es.result, 'error', es.error)
                  || CASE WHEN s.state = 'compensated'
                          THEN jsonb_build_object('auto', EXISTS (
                              SELECT FROM effect_state u
                              WHERE u.compensates = s.effect_id AND u.state = 'confirmed'
-                               AND u.workflow LIKE 'undo:%'))
+                               AND u.workflow LIKE 'undo:%')
+                             OR es.workflow LIKE 'update:%')
                          ELSE '{}'::jsonb END,
                  es.at
           FROM effect_status s
