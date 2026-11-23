@@ -82,8 +82,8 @@ SagaRoot W_AskedHeldByOwner an asked undo that waits because another case owns i
 SagaRoot W_AskedWaits an asked undo that waits for another asker that is undecided
 SagaPend W_SagaEndedParentPending a saga that ended while its parent is pending
 SagaPend W_Resolved a resolution
-Await W_ReissueAwaited a run whose `ctx.act` declared the reissue on the decision and waits for its outcome
-Await W_ReissueReturned a case finished by a run whose `ctx.act` returned the result of the reissue
+Await W_ReissueAwaited a run whose `ctx.maintain` declared the reissue on the decision and waits for its outcome
+Await W_ReissueReturned a case finished by a run whose `ctx.maintain` returned the result of the reissue
 Await W_ReissueWaitsAgain a run that waits again because the reissue ended `unknown`
 Await W_RecallAgain a next issue confirmed for a run that declared it in place of the compensated effect
 Pend W_RaisedUnknown a run that failed on an `unknown` effect under on_unknown="raise", with no read of the decision
@@ -108,11 +108,13 @@ Recall W_UndoWithdrawn an idle undo that stops being admissible because the case
 Recall W_Compensated a compensated effect
 RecallAwait W_RecallAgain the next issue confirmed for a run that awaited it in place of the compensated effect
 RecallAwait W_FailedReissued a confirmed reissue of a failed effect
-RecallAwait W_ReissueReturned a case decided by a run whose `ctx.act` returned the result of the reissue
-NoRedo W_NotRedone recall, lift, recall again with redo_after_undo=False: the case is decided on a run that declares the compensated effect, nothing is left to do, and no request was made for the next issue
-NoRedo W_Compensated a compensated effect
-NoRedo W_UndoWithdrawn an idle undo that stops being admissible because the case declared its target again
-NoRedoAwait W_UndoneRaised a run that awaited the compensated effect, did not declare its undo and failed on `EffectUndoneError`, with no request for the next issue
-NoRedoAwait W_FailedReissued a confirmed reissue of a failed effect
-NoRedoReissue W_UndoneReissued a case that stands on a run that read the effect compensated and declared the next issue by `reissue=`
-NoRedoReissue W_RedoChosen the next issue confirmed for a run that asked for it by `reissue=` after `EffectUndoneError`
+RecallAwait W_ReissueReturned a case decided by a run whose `ctx.maintain` returned the result of the reissue
+RecallAwait W_FailedReissued a confirmed reissue of a failed effect
+Commit W_Committed an effect recorded in commitments
+Commit W_StopKeepsCommit a stopped case whose committed effect stays confirmed
+Timed W_TimedCommitted a commit time recorded for a maintained effect
+Stop W_StopUndoes a stopped case whose maintained effect is compensated
+EndKey W_EndedFreed an ended case's effect frees its key, and another effect of the key is confirmed
+Update W_Updated an orphan updated in place
+Update W_UpdatedRedone the next issue of an effect an update compensated is confirmed
+Parent W_ParentKeeps a finished parent keeps a confirmed effect its child no longer declares

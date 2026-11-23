@@ -11,7 +11,7 @@ SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldAdmissi
 AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive RetryKeepsKey OneWritePerKey
 OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
 UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest
-NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo RedoIsChosen"
+NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo TakenBackOnce CommittedKept ChildOfEndedKept"
 ACTION="SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
 LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds UndoWaitEnds UndoneIsReissued"
 
@@ -21,7 +21,8 @@ cfg() {
         echo "SPECIFICATION $spec"
         echo "CONSTANTS"
         for d in 'Effects = {"f", "e"}' 'PE0 = {}' 'PE1 = {}' 'KidOn = {}' 'CE0 = {}' 'CE1 = {}' 'AwaitP = "none"' \
-                 'AwaitC = "none"' 'UseReissue = FALSE' 'ReissueUndone = FALSE' 'NoRedo = {}' 'RaiseUnknown = {}' 'KeepOpen = {}' 'UseStep = FALSE' \
+                 'AwaitC = "none"' 'UseReissue = FALSE' 'ReissueUndone = FALSE' 'RaiseUnknown = {}' 'NoEnd = {}' 'UseStep = FALSE' \
+                 'CommitP = {}' 'CommitC = {}' 'Timed = {}' 'Leavers = {}' 'UpdKeys = {}' \
                  'NonIdem = {"f"}' 'HasUndo = {"f", "e", "e2"}' 'FlipKeys = {}' \
                  'StaleDispatch = FALSE' 'MaxFlips = 2' 'MaxRuns = 3' 'MaxCrashes = 1' \
                  'MaxAttempts = 2' 'MaxLost = 1' 'MaxUndoFails = 0' 'MaxResolves = 0' 'MaxPermits = 0' \
@@ -50,7 +51,7 @@ cfg() {
 TREE='PE0 = {"f"}
 KidOn = {"1"}
 CE0 = {"e"}
-KeepOpen = {"P"}
+NoEnd = {"P"}
 FlipKeys = {"x", "z"}'
 
 AWAIT='Effects = {"e", "r"}
@@ -58,7 +59,7 @@ KidOn = {"0"}
 CE0 = {"e"}
 AwaitC = "e"
 UseReissue = TRUE
-KeepOpen = {"P"}
+NoEnd = {"P"}
 NonIdem = {"e"}
 FlipKeys = {"x", "z"}
 MaxPermits = 1'
@@ -71,7 +72,7 @@ KidOn = {"0", "1"}
 CE0 = {"e"}
 AwaitC = "e"
 UseReissue = TRUE
-KeepOpen = {"P"}
+NoEnd = {"P"}
 NonIdem = {"e"}
 FlipKeys = {"x"}
 MaxFlips = 1
@@ -81,7 +82,7 @@ MaxPermits = 1'
 ORDER='Effects = {"e", "e2"}
 KidOn = {"0"}
 CE0 = {"e", "e2"}
-KeepOpen = {"P", "C"}
+NoEnd = {"P", "C"}
 NonIdem = {"e2", "ue2"}
 FlipKeys = {"x", "z"}'
 
@@ -96,7 +97,7 @@ KidOn = {"1"}
 CE0 = {"e2"}
 AwaitP = "f"
 RaiseUnknown = {"P"}
-KeepOpen = {"P"}
+NoEnd = {"P"}
 FlipKeys = {"x", "z"}'
 
 FULL='Effects = {"f", "e", "e2", "r"}
@@ -105,7 +106,7 @@ KidOn = {"1"}
 CE0 = {"e", "e2"}
 AwaitC = "e"
 UseReissue = TRUE
-KeepOpen = {"P"}
+NoEnd = {"P"}
 UseStep = TRUE
 FlipKeys = {"x", "y", "z"}
 MaxUndoFails = 1
@@ -121,7 +122,7 @@ CE0 = {"e", "e2"}
 AwaitC = "e"
 Saga = {"C"}
 UndoVals = {"1"}
-KeepOpen = {"P"}
+NoEnd = {"P"}
 NonIdem = {"e"}
 FlipKeys = {"x", "z"}'
 
@@ -134,7 +135,7 @@ CE0 = {"e", "e2"}
 AwaitP = "f"
 AwaitC = "e"
 Saga = {"C"}
-KeepOpen = {"P"}
+NoEnd = {"P"}
 NonIdem = {"e"}
 HasUndo = {"e2"}
 MaxCrashes = 0
@@ -149,7 +150,7 @@ KidOn = {"0", "1"}
 CE0 = {"e2"}
 Saga = {"P"}
 UndoVals = {"1"}
-KeepOpen = {"P", "C"}
+NoEnd = {"P", "C"}
 NonIdem = {}
 FlipKeys = {"x", "z"}'
 
@@ -162,7 +163,7 @@ CE0 = {"e", "e2"}
 AwaitC = "e2"
 Saga = {"C"}
 UndoVals = {"1"}
-KeepOpen = {"P"}
+NoEnd = {"P"}
 NonIdem = {"e"}
 FlipKeys = {"z"}
 MaxFlips = 1
@@ -172,7 +173,7 @@ MaxPermits = 1'
 # open. "r" is the next issue of "e".
 RECALL='Effects = {"e", "r"}
 PE0 = {"e"}
-KeepOpen = {"P"}
+NoEnd = {"P"}
 NonIdem = {}
 HasUndo = {"e", "r"}
 FlipKeys = {"x"}'
@@ -227,30 +228,93 @@ NonIdem = {\"e\"}
 MaxRuns = 4
 MaxPermits = 1"
 
-# redo_after_undo=False on the action of "e". Recall, lift, recall again:
-# the compensated effect is declared again and nothing is sent.
-cfg NoRedo LiveSpec "$RECALL
-NoRedo = {\"e\"}
+
+# A stop: either case may depart or be stopped.
+STOP="$TREE
+Leavers = {\"P\", \"C\"}"
+
+# The root maintains "e2", and commits "f" once x is 1, and stays live. The
+# child, declared while x is 0, maintains "f" while z is 0: the root's commit
+# of "f" commits the effect the child maintained. The root may be stopped.
+COMMIT='Effects = {"f", "e2"}
+PE0 = {"e2"}
+PE1 = {"f", "e2"}
+CommitP = {"f"}
+KidOn = {"0"}
+CE0 = {"f"}
+NoEnd = {"P", "C"}
+NonIdem = {}
+FlipKeys = {"x", "z"}
+Leavers = {"P"}'
+
+# Recall, lift, recall again, with a commit time on "e".
+TIMED="$RECALL
+Timed = {\"e\"}"
+
+# The child commits "e" and ends. The root, live, commits "f" on the same key
+# once x is 1: the ended child's effect frees the key.
+ENDKEY='Effects = {"f", "e"}
+PE1 = {"f"}
+KidOn = {"0", "1"}
+CE0 = {"e"}
+CommitP = {"f"}
+CommitC = {"e"}
+NoEnd = {"P"}
+HasUndo = {}
+NonIdem = {}
+FlipKeys = {"x"}
+MaxFlips = 1'
+
+# The root maintains "e" while x is 0 and "f", on the same key, while x is
+# 1. The action of the key declares `update=`. "r" is the next issue of "e",
+# which an update compensated.
+UPDATE='Effects = {"f", "e", "r"}
+PE0 = {"e"}
+PE1 = {"f"}
+NoEnd = {"P"}
+NonIdem = {}
+FlipKeys = {"x"}
+UpdKeys = {"k"}'
+
+# The root declares "f" and the child, and ends. The child maintains "e2"
+# while z is 0 and stays live.
+PARENT='Effects = {"f", "e2"}
+PE0 = {"f"}
+KidOn = {"0"}
+CE0 = {"e2"}
+NoEnd = {"C"}
+NonIdem = {}
+FlipKeys = {"z"}'
+
+cfg Stop LiveSpec "$STOP
+MaxCrashes = 0
+MaxLost = 0"
+cfg Commit LiveSpec "$COMMIT
+MaxFlips = 3
+MaxCrashes = 0
+MaxLost = 0"
+cfg Timed LiveSpec "$TIMED
 MaxFlips = 3
 MaxRuns = 4"
-# The same with a body that awaits the effect: the await raises
-# `EffectUndoneError` and the run fails.
-cfg NoRedoAwait LiveSpec "$RECALL
-NoRedo = {\"e\"}
-AwaitP = \"e\"
-UseReissue = TRUE
-NonIdem = {\"e\"}
-MaxRuns = 4
-MaxPermits = 1"
-# The same with a body that passes the `EffectUndoneError` as `reissue=`.
-cfg NoRedoReissue LiveSpec "$RECALL
-NoRedo = {\"e\"}
-AwaitP = \"e\"
-UseReissue = TRUE
-ReissueUndone = TRUE
-NonIdem = {\"e\"}
-MaxRuns = 4
-MaxPermits = 1"
+cfg EndKey LiveSpec "$ENDKEY"
+cfg Update LiveSpec "$UPDATE
+MaxFlips = 3
+MaxRuns = 4"
+# The update with a commit time on the effect it replaces: every safety
+# property but the two of the key, which Gap_EndedReclaim shows to fail.
+cfg UpdateTimed Spec "$UPDATE
+Timed = {\"e\"}
+MaxFlips = 3
+MaxRuns = 4" "TypeOK CaseSealOwns SealedEffectsKept SealedRunIsLive NoLateOwner StepSealRespected SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldAdmission NoUndoWhileUndecided AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce RetryKeepsKey OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo TakenBackOnce CommittedKept ChildOfEndedKept SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
+# A gap, not a mutation: a committed effect frees its key once no live case
+# declares it, and takes it back when its case declares it again while another
+# version of the key is in flight. Expected to violate KeyExclusive.
+cfg Gap_EndedReclaim Spec "$UPDATE
+Timed = {\"e\"}
+MaxFlips = 3
+MaxRuns = 4" "KeyExclusive"
+cfg Parent LiveSpec "$PARENT
+MaxFlips = 2"
 
 # Safety only.
 # The saga with a crash, a lost response and an `unknown` answer.
@@ -346,6 +410,7 @@ Off = {\"U\"}" "OutcomeTruth"
 cfg Mut_W Spec "$TREE
 Off = {\"W\"}" "NonIdemAppliedOnce IdemAppliedOnce"
 cfg Mut_F1 LiveSpec "$AWAIT
+NoEnd = {\"P\", \"C\"}
 MaxFlips = 0
 MaxCrashes = 0
 MaxLost = 0
@@ -432,11 +497,32 @@ cfg Mut_R2 Spec "$SAGADECIDE
 Off = {\"R2\"}" "IssueAfterUndo"
 cfg Mut_R3 Spec "$RECALL
 Off = {\"R3\"}" "IssueAfterUndo"
-# redo_after_undo=False is ignored: the next issue is declared, and it is sent.
-cfg Mut_R4 Spec "$RECALL
-NoRedo = {\"e\"}
-Off = {\"R4\"}" "IssueAfterUndo"
-cfg Mut_R4S Spec "$RECALL
-NoRedo = {\"e\"}
-Off = {\"R4\"}" "RedoIsChosen"
+# Maintain, commit and end.
+cfg Mut_CM Spec "$COMMIT
+Off = {\"CM\"}" "CommittedKept"
+cfg Mut_CU Spec "$SAGA
+CommitC = {\"e2\"}
+MaxCrashes = 0
+MaxLost = 0
+Off = {\"CU\"}" "CommittedKept"
+cfg Mut_CD Spec "$TIMED
+MaxFlips = 3
+Off = {\"CD\"}" "CommittedKept"
+cfg Mut_CV Spec "$COMMIT
+MaxFlips = 3
+Off = {\"CV\"}" "CommittedKept"
+cfg Mut_CA Spec "$COMMIT
+MaxFlips = 3
+Off = {\"CA\"}" "CommittedKept"
+cfg Mut_KP Spec "$PARENT
+Off = {\"KP\"}" "ChildOfEndedKept"
+cfg Mut_KM Spec "$PARENT
+Off = {\"KM\"}" "MaintenanceInvisible"
+cfg Mut_EK LiveSpec "$ENDKEY
+MaxCrashes = 0
+MaxLost = 0
+Off = {\"EK\"}" "EntitledIsAdmitted"
+cfg Mut_UP Spec "$UPDATE
+MaxFlips = 3
+Off = {\"UP\"}" "TakenBackOnce"
 exit 0
