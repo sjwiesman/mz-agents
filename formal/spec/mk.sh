@@ -301,14 +301,15 @@ FlipKeys = {"x", "z"}
 UpdKeys = {"k"}'
 
 # The root declares "f" and the child, and ends. The child maintains "e2"
-# while z is 0 and stays live.
+# while z is 0, stays live and may be stopped.
 PARENT='Effects = {"f", "e2"}
 PE0 = {"f"}
 KidOn = {"0"}
 CE0 = {"e2"}
 NoEnd = {"C"}
 NonIdem = {}
-FlipKeys = {"z"}'
+FlipKeys = {"z"}
+Leavers = {"C"}'
 
 cfg Stop LiveSpec "$STOP
 MaxCrashes = 0
@@ -542,8 +543,10 @@ MaxFlips = 3
 Off = {\"CA\"}" "CommittedKept"
 cfg Mut_KP Spec "$PARENT
 Off = {\"KP\"}" "ChildOfEndedKept"
-cfg Mut_KM Spec "$PARENT
-Off = {\"KM\"}" "MaintenanceInvisible"
+cfg Mut_KL LiveSpec "$PARENT
+MaxCrashes = 0
+MaxLost = 0
+Off = {\"KL\"}" "OrphanIsUndone"
 cfg Mut_EK LiveSpec "$ENDKEY
 MaxCrashes = 0
 MaxLost = 0

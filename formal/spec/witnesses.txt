@@ -116,7 +116,8 @@ Stop W_StopUndoes a stopped case whose maintained effect is compensated
 EndKey W_EndedFreed an ended case's effect frees its key, and another effect of the key is confirmed
 Update W_Updated an orphan updated in place
 Update W_UpdatedRedone the next issue of an effect an update compensated is confirmed
-Parent W_ParentKeeps a finished parent keeps a confirmed effect its child no longer declares
+Parent W_ParentKeeps a finished parent keeps a confirmed effect of its child after the child was stopped
+Parent W_KeptWithdrawn an effect that the child of a finished parent withdrew by an accepted run is undone
 Commit W_Converted a commitment recorded for an effect already past the gate
 UpdateTimed W_TimedCommitted a commit time recorded for a maintained effect
 UpdateTimed W_EndedReclaimed an ended effect that its case declares again while another effect holds its key

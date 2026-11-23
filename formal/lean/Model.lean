@@ -30,8 +30,9 @@ What this file adds to the record files:
 * `undoStep`: `ctx.undo()` waits for the effects of its case that are in flight.
 * `released`, `issue`: a maintained declaration of an effect the engine compensated declares
   its next issue. A commit reads no issue.
-* `committed`, `keptByParent`: a committed effect, and an effect a finished parent keeps for
-  its child, is never an orphan. `undoable` leaves out committed effects.
+* `committed`, `keptByParent`, `keptBy`: a committed effect, and an effect a finished parent
+  keeps for its child, is never an orphan. A parent keeps what the child's latest accepted run
+  declares. `undoable` leaves out committed effects.
 * `stopped`: a case that departed or that an operator stopped exists only if it finished.
 * `claims`: an effect an ended case keeps, and an orphan being updated in place, hold no key.
 * `endedFor`, `admitMarks`: an admission records the ended effects of its key, and a recorded
@@ -62,8 +63,8 @@ structure Rec where
 `stopped c`: the row of `c` departed, or a `stop` fact names `c`.
 `pastGate e`: the outbox has `e` attempting or confirmed, and `e` is not compensated.
 `committed e`: the table `commitments` has `e`.
-`keptByParent e`: a run of a child declared `e`, and the parent finished with a sealed run that
-declares the child. -/
+`keptByParent e`: the latest accepted run of a child declares `e`, and the parent finished with a
+sealed run that declares the child (`keptBy`). -/
 structure State where
   ids : List Nat
   runs : Nat → List Rec
@@ -1303,10 +1304,32 @@ theorem committed_not_orphan (s : State) (e : Nat) (h : s.committed e = true) : 
   fun ho => by rw [ho.2.1] at h; cases h
 
 /-- An effect a finished parent keeps for its child is never an orphan: the parent's end
-commits what its children declared. -/
+keeps what its child still declares. -/
 theorem kept_by_parent_not_orphan (s : State) (e : Nat) (h : s.keptByParent e = true) :
     ¬ Orphaned s e :=
   fun ho => by rw [ho.2.2] at h; cases h
+
+/-- `kept_by_parent`: the parent ended with a sealed run that declares the child
+(`parentEnded`), and the latest accepted run of the child (`childBase`) names the effect. -/
+def keptBy (parentEnded : Bool) (childBase : Option Ownership.Run) (e : Nat) : Bool :=
+  parentEnded && match childBase with
+    | some r => r.names e
+    | none => false
+
+/-- An effect the child withdrew is not kept: its latest accepted run omits it, whatever its
+earlier runs declared. -/
+theorem withdrawn_not_kept (parentEnded : Bool) (r : Ownership.Run) (e : Nat)
+    (h : r.names e = false) : keptBy parentEnded (some r) e = false := by
+  simp [keptBy, h]
+
+/-- A child with no accepted run has nothing kept. -/
+theorem unaccepted_not_kept (parentEnded : Bool) (e : Nat) : keptBy parentEnded none e = false := by
+  simp [keptBy]
+
+/-- What is kept is what the child still declares, and only once the parent ended. -/
+theorem kept_iff (parentEnded : Bool) (r : Ownership.Run) (e : Nat) :
+    keptBy parentEnded (some r) e = true ↔ parentEnded = true ∧ r.names e = true := by
+  simp [keptBy]
 
 /-- `undoable:`: the effects `ctx.undo()` may undo, of those its case owns, newest confirmed
 first. A committed effect is not among them. -/

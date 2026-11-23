@@ -48,8 +48,9 @@
 (* run declares with `ctx.commit` (a conversion), and a maintained effect      *)
 (* whose commit time passed (`commit_after=`, `commit_at=`, for the effects    *)
 (* in Timed). A committed effect is never orphaned and never undone. An ended  *)
-(* case commits what its sealed run declares by owning it, and what its        *)
-(* children declared.                                                          *)
+(* case commits what its sealed run declares by owning it. It also keeps       *)
+(* what its child still declares: the effects of the child's latest accepted   *)
+(* run. An effect the child withdraws by a later accepted run is an orphan.    *)
 (*                                                                             *)
 (* An effect an ended case keeps holds no key once no live unfinished case     *)
 (* owns it. The admission of another effect of its key records it in `ended`,  *)
@@ -198,15 +199,15 @@ CONSTANTS
 \* "CV":  a conversion is recorded only while its undo has not started
 \* "CS":  a conversion is recorded only for a standing run that commits the
 \*        effect, not for a held declaration
-\* "KP":  a finished parent keeps every effect its children declared
+\* "KP":  a finished parent keeps the effects its child still declares
 \* "EK":  an effect an ended case keeps frees its key
 \* "ES":  the admission of an effect records the ended effects of its key, and
 \*        a recorded effect never holds the key again
 \* "UP":  an orphan a live case replaces under an `update=` key gets no undo
 \* "UU":  an effect whose undo is in flight or `unknown` is not updated
 \* "UA":  no undo is admitted for an effect while an admitted update replaces it
-\* "KM":  what a finished parent keeps is read from the stored table `declared`,
-\*        not from the runs maintenance deletes
+\* "KL":  a finished parent keeps what the latest accepted run of its child
+\*        declares, not every effect the child ever declared
 On(n) == n \notin Off
 
 VARIABLES
@@ -444,14 +445,15 @@ OwnDeclared(e, commit) ==
                     /\ \E i \in OwningRuns(c) : /\ e \in Names(c, runs[c][i])
                                                 /\ Status(c, runs[c][i]) \in {"done", "pending"}
 
-\* A run of the child declared e: a row of `declared`. With KM off: a run
-\* maintenance has kept.
-ChildDeclared(e) ==
-    IF On("KM") THEN <<e, "C">> \in decl ELSE \E i \in Kept("C") : e \in Names("C", runs["C"][i])
-\* A finished parent whose sealed run declares C keeps every effect a run of
-\* C declared.
-ParentKeeps(e) == Finished("P") /\ Spawns("P", runs["P"][Base("P")]) /\ ChildDeclared(e)
-KeptByParent(e) == On("KP") /\ ParentKeeps(e)
+\* The child still declares e: its latest accepted run names it.
+ChildKeeps(e) == Base("C") # 0 /\ e \in Names("C", runs["C"][Base("C")])
+\* A finished parent whose sealed run declares C keeps what C still declares,
+\* whether or not C is stopped. `ParentKeeps` is the rule. With KL off the
+\* parent keeps every effect a run of C declared: a row of `declared`.
+ParentEnded == Finished("P") /\ Spawns("P", runs["P"][Base("P")])
+ParentKeeps(e) == ParentEnded /\ ChildKeeps(e)
+KeptByParent(e) ==
+    On("KP") /\ ParentEnded /\ (IF On("KL") THEN ChildKeeps(e) ELSE <<e, "C">> \in decl)
 
 \* ended: confirmed or failed, committed or named by a sealed run, and owned
 \* by no live unfinished case. It claims no key. `EndedNow` is a function of
@@ -550,11 +552,13 @@ Yields(f, e) ==
 \* An undo of f may write, or may have written.
 UndoInFlight(f) == f \in HasUndo /\ st[UndoOf(f)] \in {"attempting", "unknown"}
 \* An orphan of an `update=` key that a live case replaces with another
-\* version, confirmed and not committed: the version updates it in place.
+\* version, confirmed, not committed and not kept by a finished parent: the
+\* version updates it in place.
 \* An effect is not updated while an undo of it is in flight or `unknown`.
 Updates(f, e) ==
     /\ KeyOf(f) \in UpdKeys /\ f \in Effects /\ e \in Effects /\ f # e
     /\ KeyOf(e) = KeyOf(f) /\ State(f) = "confirmed" /\ ~Committed(f) /\ ~OwnedAny(f)
+    /\ ~KeptByParent(f)
     /\ On("UU") => ~UndoInFlight(f)
     /\ \E c \in Cases : Live(c) /\ Latest(c) # 0 /\ e \in Names(c, LRun(c))
 \* An admitted update keeps its replacement, whatever the cases declare after,
@@ -569,9 +573,10 @@ KeyFree(e) == On("K") => \A f \in All : ~Blocks(f, e)
 
 \* orphaned: in flight or confirmed, no live case owns it, held declarations
 \* included, it is not committed, and no finished parent keeps it.
-Orphaned(e) ==
+OrphanedBy(e, Kp(_)) ==
     /\ State(e) \in {"attempting", "confirmed"} /\ ~OwnedAny(e)
-    /\ ~(On("CM") /\ Committed(e)) /\ ~KeptByParent(e)
+    /\ ~(On("CM") /\ Committed(e)) /\ ~Kp(e)
+Orphaned(e) == OrphanedBy(e, KeptByParent)
 
 \* Two effects are related when one case declared both. The table, or with C2
 \* off the runs maintenance has kept.
@@ -588,10 +593,11 @@ HasSuccessor(e) ==
     /\ KeyOf(e) \in UpdKeys
     /\ \E c \in Cases : Live(c) /\ \E e2 \in Owned(c) \cap Effects : e2 # e /\ KeyOf(e2) = KeyOf(e)
 Replacing(e) == On("UP") /\ HasSuccessor(e)
-UndoWanted(e) ==
-    /\ State(e) = "confirmed" /\ e \in HasUndo /\ Orphaned(e) /\ ~Replacing(e)
+UndoWantedBy(e, Kp(_)) ==
+    /\ State(e) = "confirmed" /\ e \in HasUndo /\ OrphanedBy(e, Kp) /\ ~Replacing(e)
     /\ \A n \in Effects \ {e} :
-        (n \in HasUndo /\ Orphaned(n) /\ Related(n, e)) => (State(n) = "confirmed" /\ ~Later(n, e))
+        (n \in HasUndo /\ OrphanedBy(n, Kp) /\ Related(n, e)) => (State(n) = "confirmed" /\ ~Later(n, e))
+UndoWanted(e) == UndoWantedBy(e, KeptByParent)
 
 \* Every case that asked for the effect, itself or through a child (C3). The
 \* child rows of the table, or with C3V off the runs maintenance has kept.
@@ -1372,7 +1378,7 @@ EntitledIsAdmitted == \A e \in Effects : <>[]~Entitled(e)
 \* its undo ended `failed` or `unknown`.
 OrphanIsUndone ==
     \A e \in Effects \cap HasUndo :
-        <>[]~(UndoWanted(e) /\ Quiet(e) /\ st[UndoOf(e)] \notin {"failed", "unknown"})
+        <>[]~(UndoWantedBy(e, ParentKeeps) /\ Quiet(e) /\ st[UndoOf(e)] \notin {"failed", "unknown"})
 
 \* L7. An undo that the owners of its target ask for reaches a final state:
 \* every case that owns the target stands on a run that names the undo, every
@@ -1602,4 +1608,9 @@ W_UpdatedRedone == ~("e" \in upd /\ st["r"] = "confirmed")
 \* A finished parent keeps an effect its child no longer declares.
 W_ParentKeeps ==
     ~\E e \in Effects : ParentKeeps(e) /\ ~OwnedAny(e) /\ State(e) = "confirmed"
+\* An effect the child of a finished parent withdrew is undone.
+W_KeptWithdrawn ==
+    ~\E e \in Effects \cap HasUndo :
+        /\ ParentEnded /\ "C" \notin stopped /\ <<e, "C">> \in decl /\ Compensated(e)
+        /\ applied[UndoOf(e)] > 0
 =============================================================================
