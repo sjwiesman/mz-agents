@@ -105,7 +105,7 @@ async def run(ctx: Ctx, inp: dict) -> list:
         elif k == "all":
             out.append([to_json(x) for x in await ctx.all(*(ctx.tool(say, p) for p in op["prompts"]))])
         elif k == "act":
-            handle = ctx.act(
+            handle = ctx.commit(
                 do, {"id": op["id"], "n": op["n"]}, timeout=timedelta(minutes=5) if op["timeout"] else None
             )
             if op["wait"]:
@@ -287,7 +287,7 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
 
     @w.run
     def go(ctx: Ctx, inp: Any) -> None:
-        ctx.act(bump, {"k": key_value})
+        ctx.commit(bump, {"k": key_value})
 
     ep = Endpoint([w], actions=[bump], code_version="v")
     base = {input_key("flags", "c"): {}}

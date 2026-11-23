@@ -46,7 +46,7 @@ let stay_leaves = input "stay_leaves" : ((int, int), (int));
 -- key -> value: user relation rows as `row:` keys.
 let world = input "world" : ((int), (int));
 -- effect -> (action, key, state, at, outcome key, outcome value, the effect it compensates or 0, 1 when an
--- undo or revisit case declared it)
+-- undo or update case declared it)
 let outbox = input "outbox" : ((int), (int, int, int, int, int, int, int, int));
 -- What sealing a scope a run ended, or the case a run finished (scope @CASE@), would record: (run, scope) ->
 -- (sealed: key, its value, the checkpoint: key of an iteration's loop or 0, the iteration before it or 0,
@@ -444,9 +444,11 @@ output "unsettled" = unsettled;
 -- The gate.
 let valid_effects = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((run), (fixed, eff, action, key, ready, wf)));
 let valid = valid_effects - (valid_effects | filter((_, (fixed, _, _, _, _, _)) -> (fixed, 0) eq) | join(rollback, (r, v, ()) -> (r, v)));
--- versions: (effect, action, key) -> (ready_at): what valid runs want.
+-- versions: (effect, action, key) -> (ready_at): what valid runs want, except effects that never run again
+-- (compensated or ended).
 let wanted_versions = valid | map((_, (fixed, eff, action, key, ready, wf)) -> ((eff), (action, key, ready)));
-let versions = wanted_versions - (wanted_versions | join(compensated, (e, v, ()) -> (e, v)))
+let never_again = (compensated + ended_effects) | distinct;
+let versions = wanted_versions - (wanted_versions | join(never_again, (e, v, ()) -> (e, v)))
              | map(((eff), (action, key, ready)) -> ((eff, action, key), (ready))) | min;
 output "versions" = versions;
 -- candidates: the version an operator chose most recently, when the key has a resolution; else, for an

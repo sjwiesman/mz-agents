@@ -1,4 +1,4 @@
-"""One body per workflow through the real engine and runtime: returning seals the
+"""One body per workflow through the real engine and runtime: `ctx.end` seals the
 case, and steps and iterations of `ctx.each` are sealed scopes of the case's runs.
 
 One Simulation serves the module, and each test uses its own workflows and case
@@ -66,7 +66,7 @@ sealer = Workflow("sealer")
 
 @sealer.run
 async def seal_body(ctx: Ctx, inp: dict) -> str:
-    return f"done {ctx.get(flags, inp['flag']).n}"
+    return ctx.end(f"done {ctx.get(flags, inp['flag']).n}")
 
 
 # A step reads a flag and asks a tool. The body then waits for its gate, so the
@@ -84,7 +84,7 @@ async def assess(ctx: Ctx, flag: str) -> str:
 async def fixed_body(ctx: Ctx, inp: dict) -> str:
     verdict = await ctx.step(assess, inp["flag"])
     ctx.get(gates, inp["gate"])
-    return verdict
+    return ctx.end(verdict)
 
 
 # A step marks; the body calls it twice with the flag's value, and once more keyed
@@ -94,7 +94,7 @@ stepper = Workflow("stepper")
 
 @stepper.step
 async def pick(ctx: Ctx, n: int) -> int:
-    await ctx.act(mark, Mark(id=f"{ctx.key}/{n}"))
+    await ctx.commit(mark, Mark(id=f"{ctx.key}/{n}"))
     return n
 
 
@@ -106,7 +106,7 @@ async def stepper_body(ctx: Ctx, inp: dict) -> int:
     if inp.get("keyed"):
         await ctx.step(pick, n, key="k")
     ctx.get(gates, inp["gate"])
-    return a + b
+    return ctx.end(a + b)
 
 
 # A step marks unless the flag says skip.
@@ -115,7 +115,7 @@ shipper = Workflow("shipper")
 
 @shipper.step
 async def send(ctx: Ctx, order: str) -> str:
-    await ctx.act(mark, Mark(id=f"ship-{order}"))
+    await ctx.commit(mark, Mark(id=f"ship-{order}"))
     return "sent"
 
 
@@ -124,7 +124,7 @@ async def shipper_body(ctx: Ctx, inp: dict) -> str:
     skip = ctx.read(flags, inp["flag"])
     out = await ctx.step(send, inp["order"]) if skip is None or skip.n == 0 else "skipped"
     ctx.get(gates, inp["gate"])
-    return out
+    return ctx.end(out)
 
 
 # One iteration per message: it reads the order, asks a tool and mails the
@@ -138,10 +138,10 @@ async def chat_body(ctx: Ctx, inp: dict) -> int:
     async for it in turns:
         order = ctx.get(orders, it.item["order"])
         reply = await ctx.tool(ask, f"answer {it.item['text']} for a total of {order.total}")
-        ctx.act(mail, Mail(id=f"{ctx.key}/{it.index}", body=reply))
+        ctx.commit(mail, Mail(id=f"{ctx.key}/{it.index}", body=reply))
         it.state = it.state + 1
     ctx.get(gates, inp["gate"])
-    return turns.state
+    return ctx.end(turns.state)
 
 
 # Waits on a row before its loop, which the test deletes while the iteration is
@@ -157,7 +157,7 @@ async def outer_body(ctx: Ctx, inp: dict) -> str:
         n = ctx.get(flags, inp["flag"]).n
         ctx.get(gates, inp["gate"])
         it.state = f"{it.item}{n}"
-    return turns.state
+    return ctx.end(turns.state)
 
 
 # Hands its input to a step, so a body run on a missing input would declare a
@@ -172,7 +172,7 @@ async def copy(ctx: Ctx, v: dict | None) -> dict | None:
 
 @echo.run
 async def echo_body(ctx: Ctx, inp: dict | None) -> dict | None:
-    return await ctx.step(copy, inp)
+    return ctx.end(await ctx.step(copy, inp))
 
 
 WORKFLOWS = [sealer, fixed, stepper, shipper, chat, outer, echo]
@@ -256,7 +256,7 @@ def test_step_identity(sim: Simulation) -> None:
     sim.table(gates).insert({"id": "i1", "open": True})
     assert sim.case(stepper, "i1").result(WAIT).output == 4
     assert reached(sim, "stepper", "i1") == [second]  # The first is unreached.
-    assert "i1/1" in orphaned(sim) and "i1/2" not in orphaned(sim)
+    assert not {"i1/1", "i1/2"} & orphaned(sim)  # A step's commits are facts, reached or not.
 
     sim.table(flags).insert({"id": "i2", "n": 1})
     sim.start(stepper, "i2", {"flag": "i2", "gate": "i2", "keyed": True})
@@ -266,7 +266,7 @@ def test_step_identity(sim: Simulation) -> None:
     assert res.status == "failed" and res.error.startswith("StepInputChangedError")
 
 
-def test_unreached_sealed_step_orphans_its_effect(sim: Simulation) -> None:
+def test_unreached_sealed_step_keeps_its_commit(sim: Simulation) -> None:
     sim.table(flags).insert({"id": "o1", "n": 0})
     sim.start(shipper, "o1", {"flag": "o1", "gate": "o1", "order": "o1"})
     sim.settle()
@@ -279,7 +279,7 @@ def test_unreached_sealed_step_orphans_its_effect(sim: Simulation) -> None:
     sim.table(gates).insert({"id": "o1", "open": True})
     assert sim.case(shipper, "o1").result(WAIT).output == "skipped"
     sim.settle()
-    assert sim._query("SELECT state FROM orphans WHERE args ->> 'id' = 'ship-o1'") == [("confirmed",)]
+    assert "ship-o1" not in orphaned(sim)  # A step's commit is a fact once sent.
 
 
 def test_two_runtimes_agree_on_each_latest_run(mz: str) -> None:
@@ -356,13 +356,12 @@ tiers = view("body.tiers", key="id", row=Tier)
 
 
 def versioned(code: str) -> Workflow:
-    """A body that stays open and returns the code that ran it. Version 2 also
+    """A body that stays live and returns the code that ran it. Version 2 also
     reads a view version 1 does not declare."""
     wf = Workflow("versioned")
 
     @wf.run
     async def body(ctx: Ctx, inp: dict) -> str:
-        ctx.keep_open(timedelta(days=1))
         if code == "v2":
             return f"v2 {ctx.get(tiers, ctx.key).tier}"
         return code

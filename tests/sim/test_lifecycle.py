@@ -1,4 +1,4 @@
-"""Cases across restarts, cancellations, failures and handlers.
+"""Cases across restarts, stops, failures and children.
 
 The module's Simulation runs maintenance every 0.3 s, so every scenario here
 also checks that maintenance never changes an outcome.
@@ -23,7 +23,6 @@ from mz_agents.sdk import (
     Ctx,
     EffectError,
     Idempotent,
-    Revisit,
     Workflow,
     action,
     tool,
@@ -32,8 +31,6 @@ from mz_agents.sdk import (
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
-
-OPEN = timedelta(days=1)
 
 
 class Order(BaseModel):
@@ -66,32 +63,30 @@ dispatch_flags = view("d.flags", key="id", row=Flag)
 shipping = Workflow("shipping", cases=ship_orders)
 
 
-@action("wh.ship", key=("order_id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
-def ship(args: Shipment, idempotency_key: str) -> None: ...
-
-
 @action("wh.recall", key=("order_id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
 def recall(args: Recall, idempotency_key: str) -> None: ...
 
 
+@action(
+    "wh.ship",
+    key=("order_id",),
+    idempotency=Idempotent(ttl=timedelta(hours=1)),
+    undo=recall,
+    undo_args=lambda s, _: Recall(order_id=s.order_id),
+)
+def ship(args: Shipment, idempotency_key: str) -> None: ...
+
+
 @shipping.run
 async def decide(ctx: Ctx, order: Order) -> dict:
-    ctx.keep_open(OPEN)
     d = ctx.read(decisions, ctx.key)
     if d is None or not d.ship:
         return {"shipped": False}
     try:
-        await ctx.act(ship, Shipment(order_id=ctx.key, sku=order.sku))
+        await ctx.maintain(ship, Shipment(order_id=ctx.key, sku=order.sku))
     except EffectError:
         return {"shipped": False, "failed": True}
     return {"shipped": True}
-
-
-@shipping.revisit
-async def undo(ctx: Ctx, change: Revisit) -> None:
-    for e in change.effects:
-        if e.action == ship.name:
-            ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
 
 
 class Errand(BaseModel):
@@ -107,8 +102,7 @@ def post(args: Errand, idempotency_key: str) -> None: ...
 
 @errand.run
 def run(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(OPEN)
-    ctx.act(post, Errand(id=ctx.key))
+    ctx.commit(post, Errand(id=ctx.key))
     return "posted"
 
 
@@ -123,7 +117,7 @@ def finish_on_flag(ctx: Ctx, inp: dict) -> dict:
     n = ctx.get(flags, ctx.key).n
     while during_run:
         during_run.pop()()
-    return {"flag": n}
+    return ctx.end({"flag": n})
 
 
 # Two cases that ship one shared order: equal args, so one effect with two owners.
@@ -132,18 +126,11 @@ pool = Workflow("pool")
 
 @pool.run
 async def share(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(OPEN)
     w = ctx.read(pool_wants, ctx.key)
     if w is None or not w.ship:
         return "kept back"
-    await ctx.act(ship, Shipment(order_id="o9", sku="shared"))
+    await ctx.maintain(ship, Shipment(order_id="o9", sku="shared"))
     return "shipped"
-
-
-@pool.revisit
-async def unshare(ctx: Ctx, change: Revisit) -> None:
-    for e in change.effects:
-        ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
 
 
 # A parent that may stop on an approval before it reaches its child, whose
@@ -153,8 +140,8 @@ courier = Workflow("courier")
 
 @courier.run
 async def deliver(ctx: Ctx, inp: dict) -> str:
-    await ctx.act(post, Errand(id=ctx.key))
-    return "delivered"
+    await ctx.commit(post, Errand(id=ctx.key))
+    return ctx.end("delivered")
 
 
 dispatch = Workflow("dispatch", children=[courier])
@@ -162,7 +149,6 @@ dispatch = Workflow("dispatch", children=[courier])
 
 @dispatch.run
 async def send(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(OPEN)
     f = ctx.read(dispatch_flags, ctx.key)
     if f is not None and f.n > 0:
         await ctx.approval("go", show={"n": f.n})
@@ -183,19 +169,19 @@ careful = Workflow("careful", children=[brittle])
 
 @careful.run
 async def lean(ctx: Ctx, inp: dict) -> str:
-    return await ctx.child(brittle, ctx.key, {})
+    return ctx.end(await ctx.child(brittle, ctx.key, {}))
 
 
 # A child that waits for a person, and a parent that stops waiting for it and
-# finishes.
+# ends.
 slow = Workflow("slow")
 
 
 @slow.run
 async def wait_for_ok(ctx: Ctx, inp: dict) -> str:
     await ctx.approval("ok", show={"case": ctx.key})
-    await ctx.act(ship, Shipment(order_id=ctx.key, sku="late"))
-    return "shipped late"
+    await ctx.commit(ship, Shipment(order_id=ctx.key, sku="late"))
+    return ctx.end("shipped late")
 
 
 impatient = Workflow("impatient", children=[slow])
@@ -204,9 +190,9 @@ impatient = Workflow("impatient", children=[slow])
 @impatient.run
 async def ask_slow(ctx: Ctx, inp: dict) -> str:
     try:
-        return await ctx.child(slow, ctx.key, {}, timeout=timedelta(hours=1))
+        return ctx.end(await ctx.child(slow, ctx.key, {}, timeout=timedelta(hours=1)))
     except ChildTimeoutError:
-        return "timed out"
+        return ctx.end("timed out")
 
 
 class Count(BaseModel):
@@ -224,7 +210,7 @@ async def next_count(what: str) -> Count: ...
 
 @counter.run
 async def count(ctx: Ctx, inp: None) -> int:
-    return (await ctx.tool(next_count, "count")).n
+    return ctx.end((await ctx.tool(next_count, "count")).n)
 
 
 RETAIN = timedelta(hours=1)
@@ -233,7 +219,7 @@ keeper = Workflow("keeper")
 
 @keeper.run
 async def keep(ctx: Ctx, inp: dict) -> int:
-    return await ctx.child(counter, "retained", output=int, retain=RETAIN)
+    return ctx.end(await ctx.child(counter, "retained", output=int, retain=RETAIN))
 
 
 @pytest.fixture(scope="module")
@@ -297,7 +283,7 @@ def shipped(sim: Simulation, a: object, order_id: str) -> list[str]:
     return [k for args, k, ok in sim.action(a).log if args.order_id == order_id and ok]
 
 
-def test_revisit_compensates_an_effect_the_step_no_longer_wants(sim: Simulation) -> None:
+def test_maintain_undoes_an_effect_the_body_no_longer_declares(sim: Simulation) -> None:
     sim.table(decisions).insert({"order_id": "s-1", "ship": True})
     sim.cases(shipping).insert({"order_id": "s-1", "sku": "blender"})
     sim.settle()
@@ -311,7 +297,7 @@ def test_revisit_compensates_an_effect_the_step_no_longer_wants(sim: Simulation)
 
 def test_shared_effect_not_orphaned_while_another_case_declares_it(sim: Simulation) -> None:
     """A case that stops declaring an effect another case still declares leaves it
-    alone. Once no case declares it, it is revisited."""
+    alone. Once no case declares it, it is undone."""
     sim.table(pool_wants).insert({"case_id": "c1", "ship": True})
     sim.table(pool_wants).insert({"case_id": "c2", "ship": True})
     sim.start(pool, "c1")
@@ -362,7 +348,7 @@ def test_child_failure_raises(sim: Simulation) -> None:
 
 
 def test_child_timeout_and_a_sealed_parent_keeps_its_child(sim: Simulation) -> None:
-    """A parent that stops waiting for its child and finishes still owns the
+    """A parent that stops waiting for its child and ends still owns the
     child, which runs to its end, maintenance notwithstanding."""
     sim.start(impatient, "p3")
     sim.settle()
@@ -394,10 +380,10 @@ def test_approval_is_a_request(sim: Simulation) -> None:
     assert (req.name, req.show) == ("go", {"n": 1})
 
 
-def test_cancel_withdraws_an_effect_before_admission(sim: Simulation) -> None:
+def test_stop_withdraws_a_commit_before_admission(sim: Simulation) -> None:
     sim.start(errand, "e-1")
     sim.settle()
-    sim.client.cancel(errand, "e-1")
+    sim.stop(errand, "e-1")
     sim.advance(timedelta(hours=1))
     assert [a for a in sim.action(post).calls() if a.id == "e-1"] == []
 

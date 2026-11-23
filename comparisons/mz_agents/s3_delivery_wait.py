@@ -4,6 +4,9 @@
 the carrier integration's table reaches by CDC, with a seven-day deadline. The
 waiting run wakes when the row it read changes or the deadline fires. Nothing
 polls and nothing in the endpoint holds the wait.
+
+The reship and the mail are decisions taken once, so both are committed. The
+body returns `ctx.end(purpose)` once it has mailed, which ends the case.
 """
 
 from __future__ import annotations
@@ -60,9 +63,11 @@ wf = Workflow("s3_delivery_wait")
 async def follow_up(ctx: Ctx, c: ReshipCase) -> str:
     # The reship's result is its tracking number. A failed or unknown reship fails
     # the run, for an operator.
-    tracking_no = await ctx.act(reship, Reship(order_id=c.order_id))
+    tracking_no = await ctx.commit(reship, Reship(order_id=c.order_id))
     row = await ctx.until(shipments, tracking_no, lambda s: s.status == "delivered", timeout=DELIVERY_DEADLINE)
     purpose = "survey" if row else "apology"
     subject, body = TEXT[purpose]
-    ctx.act(send_mail, Email(ref=c.ticket_id, purpose=purpose, customer_id=c.customer_id, subject=subject, body=body))
-    return purpose
+    ctx.commit(
+        send_mail, Email(ref=c.ticket_id, purpose=purpose, customer_id=c.customer_id, subject=subject, body=body)
+    )
+    return ctx.end(purpose)

@@ -1,9 +1,13 @@
 """S1. Refund with approval.
 
-    body:  choose (step: model tool, approval)  ->  refund  ->  mail
+    body:  choose (step: model tool, approval)  ->  refund  ->  mail  ->  end
 
 A ticket is a case started from code:
 `client.start("s1_refund", ticket.ticket_id, ticket)`.
+
+The refund is maintained, so two tickets that decide the same refund for one
+order declare one effect (S4), and the mail is committed: once sent, it is a
+fact. Returning `ctx.end(outcome)` ends the case and commits the refund.
 
 This module also holds what S2 to S8 share: the views, the refund, reversal
 and mail actions, `Choice`, the remedy tool and its prompt, the mail templates and `resolve`.
@@ -171,18 +175,18 @@ async def choose(ctx: Ctx, t: Ticket) -> Choice:
 
 
 async def resolve(ctx: Ctx, t: Ticket, choice: Choice) -> str:
-    """Refunds what `choice` decided, mails the outcome and returns it. An
-    EffectUnknownError propagates: the run fails and the case waits for an
-    operator."""
+    """Refunds what `choice` decided, mails the outcome and ends the case with
+    it, which commits the refund. An EffectUnknownError propagates: the run
+    fails and the case waits for an operator."""
     outcome: str = choice.kind
     if choice.kind == "refund":
         try:
-            await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
+            await ctx.maintain(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
             outcome = "refunded"
         except EffectFailedError:
             outcome = "refund_failed"
-    ctx.act(send_mail, outcome_mail(t, outcome, choice.amount_cents))
-    return outcome
+    ctx.commit(send_mail, outcome_mail(t, outcome, choice.amount_cents))
+    return ctx.end(outcome)
 
 
 @wf.run

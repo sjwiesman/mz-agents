@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot
 from mz_agents.protocol.keys import input_key
-from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, Revisit, UsageError, Workflow, action, tool
+from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, tool
 from mz_agents.sdk.invoke import handle_invoke
 
 
@@ -36,15 +36,20 @@ def bank_down(ctx: Ctx, args: Args) -> bool:
 
 
 @wf.run
-def go(ctx: Ctx, inp: dict) -> None:
-    ctx.act(ping, Args(id=ctx.key))
+def go(ctx: Ctx, inp: dict) -> object:
+    ctx.commit(ping, Args(id=ctx.key))
+    return ctx.end(None)
 
 
-@wf.revisit
-def undo(ctx: Ctx, change: Revisit) -> None: ...
+live = Workflow("live")
 
 
-ENDPOINT = Endpoint([wf], actions=[ping, pay], code_version="v")
+@live.run
+def stay(ctx: Ctx, inp: dict) -> str:
+    return "watching"
+
+
+ENDPOINT = Endpoint([wf, live], actions=[ping, pay], code_version="v")
 
 
 def test_budgets_in_the_manifest() -> None:
@@ -53,10 +58,9 @@ def test_budgets_in_the_manifest() -> None:
     assert (budgets["g.pay"].value_limit, budgets["g.pay"].value_ms) == (250, 3_600_000)
 
 
-def test_checks_and_handlers_are_virtual_workflows() -> None:
+def test_checks_are_virtual_workflows() -> None:
     workflows = {w.name: w for w in ENDPOINT.manifest().workflows}
     assert workflows["hold:g.pay"].check.kind == "hold"
-    assert workflows["revisit:w"].revisit.workflow == "w"
 
 
 def test_a_check_may_only_read() -> None:
@@ -105,7 +109,7 @@ def test_two_bodies_rejected() -> None:
         Endpoint([Workflow("none")], code_version="v")
 
 
-def test_returning_finishes_the_case() -> None:
+def test_only_end_finishes_the_case() -> None:
     def invoke(ep: Endpoint, workflow: str) -> InvokeResponse:
         absent: list[str] = []
         while True:
@@ -133,4 +137,6 @@ def test_returning_finishes_the_case() -> None:
 
     res = invoke(ENDPOINT, "w")
     assert res.status == "done" and res.finished
+    returned = invoke(ENDPOINT, "live")
+    assert (returned.status, returned.output, returned.finished) == ("done", "watching", False)
     assert invoke(ENDPOINT, "hold:g.pay").finished is False  # A check re-runs for as long as its case exists.

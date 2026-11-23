@@ -763,7 +763,8 @@ class Simulation:
             while not asyncio.run_coroutine_threadsafe(self._caught_up(t), self._loop).result():
                 self._raise_if_dead()
                 if time.monotonic() > deadline:
-                    raise TimeoutError("the runtime's subscriptions did not catch up")
+                    behind = sorted({w.name for r in self.runtimes for w in r.watchers if w.frontier <= t})
+                    raise TimeoutError(f"the runtime's subscriptions did not catch up: {behind}")
                 time.sleep(0.02)
             busy = asyncio.run_coroutine_threadsafe(self._busy(), self._loop).result()
             quiet = 0 if busy else quiet + 1

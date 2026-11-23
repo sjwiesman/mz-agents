@@ -707,7 +707,8 @@ class Ctx:
                 raise UsageError(f"ctx.commit({action.name}): this run maintains the same key with other args")
             if e.mode == "commit" and e.args != args_json:
                 raise UsageError(f"ctx.commit({action.name}): committed twice in one run with different args")
-        eid, issue = self._effect_issue(action, key, args_json, None, None)
+        # Only an action with an undo can be maintained, so only its commit can convert one.
+        eid, issue = self._effect_issue(action, key, args_json, None, None) if action.undo else ("", 0)
         convert = eid in self._round.effects
         if not convert and action.undo is not None and self._round.scope is None:
             # A maintained effect an earlier run made happen keeps its ID.

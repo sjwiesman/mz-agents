@@ -9,7 +9,7 @@ side) and `Simulation` (tests) live in `mz_agents.client` and `mz_agents.testing
 
 from mz_agents.sdk._loops import Each, Events, Iteration, Loop
 from mz_agents.sdk._pending import ApprovalOutcome, Decision, EffectHandle, Pending
-from mz_agents.sdk.ctx import Ctx, LogLevel
+from mz_agents.sdk.ctx import Ctx, End, LogLevel
 from mz_agents.sdk.declarations import (
     Action,
     Budget,
@@ -66,6 +66,7 @@ __all__ = [
     "Rate",
     # Inside a body
     "Ctx",
+    "End",
     "Pending",
     "Decision",
     "Each",

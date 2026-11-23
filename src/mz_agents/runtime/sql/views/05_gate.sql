@@ -4,7 +4,7 @@
 
 -- The effect gate. Each distinct (effect_id, action, key, args) wanted by a valid
 -- run is a version of its (action, key). Several emitters of one version share it.
--- A compensated effect is no version: it never runs again under its ID.
+-- A compensated or ended effect is no version: it never runs again under its ID.
 CREATE VIEW versions AS
 SELECT i.ref AS effect_id,
        i.val ->> 'action' AS action,
@@ -18,6 +18,7 @@ SELECT i.ref AS effect_id,
 FROM valid_intents i
 WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state = 'compensated')
+  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = i.ref)
 GROUP BY i.ref, i.val ->> 'action', i.val ->> 'key', i.val -> 'args';
 
 -- The versions that may take their key, before any gate predicate: the version

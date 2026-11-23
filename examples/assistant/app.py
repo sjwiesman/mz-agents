@@ -3,11 +3,11 @@
 Each user message is an event on the case, and each message is one iteration of
 `ctx.each`: an agent loop that searches the knowledge base and replies. An
 iteration is fixed once it ends, so a new message runs only its own turn, and
-the replies to earlier turns are never re-derived. Replies are effects keyed by
-(conversation, turn), so each is sent once.
+the replies to earlier turns are never re-derived. Replies are committed
+effects keyed by (conversation, turn), so each is sent once and stays sent.
 
-The conversation stays open for new messages until the user says goodbye, or
-for a day.
+The conversation stays live for new messages until the user says goodbye, or
+for a day, then ends with `ctx.end`.
 
 Cases are started from code: `client.start("assistant", conversation_id, {...})`,
 then `client.send("assistant", conversation_id, "message", {"text": ...})`.
@@ -123,14 +123,14 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
             if decision.text is None:
                 raise ValueError("the model chose to reply but wrote no text")
             transcript.append({"role": "assistant", "content": decision.text})
-            ctx.act(send, Message(conversation=conversation, turn=turn.index, text=decision.text))
+            ctx.commit(send, Message(conversation=conversation, turn=turn.index, text=decision.text))
             break
         turn.state = transcript
     # The loop's state holds the conversation. Reading every message instead would cost each run all of it.
     said = [m["content"] for m in turns.state if m["role"] == "user"]
     if not said or said[-1].strip().lower() not in GOODBYES:
-        ctx.keep_open(timedelta(days=1), name="conversation")  # Wait for the next message.
-    return {"turns": len(said)}
+        await ctx.sleep(timedelta(days=1), name="conversation")  # A new message runs its turn instead.
+    return ctx.end({"turns": len(said)})
 
 
 ENDPOINT = Endpoint([wf], actions=[send], tools=[search, decide], code_version="assistant-1")

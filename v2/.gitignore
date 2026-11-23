@@ -1,0 +1,8 @@
+/target/
+/python/.venv/
+/python/*.whl
+/python/mz_agents_v2/*.so
+/python/mz_agents_v2/*.pyd
+/typescript/node_modules/
+/typescript/dist/
+/typescript/*.node

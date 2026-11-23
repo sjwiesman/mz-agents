@@ -7,7 +7,6 @@ from __future__ import annotations
 import itertools
 import threading
 from collections.abc import Iterator
-from datetime import timedelta
 
 import psycopg
 import pytest
@@ -39,28 +38,27 @@ def unship(args: Ship, idempotency_key: str) -> None: ...
 def ship(args: Ship, idempotency_key: str) -> None: ...
 
 
-# Flag 0: nothing. Flag 1: an approved shipment, in a step. Flag 2: a shipment
-# of another order, in the body.
+# Flag 0: nothing. Flag 1: a shipment a step approved. Flag 2: a shipment of
+# another order. The body maintains both shipments.
 wf = Workflow("prop")
 
 
 @wf.step
-async def approved_ship(ctx: Ctx, order: str) -> str:
+async def approve(ctx: Ctx, order: str) -> bool:
     d = await ctx.approval("go", show={"order": order}, material=("order",))
-    if d.outcome != "approved":
-        return "declined"
-    await ctx.act(ship, Ship(order=order))
-    return "shipped"
+    return d.outcome == "approved"
 
 
 @wf.run
 async def body(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(timedelta(days=1))
     n = ctx.get(flags, ctx.key).n
     if n == 1:
-        return await ctx.step(approved_ship, f"{ctx.key}-a")
+        if not await ctx.step(approve, f"{ctx.key}-a"):
+            return "declined"
+        await ctx.maintain(ship, Ship(order=f"{ctx.key}-a"))
+        return "shipped"
     if n == 2:
-        await ctx.act(ship, Ship(order=f"{ctx.key}-b"))
+        await ctx.maintain(ship, Ship(order=f"{ctx.key}-b"))
         return "shipped b"
     return "off"
 

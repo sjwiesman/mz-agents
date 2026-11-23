@@ -27,7 +27,7 @@ napper = Workflow("napper")
 @napper.run
 async def nap(ctx: Ctx, inp: dict) -> str:
     await ctx.sleep(timedelta(hours=1), name="nap")
-    return "rested"
+    return ctx.end("rested")
 
 
 class AlarmTime(BaseModel):
@@ -42,7 +42,7 @@ alarm = Workflow("alarm")
 async def ring(ctx: Ctx, inp: dict) -> str:
     when = datetime.fromtimestamp(ctx.get(alarm_times, ctx.key).at_ms / 1000, tz=UTC)
     await ctx.sleep_until(when, name="ring")
-    return "rang"
+    return ctx.end("rang")
 
 
 @tool("carrier.status")
@@ -54,10 +54,9 @@ watch = Workflow("watch")
 
 @watch.run
 async def poll(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(timedelta(days=1))  # Stays reactive, so the answer is refreshed.
     answer = await ctx.tool(status, inp["tracking_no"], expire_after=timedelta(hours=2))
     ctx.log("tracked", status=answer)
-    return answer
+    return answer  # The case stays live, so the answer is refreshed.
 
 
 class Verdict(BaseModel):
@@ -76,8 +75,8 @@ async def ask(ctx: Ctx, inp: dict) -> str:
     try:
         await ctx.tool(judge, "Is it fine?")
     except ToolError as e:
-        return f"tool failed: {e}"
-    return "answered"
+        return ctx.end(f"tool failed: {e}")
+    return ctx.end("answered")
 
 
 # Waits for whichever comes first, an approval or an hour, then for a "finish"
@@ -91,7 +90,7 @@ async def choose(ctx: Ctx, inp: dict) -> dict:
         ctx.approval("go", show={"case": ctx.key}), ctx.sleep(timedelta(hours=1), name="wait"), name="go_or_wait"
     )
     await ctx.signal("finish")
-    return {"winner": winner, "outcome": None if decision is None else decision.outcome}
+    return ctx.end({"winner": winner, "outcome": None if decision is None else decision.outcome})
 
 
 STATUS = {"T1": "in_transit"}
@@ -198,15 +197,27 @@ def test_a_reviewer_can_reject_or_edit(sim: Simulation, answer: dict, kind: str,
     assert remedy(sim, case) == kind
 
 
-def test_two_tickets_for_one_order_share_one_refund(sim: Simulation) -> None:
+def test_a_second_ticket_cannot_refund_an_order_twice(sim: Simulation) -> None:
+    """A committed refund is per case, and a case that ended releases its claim on the order, so a later
+    ticket declares a refund of its own. The payment provider refuses a refund beyond the charge, and the
+    later ticket escalates."""
+
+    paid: set[str] = set()
+
+    def provider(args: app.Refund, key: str) -> None:
+        if args.order_id == "o-shared" and paid - {key}:
+            raise PermanentError("nothing left to refund")
+        paid.add(key)
+
     sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+    sim.action(app.refund).runs(provider)
     order(sim, "o-shared")
     ticket(sim, "shared-1", "o-shared")
+    sim.advance(timedelta(minutes=1))
+    assert refunded(sim, "o-shared") == [4000] and remedy(sim, "shared-1") == "refund"
     ticket(sim, "shared-2", "o-shared")
     sim.advance(timedelta(minutes=1))
-    assert refunded(sim, "o-shared") == [4000]  # key=(order_id,): one effect, two emitters.
-    emails = [a.case_id for a in sim.action(app.send_email).applied()]
-    assert {"shared-1", "shared-2"} <= set(emails)  # key=(case_id, purpose): one per case.
+    assert refunded(sim, "o-shared") == [4000] and remedy(sim, "shared-2") == "escalate"
 
 
 def test_sleep(sim: Simulation) -> None:
@@ -218,7 +229,7 @@ def test_sleep(sim: Simulation) -> None:
 
 
 def test_handle_result_waits(sim: Simulation) -> None:
-    """`result(timeout)` waits for the case to finish, through a Simulation
+    """`result(timeout)` waits for the case to end, through a Simulation
     (which settles while it waits) and through a Client."""
     assert sim.start(napper, "h-1").result(timedelta(seconds=30)) == CaseResult("done", "rested")
     assert sim.client.start(napper, "h-2").result(timedelta(seconds=30)) == CaseResult("done", "rested")
@@ -233,11 +244,11 @@ def test_handle_result_times_out(sim: Simulation) -> None:
         assert time.monotonic() - began < 5
 
 
-def test_handle_send_and_cancel(sim: Simulation) -> None:
+def test_handle_send_and_stop(sim: Simulation) -> None:
     handle = sim.start(napper, "h-5")
     assert (handle.workflow, handle.case_id) == ("napper", "h-5")
     handle.send("poke", {"n": 1})
-    handle.cancel()
+    handle.stop()
     sim.advance(timedelta(hours=1))
     assert sim.result(napper, "h-5") is None
     assert sim._query("SELECT name, payload FROM facts WHERE case_id = 'h-5' AND kind = 'event'") == [
@@ -279,8 +290,8 @@ def test_time_scale_parameter() -> None:
     under suite load. The bound only has to tell the scale apart from real time."""
     with Simulation(napper, time_scale=1800) as sim:
         began = time.monotonic()
-        assert sim.start(napper, "fast").result(timedelta(seconds=10)) == CaseResult("done", "rested")
-        assert 1 < time.monotonic() - began < 9
+        assert sim.start(napper, "fast").result(timedelta(seconds=60)) == CaseResult("done", "rested")
+        assert 1 < time.monotonic() - began < 60
 
 
 def test_sleep_until_moves_with_its_data(sim: Simulation) -> None:

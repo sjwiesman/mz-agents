@@ -845,7 +845,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             pending_requests=[name for name, _, _ in approvals.get(cell, [])],
             last_rerun_reason="" if run is None else run.reason,
             due=None if is_sealed else due.get(cell),
-            output=sealed.get(cell, output if status == "done" else None),
+            output=sealed.get(cell, output if status in ("done", "live") else None),
             error=error if status == "failed" else None,
             notes=notes,
         )

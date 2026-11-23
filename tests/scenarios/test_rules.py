@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import ChildTimeoutError, Ctx, Workflow, action, view
+from mz_agents.sdk import Ctx, Workflow, action, view
 from tests.scenarios.conftest import simulate
 
 HOUR = timedelta(hours=1)
@@ -64,6 +64,7 @@ rows_g = view("rules.rows_g", key="id", row=Stock)
 rows_h = view("rules.rows_h", key="id", row=Text)
 rows_t = view("rules.rows_t", key="id", row=Level)
 rows_k = view("rules.rows_k", key="id", row=Row)
+rows_p = view("rules.rows_p", key="id", row=Row)
 
 
 @action("rules.release", key=("id",))
@@ -78,7 +79,7 @@ async def hold(args: Order, idempotency_key: str) -> None: ...
 async def mail(args: Order, idempotency_key: str) -> None: ...
 
 
-@action("rules.slow", key=("id",), settle=timedelta(minutes=30))
+@action("rules.slow", key=("id",), settle=timedelta(hours=3))
 async def slow(args: Order, idempotency_key: str) -> None: ...
 
 
@@ -131,7 +132,7 @@ async def graced_body(ctx: Ctx, row: Row) -> str:
     return row.state
 
 
-# Commits an action with a 30 minute settle window while the row is "on".
+# Commits an action with a 3 hour settle window while the row is "on".
 withdrawn = Workflow("rules.withdrawn", cases=rows_c)
 
 
@@ -157,13 +158,13 @@ async def converted_body(ctx: Ctx, row: Row) -> str:
     return "clear"
 
 
-# Maintains a hold that commits an hour after it confirmed.
+# Maintains a hold that commits four hours after it confirmed.
 after = Workflow("rules.after", cases=rows_e)
 
 
 @after.run
 async def after_body(ctx: Ctx, row: Row) -> str:
-    ctx.maintain(hold, Order(id=ctx.key), commit_after=HOUR)
+    ctx.maintain(hold, Order(id=ctx.key), commit_after=4 * HOUR)
     return row.state
 
 
@@ -213,10 +214,10 @@ parent = Workflow("rules.parent", children=[kid])
 
 @parent.run
 async def parent_body(ctx: Ctx, inp: dict) -> str:
-    try:
-        await ctx.child(kid, ctx.key, {}, timeout=timedelta(minutes=10))
-    except ChildTimeoutError:
-        pass
+    """Ends once its row in rules.rows_p says "done", whether or not its child has a result."""
+    await ctx.first(
+        ctx.child(kid, ctx.key, {}), ctx.until(rows_p, ctx.key, lambda r: r.state == "done"), name="child_or_done"
+    )
     return ctx.end("ended")
 
 
@@ -243,7 +244,7 @@ async def stepped_body(ctx: Ctx, inp: dict) -> str:
 
 
 WORKFLOWS = [maintained, graced, withdrawn, converted, after, dips, noted, tiered, kid, parent, stepped]
-VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k]
+VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k, rows_p]
 ACTIONS = [hold, release, mail, slow, po, note, set_tier, unset, edit]
 
 
@@ -356,7 +357,7 @@ def test_a_commit_dropped_inside_its_settle_window_is_withdrawn(sim: Any) -> Non
     sim.settle()
     sim.cases(withdrawn).update("c1", state="off")
     sim.cases(withdrawn).delete("c2")
-    sim.advance(timedelta(hours=1))
+    sim.advance(timedelta(hours=4))
     assert (done(sim, slow, "c1"), done(sim, slow, "c2")) == (0, 0)
 
 
@@ -380,7 +381,7 @@ def test_commit_after_commits_a_maintained_effect_in_time(sim: Any) -> None:
     sim.settle()
     sim.cases(after).delete("e1")
     sim.settle()
-    sim.advance(2 * HOUR)
+    sim.advance(5 * HOUR)
     sim.cases(after).delete("e2")
     sim.settle()
     assert (done(sim, release, "e1"), done(sim, release, "e2")) == (1, 0)
@@ -425,7 +426,8 @@ def test_a_parent_ending_commits_its_childs_maintained_effects(sim: Any) -> None
     sim.settle()
     assert (done(sim, hold, "k1"), done(sim, hold, "k2")) == (1, 1)
     sim.stop(parent, "k2")
-    sim.advance(timedelta(minutes=20))
+    sim.table(rows_p).insert({"id": "k1", "state": "done"})
+    sim.settle()
     assert sim.result(parent, "k1").output == "ended"
     sim.table(rows_k).update("k1", state="off")
     sim.settle()

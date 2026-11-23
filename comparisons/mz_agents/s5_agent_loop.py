@@ -8,7 +8,11 @@ with a `closed` event.
 Each user message is one iteration of `ctx.each`: the agent loop for that
 message, which runs as a sealed scope of the conversation's case. An iteration
 is fixed once it ends, so a new message runs only its own turn, and an order
-that changes later never re-derives a reply already sent.
+that changes later never re-derives a reply already sent. Each reply is
+committed: once sent, it is a fact.
+
+The conversation ends on a `closed` event, or after `IDLE` without a new
+message: each reply starts a timer of its own.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from comparisons.mz_agents.s1_refund import Email, orders, send_mail
 from mz_agents.sdk import Ctx, Retry, Workflow, tool
 
 MAX_TURNS = 8
-IDLE = timedelta(days=30)  # How long a conversation without a `closed` event stays open.
+IDLE = timedelta(days=30)  # How long a conversation without a new message or a `closed` event stays live.
 FALLBACK = "Sorry, I could not work that out. A person will follow up."
 SYSTEM = ChatMessage(
     role="user",
@@ -73,7 +77,7 @@ async def converse(ctx: Ctx, c: Conversation) -> int:
     async for turn in turns:
         history = [*turn.state, ChatMessage(role="user", content=turn.item["text"])]
         reply = await agent(ctx, c.customer_id, history)
-        ctx.act(
+        ctx.commit(
             send_mail,
             Email(
                 ref=conversation,
@@ -84,6 +88,7 @@ async def converse(ctx: Ctx, c: Conversation) -> int:
             ),
         )
         turn.state = [*history, ChatMessage(role="assistant", content=reply)]
+    replies = len(turns.state) // 2
     if not ctx.events("closed"):
-        ctx.keep_open(IDLE)  # Stay open for the next message.
-    return len(turns.state) // 2
+        await ctx.sleep(IDLE, name=f"idle:{replies}")  # A new message runs the next turn instead.
+    return ctx.end(replies)

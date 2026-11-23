@@ -38,10 +38,10 @@ jobs = Workflow("restart_jobs")
 @jobs.run
 async def run_job(ctx: Ctx, inp: dict) -> str:
     try:
-        await ctx.act(pay if inp["idempotent"] else mail, Job(id=ctx.key))
+        await ctx.commit(pay if inp["idempotent"] else mail, Job(id=ctx.key))
     except EffectError as e:
-        return e.state
-    return "confirmed"
+        return ctx.end(e.state)
+    return ctx.end("confirmed")
 
 
 class Stall:

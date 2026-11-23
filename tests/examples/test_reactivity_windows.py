@@ -81,11 +81,11 @@ def test_i6_reverts_inside_the_settle_window_of_the_reversal(slow: Simulation) -
 
 def test_w5_delivered_then_corrected_before_the_mail_is_sent(slow: Simulation) -> None:
     """`delivered` is corrected to `in_transit` inside the survey's settle
-    window. The body returned on `delivered` and did not call `keep_open`, so
-    the outcome turns on whether the engine sealed the case before the
-    correction. Sealed: the case has ended and the survey is sent. Not yet
-    sealed: the run is invalid, the body re-runs and waits, and the survey is
-    withdrawn. Both were observed."""
+    window. The body returned `ctx.end` on `delivered`, so the outcome turns
+    on whether the engine sealed the case before the correction. Sealed: the
+    case has ended and the survey is sent. Not yet sealed: the run is
+    invalid, the body re-runs and waits, and the survey is withdrawn. Both
+    were observed."""
     slow.start(s3.wf, "t-w5", reship_case("w5"))
     slow.table(s3.shipments).insert({"tracking_no": "TRK-o-w5", "status": "in_transit"})
     wait_for(lambda: len(slow.action(s3.reship).applied()) > 0)

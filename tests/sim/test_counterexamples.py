@@ -1,9 +1,8 @@
 """The kernel review's counterexamples T1 to T7.
 
 Each test asserts the behavior the kernel should have. The review described
-each one. A body
-that must stay reactive after it returns, as the review's never-finishing
-steps did, calls `ctx.keep_open`.
+each one. A body that returns without `ctx.end` stays reactive, as the
+review's never-finishing steps did.
 
 One Simulation serves the module, and each test uses its own workflows and case
 IDs.
@@ -17,13 +16,12 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Action, Ctx, EffectError, Idempotent, Revisit, Workflow, action, tool, view
+from mz_agents.sdk import Action, Ctx, EffectError, Idempotent, Workflow, action, tool, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 
 IDEMPOTENT = Idempotent(ttl=timedelta(hours=1))
-OPEN = timedelta(days=1)
 
 
 class Shipment(BaseModel):
@@ -70,29 +68,24 @@ und_flags = view("k.und", key="id", row=Decision)
 VIEWS = [decisions, dl_flags, chain, pin, par_flags, amounts, und_flags]
 
 
-@action("wh.ship", key=("order_id",), idempotency=IDEMPOTENT)
-def ship(args: Shipment, idempotency_key: str) -> None: ...
-
-
 @action("wh.recall", key=("order_id",), idempotency=IDEMPOTENT)
 def recall(args: Shipment, idempotency_key: str) -> None: ...
 
 
-@action("pay.out", key=("order_id",), idempotency=IDEMPOTENT)
-def pay(args: Pay, idempotency_key: str) -> None: ...
+@action("wh.ship", key=("order_id",), idempotency=IDEMPOTENT, undo=recall)
+def ship(args: Shipment, idempotency_key: str) -> None: ...
 
 
 @action("pay.reverse", key=("order_id",), idempotency=IDEMPOTENT)
 def unpay(args: Pay, idempotency_key: str) -> None: ...
 
 
+@action("pay.out", key=("order_id",), idempotency=IDEMPOTENT, undo=unpay)
+def pay(args: Pay, idempotency_key: str) -> None: ...
+
+
 @tool("dl.ask")
 async def question(text: str) -> str: ...
-
-
-async def recall_all(ctx: Ctx, change: Revisit) -> None:
-    for e in change.effects:
-        ctx.act(recall, Shipment(order_id=e.args.order_id), compensates=e.effect_id)
 
 
 # T1: a decision flips to ship, away, and back.
@@ -101,31 +94,24 @@ flip = Workflow("flip")
 
 @flip.run
 async def decide(ctx: Ctx, inp: dict) -> dict:
-    ctx.keep_open(OPEN)
     d = ctx.read(decisions, ctx.key)
     if d is None or not d.ship:
         return {"shipped": False}
     try:
-        await ctx.act(ship, Shipment(order_id=ctx.key))
+        await ctx.maintain(ship, Shipment(order_id=ctx.key))
     except EffectError as e:
         return {"shipped": False, "error": type(e).__name__}
     return {"shipped": True}
 
 
-flip.revisit(recall_all)
-
-
-# T2: a case from a relation finishes, then its row is deleted.
+# T2: a case from a relation ends, then its row is deleted.
 fin = Workflow("fin", cases=fin_cases)
 
 
 @fin.run
 async def fulfil(ctx: Ctx, row: Sku) -> str:
-    await ctx.act(ship, Shipment(order_id=ctx.key))
-    return "shipped"
-
-
-fin.revisit(recall_all)
+    await ctx.maintain(ship, Shipment(order_id=ctx.key))
+    return ctx.end("shipped")
 
 
 # T3: a run that suspends before reaching a sleep, between two that reach it.
@@ -138,7 +124,7 @@ async def waiter(ctx: Ctx, inp: dict) -> str:
     if f is not None and f.n > 0:
         await ctx.tool(question, f"question {f.n}")
     await ctx.sleep(timedelta(hours=10), name="deadline")
-    return "woke"
+    return ctx.end("woke")
 
 
 # T4: a cold chain of data-dependent reads longer than 3 transactions of 8 rounds.
@@ -150,16 +136,16 @@ async def walk(ctx: Ctx, inp: dict) -> str:
     k = "0"
     for _ in range(30):
         k = ctx.get(chain, k).nxt
-    return k
+    return ctx.end(k)
 
 
-# T5: a parent passes a child new input after the child finished.
+# T5: a parent passes a child new input after the child ended.
 echo = Workflow("echo")
 
 
 @echo.run
 async def say(ctx: Ctx, inp: dict) -> dict:
-    return inp
+    return ctx.end(inp)
 
 
 parent = Workflow("parent", children=[echo])
@@ -167,7 +153,6 @@ parent = Workflow("parent", children=[echo])
 
 @parent.run
 async def ask(ctx: Ctx, inp: dict) -> dict:
-    ctx.keep_open(OPEN)
     v = ctx.get(pin, ctx.key).v
     got = await ctx.child(echo, ctx.key, {"v": v})
     return {"passed": v, "got": got["v"]}
@@ -179,18 +164,15 @@ kid = Workflow("kid")
 
 @kid.run
 async def work(ctx: Ctx, inp: dict) -> str:
-    await ctx.act(ship, Shipment(order_id=ctx.key))
-    return "ok"
+    await ctx.maintain(ship, Shipment(order_id=ctx.key))
+    return ctx.end("ok")
 
-
-kid.revisit(recall_all)
 
 par = Workflow("par", children=[kid])
 
 
 @par.run
 async def lead(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(OPEN)
     f = ctx.read(par_flags, ctx.key)
     if f is not None and f.n > 0:
         await ctx.approval("go", show={"n": f.n})
@@ -203,19 +185,12 @@ amt = Workflow("amt")
 
 @amt.run
 async def settle(ctx: Ctx, inp: dict) -> dict:
-    ctx.keep_open(OPEN)
     a = ctx.get(amounts, ctx.key).amount
     try:
-        await ctx.act(pay, Pay(order_id=ctx.key, amount=a))
+        await ctx.maintain(pay, Pay(order_id=ctx.key, amount=a))
     except EffectError as e:
         return {"paid": None, "error": type(e).__name__}
     return {"paid": a}
-
-
-@amt.revisit
-async def reverse(ctx: Ctx, change: Revisit) -> None:
-    for e in change.effects:
-        ctx.act(unpay, Pay(order_id=e.args.order_id, amount=e.args.amount), compensates=e.effect_id)
 
 
 # A shipment whose recall fails for good.
@@ -224,13 +199,9 @@ und = Workflow("und")
 
 @und.run
 async def und_decide(ctx: Ctx, inp: dict) -> bool:
-    ctx.keep_open(OPEN)
     if ctx.get(und_flags, ctx.key).ship:
-        await ctx.act(ship, Shipment(order_id=ctx.key))
+        await ctx.maintain(ship, Shipment(order_id=ctx.key))
     return True
-
-
-und.revisit(recall_all)
 
 
 @pytest.fixture(scope="module")
@@ -283,7 +254,7 @@ def test_t1_redeclared_after_recall(sim: Simulation) -> None:
 
 
 def test_t2_row_delete_after_finish(sim: Simulation) -> None:
-    """A finished case keeps its effects when its source row goes away."""
+    """An ended case keeps its effects when its source row goes away."""
     sim.cases(fin).insert({"order_id": "f1", "sku": "x"})
     sim.settle()
     assert sim.result(fin, "f1").status == "done"
@@ -310,7 +281,7 @@ def test_t3_deadline_fixed(sim: Simulation) -> None:
 
 
 def test_t5_child_input_mismatch(sim: Simulation) -> None:
-    """A parent that passes a finished child different input fails, rather than
+    """A parent that passes an ended child different input fails, rather than
     receiving the result for the old input."""
     sim.table(pin).insert({"id": "p1", "v": 1})
     sim.start(parent, "p1", {})

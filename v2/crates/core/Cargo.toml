@@ -1,0 +1,13 @@
+[package]
+name = "mz-agents-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2 = "0.10"
+ryu-js = "1"
+bigdecimal = "0.4"
+indexmap = { version = "2", features = ["serde"] }

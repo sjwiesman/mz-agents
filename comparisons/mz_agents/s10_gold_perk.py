@@ -1,12 +1,13 @@
 """S10. Expedited shipping for as long as the customer is gold.
 
-A case per customer, started from code, kept open for the membership year.
-The body reads `customers.tier`. A gold customer's run declares the grant. A
+A case per customer, started from code. The body reads `customers.tier`, and
+the perk is a picture of it, so a gold customer's run maintains the grant. A
 run that returns without it withdraws it: a grant not yet sent is dropped, and
 a confirmed one is revoked by the undo the action declares.
 
-A customer who returns to gold declares the grant again, and the engine
-grants it again under the effect's next issue.
+A customer who returns to gold maintains the grant again, and the engine
+grants it again under the effect's next issue. The case stays live for as long
+as the customer is a member: `client.stop` ends it and revokes the grant.
 """
 
 from __future__ import annotations
@@ -19,8 +20,6 @@ from pydantic import BaseModel
 from comparisons.common.services import perks
 from comparisons.mz_agents.s1_refund import DAY
 from mz_agents.sdk import Ctx, Idempotent, Retry, Workflow, action, view
-
-MEMBERSHIP = timedelta(days=365)
 
 
 class Customer(BaseModel):
@@ -56,8 +55,7 @@ wf = Workflow("s10_gold_perk")
 
 @wf.run
 async def track(ctx: Ctx, customer_id: str) -> str:
-    ctx.keep_open(MEMBERSHIP)
     if ctx.get(customers, customer_id).tier != "gold":
         return "standard"
-    await ctx.act(grant, Perk(customer_id=customer_id))
+    await ctx.maintain(grant, Perk(customer_id=customer_id))
     return "gold"

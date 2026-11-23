@@ -82,13 +82,20 @@ CREATE TABLE IF NOT EXISTS facts (
 -- The stays of the rows of case relations, one row per event, written by the
 -- runtime from `stay_changes`: `arrive` when a row enters its relation (stay
 -- n, numbered from 0 per row), `leave` when it leaves, `back` when it returns
--- before its workflow's grace has passed.
+-- before its workflow's grace has passed, `depart` once the grace passed.
 CREATE TABLE IF NOT EXISTS stays (
     workflow text,
     row_key  text,
     n        int,
-    event    text,              -- arrive | leave | back
+    event    text,              -- arrive | leave | back | depart
     at       mz_timestamp
+);
+
+-- Maintained effects committed once their commit time passed, written by the
+-- runtime from `commit_due`.
+CREATE TABLE IF NOT EXISTS commitments (
+    effect_id text,
+    at        mz_timestamp
 );
 
 -- States: admitted | released | attempting | confirmed | failed | unknown |

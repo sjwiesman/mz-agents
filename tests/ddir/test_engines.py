@@ -29,7 +29,7 @@ napper = Workflow("napper")
 @napper.run
 async def nap(ctx: Ctx, inp: dict) -> str:
     await ctx.sleep(timedelta(hours=1), name="nap")
-    return "rested"
+    return ctx.end("rested")
 
 
 class Verdict(BaseModel):
@@ -48,8 +48,8 @@ async def ask(ctx: Ctx, inp: dict) -> str:
     try:
         await ctx.tool(judge, "Is it fine?")
     except ToolError as e:
-        return f"tool failed: {e}"
-    return "answered"
+        return ctx.end(f"tool failed: {e}")
+    return ctx.end("answered")
 
 
 STATUS = {"T1": "in_transit"}
@@ -64,7 +64,6 @@ watch = Workflow("watch")
 
 @watch.run
 async def poll(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(timedelta(days=1))  # Stays reactive, so the answer is refreshed.
     return await ctx.tool(status, inp["tracking_no"], expire_after=timedelta(hours=2))
 
 
@@ -81,7 +80,7 @@ errand = Workflow("errand")
 
 @errand.run
 def run_errand(ctx: Ctx, inp: dict) -> str:
-    ctx.act(post, Errand(id=ctx.key))
+    ctx.commit(post, Errand(id=ctx.key))
     return "posted"
 
 
@@ -107,7 +106,7 @@ booker = Workflow("booker")
 async def book_slot(ctx: Ctx, inp: dict) -> str:
     """Every case books one shared slot under its own name: one key, a version per case."""
     w = ctx.get(wants, ctx.key)
-    await ctx.act(book, Booking(id=w.slot, who=w.who))
+    await ctx.commit(book, Booking(id=w.slot, who=w.who))
     return w.who
 
 
@@ -250,15 +249,27 @@ def test_a_large_refund_waits_for_a_fraud_review_child(sim: Any) -> None:
     assert refunded(sim, "o-big") == [150000]
 
 
-def test_two_tickets_for_one_order_share_one_refund(sim: Any) -> None:
+def test_a_second_ticket_cannot_refund_an_order_twice(sim: Any) -> None:
+    """A committed refund is per case, and a case that ended releases its claim on the order, so a later
+    ticket declares a refund of its own. The payment provider refuses a refund beyond the charge, and the
+    later ticket escalates."""
+
+    paid: set[str] = set()
+
+    def provider(args: app.Refund, key: str) -> None:
+        if args.order_id == "o-shared" and paid - {key}:
+            raise PermanentError("nothing left to refund")
+        paid.add(key)
+
     sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+    sim.action(app.refund).runs(provider)
     order(sim, "o-shared")
     ticket(sim, "shared-1", "o-shared")
+    sim.advance(timedelta(minutes=1))
+    assert refunded(sim, "o-shared") == [4000] and remedy(sim, "shared-1") == "refund"
     ticket(sim, "shared-2", "o-shared")
     sim.advance(timedelta(minutes=1))
-    assert refunded(sim, "o-shared") == [4000]
-    emails = [a.case_id for a in sim.action(app.send_email).applied()]
-    assert {"shared-1", "shared-2"} <= set(emails)
+    assert refunded(sim, "o-shared") == [4000] and remedy(sim, "shared-2") == "escalate"
 
 
 def test_a_step_waiting_on_a_row_reruns_when_it_appears(sim: Any) -> None:
@@ -290,10 +301,10 @@ def test_a_tool_failure_reaches_the_body(sim: Any) -> None:
     assert out.startswith("tool failed:") and "timed out" in out
 
 
-def test_cancel_withdraws_an_effect_before_admission(sim: Any) -> None:
+def test_stop_withdraws_an_effect_before_admission(sim: Any) -> None:
     sim.start(errand, "e-1")
     sim.settle()
-    sim.cancel(errand, "e-1")
+    sim.stop(errand, "e-1")
     sim.advance(timedelta(hours=1))
     assert [a for a in sim.action(post).calls() if a.id == "e-1"] == []
 
@@ -304,7 +315,7 @@ def test_an_effect_waits_for_its_settle_window(sim: Any) -> None:
     assert [a for a in sim.action(post).calls() if a.id == "e-2"] == []
     sim.advance(timedelta(hours=1))
     assert [a.id for a in sim.action(post).applied() if a.id == "e-2"] == ["e-2"]
-    assert sim.result(errand, "e-2") == CaseResult("done", "posted")
+    assert sim.outcome(errand, "e-2") == "posted" and sim.result(errand, "e-2") is None
 
 
 def test_versions_of_one_key_conflict_and_none_is_admitted(sim: Any) -> None:

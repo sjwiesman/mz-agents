@@ -1,6 +1,6 @@
 {
   "kind": "invoke",
-  "description": "The reply answer landed; round 1 asked for the outcome key. The email is declared and the body waits on its outcome. The runtime sets ready_at = read_at + 2s.",
+  "description": "The reply answer landed; round 1 asked for the outcome keys. The email is committed, under an ID scoped to the case and its business key, and the body waits on its outcome. ctx.commit also reads the outcome of the args' maintained effect, which it would convert. The runtime sets ready_at = read_at + 2s.",
   "request": {
     "protocol": 1,
     "invocation_id": "99ab1d64-5c5e-51a4-bc86-f00e5ae29ff8",
@@ -44,7 +44,7 @@
         }
       },
       "absent": [
-        "outcome:5b0004c661838bec282d7e9f21221fcf"
+        "outcome:311d6367bee7773ed2428fab78145e4a"
       ]
     }
   },
@@ -89,12 +89,12 @@
         "key": "result:547a398acf9afcdc06d17188cc10a395"
       },
       {
-        "key": "outcome:5b0004c661838bec282d7e9f21221fcf"
+        "key": "outcome:311d6367bee7773ed2428fab78145e4a"
       }
     ],
     "effects": [
       {
-        "effect_id": "5b0004c661838bec282d7e9f21221fcf",
+        "effect_id": "311d6367bee7773ed2428fab78145e4a",
         "action": "email.send",
         "key": "[\"case-3\",\"resolution\"]",
         "args": {
@@ -102,7 +102,8 @@
           "purpose": "resolution",
           "customer_id": "cust-9",
           "body": "We can't issue a refund while a chargeback is open with your bank."
-        }
+        },
+        "mode": "commit"
       }
     ],
     "logs": [
@@ -114,7 +115,7 @@
       }
     ],
     "suspended_on": [
-      "outcome:5b0004c661838bec282d7e9f21221fcf"
+      "outcome:311d6367bee7773ed2428fab78145e4a"
     ]
   }
 }

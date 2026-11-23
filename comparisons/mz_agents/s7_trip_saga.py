@@ -1,19 +1,24 @@
 """S7. Book flight, hotel and car in order, and unwind on a permanent failure.
 
-Each booking action declares its cancellation as `undo=`. The body books one at
-a time, awaiting each for its reference. On a failure, `ctx.undo()` cancels
-every booking this case made, newest first, one at a time, and the body mails
-the traveller.
+Each booking action declares its cancellation as `undo=`. A booking can be
+cancelled until the trip departs, so the body maintains each one, in order,
+awaiting each for its reference. On a failure, `ctx.undo()` cancels every
+booking this case made, newest first, one at a time, and the body mails the
+traveller and ends the case.
 
 A cancelled booking is `compensated`, and awaiting it raises EffectUndoneError,
 an EffectFailedError. So every later run reaches `ctx.undo()` again and finds
 nothing left to undo.
+
+Once everything is booked, the body mails the itinerary and sleeps until
+departure. Until then `client.stop` cancels every booking, newest first. At
+departure it returns `ctx.end(refs)`, which commits the bookings.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from pydantic import BaseModel
 
@@ -25,6 +30,7 @@ from mz_agents.sdk import Action, Ctx, EffectFailedError, Idempotent, Retry, Wor
 class Trip(BaseModel):
     trip_id: str
     traveller_id: str
+    departs_at: datetime
 
 
 class Booking(BaseModel):
@@ -78,10 +84,10 @@ async def trip(ctx: Ctx, t: Trip) -> dict[str, str] | None:
     refs: dict[str, str] = {}
     try:
         for kind, book in BOOK.items():
-            refs[kind] = await ctx.act(book, Booking(trip_id=t.trip_id))
+            refs[kind] = await ctx.maintain(book, Booking(trip_id=t.trip_id))
     except EffectFailedError:
         await ctx.undo()  # A cancellation that fails raises here, and the case waits for an operator.
-        ctx.act(
+        ctx.commit(
             send_mail,
             Email(
                 ref=t.trip_id,
@@ -91,9 +97,9 @@ async def trip(ctx: Ctx, t: Trip) -> dict[str, str] | None:
                 body="One of the bookings failed.",
             ),
         )
-        return None
+        return ctx.end(None)
     itinerary = ", ".join(f"{kind} {ref}" for kind, ref in refs.items())
-    ctx.act(
+    ctx.commit(
         send_mail,
         Email(
             ref=t.trip_id,
@@ -103,4 +109,5 @@ async def trip(ctx: Ctx, t: Trip) -> dict[str, str] | None:
             body=itinerary,
         ),
     )
-    return refs
+    await ctx.sleep_until(t.departs_at, name="departure")
+    return ctx.end(refs)

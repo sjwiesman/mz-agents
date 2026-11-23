@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
 
 import pytest
 
@@ -14,13 +13,12 @@ pytestmark = pytest.mark.usefixtures("mz")
 
 
 def flip(version: str) -> Endpoint:
-    """Each case returns the version that ran it, and stays open, so a rollout
+    """Each case returns the version that ran it and stays live, so a rollout
     re-runs it on the version it is assigned."""
     wf = Workflow("flip")
 
     @wf.run
     def run(ctx: Ctx, inp: dict) -> dict:
-        ctx.keep_open(timedelta(days=1))
         return {"version": version}
 
     return Endpoint([wf], code_version=version)

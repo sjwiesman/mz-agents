@@ -47,7 +47,7 @@ async def run_chain(ctx: Ctx, inp: dict) -> dict:
     except ToolError as e:
         again = f"failed: {e}"
     reply = await ctx.tool(say, f"say {again}")
-    return {"found": found, "again": again, "reply": reply}
+    return ctx.end({"found": found, "again": again, "reply": reply})
 
 
 def answer(q: str) -> str:

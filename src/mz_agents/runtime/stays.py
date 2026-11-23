@@ -1,9 +1,14 @@
-"""Recording the stays of the rows of case relations.
+"""Recording what time decides: the stays of the rows of case relations, and commit times.
 
 `stay_changes` names the event each row's stay needs next: a row with no open stay arrives as its next
-stay, an open stay whose row is gone leaves, and a stay that left and whose row is back within its
-workflow's grace comes back. The writer inserts that event into `stays`, which takes the row out of
-`stay_changes`. Writing one event twice is harmless: the views read each stay's newest event.
+stay, an open stay whose row is gone leaves, a stay that left departs once its workflow's grace has
+passed, and one whose row is back before that comes back. The writer inserts that event into `stays`,
+which takes the row out of `stay_changes`. Writing one event twice is harmless: the views read each
+stay's newest event.
+
+`commit_due` names the maintained effects whose commit time has passed, and the writer records each in
+`commitments`. The views that decide read these tables, not the clock, so maintenance can write
+through them.
 """
 
 from __future__ import annotations
@@ -30,3 +35,19 @@ class StayWriter:
                 [workflow, row_key, n, event, str(at)],
             )
         log.debug("%s/%s stay %d: %s", workflow, row_key, n, event)
+
+
+class CommitWriter:
+    """Writes one `commit_due` row `(effect_id,)` into `commitments`."""
+
+    def __init__(self, pool: Pool) -> None:
+        self.pool = pool
+
+    async def handle(self, row: tuple) -> None:
+        (effect_id,) = row
+        async with self.pool.connection() as conn:
+            at = await logical_now(conn)
+            await conn.execute(
+                "INSERT INTO commitments (effect_id, at) VALUES (%s, %s::text::mz_timestamp)", [effect_id, str(at)]
+            )
+        log.debug("effect %s committed", effect_id)

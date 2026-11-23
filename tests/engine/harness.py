@@ -251,8 +251,8 @@ _SMS = {
 
 
 def manifest(extra: bool = False) -> Manifest:
-    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a revisit
-    handler, and a budgeted action. `extra` adds a column and a workflow."""
+    """The blender fixture manifest plus a child-only workflow, a code-started workflow, and a budgeted
+    action. `extra` adds a column and a workflow."""
     doc = json.loads((FIXTURES / "00-manifest.json").read_text())["response"]
     doc["actions"].append(_SMS)
     wf = doc["workflows"][0]
@@ -261,7 +261,6 @@ def manifest(extra: bool = False) -> Manifest:
     doc["workflows"] += [
         {"name": "fraud_review"},
         {"name": "price_check", "uses": {"actions": ["email.send"]}},
-        {"name": "revisit:price_check", "revisit": {"workflow": "price_check"}},
     ]
     if extra:
         doc["views"][0]["columns"].append("shipping_address")
@@ -270,7 +269,17 @@ def manifest(extra: bool = False) -> Manifest:
 
 
 def ticket(e: Engine, case: str, order: str, body: str = "broken") -> None:
+    """Inserts a ticket row and records its first stay, as the runtime's stay writer does."""
     e.execute("INSERT INTO support.open_tickets VALUES (%s, %s, 'cust-9', 'email', %s)", [case, order, body])
+    stay(e, case, 0, "arrive")
+
+
+def stay(e: Engine, row: str, n: int, event: str, workflow: str = "order_exception") -> None:
+    """Records one stay event (arrive, leave or back) of `row`, as the runtime's stay writer does."""
+    e.execute(
+        "INSERT INTO stays (workflow, row_key, n, event, at) VALUES (%s, %s, %s, %s, now())",
+        [workflow, row, n, event],
+    )
 
 
 def payment(e: Engine, order: str, refunded: int = 0, chargeback: bool = False) -> None:

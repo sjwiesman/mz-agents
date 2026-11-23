@@ -1,0 +1,15 @@
+{
+  "name": "@mz-agents/sdk-v2",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "files": ["dist/src", "core.node"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test dist/tests/*.test.js"
+  },
+  "engines": {"node": ">=22"},
+  "dependencies": {"lossless-json": "^4.3.0"},
+  "devDependencies": {"typescript": "^5.9.0", "@types/node": "^22"}
+}

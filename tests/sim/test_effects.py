@@ -2,7 +2,8 @@
 are classified, budgets, checks, settle windows and conflicts.
 
 One Simulation serves the module. Each test uses its own case IDs, and the
-action bodies look up per-ID behavior in OUTCOMES.
+action bodies look up per-ID behavior in OUTCOMES. The bodies commit their
+effect and stay live, and a test reads what a case decided as its outcome.
 """
 
 from __future__ import annotations
@@ -122,7 +123,7 @@ reships = Workflow("reships")
 
 @reships.run
 async def resend(ctx: Ctx, inp: dict) -> str:
-    return await ctx.act(reship, Reship(order_id=ctx.key))
+    return await ctx.commit(reship, Reship(order_id=ctx.key))
 
 
 @action(
@@ -155,7 +156,7 @@ async def go(ctx: Ctx, job: Job) -> object:
         SEEN.append(row.balance)
     key = SHARED.get(job.mode, ctx.key)
     try:
-        await ctx.act(ACTIONS[job.mode], Args(id=key, amount=job.amount))
+        await ctx.commit(ACTIONS[job.mode], Args(id=key, amount=job.amount))
     except EffectError as e:
         return e.state
     return "confirmed"
@@ -201,8 +202,7 @@ def calls(sim: Simulation, a: object, case: str) -> list[str]:
 
 
 def output(sim: Simulation, case: str) -> object:
-    res = sim.result(wf, case)
-    return None if res is None else res.output
+    return sim.outcome(wf, case)
 
 
 @pytest.mark.parametrize(
@@ -252,11 +252,11 @@ def test_act_transport_faults_are_unknown(
     assert output(sim, case) == final
 
 
-def test_act_returns_result(sim: Simulation) -> None:
-    """`await ctx.act(...)` returns what the action body returned."""
+def test_commit_returns_result(sim: Simulation) -> None:
+    """`await ctx.commit(...)` returns what the action body returned."""
     sim.start(reships, "c1", {})
     sim.settle()
-    assert sim.result(reships, "c1").output == "TRK-1"
+    assert sim.outcome(reships, "c1") == "TRK-1"
 
 
 def test_result_survives_lost_act_response(sim: Simulation) -> None:
@@ -264,7 +264,7 @@ def test_result_survives_lost_act_response(sim: Simulation) -> None:
     sim.fail_requests("/act", status=503, after_running=True)
     sim.start(reships, "c2", {})
     sim.settle()
-    assert sim.result(reships, "c2").output == "TRK-1"
+    assert sim.outcome(reships, "c2") == "TRK-1"
     assert len([a for a in sim.action(reship).calls() if a.order_id == "c2"]) == 2
 
 
@@ -275,7 +275,7 @@ def test_endpoint_refusals_park_until_restart(sim: Simulation, path: str, mode: 
     sim.fail_requests(path, status=401)
     start(sim, case, mode)
     sim.settle()
-    assert sim.result(wf, case) is None
+    assert sim.outcome(wf, case) is None
     if mode == "idem":
         assert calls(sim, idem, case) == []
 
@@ -460,8 +460,8 @@ def twin_act(args: Args, idempotency_key: str) -> None: ...
 
 @twin.run
 async def twin_go(ctx: Ctx, inp: dict) -> str:
-    await ctx.act(twin_act, Args(id=ctx.key))
-    return "ok"
+    await ctx.commit(twin_act, Args(id=ctx.key))
+    return ctx.end("ok")
 
 
 def test_two_runtimes_admit_once(mz: str) -> None:

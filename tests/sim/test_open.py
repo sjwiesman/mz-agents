@@ -1,5 +1,6 @@
-"""Waiting with deadlines through the real engine and runtime: `ctx.keep_open`,
-`ctx.until`, `ctx.signal` and tool timeouts.
+"""Live cases and waiting with deadlines through the real engine and runtime:
+a body that returns without `ctx.end`, `ctx.until`, `ctx.signal` and tool
+timeouts.
 
 The module's Simulation compresses time 1800-fold, so one hour takes two
 seconds.
@@ -43,11 +44,19 @@ pays = view("open.pays", key="id", row=Pay)
 flags = view("open.flags", key="id", row=Flag)
 
 
-@action("open.refund", key=("order",))
+@action("open.unrefund", key=("order",))
+async def unrefund(args: Refund, idempotency_key: str) -> None: ...
+
+
+@action("open.refund", key=("order",), undo=unrefund)
 async def refund(args: Refund, idempotency_key: str) -> str: ...
 
 
-@action("open.mark", key=("id",))
+@action("open.unmark", key=("id",))
+async def unmark(args: Mark, idempotency_key: str) -> None: ...
+
+
+@action("open.mark", key=("id",), undo=unmark)
 async def mark(args: Mark, idempotency_key: str) -> None: ...
 
 
@@ -55,8 +64,8 @@ async def mark(args: Mark, idempotency_key: str) -> None: ...
 async def lookup(q: str) -> str: ...
 
 
-# The chargeback shape: the case stays open for 120 days, and a chargeback
-# opened after the refund makes a completed run withdraw it.
+# The chargeback shape: the case stays live, and a chargeback opened after the
+# refund makes a completed run withdraw it.
 chargeback = Workflow("chargeback")
 
 
@@ -67,11 +76,10 @@ async def choose(ctx: Ctx, order: str) -> int:
 
 @chargeback.run
 async def chargeback_body(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(timedelta(days=120))
     if ctx.get(pays, inp["order"]).open_chargeback:
         return "chargeback"
     cents = await ctx.step(choose, inp["order"])
-    await ctx.act(refund, Refund(order=inp["order"], cents=cents))
+    await ctx.maintain(refund, Refund(order=inp["order"], cents=cents))
     return "refunded"
 
 
@@ -80,8 +88,9 @@ watcher = Workflow("watcher")
 
 @watcher.run
 async def watcher_body(ctx: Ctx, inp: dict) -> int:
-    ctx.keep_open(HOUR)
-    return ctx.get(flags, inp["flag"]).n
+    n = ctx.get(flags, inp["flag"]).n
+    await ctx.sleep(HOUR, name="watch")
+    return ctx.end(n)
 
 
 # Marks while the flag is 1, and raises while it is 2.
@@ -90,11 +99,10 @@ raiser = Workflow("raiser")
 
 @raiser.run
 async def raiser_body(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(timedelta(days=1))
     n = ctx.get(flags, inp["flag"]).n
     if n == 2:
         raise ValueError("cannot decide")
-    await ctx.act(mark, Mark(id=inp["flag"]))
+    await ctx.maintain(mark, Mark(id=inp["flag"]))
     return "marked"
 
 
@@ -104,7 +112,7 @@ waiter = Workflow("waiter")
 @waiter.run
 async def waiter_body(ctx: Ctx, inp: dict) -> int | None:
     row = await ctx.until(flags, inp["flag"], lambda r: r.n > 5, timeout=HOUR)
-    return None if row is None else row.n
+    return ctx.end(None if row is None else row.n)
 
 
 listener = Workflow("listener")
@@ -113,9 +121,9 @@ listener = Workflow("listener")
 @listener.run
 async def listener_body(ctx: Ctx, inp: dict) -> str:
     try:
-        return await ctx.signal("go", timeout=HOUR)
+        return ctx.end(await ctx.signal("go", timeout=HOUR))
     except SignalTimeoutError:
-        return "timed out"
+        return ctx.end("timed out")
 
 
 asker = Workflow("asker")
@@ -124,9 +132,9 @@ asker = Workflow("asker")
 @asker.run
 async def asker_body(ctx: Ctx, inp: dict) -> str:
     try:
-        return await ctx.tool(lookup, inp["q"], timeout=HOUR)
+        return ctx.end(await ctx.tool(lookup, inp["q"], timeout=HOUR))
     except ToolTimeoutError:
-        return "timed out"
+        return ctx.end("timed out")
 
 
 WORKFLOWS = [chargeback, watcher, raiser, waiter, listener, asker]
@@ -134,7 +142,9 @@ WORKFLOWS = [chargeback, watcher, raiser, waiter, listener, asker]
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(*WORKFLOWS, actions=[refund, mark], tools=[lookup], views=[pays, flags], time_scale=1800) as s:
+    with Simulation(
+        *WORKFLOWS, actions=[refund, unrefund, mark, unmark], tools=[lookup], views=[pays, flags], time_scale=1800
+    ) as s:
         s.action(refund).runs(lambda args, key: f"RF-{args.order}")
         yield s
 
@@ -148,37 +158,38 @@ def orphaned(sim: Simulation, action: str) -> list[str]:
     return [r[0] for r in sim._query("SELECT effect_id FROM orphans WHERE action = %s", [action])]
 
 
-def test_keep_open_withdraws_after_return(sim: Simulation) -> None:
+def test_live_case_undoes_after_return(sim: Simulation) -> None:
     sim.table(pays).insert({"id": "o1", "open_chargeback": False})
     sim.start(chargeback, "k1", {"order": "o1"})
     sim.settle()
     assert [r.order for r in sim.action(refund).applied()] == ["o1"]
     assert latest_output(sim, "chargeback", "k1") == ("done", "refunded")
-    assert sim.result(chargeback, "k1") is None  # Kept open, so not sealed.
+    assert sim.result(chargeback, "k1") is None  # Returned without ctx.end, so live.
+    assert sim.outcome(chargeback, "k1") == "refunded"
     assert orphaned(sim, "open.refund") == []
 
     sim.table(pays).update("o1", open_chargeback=True)  # After the refund.
     sim.settle()
     assert latest_output(sim, "chargeback", "k1") == ("done", "chargeback")
-    assert len(orphaned(sim, "open.refund")) == 1
+    assert [r.order for r in sim.action(unrefund).applied()] == ["o1"]
     assert sim.result(chargeback, "k1") is None
 
 
-def test_keep_open_seals_at_deadline(sim: Simulation) -> None:
+def test_sleep_then_end_seals_at_deadline(sim: Simulation) -> None:
     sim.table(flags).insert({"id": "w1", "n": 1})
     h = sim.start(watcher, "w1", {"flag": "w1"})
     sim.settle()
     assert sim.result(watcher, "w1") is None
     sim.table(flags).update("w1", n=2)  # Still reactive before the deadline.
     sim.settle()
-    assert latest_output(sim, "watcher", "w1") == ("done", 2)
+    assert latest_output(sim, "watcher", "w1") == ("pending", None)
     assert h.result(WAIT).output == 2
     sim.table(flags).update("w1", n=3)  # Sealed: nothing re-runs.
     sim.settle()
     assert sim.result(watcher, "w1").output == 2
 
 
-def test_keep_open_then_raise_holds(sim: Simulation) -> None:
+def test_live_then_raise_holds(sim: Simulation) -> None:
     sim.table(flags).insert({"id": "r1", "n": 1})
     sim.start(raiser, "r1", {"flag": "r1"})
     sim.settle()
@@ -194,6 +205,7 @@ def test_keep_open_then_raise_holds(sim: Simulation) -> None:
     sim.settle()
     assert latest_output(sim, "raiser", "r1") == ("done", "marked")
     assert sim.result(raiser, "r1") is None and orphaned(sim, "open.mark") == []
+    assert sim.action(unmark).calls() == []
 
 
 def test_until_returns_none_on_timeout(sim: Simulation) -> None:

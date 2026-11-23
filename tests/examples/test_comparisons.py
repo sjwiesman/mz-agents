@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -120,9 +120,8 @@ def asked(sim: Simulation, case_id: str) -> list:
 
 
 def deciding(sim: Simulation, workflow: str, case_id: str) -> object:
-    """What a case kept open currently decides: its latest run's output."""
-    rows = sim._query("SELECT output FROM latest WHERE workflow = %s AND case_id = %s", [workflow, case_id])
-    return rows[0][0] if rows else None
+    """What a live case currently decides: its outcome."""
+    return sim.outcome(workflow, case_id)
 
 
 def test_s1_refund_once_through_a_lost_response_and_a_restart(sim: Simulation) -> None:
@@ -292,8 +291,13 @@ def test_s6_a_restart_refetches_no_page(sim: Simulation) -> None:
     assert mails(sim, "k6:2026-10") == ["statement"]
 
 
+def trip(trip_id: str, departs_in: timedelta = timedelta(seconds=2)) -> s7.Trip:
+    """A trip departing `departs_in` of real time from now: an absolute time is not scaled."""
+    return s7.Trip(trip_id=trip_id, traveller_id="k7", departs_at=datetime.now(UTC) + departs_in)
+
+
 def test_s7_all_booked_mails_the_itinerary(sim: Simulation) -> None:
-    out = sim.start(s7.wf, "t7-ok", s7.Trip(trip_id="t7-ok", traveller_id="k7")).result(WAIT).output
+    out = sim.start(s7.wf, "t7-ok", trip("t7-ok")).result(WAIT).output
     assert out == {"flight": "FLIGHT-t7-ok", "hotel": "HOTEL-t7-ok", "car": "CAR-t7-ok"}
     sim.advance(SETTLE)
     assert mails(sim, "t7-ok") == ["itinerary"]
@@ -301,7 +305,7 @@ def test_s7_all_booked_mails_the_itinerary(sim: Simulation) -> None:
 
 
 def test_s7_a_failed_booking_cancels_the_earlier_ones(sim: Simulation) -> None:
-    assert sim.start(s7.wf, "t7-fail", s7.Trip(trip_id="t7-fail", traveller_id="k7")).result(WAIT).output is None
+    assert sim.start(s7.wf, "t7-fail", trip("t7-fail")).result(WAIT).output is None
     sim.advance(SETTLE)
     _flight, _hotel, car = (sim.action(b).calls() for b in s7.BOOK.values())
     cancel_flight, cancel_hotel, cancel_car = (sim.action(b).calls() for b in CANCELS)
@@ -311,22 +315,22 @@ def test_s7_a_failed_booking_cancels_the_earlier_ones(sim: Simulation) -> None:
     assert mails(sim, "t7-fail") == ["not-booked"]
 
 
-def test_cancel_unwinds_sealed_saga(sim: Simulation) -> None:
-    """An operator cancel of a booked trip cancels every booking, newest first."""
-    out = sim.start(s7.wf, "t7-cancel", s7.Trip(trip_id="t7-cancel", traveller_id="k7")).result(WAIT).output
-    assert out == {"flight": "FLIGHT-t7-cancel", "hotel": "HOTEL-t7-cancel", "car": "CAR-t7-cancel"}
+def test_stop_unwinds_a_booked_saga(sim: Simulation) -> None:
+    """Stopping a booked trip before it departs cancels every booking, newest first."""
+    sim.start(s7.wf, "t7-stop", trip("t7-stop", departs_in=timedelta(days=30)))
+    sim.advance(SETTLE)
+    assert mails(sim, "t7-stop") == ["itinerary"] and sim.result(s7.wf, "t7-stop") is None
     order: list[str] = []
     for kind, book in s7.BOOK.items():
-        sim.action(book.undo).runs(lambda c, key, kind=kind: order.append(kind) if c.trip_id == "t7-cancel" else None)
-    sim.cancel(s7.wf, "t7-cancel")
+        sim.action(book.undo).runs(lambda c, key, kind=kind: order.append(kind) if c.trip_id == "t7-stop" else None)
+    sim.stop(s7.wf, "t7-stop")
     for _ in range(3):  # Each cancellation waits for the newer one, then for its settle window.
         sim.advance(SETTLE)
     assert order == ["car", "hotel", "flight"]
     refs = {
-        kind: [c.ref for c in sim.action(book.undo).calls() if c.trip_id == "t7-cancel"]
-        for kind, book in s7.BOOK.items()
+        kind: [c.ref for c in sim.action(book.undo).calls() if c.trip_id == "t7-stop"] for kind, book in s7.BOOK.items()
     }
-    assert refs == {kind: [f"{kind.upper()}-t7-cancel"] for kind in s7.BOOK}
+    assert refs == {kind: [f"{kind.upper()}-t7-stop"] for kind in s7.BOOK}
 
 
 # S8: 1,000 cases in the scenario, fewer here. Each kind of waiting case is

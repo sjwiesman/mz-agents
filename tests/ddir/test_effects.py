@@ -61,8 +61,7 @@ def calls(sim: Any, a: object, case: str) -> list[str]:
 
 
 def output(sim: Any, case: str) -> object:
-    res = sim.result(wf, case)
-    return None if res is None else res.output
+    return sim.outcome(wf, case)
 
 
 @pytest.mark.parametrize(
@@ -112,7 +111,7 @@ def test_result_survives_lost_act_response(sim: Any) -> None:
     sim.fail_requests("/act", status=503, after_running=True)
     sim.start(reships, "c2", {})
     sim.settle()
-    assert sim.result(reships, "c2").output == "TRK-1"
+    assert sim.outcome(reships, "c2") == "TRK-1"
     assert len([a for a in sim.action(reship).calls() if a.order_id == "c2"]) == 2
 
 

@@ -6,8 +6,8 @@ echo = Workflow("dev_echo")
 
 
 @echo.run
-def answer(ctx: Ctx, inp: dict) -> dict:
-    return inp
+def answer(ctx: Ctx, inp: dict) -> object:
+    return ctx.end(inp)
 
 
 ENDPOINT = Endpoint([echo], code_version="dev")

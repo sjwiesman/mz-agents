@@ -341,7 +341,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     def go(ctx, inp) -> object:
         row = ctx.read(ledger, "acct", fields=("balance",))
         seen.append(row.balance)
-        ctx.act(debit, {"id": "acct", "amount": row.balance - Decimal("0.10")})
+        ctx.commit(debit, {"id": "acct", "amount": row.balance - Decimal("0.10")})
         return {"balance": row.balance}
 
     c = TestClient(Endpoint([wf], actions=[debit], views=[ledger], code_version="v").app())

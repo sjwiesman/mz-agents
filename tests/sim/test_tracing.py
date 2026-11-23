@@ -38,8 +38,8 @@ async def double(ctx: Ctx, n: int) -> int:
 
 @traced.run
 async def traced_body(ctx: Ctx, inp: dict) -> int:
-    await ctx.act(mark, Args(id=ctx.key))
-    return await ctx.step(double, 21)
+    await ctx.commit(mark, Args(id=ctx.key))
+    return ctx.end(await ctx.step(double, 21))
 
 
 def test_spans_emitted(mz: str) -> None:

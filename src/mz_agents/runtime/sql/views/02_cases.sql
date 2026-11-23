@@ -21,45 +21,53 @@ FROM outbox_heads
 ORDER BY effect_id, state = 'released', at DESC,
          CASE state WHEN 'admitted' THEN 0 WHEN 'attempting' THEN 2 WHEN 'compensated' THEN 4 ELSE 3 END DESC;
 
--- Effects that are facts: sent (attempting, or past it), and declared by a
--- done or pending run with mode `commit`, or maintained with a commit time
--- that has passed: `commit_at_ms`, or `commit_after_ms` after it confirmed.
--- No later run, departure or stop undoes a committed effect.
+-- Effects sent (attempting, or past it), not compensating, with what a done
+-- or pending run declared about them.
+CREATE VIEW sent_effects AS
+SELECT s.effect_id, s.state, s.at, i.val
+FROM effect_state s
+JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
+JOIN runs r ON r.run_id = i.run_id AND r.status IN ('done', 'pending')
+WHERE s.state IN ('attempting', 'confirmed', 'failed', 'unknown') AND s.compensates IS NULL;
+
+-- Maintained effects whose commit time has passed (`commit_at_ms`, or
+-- `commit_after_ms` after it confirmed) and that `commitments` does not
+-- record yet. The runtime records each one. Only the runtime's subscription
+-- reads this view, so no write statement reads its temporal filters.
+CREATE VIEW commit_due AS
+SELECT DISTINCT effect_id
+FROM (SELECT effect_id FROM sent_effects
+      WHERE val ->> 'commit_at_ms' IS NOT NULL AND mz_now() >= (val ->> 'commit_at_ms')::mz_timestamp
+      UNION ALL
+      SELECT effect_id FROM sent_effects
+      WHERE state = 'confirmed' AND val ->> 'commit_after_ms' IS NOT NULL
+        AND mz_now() >= at::timestamptz + (val ->> 'commit_after_ms')::bigint * INTERVAL '1 millisecond') d
+WHERE NOT EXISTS (SELECT FROM commitments c WHERE c.effect_id = d.effect_id);
+
+-- Effects that are facts: sent and declared with mode `commit` by a done or
+-- pending run, or maintained and recorded in `commitments` once their commit
+-- time passed. No later run, departure or stop undoes a committed effect.
 CREATE VIEW committed AS
-WITH sent AS (
-    SELECT s.effect_id, s.state, s.at, i.val
-    FROM effect_state s
-    JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
-    JOIN runs r ON r.run_id = i.run_id AND r.status IN ('done', 'pending')
-    WHERE s.state IN ('attempting', 'confirmed', 'failed', 'unknown') AND s.compensates IS NULL
-)
-SELECT effect_id FROM sent WHERE val ->> 'mode' = 'commit'
+SELECT effect_id FROM sent_effects WHERE val ->> 'mode' = 'commit'
 UNION
-SELECT effect_id FROM sent
-WHERE val ->> 'commit_at_ms' IS NOT NULL AND mz_now() >= (val ->> 'commit_at_ms')::mz_timestamp
-UNION
-SELECT effect_id FROM sent
-WHERE state = 'confirmed' AND val ->> 'commit_after_ms' IS NOT NULL
-  AND mz_now() >= at::timestamptz + (val ->> 'commit_after_ms')::bigint * INTERVAL '1 millisecond';
+SELECT effect_id FROM commitments;
 
 CREATE DEFAULT INDEX ON committed;
 
 -- Stays of the rows of case relations. Each row's stays are numbered from 0,
 -- and `stays` records each one's events: `arrive`, `leave` when the row left
--- the relation, and `back` when it returned within its workflow's grace. A
--- stay has departed once its row has been gone for the grace. Every stay
--- not departed is a case: stay 0 under the row key, stay n under
--- `<row key>~<n>`.
+-- the relation, `back` when it returned within its workflow's grace, and
+-- `depart` once it stayed away for the grace. Every stay not departed is a
+-- case: stay 0 under the row key, stay n under `<row key>~<n>`.
 CREATE VIEW stay_heads AS
 SELECT DISTINCT ON (workflow, row_key, n) workflow, row_key, n, event, at
 FROM stays
 ORDER BY workflow, row_key, n, at DESC;
 
 CREATE VIEW departed AS
-SELECT h.workflow, h.row_key, h.n, h.at
-FROM stay_heads h
-JOIN graces g ON g.workflow = h.workflow
-WHERE h.event = 'leave' AND mz_now() >= h.at::timestamptz + g.grace_ms * INTERVAL '1 millisecond';
+SELECT workflow, row_key, n, at
+FROM stay_heads
+WHERE event = 'depart';
 
 CREATE VIEW open_stays AS
 SELECT h.workflow, h.row_key, h.n,
@@ -76,30 +84,36 @@ FROM stay_heads
 ORDER BY workflow, row_key, n DESC;
 
 -- The events the runtime writes next: a row with no open stay arrives as its
--- next stay, an open stay whose row is gone leaves, and a stay that left and
--- whose row is back within the grace comes back.
+-- next stay, an open stay whose row is gone leaves, a stay that left departs
+-- once its grace has passed, and one whose row is back before that comes
+-- back. Only the runtime's subscription reads this view, so no write
+-- statement reads its temporal filter.
 CREATE VIEW stay_changes AS
 WITH last AS (
-    SELECT DISTINCT ON (workflow, row_key) workflow, row_key, n, event
-    FROM stay_heads
-    ORDER BY workflow, row_key, n DESC
+    SELECT DISTINCT ON (s.workflow, s.row_key) s.workflow, s.row_key, s.n, s.event,
+           s.at::timestamptz + g.grace_ms * INTERVAL '1 millisecond' AS over_at
+    FROM stay_heads s
+    JOIN graces g ON g.workflow = s.workflow
+    ORDER BY s.workflow, s.row_key, s.n DESC
 )
 SELECT r.workflow, r.row_key, coalesce(l.n + 1, 0) AS n, 'arrive' AS event
 FROM case_rows r
 LEFT JOIN last l ON l.workflow = r.workflow AND l.row_key = r.row_key
-WHERE l.n IS NULL
-   OR EXISTS (SELECT FROM departed d WHERE d.workflow = l.workflow AND d.row_key = l.row_key AND d.n = l.n)
+WHERE l.n IS NULL OR l.event = 'depart'
 UNION ALL
 SELECT l.workflow, l.row_key, l.n, 'leave'
 FROM last l
-WHERE l.event <> 'leave'
+WHERE l.event IN ('arrive', 'back')
   AND NOT EXISTS (SELECT FROM case_rows r WHERE r.workflow = l.workflow AND r.row_key = l.row_key)
+UNION ALL
+SELECT l.workflow, l.row_key, l.n, 'depart'
+FROM last l
+WHERE l.event = 'leave' AND mz_now() >= l.over_at
 UNION ALL
 SELECT l.workflow, l.row_key, l.n, 'back'
 FROM last l
-WHERE l.event = 'leave'
-  AND EXISTS (SELECT FROM case_rows r WHERE r.workflow = l.workflow AND r.row_key = l.row_key)
-  AND NOT EXISTS (SELECT FROM departed d WHERE d.workflow = l.workflow AND d.row_key = l.row_key AND d.n = l.n);
+WHERE l.event = 'leave' AND mz_now() < l.over_at
+  AND EXISTS (SELECT FROM case_rows r WHERE r.workflow = l.workflow AND r.row_key = l.row_key);
 
 -- The newest seal row per (case, scope). A `sealed` row is final: no later
 -- row of any runtime replaces it. Other rows written at the same time are

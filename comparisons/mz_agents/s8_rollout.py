@@ -14,7 +14,7 @@ the engine from both, and move the cases:
 The plan dry-runs version 2 against each waiting case's recorded reads and
 writes nothing: it lists the gold cases whose request is withdrawn and whose
 refund is declared, and the standard cases that stay unchanged. Apply refuses
-a rollout that would undo or revisit a confirmed effect unless forced. It
+a rollout that would undo a confirmed effect unless forced. It
 re-runs every waiting case's body and its `choose` step on version
 2, against what they recorded. No replay rule applies and no version branch is
 written:
