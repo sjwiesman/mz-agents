@@ -114,8 +114,7 @@ def start(sim: Any, case: str, customer: str, cents: int = 100, mode: str = "ref
 
 
 def output(sim: Any, case: str) -> object:
-    result = sim.result(wf, case)
-    return None if result is None else result.output
+    return sim.outcome(wf, case)
 
 
 def usage(sim: Any, action_name: str, budget: str) -> list[tuple]:

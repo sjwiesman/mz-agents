@@ -180,9 +180,9 @@ async def refund(args: Refund, idempotency_key: str) -> None: ...
 async def handle(ctx: Ctx, t: Ticket) -> str:
     choice = await ctx.step(choose, t)
     try:
-        await ctx.act(refund, Refund(order_id=t.order_id, customer_id=t.customer_id, amount_cents=choice.amount_cents))
+        await ctx.maintain(refund, Refund(order_id=t.order_id, customer_id=t.customer_id, amount_cents=choice.amount_cents))
     except BudgetExceededError:
-        ctx.act(send_mail, outcome_mail(ctx.key, t, "limit_reached"))
+        await ctx.commit(send_mail, outcome_mail(ctx.key, t, "limit_reached"))
         return "limit_reached"
     ...
 ```
@@ -200,7 +200,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 | Situation | Named unit (business key) | Conditional write at the target |
 |---|---|---|
 | Two cases decide at the same instant | One version takes the key; the other's await raises `EffectSupersededError` | The target applies one and refuses the other; that await raises `EffectFailedError` |
-| The winner's case changes its mind or is cancelled | Its hold becomes an orphan and is undone, freeing the key | Its debit becomes an orphan and `credit_back` runs |
+| The winner's case changes its mind, or ends without `ctx.end` | Its hold becomes an orphan and is undone, freeing the key | Its debit becomes an orphan and `credit_back` runs |
 | The loser's case changes its mind | Its idle version is withdrawn; nothing was sent | Nothing to do: its refused effect wrote nothing |
 | Capacity is added (a top-up, a restock) | Not applicable | The credit read changes, the refused case re-runs, and the reissue goes through |
 | The decision flaps within the settle window | Nothing is sent | Nothing is sent |

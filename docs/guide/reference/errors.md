@@ -91,7 +91,7 @@ class BudgetExceededError(EffectFailedError):
     budget: str | None
 ```
 
-The gate refused the effect because admitting it would exceed a budget of its action declared with `on_exceed="fail"`. `budget` names that budget. Nothing was written, so `state` is `"failed"` and the effect keeps its business key like any failed effect. Pass the error as `ctx.act(..., reissue=e)` to try again under a new issue, for example once a read shows the budget has room. See [`Budget`](declarations.md#budget).
+The gate refused the effect because admitting it would exceed a budget of its action declared with `on_exceed="fail"`. `budget` names that budget. Nothing was written, so `state` is `"failed"` and the effect keeps its business key like any failed effect. Pass the error as `ctx.maintain(..., reissue=e)` to try again under a new issue, for example once a read shows the budget has room. See [`Budget`](declarations.md#budget).
 
 ### `EffectUndoneError`
 

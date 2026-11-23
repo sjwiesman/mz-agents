@@ -239,7 +239,7 @@ async def refund(args: Refund, idempotency_key: str) -> None: ...
 @wf.run
 async def handle(ctx: Ctx, t: Ticket) -> str:
     try:
-        await ctx.act(refund, Refund(order_id=t.order_id, customer_id=t.customer_id, amount_cents=c))
+        await ctx.maintain(refund, Refund(order_id=t.order_id, customer_id=t.customer_id, amount_cents=c))
     except BudgetExceededError:
         return "refund_limit_reached"
     ...

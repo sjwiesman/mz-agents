@@ -353,8 +353,6 @@ A limit on how often an action's effects are sent and how much they spend. By de
 | `count_undone` | Whether an effect whose undo confirmed still counts. Default `False`: a reversed refund gives its spend back |
 | `name` | Names the budget in errors and in the `budget_usage` view. Default `"budget"`, or `"budget1"`, `"budget2"`, ... when an action declares several |
 
-Raises `UsageError` when exactly one of `value` and `value_limit` is given. `ctx.maintain` and `ctx.commit` raise `UsageError` when `value` returns NaN or an infinity.
-
 An action may declare several budgets, as a list: an effect is sent only when every one of them has room, and it is refused when it is over any budget declared with `on_exceed="fail"`.
 
 ```python
@@ -368,7 +366,7 @@ What counts: an effect spends from the moment the gate admits it, for each windo
 
 Who goes first: when several effects compete for the room left in one partition, the gate admits them in the order their settle windows ended, then by effect ID. A refused effect does not hold room for the effects behind it.
 
-Raises `UsageError` when exactly one of `value` and `value_limit` is given, when neither `rate` nor `value` is given, for an `on_exceed` other than `"wait"` or `"fail"`, for a string `per`, and for two budgets of one action with the same name. A `per` field that is not an argument field fails when the endpoint builds its manifest. `ctx.act` raises `UsageError` when `value` returns NaN or an infinity.
+Raises `UsageError` when exactly one of `value` and `value_limit` is given, when neither `rate` nor `value` is given, for an `on_exceed` other than `"wait"` or `"fail"`, for a string `per`, and for two budgets of one action with the same name. A `per` field that is not an argument field fails when the endpoint builds its manifest. `ctx.maintain` and `ctx.commit` raise `UsageError` when `value` returns NaN or an infinity.
 
 ## `Rate`
 
