@@ -168,16 +168,26 @@ WHERE s.state = 'released'
                   WHERE x.effect_id = s.effect_id)
 GROUP BY s.effect_id, s.state;
 
+-- A compensated effect whose admission recorded ended effects that still have
+-- outbox rows stays, so those effects never hold their key again.
+DELETE FROM archiving_effects a
+WHERE a.state = 'compensated'
+  AND EXISTS (SELECT FROM outbox o
+              JOIN outbox n ON n.effect_id IN (SELECT jsonb_array_elements_text(o.ended))
+              WHERE o.effect_id = a.effect_id AND o.ended IS NOT NULL);
+
 -- Claim compaction, first for the effects that keep their key: a `confirmed`
 -- or `failed` effect gets one `retired` row, a copy of its newest row stamped
--- just after it, before its declarations leave, so it is never an orphan. Its
--- earlier rows move.
+-- just after it, before its declarations leave, so it is never an orphan. It
+-- keeps the ended effects its admission recorded. Its earlier rows move.
 INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, result, compensates, owner, at,
-                    code_version, retired)
+                    code_version, retired, ended)
 SELECT s.workflow, s.effect_id, s.action, s.key, s.args, s.state, s.error, s.result, s.compensates, s.owner,
-       (a.upto::text::bigint + 1)::text::mz_timestamp, s.code_version, true
+       (a.upto::text::bigint + 1)::text::mz_timestamp, s.code_version, true, e.ended
 FROM effect_state s
 JOIN archiving_effects a ON a.effect_id = s.effect_id
+LEFT JOIN (SELECT DISTINCT ON (effect_id) effect_id, ended FROM outbox
+           WHERE ended IS NOT NULL ORDER BY effect_id, at) e ON e.effect_id = s.effect_id
 WHERE a.state IN ('confirmed', 'failed');
 
 INSERT INTO archive_outbox

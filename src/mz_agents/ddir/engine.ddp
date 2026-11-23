@@ -82,6 +82,26 @@ let hold_actions = input "hold_actions" : ((int), (int));
 -- action -> (its update action), for each action that declares an update.
 let update_actions = input "update_actions" : ((int), (int));
 let effect_compensates = input "effect_compensates" : ((int), (int));
+-- The commitments granted before a restart, from the runtime's log. The program keeps every commitment it
+-- grants after that itself.
+let commitments_restored = input "commitments_restored" : ((int), ());
+-- effect -> (the effect it replaces), written with the first `attempting` row of an update: what its
+-- admission replaced.
+let replacements = input "replacements" : ((int), (int));
+-- The ended effects an admission of their (action, key) passed, written with its first `attempting` row.
+let ended_marks = input "ended_marks" : ((int), ());
+
+-- Admissions in flight: effect -> (action, key, the effect it replaces by an update or 0, the update action
+-- or 0), each grant whose `attempting` row has not landed (set below).
+var granted : ((int), (int, int, int, int));
+-- (effect, ended effect): the ended effects of its key each grant in `granted` passed, set with the grant.
+var granted_ended : ((int, int), ());
+-- Commitments granted since the program started (set below), each from the epoch after its grant.
+var granted_commits : ((int), ());
+-- committed: the effects `commitments` records, and nothing else. A committed effect is never orphaned,
+-- never undoable and never updated.
+let committed = (commitments_restored + granted_commits) | distinct;
+let compensates_of = effect_compensates | distinct;
 
 -- Seals: those restored, and every seal granted since (`granted_seals`, set below), each from the epoch
 -- after its grant. A granted seal's `at` is the epoch it appears in.
@@ -129,6 +149,17 @@ let decl_in = decls | flatmap(((run, kind, id), (p1, p2, p3, p4, chain)) ->
 let effect_state = outbox | map(((eff), (action, key, state, at, ok, ov, comp, auto)) -> ((eff), (at neg, state neg, action, key, ok, ov, comp, auto))) | min
                  | map(((eff), (nat, ns, action, key, ok, ov, comp, auto)) -> ((eff), (action, key, ns neg, ok, ov, nat neg, comp, auto)));
 let compensated = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) eq) | map((e, _) -> (e, ()));
+-- What is being taken back. replaced_now: the effects an admitted update replaces, while the update is
+-- `attempting` or `unknown` or granted. undo_in_flight: the targets of an undo `attempting`, `unknown` or
+-- granted. An effect is taken back once, so neither is taken back the other way.
+let flying = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> ((state, 2) eq, (state, 5) eq) or) | map((e, _) -> (e, ()));
+let update_admitted = replacements | join(flying, (e, (old), ()) -> (e, (old)));
+let update_granted = granted | filter((_, (_, _, old, _)) -> (old, 0) ne) | map((e, (_, _, old, _)) -> (e, (old)));
+let replaced_now = (update_admitted + update_granted) | map((_, (old)) -> ((old), ())) | distinct;
+let undo_flying = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((comp, 0) ne, ((state, 2) eq, (state, 5) eq) or) and)
+                | map((_, (_, _, _, _, _, _, comp, _)) -> ((comp), ()));
+let undo_granted = granted | join(compensates_of, (e, _, (target)) -> ((target), ()));
+let undo_in_flight = (undo_flying + undo_granted) | distinct;
 
 -- voided: sealed steps and iterations an automatic undo voided: the scope, or a sealed scope under it,
 -- declared in the run that sealed it an effect that an undo case compensated.
@@ -217,30 +248,21 @@ let rooted = (open_stays | map((c, ()) -> (c, (0, 0, 0, 0, 0))))
 -- compensating another.
 let effect_declarers = decls | filter(((_, kind, _), _) -> (kind, 1) eq) | map(((run, kind, eff), _) -> ((run), (eff)))
                      | join(runs, ((run), (eff), (wf, case, _, _, _, _, _)) -> ((eff), (wf, case))) | distinct;
--- committed: effects that are facts. Sent (attempting, confirmed, failed or unknown), not compensating, and
--- declared by a done or pending run that commits it, or with a commit time that has passed: commit_at, or
--- commit_after since the effect confirmed. A committed effect is never orphaned.
-let sent = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) ge, (state, 5) le) and, (comp, 0) eq) and)
-         | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (state, at)));
-let run_ok = runs | filter((_, (_, _, _, st, _, _, _)) -> (st, 3) ne) | map((r, _) -> (r, ()));
-let commit_decls = commits | map(((run, eff), (mc, cat, caf)) -> ((run), (eff, mc, cat, caf)))
-                 | join(run_ok, ((run), (eff, mc, cat, caf), ()) -> ((eff), (mc, cat, caf)))
-                 | join(sent, ((eff), (mc, cat, caf), (state, at)) -> ((eff), (mc, cat, caf, state, at)));
-let commit_now = commit_decls | filter((_, (mc, _, _, _, _)) -> (mc, 1) eq) | map((e, _) -> (e, ()));
-let commit_at = commit_decls | filter((_, (_, cat, _, _, _)) -> (cat, 0) ne) | map((e, (mc, cat, caf, state, at)) -> (e, (cat)));
-let commit_after = commit_decls | filter((_, (_, _, caf, state, _)) -> ((caf, 0) ne, (state, 3) eq) and)
-                 | map((e, (mc, cat, caf, state, at)) -> (e, ((at, caf) add)));
-let commit_due = commit_at + commit_after;
-let committed_at = commit_due | delay((_, (t)) -> (t));
-let committed = (commit_now + (committed_at | map((e, _) -> (e, ())))) | distinct;
 let past_gate_all = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) eq, (state, 3) eq) or, (comp, 0) eq) and)
                   | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, state, at)));
--- A child of a finished case keeps what it declared: the parent's end commits it.
+-- newest_done: run -> (workflow, case), the newest done run of each case.
+let newest_done = runs | filter((_, (_, _, _, st, _, _, _)) -> (st, 1) eq)
+                | map(((run), (wf, case, ver, st, fin, at, out)) -> ((wf, case), (ver neg, run neg))) | min
+                | map((c, (nv, nr)) -> ((nr neg), (c)));
+-- kept_by_parent: a finished parent keeps what each child its sealed run declares still declares: the
+-- effects of the child's newest done run, whether or not the child still exists. An effect the child
+-- withdrew by a later done run is not kept, and is undone or updated as an orphan.
 let ended_children = child_decls | join(finished_cases, (p, (cwf, ccase, ik, iv), ()) -> ((cwf, ccase), ())) | distinct;
-let kept_by_parent = effect_declarers | map(((eff), (wf, case)) -> ((wf, case), (eff)))
-                   | join(ended_children, (c, (eff), ()) -> ((eff), ())) | distinct;
-let past_gate = past_gate_all - (past_gate_all | join(committed, (e, v, ()) -> (e, v)))
-                              - (past_gate_all | join(kept_by_parent, (e, v, ()) -> (e, v)));
+let run_effects = decls | filter(((_, kind, _), _) -> (kind, 1) eq) | map(((run, kind, eff), _) -> ((run), (eff)));
+let kept_by_parent = newest_done | map(((run), (c)) -> (c, (run)))
+                   | join(ended_children, (c, (run), ()) -> ((run), ()))
+                   | join(run_effects, ((run), (), (eff)) -> ((eff), ())) | distinct;
+let past_gate = past_gate_all - (past_gate_all | join((committed + kept_by_parent) | distinct, (e, v, ()) -> (e, v)));
 let effect_keys = effect_state | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, key)));
 let decl_effects = declarations | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((wf, case), (eff)));
 let hold_decls = declarations | filter(((_, _, kind, _), (held, _, _, _, _, _)) -> ((kind, 1) eq, (held, 0) eq) and)
@@ -270,7 +292,8 @@ existing: {
     let replaced = orphans | join(effect_keys, ((eff), _, (action, key)) -> ((action, key), (eff)))
                  | join(successors, (k, (eff), (succ)) -> ((eff), (succ)))
                  | filter(((eff), (succ)) -> (eff, succ) ne) | map((e, _) -> (e, ())) | distinct;
-    let undo_unreplaced = with_undo - (with_undo | join(replaced, (e, v, ()) -> (e, v)));
+    -- An orphan an admitted update replaces gets no undo case either.
+    let undo_unreplaced = with_undo - (with_undo | join((replaced + replaced_now) | distinct, (e, v, ()) -> (e, v)));
     let undo_ready = undo_unreplaced | filter((_, (_, state, _)) -> (state, 3) eq);
     let undo_cases = (undo_ready - (undo_ready | join(waiting, (e, v, ()) -> (e, v))))
                    | map(((eff), (uwf, state, at)) -> ((uwf, eff), (0, 0, 0, 0, 0)));
@@ -286,16 +309,18 @@ let cases = existing::found | min;
 let case_keys = cases | map((c, _) -> (c, ()));
 output "cases" = cases;
 
--- ended_effects: confirmed or failed effects, not compensating, that are committed or declared by a finished
--- case, and that no live unfinished case declares. They free their keys, so business-key conflicts are
--- enforced among live cases only.
+-- ended_now: confirmed or failed effects, not compensating, that are committed or declared by a finished
+-- case, and that no live unfinished case declares. ended_effects: those, and every effect an admission of
+-- its key recorded as ended (`ended_marks`), whatever the cases declare after. They free their keys, so
+-- business-key conflicts are enforced among live cases only.
 let live_decl = decl_effects | join(case_keys, (c, (eff), ()) -> (c, (eff)));
 let live_unfinished = (live_decl - (live_decl | join(finished_cases, (c, v, ()) -> (c, v)))) | map((_, (eff)) -> ((eff), ())) | distinct;
 let finished_decl = decl_effects | join(finished_cases, (c, (eff), ()) -> ((eff), ())) | distinct;
 let kept = (committed + finished_decl) | distinct;
 let settled_effects = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 3) eq, (state, 4) eq) or, (comp, 0) eq) and)
                     | map((e, _) -> (e, ())) | join(kept, (e, (), ()) -> (e, ()));
-let ended_effects = settled_effects - (settled_effects | join(live_unfinished, (e, (), ()) -> (e, ())));
+let ended_now = settled_effects - (settled_effects | join(live_unfinished, (e, (), ()) -> (e, ())));
+let ended_effects = (ended_now + ended_marks) | distinct;
 output "ended_effects" = ended_effects;
 
 -- The newest run of each live case.
@@ -331,26 +356,27 @@ let live_decls = (open_latest | map((k, (wf, case, st, p1, p2, p3, p4)) -> (k, (
 let live_effects = live_decls | filter(((_, kind, _), _) -> (kind, 1) eq);
 
 -- updates: effect -> (the effect it replaces, the update action): a confirmed maintained effect no live
--- case declares, of an action with an update, that a live run replaces with other args under its key. The
--- replacement runs the update action, and its confirmation compensates the replaced effect.
+-- case declares, no finished parent keeps and whose undo is not in flight, of an action with an update,
+-- that a live run replaces with other args under its key. The replacement runs the update action, and its
+-- confirmation compensates the replaced effect. The admission of the replacement fixes both (`granted`,
+-- `replacements`).
 let owned_effects_now = live_decl | map((_, (eff)) -> ((eff), ())) | distinct;
 let confirmed_kept = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((state, 3) eq, (comp, 0) eq) and)
                    | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, key)));
-let confirmed_free = confirmed_kept - (confirmed_kept | join(committed, (e, v, ()) -> (e, v)));
-let replaceable = (confirmed_free - (confirmed_free | join(owned_effects_now, (e, v, ()) -> (e, v))))
+let not_replaceable = (committed + owned_effects_now + undo_in_flight + kept_by_parent) | distinct;
+let replaceable = (confirmed_kept - (confirmed_kept | join(not_replaceable, (e, v, ()) -> (e, v))))
                 | map(((old), (action, key)) -> ((action), (key, old)))
                 | join(update_actions, ((action), (key, old), (upd)) -> ((action, key), (old, upd)));
 let replacing = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((action, key), (eff))) | distinct;
 let updates = replacing | join(replaceable, (k, (eff), (old, upd)) -> ((eff), (old, upd)))
             | filter(((eff), (old, upd)) -> (eff, old) ne) | min;
 output "updates" = updates;
-let being_updated = updates | map((_, (old, upd)) -> ((old), ())) | distinct;
+let being_updated = ((updates | map((_, (old, upd)) -> ((old), ()))) + replaced_now) | distinct;
 
--- claims: the keys effects hold until compensated, except an ended case's effects and those being updated.
+-- claims: the keys effects hold until compensated, except ended effects and those being updated.
 let holding = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) ne);
-let holding_ended = holding | join(ended_effects, (e, v, ()) -> (e, v));
-let holding_updated = holding | join(being_updated, (e, v, ()) -> (e, v));
-let claims = ((holding - holding_ended) - holding_updated)
+let holding_free = holding | join((ended_effects + being_updated) | distinct, (e, v, ()) -> (e, v));
+let claims = (holding - holding_free)
            | map((_, (action, key, state, ok, ov, at, comp, auto)) -> ((action, key), ())) | distinct;
 
 
@@ -444,6 +470,44 @@ output "unsettled" = unsettled;
 -- The gate.
 let valid_effects = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((run), (fixed, eff, action, key, ready, wf)));
 let valid = valid_effects - (valid_effects | filter((_, (fixed, _, _, _, _, _)) -> (fixed, 0) eq) | join(rollback, (r, v, ()) -> (r, v)));
+
+-- commit_due: effects to record in `commitments`. A conversion: an effect past the gate, not compensating,
+-- that a valid run of a settled case declares with mode commit. A commit time: a maintained effect,
+-- `attempting` or `confirmed`, that an owning done or pending run of a live case declares with a commit_at
+-- that passed, or a commit_after that passed since it confirmed. Neither is due once it is committed, or once
+-- an undo of it (granted, or with any outbox row) or an update that replaces it has started.
+let valid_decls = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((run), (fixed, eff, wf, case)));
+let valid_by = (valid_decls - (valid_decls | filter((_, (fixed, _, _, _)) -> (fixed, 0) eq) | join(rollback, (r, v, ()) -> (r, v))))
+             | map(((run), (fixed, eff, wf, case)) -> ((run, eff), (wf, case)));
+let commit_modes = commits | filter((_, (mc, _, _)) -> (mc, 1) eq) | map((k, _) -> (k, ())) | distinct;
+let valid_commits = valid_by | join(commit_modes, (k, (wf, case), ()) -> (k, (wf, case)))
+                  | map(((run, eff), (wf, case)) -> ((wf, case), (eff)));
+let valid_commit_effs = valid_commits | map((_, (eff)) -> ((eff), ())) | distinct;
+let settled_commits = (valid_commits - (valid_commits | join(unsettled, (c, v, ()) -> (c, v))))
+                    | map((_, (eff)) -> ((eff), ())) | distinct;
+let sent_plain = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) ge, (state, 5) le) and, (comp, 0) eq) and)
+               | map((e, _) -> (e, ()));
+let conversions = sent_plain | join(settled_commits, (e, (), ()) -> (e, ()));
+let run_ok = runs | filter((_, (_, _, _, st, _, _, _)) -> (st, 3) ne) | map((r, _) -> (r, ()));
+let owning_live = owning | map(((run), (wf, case, ver, held)) -> ((wf, case), (run)))
+                | join(case_keys, (c, (run), ()) -> ((run), ()))
+                | join(run_ok, ((run), (), ()) -> ((run), ()));
+let maintained_sent = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) eq, (state, 3) eq) or, (comp, 0) eq) and)
+                    | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (state, at)));
+let timed_commits = commits | map(((run, eff), (mc, cat, caf)) -> ((run), (eff, cat, caf)))
+                  | join(owning_live, ((run), (eff, cat, caf), ()) -> ((eff), (cat, caf)))
+                  | join(maintained_sent, ((eff), (cat, caf), (state, at)) -> ((eff), (cat, caf, state, at)));
+let commit_at = timed_commits | filter((_, (cat, _, _, _)) -> (cat, 0) ne) | map((e, (cat, caf, state, at)) -> (e, (cat)));
+let commit_after = timed_commits | filter((_, (_, caf, state, _)) -> ((caf, 0) ne, (state, 3) eq) and)
+                 | map((e, (cat, caf, state, at)) -> (e, ((at, caf) add)));
+let commit_times = (commit_at + commit_after) | distinct;
+let commit_ripe = commit_times | delay((_, (t)) -> (t));
+let due_all = (conversions + (commit_ripe | map((e, _) -> (e, ())))) | distinct;
+let undo_targets = ((effect_state | filter((_, (_, _, _, _, _, _, comp, _)) -> (comp, 0) ne)
+                                  | map((_, (_, _, _, _, _, _, comp, _)) -> ((comp), ())))
+                    + undo_granted) | distinct;
+let commit_blocked = (committed + undo_targets + replaced_now) | distinct;
+let commit_due = due_all - (due_all | join(commit_blocked, (e, (), ()) -> (e, ())));
 -- versions: (effect, action, key) -> (ready_at): what valid runs want, except effects that never run again
 -- (compensated or ended).
 let wanted_versions = valid | map((_, (fixed, eff, action, key, ready, wf)) -> ((eff), (action, key, ready)));
@@ -494,10 +558,8 @@ let budget_spend = spent | map(((eff), (at, action, v)) -> ((action), (eff, at, 
 let rate_spend = budget_spend | filter((_, (_, _, _, rc, _, _, _)) -> (rc, 0) gt)
                | map((a, (eff, v, at, rc, rw, vl, vw)) -> (a, (eff, (at, rw) add)));
 let rate_open = rate_spend - (rate_spend | delay((_, (eff, until)) -> (until)));
--- granted: effect -> (action, key), the admissions of earlier epochs whose `attempting` row has not landed
--- (set below). Each holds its key and counts as spend until that row takes over.
-var granted : ((int), (int, int));
-let granting = granted | map((e, (a, key)) -> (e, (a)));
+-- A grant in `granted` holds its key and counts as spend until its `attempting` row takes over.
+let granting = granted | map((e, (a, key, old, upd)) -> (e, (a)));
 let rate_live = (rate_open | map((a, (eff, until)) -> (a, (eff))))
               + (granting | map(((eff), (a)) -> ((a), (eff))));
 let value_spend = budget_spend | filter((_, (_, _, _, _, _, vl, _)) -> (vl, 0) ge)
@@ -546,8 +608,15 @@ let unheld = unheld_all - (unheld_all | join(effect_state, (e, v, _) -> (e, v)))
 let by_key = unheld | map(((eff), (action, key)) -> ((action, key), (eff)));
 -- admissible: (action, key) -> (effect)
 let admissible = by_key - (by_key | join(conflicted, (k, v, ()) -> (k, v)));
-let held_keys = (claims + (granted | map((_, (a, key)) -> ((a, key), ())))) | distinct;
-let eligible = admissible - (admissible | join(held_keys, (k, v, ()) -> (k, v)));
+let held_keys = (claims + (granted | map((_, (a, key, old, upd)) -> ((a, key), ())))) | distinct;
+let eligible_all = admissible - (admissible | join(held_keys, (k, v, ()) -> (k, v)));
+-- An undo is not eligible while an admitted update replaces its target, nor in the epoch its target is
+-- due a commitment, so a commitment and an undo are never both granted.
+let undo_blocked = (replaced_now + commit_due) | distinct;
+let blocked_undos = eligible_all | map((k, (eff)) -> ((eff), (k)))
+                  | join(compensates_of, ((eff), (k), (target)) -> ((target), (eff, k)))
+                  | join(undo_blocked, ((target), (eff, k), ()) -> (k, (eff)));
+let eligible = eligible_all - blocked_undos;
 output "eligible" = eligible;
 output "effect_state" = effect_state;
 
@@ -574,11 +643,33 @@ let per_action = eligible | map(((action, key), (eff)) -> ((action), (key, eff))
 let budgeted = budgets | map((a, _) -> (a, ()));
 let budget_win = per_action | join(budgeted, (a, (key, eff), ()) -> (a, (key, eff))) | min;
 let free_win = per_action - (per_action | join(budgeted, (a, w, ()) -> (a, w)));
-let admit_grants = (budget_win + free_win) | map(((action), (key, eff)) -> ((eff), (action, key)));
+-- A grant carries the row of `updates` of its effect at its epoch, or zeros: the replacement is fixed at
+-- admission. It also records the effects of its key in `ended_now` at its epoch (`granted_ended`).
+let grants_plain = (budget_win + free_win) | map(((action), (key, eff)) -> ((eff), (action, key)));
+let grants_updating = grants_plain | join(updates, ((eff), (action, key), (old, upd)) -> ((eff), (action, key, old, upd)));
+let admit_grants = grants_updating
+                 + ((grants_plain - (grants_plain | join(updates, (e, w, _) -> (e, w))))
+                    | map((e, (action, key)) -> (e, (action, key, 0, 0))));
 let attempted = granted | join(effect_state, (e, w, _) -> (e, w));
 set granted = (granted - attempted) + admit_grants;
--- admitted: effect -> (action, key), each grant whose `attempting` row the runtime is to write.
+-- admitted: effect -> (action, key, the effect it replaces or 0, the update action or 0), each grant whose
+-- `attempting` row the runtime is to write.
 output "admitted" = granted;
+let ended_by_key = ended_now | join(effect_keys, ((e), (), (action, key)) -> ((action, key), (e)));
+let ended_grants = admit_grants | map(((eff), (action, key, old, upd)) -> ((action, key), (eff)))
+                 | join(ended_by_key, (k, (eff), (gone)) -> ((eff, gone), ()))
+                 | filter(((eff, gone), ()) -> (eff, gone) ne);
+let ended_attempted = granted_ended | map(((eff, gone), ()) -> ((eff), (gone)))
+                    | join(effect_state, ((eff), (gone), _) -> ((eff, gone), ()));
+set granted_ended = (granted_ended - ended_attempted) + ended_grants;
+-- admitted_ended: (effect, ended effect) for each grant in `admitted`, which its `attempting` row records.
+output "admitted_ended" = granted_ended;
+-- Commitments, decided and kept here: each effect of `commit_due`, and each granted effect that a valid run
+-- declares with mode commit, is committed from the epoch after its grant.
+let commit_grants = (commit_due + (admit_grants | join(valid_commit_effs, ((eff), _, ()) -> ((eff), ())))) | distinct;
+set granted_commits = (granted_commits + (commit_grants - (commit_grants | join(committed, (e, (), ()) -> (e, ()))))) | distinct;
+-- commitments: every commitment granted since the program started, for the runtime to log.
+output "commitments" = granted_commits;
 
 -- sealable: (workflow, case, scope) -> (run). A case seal: the latest run of a settled case, done,
 -- finishing, not rolled back. A step: one that ended in the latest run, done or pending, of a settled
@@ -614,7 +705,8 @@ set granted_seals = granted_seals + seal_grants;
 -- runtime to log and to follow. `feedback` is nonempty while a grant, a seal or an admission, waits for the
 -- next epoch to land.
 output "seals" = granted_at | map((c, (run, at, k, v, lp, prev, vv, chain)) -> (c, (run, at)));
-output "feedback" = ((seal_grants | map(_ -> ((), ()))) + (admit_grants | map(_ -> ((), ())))) | distinct;
+output "feedback" = ((seal_grants | map(_ -> ((), ()))) + (admit_grants | map(_ -> ((), ())))
+                     + (commit_grants | map(_ -> ((), ())))) | distinct;
 
 -- due: cases that need a run, with one reason: a new case (0), or a live read that changed.
 let ran = runs | map(((run), (wf, case, _, _, _, _, _)) -> ((wf, case), ())) | distinct;
@@ -652,7 +744,7 @@ let pending = ((timed - fired) | map((_, (fire, fval)) -> ((), (fire))))
             + ((candidates - ripened) | map((_, (ready)) -> ((), (ready))))
             + ((expiring - lapsed) | map((_, (wf, exp)) -> ((), (exp))))
             + (leaving | map((_, (until)) -> ((), (until))))
-            + ((commit_due - committed_at) | map((_, (t)) -> ((), (t))));
+            + ((commit_times - commit_ripe) | map((_, (t)) -> ((), (t))));
 output "next_deadline" = pending | min;
 
 -- approvals: requests to a person a live run awaits, with no answer, of a run that holds in a settled case.
@@ -675,9 +767,6 @@ output "approvals" = unanswered_q | map((_, (fp, (wf, case))) -> ((fp), (wf, cas
 
 -- case_outputs: (workflow, case) -> (run): the newest done run of a live unfinished case that holds, whose
 -- output is the case's current outcome.
-let newest_done = runs | filter((_, (_, _, _, st, _, _, _)) -> (st, 1) eq)
-                | map(((run), (wf, case, ver, st, fin, at, out)) -> ((wf, case), (ver neg, run neg))) | min
-                | map((c, (nv, nr)) -> ((nr neg), (c)));
 let live_done = (newest_done - (newest_done | join(rollback, (r, v, ()) -> (r, v))))
               | map(((run), (c)) -> (c, (run)))
               | join(case_keys, (c, (run), ()) -> (c, (run)));

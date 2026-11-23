@@ -416,9 +416,9 @@ def test_other_args_update_in_place(sim: Any) -> None:
     assert [a.tier for a, _, ok in sim.action(unset).log if ok and a.id == "t1"] == ["gold"]
 
 
-def test_a_parent_ending_commits_its_childs_maintained_effects(sim: Any) -> None:
-    """Rules 6 and 7: a parent that ends commits what its child maintains. A stopped parent's child has its
-    maintained effects undone."""
+def test_a_parent_ending_keeps_only_what_its_child_still_maintains(sim: Any) -> None:
+    """Rules 6 and 7: a parent that ends keeps what its child maintains, while the child maintains it. A
+    stopped parent's child has its maintained effects undone."""
     sim.table(rows_k).insert({"id": "k1", "state": "on"})
     sim.table(rows_k).insert({"id": "k2", "state": "on"})
     sim.start(parent, "k1")
@@ -429,9 +429,10 @@ def test_a_parent_ending_commits_its_childs_maintained_effects(sim: Any) -> None
     sim.table(rows_p).insert({"id": "k1", "state": "done"})
     sim.settle()
     assert sim.result(parent, "k1").output == "ended"
+    assert done(sim, release, "k1") == 0
     sim.table(rows_k).update("k1", state="off")
     sim.settle()
-    assert (done(sim, release, "k1"), done(sim, release, "k2")) == (0, 1)
+    assert (done(sim, release, "k1"), done(sim, release, "k2")) == (1, 1)
 
 
 def test_maintain_in_a_step_fails_the_run(sim: Any) -> None:

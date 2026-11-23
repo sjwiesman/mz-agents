@@ -91,8 +91,10 @@ CREATE TABLE IF NOT EXISTS stays (
     at       mz_timestamp
 );
 
--- Maintained effects committed once their commit time passed, written by the
--- runtime from `commit_due`.
+-- Committed effects, and nothing else makes an effect committed. The runtime
+-- writes a row when the gate admits an effect a standing run declares with
+-- `ctx.commit`, and for each `commit_due` row: a conversion, or a maintained
+-- effect whose commit time passed.
 CREATE TABLE IF NOT EXISTS commitments (
     effect_id text,
     at        mz_timestamp
@@ -120,7 +122,9 @@ CREATE TABLE IF NOT EXISTS outbox (
     owner        text,
     at           mz_timestamp,
     code_version text,
-    retired      bool
+    retired      bool,
+    replaces     text,          -- first `attempting` row of an update: the effect it replaces
+    ended        jsonb          -- first `attempting` row: the ended effects of its (action, key) at admission
 );
 
 -- Seals. Scope '' is the case seal: `reserved` by the runtime's Sealer, then
@@ -234,6 +238,8 @@ CREATE TABLE IF NOT EXISTS archive_outbox (
     at           mz_timestamp,
     code_version text,
     retired      bool,
+    replaces     text,
+    ended        jsonb,
     archived_at  mz_timestamp
 );
 

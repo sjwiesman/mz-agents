@@ -100,7 +100,8 @@ class Engine:
 
         reads:   key -> value seen, ABSENT for a key with no value.
         timed:   key -> (fire_at, ref[, value seen]) for after: and race: reads; default absent.
-        effects: {effect_id, action, key, args, ready_at[, scope]}
+        effects: {effect_id, action, key, args, ready_at[, scope, mode, commit_at_ms, commit_after_ms,
+                 compensates]}
         children:{workflow, case_id, input[, scope]}
         scopes:  read key -> the step or iteration it was read in.
         scopes_done: {scope, output, input} for each step or iteration that ended in the run.
@@ -137,6 +138,7 @@ class Engine:
                 rows.append(("read", key, seen[0] if seen else ABSENT, ref, str(fire_at), None, tags.get(key)))
             for e in effects or []:
                 val = {"action": e["action"], "key": e["key"], "args": e["args"]}
+                val |= {k: e[k] for k in ("mode", "commit_at_ms", "commit_after_ms", "compensates") if k in e}
                 rows.append(
                     (
                         "effect",
@@ -314,19 +316,33 @@ def admissible(e: Engine, *eids: str, view: str = "eligible") -> set[str]:
     return {r[0] for r in rows}
 
 
-def outbox(e: Engine, eff: dict, state: str, at: str = "now()", result: Any = None) -> None:
+def outbox(
+    e: Engine,
+    eff: dict,
+    state: str,
+    at: str = "now()",
+    result: Any = None,
+    *,
+    replaces: str | None = None,
+    ended: list[str] | None = None,
+) -> None:
+    cols = {
+        "workflow": WF,
+        "effect_id": eff["effect_id"],
+        "action": eff["action"],
+        "key": eff["key"],
+        "args": Jsonb(eff["args"]),
+        "state": state,
+        "result": None if result is None else Jsonb(result),
+        "compensates": eff.get("compensates"),
+    }
+    if replaces is not None:
+        cols["replaces"] = replaces
+    if ended is not None:
+        cols["ended"] = Jsonb(ended)
     e.execute(
-        "INSERT INTO outbox (workflow, effect_id, action, key, args, state, result, at) "
-        f"VALUES (%s, %s, %s, %s, %s, %s, %s, {at})",
-        [
-            WF,
-            eff["effect_id"],
-            eff["action"],
-            eff["key"],
-            Jsonb(eff["args"]),
-            state,
-            None if result is None else Jsonb(result),
-        ],
+        f"INSERT INTO outbox ({', '.join(cols)}, at) VALUES ({', '.join(['%s'] * len(cols))}, {at})",
+        list(cols.values()),
     )
 
 

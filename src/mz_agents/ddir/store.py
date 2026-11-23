@@ -99,6 +99,7 @@ class Store:
         self.results: dict[str, list[tuple[Any, str | None, int, int | None]]] = defaultdict(list)
         self.outbox: dict[str, list[dict]] = defaultdict(list)
         self.seals: dict[tuple[str, str, str], dict] = {}  # Sealed rows, timers included.
+        self.commitments: set[str] = set()  # Committed effects, as the program granted them.
         self.starts: dict[tuple[str, str], Any] = {}
         self.stops: set[tuple[str, str]] = set()
         # The stays of each row of a case relation, by (workflow, row key), oldest first: the ms its row
@@ -296,19 +297,36 @@ class Store:
         error: str | None = None,
         result: Any = None,
         auto: bool = False,
+        admission: bool = False,
+        ended: list[str] | None = None,
     ) -> list[Row]:
-        """One outbox row of an effect: {effect_id, action, key, args, workflow, compensates}. A `compensated`
-        row's outcome carries `auto`: whether an undo case the engine started, not the owning case, undid it."""
-        self._log("record_outbox", effect=effect, state=state, error=error, result=result, auto=auto)
+        """One outbox row of an effect: {effect_id, action, key, args, workflow, compensates, and for an
+        update replaces and via}. A `compensated` row's outcome carries `auto`: whether an undo case the
+        engine started, not the owning case, undid it. The first `attempting` row of an admission
+        (`admission`) also records what the admission read: the effect it replaces (`replaces`) and the
+        ended effects of its key (`ended`)."""
+        self._log(
+            "record_outbox",
+            effect=effect,
+            state=state,
+            error=error,
+            result=result,
+            auto=auto,
+            admission=admission,
+            ended=ended,
+        )
         at = self._now()
-        self.outbox[effect["effect_id"]].append({**effect, "state": state, "error": error, "result": result, "at": at})
+        row = {**effect, "state": state, "error": error, "result": result, "at": at}
+        if ended:
+            row["ended"] = list(ended)
+        self.outbox[effect["effect_id"]].append(row)
         outcome = NULL
         if state != "attempting":
             value = {"state": state, "result": result, "error": error}
             if state == "compensated":
                 value["auto"] = auto
             outcome = self._v(value)
-        return [
+        rows: list[Row] = [
             (
                 "outbox",
                 (self._n(effect["effect_id"]),),
@@ -325,6 +343,11 @@ class Store:
                 1,
             )
         ]
+        if admission:
+            if effect.get("replaces"):
+                rows.append(("replacements", (self._n(effect["effect_id"]),), (self._n(effect["replaces"]),), 1))
+            rows += [("ended_marks", (self._n(e),), (), 1) for e in ended or ()]
+        return rows
 
     def confirmed_result(self, effect_id: str) -> Any:
         """What the action body returned when the effect confirmed, or None."""
@@ -332,6 +355,22 @@ class Store:
             if row["state"] == "confirmed":
                 return row["result"]
         return None
+
+    def granted_commitment(self, effect_id: str) -> None:
+        """Keeps a commitment the program granted, and logs it so a restart restores it."""
+        if effect_id in self.commitments:
+            return
+        self.commitments.add(effect_id)
+        if self.wal is not None:
+            self.wal.append({"op": "record_commitment", "at": self._now(), "args": {"effect_id": effect_id}})
+
+    def record_commitment(self, effect_id: str) -> list[Row]:
+        """A commitment granted before a restart, as its log record restores it: its `commitments_restored`
+        row. Only `replay` calls it; the program grants every other commitment."""
+        if effect_id in self.commitments:
+            return []
+        self.commitments.add(effect_id)
+        return [("commitments_restored", (self._n(effect_id),), (), 1)]
 
     def _seal_values(self, workflow: str, case_id: str, scope: str, output: Any, input: Any) -> tuple:
         """The `seal_values` columns of sealing `scope` (CASE_SCOPE: the case) with `output` and `input`. A case

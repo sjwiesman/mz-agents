@@ -32,8 +32,8 @@ WITH read_rows AS (
 -- not ended. They no longer claim their key, so business-key conflicts are
 -- enforced among live cases only: the next case of the same row may act on
 -- the same key again.
-CREATE VIEW ended_effects AS
-SELECT s.effect_id
+CREATE VIEW ended_now AS
+SELECT s.effect_id, s.action, s.key
 FROM effect_state s
 WHERE s.state IN ('confirmed', 'failed') AND s.compensates IS NULL
   AND (EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
@@ -44,10 +44,26 @@ WHERE s.state IN ('confirmed', 'failed') AND s.compensates IS NULL
                   WHERE o.kind = 'effect' AND o.ref = s.effect_id
                     AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = o.workflow AND f.case_id = o.case_id));
 
+CREATE INDEX ended_now_action_key ON ended_now (action, key);
+
+-- The ended effects an admission of their (action, key) passed, as its first
+-- `attempting` row records them. A recorded effect stays ended whatever the
+-- cases declare later, so it never holds its key again.
+CREATE VIEW ended_recorded AS
+SELECT DISTINCT jsonb_array_elements_text(ended) AS effect_id
+FROM outbox
+WHERE ended IS NOT NULL;
+
+CREATE VIEW ended_effects AS
+SELECT effect_id FROM ended_now
+UNION
+SELECT effect_id FROM ended_recorded;
+
 -- Confirmed maintained effects no live case declares, of an action that
 -- declares an update, that a live run replaces with other args under the same
 -- key: the replacing effect (`effect_id`) runs the update action and takes the
--- key, and once it confirms the replaced one is compensated.
+-- key, and once it confirms the replaced one is compensated. An effect whose
+-- undo is admitted or in flight is not updated: it is taken back once.
 CREATE VIEW updates AS
 SELECT DISTINCT i.ref AS effect_id, s.effect_id AS replaces, u.update
 FROM live_intents i
@@ -56,7 +72,10 @@ JOIN effect_state s ON s.action = i.val ->> 'action' AND s.key = i.val ->> 'key'
 WHERE i.kind = 'effect' AND i.val ->> 'compensates' IS NULL
   AND s.state = 'confirmed' AND s.compensates IS NULL
   AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
-  AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id);
+  AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id)
+  AND NOT EXISTS (SELECT FROM kept_by_parent k WHERE k.effect_id = s.effect_id)
+  AND NOT EXISTS (SELECT FROM effect_state c
+                  WHERE c.compensates = s.effect_id AND c.state IN ('admitted', 'attempting', 'unknown'));
 
 -- (action, key) pairs held by an effect whose reservation was not released,
 -- that was not compensated, and that is not an ended case's (maintenance's
@@ -68,7 +87,8 @@ SELECT DISTINCT action, key
 FROM effect_state s
 WHERE state NOT IN ('released', 'compensated') AND retired IS NOT TRUE
   AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = s.effect_id)
-  AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = s.effect_id);
+  AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = s.effect_id)
+  AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = s.effect_id);
 
 -- Every runtime that reserves or holds each (action, key): its head for an
 -- effect, unless that head is `released`, the effect was compensated, or it
@@ -80,7 +100,8 @@ FROM outbox_heads h
 WHERE h.state NOT IN ('released', 'compensated') AND h.retired IS NOT TRUE
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = h.effect_id AND s.state = 'compensated')
   AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = h.effect_id)
-  AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = h.effect_id);
+  AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = h.effect_id)
+  AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = h.effect_id);
 
 CREATE INDEX key_holders_action_key ON key_holders (action, key);
 
@@ -317,3 +338,47 @@ FROM cases c
 WHERE NOT EXISTS (SELECT FROM settled x WHERE x.workflow = c.workflow AND x.case_id = c.case_id);
 
 CREATE DEFAULT INDEX ON unsettled;
+
+-- Effects to record in `commitments`, which the runtime writes for each row.
+-- A conversion: an effect past the gate that the latest run of a settled case
+-- declares with `ctx.commit`, as `valid_intents` has it. A commit time: a
+-- maintained effect, `attempting` or `confirmed`, that an owning done or
+-- pending run of a live case declares with a `commit_at_ms` that passed, or a
+-- `commit_after_ms` that passed since it confirmed. Neither is due once an
+-- undo or an update that replaces the effect has started, or once it is
+-- recorded. Only the runtime reads this view, so no write statement reads its
+-- temporal filters.
+CREATE VIEW commit_due AS
+WITH owned_times AS (
+    SELECT s.effect_id, s.action, s.key, s.state, s.at,
+           i.val ->> 'commit_at_ms' AS commit_at_ms, i.val ->> 'commit_after_ms' AS commit_after_ms
+    FROM effect_state s
+    JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
+    JOIN owning_runs o ON o.run_id = i.run_id
+    JOIN cases c ON c.workflow = o.workflow AND c.case_id = o.case_id
+    JOIN runs r ON r.run_id = i.run_id AND r.status IN ('done', 'pending')
+    WHERE s.state IN ('attempting', 'confirmed') AND s.compensates IS NULL
+)
+SELECT DISTINCT d.effect_id, d.action, d.key
+FROM (SELECT s.effect_id, s.action, s.key
+      FROM effect_state s
+      JOIN valid_intents i ON i.kind = 'effect' AND i.ref = s.effect_id AND i.val ->> 'mode' = 'commit'
+      WHERE s.state IN ('attempting', 'confirmed', 'failed', 'unknown') AND s.compensates IS NULL
+        AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = i.workflow AND u.case_id = i.case_id)
+      UNION ALL
+      SELECT effect_id, action, key
+      FROM owned_times
+      WHERE commit_at_ms IS NOT NULL AND mz_now() >= commit_at_ms::mz_timestamp
+      UNION ALL
+      SELECT effect_id, action, key
+      FROM owned_times
+      WHERE state = 'confirmed' AND commit_after_ms IS NOT NULL
+        AND mz_now() >= at::timestamptz + commit_after_ms::bigint * INTERVAL '1 millisecond') d
+WHERE NOT EXISTS (SELECT FROM commitments c WHERE c.effect_id = d.effect_id)
+  AND NOT EXISTS (SELECT FROM effect_state u WHERE u.compensates = d.effect_id AND u.state <> 'released')
+  AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = d.effect_id)
+  AND NOT EXISTS (SELECT FROM updates x
+                  JOIN effect_state a ON a.effect_id = x.effect_id AND a.state = 'admitted'
+                  WHERE x.replaces = d.effect_id);
+
+CREATE INDEX commit_due_effect_id ON commit_due (effect_id);

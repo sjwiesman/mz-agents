@@ -21,38 +21,21 @@ FROM outbox_heads
 ORDER BY effect_id, state = 'released', at DESC,
          CASE state WHEN 'admitted' THEN 0 WHEN 'attempting' THEN 2 WHEN 'compensated' THEN 4 ELSE 3 END DESC;
 
--- Effects sent (attempting, or past it), not compensating, with what a done
--- or pending run declared about them.
-CREATE VIEW sent_effects AS
-SELECT s.effect_id, s.state, s.at, i.val
-FROM effect_state s
-JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
-JOIN runs r ON r.run_id = i.run_id AND r.status IN ('done', 'pending')
-WHERE s.state IN ('attempting', 'confirmed', 'failed', 'unknown') AND s.compensates IS NULL;
-
--- Maintained effects whose commit time has passed (`commit_at_ms`, or
--- `commit_after_ms` after it confirmed) and that `commitments` does not
--- record yet. The runtime records each one. Only the runtime's subscription
--- reads this view, so no write statement reads its temporal filters.
-CREATE VIEW commit_due AS
-SELECT DISTINCT effect_id
-FROM (SELECT effect_id FROM sent_effects
-      WHERE val ->> 'commit_at_ms' IS NOT NULL AND mz_now() >= (val ->> 'commit_at_ms')::mz_timestamp
-      UNION ALL
-      SELECT effect_id FROM sent_effects
-      WHERE state = 'confirmed' AND val ->> 'commit_after_ms' IS NOT NULL
-        AND mz_now() >= at::timestamptz + (val ->> 'commit_after_ms')::bigint * INTERVAL '1 millisecond') d
-WHERE NOT EXISTS (SELECT FROM commitments c WHERE c.effect_id = d.effect_id);
-
--- Effects that are facts: sent and declared with mode `commit` by a done or
--- pending run, or maintained and recorded in `commitments` once their commit
--- time passed. No later run, departure or stop undoes a committed effect.
+-- Committed effects: what `commitments` records. No later run, departure or
+-- stop undoes a committed effect.
 CREATE VIEW committed AS
-SELECT effect_id FROM sent_effects WHERE val ->> 'mode' = 'commit'
-UNION
-SELECT effect_id FROM commitments;
+SELECT DISTINCT effect_id FROM commitments;
 
 CREATE DEFAULT INDEX ON committed;
+
+-- Updates in flight: an effect whose first `attempting` row replaces another
+-- (`replaces`), while it is `attempting` or `unknown`. The replacement was
+-- fixed when the update was admitted.
+CREATE VIEW update_admitted AS
+SELECT DISTINCT o.replaces, o.effect_id
+FROM outbox o
+JOIN effect_state s ON s.effect_id = o.effect_id
+WHERE o.replaces IS NOT NULL AND o.state = 'attempting' AND s.state IN ('attempting', 'unknown');
 
 -- Stays of the rows of case relations. Each row's stays are numbered from 0,
 -- and `stays` records each one's events: `arrive`, `leave` when the row left
@@ -294,6 +277,18 @@ FROM intents i
 JOIN runs r ON r.run_id = i.run_id
 WHERE i.kind = 'effect';
 
+-- The effects a finished parent keeps: what the newest done run of each child
+-- its sealed run declares still declares. An effect the child withdraws by a
+-- later done run is no longer kept. A child stopped or departed after the
+-- parent ended keeps what its newest done run declares.
+CREATE VIEW kept_by_parent AS
+SELECT DISTINCT i.ref AS effect_id
+FROM declarations p
+JOIN finished f ON f.workflow = p.workflow AND f.case_id = p.case_id
+JOIN latest_done l ON l.workflow = p.val ->> 'workflow' AND l.case_id = p.val ->> 'case_id'
+JOIN intents i ON i.run_id = l.run_id AND i.kind = 'effect'
+WHERE p.kind = 'child';
+
 -- A case exists while some relation says it does: an open stay of a row of a
 -- case relation, a `start` fact, or a child declaration, held or not, of a
 -- live case. Check and undo workflows get their cases from effects. A case
@@ -306,14 +301,15 @@ WHERE i.kind = 'effect';
 --
 -- `orphaned` holds the effects past the gate that no live case declares or
 -- holds. An effect that compensates another, that is committed, that
--- maintenance retired, or that a child of a finished case declared (the
--- parent's end commits it), is never orphaned. An orphan whose action declares an
+-- maintenance retired, or that a finished parent keeps (`kept_by_parent`), is
+-- never orphaned. An orphan whose action declares an
 -- undo gets a case of `undo:<action>`, keyed by its effect ID, once it is
 -- confirmed: the case declares the undo. Orphans one case declared are undone
 -- newest confirmed first: an orphan waits while a related orphan with an undo
 -- is in flight, or confirmed later and not yet compensated. An orphan that a
 -- live case replaces with other args under its key, of an action that
--- declares an update, is updated by its replacement instead (`updates`).
+-- declares an update, is updated by its replacement instead (`updates`), and
+-- one an admitted update replaces gets no undo case.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     sourced (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
@@ -328,6 +324,7 @@ WITH MUTUALLY RECURSIVE
         FROM orphaned o
         WHERE o.state = 'confirmed'
           AND EXISTS (SELECT FROM undo_actions u WHERE u.action = o.action)
+          AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = o.effect_id)
           AND NOT EXISTS (SELECT FROM declarations d
                           JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
                           JOIN update_actions ua ON ua.action = o.action
@@ -367,11 +364,7 @@ WITH MUTUALLY RECURSIVE
         WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
           AND s.retired IS NOT TRUE
           AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
-          AND NOT EXISTS (SELECT FROM effect_declarers x
-                          JOIN declarations p ON p.kind = 'child' AND p.val ->> 'workflow' = x.workflow
-                                             AND p.val ->> 'case_id' = x.case_id
-                          JOIN finished f ON f.workflow = p.workflow AND f.case_id = p.case_id
-                          WHERE x.effect_id = s.effect_id)
+          AND NOT EXISTS (SELECT FROM kept_by_parent k WHERE k.effect_id = s.effect_id)
           AND NOT EXISTS (SELECT FROM declarations d
                           JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
                           WHERE d.kind = 'effect' AND d.ref = s.effect_id)

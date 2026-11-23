@@ -15,8 +15,11 @@ confirms in one transaction with the other's `compensated` row, which frees the 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -41,6 +44,38 @@ class _NoLock:
 _NO_LOCK = _NoLock()
 
 
+class KeyLocks:
+    """One lock per business key (action, key) in this runtime. An undo's first `attempting` row, an update's
+    first `attempting` row and a `commitments` row each read the others absent, so each is written under the
+    lock of the key it takes back or commits."""
+
+    def __init__(self) -> None:
+        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    @contextlib.asynccontextmanager
+    async def hold(self, *keys: tuple[str, str]) -> AsyncIterator[None]:
+        """Holds the locks of `keys`, taken in sorted order so two holders never wait on each other."""
+        async with contextlib.AsyncExitStack() as stack:
+            for k in sorted(set(keys)):
+                await stack.enter_async_context(self._locks.setdefault(k, asyncio.Lock()))
+            yield
+
+
+@dataclass
+class Admission:
+    """What the recheck read at one timestamp, which the admission writes and never reads again."""
+
+    admissible: bool
+    others: set[tuple[str, str | None]]
+    update: tuple[str, str] | None = None  # (replaced effect, update action), from `updates`
+    ended: list[str] = field(default_factory=list)  # the ended effects of its (action, key), from `ended_now`
+    commits: bool = False  # a valid intent declares it with mode commit
+
+    @property
+    def stands(self) -> bool:
+        return self.admissible and not self.others
+
+
 async def _outbox(
     conn: psycopg.AsyncConnection,
     eff: dict,
@@ -50,14 +85,18 @@ async def _outbox(
     error: str | None = None,
     result: Any = None,
     at: int | None = None,
+    replaces: str | None = None,
+    ended: list[str] | None = None,
 ) -> int:
     """Writes one outbox row stamped `at`, by default the logical time now, and returns the stamp. Pass `at`
-    inside a write transaction, which cannot read the time."""
+    inside a write transaction, which cannot read the time. `replaces` and `ended` go on the first
+    `attempting` row of an admission only."""
     if at is None:
         at = await logical_now(conn)
     await conn.execute(
-        "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, result, compensates, owner, at) "
-        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::text::mz_timestamp)",
+        "INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, result, compensates, owner, at, "
+        "replaces, ended) "
+        "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::text::mz_timestamp, %s, %s::jsonb)",
         [
             eff["workflow"],
             eff["effect_id"],
@@ -70,6 +109,8 @@ async def _outbox(
             eff.get("compensates"),
             owner,
             str(at),
+            replaces,
+            None if not ended else wire.dumps(ended),
         ],
     )
     return at
@@ -118,8 +159,12 @@ _HOLDERS_SQL = "SELECT effect_id, owner, state FROM key_holders WHERE action = %
 _ELIGIBLE_SQL = (
     "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE action = %s AND key = %s"
 )
-_ATTEMPTS_SQL = "SELECT at::text FROM outbox WHERE effect_id = %s AND state = 'attempting'"
+_ATTEMPTS_SQL = "SELECT at::text, replaces FROM outbox WHERE effect_id = %s AND state = 'attempting'"
 _UPDATES_SQL = "SELECT replaces, update FROM updates WHERE effect_id = %s ORDER BY replaces LIMIT 1"
+_UPDATE_ACTION_SQL = "SELECT update FROM update_actions WHERE action = %s"
+_ENDED_SQL = "SELECT effect_id FROM ended_now WHERE action = %s AND key = %s"
+_COMMITS_SQL = "SELECT 1 FROM valid_intents WHERE kind = 'effect' AND ref = %s AND val ->> 'mode' = 'commit' LIMIT 1"
+_TARGET_KEY_SQL = "SELECT action, key FROM effect_state WHERE effect_id = %s"
 
 
 def _effect(row: tuple) -> dict:
@@ -146,6 +191,7 @@ class Effects:
         self._budget_locks: dict[str, asyncio.Lock] = {}
         self._live: set[str] = set()  # Effects a task of this runtime is admitting or executing.
         self._contended: dict[tuple[str, str], int] = {}  # Consecutive contended reservations per key.
+        self.keys = KeyLocks()
 
     async def handle(self, row: tuple) -> None:
         """Admits and executes the effect `eligible` now offers for the (action, key) of `row`, a row
@@ -168,23 +214,48 @@ class Effects:
             self._live.discard(fresh[0])
 
     async def _admit(self, eff: dict) -> None:
-        """Reserves `eff`, rechecks it on the same connection, and executes it or releases the reservation."""
-        async with self.pool.connection() as conn:
-            admissible, others = await self._reserve(conn, eff)
-        k = (eff["action"], eff["key"])
-        rivals = [owner or "" for state, owner in others if state == "admitted"]
-        if rivals:
-            n = self._contended[k] = self._contended.get(k, 0) + 1
-            if self.owner > min(rivals):
-                await asyncio.sleep(random.uniform(0, min(CONTENTION_BACKOFF * 2 ** (n - 1), CONTENTION_CAP)))
+        """Reserves `eff`, rechecks it on the same connection, and executes it or releases the reservation.
+        From the reservation to the first `attempting` row it holds the lock of its key and, for an undo, of
+        its target's key. When a valid run declares it with mode commit it is recorded in `commitments`
+        before the first `attempting` row."""
+        keys = [(eff["action"], eff["key"])]
+        if eff.get("compensates"):
+            async with self.pool.connection() as conn:
+                cur = await conn.execute(_TARGET_KEY_SQL, [eff["compensates"]])
+                target = await cur.fetchone()
+            if target is not None:
+                keys.append(tuple(target))
+        backoff = 0.0
+        async with self.keys.hold(*keys), self.pool.connection() as conn:
+            adm = await self._reserve(conn, eff)
+            k = (eff["action"], eff["key"])
+            rivals = [owner or "" for state, owner in adm.others if state == "admitted"]
+            if rivals:
+                n = self._contended[k] = self._contended.get(k, 0) + 1
+                if self.owner > min(rivals):
+                    backoff = min(CONTENTION_BACKOFF * 2 ** (n - 1), CONTENTION_CAP)
+            else:
+                self._contended.pop(k, None)
+            if adm.stands:
+                log.info("effect %s %s admitted", eff["action"], eff["key"])
+                if adm.commits:
+                    at = await logical_now(conn)
+                    await conn.execute(
+                        "INSERT INTO commitments (effect_id, at) VALUES (%s, %s::text::mz_timestamp)",
+                        [eff["effect_id"], str(at)],
+                    )
+                if adm.update is not None:
+                    eff = {**eff, "replaces": adm.update[0]}
+                first = await _outbox(
+                    conn, eff, "attempting", self.owner, replaces=eff.get("replaces"), ended=adm.ended
+                )
+        if not adm.stands:
+            if backoff:
+                await asyncio.sleep(random.uniform(0, backoff))
             return
-        self._contended.pop(k, None)
-        if not admissible or others:
-            return
-        log.info("effect %s %s admitted", eff["action"], eff["key"])
-        await self.execute(eff)
+        await self.execute(eff, first=first)
 
-    async def _reserve(self, conn: psycopg.AsyncConnection, eff: dict) -> tuple[bool, set[tuple[str, str | None]]]:
+    async def _reserve(self, conn: psycopg.AsyncConnection, eff: dict) -> Admission:
         """Writes the `admitted` reservation of `eff` and rechecks it, releasing it when it does not stand.
         Returns the recheck."""
         decl, _ = self.registry.action(eff["action"])
@@ -194,29 +265,35 @@ class Effects:
         async with lock:
             with span("admit", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"]) as s:
                 await _outbox(conn, eff, "admitted", self.owner)  # Reserve: claims (action, key).
-                admissible, others = await self._recheck(conn, eff)
-                s.set_attribute("mz_agents.admitted", admissible and not others)
-                if not admissible or others:
+                adm = await self._recheck(conn, eff)
+                s.set_attribute("mz_agents.admitted", adm.stands)
+                if not adm.stands:
                     await _outbox(conn, eff, "released", self.owner)
-                    why = "another reservation or holder of its key" if admissible else "invalidated before admission"
+                    why = "another reservation or holder of its key" if adm.admissible else "invalidated"
                     log.info("effect %s %s released: %s", eff["action"], eff["key"], why)
-        return admissible, others
+        return adm
 
-    async def _recheck(self, conn: psycopg.AsyncConnection, eff: dict) -> tuple[bool, set[tuple[str, str | None]]]:
-        """Whether `eff` is admissible, and the (state, owner) of everything other than this runtime's
-        reservation of it that reserves or holds its key. Read strictly after the reservation, so it sees every
-        invalidation and reservation committed before it."""
-        cur = await conn.execute(_ADMISSIBLE_SQL, [eff["effect_id"]])
-        admissible = await cur.fetchone() is not None
-        cur = await conn.execute(_HOLDERS_SQL, [eff["action"], eff["key"]])
-        others = {
-            (state, owner)
-            for effect_id, owner, state in await cur.fetchall()
-            if (effect_id, owner) != (eff["effect_id"], self.owner)
-        }
-        return admissible, others
+    async def _recheck(self, conn: psycopg.AsyncConnection, eff: dict) -> Admission:
+        """Whether `eff` is admissible, the (state, owner) of everything other than this runtime's reservation
+        of it that reserves or holds its key, the effect it updates, the ended effects of its key, and whether
+        a valid run commits it. Read in one transaction strictly after the reservation, so at one timestamp
+        that sees every invalidation and reservation committed before it."""
+        async with conn.transaction():
+            cur = await conn.execute(_ADMISSIBLE_SQL, [eff["effect_id"]])
+            admissible = await cur.fetchone() is not None
+            cur = await conn.execute(_HOLDERS_SQL, [eff["action"], eff["key"]])
+            holders = await cur.fetchall()
+            cur = await conn.execute(_UPDATES_SQL, [eff["effect_id"]])
+            update = await cur.fetchone()
+            cur = await conn.execute(_ENDED_SQL, [eff["action"], eff["key"]])
+            ended = sorted(e for (e,) in await cur.fetchall() if e != eff["effect_id"])
+            cur = await conn.execute(_COMMITS_SQL, [eff["effect_id"]])
+            commits = await cur.fetchone() is not None
+        mine = (eff["effect_id"], self.owner)
+        others = {(state, owner) for effect_id, owner, state in holders if (effect_id, owner) != mine}
+        return Admission(admissible, others, None if update is None else tuple(update), ended, commits)
 
-    async def execute(self, eff: dict) -> None:
+    async def execute(self, eff: dict, *, first: int | None = None) -> None:
         """Calls the action for an admitted effect until it reaches a final outbox state.
 
         `ok` becomes `confirmed`, recording the body's result, and marks the effect it compensates, if any,
@@ -230,21 +307,33 @@ class Effects:
         resumes the effect like any other `attempting` one. Each outbox write takes a connection of its own,
         so none is held while the action runs; `attempting` is committed before the request is sent.
 
-        An effect that replaces a confirmed effect of its action under its key (`updates`) calls the
-        action's update with its args instead, and its confirmation compensates the replaced one."""
+        An effect whose admission replaced another (`replaces` on its first `attempting` row) calls the
+        action's update with its args instead, and its confirmation compensates the replaced one. `first` is
+        the stamp of the first `attempting` row when the admission just wrote it, and that attempt is the one
+        this call makes first."""
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
         async with self.pool.connection() as conn:
             cur = await conn.execute(_ATTEMPTS_SQL, [eff["effect_id"]])
-            made = [int(at) for (at,) in await cur.fetchall()]
-            cur = await conn.execute(_UPDATES_SQL, [eff["effect_id"]])
-            update = await cur.fetchone()
+            rows = sorted((int(at), replaces) for at, replaces in await cur.fetchall())
+            update = None
+            replaces = rows[0][1] if rows else None
+            if replaces is not None:
+                cur = await conn.execute(_UPDATE_ACTION_SQL, [eff["action"]])
+                update = await cur.fetchone()
         called = eff["action"]
-        if update is not None:
-            eff = {**eff, "replaces": update[0]}
-            called = update[1]
+        if replaces is not None and update is not None:
+            eff = {**eff, "replaces": replaces}
+            called = update[0]
             _, client = self.registry.action(called)
-        first, attempt = min(made, default=None), len(made)
+        fresh = first is not None
+        made = [at for at, _ in rows]
+        if fresh:
+            made = [at for at in made if at != first]
+            first = min([first, *made])
+        else:
+            first = min(made, default=None)
+        attempt = len(made)
         uncertain = attempt > 0
         last, error = ("unknown", "runtime restarted mid-attempt") if attempt else (None, None)
         while True:
@@ -260,9 +349,12 @@ class Effects:
                     log.warning("effect %s %s %s: %s", eff["action"], eff["key"], final, error)
                     return
             attempt += 1
-            async with self.pool.connection() as conn:
-                at = await _outbox(conn, eff, "attempting", self.owner)
-            first = at if first is None else first
+            if fresh:
+                fresh = False  # The admission wrote this attempt's row.
+            else:
+                async with self.pool.connection() as conn:
+                    at = await _outbox(conn, eff, "attempting", self.owner)
+                first = at if first is None else first
             with span("act", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"], attempt=attempt) as s:
                 try:
                     res = await client.act(

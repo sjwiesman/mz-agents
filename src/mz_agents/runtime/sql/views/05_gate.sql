@@ -121,14 +121,16 @@ SELECT effect_id, 'over budget'
 FROM over_budget;
 
 -- May this effect run now, ignoring whether its key is already claimed? A
--- candidate past its settle window, not held by a re-deciding owner, and
--- blocked by no gate predicate. The runtime's admission recheck reads this
+-- candidate past its settle window, not held by a re-deciding owner, not an
+-- undo of an effect an admitted update replaces, and blocked by no gate
+-- predicate. The runtime's admission recheck reads this
 -- after writing its reservation, so it must not exclude an effect for its own
 -- reservation.
 CREATE VIEW admissible AS
 SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates
 FROM candidates c
 WHERE mz_now() >= c.ready_at
+  AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = c.compensates)
   AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = c.effect_id)
   AND NOT EXISTS (SELECT FROM blocked_admissions b WHERE b.effect_id = c.effect_id);
 

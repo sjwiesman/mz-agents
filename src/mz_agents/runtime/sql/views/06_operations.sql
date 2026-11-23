@@ -100,9 +100,7 @@ WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
 -- newer than the latest done run that declares an effect or child, or reads a
 -- step or iteration's seal or a loop's checkpoint, that no newer run does:
 -- `declarations` holds it. It keeps a run that sealed a step or iteration:
--- what the scope declared, and the seals it read, are that run's intents. It
--- also keeps a run that committed an effect now committed, or gave it a
--- commit time: `committed` reads that run's intents.
+-- what the scope declared, and the seals it read, are that run's intents.
 CREATE VIEW stale_runs AS
 SELECT r.run_id
 FROM runs r
@@ -126,13 +124,7 @@ WHERE EXISTS (SELECT FROM runs n
                             WHERE n.workflow = r.workflow AND n.case_id = r.case_id
                               AND n.version > r.version AND j.kind = i.kind AND j.key = i.key)))
   AND NOT EXISTS (SELECT FROM seal_state s
-                  WHERE s.run_id = r.run_id AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%')
-  AND NOT EXISTS (
-          SELECT FROM intents i
-          JOIN committed m ON m.effect_id = i.ref
-          WHERE i.run_id = r.run_id AND i.kind = 'effect'
-            AND (i.val ->> 'mode' = 'commit' OR i.val ->> 'commit_at_ms' IS NOT NULL
-                 OR i.val ->> 'commit_after_ms' IS NOT NULL));
+                  WHERE s.run_id = r.run_id AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%');
 
 CREATE DEFAULT INDEX ON stale_runs;
 

@@ -5,7 +5,7 @@
     eligible     -> Effects     (admit and execute an effect)
     sealing      -> Sealer      (seal a case, step or iteration whose run still holds)
     stay_changes -> StayWriter  (record a row of a case relation arriving, leaving, coming back or departing)
-    commit_due   -> CommitWriter (record a maintained effect whose commit time passed)
+    commit_due   -> CommitWriter (record a conversion, or a maintained effect whose commit time passed)
 
 The Invoker also answers, through the Caller, the new calls a run waits on, and
 runs the case again without waiting for `open_calls` and `due`.
@@ -133,8 +133,8 @@ class Runtime:
         sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output, input, scope FROM sealing")
         stays = Watcher(self.db, "stay_changes", "SELECT workflow, row_key, n, event FROM stay_changes")
         stay_writer = StayWriter(self.pool)
-        commits = Watcher(self.db, "commit_due", "SELECT effect_id FROM commit_due")
-        commit_writer = CommitWriter(self.pool)
+        commits = Watcher(self.db, "commit_due", "SELECT effect_id, action, key FROM commit_due")
+        commit_writer = CommitWriter(self.pool, effects.keys)
         queues = [
             # One task per case, whatever reasons `due` gives for it.
             WorkQueue("invoke", due, lambda r: r[:2], invoker.handle, db=self.db, concurrency=cfg.invoke_concurrency),
