@@ -732,7 +732,12 @@ class Ctx:
         reissue: EffectFailedError | None,
         compensates: str | None,
     ) -> tuple[str, int]:
-        """Choose an explicit reissue, or advance past compensated generations."""
+        """Choose the effect's issue: one past `reissue`, or the first issue not undone by the engine.
+
+        In the body, an issue an undo case compensated is skipped: the case declares the effect again,
+        so the engine does it again. An issue undone at the case's own request (`ctx.undo`) stays undone.
+        In a step or iteration, issues are skipped only up to its generation: a scope run afresh after an
+        automatic undo redoes what was undone."""
         issue = 0
         if reissue is not None:
             if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):
@@ -742,10 +747,15 @@ class Ctx:
             issue = reissue.issue + 1
         eid = effect_id(action.name, key, args_json, issue)
         if reissue is None and compensates is None:
-            # A step run again after an automatic undo redoes what was undone.
-            while issue < self._round.generation:
+            in_body = self._round.scope is None
+            while in_body or issue < self._round.generation:
+                if in_body and not self._round.knows(outcome_key(eid)):
+                    self._round.defer(outcome_key(eid))
+                    break
                 outcome = self._round.get(outcome_key(eid))
                 if outcome is ABSENT or outcome.get("state") != "compensated":
+                    break
+                if in_body and not outcome.get("auto"):
                     break
                 issue += 1
                 eid = effect_id(action.name, key, args_json, issue)

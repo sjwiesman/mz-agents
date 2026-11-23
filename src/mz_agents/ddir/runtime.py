@@ -32,7 +32,7 @@ import httpx
 from mz_agents.ddir.codec import NULL
 from mz_agents.ddir.engine import Engine
 from mz_agents.ddir.server import DdirServer
-from mz_agents.ddir.store import Request, Run, Store, Wal
+from mz_agents.ddir.store import AUTO_UNDO, Request, Run, Store, Wal
 from mz_agents.protocol import (
     PROTOCOL_VERSION,
     ActRequest,
@@ -303,7 +303,12 @@ class Effects:
             if last["state"] != "compensated":
                 target = {k: last[k] for k in ("effect_id", "action", "key", "args", "workflow")}
                 target["compensates"] = last.get("compensates")
-                rows += self.store.record_outbox(target, "compensated", result=self.store.confirmed_result(target_id))
+                rows += self.store.record_outbox(
+                    target,
+                    "compensated",
+                    result=self.store.confirmed_result(target_id),
+                    auto=str(eff.get("workflow", "")).startswith(AUTO_UNDO),
+                )
         return rows
 
     async def recover(self) -> list[asyncio.Task]:

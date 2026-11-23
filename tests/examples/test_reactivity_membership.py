@@ -172,8 +172,7 @@ def test_f_leaves_during_the_hold_call(sim2: Simulation) -> None:
 
 def test_f_recalled_again_with_the_same_row(sim2: Simulation) -> None:
     """Lifted, released, and recalled again with a row equal to the first. The
-    hold is the effect that was released, which never runs again under its ID:
-    the order is recalled and not held."""
+    hold is declared again, so it runs again under the effect's next issue."""
     recall(sim2, "f8")
     sim2.advance(SETTLE)
     sim2.cases(s9.wf).delete("f8")
@@ -183,5 +182,4 @@ def test_f_recalled_again_with_the_same_row(sim2: Simulation) -> None:
     recall(sim2, "f8")
     sim2.advance(SETTLE)
     sim2.advance(SETTLE)
-    assert held(sim2, "f8") == (1, 1)
-    assert deciding(sim2, "s9_recall_hold", "f8") is None
+    assert held(sim2, "f8") == (2, 1)

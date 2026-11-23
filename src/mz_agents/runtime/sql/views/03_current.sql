@@ -160,8 +160,18 @@ UNION ALL SELECT 'result:' || r.fingerprint,
 UNION ALL SELECT DISTINCT i.key, jsonb_build_object('fired_at', i.fire_at), i.fire_at
           FROM live_intents i
           WHERE i.kind = 'read' AND i.key LIKE 'after:%' AND mz_now() >= i.fire_at
+-- A `compensated` outcome carries `auto`: whether an undo case the engine
+-- started, not the owning case, undid it. A body that declares an effect
+-- whose issue was undone that way declares the next issue.
 UNION ALL SELECT 'outcome:' || s.effect_id,
-                 jsonb_build_object('state', s.state, 'result', es.result, 'error', es.error), es.at
+                 jsonb_build_object('state', s.state, 'result', es.result, 'error', es.error)
+                 || CASE WHEN s.state = 'compensated'
+                         THEN jsonb_build_object('auto', EXISTS (
+                             SELECT FROM effect_state u
+                             WHERE u.compensates = s.effect_id AND u.state = 'confirmed'
+                               AND (u.workflow LIKE 'undo:%' OR u.workflow LIKE 'revisit:%')))
+                         ELSE '{}'::jsonb END,
+                 es.at
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
           WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded', 'compensated')

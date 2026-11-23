@@ -153,9 +153,9 @@ def test_s2_reversal_without_handler(sim: Any) -> None:
     assert deciding(sim, "watch", "w1") == "held"
     assert len(recalls(sim, "w1")) == 1 and len(ships(sim, "w1")) == 1
     assert revisited == ["undo.notify w1"]
-    sim.table(flags).update("w1", n=1)  # The body sees the undone shipment.
+    sim.table(flags).update("w1", n=1)  # The body declares the shipment again.
     sim.settle()
-    assert deciding(sim, "watch", "w1") == "recalled" and len(ships(sim, "w1")) == 1
+    assert deciding(sim, "watch", "w1") == "shipped" and len(set(ships(sim, "w1"))) == 2
 
 
 def test_a_pending_run_withdraws_nothing(sim: Any) -> None:

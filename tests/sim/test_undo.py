@@ -327,9 +327,9 @@ def test_s2_reversal_without_handler(sim: Simulation) -> None:
     assert revisited == ["undo.notify w1"]
     assert undo_cases(sim) == []  # The undo case ends once its effect is compensated.
 
-    sim.table(flags).update("w1", n=1)  # Cleared after the recall: the body sees the undone shipment.
+    sim.table(flags).update("w1", n=1)  # Cleared after the recall: the body declares the shipment again.
     sim.settle()
-    assert deciding(sim, "watch", "w1") == "recalled" and len(ships(sim, "w1")) == 1
+    assert deciding(sim, "watch", "w1") == "shipped" and len(set(ships(sim, "w1"))) == 2
 
 
 def test_reached_again_after_undo_runs_the_step_fresh(sim: Simulation) -> None:

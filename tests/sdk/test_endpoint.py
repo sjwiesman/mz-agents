@@ -347,15 +347,22 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     c = TestClient(Endpoint([wf], actions=[debit], views=[ledger], code_version="v").app())
     balance = row_key("s.ledger", "acct", "balance")
     # 12345678901234567.01 has more digits than a double carries.
-    raw = (
-        '{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
-        '"code_version": "v", "workflow": "w", "case_id": "c", "reason": "t", '
-        '"read_at": 1793905200000, "timers": {}, '
-        f'"snapshot": {{"values": {{"input:w/c": {{}}, "{balance}": 12345678901234567.01}}, "absent": []}}}}'
-    )
-    raw = '{"protocol": 1, "requests": [' + raw + "]}"
-    r = c.post("/invoke", headers={**H, "content-type": "application/json"}, content=raw)
-    assert seen == [Decimal("12345678901234567.01")]
+
+    def post(absent: list[str]) -> httpx.Response:
+        raw = (
+            '{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
+            '"code_version": "v", "workflow": "w", "case_id": "c", "reason": "t", '
+            '"read_at": 1793905200000, "timers": {}, '
+            f'"snapshot": {{"values": {{"input:w/c": {{}}, "{balance}": 12345678901234567.01}}, '
+            f'"absent": {json.dumps(absent)}}}}}'
+        )
+        raw = '{"protocol": 1, "requests": [' + raw + "]}"
+        return c.post("/invoke", headers={**H, "content-type": "application/json"}, content=raw)
+
+    # The first round asks for the debit's outcome: it was never sent.
+    missing = wire.loads(post([]).content)["results"][0]["response"]["missing"]
+    r = post(missing)
+    assert seen == [Decimal("12345678901234567.01")] * 2
     assert '"balance":12345678901234567.01' in r.text  # the output, as an exact number
     assert '"amount":"12345678901234566.91"' in r.text  # the effect's args, every digit kept
     res = wire.loads(r.content)["results"][0]["response"]

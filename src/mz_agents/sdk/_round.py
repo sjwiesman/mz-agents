@@ -62,12 +62,18 @@ class Round:
 
         # The step or iteration the body is in, as a scope path, and the ones it is nested in.
         self.scope: str | None = None
+        self.deferred: list[str] = []  # Keys needed but not yet known, see `defer`.
         # How many times an automatic undo voided the step or iteration the body is in, or one it runs
         # under. Effects it declares may take up to this many issues past their compensated ones.
         self.generation = 0
         self._stack: list[tuple[str | None, int]] = []
 
     # Reads.
+
+    def defer(self, key: str) -> None:
+        """Notes a key the round needs but can go on without for now. A round that ends with deferred keys
+        answers `needs` with them, together with any key it stopped on, so one round learns them all."""
+        self.deferred.append(key)
 
     def knows(self, key: str) -> bool:
         """Whether the snapshot has `key`, as a value or as absent."""

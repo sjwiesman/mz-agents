@@ -17,7 +17,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Action, Ctx, EffectError, EffectUndoneError, Idempotent, Revisit, Workflow, action, tool, view
+from mz_agents.sdk import Action, Ctx, EffectError, Idempotent, Revisit, Workflow, action, tool, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -106,10 +106,7 @@ async def decide(ctx: Ctx, inp: dict) -> dict:
     if d is None or not d.ship:
         return {"shipped": False}
     try:
-        try:
-            await ctx.act(ship, Shipment(order_id=ctx.key))
-        except EffectUndoneError as e:
-            await ctx.act(ship, Shipment(order_id=ctx.key), reissue=e)
+        await ctx.act(ship, Shipment(order_id=ctx.key))
     except EffectError as e:
         return {"shipped": False, "error": type(e).__name__}
     return {"shipped": True}
@@ -272,8 +269,7 @@ def applied(sim: Simulation, a: Action, order_id: str) -> list:
 
 
 def test_t1_redeclared_after_recall(sim: Simulation) -> None:
-    """Ship, recall, ship again: the second ship happens, or the body learns that
-    the first was undone."""
+    """Ship, recall, ship again: the second ship happens under the effect's next issue."""
     sim.table(decisions).insert({"order_id": "o1", "ship": True})
     sim.start(flip, "o1", {})
     sim.settle()
@@ -283,7 +279,7 @@ def test_t1_redeclared_after_recall(sim: Simulation) -> None:
     sim.table(decisions).update("o1", ship=True)
     sim.settle()
     _, out, _ = latest(sim, flip, "o1")
-    assert len(applied(sim, ship, "o1")) == 2 or out.get("error") == "EffectUndoneError", out
+    assert len(applied(sim, ship, "o1")) == 2 and out == {"shipped": True}, out
 
 
 def test_t2_row_delete_after_finish(sim: Simulation) -> None:

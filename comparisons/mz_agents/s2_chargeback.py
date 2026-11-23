@@ -13,8 +13,8 @@ reactive for the chargeback window, then seals.
   declares its undo, `reverse_refund`.
 - If the flag clears before the refund, the body reaches `choose` again, which
   kept its model answer and any reviewer's answer.
-- If the flag clears after the reversal, awaiting the refund raises
-  EffectUndoneError, and the body reports the reversal.
+- If the flag clears after the reversal, the body declares the refund again,
+  and the engine pays it again under the effect's next issue.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from comparisons.mz_agents.s1_refund import (
     refund,
     send_mail,
 )
-from mz_agents.sdk import Ctx, EffectFailedError, EffectUndoneError, Workflow
+from mz_agents.sdk import Ctx, EffectFailedError, Workflow
 
 WINDOW = timedelta(days=120)
 
@@ -50,9 +50,6 @@ async def ticket(ctx: Ctx, t: Ticket) -> str:
         return choice.kind
     try:
         await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
-    except EffectUndoneError:  # A chargeback was opened and cleared after the reversal.
-        ctx.act(send_mail, outcome_mail(t, "reversed"))
-        return "reversed"
     except EffectFailedError:
         ctx.act(send_mail, outcome_mail(t, "refund_failed"))
         return "refund_failed"

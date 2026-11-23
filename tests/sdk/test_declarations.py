@@ -107,20 +107,29 @@ def test_two_bodies_rejected() -> None:
 
 def test_returning_finishes_the_case() -> None:
     def invoke(ep: Endpoint, workflow: str) -> InvokeResponse:
-        req = InvokeRequest(
-            protocol=1,
-            invocation_id=str(uuid.uuid4()),
-            round=1,
-            code_version="v",
-            workflow=workflow,
-            case_id="c",
-            reason="t",
-            read_at=0,
-            snapshot=Snapshot(
-                values={input_key(workflow, "c"): {"effect_id": "e", "args": {"id": "c"}}, "outcome:" + "0" * 32: None}
-            ),
-        )
-        return handle_invoke(ep, req)
+        absent: list[str] = []
+        while True:
+            req = InvokeRequest(
+                protocol=1,
+                invocation_id=str(uuid.uuid4()),
+                round=1,
+                code_version="v",
+                workflow=workflow,
+                case_id="c",
+                reason="t",
+                read_at=0,
+                snapshot=Snapshot(
+                    values={
+                        input_key(workflow, "c"): {"effect_id": "e", "args": {"id": "c"}},
+                        "outcome:" + "0" * 32: None,
+                    },
+                    absent=absent,
+                ),
+            )
+            res = handle_invoke(ep, req)
+            if res.status != "needs":
+                return res
+            absent += res.missing
 
     res = invoke(ENDPOINT, "w")
     assert res.status == "done" and res.finished

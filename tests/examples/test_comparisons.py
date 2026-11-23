@@ -190,11 +190,12 @@ def test_s2_chargeback_after_the_refund_reverses_it(sim: Simulation) -> None:
     assert deciding(sim, "s2_chargeback", "t2b") == "chargeback"
     assert reversals(sim, "o2b") == [4000] and refunds(sim, "o2b") == [4000]
 
-    sim.table(s1.payment_state).update("o2b", open_chargeback=False)  # Cleared after the reversal.
+    sim.table(s1.payment_state).update("o2b", open_chargeback=False)  # Cleared after the reversal: refund again.
     sim.advance(SETTLE)
-    assert deciding(sim, "s2_chargeback", "t2b") == "reversed"
-    assert refunds(sim, "o2b") == [4000] and reversals(sim, "o2b") == [4000]
-    assert mails(sim, "t2b") == ["outcome:chargeback", "outcome:refunded", "outcome:reversed"]
+    sim.advance(SETTLE)
+    assert deciding(sim, "s2_chargeback", "t2b") == "refunded"
+    assert refunds(sim, "o2b") == [4000, 4000] and reversals(sim, "o2b") == [4000]
+    assert mails(sim, "t2b") == ["outcome:chargeback", "outcome:refunded"]  # The same mail, already sent.
 
 
 def reship_case(ticket_id: str, order_id: str) -> s3.ReshipCase:

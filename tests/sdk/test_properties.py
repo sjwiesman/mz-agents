@@ -291,18 +291,23 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
 
     ep = Endpoint([w], actions=[bump], code_version="v")
     base = {input_key("flags", "c"): {}}
-    req = InvokeRequest(
-        protocol=1,
-        invocation_id=str(uuid.UUID(int=0)),
-        round=1,
-        code_version="v",
-        workflow="flags",
-        case_id="c",
-        reason="t",
-        read_at=T0,
-        snapshot=Snapshot(values=base),
-    )
-    res = handle_invoke(ep, req)
+    absent: list[str] = []
+    while True:
+        req = InvokeRequest(
+            protocol=1,
+            invocation_id=str(uuid.UUID(int=0)),
+            round=1,
+            code_version="v",
+            workflow="flags",
+            case_id="c",
+            reason="t",
+            read_at=T0,
+            snapshot=Snapshot(values=base, absent=absent),
+        )
+        res = handle_invoke(ep, req)
+        if res.status != "needs":
+            break
+        absent += res.missing  # The effect's outcome: it was never sent.
     assert res.status == "done"
     assert verify_invoke(ep.manifest(), req, res) == []
 

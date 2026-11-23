@@ -5,9 +5,8 @@ The body reads `customers.tier`. A gold customer's run declares the grant. A
 run that returns without it withdraws it: a grant not yet sent is dropped, and
 a confirmed one is revoked by the undo the action declares.
 
-A revoked grant never runs again under its ID, so a customer who returns to
-gold needs `reissue=`. The body re-runs from the top, so it walks every earlier
-gold period before it reaches the current one.
+A customer who returns to gold declares the grant again, and the engine
+grants it again under the effect's next issue.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from pydantic import BaseModel
 
 from comparisons.common.services import perks
 from comparisons.mz_agents.s1_refund import DAY
-from mz_agents.sdk import Ctx, EffectUndoneError, Idempotent, Retry, Workflow, action, view
+from mz_agents.sdk import Ctx, Idempotent, Retry, Workflow, action, view
 
 MEMBERSHIP = timedelta(days=365)
 
@@ -60,11 +59,5 @@ async def track(ctx: Ctx, customer_id: str) -> str:
     ctx.keep_open(MEMBERSHIP)
     if ctx.get(customers, customer_id).tier != "gold":
         return "standard"
-    perk = Perk(customer_id=customer_id)
-    granted = ctx.act(grant, perk)
-    while True:
-        try:
-            await granted
-            return "gold"
-        except EffectUndoneError as revoked:  # An earlier gold period ended. This one is a new issue.
-            granted = ctx.act(grant, perk, reissue=revoked)
+    await ctx.act(grant, Perk(customer_id=customer_id))
+    return "gold"

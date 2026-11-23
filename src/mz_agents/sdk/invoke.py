@@ -135,11 +135,13 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
     try:
         output = _run_body(ctx, wf)
     except NeedKeys as e:
-        return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(e.keys)))
+        return _needs([*ctx._round.deferred, *e.keys])
     except Suspend as e:
         status, waits = "pending", e.keys
     except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run, re-run when a read changes
         status, error = "failed", _error(e)
+    if ctx._round.deferred:
+        return _needs(ctx._round.deferred)
     if status != "failed":
         try:
             _lint_changes(endpoint, wf, ctx)
@@ -147,6 +149,10 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
             status, error, output = "failed", _error(e), None
 
     return _invoke_response(ctx, wf, status, output, error, waits)
+
+
+def _needs(keys: list[str]) -> InvokeResponse:
+    return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(keys)))
 
 
 def _run_body(ctx: Ctx, wf: Workflow) -> Any:

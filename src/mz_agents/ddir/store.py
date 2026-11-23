@@ -282,14 +282,19 @@ class Store:
         *,
         error: str | None = None,
         result: Any = None,
+        auto: bool = False,
     ) -> list[Row]:
-        """One outbox row of an effect: {effect_id, action, key, args, workflow, compensates}."""
-        self._log("record_outbox", effect=effect, state=state, error=error, result=result)
+        """One outbox row of an effect: {effect_id, action, key, args, workflow, compensates}. A `compensated`
+        row's outcome carries `auto`: whether an undo case the engine started, not the owning case, undid it."""
+        self._log("record_outbox", effect=effect, state=state, error=error, result=result, auto=auto)
         at = self._now()
         self.outbox[effect["effect_id"]].append({**effect, "state": state, "error": error, "result": result, "at": at})
         outcome = NULL
         if state != "attempting":
-            outcome = self._v({"state": state, "result": result, "error": error})
+            value = {"state": state, "result": result, "error": error}
+            if state == "compensated":
+                value["auto"] = auto
+            outcome = self._v(value)
         return [
             (
                 "outbox",

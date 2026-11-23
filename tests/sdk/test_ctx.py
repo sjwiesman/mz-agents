@@ -130,23 +130,31 @@ def invoke(
     absent: list[str] = (),
     timers: dict | None = None,
     read_at: int = T0,
+    outcomes: bool = True,
 ) -> InvokeResponse:
+    """One invocation of workflow "w". With `outcomes`, an `outcome:` key the test does not give is absent,
+    as for an effect never sent: the round that asks for it is answered and the body invoked again."""
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
-    req = InvokeRequest(
-        protocol=1,
-        invocation_id=str(uuid.uuid4()),
-        round=1,
-        code_version=CODE,
-        workflow="w",
-        case_id="c1",
-        reason="test",
-        read_at=read_at,
-        snapshot=Snapshot(values=values, absent=list(absent)),
-        timers=timers or {},
-    )
-    res = handle_invoke(endpoint, req)
-    assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
-    return res
+    absent = list(absent)
+    while True:
+        req = InvokeRequest(
+            protocol=1,
+            invocation_id=str(uuid.uuid4()),
+            round=1,
+            code_version=CODE,
+            workflow="w",
+            case_id="c1",
+            reason="test",
+            read_at=read_at,
+            snapshot=Snapshot(values=values, absent=absent),
+            timers=timers or {},
+        )
+        res = handle_invoke(endpoint, req)
+        assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
+        unsent = [k for k in res.missing if k.startswith("outcome:")]
+        if res.status != "needs" or not outcomes or not unsent:
+            return res
+        absent += unsent
 
 
 def keys(res: InvokeResponse) -> list[str]:
@@ -418,7 +426,7 @@ def test_awaiting_an_effect_returns_its_result() -> None:
     base = row_key("s.things", "k1", "a")
     args = {"id": "k1", "n": 1}
     k = outcome_key(effect_id("act.done", effect_key(["id"], args), args))
-    assert invoke(ep, values={base: 0}).missing == [k]
+    assert invoke(ep, values={base: 0}, outcomes=False).missing == [k]
     assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
     assert invoke(ep, values={base: 0, k: outcome("confirmed", {"ref": "r-1"})}).output == {"ref": "r-1"}
     for state in ("failed", "unknown", "superseded"):
