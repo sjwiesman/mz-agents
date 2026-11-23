@@ -5,7 +5,7 @@
     mz-agents maintain [--url URL] [--schema agents] [--retention-days N] MANIFEST...
     mz-agents export   [--url URL] [--schema agents] --since TIME [--out FILE]
     mz-agents reset    [--url URL] [--schema agents] --yes
-    mz-agents cancel   [--url URL] [--schema agents] WORKFLOW CASE
+    mz-agents stop     [--url URL] [--schema agents] WORKFLOW KEY
     mz-agents why      [--url URL] [--schema agents] WORKFLOW CASE
     mz-agents serve    module:ENDPOINT [--host H] [--port P]
     mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--deploy]
@@ -127,14 +127,14 @@ def cmd_reset(args: argparse.Namespace) -> None:
     print(f"dropped schema {args.schema}")
 
 
-def cmd_cancel(args: argparse.Namespace) -> None:
+def cmd_stop(args: argparse.Namespace) -> None:
     from mz_agents.client import Client
 
     if not args.url:
         sys.exit("error: pass --url or set MZ_URL")
     with Client(args.url, args.schema) as client:
-        client.cancel(args.workflow, args.case_id)
-    print(f"cancelled {args.workflow}/{args.case_id}")
+        client.stop(args.workflow, args.key)
+    print(f"stopped {args.workflow}/{args.key}")
 
 
 def cmd_why(args: argparse.Namespace) -> None:
@@ -313,11 +313,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--yes", action="store_true", help="confirm dropping all state")
     p.set_defaults(fn=cmd_reset)
 
-    p = sub.add_parser("cancel", help="cancel a case: it ends, and its confirmed effects are undone")
+    p = sub.add_parser(
+        "stop", help="stop a case: it ends as if its row left, and what it maintains and did not commit is undone"
+    )
     common(p, manifests=False)
     p.add_argument("workflow", metavar="WORKFLOW")
-    p.add_argument("case_id", metavar="CASE")
-    p.set_defaults(fn=cmd_cancel)
+    p.add_argument("key", metavar="KEY")
+    p.set_defaults(fn=cmd_stop)
 
     p = sub.add_parser("why", help="say where a case stands and what it, and the steps under it, wait for")
     common(p, manifests=False)

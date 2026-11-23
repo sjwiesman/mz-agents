@@ -38,7 +38,7 @@ from mz_agents.protocol.models import (
 )
 from mz_agents.sdk._pending import drive
 from mz_agents.sdk._round import ABSENT
-from mz_agents.sdk.ctx import Ctx
+from mz_agents.sdk.ctx import Ctx, End
 from mz_agents.sdk.declarations import Idempotent, Workflow
 from mz_agents.sdk.errors import NeedKeys, OutcomeUnknownError, PermanentError, RetryableError, Suspend, UsageError
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
@@ -75,7 +75,7 @@ def _input(ctx: Ctx, wf: Workflow) -> Any:
             raise Suspend(keys)
         val = {c: (None if v is ABSENT else normalize_world(v)) for c, v in zip(cols, vals, strict=False)}
     else:
-        key = input_key(wf.name, ctx.key)
+        key = input_key(wf.name, ctx.case_id)
         (val,) = ctx._round.probe([key])
         if val is ABSENT:
             raise Suspend([key])
@@ -118,8 +118,8 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
     """Runs one round of a workflow's body. Raises NotFound or VersionMismatch
     for a request this endpoint cannot serve. A failed run reports only its
     reads, and a `needs` response reports only the missing keys. A `done` run
-    is `finished`, so its case seals, unless the workflow is a check or handler
-    or the body called `ctx.keep_open` and its timer has not fired. A done or
+    is `finished`, so its case ends, when the body returned `ctx.end(value)`:
+    `value` is then its output. A done or
     pending run reports the steps and iterations that ended in it
     (`scopes_done`). `workflow` runs in place of the workflow the request
     names, as `run_step` does to run one step alone."""
@@ -130,10 +130,10 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
         raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
 
     ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views, endpoint._actions)
-    status, output, error = "done", None, None
+    status, output, error, ended = "done", None, None, False
     waits: list[str] = []
     try:
-        output = _run_body(ctx, wf)
+        output, ended = _run_body(ctx, wf)
     except NeedKeys as e:
         return _needs([*ctx._round.deferred, *e.keys])
     except Suspend as e:
@@ -148,14 +148,15 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
         except UsageError as e:
             status, error, output = "failed", _error(e), None
 
-    return _invoke_response(ctx, wf, status, output, error, waits)
+    return _invoke_response(ctx, status, output, error, waits, ended)
 
 
 def _needs(keys: list[str]) -> InvokeResponse:
     return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(keys)))
 
 
-def _run_body(ctx: Ctx, wf: Workflow) -> Any:
+def _run_body(ctx: Ctx, wf: Workflow) -> tuple[Any, bool]:
+    """The body's output as JSON, and whether it ended its case (it returned `ctx.end(value)`)."""
     result = wf.body(ctx, _input(ctx, wf))
     if inspect.iscoroutine(result):
         result = drive(result)
@@ -163,16 +164,18 @@ def _run_body(ctx: Ctx, wf: Workflow) -> Any:
         raise UsageError(
             "never awaited, so it did nothing: " + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited)
         )
-    return to_json(result)
+    if isinstance(result, End):
+        return to_json(result.value), True
+    return to_json(result), False
 
 
 def _invoke_response(
     ctx: Ctx,
-    wf: Workflow,
     status: str,
     output: Any,
     error: ErrorInfo | None,
     waits: list[str],
+    ended: bool,
 ) -> InvokeResponse:
     """Failed rounds publish only reads and logs; other rounds publish their emissions."""
     rnd = ctx._round
@@ -189,7 +192,7 @@ def _invoke_response(
         effects=list(rnd.effects.values()),
         children=list(rnd.children.values()),
         output=output,
-        finished=status == "done" and wf.seals and not rnd.open,
+        finished=status == "done" and ended,
         logs=rnd.logs,
         suspended_on=suspended_on if status == "pending" else [],
         scopes_done=list(rnd.scopes_done.values()),

@@ -12,15 +12,12 @@ from mz_agents.sdk._pending import ApprovalOutcome, Decision, EffectHandle, Pend
 from mz_agents.sdk.ctx import Ctx, LogLevel
 from mz_agents.sdk.declarations import (
     Action,
-    AdmittedEffect,
     Budget,
     Changes,
-    EffectState,
     Idempotent,
     NotIdempotent,
     Rate,
     Retry,
-    Revisit,
     StepFn,
     Tool,
     View,
@@ -78,9 +75,6 @@ __all__ = [
     "ApprovalOutcome",
     "LogLevel",
     "EffectHandle",
-    "Revisit",
-    "AdmittedEffect",
-    "EffectState",
     # Serving
     "Endpoint",
     "serve",

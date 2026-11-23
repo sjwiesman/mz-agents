@@ -374,6 +374,9 @@ class Invoker:
                     "issue": e.issue,
                     "value": e.value,
                     "compensates": e.compensates,
+                    "mode": e.mode,
+                    "commit_after_ms": e.commit_after_ms,
+                    "commit_at_ms": e.commit_at_ms,
                 }
             )
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at, e.scope))

@@ -117,7 +117,7 @@ def race_key(workflow: str, case_id: str, name: str) -> str:
 
 
 def confirm_race_name(effect_id: str) -> str:
-    """The race name `await ctx.act(..., timeout=)` uses for its `race:` key."""
+    """The race name awaiting an effect declared with `timeout=` uses for its `race:` key."""
     return f"confirm:{effect_id}"
 
 
@@ -206,3 +206,20 @@ def parse_key(key: str) -> ParsedKey:
 
 def is_timed(key: str) -> bool:
     return key.startswith(TIMED_PREFIXES)
+
+
+# A case of a case relation is one stay of its row. The first stay's case ID is the row key, and stay n
+# after it is `<row key>~<n>`.
+STAY_SEPARATOR = "~"
+_STAY = re.compile(r"^(.*)~([1-9][0-9]*)$", re.DOTALL)
+
+
+def stay_case_id(row_key: str, stay: int) -> str:
+    """The case ID of stay `stay` (0 for the first) of the row `row_key`."""
+    return row_key if stay == 0 else f"{row_key}{STAY_SEPARATOR}{stay}"
+
+
+def split_stay(case_id: str) -> tuple[str, int]:
+    """The row key and stay number of a case of a case relation."""
+    m = _STAY.match(case_id)
+    return (case_id, 0) if m is None else (m[1], int(m[2]))

@@ -54,15 +54,13 @@ DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
 -- or its retained result expired, and is settled: every effect it owns has its
 -- key claimed or was compensated, none it declared is reserved, in flight or
 -- unknown, or still counts against a budget window, no orphan it declared
--- awaits its undo or its workflow's revisit handler, and every child it
--- declares is finished. Its runs, intents
+-- awaits its undo, and every child it declares is finished. Its runs, intents
 -- and seals move to the archive, and its `start` facts are deleted, so its ID
--- is free again. A `cancel` fact stays, so a cancelled case never comes back.
+-- is free again. A `stop` fact stays, so a stopped case never comes back.
 --
 -- `named`: a source other than its seal still names the case. A row of its
 -- case relation, a declaration as a child of a case not archived, a live read
--- of its `result:case:` key, or the effect a `hold:` or `undo:` case or the
--- orphans a revisit handler's case is about. Its case seal then stays, so it
+-- of its `result:case:` key, or the effect a `hold:` or `undo:` case is about. Its case seal then stays, so it
 -- stays finished with its result, and moves once nothing names it. A case
 -- whose retained result expired is never named: its seal moves, so the next
 -- parent that declares it runs it afresh.
@@ -80,11 +78,7 @@ SELECT f.workflow, f.case_id,
        OR EXISTS (SELECT FROM live_intents i
                   WHERE i.kind = 'read' AND i.key = 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id))
        OR (f.workflow LIKE 'hold:%' AND EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = f.case_id))
-       OR (f.workflow LIKE 'undo:%' AND EXISTS (SELECT FROM orphans s WHERE s.effect_id = f.case_id))
-       OR EXISTS (SELECT FROM revisit_handlers h
-                  JOIN effect_declarers x ON x.workflow = h.workflow
-                  JOIN orphans s ON s.effect_id = x.effect_id
-                  WHERE h.handler = f.workflow AND x.case_id = f.case_id))
+       OR (f.workflow LIKE 'undo:%' AND EXISTS (SELECT FROM orphans s WHERE s.effect_id = f.case_id)))
 FROM finished f
 WHERE (f.at < now() - /*@RETENTION@*/ OR f.expires_at <= now())
   AND NOT EXISTS (
@@ -107,11 +101,7 @@ WHERE (f.at < now() - /*@RETENTION@*/ OR f.expires_at <= now())
       SELECT FROM effect_declarers x
       JOIN orphans s ON s.effect_id = x.effect_id
       WHERE x.workflow = f.workflow AND x.case_id = f.case_id
-        AND (EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action)
-             OR EXISTS (SELECT FROM revisit_handlers h
-                        WHERE h.workflow = f.workflow
-                          AND NOT EXISTS (SELECT FROM finished g
-                                          WHERE g.workflow = h.handler AND g.case_id = f.case_id))))
+        AND EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action))
   AND NOT EXISTS (
       SELECT FROM owned o
       WHERE o.workflow = f.workflow AND o.case_id = f.case_id AND o.kind = 'child'

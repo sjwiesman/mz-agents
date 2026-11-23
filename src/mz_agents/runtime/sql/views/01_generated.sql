@@ -1,6 +1,6 @@
--- Relations generated from the manifests: the workflows, which actions
--- have checks, which workflows have revisit handlers, budgets, and conflict
--- policies.
+-- Relations generated from the manifests: the workflows, the rows of their
+-- case relations and their grace, which actions have checks, budgets, and
+-- conflict policies.
 
 -- (workflow): every workflow some manifest declares. Only their cases are due.
 CREATE VIEW workflows AS
@@ -10,10 +10,14 @@ CREATE VIEW workflows AS
 CREATE VIEW checked_actions AS
 /*@CHECKED_ACTIONS@*/;
 
--- Workflows with a revisit handler, and the handler workflow (generated):
--- (workflow, handler).
-CREATE VIEW revisit_handlers AS
-/*@REVISIT_HANDLERS@*/;
+-- Every row of every case relation (generated): (workflow, row_key).
+CREATE VIEW case_rows AS
+/*@CASE_ROWS@*/;
+
+-- How long a row may be gone from its workflow's case relation before its
+-- stay ends (generated): (workflow, grace_ms), for every workflow with one.
+CREATE VIEW graces AS
+/*@GRACES@*/;
 
 -- Budgets per action (generated): (action, rate_count, rate_ms, value_limit, value_ms).
 CREATE VIEW budgets AS

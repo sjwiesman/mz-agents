@@ -88,3 +88,9 @@ def effect_id(action: str, key: str, args: Any, issue: int = 0) -> str:
     arguments under one key are one effect, whoever emits them. `issue` is bumped to give a deliberate
     re-issue a fresh ID."""
     return identity_hash("effect", {"action": action, "key": key, "args": args, "issue": issue})
+
+
+def commit_effect_id(action: str, key: str, workflow: str, case_id: str) -> str:
+    """The ID of a committed effect a case declares: one per (action, business key) per case, whatever its
+    args. A case that commits the same key again with other args declares the same effect."""
+    return identity_hash("commit", {"action": action, "key": key, "workflow": workflow, "case": case_id})

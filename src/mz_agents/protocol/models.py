@@ -84,13 +84,6 @@ class CheckDecl(_Model):
     action: Name
 
 
-class RevisitDecl(_Model):
-    """Marks `revisit:<workflow>`: one case per case of `workflow` that stopped
-    declaring effects that were already admitted."""
-
-    workflow: Name
-
-
 class UndoDecl(_Model):
     """Marks `undo:<action>`: one case per orphaned, confirmed effect of
     `action`, keyed by its effect ID, with input `{effect_id, args, result}`.
@@ -101,21 +94,20 @@ class UndoDecl(_Model):
 
 class WorkflowDecl(_Model):
     """One workflow: one body, invoked once per run of a case. A virtual workflow carries
-    `check`, `revisit` or `undo`."""
+    `check` or `undo`. `grace_ms` is how long a row may be gone from the case relation before its
+    stay ends: a row back within it resumes the same case."""
 
     name: Name
     cases: CasesDecl | None = None
+    grace_ms: Ms = 0
     check: CheckDecl | None = None
-    revisit: RevisitDecl | None = None
     undo: UndoDecl | None = None
     uses: WorkflowUses = WorkflowUses()
 
     @model_validator(mode="after")
     def _virtual_shape(self) -> WorkflowDecl:
-        if self.revisit is not None:
-            want = f"revisit:{self.revisit.workflow}"
-            if self.name != want or self.cases is not None:
-                raise ValueError(f"handler workflow must be named {want}, with no case relation")
+        if self.grace_ms and self.cases is None:
+            raise ValueError(f"workflow {self.name}: grace_ms needs a case relation")
         if self.undo is not None and (self.name != f"undo:{self.undo.action}" or self.cases is not None):
             raise ValueError(f"undo workflow must be named undo:{self.undo.action}, with no case relation")
         if self.check is not None:
@@ -177,6 +169,9 @@ class ActionDecl(_Model):
     budget: BudgetDecl | None = None
     on_conflict: Literal["hold", "first"] = "hold"
     undo: Name | None = Field(default=None, description="The action that reverses a confirmed effect of this one")
+    update: Name | None = Field(
+        default=None, description="The action that changes a confirmed effect of this one to new args in place"
+    )
 
     @model_validator(mode="after")
     def _fields_exist(self) -> ActionDecl:
@@ -342,6 +337,10 @@ class Approval(_Model):
 
 
 class Effect(_Model):
+    """An effect a run declares. `maintain` holds while declared: a run of the case that stops declaring
+    it has it undone. `commit` is a fact once sent. A maintained effect becomes committed at
+    `commit_at_ms`, or `commit_after_ms` after it confirmed."""
+
     effect_id: Fingerprint
     action: Name
     key: str
@@ -350,6 +349,17 @@ class Effect(_Model):
     value: float | None = None  # What the effect spends against its action's value budget.
     compensates: Fingerprint | None = None  # The effect this one undoes. Its confirmation compensates that one.
     scope: Scope | None = None  # The innermost step or iteration every declaration of it was made in.
+    mode: Literal["maintain", "commit"] = "maintain"
+    commit_after_ms: Ms | None = None
+    commit_at_ms: Ms | None = None
+
+    @model_validator(mode="after")
+    def _commit_time(self) -> Effect:
+        if self.commit_after_ms is not None and self.commit_at_ms is not None:
+            raise ValueError(f"effect {self.effect_id}: commit_after_ms and commit_at_ms exclude each other")
+        if self.mode == "commit" and (self.commit_after_ms is not None or self.commit_at_ms is not None):
+            raise ValueError(f"effect {self.effect_id}: a committed effect has no commit time")
+        return self
 
 
 class Child(_Model):

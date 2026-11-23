@@ -139,8 +139,9 @@ class Table:
 
     def delete(self, key: Any) -> None:
         """Deletes the row with this key (the row, for a single-row view). Deleting
-        the row of a running case ends it, as a cancel does. A finished case
-        stays finished."""
+        the row of a case relation ends the row's case once the workflow's grace
+        has passed, as `stop` does. A case that ended with `ctx.end` stays
+        ended."""
         if self.view.key is None:
             self.sim._sql(f"DELETE FROM {relation(self.view.relation)}")
         else:
@@ -656,7 +657,9 @@ class Simulation:
 
     def cases(self, workflow: Workflow) -> Table:
         """The case relation of `workflow`: inserting a row starts a case, deleting
-        it ends the case unless it has finished. Raises ValueError if the workflow has none."""
+        it ends the case (after the workflow's grace) unless it ended with
+        `ctx.end`, and inserting it again later starts a new case. Raises
+        ValueError if the workflow has none."""
         view = workflow.case_view()
         if view is None:
             raise ValueError(f"{workflow.name} has no case relation")
@@ -682,14 +685,38 @@ class Simulation:
         check_case_id(case_id)
         return CaseHandle(name_of(workflow), case_id, self)
 
-    def cancel(self, workflow: Workflow | str, case_id: str) -> None:
-        """Cancels a case, however it was started and whether or not it has
-        finished (as Client.cancel)."""
-        check_case_id(case_id)
-        self._sql(
-            "INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'cancel', %s::text::mz_timestamp)",
-            [name_of(workflow), case_id, str(self._now())],
+    def _case_id(self, workflow: Workflow | str, key: str) -> str:
+        """The case of `key`: for a workflow with a case relation, its row's newest stay, else `key`."""
+        rows = self._query(
+            "SELECT case_id FROM latest_stays WHERE workflow = %s AND row_key = %s", [name_of(workflow), key]
         )
+        return rows[0][0] if rows else key
+
+    def stop(self, workflow: Workflow | str, key: str) -> None:
+        """Stops a case, however it was started (as Client.stop): for a workflow
+        with a case relation, the newest stay of the row `key`."""
+        check_case_id(key)
+        self._sql(
+            "INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'stop', %s::text::mz_timestamp)",
+            [name_of(workflow), self._case_id(workflow, key), str(self._now())],
+        )
+
+    def stays(self, workflow: Workflow | str, key: str) -> list[str]:
+        """The case IDs of every stay of the row `key`, oldest first (as Client.stays)."""
+        return self.client.stays(workflow, key)
+
+    def outcome(self, workflow: Workflow | str, key: str) -> Any:
+        """The case's current outcome (as Client.outcome)."""
+        rows = self._query(
+            "SELECT output FROM case_outputs WHERE workflow = %s AND case_id = %s",
+            [name_of(workflow), self._case_id(workflow, key)],
+        )
+        return rows[0][0] if rows else None
+
+    def notices(self) -> list[tuple]:
+        """The engine's notices: (workflow, case_id, action, key) of each commit a
+        live run declares again with other args than the ones sent."""
+        return self._query("SELECT workflow, case_id, action, key FROM notices ORDER BY 1, 2, 3, 4")
 
     def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
         """Where a case stands and what it waits for (as Client.describe). Settle first to describe a
@@ -722,7 +749,10 @@ class Simulation:
         Each check first takes a logical time after every write committed so far
         and waits until every subscription has passed it, so a check never misses
         work the subscriptions have not yet seen. Two quiet checks in a row settle.
-        """
+
+        Raises AssertionError when the engine has notices (`notices`): a commit
+        declared again with other args, which usually means a cases view whose
+        rows never leave."""
         deadline = time.monotonic() + timeout.total_seconds()
         quiet = 0
         while quiet < 2:
@@ -738,6 +768,8 @@ class Simulation:
             busy = asyncio.run_coroutine_threadsafe(self._busy(), self._loop).result()
             quiet = 0 if busy else quiet + 1
             time.sleep(0.05)
+        if notices := self.notices():
+            raise AssertionError(f"commits declared again with other args: {notices}")
 
     def _now(self) -> int:
         return int(
@@ -764,10 +796,10 @@ class Simulation:
         self.settle()
 
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
-        """How the case ended, or None while it is still running (as Client.result)."""
+        """How the case ended, or None while it is still live (as Client.result)."""
         rows = self._query(
             "SELECT status, output, error FROM case_results WHERE workflow = %s AND case_id = %s",
-            [name_of(workflow), case_id],
+            [name_of(workflow), self._case_id(workflow, case_id)],
         )
         return CaseResult(*rows[0]) if rows else None
 

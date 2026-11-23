@@ -4,7 +4,7 @@ Every exception workflow code can see derives from `MzAgentsError`:
 
 - `UsageError`: the SDK was used wrongly (an undeclared column, a set in a value).
 - `ToolError`: a tool call's recorded answer is an error.
-- `EffectError` and its subclasses: `await ctx.act(...)` did not end in
+- `EffectError` and its subclasses: awaiting an effect did not end in
   `confirmed`.
 - `ChildFailedError`, `ChildInputMismatchError`, `ChildTimeoutError`: `await
   ctx.child(...)` did not return the child's output, or `await ctx.step(...,
@@ -44,7 +44,7 @@ class ToolTimeoutError(ToolError, TimeoutError):
 
 
 class EffectError(MzAgentsError):
-    """Raised by `await ctx.act(...)` when the effect did not end confirmed.
+    """Raised by awaiting an effect (`ctx.maintain`, `ctx.commit`) when it did not end confirmed.
     `state` is the state it ended in, `effect_id` names it and `issue` is its
     issue. Catch this to handle every subclass."""
 
@@ -57,14 +57,14 @@ class EffectError(MzAgentsError):
 
 class EffectFailedError(EffectError):
     """The effect failed: its body raised PermanentError, or ran out of retries.
-    Pass it as `ctx.act(..., reissue=e)` to declare the effect again under a new
-    issue."""
+    Pass it as `ctx.maintain(..., reissue=e)` to declare the effect again under a
+    new issue."""
 
 
 class EffectUndoneError(EffectFailedError):
-    """The effect was confirmed, then an effect that compensates it confirmed.
+    """The effect was confirmed, then the case undid it with `ctx.undo`.
     `result` is what the action body returned the first time. Its ID never runs
-    again: `ctx.act(..., reissue=e)` declares it anew."""
+    again: `ctx.maintain(..., reissue=e)` declares it anew."""
 
     def __init__(
         self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0, result: object = None
@@ -83,7 +83,7 @@ class EffectSupersededError(EffectError):
 
 
 class EffectTimeoutError(EffectError, TimeoutError):
-    """`await ctx.act(..., timeout=)` passed its deadline before the effect settled."""
+    """Awaiting an effect declared with `timeout=` passed its deadline before the effect settled."""
 
 
 class ChildFailedError(MzAgentsError):

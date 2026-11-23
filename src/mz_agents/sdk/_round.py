@@ -51,8 +51,6 @@ class Round:
         self.children: dict[tuple[str, str], Child] = {}  # By (workflow, case_id).
         self.logs: list[LogEntry] = []
         self.scopes_done: dict[str, ScopeDone] = {}
-        # Whether a `keep_open` timer has not fired: a done run then does not finish its case.
-        self.open = False
 
         # Checks on the body.
         self.pending: list[Pending[Any]] = []  # Every Pending created, to find those never awaited.

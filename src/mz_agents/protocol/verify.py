@@ -9,9 +9,11 @@ from __future__ import annotations
 from mz_agents.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
+    commit_effect_id,
     effect_id,
     effect_key,
 )
+from mz_agents.protocol.keys import split_stay
 from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Manifest
 
 
@@ -40,13 +42,15 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         if not snap.knows(r.key):
             problems.append(f"read {r.key} is not in the snapshot")
 
+    # Tool answers are shared by every stay of a row: calls are scoped to the row key.
+    row_case = split_stay(request.case_id)[0] if wf.cases is not None else request.case_id
     for c in response.calls:
         if c.request.tool not in wf.uses.tools:
             problems.append(f"call {c.fingerprint}: workflow does not use tool {c.request.tool!r}")
         tool = manifest.tool(c.request.tool)
         if tool is not None and tool.version != c.request.version:
             problems.append(f"call {c.fingerprint}: tool version {c.request.version!r} != {tool.version!r}")
-        fp = call_fingerprint(request.workflow, request.case_id, c.request, c.scope)
+        fp = call_fingerprint(request.workflow, row_case, c.request, c.scope)
         if fp != c.fingerprint:
             problems.append(f"call fingerprint {c.fingerprint} != recomputed {fp}")
 
@@ -70,9 +74,12 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         key = effect_key(action.key, e.args, e.compensates)
         if key != e.key:
             problems.append(f"effect {e.effect_id}: key {e.key!r} != recomputed {key!r}")
-        eid = effect_id(e.action, key, e.args, e.issue)
-        if eid != e.effect_id:
-            problems.append(f"effect id {e.effect_id} != recomputed {eid}")
+        ids = {effect_id(e.action, key, e.args, e.issue)}
+        if e.mode == "commit" and e.compensates is None:
+            # A commit of an effect the case maintains keeps the maintained effect's ID.
+            ids.add(commit_effect_id(e.action, key, request.workflow, request.case_id))
+        if e.effect_id not in ids:
+            problems.append(f"effect id {e.effect_id} != recomputed {sorted(ids)}")
         if action.budget is not None and action.budget.value_limit is not None and e.value is None:
             problems.append(f"effect {e.effect_id}: {e.action} has a value budget but the effect carries no value")
 

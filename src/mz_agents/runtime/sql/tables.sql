@@ -66,15 +66,28 @@ CREATE TABLE IF NOT EXISTS results (
 -- What applications and operators tell a case, stamped with logical times:
 --   start   the case exists, with `payload` as its input (SQL NULL for none)
 --   event   an event `name` with `payload`, read through `events:<wf>/<case>/<name>`
---   cancel  the case leaves `cases` for good, sealed or not, so the effects it
---           and the children only it reaches declared are orphans
+--   stop    the case ends as if its row left, unless it already ended with
+--           `ctx.end`: the effects it and the children only it reaches
+--           declared and did not commit are orphans
 -- `name` is set on events only.
 CREATE TABLE IF NOT EXISTS facts (
     workflow text,
     case_id  text,
-    kind     text,              -- start | event | cancel
+    kind     text,              -- start | event | stop
     name     text,
     payload  jsonb,
+    at       mz_timestamp
+);
+
+-- The stays of the rows of case relations, one row per event, written by the
+-- runtime from `stay_changes`: `arrive` when a row enters its relation (stay
+-- n, numbered from 0 per row), `leave` when it leaves, `back` when it returns
+-- before its workflow's grace has passed.
+CREATE TABLE IF NOT EXISTS stays (
+    workflow text,
+    row_key  text,
+    n        int,
+    event    text,              -- arrive | leave | back
     at       mz_timestamp
 );
 

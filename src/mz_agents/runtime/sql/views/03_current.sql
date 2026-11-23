@@ -27,13 +27,45 @@ WITH read_rows AS (
           SELECT 'input:' || ESC(workflow) || '/' || ESC(case_id) AS key, coalesce(input, 'null'::jsonb) AS val
           FROM cases;
 
--- (action, key) pairs held by an effect whose reservation was not released and
--- that was not compensated. Only one effect can hold a key, and it keeps it until
--- an effect that compensates it confirms.
+-- Effects of ended cases that stay: confirmed or failed, committed or declared
+-- by a case that ended with `ctx.end`, and declared by no live case that has
+-- not ended. They no longer claim their key, so business-key conflicts are
+-- enforced among live cases only: the next case of the same row may act on
+-- the same key again.
+CREATE VIEW ended_effects AS
+SELECT s.effect_id
+FROM effect_state s
+WHERE s.state IN ('confirmed', 'failed') AND s.compensates IS NULL
+  AND (EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
+       OR EXISTS (SELECT FROM declarations d
+                  JOIN finished f ON f.workflow = d.workflow AND f.case_id = d.case_id
+                  WHERE d.kind = 'effect' AND d.ref = s.effect_id))
+  AND NOT EXISTS (SELECT FROM owned o
+                  WHERE o.kind = 'effect' AND o.ref = s.effect_id
+                    AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = o.workflow AND f.case_id = o.case_id));
+
+-- (action, key) pairs held by an effect whose reservation was not released,
+-- that was not compensated, and that is not an ended case's. Only one effect
+-- can hold a key, and it keeps it until an effect that compensates it
+-- confirms, or its case ends.
 CREATE VIEW claims AS
 SELECT DISTINCT action, key
 FROM effect_state s
-WHERE state NOT IN ('released', 'compensated');
+WHERE state NOT IN ('released', 'compensated')
+  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = s.effect_id);
+
+-- Every runtime that reserves or holds each (action, key): its head for an
+-- effect, unless that head is `released`, the effect was compensated, or it
+-- is an ended case's. The admission recheck reads it: a reservation stands
+-- only when no other effect, and no other runtime, appears here for its key.
+CREATE VIEW key_holders AS
+SELECT h.action, h.key, h.effect_id, h.owner, h.state, h.at
+FROM outbox_heads h
+WHERE h.state NOT IN ('released', 'compensated')
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = h.effect_id AND s.state = 'compensated')
+  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = h.effect_id);
+
+CREATE INDEX key_holders_action_key ON key_holders (action, key);
 
 -- An emitted version that never got its key, because another version holds
 -- it, is superseded, unless the holder is being compensated (`compensating`: a
@@ -74,8 +106,7 @@ ORDER BY workflow, at DESC;
 -- The code version each case runs, for cases whose workflow has a rollout row
 -- or belongs to one that does. A case of a draining rollout keeps the version
 -- of its newest run. Otherwise canary_percent of cases, chosen by a hash of
--- the case ID, run the canary, and the rest run live. A `revisit:<wf>` case
--- runs the live version of <wf>, and an `undo:<action>` or `hold:<action>`
+-- the case ID, run the canary, and the rest run live. An `undo:<action>` or `hold:<action>`
 -- case the live version of the workflow whose case declared the effect (the
 -- first by name when several did). Canary and drain do not apply to them.
 CREATE VIEW assigned_version AS
@@ -89,11 +120,6 @@ JOIN rollouts r ON r.workflow = c.workflow
 LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_version
            FROM latest
            ORDER BY workflow, case_id, at DESC) l ON l.workflow = c.workflow AND l.case_id = c.case_id
-UNION ALL
-SELECT c.workflow, c.case_id, r.live
-FROM cases c
-JOIN revisit_handlers h ON h.handler = c.workflow
-JOIN rollouts r ON r.workflow = h.workflow
 UNION ALL
 SELECT workflow, case_id, version
 FROM (SELECT DISTINCT ON (c.workflow, c.case_id) c.workflow, c.case_id, r.live AS version
@@ -160,7 +186,7 @@ UNION ALL SELECT 'result:' || r.fingerprint,
 UNION ALL SELECT DISTINCT i.key, jsonb_build_object('fired_at', i.fire_at), i.fire_at
           FROM live_intents i
           WHERE i.kind = 'read' AND i.key LIKE 'after:%' AND mz_now() >= i.fire_at
--- A `compensated` outcome carries `auto`: whether an undo case the engine
+-- A `compensated` outcome carries `auto`: whether an `undo:` case the engine
 -- started, not the owning case, undid it. A body that declares an effect
 -- whose issue was undone that way declares the next issue.
 UNION ALL SELECT 'outcome:' || s.effect_id,
@@ -169,7 +195,7 @@ UNION ALL SELECT 'outcome:' || s.effect_id,
                          THEN jsonb_build_object('auto', EXISTS (
                              SELECT FROM effect_state u
                              WHERE u.compensates = s.effect_id AND u.state = 'confirmed'
-                               AND (u.workflow LIKE 'undo:%' OR u.workflow LIKE 'revisit:%')))
+                               AND u.workflow LIKE 'undo:%'))
                          ELSE '{}'::jsonb END,
                  es.at
           FROM effect_status s
@@ -199,9 +225,9 @@ UNION ALL SELECT 'sealed:' || ESC(s.workflow) || '/' || ESC(s.case_id) || '/' ||
           LEFT JOIN voided v ON v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope
           WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
 -- What `ctx.undo()` may undo for a case: the confirmed effects whose action
--- declares an undo that the case owns, those of the steps and iterations it
--- still reaches included, newest confirmed first. Compensating effects are
--- never listed.
+-- declares an undo that the case owns and that are not committed, those of
+-- the steps and iterations it still reaches included, newest confirmed
+-- first. Compensating effects are never listed.
 UNION ALL SELECT 'undoable:' || ESC(x.workflow) || '/' || ESC(x.case_id),
                  jsonb_agg(jsonb_build_object('effect_id', s.effect_id, 'action', s.action, 'args', s.args,
                                               'result', s.result) ORDER BY s.at DESC, s.effect_id),
@@ -210,6 +236,7 @@ UNION ALL SELECT 'undoable:' || ESC(x.workflow) || '/' || ESC(x.case_id),
           JOIN effect_state s ON s.effect_id = x.ref
           JOIN undo_actions u ON u.action = s.action
           WHERE s.state = 'confirmed' AND s.compensates IS NULL
+            AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
           GROUP BY x.workflow, x.case_id;
 
 -- current_base plus race: keys. A race takes the raced key's value if it appeared

@@ -36,9 +36,8 @@ class RolloutRefused(Exception):
 
     def __init__(self, plan: RolloutPlan) -> None:
         super().__init__(
-            f"rolling {plan.workflow} out to {plan.to} undoes {plan.confirmed_effects_undone} and "
-            f"revisits {plan.confirmed_effects_revisited} confirmed effects; pass force=True to "
-            f"apply it anyway\n{plan}"
+            f"rolling {plan.workflow} out to {plan.to} undoes {plan.confirmed_effects_undone} confirmed "
+            f"effects; pass force=True to apply it anyway\n{plan}"
         )
         self.plan = plan
 
@@ -54,8 +53,7 @@ class CaseDiff:
     step that runs again. `effects_withdrawn` are those it declares and the new code does not, those of
     sealed steps and iterations the new code no longer reaches included.
     `confirmed_effects_undone` are the withdrawn effects that are confirmed and whose action declares
-    `undo=`, which an `undo:<action>` case would compensate, and `confirmed_effects_revisited` the confirmed
-    ones without an undo that the workflow's `@wf.revisit` handler would receive. `children_started` and
+    `undo=` and that are not committed, which an `undo:<action>` case would compensate. `children_started` and
     `children_withdrawn` name the child cases, by `<workflow>/<case>`, the new code declares that the
     case does not, and the other way round. `conflicts` are declared effects whose business key another
     effect holds. `calls_reasked` are tool calls, by fingerprint, the new code makes that the case has not
@@ -71,7 +69,6 @@ class CaseDiff:
     effects_declared: list[str] = field(default_factory=list)
     effects_withdrawn: list[str] = field(default_factory=list)
     confirmed_effects_undone: list[str] = field(default_factory=list)
-    confirmed_effects_revisited: list[str] = field(default_factory=list)
     calls_reasked: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     sealed_steps_kept: list[str] = field(default_factory=list)
@@ -85,7 +82,7 @@ class RolloutPlan:
     """The preview of moving `workflow`'s open cases to code version `to`. `open_cases` counts the open cases
     the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do now.
     The other counts sum the lists of `cases` (see CaseDiff). `apply` refuses a rollout whose
-    `confirmed_effects_undone` or `confirmed_effects_revisited` is above zero."""
+    `confirmed_effects_undone` is above zero."""
 
     workflow: str
     to: str
@@ -96,7 +93,6 @@ class RolloutPlan:
     effects_declared: int = 0
     calls_reasked: int = 0
     confirmed_effects_undone: int = 0
-    confirmed_effects_revisited: int = 0
     conflicts: int = 0
     sealed_steps_kept: int = 0
     failed: int = 0
@@ -111,7 +107,6 @@ class RolloutPlan:
             (self.effects_declared, "effects declared"),
             (self.calls_reasked, "tool calls asked again"),
             (self.confirmed_effects_undone, "confirmed effects undone"),
-            (self.confirmed_effects_revisited, "confirmed effects sent to revisit"),
             (self.conflicts, "conflicts"),
             (self.sealed_steps_kept, "finished steps kept"),
             (self.failed, "cases the new code fails"),
@@ -121,7 +116,7 @@ class RolloutPlan:
 
     @property
     def refused(self) -> bool:
-        return self.confirmed_effects_undone > 0 or self.confirmed_effects_revisited > 0
+        return self.confirmed_effects_undone > 0
 
     def _add(self, d: CaseDiff) -> None:
         self.cases.append(d)
@@ -132,7 +127,6 @@ class RolloutPlan:
         self.effects_declared += len(d.effects_declared)
         self.calls_reasked += len(d.calls_reasked)
         self.confirmed_effects_undone += len(d.confirmed_effects_undone)
-        self.confirmed_effects_revisited += len(d.confirmed_effects_revisited)
         self.conflicts += len(d.conflicts)
         self.sealed_steps_kept += len(d.sealed_steps_kept)
         self.failed += bool(d.failed)
@@ -220,7 +214,6 @@ class _Planner:
                 self.cells[case].timers[scope.removeprefix("timer:")] = int(fire_at)
         self.kinds = dict(await self.rows("SELECT DISTINCT fingerprint, kind FROM requests WHERE workflow = %s", [wf]))
         self.undo_actions = {a for (a,) in await self.rows("SELECT action FROM undo_actions", [])}
-        self.revisited = bool(await self.rows("SELECT 1 FROM revisit_handlers WHERE workflow = %s", [self.workflow]))
         self.now = int((await self.rows(READ_AT_SQL, []))[0][0])
 
     async def current(self, keys: list[str]) -> dict[str, Any]:
@@ -364,7 +357,8 @@ class _Planner:
             owners.setdefault(ref, set()).add((w, c))
         for ref, action in await self.rows(
             "SELECT effect_id, action FROM effect_state WHERE effect_id = ANY(%s::text[]) "
-            "AND state = 'confirmed' AND compensates IS NULL ORDER BY effect_id",
+            "AND state = 'confirmed' AND compensates IS NULL "
+            "AND effect_id NOT IN (SELECT effect_id FROM committed) ORDER BY effect_id",
             [sorted(candidates)],
         ):
             others = owners.get(ref, set()) - removed - {(self.workflow, case_id)}
@@ -372,8 +366,6 @@ class _Planner:
                 continue
             if action in self.undo_actions:
                 d.confirmed_effects_undone.append(ref)
-            elif self.revisited:
-                d.confirmed_effects_revisited.append(ref)
 
 
 def _done(value: Any) -> bool:
@@ -461,7 +453,7 @@ async def apply_rollout(
     that have run keep the version they ran.
 
     Unless `force`, first plans the rollout (see plan_rollout) and raises RolloutRefused, writing nothing,
-    when it would undo or revisit confirmed effects. Returns the plan it checked, or None when forced."""
+    when it would undo confirmed effects. Returns the plan it checked, or None when forced."""
     _check_percent(canary_percent)
     plan = None
     if not force:

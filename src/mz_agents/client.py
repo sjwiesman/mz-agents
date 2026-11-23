@@ -27,7 +27,7 @@ from psycopg import sql
 from psycopg.rows import dict_row, tuple_row
 
 from mz_agents.protocol import wire
-from mz_agents.protocol.keys import parse_key, unescape
+from mz_agents.protocol.keys import parse_key, stay_case_id, unescape
 from mz_agents.runtime.db import READ_AT_SQL, exact_json
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.runtime.endpoints import EndpointClient
@@ -92,7 +92,7 @@ class RunSummary:
     at: int
 
 
-CaseStatus = Literal["absent", "new", "waiting", "open", "sealing", "done", "failed", "cancelled"]
+CaseStatus = Literal["absent", "new", "waiting", "live", "sealing", "done", "ended", "failed", "stopped"]
 
 
 @dataclass(frozen=True)
@@ -104,15 +104,17 @@ class CaseDescription:
     - "absent": no case of this ID exists, and none ever ran.
     - "new": the case exists and has not run yet.
     - "waiting": its newest run waits (`waiting_on`).
-    - "open": its newest run returned, and the case stays reactive (`ctx.keep_open`) until a deadline.
-    - "sealing": its newest run returned, and the runtime is about to seal it.
-    - "done": sealed. `output` is its result.
+    - "live": its newest run returned without ending the case. `output` is its current outcome, and it
+      re-runs when something it read changes.
+    - "sealing": its newest run returned `ctx.end(value)`, and the runtime is about to seal it.
+    - "done": it ended with `ctx.end`. `output` is its result.
+    - "ended": its row left the cases view. `undos` shows its maintained effects being undone.
     - "failed": its newest run failed with `error`. It re-runs when something it read changes.
-    - "cancelled": an operator cancelled it. `undos` shows its confirmed effects being undone.
+    - "stopped": it was stopped (`Client.stop`). `undos` shows its maintained effects being undone.
 
     `waiting_on` lists the keys (docs/keys.abnf) the newest run waits on, as it reported them
     (`suspended_on`), that are still absent: what has to appear for it to run again. A raced key is
-    listed as the key it races, and a row a `ctx.until` waits on is listed while present. An open case
+    listed as the key it races, and a row a `ctx.until` waits on is listed while present. A live case
     waits on its timers. `notes` says what each one is, such as an approval, and the step or iteration
     that waits on it. `due` is why the runtime is about to run it again, if it is. `pending_requests`
     names the open approvals of the case, its steps and iterations included, and of every child under it.
@@ -185,7 +187,7 @@ class CaseDescription:
 class _Cases(Protocol):
     def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None: ...
 
-    def cancel(self, workflow: Workflow | str, case_id: str) -> None: ...
+    def stop(self, workflow: Workflow | str, case_id: str) -> None: ...
 
     def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription: ...
 
@@ -221,9 +223,9 @@ class CaseHandle:
         """Sends an event to the case, as `Client.send`."""
         self._cases.send(self.workflow, self.case_id, name, payload)
 
-    def cancel(self) -> None:
-        """Cancels the case, as `Client.cancel`."""
-        self._cases.cancel(self.workflow, self.case_id)
+    def stop(self) -> None:
+        """Stops the case, as `Client.stop`."""
+        self._cases.stop(self.workflow, self.case_id)
 
     def describe(self) -> CaseDescription:
         """Where the case stands and what it waits for, the steps and iterations under it included (see
@@ -320,25 +322,51 @@ class Client:
         check_case_id(case_id)
         return CaseHandle(name_of(workflow), case_id, self)
 
-    def cancel(self, workflow: Workflow | str, case_id: str) -> None:
-        """Cancels a case, however it was started, and whether it is running,
-        kept open or finished. The case ends for good: it never runs again,
-        even if its row or `start` names it again, and nothing waits on it.
+    def _case_id(self, workflow: Workflow | str, key: str) -> str:
+        """The case of `key`: for a workflow with a case relation, its row's newest stay, else `key`."""
+        row = self.conn.execute(
+            "SELECT case_id FROM latest_stays WHERE workflow = %s AND row_key = %s", [name_of(workflow), key]
+        ).fetchone()
+        return key if row is None else row["case_id"]
 
-        Its effects not yet admitted are withdrawn. Its admitted effects, and
-        those of the steps, iterations and unsealed children it reaches, are
-        orphans: each one whose action declares `undo=` is undone, newest
-        confirmed first, once it is confirmed. Orphans whose action has no undo
-        go to the workflow's `@wf.revisit` handler, if it has one. A child that
-        finished as its own case is not undone, nor is an effect another live
-        case also declares.
+    def stop(self, workflow: Workflow | str, key: str) -> None:
+        """Stops a case, however it was started: it ends as if its row left the
+        cases view. For a workflow with a case relation, `key` is the row key and
+        the row's newest stay is stopped. A case that already ended with
+        `ctx.end` is not changed.
 
-        Also `mz-agents cancel <workflow> <case>`."""
-        check_case_id(case_id)
+        Its effects not yet sent are withdrawn. Every effect it maintains that is
+        not committed, its unfinished children's included, is undone, newest
+        confirmed first, once it is confirmed. What it committed stays. The case
+        never runs again. For a row of a case relation, a new case starts once
+        the row leaves and comes back.
+
+        Also `mz-agents stop <workflow> <key>`."""
+        check_case_id(key)
         self.conn.execute(
-            "INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'cancel', %s::text::mz_timestamp)",
-            [name_of(workflow), case_id, self._now()],
+            "INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'stop', %s::text::mz_timestamp)",
+            [name_of(workflow), self._case_id(workflow, key), self._now()],
         )
+
+    def stays(self, workflow: Workflow | str, key: str) -> list[str]:
+        """The case IDs of every stay of the row `key` of a workflow's case
+        relation, oldest first: `key`, then `key~1`, `key~2`, ... Empty for a
+        row that never entered it."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT n FROM stays WHERE workflow = %s AND row_key = %s ORDER BY n", [name_of(workflow), key]
+        ).fetchall()
+        return [stay_case_id(key, r["n"]) for r in rows]
+
+    def outcome(self, workflow: Workflow | str, key: str) -> Any:
+        """The case's current outcome: what its newest done run that still holds
+        returned, or the value it ended with. None before a run is done. For a
+        workflow with a case relation, `key` is the row key, and the row's
+        newest stay is read."""
+        row = self.conn.execute(
+            "SELECT output FROM case_outputs WHERE workflow = %s AND case_id = %s",
+            [name_of(workflow), self._case_id(workflow, key)],
+        ).fetchone()
+        return None if row is None else row["output"]
 
     def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
         """Describes a case (see CaseDescription), from one consistent read of the engine. Also
@@ -358,14 +386,15 @@ class Client:
         )
 
     def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None:
-        """The case's result (see CaseResult), or None while it has neither
-        finished nor failed. A case finishes when the runtime seals it, shortly
-        after its body returns and only if that run's reads still hold. A case
-        whose body never returns has no "done"
-        result."""
+        """How the case ended (see CaseResult), or None while it has neither
+        ended with `ctx.end` nor failed. A case ends when the runtime seals it,
+        shortly after its body returns `ctx.end(value)` and only if that run's
+        reads still hold. For a workflow with a case relation, `case_id` is the
+        row key, and the row's newest stay is read. `outcome` reads a live
+        case's current outcome."""
         row = self.conn.execute(
             "SELECT status, output, error FROM case_results WHERE workflow = %s AND case_id = %s",
-            [name_of(workflow), case_id],
+            [name_of(workflow), self._case_id(workflow, case_id)],
         ).fetchone()
         return None if row is None else CaseResult(**row)
 
@@ -375,8 +404,9 @@ class Client:
         this process's clock, independent of the logical time rows carry."""
         deadline = None if timeout is None else time.monotonic() + timeout.total_seconds()
         select = sql.SQL(
-            "SUBSCRIBE (SELECT status, output, error FROM case_results WHERE workflow = {} AND case_id = {})"
-        ).format(sql.Literal(workflow), sql.Literal(case_id))
+            "SUBSCRIBE (SELECT status, output, error FROM case_results WHERE workflow = {} AND case_id = "
+            "coalesce((SELECT case_id FROM latest_stays WHERE workflow = {} AND row_key = {}), {}))"
+        ).format(sql.Literal(workflow), sql.Literal(workflow), sql.Literal(case_id), sql.Literal(case_id))
         counts: dict[str, int] = {}
         results: dict[str, CaseResult] = {}
         with self.conn.transaction(), self.conn.cursor(row_factory=tuple_row) as cur:
@@ -473,12 +503,12 @@ class Client:
             print(client.rollout("refund", "v2", plan=True, endpoint="http://v2:8000"))
 
         Otherwise plans first and raises RolloutRefused, writing nothing, when
-        the new code would undo or revisit an effect already confirmed, then
+        the new code would undo an effect already confirmed, then
         writes the rollout row and returns the plan. `force` skips the plan and
         returns None. A rollout that moves no case needs no endpoint.
 
         Steps and iterations run in their case's runs, so on its version.
-        `revisit:`, `undo:` and `hold:` cases run the live version
+        `undo:` and `hold:` cases run the live version
         of the workflow they act for.
 
         Also `mz-agents rollout plan` and `mz-agents rollout apply`."""
@@ -592,8 +622,8 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         (r[0], r[1]): r[2]
         for r in mine(rows(f"SELECT workflow, case_id, output FROM finished WHERE {family}", [ws, cs]))
     }
-    cancelled = bool(
-        rows("SELECT 1 FROM facts WHERE kind = 'cancel' AND workflow = %s AND case_id = %s", [workflow, case_id])
+    stopped = bool(
+        rows("SELECT 1 FROM facts WHERE kind = 'stop' AND workflow = %s AND case_id = %s", [workflow, case_id])
     )
     due = {
         (r[0], r[1]): r[2] for r in mine(rows(f"SELECT workflow, case_id, reason FROM due WHERE {family}", [ws, cs]))
@@ -776,8 +806,8 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
     def one(cell: tuple[str, str]) -> CaseDescription:
         run = runs.get(cell)
         is_sealed = cell in sealed
-        if cell == root and cancelled:
-            status: CaseStatus = "cancelled"
+        if cell == root and stopped and not is_sealed:
+            status: CaseStatus = "stopped"
         elif is_sealed:
             status = "done"
         elif run is None:
@@ -787,14 +817,14 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         elif run.status == "pending":
             status = "waiting"
         else:
-            status = "sealing" if run.finished else "open"
+            status = "sealing" if run.finished else ("live" if cell in exists else "ended")
         waiting: list[str] = []
         notes: dict[str, str] = {}
         output, error, waits = outputs.get(cell, (None, None, []))
         reads = absent.get(cell, {})
-        if status == "open":  # The keep_open timer and any other timer the run reached.
+        if status == "live":  # The timers the run reached.
             waits = [k for k in reads if k.startswith("after:")]
-        if status in ("waiting", "open"):
+        if status in ("waiting", "live"):
             for k in waits:
                 ref, f = reads.get(k, (None, None))
                 if k.startswith("race:"):
