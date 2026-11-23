@@ -313,7 +313,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--yes", action="store_true", help="confirm dropping all state")
     p.set_defaults(fn=cmd_reset)
 
-    p = sub.add_parser("cancel", help="cancel a case: it ends, and its committed effects are undone")
+    p = sub.add_parser("cancel", help="cancel a case: it ends, and its confirmed effects are undone")
     common(p, manifests=False)
     p.add_argument("workflow", metavar="WORKFLOW")
     p.add_argument("case_id", metavar="CASE")
@@ -329,7 +329,7 @@ def main(argv: list[str] | None = None) -> None:
     rollout = p.add_subparsers(dest="action", required=True)
     for action, help_ in (
         ("plan", "show what moving the open cases would change, writing nothing"),
-        ("apply", "move the open cases, refusing when that undoes committed effects"),
+        ("apply", "move the open cases, refusing when that undoes confirmed effects"),
     ):
         q = rollout.add_parser(action, help=help_)
         common(q, manifests=False)

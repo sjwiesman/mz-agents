@@ -1,11 +1,11 @@
 # Sagas and `ctx.undo()`
 
-This page shows how to undo committed work, either automatically when a run withdraws an effect, or explicitly with `ctx.undo()` when a sequence of bookings must be unwound. It is for anyone whose effects can be reversed: refunds, reservations, holds.
+This page shows how to undo confirmed work, either automatically when a run withdraws an effect, or explicitly with `ctx.undo()` when a sequence of bookings must be unwound. It is for anyone whose effects can be reversed: refunds, reservations, holds.
 
 There are two ways an effect is undone, and both use the undo action you declare with `@action(undo=...)`.
 
-- **Automatically.** When an accepted run omits an effect that has already committed, and no other case wants it, the effect is an **orphan**. If its action declares an undo, the engine runs that undo. You write no code for this. See [Undo](../concepts/undo.md).
-- **Explicitly.** A body calls `await ctx.undo()` to unwind what the case has committed, newest first. This is the saga pattern.
+- **Automatically.** When an accepted run omits an effect that has already been confirmed, and no other case wants it, the effect is an **orphan**. If its action declares an undo, the engine runs that undo. You write no code for this. See [Undo](../concepts/undo.md).
+- **Explicitly.** A body calls `await ctx.undo()` to unwind what the case has confirmed, newest first. This is the saga pattern.
 
 Both forms produce the same undo effect, with the same ID and business key, so a target is undone at most once whichever form asked first.
 

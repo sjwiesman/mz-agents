@@ -372,7 +372,7 @@ names, is a CTE or subquery of its reader. Nothing it computes changes.
 
 - `over_budget` holds `spend`, `rate_use` and `value_use`, which were
   `budget_spend`, `budget_rate_use` and `budget_value_use`.
-- `blocked_commits` holds `hold_clear`, `effect_status` holds `compensating`,
+- `blocked_admissions` holds `hold_clear`, `effect_status` holds `compensating`,
   `open_calls` holds `awaited_results`, `held` counts the wanted keys itself, and
   the approval arm of `current_base` picks each approver's latest answer itself
   (`valid_responses`).

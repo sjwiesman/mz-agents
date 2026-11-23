@@ -103,7 +103,7 @@ FROM (SELECT DISTINCT ON (c.workflow, c.case_id) c.workflow, c.case_id, r.live A
       WHERE c.workflow LIKE 'undo:%' OR c.workflow LIKE 'hold:%'
       ORDER BY c.workflow, c.case_id, e.workflow) y;
 
--- Every key's committed value, except race: keys. `since` is when the value
+-- Every key's recorded value, except race: keys. `since` is when the value
 -- appeared, and is NULL for values with no such time. An `events:` key appeared
 -- with its first event, so a race on it is won by the first event alone. Only a value with a `since`
 -- before the deadline can win a race in `current`. The after: arm is a temporal
@@ -239,7 +239,7 @@ FROM live_intents i
 WHERE i.fixed OR NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id);
 
 -- Cases whose producer is not settled: children no settled owner declares.
--- They may run, but may not commit: their effects are not admitted, their
+-- They may run, but nothing of theirs is admitted: their effects wait, their
 -- approvals leave the queue and they do not seal. A child is settled by a
 -- declaration that is not held, of a run that is not rolled back, of a settled
 -- case. Root cases and case-sealed cases are settled.

@@ -123,7 +123,7 @@ Materialize's clock cannot be stopped, so time is compressed instead of faked. E
 
 ## Place a change at a chosen point
 
-The behavior that matters most is what happens when data changes at a particular moment in a case's life: before the decision, while a person is deciding, inside a settle window, after the effect committed. Test each **interleaving** by settling to a point, changing a row, and settling again.
+The behavior that matters most is what happens when data changes at a particular moment in a case's life: before the decision, while a person is deciding, inside a settle window, after the effect was confirmed. Test each **interleaving** by settling to a point, changing a row, and settling again.
 
 ```python
 def test_chargeback_while_the_reviewer_decides(sim: Simulation) -> None:
@@ -191,7 +191,7 @@ def test_lost_email_needs_an_operator(sim: Simulation) -> None:
 ```python
 sim.deploy(v2.wf, code_version="v2", actions=[refund, reverse, send_email], views=[orders, payments, policy])
 print(sim.rollout(wf, "v2", plan=True))   # what would change, nothing written
-sim.rollout(wf, "v2")                     # RolloutRefused if it undoes committed work
+sim.rollout(wf, "v2")                     # RolloutRefused if it undoes confirmed work
 sim.settle()
 ```
 

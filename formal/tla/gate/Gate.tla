@@ -27,7 +27,7 @@
 (*  - Every effect in Effects wants the same (action, key). Effects on     *)
 (*    different keys interact only through budgets, which are not modeled. *)
 (*  - `adm` is the one effect of the key that the view `admissible` holds, *)
-(*    or None. `blocked_commits` (views/05_gate.sql:105-107) blocks every  *)
+(*    or None. `blocked_admissions` (views/05_gate.sql:105-107) blocks every  *)
 (*    candidate of a key that has two, so `admissible` never holds two     *)
 (*    effects of one key. The environment changes `adm` at will (Flip):    *)
 (*    rollback, hold, pause, budget, conflict, settle window.              *)

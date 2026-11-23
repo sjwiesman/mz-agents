@@ -68,7 +68,7 @@ ORDER BY workflow, case_id, version DESC, run_id DESC;
 -- while that one is not done, every run since its newest done run, that one
 -- included. A done newest run withdraws what it omits. `held` marks every run
 -- but a newest run that did not fail: what only held runs declare or reach is
--- held, owned but not to be committed.
+-- held, owned but not to be admitted.
 CREATE VIEW owning_runs AS
 SELECT n.workflow, n.case_id, r.run_id, r.version, NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held
 FROM (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, status, version
@@ -185,7 +185,7 @@ CREATE INDEX reached_case ON reached (workflow, case_id);
 -- runs declare it, and what the sealed steps and iterations it reaches
 -- declared in the runs that sealed them (`via` names the scope the reach
 -- starts from). A held declaration keeps its effect owned and its child
--- alive, but may not commit.
+-- alive, but its effect may not be admitted.
 CREATE VIEW declarations AS
 SELECT DISTINCT ON (workflow, case_id, kind, key) workflow, case_id, run_id, kind, key, ref, val, held, via
 FROM (

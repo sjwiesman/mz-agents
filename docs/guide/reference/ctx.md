@@ -236,7 +236,7 @@ See [Handling effect outcomes](../programming/effect-outcomes.md).
 def undo(self) -> Pending[None]
 ```
 
-Undoes the case's committed work. Awaiting it first waits for what the case has in flight:
+Undoes the case's confirmed work. Awaiting it first waits for what the case has in flight:
 
 - every effect the case owns that is `attempting`
 - every idle effect the calling run declares, in the body or in a step or iteration it reaches

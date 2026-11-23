@@ -176,7 +176,7 @@ The answer is a row. It changes the value the waiting run read as absent, so the
 
 ## Stage 3: issue the refund through an action
 
-So far the workflow only decides. Issuing a refund is an *effect*: a write to a system the engine cannot roll back. Effects are declared with `@action` and committed by the engine through a *gate*, once per business key.
+So far the workflow only decides. Issuing a refund is an *effect*: a write to a system the engine cannot roll back. Effects are declared with `@action` and sent by the engine through a *gate*, once per business key.
 
 Add `support/services.py`, which stands for your payment provider and mailer:
 

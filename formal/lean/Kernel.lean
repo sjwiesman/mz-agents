@@ -41,7 +41,7 @@ theorem hold (e : Nat) (r : Run) (rs : List Run) (h : r.isDone = false) :
   simp [owned, owning, h]
 
 /-- No sequence of suspended or failed runs turns an owned effect into an orphan. This is the
-property T6 violated: a pending parent run recalled committed work. -/
+property T6 violated: a pending parent run recalled confirmed work. -/
 theorem hold_keeps (e : Nat) (susp rs : List Run) (hs : ∀ r ∈ susp, r.isDone = false)
     (h : owned e rs = true) : owned e (susp ++ rs) = true := by
   induction susp with

@@ -59,7 +59,7 @@ The other cases keep waiting on their versions, which will not be sent. Deal wit
 - `stuck_compensations` has rows.
 - `mz-agents why` on a cancelled or changed case shows `undo of ... : failed` or `: unknown`.
 
-An *undo* is the effect that reverses another, declared with `undo=` on the action. When a committed effect is no longer owned by any case, it is an *orphan* and the engine runs its undo (see [undo](../concepts/undo.md)). An undo that ends `failed` or `unknown` is stuck: the target effect stays `confirmed` and keeps its business key, and nothing starts the undo again.
+An *undo* is the effect that reverses another, declared with `undo=` on the action. When a confirmed effect is no longer owned by any case, it is an *orphan* and the engine runs its undo (see [undo](../concepts/undo.md)). An undo that ends `failed` or `unknown` is stuck: the target effect stays `confirmed` and keeps its business key, and nothing starts the undo again.
 
 ### Look
 
@@ -242,7 +242,7 @@ ORDER BY effects DESC;
 
 ### When
 
-A case must stop and its committed work must be reversed: a customer withdrew, a ticket was opened by mistake, a case is stuck on something that will never come.
+A case must stop and its confirmed work must be reversed: a customer withdrew, a ticket was opened by mistake, a case is stuck on something that will never come.
 
 ### Do
 
@@ -257,7 +257,7 @@ A cancel works on a running, open or finished case. It is final. The case never 
 What happens:
 
 - Effects not yet sent are withdrawn at no cost.
-- Committed effects of the case, and of the steps, iterations and children only it reaches, become *orphans*. Each orphan whose action declares `undo=` is undone, newest confirmed first. Orphans without an undo go to the workflow's `@wf.revisit` handler, if it has one.
+- Confirmed effects of the case, and of the steps, iterations and children only it reaches, become *orphans*. Each orphan whose action declares `undo=` is undone, newest confirmed first. Orphans without an undo go to the workflow's `@wf.revisit` handler, if it has one.
 - A child that finished as its own case is not undone, and neither is an effect another live case also declares.
 
 Watch the undos run:

@@ -515,7 +515,7 @@ EffectState = Literal["admitted", "attempting", "confirmed"]
 
 
 @dataclass(frozen=True)
-class CommittedEffect(Generic[A]):
+class AdmittedEffect(Generic[A]):
     """A side effect that already happened.
 
     An effect already admitted, as a revisit handler sees it. `args` are
@@ -535,7 +535,7 @@ class Revisit:
     What a `@wf.revisit` handler receives: the case's admitted effects that no
     live case declares or holds anymore, and whose action declares no undo."""
 
-    effects: list[CommittedEffect[Any]]
+    effects: list[AdmittedEffect[Any]]
 
 
 Body = Callable[..., Any]

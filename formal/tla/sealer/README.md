@@ -55,7 +55,7 @@ return <<x, o>>       done, and asks to end the case
 |---|---|
 | `CaseSealOwns` | The owning run of a sealed case is the sealed run, and no other. |
 | `SealedEffectsKept` | No confirmed effect of a sealed run is orphaned. |
-| `SealedRunIsLive` | The effects the gate may commit for a sealed case are exactly those of the sealed run. |
+| `SealedRunIsLive` | The effects the gate may admit for a sealed case are exactly those of the sealed run. |
 | `NoLateOwner` | A run recorded after a seal it does not agree with never stands as the valid latest run. |
 | `StepSealRespected` | The run that stands for a case computed with the sealed output of its step. |
 | `SealedOnce` | A (case, scope) has at most one `sealed` row. |
@@ -162,7 +162,7 @@ Run IDs are positions in `runs`. All have one runtime unless they say otherwise.
 
 `Pending_asis` is the same with a run 2 that suspends: `owning_runs` then holds runs 1 and 2, `latest`
 is run 2, and `live_intents` carries only run 2's effects, so an effect of the sealed run that was not
-yet admitted never commits (`SealedRunIsLive`).
+admitted by then never is (`SealedRunIsLive`).
 
 ### C2. The same, with one input change and no change back
 
@@ -193,7 +193,7 @@ start there and be recorded after the seal. The flip and flip back of C1 are not
 4. The invocation records run 2: S ended with output 1, and `g1` was declared from it.
 5. Run 2's reads in S, the absent read of `sealed:S` among them, are dropped from `live_intents`
    because S is sealed (`02_cases.sql:344-347`). Run 2 is the latest run and is not in `rollback`.
-   The gate may commit `g1`, and the case may seal with an output computed from 1, while `sealed:S`
+   The gate may admit `g1`, and the case may seal with an output computed from 1, while `sealed:S`
    says 0.
 
 `Step_asis` reaches the same state in 13 states with one change of y, placed between the step's
@@ -303,7 +303,7 @@ purpose when a run records a different deadline (`invoker.py:457-470`).
 ### Rank
 
 1. Fix 1. It closes the trace that reverses a confirmed effect of a finished case, and it is one view.
-2. Fix 2. It closes the trace that commits effects computed from a step output the seal does not hold.
+2. Fix 2. It closes the trace that admits effects computed from a step output the seal does not hold.
 3. Fix 3. One line. Without it fixes 1 and 2 leave C4.
 4. Fix 4. Optional under the POC assumption.
 

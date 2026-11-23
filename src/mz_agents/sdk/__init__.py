@@ -14,7 +14,7 @@ from mz_agents.sdk.declarations import (
     Action,
     Budget,
     Changes,
-    CommittedEffect,
+    AdmittedEffect,
     EffectState,
     Idempotent,
     NotIdempotent,
@@ -79,7 +79,7 @@ __all__ = [
     "LogLevel",
     "EffectHandle",
     "Revisit",
-    "CommittedEffect",
+    "AdmittedEffect",
     "EffectState",
     # Serving
     "Endpoint",

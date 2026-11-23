@@ -85,7 +85,7 @@ A child declared with several retentions keeps the longest. A child some parent 
 
 ## What a parent owns of its child
 
-A child that has not finished is part of what its parent declares. Until the parent's latest run declares the child, the child runs but commits nothing. If an accepted run of the parent stops declaring an unfinished child, the child stops existing, and its committed effects are undone or revisited like any withdrawn effect, unless another parent still declares it. A finished child is never undone by a parent dropping it. See [Parents and children](../concepts/parents-and-children.md) and [Ownership](../concepts/ownership.md).
+A child that has not finished is part of what its parent declares. Until the parent's latest run declares the child, the child runs, but none of its effects are admitted. If an accepted run of the parent stops declaring an unfinished child, the child stops existing, and its confirmed effects are undone or revisited like any withdrawn effect, unless another parent still declares it. A finished child is never undone by a parent dropping it. See [Parents and children](../concepts/parents-and-children.md) and [Ownership](../concepts/ownership.md).
 
 ## Rules
 

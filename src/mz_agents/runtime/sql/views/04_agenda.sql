@@ -57,7 +57,7 @@ WHERE NOT EXISTS (SELECT FROM seal_state x
 ORDER BY s.workflow, s.case_id, s.scope, s.at DESC, s.run_id;
 
 -- One row per case that needs a run, with one reason. An unsettled child case
--- may run: it commits nothing until its owner settles, and its owner may be
+-- may run: none of its effects is admitted until its owner settles, and its owner may be
 -- waiting on its result.
 CREATE VIEW due AS
 SELECT d.*

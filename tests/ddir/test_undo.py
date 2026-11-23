@@ -141,7 +141,7 @@ def test_each_target_gets_its_own_undo(sim: Any) -> None:
 
 
 def test_s2_reversal_without_handler(sim: Any) -> None:
-    """A completed run that omits a committed effect whose action declares an undo gets it undone. The
+    """A completed run that omits a confirmed effect whose action declares an undo gets it undone. The
     note, whose action has no undo, goes to the revisit handler."""
     del revisited[:]
     sim.table(flags).insert({"id": "w1", "n": 1})

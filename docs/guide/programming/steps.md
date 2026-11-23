@@ -45,7 +45,7 @@ This is also how you read a field your own effect changes. `choose` reads `refun
 
 A step's identity within the case is the step's name plus the hash of its arguments.
 
-- **Without `key=`**, other arguments are another step instance. If a later accepted run stops reaching an instance, that instance is dropped: its effects are withdrawn, or undone if they committed and their action declares `undo=`.
+- **Without `key=`**, other arguments are another step instance. If a later accepted run stops reaching an instance, that instance is dropped: its effects are withdrawn, or undone if they were confirmed and their action declares `undo=`.
 - **With `key=`**, the step is named by the key, and reaching it with other arguments raises `StepInputChangedError`. Use a key when the step must run exactly once whatever its inputs become:
 
 ```python

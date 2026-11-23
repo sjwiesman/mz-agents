@@ -25,20 +25,20 @@ The action body runs in your endpoint only when the gate sends the effect. It re
 
 ## The gate
 
-The **gate** is the part of the engine that commits effects. It is the only path from a declaration to an external write. An effect passes the gate when all of these hold:
+The **gate** is the part of the engine that admits effects. It is the only path from a declaration to an external write. An effect passes the gate when all of these hold:
 
 | Condition | Why |
 |---|---|
 | The effect is **idle**: it is known not to have written | Only an effect that has not written is sent on this path |
-| It is **valid**: the latest run of a case that [stands](ownership.md#levels-of-commitment) declares it | Nothing commits for a case that is still deciding |
+| It is **valid**: the latest run of a case that [stands](ownership.md#levels-of-certainty) declares it | Nothing is admitted for a case that is still deciding |
 | It has been declared for the action's **settle window** | A decision that flaps never reaches the target. See [Reacting to change](reacting-to-change.md#the-settle-window) |
 | It has no **conflict** on its business key | No last writer wins on one order |
 | No other effect holds its business key | One write per business key |
 | The action is not paused, its `hold_while` check passes, and it is under budget | Operator and safety controls |
 
-A pending run may commit. Awaiting the outcome is how a body waits for its effect, so a pending run that is valid lets its effects through.
+A pending run's effects may be admitted. Awaiting the outcome is how a body waits for its effect, so a pending run that is valid lets its effects through.
 
-The unit of commit is the effect, not the run. A run that declares a refund and an email has not declared an atomic pair. The email can go out while the refund waits on its budget.
+The unit of admission is the effect, not the run. A run that declares a refund and an email has not declared an atomic pair. The email can go out while the refund waits on its budget.
 
 ## Identity by content
 
@@ -210,7 +210,7 @@ When an effect ends `unknown`, an operator looks at the target, for example the 
 | `reissue` | Send it again. The operator accepts that it may now happen twice. | sends the effect again under a new issue, and returns that outcome |
 | `abandon` | Give it up. | raises `EffectAbandonedError`, an `EffectFailedError` |
 
-While no decision exists, the run that awaits the effect is pending, like any wait. The case still stands, so its other effects keep committing.
+While no decision exists, the run that awaits the effect is pending, like any wait. The case still stands, so its other effects keep being admitted.
 
 Operators list the effects with `client.unknown_effects()` and decide with `client.decide(effect_id, choice, *, by, result=None, note=None)` or the CLI `mz-agents decide`. A decision is written once, only while the effect is `unknown`, and never changed. See [Operations](../operations/index.md).
 

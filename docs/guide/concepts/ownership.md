@@ -1,6 +1,6 @@
 # Ownership
 
-This page explains what a case owns, what happens to an effect when a later run stops declaring it, and the levels of commitment that decide what may commit for a case and when its work may be undone. It is for workflow authors who want to know when a dropped refund is withdrawn, kept or reversed.
+This page explains what a case owns, what happens to an effect when a later run stops declaring it, and the levels of certainty that decide what may be admitted for a case and when its work may be undone. It is for workflow authors who want to know when a dropped refund is withdrawn, kept or reversed.
 
 ## The question ownership answers
 
@@ -34,9 +34,9 @@ When the latest run omits something an earlier owning run declared, the outcome 
 
 | Latest run | What it declares | What earlier owning runs declared and it omits |
 |---|---|---|
-| done, valid, not yet accepted | may commit | **held**, until the run is accepted |
-| done, valid, accepted | may commit | **withdrawn** |
-| pending, valid | may commit | **held**. A pending run is never accepted |
+| done, valid, not yet accepted | may be admitted | **held**, until the run is accepted |
+| done, valid, accepted | may be admitted | **withdrawn** |
+| pending, valid | may be admitted | **held**. A pending run is never accepted |
 | failed, or rolled back | **held** | **held** |
 
 - **Withdrawn.** Once an accepted run omits an effect, the case no longer owns it. If the effect had not been sent, it never will be, at no cost. If it had been sent and confirmed, and no other case owns it, it is an orphan.
@@ -55,9 +55,9 @@ Effects are shared across cases by content (see [Effects](effects.md)). One case
 
 A run that **returns** can be accepted, so it can withdraw. A run that **waits** holds. If your body changes its mind, return. A ticket that sees a chargeback and then awaits a model to write an apology holds the refund, and keeps its reversal waiting, until the model answers and a run returns.
 
-## Levels of commitment
+## Levels of certainty
 
-Four levels say how far a case is committed. Each adds one condition to the one before, so a decided case stands, a case that stands is settled, and a settled case exists.
+Four levels say how certain a case is. Each adds one condition to the one before, so a decided case stands, a case that stands is settled, and a settled case exists.
 
 | Level | Condition | What it lets happen |
 |---|---|---|
@@ -68,11 +68,11 @@ Four levels say how far a case is committed. Each adds one condition to the one 
 
 ### Settled
 
-For a root case, settled is the same as exists. It matters for children. A child that a parent's latest standing run declares is settled. A child declared only by an older run of a parent, or by a parent that is itself rolled back, runs but commits nothing and seals nothing until its parent settles it. See [Parents and children](parents-and-children.md).
+For a root case, settled is the same as exists. It matters for children. A child that a parent's latest standing run declares is settled. A child declared only by an older run of a parent, or by a parent that is itself rolled back, runs but admits nothing and seals nothing until its parent settles it. See [Parents and children](parents-and-children.md).
 
 ### Stands
 
-Standing is the bar for every commit. While a case stands:
+Standing is the bar for every admission. While a case stands:
 
 - its effects that its latest run declares may pass the gate
 - its approval requests are in the reviewer's queue
@@ -80,11 +80,11 @@ Standing is the bar for every commit. While a case stands:
 
 The moment the case stops standing, because a read changed or a run failed, all three stop. That is why the approval request leaves the reviewer's queue as soon as a chargeback appears: the run that asked is rolled back, so the case no longer stands.
 
-A pending run stands. That matters: awaiting an effect's outcome is how a body waits for it, so an effect a pending run declares must be able to commit.
+A pending run stands. That matters: awaiting an effect's outcome is how a body waits for it, so an effect a pending run declares must be admissible.
 
 ### Decided
 
-Decided is the bar for undo, and nothing weaker is enough. An undo cannot be taken back. A pending run is one the case has not committed to: once it gets its answer, the next run may declare the effect again. So the engine waits.
+Decided is the bar for undo, and nothing weaker is enough. An undo cannot be taken back. A pending run is one the case has not accepted: once it gets its answer, the next run may declare the effect again. So the engine waits.
 
 The wait has a cost you should know about. A case that dropped the refund and then waits four hours on an approval that has nothing to do with the refund keeps the reversal waiting for those four hours. See [Undo](undo.md).
 
@@ -93,7 +93,7 @@ The wait has a cost you should know about. A case that dropped the refund and th
 ```mermaid
 flowchart TB
     E["exists<br/>the case runs"] --> S["settled<br/>steps may be sealed"]
-    S --> St["stands<br/>effects commit, approvals shown, runs accepted"]
+    S --> St["stands<br/>effects admitted, approvals shown, runs accepted"]
     St --> D["decided<br/>undo of what it dropped may start"]
 ```
 

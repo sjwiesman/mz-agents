@@ -2,7 +2,7 @@
 
 This page shows how to declare an action, the external write a workflow requests, and how to choose its business key, settle window, idempotency class, retry policy and failure classification. It is for anyone whose workflow changes a system the engine does not control: a payment provider, a mailer, a warehouse.
 
-An **action** is the declaration of a kind of write. An **effect** is one declared write of that action with specific arguments. A body declares an effect with `ctx.act`. Nothing runs at that point. The effect waits at the **gate**, which sends it once the effect has been declared long enough and nothing blocks it, and commits it at most once under its business key. If a later accepted run omits the effect, it is **withdrawn** before it is sent, or **undone** after. See [Effects](../concepts/effects.md).
+An **action** is the declaration of a kind of write. An **effect** is one declared write of that action with specific arguments. A body declares an effect with `ctx.act`. Nothing runs at that point. The effect waits at the **gate**, which sends it once the effect has been declared long enough and nothing blocks it, and admits it at most once under its business key. If a later accepted run omits the effect, it is **withdrawn** before it is sent, or **undone** after. See [Effects](../concepts/effects.md).
 
 ## Write an action
 
@@ -49,14 +49,14 @@ Pass every action to `Endpoint(actions=[...])`, including the undo actions.
 
 ## Choose the business key
 
-`key=` names the argument fields that identify the business object the effect acts on. The engine locks on the pair (action, business key): at most one effect of a business key commits and stands uncompensated.
+`key=` names the argument fields that identify the business object the effect acts on. The engine locks on the pair (action, business key): at most one effect of a business key is admitted and stands uncompensated.
 
-An effect's ID is a hash of its action, business key, arguments and issue number. It is not scoped to a case. Two tickets about one order that both decide on a $40 refund declare the same effect, and it commits once.
+An effect's ID is a hash of its action, business key, arguments and issue number. It is not scoped to a case. Two tickets about one order that both decide on a $40 refund declare the same effect, and it is admitted once.
 
 Two effects with the same business key and different arguments are two **versions** of that key. If cases want both before either is sent, they are in **conflict**. `on_conflict=` decides:
 
-- `"hold"`, the default: neither commits until an operator chooses one with `Client.resolve_conflict`. See [Operations](../operations/index.md).
-- `"first"`: the version whose settle window ended first commits, and the others are superseded. Awaiting a superseded effect raises `EffectSupersededError`.
+- `"hold"`, the default: neither is admitted until an operator chooses one with `Client.resolve_conflict`. See [Operations](../operations/index.md).
+- `"first"`: the version whose settle window ended first is admitted, and the others are superseded. Awaiting a superseded effect raises `EffectSupersededError`.
 
 Choose the key to match what the target considers one thing. For a refund, `("order_id",)` means one refund per order. For an email, `("case_id", "purpose")` means one email per case and purpose:
 
@@ -70,7 +70,7 @@ Adding a field with a default to the args model changes no effect ID, because id
 
 ## Choose a settle window
 
-`settle=` is how long an effect must stay declared before the gate sends it. Inputs arrive asynchronously, and a decision made at one snapshot may be about to be reversed by a row in flight. The window keeps a decision that flips back and forth from ever reaching the target. It is a heuristic: an input that arrives after the commit still reverses the decision, and the consequence is an undo.
+`settle=` is how long an effect must stay declared before the gate sends it. Inputs arrive asynchronously, and a decision made at one snapshot may be about to be reversed by a row in flight. The window keeps a decision that flips back and forth from ever reaching the target. It is a heuristic: an input that arrives after the admission still reverses the decision, and the consequence is an undo.
 
 Use a short window for cheap, reversible effects and a longer one for effects that are expensive to undo. The default is no window.
 

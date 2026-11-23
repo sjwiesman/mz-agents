@@ -125,7 +125,7 @@ ACTIONS = [charge, refund, mail, payout]
 def billing(code: str) -> Workflow:
     """Charges and mails in the body, and stays open. Version 2 charges twice as
     much, mails other text and pays out instead, so a case moved to it orphans
-    its committed charge and mail."""
+    its confirmed charge and mail."""
     wf = Workflow("billing")
 
     @wf.run
@@ -165,11 +165,11 @@ def test_apply_refuses_undo() -> None:
 
         plan = sim.rollout("billing", "v2", plan=True)
         assert (plan.open_cases, plan.unchanged) == (2, 0)
-        assert (plan.committed_effects_undone, plan.committed_effects_revisited) == (2, 2)
+        assert (plan.confirmed_effects_undone, plan.confirmed_effects_revisited) == (2, 2)
         assert plan.effects_declared == 4 and plan.failed == 0
         with pytest.raises(RolloutRefused) as refused:
             sim.rollout("billing", "v2")
-        assert refused.value.plan.committed_effects_undone == 2
+        assert refused.value.plan.confirmed_effects_undone == 2
         sim.settle()
         assert set(latest_versions(sim, "billing").values()) == {"sim"}  # Nothing moved.
 
@@ -292,7 +292,7 @@ def test_plan_runs_a_voided_step_again() -> None:
 
         plan = sim.rollout("shipper", "v2", plan=True)
         assert (plan.open_cases, plan.unchanged, plan.effects_declared) == (1, 0, 1)
-        assert (plan.sealed_steps_kept, plan.committed_effects_undone, plan.failed) == (0, 0, 0)
+        assert (plan.sealed_steps_kept, plan.confirmed_effects_undone, plan.failed) == (0, 0, 0)
         shipped = {e["effect_id"] for e in sim.effects(ship)}
         assert not shipped & set(plan.cases[0].effects_declared)
 

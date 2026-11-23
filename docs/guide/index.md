@@ -4,9 +4,9 @@ This is the user guide for mz-agents. This page says what the system is, when it
 
 ## What mz-agents is
 
-mz-agents is a durable workflow engine for long-running business processes, including ones that call language models. You write a workflow as one ordinary async Python function. Every *run* of that function executes it from the first line against one consistent snapshot of the data it reads. The engine records what each run read, and when any of it changes, it runs the function again. Answers from models, tools and people are recorded, so a run that repeats asks nobody twice. External writes, such as a refund or an email, are *effects*: the function declares them, and the engine commits each one once, through a *gate*, under its business key. When a later run omits an effect, the engine withdraws it if it has not happened, or runs the undo you declared if it has.
+mz-agents is a durable workflow engine for long-running business processes, including ones that call language models. You write a workflow as one ordinary async Python function. Every *run* of that function executes it from the first line against one consistent snapshot of the data it reads. The engine records what each run read, and when any of it changes, it runs the function again. Answers from models, tools and people are recorded, so a run that repeats asks nobody twice. External writes, such as a refund or an email, are *effects*: the function declares them, and the engine sends each one once, through a *gate*, under its business key. When a later run omits an effect, the engine withdraws it if it has not happened, or runs the undo you declared if it has.
 
-The engine itself is a set of SQL views over insert-only tables, maintained by [Materialize](https://materialize.com). Every decision it makes, such as which cases are due, which effects may commit and which must be undone, is a query you can run. A small runtime process moves rows between the database and the HTTP endpoints that host your code.
+The engine itself is a set of SQL views over insert-only tables, maintained by [Materialize](https://materialize.com). Every decision it makes, such as which cases are due, which effects may be admitted and which must be undone, is a query you can run. A small runtime process moves rows between the database and the HTTP endpoints that host your code.
 
 ```python
 @wf.run
@@ -37,7 +37,7 @@ mz-agents is built for decisions that must track data other teams write, and for
 - **A wait on a data condition.** Send a survey when a shipment is marked delivered. `ctx.until` waits on the row, with no feed or poller to write.
 - **Work whose membership changes.** Hold every order while it is on a recall list. A case per row starts when the row appears and ends, with its effects undone, when the row leaves.
 - **A long-lived entitlement that tracks a policy.** A perk granted while a customer is gold, and revoked when they are not.
-- **Effects that must not repeat.** An effect is identified by its action and arguments, not by the case that declared it, so equal effects from two cases commit once. An action whose target cannot deduplicate is attempted at most once, and doubt goes to an operator.
+- **Effects that must not repeat.** An effect is identified by its action and arguments, not by the case that declared it, so equal effects from two cases are sent once. An action whose target cannot deduplicate is attempted at most once, and doubt goes to an operator.
 - **Many cases that wait for a long time.** A waiting case is a few rows and a timer in the database, with no process, poller or timer service.
 
 ## When it does not fit

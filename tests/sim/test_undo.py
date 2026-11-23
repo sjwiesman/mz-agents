@@ -311,7 +311,7 @@ def undo_cases(sim: Simulation) -> list[tuple[str, str]]:
 
 
 def test_s2_reversal_without_handler(sim: Simulation) -> None:
-    """A completed run that omits a committed effect whose action declares an
+    """A completed run that omits a confirmed effect whose action declares an
     undo gets it undone, with no handler code. The note, whose action has no
     undo, stays an orphan and goes to the revisit handler."""
     sim.table(flags).insert({"id": "w1", "n": 1})
@@ -424,7 +424,7 @@ def test_cancel_unwinds_a_sealed_case_newest_first(sim: Simulation) -> None:
 
 def test_suspended_run_holds_its_omitted_effect_until_it_returns(sim: Simulation) -> None:
     """A run that changed its mind and is suspended, here on an approval, holds
-    the committed effect it omits: no undo until the body returns. Answering
+    the confirmed effect it omits: no undo until the body returns. Answering
     the approval lets it return, and the omitted shipment is undone."""
     sim.table(flags).insert({"id": "q1", "n": 0})
     sim.start(asker, "q1")

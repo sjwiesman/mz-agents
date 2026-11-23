@@ -46,7 +46,7 @@ def test_f_members_join_and_leave(sim2: Simulation) -> None:
         recall(sim2, o)
     sim2.advance(SETTLE)
     assert [held(sim2, o) for o in ("f1", "f2", "f3")] == [(1, 0)] * 3
-    sim2.cases(s9.wf).delete("f2")  # Leaves after its hold committed.
+    sim2.cases(s9.wf).delete("f2")  # Leaves after its hold confirmed.
     recall(sim2, "f4")  # Joins late.
     sim2.advance(SETTLE)
     sim2.advance(SETTLE)

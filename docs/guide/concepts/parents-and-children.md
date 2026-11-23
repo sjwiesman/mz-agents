@@ -1,6 +1,6 @@
 # Parents and children
 
-This page explains child cases: how a parent declares one, when a child may commit, what happens when a parent drops a child, and why a finished child keeps its effects. It is for workflow authors who split work across workflows.
+This page explains child cases: how a parent declares one, when a child's effects may be admitted, what happens when a parent drops a child, and why a finished child keeps its effects. It is for workflow authors who split work across workflows.
 
 ## Declaring a child
 
@@ -43,20 +43,20 @@ Children are shared. Every parent that declares the same (workflow, key) gets th
 
 `retain=timedelta(days=30)` keeps a finished child's result for that long. A ticket that declares the same review within 30 days reads the result without running the review again. After the result expires, the next parent to declare the child runs it afresh.
 
-## Settled: when a child may commit
+## Settled: when a child's effects may be admitted
 
-A child runs as soon as it exists. It may only commit, though, once it is **settled**: the latest run of a parent that [stands](ownership.md#levels-of-commitment) declares it.
+A child runs as soon as it exists. Its effects may only be admitted, though, once it is **settled**: the latest run of a parent that [stands](ownership.md#levels-of-certainty) declares it.
 
 | Parent's latest run | The child |
 |---|---|
-| declares it, and the parent stands | settled. Its effects may commit, its steps may be sealed |
-| declares it, but is rolled back or failed | runs, commits nothing |
-| omits it, but is not accepted | held. Runs, commits nothing |
+| declares it, and the parent stands | settled. Its effects may be admitted, its steps may be sealed |
+| declares it, but is rolled back or failed | runs, nothing is admitted |
+| omits it, but is not accepted | held. Runs, nothing is admitted |
 | omits it, and is accepted | no longer exists, unless another parent declares it or it is finished |
 
 A pending parent run settles its child. A parent that awaits its child is pending on it by definition. If that were not enough, neither would ever finish.
 
-So a child never commits on behalf of a parent that is still deciding whether it wants the child. If a chargeback rolls the ticket back while the fraud review runs, the review keeps computing but sends nothing until the ticket's next run declares it again.
+So nothing is admitted for a child on behalf of a parent that is still deciding whether it wants the child. If a chargeback rolls the ticket back while the fraud review runs, the review keeps computing but sends nothing until the ticket's next run declares it again.
 
 ## Dropping a child
 
@@ -74,13 +74,13 @@ flowchart LR
     before --> after
 ```
 
-The undo waits for the parent too. A parent that is re-deciding may declare the dropped child again, and the child would then own its effects again. So an effect a dropped child committed is undone only once the child's parents, to any depth, are [decided](ownership.md#levels-of-commitment). While a parent is pending or rolled back, nothing a child it dropped committed is undone.
+The undo waits for the parent too. A parent that is re-deciding may declare the dropped child again, and the child would then own its effects again. So a confirmed effect of a dropped child is undone only once the child's parents, to any depth, are [decided](ownership.md#levels-of-certainty). While a parent is pending or rolled back, nothing confirmed for a child it dropped is undone.
 
 ## A finished child keeps its effects
 
 Once a child finishes, it exists for good, whatever its parents declare afterwards. A finished child is settled and owns exactly what its sealed run declared.
 
-So a parent that drops a finished child withdraws nothing from it. If the fraud review finished and its effects committed, and the ticket later takes another branch, the review's effects stay. Other cases may have read the review's result, and undoing its work behind their backs would make that result false.
+So a parent that drops a finished child withdraws nothing from it. If the fraud review finished and its effects were confirmed, and the ticket later takes another branch, the review's effects stay. Other cases may have read the review's result, and undoing its work behind their backs would make that result false.
 
 If you want a finished child's work reversed, the parent must do it explicitly, for example with its own effect that `compensates=` the child's effect.
 

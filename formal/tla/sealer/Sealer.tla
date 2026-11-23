@@ -334,7 +334,7 @@ Write(r, c, s) ==
     /\ slr' = [slr EXCEPT ![r][c][s] = IdleTask]
     /\ UNCHANGED <<world, runs, eff, up, inv, flips, crashes>>
 
-\* The gate, coarsely: an effect of valid_intents commits.
+\* The gate, coarsely: an effect of valid_intents is admitted.
 Confirm(c, e) ==
     /\ \E r \in Runtimes : up[r] = "run"
     /\ eff[c][e] = "none"
@@ -411,7 +411,7 @@ CaseSealOwns == \A c \in Cases : Finished(c) => OwningRuns(c) = {FinRun(c)}
 SealedEffectsKept ==
     \A c \in Cases : Finished(c) => Orphaned(c) \cap Effects(runs[c][FinRun(c)]) = {}
 
-\* The effects the gate may commit for a sealed case are exactly those of the
+\* The effects the gate may admit for a sealed case are exactly those of the
 \* sealed run: none is added, none is withheld.
 SealedRunIsLive ==
     \A c \in Cases : Finished(c) => ValidEffects(c) = Effects(runs[c][FinRun(c)])

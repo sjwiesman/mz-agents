@@ -309,7 +309,7 @@ def test_an_effect_waits_for_its_settle_window(sim: Any) -> None:
 
 def test_versions_of_one_key_conflict_and_none_is_admitted(sim: Any) -> None:
     """Three cases book one slot with different args: three versions of one key, all inside their settle
-    window. None commits while they conflict, and the cases wait for their outcomes."""
+    window. None is admitted while they conflict, and the cases wait for their outcomes."""
     for i in range(3):
         sim.table(wants).insert({"id": f"b-{i}", "slot": "slot-1", "who": f"w{i}"})
         sim.start(booker, f"b-{i}")

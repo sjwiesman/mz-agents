@@ -755,7 +755,7 @@ afresh. Its effects keep their identity, so one already confirmed is not
 repeated.
 
 A child exists while some live case declares it. A pending or failed parent run
-that stops declaring it holds it: the child keeps running but commits nothing
+that stops declaring it holds it: the child keeps running but nothing of it is granted
 (no admission, no approval in the queue, no seal) until the parent declares it
 again or a done run of the parent withdraws it. A sealed parent owns its
 unsealed children until they end.
