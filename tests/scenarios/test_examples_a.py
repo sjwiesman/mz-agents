@@ -437,9 +437,14 @@ def test_4_inventory_reorder(sim: Any) -> None:
     sim.cases(reorder).insert({"sku": "sku4", "on_hand": 20})  # A second dip orders again.
     sim.advance(timedelta(minutes=10))
     assert [p.qty for p in applied(sim, create_po, sku="sku4")] == [90, 80]
-    sim.cases(reorder).insert({"sku": "sku4w", "on_hand": 20})  # A wobble inside the settle window.
+    # A wobble: the row leaves before its order is sent. The settle window keeps the order back for five
+    # minutes, which the time scale makes half a second, so a pause holds it while the row comes and goes.
+    sim.client.pause(action=create_po.name)
+    sim.cases(reorder).insert({"sku": "sku4w", "on_hand": 20})
     sim.settle()
     sim.cases(reorder).delete("sku4w")
+    sim.settle()
+    sim.client.resume(action=create_po.name)
     sim.advance(timedelta(minutes=10))
     assert applied(sim, create_po, sku="sku4w") == []
 

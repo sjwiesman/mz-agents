@@ -64,7 +64,8 @@ All engine tables are insert-only. Rows are never updated. Views read the newest
 | `intents` | Thing a run read or declared | Kind `read` (a key and the value seen), `effect` (action, business key, args, issue, mode `maintain` or `commit`, and a commit time, with `ready_at`), `child` (workflow, case, input), `scope` (a step or iteration that ended in the run, with its output). |
 | `stays` | Stay event of a row of a cases view | `(workflow, row_key, n, event, at)`. `event` is `arrive`, `leave`, or `back` when the row returns within `grace`. Stay `n` is case `row_key` for `n = 0` and `row_key~n` after. |
 | `seals` | Seal of a case, step, iteration or deadline | Scope `''` is the case seal: written once a run that returned `ctx.end(value)` still holds, with its output, after which the case is over. A `step:` or `each:` scope fixes that step's or iteration's result. A `timer:` scope fixes a deadline. |
-| `outbox` | Effect transition | `admitted`, `released`, `attempting`, `confirmed`, `failed`, `unknown` or `compensated`, with `result`, `error`, `compensates` (the effect an undo reverses) and `retired`. |
+| `outbox` | Effect transition | `admitted`, `released`, `attempting`, `confirmed`, `failed`, `unknown` or `compensated`, with `result`, `error`, `compensates` (the effect an undo reverses), `replaces` (the effect an update replaces), `ended` (the ended effects of its key that its admission passed) and `retired`. |
+| `commitments` | Committed effect | `(effect_id, at)`. Written when the gate admits an effect a run declares with `ctx.commit`, and by the runtime for a conversion or a passed commit time. Nothing else makes an effect committed. |
 | `facts` | Client write | `start` (a case and its input), `event` (a named payload sent to a case), `stop` (end the case as if its row left). |
 | `conflict_resolutions` | Operator's choice for a contested business key | `(action, key, effect_id, resolver, at)`. |
 
@@ -93,7 +94,8 @@ The views are organized in layers. Each layer reads only the layers before it. Y
 |---|---|
 | `latest_stays` **ops** | Each row's newest stay and its case ID. |
 | `stay_changes` | The stay events the runtime writes next: arrivals, departures and returns within `grace`. |
-| `committed` **ops** | The effects that are facts: sent with mode `commit`, or maintained past their `commit_after=` or `commit_at=` time. |
+| `committed` **ops** | The effects recorded in `commitments`. A committed effect is never undone. |
+| `commit_due` | Effects to record in `commitments` next: an effect past the gate that the latest run of a standing case declares with `ctx.commit`, or a maintained effect whose `commit_after=` or `commit_at=` time passed. None while an undo or update of it has started. |
 | `cases` | Every case that exists: one per open stay of a row of a cases view, one per `start` fact, the children live cases declare, the `undo:` and `hold:` cases the engine derives, and every case that ended with `ctx.end`. A stopped case that did not end with `ctx.end` is not in it. |
 | `finished` | Cases that ended with `ctx.end`, with their result. They exist whatever their sources say, and what they maintained stays. |
 | `latest` | Per live case, its newest run. |
@@ -108,7 +110,7 @@ The views are organized in layers. Each layer reads only the layers before it. Y
 | `rollback` | Runs with a read whose value no longer matches `current`. Such a run is out of date and its case runs again. |
 | `valid_intents` | The declarations of runs that still hold. |
 | `unsettled` | Children no settled owner declares. They run, but nothing of theirs is admitted. |
-| `ended_effects` | Effects of ended cases that stay. They no longer claim their business key, so a later case may act on the same key. |
+| `ended_effects` | Effects of ended cases that stay. They no longer claim their business key, so a later case may act on the same key. One that an admission of its key passed stays ended whatever the cases declare later. |
 | `updates` **ops** | Maintained effects being updated in place through `update=`. |
 
 **The gate.**
@@ -150,6 +152,7 @@ The runtime runs five subscription loops, an effect sweep and a maintenance time
 | Gate | `eligible` | Admits and sends an effect and records outbox rows. |
 | Sealer | `sealing` | Rechecks a run and writes the seal of its case, step or iteration. |
 | Stays | `stay_changes` | Writes each row's arrival, departure or return into `stays`. |
+| Commits | `commit_due` | Rechecks under the effect's key lock and records it in `commitments`. |
 | Sweep | `attempting` effects this process is not working on | Passes each to the gate. Runs at start and every `RuntimeConfig.sweep`. |
 | Maintenance | a timer | Deletes stale rows and archives ended cases every `RuntimeConfig.maintenance_every`. |
 
@@ -157,9 +160,9 @@ The runtime runs five subscription loops, an effect sweep and a maintenance time
 
 **Invoking.** For a due case, the Invoker opens a read transaction and fixes a logical time `read_at`. It sends the body a snapshot of the keys it expects the body to read. If the body touches a key not in the snapshot, the endpoint answers `needs`, and the Invoker reads the missing keys at the same `read_at` and invokes again. When the body returns, waits or fails, the Invoker records the run, its reads and its declarations in one write transaction. If the run waits only on tool calls it asked for the first time, the Invoker answers them at once and runs the case again, up to `RuntimeConfig.eager_calls` calls and `eager_time` per invocation.
 
-**The gate** has one handler per action and business key. It reserves the key with an `admitted` row, rechecks `admissible`, and writes `attempting` if the recheck passes or `released` if it does not. Then it calls `POST /act` and writes the answer: `confirmed`, `failed` or `unknown`, or nothing for a lost response. An `attempting` effect that this process is not already sending is *uncertain*: a request may have reached the target. It is sent again if its [idempotency window](../concepts/effects.md) is still open, and marked `unknown` if the window has closed.
+**The gate** has one handler per action and business key. It reserves the key with an `admitted` row and rechecks in one read: whether the effect is admissible, who holds its key, the effect it updates, the ended effects of its key, and whether a valid run commits it. If the recheck passes it records the commitment, then writes `attempting` with what it read, or `released` if it does not. Then it calls `POST /act` and writes the answer: `confirmed`, `failed` or `unknown`, or nothing for a lost response. An `attempting` effect that this process is not already sending is *uncertain*: a request may have reached the target. It is sent again if its [idempotency window](../concepts/effects.md) is still open, and marked `unknown` if the window has closed.
 
-**Sealing.** The Sealer handles one case and scope at a time. It writes a `reserved` seal, rechecks that the run still holds, then writes `sealed` or `released`. A sealed case seal ends the case: what its ending run maintains is committed. A sealed step or iteration keeps its result. See [acceptance and seals](../concepts/acceptance-and-seals.md).
+**Sealing.** The Sealer handles one case and scope at a time. It writes a `reserved` seal, rechecks that the run still holds, then writes `sealed` or `released`. A sealed case seal ends the case: what its ending run maintains stays, and what a child of it maintains stays while the child's newest done run declares it. A sealed step or iteration keeps its result. See [acceptance and seals](../concepts/acceptance-and-seals.md).
 
 **What the runtime keeps in memory.** The snapshot of an invocation in flight, the verdict of a Sealer recheck, and the set of effects it has just marked `attempting` and not yet sent. A crash loses all three, and nothing is lost by losing them. See [restarts and recovery](recovery.md).
 
