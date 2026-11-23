@@ -2,6 +2,8 @@
 
 This page takes you from an empty directory to a running workflow, a case you can watch, and a passing test. It is for Python developers trying mz-agents for the first time, and it takes about one sitting.
 
+mz-agents runs *materialized agents*. A materialized agent is an async Python function that reads data, decides, and declares the actions its decision calls for. When data it read changes, the engine runs it again and brings its actions in line with the new decision: an action declared with `ctx.maintain` stays in effect only while the decision keeps asking for it, and one declared with `ctx.commit` happens once and stays. You write a materialized agent as a `Workflow`, and each instance of it is a *case*. [How it works](concepts/how-it-works.md) explains the model, and [Compared with durable workflows](concepts/compared.md) explains why it differs from Temporal, Restate or DBOS.
+
 You will build a workflow that acknowledges support tickets. Each new row in a tickets table starts a case. The case asks a model to classify the message and sends the customer one acknowledgement. The [tutorial](tutorial.md) then grows the same domain into a refund workflow.
 
 ## Prerequisites
