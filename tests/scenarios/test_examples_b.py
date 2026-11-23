@@ -430,8 +430,17 @@ def test_11_loyalty_tier(sim: Any) -> None:
 def test_12_dunning(sim: Any) -> None:
     sim.cases(dunning).insert({"invoice": "inv12", "customer": "c12"})
     sim.advance(timedelta(days=8))
+    # Each sleep counts from when the run reaches it, so run latency adds up: wait a day at a time.
+    for _ in range(10):
+        if len(applied(sim, remind, invoice="inv12")) == 3:
+            break
+        sim.advance(DAY)
     assert [r.day for r in applied(sim, remind, invoice="inv12")] == [1, 3, 7]
     sim.advance(timedelta(days=8))
+    for _ in range(10):
+        if applied(sim, suspend, customer="c12"):
+            break
+        sim.advance(DAY)
     assert len(applied(sim, suspend, customer="c12")) == 1
     sim.cases(dunning).delete("inv12")  # Paid: unsuspended.
     sim.settle()

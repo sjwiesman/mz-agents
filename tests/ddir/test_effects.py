@@ -148,8 +148,11 @@ def test_settle_window_survives_reruns(sim: Any) -> None:
 
 
 def test_a_conflict_waits_for_an_operator(sim: Any) -> None:
+    sim.client.pause(action=claim.name)  # Both are declared before either can be admitted.
     start(sim, "conflict-a", "claim", 1)
     start(sim, "conflict-b", "claim", 2)
+    sim.settle()
+    sim.client.resume(action=claim.name)
     sim.advance(timedelta(minutes=30))
     assert sim.action(claim).calls() == []
     chosen = next(e for e in sim.effects(claim) if e["args"] == {"id": "shared", "amount": 2})

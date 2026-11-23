@@ -415,9 +415,13 @@ def test_settle_window_survives_reruns(sim: Simulation) -> None:
 
 
 def test_a_conflict_waits_for_an_operator(sim: Simulation) -> None:
-    """Different args under one key: neither runs until one is chosen."""
+    """Different args under one key: neither runs until one is chosen. A pause while both are declared
+    keeps the first from being admitted before the second exists."""
+    sim.client.pause(action=claim.name)
     start(sim, "conflict-a", "claim", 1)
     start(sim, "conflict-b", "claim", 2)
+    sim.settle()
+    sim.client.resume(action=claim.name)
     sim.advance(timedelta(minutes=30))
     assert sim.action(claim).calls() == []
 
