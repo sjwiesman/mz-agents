@@ -11,7 +11,10 @@
 #
 # JOBS configs run at once (default 4), each with WORKERS TLC workers
 # (default 4) and a Java heap of HEAP (default 8g). Keep JOBS * WORKERS at or
-# under the cores you are allowed. Lines print in the order configs finish.
+# under the cores you are allowed. Configs start largest first, by the states
+# of their last log in out/, and a config with no log starts before all of
+# them, so the longest runs do not start last. Lines print in the order
+# configs finish.
 cd "$(dirname "$0")" || exit 1
 JAVA=${JAVA:-/opt/homebrew/opt/openjdk/bin/java}
 JAR=$(cd .. && pwd)/.tools/tla2tools.jar
@@ -20,6 +23,14 @@ if [ ${#names[@]} -eq 0 ]; then
     for f in *.cfg; do names+=("${f%.cfg}"); done
 fi
 mkdir -p out states
+
+# Largest first: the distinct states of each config's last run, unknown first.
+sized() {
+    for n in "$@"; do
+        st=$(sed -n 's/.* \([0-9]*\) distinct states found.*/\1/p' "out/$n.log" 2>/dev/null | tail -1)
+        printf '%s %s\n' "${st:-999999999999}" "$n"
+    done | sort -rn | cut -d' ' -f2
+}
 
 run() {
     n=$1
@@ -47,6 +58,6 @@ run() {
 export -f run
 export JAVA JAR WORKERS HEAP
 
-printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'run "$1"' _ {}
+sized "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'run "$1"' _ {}
 rmdir states 2>/dev/null
 exit 0

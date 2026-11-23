@@ -109,7 +109,6 @@ Recall W_Compensated a compensated effect
 RecallAwait W_RecallAgain the next issue confirmed for a run that awaited it in place of the compensated effect
 RecallAwait W_FailedReissued a confirmed reissue of a failed effect
 RecallAwait W_ReissueReturned a case decided by a run whose `ctx.maintain` returned the result of the reissue
-RecallAwait W_FailedReissued a confirmed reissue of a failed effect
 Commit W_Committed an effect recorded in commitments
 Commit W_StopKeepsCommit a stopped case whose committed effect stays confirmed
 Timed W_TimedCommitted a commit time recorded for a maintained effect
@@ -118,3 +117,13 @@ EndKey W_EndedFreed an ended case's effect frees its key, and another effect of 
 Update W_Updated an orphan updated in place
 Update W_UpdatedRedone the next issue of an effect an update compensated is confirmed
 Parent W_ParentKeeps a finished parent keeps a confirmed effect its child no longer declares
+Commit W_Converted a commitment recorded for an effect already past the gate
+UpdateTimed W_TimedCommitted a commit time recorded for a maintained effect
+UpdateTimed W_EndedReclaimed an ended effect that its case declares again while another effect holds its key
+UpdateTimed W_Updated an orphan updated in place
+Respawn W_EndedFreed an ended effect frees its key, and another effect of the key is confirmed
+Respawn W_EndedReclaimed an ended effect whose case exists again while another effect holds its key
+UpdateChild W_Updated an orphan of one case updated in place by a version of another
+UpdateChild W_UpdateWaitsUndo a version that waits because an undo of the effect it would replace is in flight
+UpdateChild W_Compensated a compensated effect
+UpdateCrash W_UpdateWaitsUndo a version that waits because an undo of the effect it would replace is in flight or `unknown`

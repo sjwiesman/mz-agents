@@ -5,8 +5,10 @@
 #   ./wit.sh Tree W_Compensated W_ChildSealed    the named witnesses of Tree
 #   ./wit.sh all                                 every line of witnesses.txt
 #
-# Prints one line per witness with the length of the trace found. Each run
-# has WORKERS TLC workers (default 2) and a Java heap of HEAP (default 6g).
+# Prints one line per witness with the length of the trace found, in the order
+# witnesses finish. JOBS witnesses run at once (default 8), each with WORKERS
+# TLC workers (default 2) and a Java heap of HEAP (default 6g). Keep
+# JOBS * WORKERS at or under the cores you are allowed.
 cd "$(dirname "$0")" || exit 1
 JAVA=${JAVA:-/opt/homebrew/opt/openjdk/bin/java}
 JAR=$(cd .. && pwd)/.tools/tla2tools.jar
@@ -32,11 +34,14 @@ one() {
     rm -rf "$meta" "$tmp"
 }
 
+export -f one
+export JAVA JAR WORKERS HEAP
+
 if [ "$1" = all ]; then
-    grep -v '^#' witnesses.txt | while read -r cfg w _; do one "$cfg" "$w"; done
+    grep -v '^#' witnesses.txt | awk 'NF >= 2 {print $1, $2}'
 else
     cfg=$1; shift
-    for w in "$@"; do one "$cfg" "$w"; done
-fi
+    for w in "$@"; do echo "$cfg $w"; done
+fi | xargs -P "${JOBS:-8}" -L 1 bash -c 'one "$1" "$2"' _
 rmdir states 2>/dev/null
 exit 0

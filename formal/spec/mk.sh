@@ -11,7 +11,7 @@ SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldAdmissi
 AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive RetryKeepsKey OneWritePerKey
 OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
 UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest
-NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo TakenBackOnce CommittedKept ChildOfEndedKept"
+NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo TakenBackOnce CommittedKept ChildOfEndedKept NoHeldCommit ReplacedNotUndone"
 ACTION="SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
 LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds UndoWaitEnds UndoneIsReissued"
 
@@ -276,6 +276,30 @@ NonIdem = {}
 FlipKeys = {"x"}
 UpdKeys = {"k"}'
 
+# The child commits "e" and stays live. The root declares the child while x
+# is 0 and maintains "f", on the same key, while x is 1: the child stops
+# existing, its commit ends, and the child exists again once x is back at 0.
+RESPAWN='Effects = {"f", "e"}
+PE1 = {"f"}
+KidOn = {"0"}
+CE0 = {"e"}
+CommitC = {"e"}
+NoEnd = {"P", "C"}
+HasUndo = {"f"}
+NonIdem = {}
+FlipKeys = {"x"}'
+
+# Two cases and one `update=` key. The child maintains "e" while z is 0, and
+# the root maintains "f", another version of the key, while x is 1.
+UPDCHILD='Effects = {"f", "e"}
+PE1 = {"f"}
+KidOn = {"0", "1"}
+CE0 = {"e"}
+NoEnd = {"P", "C"}
+NonIdem = {}
+FlipKeys = {"x", "z"}
+UpdKeys = {"k"}'
+
 # The root declares "f" and the child, and ends. The child maintains "e2"
 # while z is 0 and stays live.
 PARENT='Effects = {"f", "e2"}
@@ -300,19 +324,18 @@ cfg EndKey LiveSpec "$ENDKEY"
 cfg Update LiveSpec "$UPDATE
 MaxFlips = 3
 MaxRuns = 4"
-# The update with a commit time on the effect it replaces: every safety
-# property but the two of the key, which Gap_EndedReclaim shows to fail.
-cfg UpdateTimed Spec "$UPDATE
+# The update with a commit time on the effect it replaces. The committed
+# effect ends once the root drops it, another version takes the key, and the
+# root declares the committed effect again.
+cfg UpdateTimed LiveSpec "$UPDATE
 Timed = {\"e\"}
 MaxFlips = 3
-MaxRuns = 4" "TypeOK CaseSealOwns SealedEffectsKept SealedRunIsLive NoLateOwner StepSealRespected SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldAdmission NoUndoWhileUndecided AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce RetryKeepsKey OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo TakenBackOnce CommittedKept ChildOfEndedKept SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
-# A gap, not a mutation: a committed effect frees its key once no live case
-# declares it, and takes it back when its case declares it again while another
-# version of the key is in flight. Expected to violate KeyExclusive.
-cfg Gap_EndedReclaim Spec "$UPDATE
-Timed = {\"e\"}
+MaxRuns = 4"
+cfg Respawn LiveSpec "$RESPAWN"
+cfg UpdateChild LiveSpec "$UPDCHILD
 MaxFlips = 3
-MaxRuns = 4" "KeyExclusive"
+MaxCrashes = 0
+MaxLost = 0"
 cfg Parent LiveSpec "$PARENT
 MaxFlips = 2"
 
@@ -325,6 +348,9 @@ cfg Deep Spec "$TREE
 MaxFlips = 3
 MaxRuns = 4
 MaxCrashes = 2"
+# The two-case update with a crash, a lost response and an `unknown` answer.
+cfg UpdateCrash Spec "$UPDCHILD
+MaxFlips = 3"
 # An invocation may start for a case that is not due.
 cfg Stale Spec "$TREE
 StaleDispatch = TRUE
@@ -524,5 +550,26 @@ MaxLost = 0
 Off = {\"EK\"}" "EntitledIsAdmitted"
 cfg Mut_UP Spec "$UPDATE
 MaxFlips = 3
-Off = {\"UP\"}" "TakenBackOnce"
+Off = {\"UP\"}" "ReplacedNotUndone"
+cfg Mut_UU Spec "$UPDCHILD
+MaxCrashes = 0
+MaxLost = 0
+Off = {\"UU\"}" "TakenBackOnce"
+cfg Mut_UA Spec "$UPDCHILD
+MaxFlips = 3
+MaxCrashes = 0
+MaxLost = 0
+Off = {\"UA\"}" "TakenBackOnce"
+# An ended effect that its case declares again takes its key back.
+cfg Mut_ES Spec "$UPDATE
+Timed = {\"e\"}
+MaxFlips = 3
+MaxRuns = 4
+Off = {\"ES\"}" "KeyExclusive OneWritePerKey"
+# The same for a child that exists again.
+cfg Mut_ESC Spec "$RESPAWN
+Off = {\"ES\"}" "KeyExclusive OneWritePerKey"
+cfg Mut_CS Spec "$COMMIT
+MaxFlips = 3
+Off = {\"CS\"}" "NoHeldCommit"
 exit 0
