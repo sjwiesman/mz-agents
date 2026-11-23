@@ -9,8 +9,8 @@ followed by its bytes the same way. The server orders every command of a connect
 connection a tail's rows arrive before the `ok` of the `spin` that closed their epoch. An `open` ... `shut`
 body runs as one request, with one answer on the `open`'s ID.
 
-The binary is `$MZ_AGENTS_DDIR_SERVER`, built from differential dataflow's `master-next` branch
-(`cargo build --release -p ddir-server`; see `scripts/build_ddir.sh`).
+The binary is `$MZ_AGENTS_DDIR_SERVER`, built from differential dataflow at the revision
+`scripts/build_ddir.sh` pins (`cargo build --release -p ddir-server`).
 """
 
 from __future__ import annotations

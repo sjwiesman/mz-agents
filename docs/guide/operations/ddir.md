@@ -31,7 +31,7 @@ scripts/build_ddir.sh            # clones and builds ddir_server, then prints:
 export MZ_AGENTS_DDIR_SERVER=~/.cache/mz-agents/differential-dataflow/target/release/ddir_server
 ```
 
-The script pins the revision of `master-next` the engine program and runtime are written against. ddir's language and server protocol are still changing, so a newer revision may not load the program or speak the same commands.
+The script pins the revision the engine program and runtime are written against: the head of [differential-dataflow#1115](https://github.com/TimelyDataflow/differential-dataflow/pull/1115), fetched through the pull request's ref because it is not on `master-next` yet. ddir's language and server protocol are still changing, so a newer revision may not load the program or speak the same commands.
 
 ## Run workflows on it
 
