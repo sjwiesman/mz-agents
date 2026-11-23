@@ -48,7 +48,7 @@ In production, these relations usually come from your operational databases by C
 
 1. **Create every relation the manifests name before you deploy the engine.** The engine's generated views read them, so a deploy fails if one is missing. Run `mz-agents sql --part views MANIFEST` to see which relations it reads.
 2. **Shape them with views if you need to.** A relation can be a view over source tables, for example `support.open_tickets` as the tickets whose status is open. The view's key column must be unique.
-3. **Keep the key stable.** A row whose key changes is a different row. When a row of a case relation disappears, a finished case keeps its result, but an unfinished case stops existing: its pending effects are withdrawn and its committed effects become [orphans](../concepts/undo.md), which are undone.
+3. **Keep the key stable.** A row whose key changes is a different row. When a row of a case relation disappears, a finished case keeps its result, but an unfinished case stops existing: its pending effects are withdrawn and its confirmed effects become [orphans](../concepts/undo.md), which are undone.
 
 Ask the team that owns each source for replication access early. It is often the longest step.
 

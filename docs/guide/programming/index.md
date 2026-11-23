@@ -6,7 +6,7 @@ Every page is a worked how-to with complete code. The examples share one system:
 
 ## The shape of a workflow
 
-A workflow is an ordinary `async def` function, called the **body**. The engine runs the body for each **case**, from the top, against one consistent snapshot of the data. Each execution is a **run**. When anything the body read changes, the engine runs it again. The body never does I/O itself. It reads through `ctx`, asks models, tools and people through `ctx`, and declares external writes, called **effects**, with `ctx.act`. Effects commit through a **gate**, once per business key, and effects that a later run omits are withdrawn or undone.
+A workflow is an ordinary `async def` function, called the **body**. The engine runs the body for each **case**, from the top, against one consistent snapshot of the data. Each execution is a **run**. When anything the body read changes, the engine runs it again. The body never does I/O itself. It reads through `ctx`, asks models, tools and people through `ctx`, and declares external writes, called **effects**, with `ctx.act`. Effects are admitted through a **gate**, once per business key, and effects that a later run omits are withdrawn or undone.
 
 ```python
 @wf.run
@@ -34,7 +34,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 | [Child cases](child-cases.md) | Start or join another workflow's case, share it, retain its result |
 | [Timers and waiting on data](timers-and-waiting.md) | Sleep, wait for a row to satisfy a predicate, wait for an event, keep a case open |
 | [Sagas and `ctx.undo()`](sagas.md) | Declare undo actions, unwind a sequence of bookings |
-| [Revisit handlers](revisit-handlers.md) | Handle committed effects that have no undo action |
+| [Revisit handlers](revisit-handlers.md) | Handle confirmed effects that have no undo action |
 | [The endpoint and code versions](endpoint-and-versions.md) | Serve your code, name a code version, roll out a change safely |
 | [Testing workflows](testing.md) | Unit test steps in memory, check stability, run the real engine, place a change at a chosen point of a case's life |
 

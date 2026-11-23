@@ -9,11 +9,11 @@ Check with:  ./check.sh          (compiles the five record files, then this one,
              ./check.sh axioms   (prints the axioms every theorem of this file depends on)
 
 What this file adds to the record files:
-* `base`, `sealedRun`: the one commitment fact is the acceptance of a run. The base of a case is
+* `base`, `sealedRun`: the one deciding fact is the acceptance of a run. The base of a case is
   its newest accepted run. The case is finished when its base asked to end the case, and that
   run is the sealed run. No seal row for a case exists.
 * `caseRuns`: a finished case shows only its sealed run (A1 with A2).
-* `Stands`, `Decided`: the levels of commitment, each a conjunct on the one before.
+* `Stands`, `Decided`: the levels of certainty, each a conjunct on the one before.
 * `Declared`, `Asker`, `UndoAdmissible`: one stored table of declarations. An undo waits for
   every live case that asked for its target, itself or through a child (C1 with C2 and C3).
 * `wants`, `pool`: a conflict counts what each live case wants for a key (D1, per case).
@@ -106,7 +106,7 @@ def Stands (s : State) (c : Nat) : Prop :=
 /-- A case is decided: it stands, and its latest run is accepted. -/
 def Decided (s : State) (c : Nat) : Prop := Stands s c ∧ newest (world s) c fix.completed = true
 
-/-! ## The levels of commitment -/
+/-! ## The levels of certainty -/
 
 /-- The levels nest: a decided case stands, a case that stands is settled, a settled case
 exists. -/
@@ -253,18 +253,18 @@ theorem orphan_only_if_decided (s : State) (e : Nat) (h : Orphaned s e)
 
 /-! ## The gate's ownership conjuncts (A3, K4) -/
 
-/-- An effect that may commit has a settled owner whose latest run names it, did not fail and
+/-- An effect that may be admitted has a settled owner whose latest run names it, did not fail and
 is not rolled back. This covers effects of reached sealed scopes. -/
 theorem wanted_has_standing_owner (s : State) (e : Nat) (h : Wanted s e) :
     ∃ c ∈ s.ids, Settled s c ∧ ∃ n rest, caseRuns s c = n :: rest ∧
       n.status ≠ .failed ∧ n.rolledBack = false ∧ n.names e = true :=
   fix_gate_needs_valid_owner (world s) e h
 
-/-- An effect every declaration of which is held, or is of an unsettled case, may not commit. -/
+/-- An effect every declaration of which is held, or is of an unsettled case, may not be admitted. -/
 theorem held_never_wanted (s : State) (e : Nat)
     (h : ∀ c ∈ s.ids, Settled s c → unheld fix (·.names e) (caseRuns s c) = false) :
     ¬ Wanted s e :=
-  held_never_commits fix (world s) e h
+  held_never_admits fix (world s) e h
 
 /-! ## Undo (C1, C2, K4, K6) -/
 

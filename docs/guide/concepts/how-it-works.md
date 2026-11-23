@@ -47,11 +47,11 @@ Re-running forever is not what you want. A remedy a model chose should not be ch
 
 ### 5. What a case declares is what it owns
 
-A run declares effects. A later run may stop declaring one. Whether that omission means "withdraw it" depends on the run. Only an accepted run withdraws what it omits. A run that is pending, failed or no longer valid **holds** what earlier runs declared: nothing new commits for it, and nothing it committed is undone. A committed effect that no case owns any more is an **orphan**, and the engine undoes it with the undo its action declared. See [Ownership](ownership.md) and [Undo](undo.md).
+A run declares effects. A later run may stop declaring one. Whether that omission means "withdraw it" depends on the run. Only an accepted run withdraws what it omits. A run that is pending, failed or no longer valid **holds** what earlier runs declared: nothing new is admitted for it, and nothing confirmed for it is undone. A confirmed effect that no case owns any more is an **orphan**, and the engine undoes it with the undo its action declared. See [Ownership](ownership.md) and [Undo](undo.md).
 
-### 6. External writes commit through a gate
+### 6. External writes go through a gate
 
-An **effect** is a write to a system the engine does not control, such as a refund. It cannot be rolled back, so it commits through a **gate**. The gate sends each effect once per **business key** (for a refund, the order), retries refusals within limits, re-sends an uncertain request only while the target can still deduplicate it, and stops at `unknown` when it cannot tell what happened. A person then decides. See [Effects](effects.md).
+An **effect** is a write to a system the engine does not control, such as a refund. It cannot be rolled back, so it goes through a **gate**. The gate sends each effect once per **business key** (for a refund, the order), retries refusals within limits, re-sends an uncertain request only while the target can still deduplicate it, and stops at `unknown` when it cannot tell what happened. A person then decides. See [Effects](effects.md).
 
 ## One ticket, from start to end
 

@@ -1,8 +1,8 @@
 # Revisit handlers
 
-This page shows how to handle committed effects that a workflow stopped wanting when their action declares no undo. It is for anyone whose effects cannot be reversed by a single undo action, such as a shipment that needs a recall decision or an email that needs a correction.
+This page shows how to handle confirmed effects that a workflow stopped wanting when their action declares no undo. It is for anyone whose effects cannot be reversed by a single undo action, such as a shipment that needs a recall decision or an email that needs a correction.
 
-When an accepted run omits an effect that has already committed, the effect is an **orphan**. An orphan whose action declares `undo=` is undone automatically. An orphan whose action declares no undo goes to the workflow's **revisit handler**, if it has one. Without a handler, it stays in the `orphans` view for an operator. See [Undo](../concepts/undo.md).
+When an accepted run omits an effect that has already been confirmed, the effect is an **orphan**. An orphan whose action declares `undo=` is undone automatically. An orphan whose action declares no undo goes to the workflow's **revisit handler**, if it has one. Without a handler, it stays in the `orphans` view for an operator. See [Undo](../concepts/undo.md).
 
 ## Declare a handler
 
@@ -26,7 +26,7 @@ async def recall(ctx: Ctx, change: Revisit) -> None:
             ctx.act(recall_shipment, Recall(order_id=e.args.order_id), compensates=e.effect_id)
 ```
 
-`@wf.revisit` declares the handler. It receives a `Revisit` whose `effects` lists the orphans as `CommittedEffect` values, each with:
+`@wf.revisit` declares the handler. It receives a `Revisit` whose `effects` lists the orphans as `AdmittedEffect` values, each with:
 
 | Field | Meaning |
 |---|---|
@@ -61,4 +61,4 @@ The handler may decide to do nothing for an orphan. It stays in the `orphans` vi
 ## Related
 
 - [Undo](../concepts/undo.md)
-- [Reference: `Workflow.revisit`](../reference/declarations.md#workflowrevisit), [`Revisit`](../reference/declarations.md#revisit), [`CommittedEffect`](../reference/declarations.md#committedeffect)
+- [Reference: `Workflow.revisit`](../reference/declarations.md#workflowrevisit), [`Revisit`](../reference/declarations.md#revisit), [`AdmittedEffect`](../reference/declarations.md#admittedeffect)

@@ -1,5 +1,5 @@
 -- The effect gate: which version of an (action, key) may run, the predicates
--- that block a commit (`blocked_commits`), and what is admissible now. `held`
+-- that block an admission (`blocked_admissions`), and what is admissible now. `held`
 -- explains why anything wanted is not admitted.
 
 -- The effect gate. Each distinct (effect_id, action, key, args) wanted by a valid
@@ -89,13 +89,13 @@ WHERE o.kind = 'effect'
       WHERE p.kind = 'effect' AND p.ref = o.ref AND NOT p.held
         AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = p.workflow AND u.case_id = p.case_id));
 
--- Candidates a gate predicate stops from committing, each with why: a conflict
+-- Candidates a gate predicate stops from being admitted, each with why: a conflict
 -- with another candidate of its key, a pause, a hold_while check that has not
 -- cleared it, or a budget it would exceed. An effect may appear once per reason.
 -- `hold_clear` is the effects whose check returned false on current data. It
 -- fails closed: an effect whose check has not run, failed, or is being
 -- re-evaluated is held.
-CREATE VIEW blocked_commits AS
+CREATE VIEW blocked_admissions AS
 WITH hold_clear AS (
     SELECT l.case_id AS effect_id
     FROM latest l
@@ -129,7 +129,7 @@ SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates
 FROM candidates c
 WHERE mz_now() >= c.ready_at
   AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = c.effect_id)
-  AND NOT EXISTS (SELECT FROM blocked_commits b WHERE b.effect_id = c.effect_id);
+  AND NOT EXISTS (SELECT FROM blocked_admissions b WHERE b.effect_id = c.effect_id);
 
 CREATE INDEX admissible_effect_id ON admissible (effect_id);
 
@@ -145,12 +145,12 @@ CREATE DEFAULT INDEX ON eligible;
 CREATE VIEW conflicts AS
 SELECT c.workflow, c.action, c.key, c.effect_id, c.args
 FROM candidates c
-JOIN blocked_commits b ON b.effect_id = c.effect_id AND b.why = 'conflict'
+JOIN blocked_admissions b ON b.effect_id = c.effect_id AND b.why = 'conflict'
 WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = c.action AND k.key = c.key);
 
 -- Every unclaimed wanted key (a key some version wants) with the first reason
 -- it is not admitted: no candidate left, a re-deciding owner, then the reasons
--- in `blocked_commits`, else its settle window.
+-- in `blocked_admissions`, else its settle window.
 CREATE VIEW held AS
 SELECT w.action, w.key, w.versions, w.emitters,
        CASE WHEN NOT EXISTS (SELECT FROM candidates c WHERE c.action = w.action AND c.key = w.key)
@@ -159,7 +159,7 @@ SELECT w.action, w.key, w.versions, w.emitters,
                          WHERE c.action = w.action AND c.key = w.key)
                 THEN 'held by a re-deciding owner'
             ELSE coalesce(
-                (SELECT min(b.why) FROM candidates c JOIN blocked_commits b USING (effect_id)
+                (SELECT min(b.why) FROM candidates c JOIN blocked_admissions b USING (effect_id)
                  WHERE c.action = w.action AND c.key = w.key),
                 'settling')
        END AS why

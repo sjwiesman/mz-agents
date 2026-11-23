@@ -106,7 +106,7 @@ The first line gives the status, the newest run's number and code version, and w
 | `sealing` | Its newest run returned, and the runtime is about to accept it. |
 | `done` | Finished. The `output` line shows the result. |
 | `failed` | Its newest run raised. The `error` line shows why. It runs again when something it read changes. |
-| `cancelled` | An operator cancelled it. The `undo` lines show its committed effects being undone. |
+| `cancelled` | An operator cancelled it. The `undo` lines show its confirmed effects being undone. |
 
 Further lines say what the case waits on (a step, a child, an approval, a timer, an event, the operator's decision on an `unknown` effect), whether it is due to run again and why, the approvals it asks, each effect it holds or that waits at the gate with the first reason, each undo running or waiting for it, and steps an automatic undo voided. A case waiting for a decision shows a line like:
 
@@ -137,7 +137,7 @@ Read [unknown effects](unknown-effects.md) before you use it. It is `Client.deci
 mz-agents cancel [--url URL] [--schema agents] WORKFLOW CASE
 ```
 
-Cancels a case, whether it is running, kept open or finished. The case ends for good and never runs again, even if its source row or a `start` names it again. Its effects not yet sent are withdrawn, and its committed effects are undone. See [cancelling a case](runbooks.md#cancelling-a-case). It is `Client.cancel` from the command line.
+Cancels a case, whether it is running, kept open or finished. The case ends for good and never runs again, even if its source row or a `start` names it again. Its effects not yet sent are withdrawn, and its confirmed effects are undone. See [cancelling a case](runbooks.md#cancelling-a-case). It is `Client.cancel` from the command line.
 
 ## mz-agents rollout
 
@@ -148,7 +148,7 @@ mz-agents rollout apply [--url URL] [--schema agents] WORKFLOW --to VERSION [--e
                         [--canary PERCENT] [--drain] [--force]
 ```
 
-`plan` prints what moving the workflow's unfinished cases to code version `VERSION` would change, and writes nothing. `apply` plans, refuses when the plan would undo or revisit a committed effect, and otherwise writes the rollout row.
+`plan` prints what moving the workflow's unfinished cases to code version `VERSION` would change, and writes nothing. `apply` plans, refuses when the plan would undo or revisit a confirmed effect, and otherwise writes the rollout row.
 
 | Option | Meaning |
 |---|---|
@@ -156,7 +156,7 @@ mz-agents rollout apply [--url URL] [--schema agents] WORKFLOW --to VERSION [--e
 | `--endpoint URL` | The endpoint serving `VERSION`, used to plan. Not needed when no case would move. |
 | `--canary PERCENT` | Move only this percent of cases, picked by case ID. |
 | `--drain` | Cases that have already run keep their version. |
-| `--force` | `apply` only: skip the plan and apply even if it undoes committed work. |
+| `--force` | `apply` only: skip the plan and apply even if it undoes confirmed work. |
 
 See [rolling out a new code version](deploying.md#rolling-out-a-new-code-version).
 

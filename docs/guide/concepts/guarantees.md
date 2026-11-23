@@ -29,10 +29,10 @@ The guarantees hold when these are true. Some are yours to keep.
 
 - **Only a valid run withdraws.** If an effect became an orphan, a run of its case that was valid omitted it, and so did every later run. A run that was never valid withdraws nothing. (O2)
 - **A child stops existing only if a valid run of its parent dropped it,** and so did every later run. (O3)
-- **Nothing commits for a case that is still deciding.** An effect is sent, or retried, only if the newest run of a settled case declares it, is valid and did not fail. (O4)
+- **Nothing is admitted for a case that is still deciding.** An effect is sent, or retried, only if the newest run of a settled case declares it, is valid and did not fail. (O4)
 - **No undo runs while a case that asked for the effect is undecided,** itself or through a child. A case that asks for the undo itself, by the run it stands on, is the exception. (O5)
 - **No undo runs for an effect another case still owns,** unless every owning case asks for it by the run it stands on. (O6)
-- **The levels of commitment nest:** a decided case stands, a case that stands is settled, a settled case exists. (X1)
+- **The levels of certainty nest:** a decided case stands, a case that stands is settled, a settled case exists. (X1)
 - **A case's base only moves forward.** (X2)
 
 ## The gate
@@ -88,10 +88,10 @@ These say exactly what is sent and undone. They promise nothing for an effect th
 - **A fresh attempt budget.** `max_attempts` covers an effect ID's whole life.
 - **At least once for `NotIdempotent`.** A crash just before sending ends the effect `unknown`, possibly unsent.
 - **Telling a bug from a lost write.** An unclassified exception ends an effect `unknown`, even if it was raised before any request.
-- **Atomic groups of effects.** The effects of one run commit one at a time.
-- **What `ctx.undo()` leaves.** An `unknown` effect is not undone, whatever the operator decided. If the operator took it as `done` and the write should go, the operator reverses it by hand. An effect that only an earlier run of the saga named, and that another case commits later, belongs to that case.
+- **Atomic groups of effects.** The effects of one run are admitted one at a time.
+- **What `ctx.undo()` leaves.** An `unknown` effect is not undone, whatever the operator decided. If the operator took it as `done` and the write should go, the operator reverses it by hand. An effect that only an earlier run of the saga named, and that another case sends later, belongs to that case.
 - **A write that stays undone.** A case that declares an undone effect again gets its next issue, and the write happens again, for example a refund paid again after its reversal. Declare the action with `redo_after_undo=False` where a repeat is wrong.
-- **Decisions about to change.** The settle window reduces, and does not prevent, commits of decisions an input in flight would change. Compensation handles the rest, and needs an undo or a handler.
+- **Decisions about to change.** The settle window reduces, and does not prevent, admissions of decisions an input in flight would change. Compensation handles the rest, and needs an undo or a handler.
 - **Availability.** One runtime, no standby, no failover. While it is down nothing runs or is sent. No deadline or decision is lost. This is the main reason not to use mz-agents for a workload with an uptime target.
 - **Several runtimes.** Every guarantee assumes one.
 - **Cancellation, voided steps and retained children** are outside the seal guarantees. A cancel removes even a finished case. A voided step runs afresh when a run reaches it again. A retained child's result expires.

@@ -566,16 +566,16 @@ def Unheld (ρ : Rule) (w : World) (e : Nat) : Prop :=
 /-- The ownership conjuncts of `admissible` (views/05_gate.sql:127-132). -/
 def GateOpen (ρ : Rule) (w : World) (e : Nat) : Prop := ValidIntent ρ w e ∧ Unheld ρ w e
 
-/-- K4, the commit half, for the whole tree and any rule: an effect every declaration of
+/-- K4, the admission half, for the whole tree and any rule: an effect every declaration of
 which is held, or is of an unsettled case, does not pass the gate. -/
-theorem held_never_commits (ρ : Rule) (w : World) (e : Nat)
+theorem held_never_admits (ρ : Rule) (w : World) (e : Nat)
     (h : ∀ c ∈ w.ids, Settled w c → unheld ρ (·.names e) (w.runs c) = false) :
     ¬ GateOpen ρ w e := by
   rintro ⟨_, c, hc, _, hs, hu⟩
   rw [h c hc hs] at hu
   cases hu
 
-/-- Finding 1, the commit half, under the fixed rule: an effect that passes the gate has a
+/-- Finding 1, the admission half, under the fixed rule: an effect that passes the gate has a
 settled owner whose newest run names it, did not fail and is not rolled back. With
 `settled_parent`, so does every case between that owner and a base case. -/
 theorem fix_gate_needs_valid_owner (w : World) (e : Nat) (h : GateOpen fix w e) :
@@ -660,11 +660,11 @@ def w1Fixed : World where
   cancelled := fun _ => false
   pastGate := fun _ => false
 
-/-- Counterexample against the views as written (safety review, finding 2, commit trace): the
+/-- Counterexample against the views as written (safety review, finding 2, admission trace): the
 effect of a sealed scope passes every ownership conjunct of the gate while the newest run of
 its only owner is rolled back. `valid_intents` keeps it because it is `fixed`, and
 `held_effects` lets it through because `held` reads the run's status alone. -/
-theorem sql_fixed_effect_commits_for_invalid_run :
+theorem sql_fixed_effect_admitted_for_invalid_run :
     newest w1Fixed 0 (fun n => n.rolledBack) = true ∧ GateOpen sql w1Fixed 7 := by
   refine ⟨by decide, ?_, ?_⟩
   · exact ⟨0, by decide, ⟨0, by decide⟩, Or.inr (by decide)⟩

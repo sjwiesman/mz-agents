@@ -21,7 +21,7 @@ from mz_agents.testing import Simulation, check_stable, run_step
 
 | Page | Covers |
 |---|---|
-| [Declarations](declarations.md) | `Workflow`, `StepFn`, `view`, `View`, `action`, `Action`, `tool`, `Tool`, `Retry`, `Idempotent`, `NotIdempotent`, `Budget`, `Rate`, `Changes`, `Revisit`, `CommittedEffect`, `EffectState` |
+| [Declarations](declarations.md) | `Workflow`, `StepFn`, `view`, `View`, `action`, `Action`, `tool`, `Tool`, `Retry`, `Idempotent`, `NotIdempotent`, `Budget`, `Rate`, `Changes`, `Revisit`, `AdmittedEffect`, `EffectState` |
 | [Ctx](ctx.md) | `Ctx` and every `ctx.*` method, `Pending`, `EffectHandle`, `Decision`, `ApprovalOutcome`, `Each`, `Loop`, `Iteration`, `Events`, `LogLevel` |
 | [Errors](errors.md) | The full exception hierarchy |
 | [Endpoint](endpoint.md) | `Endpoint`, `serve`, the HTTP routes |
@@ -49,7 +49,7 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 | `Budget` | class | [Declarations](declarations.md#budget) |
 | `Rate` | class | [Declarations](declarations.md#rate) |
 | `Revisit` | class | [Declarations](declarations.md#revisit) |
-| `CommittedEffect` | class | [Declarations](declarations.md#committedeffect) |
+| `AdmittedEffect` | class | [Declarations](declarations.md#admittedeffect) |
 | `EffectState` | type alias | [Declarations](declarations.md#effectstate) |
 | `Ctx` | class | [Ctx](ctx.md) |
 | `Pending` | class | [Ctx](ctx.md#pending) |

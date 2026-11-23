@@ -545,7 +545,7 @@ class Simulation:
         afterwards to let the moved cases re-run.
 
             print(sim.rollout(wf, "v2", plan=True))  # What would change, nothing written
-            sim.rollout(wf, "v2")                    # RolloutRefused if it undoes committed work
+            sim.rollout(wf, "v2")                    # RolloutRefused if it undoes confirmed work
         """
         from mz_agents.runtime.db import Database
         from mz_agents.runtime.rollout import apply_rollout, plan_rollout

@@ -14,7 +14,7 @@ Read the first four pages in order. They give you the model. The rest you can re
 | [Runs and reads](runs-and-reads.md) | Cases, runs, snapshots and keys. What a run records, and the statuses you see. |
 | [Reacting to change](reacting-to-change.md) | What triggers a re-run, what a re-run repeats and what it does not, the settle window and flapping data. |
 | [Acceptance and seals](acceptance-and-seals.md) | Why re-running is not forever: how a run is accepted, how steps, iterations and choices become fixed, and how a case finishes. |
-| [Ownership](ownership.md) | What a case owns, held versus withdrawn, orphans, and the levels of commitment: settled, stands, decided. |
+| [Ownership](ownership.md) | What a case owns, held versus withdrawn, orphans, and the levels of certainty: settled, stands, decided. |
 | [Effects](effects.md) | The gate and the life of an effect: identity, business keys, attempts, `failed` versus `unknown`, operator decisions and reissue. |
 | [Undo](undo.md) | Automatic compensation of orphans, why an undo waits, and `ctx.undo()` for sagas. |
 | [Parents and children](parents-and-children.md) | Child cases, when a child is settled, and why a finished child keeps its effects. |

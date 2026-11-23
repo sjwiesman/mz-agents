@@ -94,9 +94,9 @@ The engine keeps no history of a case to replay, so nothing about the old code i
 - Tool calls whose tool, version and arguments did not change, such as a model asked the same prompt, are answered from the recorded ledger.
 - Sealed steps answer from their seals.
 - Approval requests whose material did not change keep their answers and deadlines.
-- What the new code no longer declares is withdrawn once its run is accepted. If it was already committed, it is undone by the ordinary rule: an action with `undo=` is undone, and one without goes to the workflow's revisit handler.
+- What the new code no longer declares is withdrawn once its run is accepted. If it was already confirmed, it is undone by the ordinary rule: an action with `undo=` is undone, and one without goes to the workflow's revisit handler.
 
-That last point can reverse committed work, so a rollout is previewed first.
+That last point can reverse confirmed work, so a rollout is previewed first.
 
 ### Procedure
 
@@ -114,7 +114,7 @@ That last point can reverse committed work, so a rollout is previewed first.
    mz-agents rollout plan order_exception --to refunds-3 --endpoint http://refunds-3:8765
    ```
 
-   It reports, per case, what the new code withdraws, newly declares, asks again, and would undo or send to a revisit handler. Read the counts `committed effects undone` and `committed effects sent to revisit` first. Each is real work in the world that the rollout would reverse.
+   It reports, per case, what the new code withdraws, newly declares, asks again, and would undo or send to a revisit handler. Read the counts `confirmed effects undone` and `confirmed effects sent to revisit` first. Each is real work in the world that the rollout would reverse.
 
 5. **Apply, optionally to a canary first.**
 
@@ -128,7 +128,7 @@ That last point can reverse committed work, so a rollout is previewed first.
 
 With `--drain`, cases that have already run keep their version, and only new cases take the new one. Use it when you do not want running cases to re-execute at all. The old endpoint must then serve until its cases finish.
 
-From Python, `Client.rollout(workflow, to, plan=True, endpoint=...)` returns the same `RolloutPlan`, and `plan=False` applies it, raising `RolloutRefused` when it would undo committed work.
+From Python, `Client.rollout(workflow, to, plan=True, endpoint=...)` returns the same `RolloutPlan`, and `plan=False` applies it, raising `RolloutRefused` when it would undo confirmed work.
 
 ```python
 from mz_agents.client import Client
@@ -136,7 +136,7 @@ from mz_agents.client import Client
 with Client(MZ_URL) as client:
     plan = client.rollout("order_exception", "refunds-3", plan=True, endpoint="http://refunds-3:8765")
     print(plan)
-    if plan.committed_effects_undone == 0 and plan.committed_effects_revisited == 0:
+    if plan.confirmed_effects_undone == 0 and plan.confirmed_effects_revisited == 0:
         client.rollout("order_exception", "refunds-3", endpoint="http://refunds-3:8765")
 ```
 

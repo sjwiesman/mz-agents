@@ -131,7 +131,7 @@ def test_pauses_match_by_workflow_and_action(engine: Engine, ns: str) -> None:
             assert admissible(engine, eid)
             client.pause(action="payments.refund")  # Every workflow.
             assert not admissible(engine, eid)
-            assert engine.query("SELECT why FROM blocked_commits WHERE effect_id = %s", [eid]) == [("paused",)]
+            assert engine.query("SELECT why FROM blocked_admissions WHERE effect_id = %s", [eid]) == [("paused",)]
             assert engine.query("SELECT why FROM held WHERE key = %s", [eff["key"]]) == [("paused",)]
     finally:
         engine.execute("DELETE FROM pauses")

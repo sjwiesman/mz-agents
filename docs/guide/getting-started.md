@@ -174,7 +174,7 @@ psql "$MZ_URL" -c "SELECT workflow, case_id, status, output FROM agents.case_res
  acknowledge | case-1  | done   | "damaged"
 ```
 
-And see the effect it committed:
+And see the effect it sent:
 
 ```
 psql "$MZ_URL" -c "SELECT action, key, state FROM agents.effect_state"

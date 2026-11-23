@@ -115,7 +115,7 @@ mz-agents decide <effect_id> abandon --by ana
 |---|---|
 | The refund is confirmed | The first `await` returns. The customer gets "refunded". No "checking" mail. |
 | The provider refuses the refund | The first `await` raises `EffectFailedError`. The customer gets "refund failed". |
-| The refund is `unknown`, no decision yet | The customer gets "checking". The run waits on the second `await`. The case still stands, so its other effects commit. |
+| The refund is `unknown`, no decision yet | The customer gets "checking". The run waits on the second `await`. The case still stands, so its other effects are admitted. |
 | The operator decides `done` | The second `await` returns the recorded receipt. The customer gets "refunded". |
 | The operator decides `reissue`, and the reissue is confirmed | The refund is sent again and returns its receipt. The customer gets "refunded". |
 | The operator decides `reissue`, and the reissue also ends `unknown` | The second `await` waits again, this time for a decision on the reissue. |

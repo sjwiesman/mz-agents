@@ -126,7 +126,7 @@ A case is **due** when it exists, is not finished, and has no run yet or its lat
 
 `mz-agents why <workflow> <case>` prints where a case stands: its latest run and status, what it waits on, the steps and children under it, the effects waiting at the gate with the reason each one waits, and what it holds. `client.describe(wf, case_id)` returns the same information to your code. See [Operations](../operations/index.md) and the [Reference](../reference/index.md).
 
-A failed run is not the end of a case. While the case is unfinished, the engine keeps watching what the failed run read. A failed run also freezes the case's effects: nothing new commits and nothing is undone until a later run succeeds. See [Ownership](ownership.md).
+A failed run is not the end of a case. While the case is unfinished, the engine keeps watching what the failed run read. A failed run also freezes the case's effects: nothing new is admitted and nothing is undone until a later run succeeds. See [Ownership](ownership.md).
 
 ## Next
 

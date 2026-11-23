@@ -5,6 +5,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | Term | Definition | Page |
 |---|---|---|
 | **accepted** | A run, or a step, iteration or choice of a run, that a second check made after its record found still valid. An acceptance is a stored row and is never undone. | [Acceptance and seals](acceptance-and-seals.md#acceptance) |
+| **admitted** | The state of an effect the gate has let out, before its request is sent or answered. | [Effects](effects.md#the-life-of-an-effect) |
 | **action** | A kind of external write, declared with `@action`: its business key, settle window, idempotency class, retry policy and undo. | [Effects](effects.md#actions-and-effects) |
 | **askers** | The cases that ever declared an effect, and their parents to any depth. An orphan's undo waits until every asker that still exists is decided. | [Undo](undo.md#why-an-undo-waits) |
 | **attempt** | One request the gate sends for an effect. Recorded before it is sent. | [Effects](effects.md#attempts) |
@@ -25,7 +26,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **done** | A run whose body returned. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **due** | A case that exists, is unfinished, and has no run or a rolled-back latest run. The engine runs it. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **effect** | One declared external write: an action with particular arguments. Identified by its content, and shared by every case that declares it. | [Effects](effects.md) |
-| **exists** | A case that is a root, is finished, or is declared as a child by an owning run of an existing case. | [Ownership](ownership.md#levels-of-commitment) |
+| **exists** | A case that is a root, is finished, or is declared as a child by an owning run of an existing case. | [Ownership](ownership.md#levels-of-certainty) |
 | **failed** (effect) | The target refused, and no request for the effect wrote. Final. | [Effects](effects.md#failed-versus-unknown) |
 | **failed** (run) | A run whose body raised an exception it did not catch. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **finished** | A case whose base asked to end it. Nothing re-runs, and it owns what its sealed run declared, for good. | [Acceptance and seals](acceptance-and-seals.md#finishing-a-case) |
@@ -52,7 +53,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **settle window** | How long an effect must stay declared before the gate sends it, set with `settle=`. Unrelated to "settled". | [Reacting to change](reacting-to-change.md#the-settle-window) |
 | **settled** | A case that is a root, is finished, or is a child declared by the latest run of a parent that stands. Its steps may be sealed. | [Ownership](ownership.md#settled) |
 | **snapshot** | The values of every key a run reads, all at one instant. | [Runs and reads](runs-and-reads.md#the-snapshot) |
-| **stands** | A settled case whose latest run neither failed nor is rolled back. Its effects may commit and its runs may be accepted. | [Ownership](ownership.md#stands) |
+| **stands** | A settled case whose latest run neither failed nor is rolled back. Its effects may be admitted and its runs may be accepted. | [Ownership](ownership.md#stands) |
 | **step** | A part of the body, written with `@wf.step` and called with `ctx.step`, whose result is fixed once it is sealed. | [Acceptance and seals](acceptance-and-seals.md#steps) |
 | **timer** | A key that becomes present at a deadline. | [Time](time.md#timers-are-reads) |
 | **uncertain** | An effect whose attempt may have written and has no answer. Sent again only inside its idempotency window. | [Effects](effects.md#the-idempotency-window) |

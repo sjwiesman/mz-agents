@@ -73,7 +73,7 @@ async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
 def revisit(self, fn: Callable[[Ctx, Revisit], Any]) -> Callable[[Ctx, Revisit], Any]
 ```
 
-Decorator. Declares the workflow's revisit handler. It receives the workflow's orphans whose action declares no `undo=`: committed effects that no case owns, because an accepted run omitted them or a case was cancelled. The handler is a full body that runs as a case of the derived workflow `revisit:<name>`. It may read, call models and tools, ask people and declare effects. A compensating effect names its target with `ctx.act(..., compensates=e.effect_id)`. Returns `fn`.
+Decorator. Declares the workflow's revisit handler. It receives the workflow's orphans whose action declares no `undo=`: admitted effects that no case owns, because an accepted run omitted them or a case was cancelled. The handler is a full body that runs as a case of the derived workflow `revisit:<name>`. It may read, call models and tools, ask people and declare effects. A compensating effect names its target with `ctx.act(..., compensates=e.effect_id)`. Returns `fn`.
 
 Raises `UsageError` for a second handler on one workflow. Inside the handler, `ctx.act` raises `UsageError` for the effect ID of an orphan the handler was given.
 
@@ -386,16 +386,16 @@ Changes(payments, "order_id", "refunded_cents")
 ```python
 @dataclass(frozen=True)
 class Revisit:
-    effects: list[CommittedEffect[Any]]
+    effects: list[AdmittedEffect[Any]]
 ```
 
-What a [revisit handler](#workflowrevisit) receives: the workflow's committed effects that no case owns and whose action declares no `undo=`. An effect leaves the list once an effect that compensates it confirms.
+What a [revisit handler](#workflowrevisit) receives: the workflow's admitted effects that no case owns and whose action declares no `undo=`. An effect leaves the list once an effect that compensates it confirms.
 
-## `CommittedEffect`
+## `AdmittedEffect`
 
 ```python
 @dataclass(frozen=True)
-class CommittedEffect(Generic[A]):
+class AdmittedEffect(Generic[A]):
     effect_id: str
     action: str
     args: A
@@ -407,7 +407,7 @@ One orphan, as a revisit handler sees it. `args` are decoded into the action's a
 ## `EffectState`
 
 ```python
-EffectState = Literal["attempting", "confirmed"]
+EffectState = Literal["admitted", "attempting", "confirmed"]
 ```
 
-The state of a committed effect in a `Revisit`: `"attempting"` while a request for it may be in flight, `"confirmed"` once the target wrote.
+The state of an admitted effect in a `Revisit`: `"admitted"` before its request is sent, `"attempting"` while a request for it may be in flight, `"confirmed"` once the target wrote.

@@ -1,12 +1,12 @@
 # Undo
 
-This page explains how the engine reverses committed effects: automatic compensation of orphans, the order it uses, why an undo waits, and `ctx.undo()` for sagas. It is for workflow authors who declare `undo=` on actions or write compensating workflows.
+This page explains how the engine reverses confirmed effects: automatic compensation of orphans, the order it uses, why an undo waits, and `ctx.undo()` for sagas. It is for workflow authors who declare `undo=` on actions or write compensating workflows.
 
 ## Two ways an effect is undone
 
 | Trigger | You write | The engine |
 |---|---|---|
-| A committed effect that no case owns any more, an **orphan** | `undo=` on the action | undoes it once every case that declared it has decided |
+| A confirmed effect that no case owns any more, an **orphan** | `undo=` on the action | undoes it once every case that declared it has decided |
 | Your body catches a failure and wants to unwind, a **saga** | `await ctx.undo()` | undoes the case's confirmed effects, newest first |
 
 Both send the same undo effect. A target is undone at most once, whichever way asked for it.
@@ -69,7 +69,7 @@ An orphan whose action declares no `undo=` goes to the workflow's `@wf.revisit` 
 
 An undo cannot be taken back. So the engine sends it only when every case that might still want the effect has made up its mind.
 
-The **askers** of an effect are every case that ever declared it, plus every parent of such a case, to any depth. An orphan's undo waits until every asker that still exists is **decided**: its latest run is accepted and still valid. See [Ownership](ownership.md#levels-of-commitment).
+The **askers** of an effect are every case that ever declared it, plus every parent of such a case, to any depth. An orphan's undo waits until every asker that still exists is **decided**: its latest run is accepted and still valid. See [Ownership](ownership.md#levels-of-certainty).
 
 Why parents count: a parent that is re-deciding may declare the dropped child again, and the child would then own the effect again. Undoing it in between would undo work the parent is about to want back.
 

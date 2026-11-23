@@ -505,7 +505,7 @@ class Ctx:
         return _Sleep(self, name, when, None)
 
     def undo(self) -> Pending[None]:
-        """Undoes this case's committed work: every confirmed effect, of this
+        """Undoes this case's confirmed work: every confirmed effect, of this
         body or of a step or iteration it still reaches, whose action declares
         `undo=`, newest confirmed first. Each undo is declared only once the
         newer ones have confirmed. Await it: it returns once every one has

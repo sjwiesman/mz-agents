@@ -48,9 +48,9 @@ The engine keeps no history to version against. Another code version re-executes
 - Tool calls whose tool, version and arguments did not change, such as a model asked the same prompt, are read from the ledger.
 - Sealed steps answer from their seals.
 - Approval requests whose material did not change keep their answers and deadlines.
-- What the new code stops declaring is withdrawn once its run is accepted, and undone if it already committed.
+- What the new code stops declaring is withdrawn once its run is accepted, and undone if it was already confirmed.
 
-That last point can reverse committed work. Preview a change before you move cases onto it:
+That last point can reverse confirmed work. Preview a change before you move cases onto it:
 
 ```python
 with Client(url) as client:
@@ -77,7 +77,7 @@ client.rollout("order_exception", "refunds-4", endpoint="http://refunds-4:8765")
 
 ## A single endpoint
 
-A runtime that serves a workflow at exactly one code version moves the workflow's cases to that version when it starts. So a single endpoint redeployed with changed code re-runs every unfinished case on it, without a plan. Use a plan first whenever committed work could be reversed.
+A runtime that serves a workflow at exactly one code version moves the workflow's cases to that version when it starts. So a single endpoint redeployed with changed code re-runs every unfinished case on it, without a plan. Use a plan first whenever confirmed work could be reversed.
 
 ## Test a new version
 

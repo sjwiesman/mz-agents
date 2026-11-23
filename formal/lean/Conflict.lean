@@ -45,7 +45,7 @@ def candidate (pool : World) (p : Policy) (r : Resolution) (v : Decl) : Bool :=
     | .first => pool.all fun o => !(o.key == v.key && before o v)
     | .hold => true
 
-/-- The `conflict` arm of `blocked_commits`: another candidate of the same key. -/
+/-- The `conflict` arm of `blocked_admissions`: another candidate of the same key. -/
 def conflict (pool : World) (p : Policy) (r : Resolution) (v : Decl) : Bool :=
   pool.any fun o => candidate pool p r o && o.key == v.key && o.eff != v.eff
 

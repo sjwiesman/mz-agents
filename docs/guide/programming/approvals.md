@@ -2,7 +2,7 @@
 
 This page shows how a workflow asks a person for a decision, and how your application lists and answers those requests. It is for anyone adding a human-in-the-loop approval.
 
-An approval is a request posted to a queue and a read of its answer. The run waits until someone answers. Showing a request to a person is a commitment, so a request is visible only while its case **stands**: while the case's latest run is current and has not failed. If the data changes under a waiting request, the request leaves the queue at once. See [Acceptance and seals](../concepts/acceptance-and-seals.md) for the levels of commitment.
+An approval is a request posted to a queue and a read of its answer. The run waits until someone answers. Showing a request to a person cannot be taken back, so a request is visible only while its case **stands**: while the case's latest run is current and has not failed. If the data changes under a waiting request, the request leaves the queue at once. See [Acceptance and seals](../concepts/acceptance-and-seals.md) for the levels of certainty.
 
 ## Ask for an approval
 

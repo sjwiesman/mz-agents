@@ -9,7 +9,7 @@ Nothing is written.
 
     plan = await plan_rollout(conn, endpoint, "refund", "v2")
     print(plan)
-    await apply_rollout(conn, endpoint, "refund", "v2")  # RolloutRefused when it would undo committed work
+    await apply_rollout(conn, endpoint, "refund", "v2")  # RolloutRefused when it would undo confirmed work
 """
 
 from __future__ import annotations
@@ -32,12 +32,12 @@ SEALS = ("sealed:", "checkpoint:")  # Keys a dry invocation reads as they stand,
 
 
 class RolloutRefused(Exception):
-    """`apply` would undo committed work. `plan` says which. Pass `force=True` to apply anyway."""
+    """`apply` would undo confirmed work. `plan` says which. Pass `force=True` to apply anyway."""
 
     def __init__(self, plan: RolloutPlan) -> None:
         super().__init__(
-            f"rolling {plan.workflow} out to {plan.to} undoes {plan.committed_effects_undone} and "
-            f"revisits {plan.committed_effects_revisited} committed effects; pass force=True to "
+            f"rolling {plan.workflow} out to {plan.to} undoes {plan.confirmed_effects_undone} and "
+            f"revisits {plan.confirmed_effects_revisited} confirmed effects; pass force=True to "
             f"apply it anyway\n{plan}"
         )
         self.plan = plan
@@ -53,8 +53,8 @@ class CaseDiff:
     does not declare now and that never passed the gate, such as the next issue of an effect undone in a
     step that runs again. `effects_withdrawn` are those it declares and the new code does not, those of
     sealed steps and iterations the new code no longer reaches included.
-    `committed_effects_undone` are the withdrawn effects that are confirmed and whose action declares
-    `undo=`, which an `undo:<action>` case would compensate, and `committed_effects_revisited` the confirmed
+    `confirmed_effects_undone` are the withdrawn effects that are confirmed and whose action declares
+    `undo=`, which an `undo:<action>` case would compensate, and `confirmed_effects_revisited` the confirmed
     ones without an undo that the workflow's `@wf.revisit` handler would receive. `children_started` and
     `children_withdrawn` name the child cases, by `<workflow>/<case>`, the new code declares that the
     case does not, and the other way round. `conflicts` are declared effects whose business key another
@@ -70,8 +70,8 @@ class CaseDiff:
     requests_asked: list[str] = field(default_factory=list)
     effects_declared: list[str] = field(default_factory=list)
     effects_withdrawn: list[str] = field(default_factory=list)
-    committed_effects_undone: list[str] = field(default_factory=list)
-    committed_effects_revisited: list[str] = field(default_factory=list)
+    confirmed_effects_undone: list[str] = field(default_factory=list)
+    confirmed_effects_revisited: list[str] = field(default_factory=list)
     calls_reasked: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     sealed_steps_kept: list[str] = field(default_factory=list)
@@ -85,7 +85,7 @@ class RolloutPlan:
     """The preview of moving `workflow`'s open cases to code version `to`. `open_cases` counts the open cases
     the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do now.
     The other counts sum the lists of `cases` (see CaseDiff). `apply` refuses a rollout whose
-    `committed_effects_undone` or `committed_effects_revisited` is above zero."""
+    `confirmed_effects_undone` or `confirmed_effects_revisited` is above zero."""
 
     workflow: str
     to: str
@@ -95,8 +95,8 @@ class RolloutPlan:
     requests_asked: int = 0
     effects_declared: int = 0
     calls_reasked: int = 0
-    committed_effects_undone: int = 0
-    committed_effects_revisited: int = 0
+    confirmed_effects_undone: int = 0
+    confirmed_effects_revisited: int = 0
     conflicts: int = 0
     sealed_steps_kept: int = 0
     failed: int = 0
@@ -110,8 +110,8 @@ class RolloutPlan:
             (self.requests_asked, "requests asked"),
             (self.effects_declared, "effects declared"),
             (self.calls_reasked, "tool calls asked again"),
-            (self.committed_effects_undone, "committed effects undone"),
-            (self.committed_effects_revisited, "committed effects sent to revisit"),
+            (self.confirmed_effects_undone, "confirmed effects undone"),
+            (self.confirmed_effects_revisited, "confirmed effects sent to revisit"),
             (self.conflicts, "conflicts"),
             (self.sealed_steps_kept, "finished steps kept"),
             (self.failed, "cases the new code fails"),
@@ -121,7 +121,7 @@ class RolloutPlan:
 
     @property
     def refused(self) -> bool:
-        return self.committed_effects_undone > 0 or self.committed_effects_revisited > 0
+        return self.confirmed_effects_undone > 0 or self.confirmed_effects_revisited > 0
 
     def _add(self, d: CaseDiff) -> None:
         self.cases.append(d)
@@ -131,8 +131,8 @@ class RolloutPlan:
         self.requests_asked += len(d.requests_asked)
         self.effects_declared += len(d.effects_declared)
         self.calls_reasked += len(d.calls_reasked)
-        self.committed_effects_undone += len(d.committed_effects_undone)
-        self.committed_effects_revisited += len(d.committed_effects_revisited)
+        self.confirmed_effects_undone += len(d.confirmed_effects_undone)
+        self.confirmed_effects_revisited += len(d.confirmed_effects_revisited)
         self.conflicts += len(d.conflicts)
         self.sealed_steps_kept += len(d.sealed_steps_kept)
         self.failed += bool(d.failed)
@@ -322,7 +322,7 @@ class _Planner:
         started = new_children - set(cell.children)
         d.children_started += sorted(f"{w}/{c}" for w, c in started)
         d.children_withdrawn += [f"{w}/{c}" for w, c in gone_children]
-        await self.committed(case_id, withdrawn, gone_children, d)
+        await self.confirmed(case_id, withdrawn, gone_children, d)
         if (
             declared
             or withdrawn
@@ -333,7 +333,7 @@ class _Planner:
         ):
             d.changed = True
 
-    async def committed(self, case_id: str, withdrawn: list[str], gone: list[Case], d: CaseDiff) -> None:
+    async def confirmed(self, case_id: str, withdrawn: list[str], gone: list[Case], d: CaseDiff) -> None:
         """Adds the confirmed effects the case would orphan: those it withdraws, and those of the children it
         withdraws and every case under them, unless a live case outside them still declares them. Counts
         omissions by a run that waits as well as by one that completes, since a waiting run only holds
@@ -371,9 +371,9 @@ class _Planner:
             if others:
                 continue
             if action in self.undo_actions:
-                d.committed_effects_undone.append(ref)
+                d.confirmed_effects_undone.append(ref)
             elif self.revisited:
-                d.committed_effects_revisited.append(ref)
+                d.confirmed_effects_revisited.append(ref)
 
 
 def _done(value: Any) -> bool:
@@ -461,7 +461,7 @@ async def apply_rollout(
     that have run keep the version they ran.
 
     Unless `force`, first plans the rollout (see plan_rollout) and raises RolloutRefused, writing nothing,
-    when it would undo or revisit committed effects. Returns the plan it checked, or None when forced."""
+    when it would undo or revisit confirmed effects. Returns the plan it checked, or None when forced."""
     _check_percent(canary_percent)
     plan = None
     if not force:

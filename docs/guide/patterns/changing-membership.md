@@ -70,7 +70,7 @@ async def hold_order(ctx: Ctx, r: Recalled) -> str:
 ENDPOINT = Endpoint([wf], actions=[hold, release, send_mail], views=[recalled_orders], code_version="recall-1")
 ```
 
-`Workflow("recall_hold", cases=recalled_orders)` makes the table the set of cases. Each row starts a case whose case ID is the row's key and whose input is the row. Deleting the row removes the case. Everything the case owned that committed becomes an orphan, and the hold's declared `undo=release` releases it. There is no code for "the order left the list". See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
+`Workflow("recall_hold", cases=recalled_orders)` makes the table the set of cases. Each row starts a case whose case ID is the row's key and whose input is the row. Deleting the row removes the case. Everything the case owned that was confirmed becomes an orphan, and the hold's declared `undo=release` releases it. There is no code for "the order left the list". See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
 
 `ctx.keep_open(RECALL_WINDOW)` keeps the case open, so it keeps reading its row and stays a member of the set. Without it the body returns, the case is sealed, and a sealed case stands whatever its source rows say: deleting the row would release nothing.
 

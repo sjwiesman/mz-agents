@@ -85,16 +85,16 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     ...
 ```
 
-The gate sends an effect only after the case's runs have declared it, without a break, for the whole window. A re-run that declares the same effect keeps the window running. A run that omits it means the effect is no longer wanted by that run, so it cannot commit. If a later run declares it again, the window starts over.
+The gate sends an effect only after the case's runs have declared it, without a break, for the whole window. A re-run that declares the same effect keeps the window running. A run that omits it means the effect is no longer wanted by that run, so it cannot be admitted. If a later run declares it again, the window starts over.
 
 ### Flaps
 
 A **flap** is data that changes and changes back. With a settle window:
 
 - **A flap inside the window costs nothing outside.** The chargeback flag turns true for five seconds and back. The run in between omits the refund. The refund had not been sent, so the omission costs nothing. When the flag clears, the refund is declared again and waits a fresh window. The payment provider sees one refund, or none.
-- **A flap after the commit costs a compensation.** If the flag turns true after the refund was sent, and a run that omits the refund is accepted, the refund is an orphan and is reversed. See [Undo](undo.md). If the flag clears after the reversal confirmed, the next run declares the refund under its next issue, and the refund is sent again, after its settle window. If the flag clears before the reversal is sent, the case owns the refund again and the reversal is not sent. If it clears while the reversal is in flight, the reversal finishes and then the refund is sent once more. Each flap costs at most one reversal and one new request. Declare the action with `redo_after_undo=False` if a reversed refund must stay reversed. See [An undone effect declared again](effects.md#an-undone-effect-declared-again).
+- **A flap after the effect is sent costs a compensation.** If the flag turns true after the refund was sent, and a run that omits the refund is accepted, the refund is an orphan and is reversed. See [Undo](undo.md). If the flag clears after the reversal confirmed, the next run declares the refund under its next issue, and the refund is sent again, after its settle window. If the flag clears before the reversal is sent, the case owns the refund again and the reversal is not sent. If it clears while the reversal is in flight, the reversal finishes and then the refund is sent once more. Each flap costs at most one reversal and one new request. Declare the action with `redo_after_undo=False` if a reversed refund must stay reversed. See [An undone effect declared again](effects.md#an-undone-effect-declared-again).
 
-The settle window is a heuristic, not a guarantee. It reduces commits of decisions that are about to change, and does not prevent them. Choose it by how long your inputs take to settle, and declare an `undo=` for effects you can reverse.
+The settle window is a heuristic, not a guarantee. It reduces admissions of decisions that are about to change, and does not prevent them. Choose it by how long your inputs take to settle, and declare an `undo=` for effects you can reverse.
 
 ## Patterns that follow from re-running
 

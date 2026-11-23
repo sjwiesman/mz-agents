@@ -6,7 +6,7 @@ This page explains why a case does not re-run forever: how the engine accepts a 
 
 Re-running on every change is what makes a workflow reactive. Unlimited, it is wrong. Once the reviewer has approved a $300 refund, a later change to the refund policy should not ask the reviewer again about a refund already paid. Once a ticket is closed, a change to its order row should not reopen it.
 
-The engine stores one commitment beside validity: an **acceptance**.
+The engine stores one durable fact beside validity: an **acceptance**.
 
 ## Acceptance
 
@@ -20,7 +20,7 @@ What can be accepted:
 | A **step**, **iteration** or **choice** | it ended in the run, every read made inside it is still current, and its case is **settled** | its result. The part is **sealed** |
 | The body of a run that **asked to end** the case | as for any body | the case's result. The case is **finished** |
 
-A `pending` run is never accepted. Neither is a `failed` one, nor one whose reads have changed. **Stands** and **settled** are levels of commitment defined in [Ownership](ownership.md). For a root case both hold whenever its latest run is valid and did not fail.
+A `pending` run is never accepted. Neither is a `failed` one, nor one whose reads have changed. **Stands** and **settled** are levels of certainty defined in [Ownership](ownership.md). For a root case both hold whenever its latest run is valid and did not fail.
 
 The newest accepted run of a case is its **base**. Acceptance only ever moves the base forward.
 
@@ -114,7 +114,7 @@ The 120 days count from the first run that called `keep_open`. Re-runs do not pu
 
 ## Ending a case early
 
-`client.cancel(wf, case_id)` removes a case for good, finished or not. It stops owning what it declared, and every committed effect that only it owned becomes an orphan and is undone. See [Undo](undo.md).
+`client.cancel(wf, case_id)` removes a case for good, finished or not. It stops owning what it declared, and every confirmed effect that only it owned becomes an orphan and is undone. See [Undo](undo.md).
 
 ## Next
 

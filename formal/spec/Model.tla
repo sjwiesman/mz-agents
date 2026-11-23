@@ -117,7 +117,7 @@ CONSTANTS
 \* "D1":  a conflict counts what every live case wants, valid or not
 \* "D2":  a case whose latest run names nothing for a key wants what it holds
 \* "H":   only an effect a standing run names is admissible
-\* "K4":  an effect commits only for a case that stands, not for one that is only settled
+\* "K4":  an effect is admitted only for a case that stands, not for one that is only settled
 \* "L1":  an admission needs a case that stands, not one that is decided
 \* "L2":  an undo needs every asker decided, not only standing
 \* "L3":  an undo needs every asker decided, not only with its latest run accepted
@@ -407,16 +407,16 @@ Settled(c) ==
        /\ ~RolledBack("P")
        /\ Spawns("P", LRun("P"))
 
-\* The levels of commitment of a case, each a conjunct on the one before.
+\* The levels of certainty of a case, each a conjunct on the one before.
 \* It stands: settled, and its latest run is neither failed nor rolled back.
 \* It is decided: it stands, and its latest run is its base.
 Stands(c) == Settled(c) /\ Latest(c) # 0 /\ ~RolledBack(c) /\ Status(c, LRun(c)) # "failed"
 Decided(c) == Stands(c) /\ Base(c) = Latest(c)
 
 \* An admission needs a case that stands.
-Commits(c) ==
+Admits(c) ==
     IF ~On("K4") THEN Settled(c) /\ Latest(c) # 0 ELSE IF ~On("L1") THEN Decided(c) ELSE Stands(c)
-ValidDecl(e) == \E c \in Cases : Commits(c) /\ e \in Names(c, LRun(c))
+ValidDecl(e) == \E c \in Cases : Admits(c) /\ e \in Names(c, LRun(c))
 
 \* What a live case wants for a key: what its latest run names for it, else
 \* what it still holds. `WantsOf(c, k, TRUE)` is the rule.
@@ -509,7 +509,7 @@ AskedReady(e, X, wait, order) ==
 \* A case asks for the undo of e: its latest run names the undo, and the
 \* case stands. With E4 off a held declaration of the undo asks.
 AsksUndo(c, e) ==
-    IF On("E4") THEN Commits(c) /\ UndoOf(e) \in Names(c, LRun(c)) ELSE UndoOf(e) \in Owned(c)
+    IF On("E4") THEN Admits(c) /\ UndoOf(e) \in Names(c, LRun(c)) ELSE UndoOf(e) \in Owned(c)
 \* An effect may be undone at the request of its owners: it is confirmed,
 \* every case that owns it asks for the undo, and every other asker is
 \* decided. The order is in the reads of `ctx.undo()`: a run that asks stands
@@ -610,7 +610,7 @@ Breaks(a) ==
          \cup (IF OutOfOrder(Target(a)) THEN {"undoOrder"} ELSE {})
          \cup (IF \E c \in Cases : Target(a) \in Owned(c) /\ c \notin Askings(Target(a))
                THEN {"undoUnasked"} ELSE {})
-    ELSE (IF TrulyWanted(a) THEN {} ELSE {"heldCommit"})
+    ELSE (IF TrulyWanted(a) THEN {} ELSE {"heldAdmission"})
          \cup (IF res[KeyOf(a)] # a /\ ContendedBy(a, TRUE) THEN {"contested"} ELSE {})
          \cup (IF \E g \in Effects \ {a} :
                     /\ KeyOf(g) = KeyOf(a) /\ st[g] = "idle" /\ natt[g] > 0
@@ -939,7 +939,7 @@ Unowned(e) == (State(e) \in {"attempting", "confirmed"} \/ natt[e] > 0) /\ ~Owne
 SealedEffectsKept ==
     \A c \in Cases : Finished(c) => \A e \in Names(c, runs[c][Base(c)]) : ~Unowned(e)
 
-\* S4. A finished case stands, exists, and the effects that may commit for it
+\* S4. A finished case stands, exists, and the effects that may be admitted for it
 \* are those of its sealed run.
 SealedRunIsLive ==
     \A c \in Cases : Finished(c) =>
@@ -980,7 +980,7 @@ ChildDropDecided ==
 
 \* O4 (K4). No `attempting` row is written for an idle effect unless the
 \* newest run of a live settled case names it, is current and did not fail.
-NoHeldCommit == "heldCommit" \notin bad
+NoHeldAdmission == "heldAdmission" \notin bad
 
 \* O5 (K4). No `attempting` row is written for an idle undo while a live case
 \* that asked for its target, itself or through a child, is undecided. A case

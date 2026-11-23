@@ -99,7 +99,7 @@ The views are organized in layers. Each layer reads only the layers before it. Y
 | `finished` | Cases whose accepted run asked to end. Their output is the case's result. |
 | `latest` | Per case, the run that counts now: the accepted run of a finished case, else the newest run. |
 | `owning_runs`, `owned` | The runs from `base` to `latest`, and what they declare. A case owns those effects and children. |
-| `standing`, `decided` | The [levels of commitment](../concepts/acceptance-and-seals.md). A case *stands* when it is settled and its latest run neither failed nor was rolled back. It is *decided* when it stands and its latest run is accepted. |
+| `standing`, `decided` | The [levels of certainty](../concepts/acceptance-and-seals.md). A case *stands* when it is settled and its latest run neither failed nor was rolled back. It is *decided* when it stands and its latest run is accepted. |
 | `seal_state`, `voided` | Per case and scope, the accepted run and its output, and the steps an automatic undo voided. |
 
 **Current values and validity.**
@@ -127,7 +127,7 @@ The views are organized in layers. Each layer reads only the layers before it. Y
 | `key_holders`, `claims` | The effects that hold each business key. |
 | `versions`, `wanted_versions`, `candidates` | The versions of each business key that cases want, and the ones that may take the key. |
 | `held_effects` | Effects no standing case names through its latest run. They wait. |
-| `blocked_commits` | Effects blocked by a conflict, a pause, a `hold_while` check or a budget. |
+| `blocked_admissions` | Effects blocked by a conflict, a pause, a `hold_while` check or a budget. |
 | `undo_waits`, `asked_undo` | Undos that wait for the cases that asked for them, and undos a case's own `ctx.undo()` asked for. |
 | `admissible` | Effects that may be sent now. The gate's queue. |
 | `conflicts` **ops** | Business keys with more than one wanted version and no operator choice. |
@@ -138,7 +138,7 @@ The views are organized in layers. Each layer reads only the layers before it. Y
 | View | Holds |
 |---|---|
 | `case_results` **ops** | Each case's result: `done` with its output, or `failed` with the error of its latest run. |
-| `orphans` **ops** | Committed effects that no case owns anymore. Each is undone or sent to a revisit handler. |
+| `orphans` **ops** | Confirmed effects that no case owns anymore. Each is undone or sent to a revisit handler. |
 | `stuck_effects` **ops** | Effects `attempting` past their expected time, and every `unknown` effect with its decision, if any. |
 | `stuck_compensations` **ops** | Orphans whose undo ended `failed` or `unknown`. |
 | `stale_runs` | Runs maintenance may delete. |

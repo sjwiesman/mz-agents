@@ -108,7 +108,7 @@ class CaseDescription:
     - "sealing": its newest run returned, and the runtime is about to seal it.
     - "done": sealed. `output` is its result.
     - "failed": its newest run failed with `error`. It re-runs when something it read changes.
-    - "cancelled": an operator cancelled it. `undos` shows its committed effects being undone.
+    - "cancelled": an operator cancelled it. `undos` shows its confirmed effects being undone.
 
     `waiting_on` lists the keys (docs/keys.abnf) the newest run waits on, as it reported them
     (`suspended_on`), that are still absent: what has to appear for it to run again. A raced key is
@@ -118,7 +118,7 @@ class CaseDescription:
     names the open approvals of the case, its steps and iterations included, and of every child under it.
 
     `held_effects` lists (action, key, why) for the effects of the case and the cases under it that wait:
-    held at the gate (`why` as the engine's `held` view gives it), or committed, no longer declared by a
+    held at the gate (`why` as the engine's `held` view gives it), or admitted, no longer declared by a
     newest run that waits or failed, and held by it until that run completes ("held by a waiting run",
     "held by a failed run"). `undos` lists (action, effect ID, state) for the effects of the case and the
     cases under it that an undo or `ctx.undo()` is compensating: "waiting" before its undo is declared,
@@ -325,7 +325,7 @@ class Client:
         kept open or finished. The case ends for good: it never runs again,
         even if its row or `start` names it again, and nothing waits on it.
 
-        Its effects not yet admitted are withdrawn. Its committed effects, and
+        Its effects not yet admitted are withdrawn. Its admitted effects, and
         those of the steps, iterations and unsealed children it reaches, are
         orphans: each one whose action declares `undo=` is undone, newest
         confirmed first, once it is confirmed. Orphans whose action has no undo

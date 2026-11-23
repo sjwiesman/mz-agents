@@ -47,7 +47,7 @@ Abstractions, stated in the file header: `Run.fixed` flattens `reached` into the
 | `orphaned_iff`, `orphaned_iff_all_rounds` | P | K3 sound and complete across the tree: an effect is in `orphaned` exactly when it is past the gate and every found case, parent or child, never names it or has a completed run that omits it with every newer run omitting it. | `orphaned` `:286-294` |
 | `tree_hold` | P | A run that is not completed, recorded by any case at any depth, orphans nothing: it withdraws no effect and drops no child. | `owning_runs`, `cases` |
 | `settled_live`, `settled_parent`, `unsettled_below` | P | A settled case exists. A settled case that is not a base case has a settled parent whose newest run, not failed and not rolled back, declares it. A case all of whose settling parents are unsettled is unsettled. | `unsettled` `03_current.sql:251-266` |
-| `held_never_commits` | P | K4, commit half: an effect every declaration of which is held or of an unsettled case does not pass the gate. | `held_effects` `05_gate.sql:83-90` |
+| `held_never_admits` | P | K4, admission half: an effect every declaration of which is held or of an unsettled case does not pass the gate. | `held_effects` `05_gate.sql:83-90` |
 
 ### Finding 1: an invalid done run withdraws
 
@@ -55,7 +55,7 @@ Abstractions, stated in the file header: `Run.fixed` flattens `reached` into the
 |---|---|---|---|
 | `sql_invalid_done_run_withdraws` | CE | Root case, run 7 done declared confirmed effect 7, run 8 done, rolled back, omits it: the effect is in `orphaned`. | `owning_runs`, `orphaned` |
 | `sql_invalid_parent_run_drops_child` | CE | The same one level down: a rolled back done parent run removes the child from `cases`, and the child's confirmed effect is in `orphaned`. | `declarations`, child arm `:272-275` |
-| `sql_fixed_effect_commits_for_invalid_run` | CE | The effect of a reached sealed scope passes `valid_intents` and `held_effects` while its only owner's newest run is rolled back. | `live_intents` `:349-353`, `valid_intents` `03_current.sql:241-244`, `held_effects` |
+| `sql_fixed_effect_admitted_for_invalid_run` | CE | The effect of a reached sealed scope passes `valid_intents` and `held_effects` while its only owner's newest run is rolled back. | `live_intents` `:349-353`, `valid_intents` `03_current.sql:241-244`, `held_effects` |
 | `views_only_fix_forgets` | CE, against `viewsOnly` | Run 8 was never valid, run 9 suspends before the effect. Run 8 is now the newest done run and is not in `rollback`, so it withdraws. | `rollback` `03_current.sql:231-235` |
 | `stale_runs_must_follow_rule` | CE, against `fix` with `stale_runs` unchanged | `stale_runs` deletes the run before a done run that is not accepted, and that withdraws its effect. | `06_operations.sql:101-104` |
 | `fix_invalid_done_run_holds`, `fix_invalid_parent_run_keeps_child`, `fix_fixed_effect_waits` | P, on the CE databases | Under `fix` the effect stays owned, the child stays alive, the gate stays closed. | |
@@ -95,7 +95,7 @@ Ranked by what they close.
 
 1. **New table `accepted_runs (run_id text, at mz_timestamp)`**, insert-only. The runtime writes a row for a case's newest run after a read, in a strictly later transaction than the one that recorded the run, finds it done, not in `rollback`, and its case not in `unsettled`. The Sealer writes one with a case seal. `latest_done` (`02_cases.sql:61-65`) adds `AND EXISTS (SELECT FROM accepted_runs a WHERE a.run_id = runs.run_id)`, and `owning_runs` (`:80`) replaces `n.status <> 'done'` by "n is not done and accepted". `stale_runs` (`06_operations.sql:101-107`) replaces each "newer done run" by "newer done and accepted run". Both read base tables only, so no view cycle. Justified by `fix_unaccepted_holds`, `fix_orphan_only_if_decided`, `tree_hold`, `fix_holds_for_unsettled_child`, `older_runs_irrelevant`. `views_only_fix_forgets` shows reading `rollback` in `owning_runs` is not enough (and `rollback` is downstream of `owning_runs`), and `stale_runs_must_follow_rule` shows `stale_runs` has to change with it.
 2. **New table `effect_declarers (effect_id text, workflow text, case_id text)`** replacing the view (`02_cases.sql:208-212`). The invoker inserts one row per effect intent in the transaction that records a run. Maintenance never deletes from it except when it archives the case. The `undo:` arm, the revisit arm and the archiving guards (`maintenance.sql:93`, `:105-123`) read it unchanged. Justified by `maintenance_keeps_cases`, `newest_first_across_maintenance`, `one_at_a_time_across_maintenance`. The cheaper guard in `stale_runs` is refuted by `keep_linking_runs_misses_shared_effects`.
-3. **`held_effects` reads `rollback`** (`05_gate.sql:88-90`): the owner `p` must also satisfy `NOT EXISTS (SELECT FROM latest l JOIN rollback r USING (run_id) WHERE l.workflow = p.workflow AND l.case_id = p.case_id)`. `05_gate.sql` is after `03_current.sql`, so no cycle. This is `heldNew` of `fix`. Justified by `fix_gate_needs_valid_owner` against `sql_fixed_effect_commits_for_invalid_run`.
+3. **`held_effects` reads `rollback`** (`05_gate.sql:88-90`): the owner `p` must also satisfy `NOT EXISTS (SELECT FROM latest l JOIN rollback r USING (run_id) WHERE l.workflow = p.workflow AND l.case_id = p.case_id)`. `05_gate.sql` is after `03_current.sql`, so no cycle. This is `heldNew` of `fix`. Justified by `fix_gate_needs_valid_owner` against `sql_fixed_effect_admitted_for_invalid_run`.
 4. **The undo waits for its declarers** (in `held_effects` or a view beside it): an effect with `compensates = e` is held while a case in `effect_declarers(e)` that is in `cases` is in `unsettled` or has its latest run in `rollback`. Needs table 2. Justified by `fix_undo_needs_settled_declarers`, `fix_no_undo_under_unsettled_ancestor`. It covers what 1 cannot: a run accepted while valid whose case becomes invalid or unsettled before the undo is admitted.
 
 ## What these models do not show
@@ -110,7 +110,7 @@ Axioms: `Ownership.lean` and `Undo.lean` use only `propext` and `Quot.sound`.
 
 ## Conflicts
 
-`Conflict.lean` models the gate's conflict rule (`views/05_gate.sql`: `versions`, `candidates`, the `conflict` arm of `blocked_commits`, `admissible`, `eligible`) for one action. A world is the list of effect declarations live cases own, each flagged `valid` when it is also in `valid_intents`. Check with `lean Conflict.lean`. It is self-contained and silent on success.
+`Conflict.lean` models the gate's conflict rule (`views/05_gate.sql`: `versions`, `candidates`, the `conflict` arm of `blocked_admissions`, `admissible`, `eligible`) for one action. A world is the list of effect declarations live cases own, each flagged `valid` when it is also in `valid_intents`. Check with `lean Conflict.lean`. It is self-contained and silent on success.
 
 What is modelled: `on_conflict` `hold` and `first`, `conflict_resolutions`, and `claims`. What is left out: the settle window, pauses, checks, budgets and `held_effects`. Each only removes rows from `admissible`, so none of them can repair the finding.
 
@@ -148,8 +148,8 @@ GROUP BY 1, 2, 3;
 ```
 
 - `candidates`, `first` arm: `NOT EXISTS (SELECT FROM owned_versions o WHERE ... precedes v)` in place of `FROM versions o`.
-- `blocked_commits`, `conflict` arm: for a key with no resolution and an action not in `first_actions`, `EXISTS (SELECT FROM owned_versions o WHERE o.action = c.action AND o.key = c.key AND o.effect_id <> c.effect_id)` in place of the self-join on `candidates`.
-- `versions` itself stays over `valid_intents`: only a valid declaration may commit.
+- `blocked_admissions`, `conflict` arm: for a key with no resolution and an action not in `first_actions`, `EXISTS (SELECT FROM owned_versions o WHERE o.action = c.action AND o.key = c.key AND o.effect_id <> c.effect_id)` in place of the self-join on `candidates`.
+- `versions` itself stays over `valid_intents`: only a valid declaration may be admitted.
 
 `owned` is downstream of `cases` and upstream of nothing the gate feeds, so this adds no recursion.
 
@@ -158,7 +158,7 @@ GROUP BY 1, 2, 3;
 - It costs liveness: an owner that stays rolled back, pending or failed keeps the key in conflict until it withdraws or an operator resolves it.
 - The model has one runtime and one logical instant per step. The admission recheck reads `admissible` again, so it inherits the rule.
 
-**What the paper may say.** As implemented: "Two versions that are valid candidates of one key at the same instant commit neither. A version whose declarer is rolled back or re-deciding is not a candidate, so the other may commit." With the fix: "A version commits only when no live case owns another version of its key, whatever the state of that case's runs, or when an operator or the action's `first` rule chose it."
+**What the paper may say.** As implemented: "Two versions that are valid candidates of one key at the same instant are both held back. A version whose declarer is rolled back or re-deciding is not a candidate, so the other may be admitted." With the fix: "A version is admitted only when no live case owns another version of its key, whatever the state of that case's runs, or when an operator or the action's `first` rule chose it."
 
 ## Recursion
 

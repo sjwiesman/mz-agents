@@ -61,7 +61,7 @@ Sends an event named `name` to a case. `payload` is any JSON-able value. Bodies 
 def cancel(self, workflow: Workflow | str, case_id: str) -> None
 ```
 
-Cancels a case, however it was started, whether it is running, kept open or finished. The case ends for good: it never runs again, even if its row or a `start` names it again. Its effects not yet sent are withdrawn. Its committed effects, and those of the steps, iterations and unfinished children it reaches, become orphans: each one whose action declares `undo=` is undone, newest confirmed first, and the others go to the workflow's revisit handler. A child that finished as its own case is not undone, nor is an effect another case still owns. Also `mz-agents cancel`.
+Cancels a case, however it was started, whether it is running, kept open or finished. The case ends for good: it never runs again, even if its row or a `start` names it again. Its effects not yet admitted are withdrawn. Its admitted effects, and those of the steps, iterations and unfinished children it reaches, become orphans: each one whose action declares `undo=` is undone, newest confirmed first, and the others go to the workflow's revisit handler. A child that finished as its own case is not undone, nor is an effect another case still owns. Also `mz-agents cancel`.
 
 #### `Client.result`
 
@@ -292,7 +292,7 @@ Where a case stands and what it waits for. `str()` renders it as `mz-agents why`
 | `"sealing"` | Its newest run returned, and the engine is about to accept it |
 | `"done"` | Finished. `output` is its result |
 | `"failed"` | Its newest run failed with `error`. It runs again when something it read changes |
-| `"cancelled"` | Cancelled. `undos` shows its committed effects being undone |
+| `"cancelled"` | Cancelled. `undos` shows its confirmed effects being undone |
 
 | Field | Meaning |
 |---|---|
@@ -384,17 +384,17 @@ class RolloutPlan:
     requests_asked: int
     effects_declared: int
     calls_reasked: int
-    committed_effects_undone: int
-    committed_effects_revisited: int
+    confirmed_effects_undone: int
+    confirmed_effects_revisited: int
     conflicts: int
     sealed_steps_kept: int
     failed: int
     cases: list[CaseDiff]
 ```
 
-The preview of moving `workflow`'s open cases to code version `to`, imported from `mz_agents.runtime.rollout`. `open_cases` counts the cases the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do on the current version. The other counts sum the per-case lists of `cases`. `str()` renders a summary. An apply refuses a plan whose `committed_effects_undone` or `committed_effects_revisited` is above zero.
+The preview of moving `workflow`'s open cases to code version `to`, imported from `mz_agents.runtime.rollout`. `open_cases` counts the cases the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do on the current version. The other counts sum the per-case lists of `cases`. `str()` renders a summary. An apply refuses a plan whose `confirmed_effects_undone` or `confirmed_effects_revisited` is above zero.
 
-Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `committed_effects_undone` (withdrawn, confirmed, with `undo=`), `committed_effects_revisited` (withdrawn, confirmed, without `undo=`), `calls_reasked` (tool calls, by fingerprint, the new code makes that the case has not made, each of which runs its tool), `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
+Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `confirmed_effects_undone` (withdrawn, confirmed, with `undo=`), `confirmed_effects_revisited` (withdrawn, confirmed, without `undo=`), `calls_reasked` (tool calls, by fingerprint, the new code makes that the case has not made, each of which runs its tool), `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
 
 ## `RolloutRefused`
 
@@ -403,4 +403,4 @@ class RolloutRefused(Exception):
     plan: RolloutPlan
 ```
 
-Raised by `Client.rollout` when applying would undo or revisit committed work. `plan` says which. Nothing was written. Pass `force=True` to apply anyway.
+Raised by `Client.rollout` when applying would undo or revisit confirmed work. `plan` says which. Nothing was written. Pass `force=True` to apply anyway.

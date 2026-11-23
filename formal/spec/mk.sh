@@ -7,7 +7,7 @@
 cd "$(dirname "$0")" || exit 1
 
 SAFETY="TypeOK CaseSealOwns SealedEffectsKept SealedRunIsLive NoLateOwner StepSealRespected
-SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldCommit NoUndoWhileUndecided
+SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldAdmission NoUndoWhileUndecided
 AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive RetryKeepsKey OneWritePerKey
 OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
 UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest
@@ -126,7 +126,7 @@ NonIdem = {"e"}
 FlipKeys = {"x", "z"}'
 
 # The saga under a parent that stays pending. The parent awaits "f", on the
-# key of "e". An operator resolves the conflict for "e", so "f" never commits.
+# key of "e". An operator resolves the conflict for "e", so "f" is never admitted.
 SAGAPEND='Effects = {"f", "e", "e2"}
 PE0 = {"f"}
 KidOn = {"0"}
@@ -312,11 +312,11 @@ cfg Mut_D1 Spec "$TREE
 Off = {\"D1\"}" "NoContestedCommit"
 cfg Mut_D2 Spec "$TREE
 Off = {\"D2\"}" "NoContestedCommit"
-# The levels of commitment.
+# The levels of certainty.
 cfg Mut_H Spec "$TREE
-Off = {\"H\"}" "NoHeldCommit"
+Off = {\"H\"}" "NoHeldAdmission"
 cfg Mut_K4 Spec "$TREE
-Off = {\"K4\"}" "NoHeldCommit"
+Off = {\"K4\"}" "NoHeldAdmission"
 cfg Mut_L1 LiveSpec "$AWAIT
 MaxFlips = 0
 MaxCrashes = 0

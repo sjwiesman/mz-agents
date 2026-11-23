@@ -281,7 +281,7 @@ let live_decls = (open_latest | map((k, (wf, case, st, p1, p2, p3, p4)) -> (k, (
 let live_effects = live_decls | filter(((_, kind, _), _) -> (kind, 1) eq);
 
 
--- current: every key's committed value. A value of a key a run can race on has `since`, the epoch it
+-- current: every key's recorded value. A value of a key a run can race on has `since`, the epoch it
 -- appeared; the others 0.
 let timed = live_reads | filter((_, (_, _, _, fire, _, ref, _)) -> ((fire, 0) ne, (ref, 0) eq) and)
           | map(((run, key, sc), (wf, case, val, fire, fval, ref, chain)) -> ((key), (fire, fval))) | distinct;

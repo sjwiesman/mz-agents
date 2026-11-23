@@ -363,7 +363,7 @@ def rolled_out(sim: Simulation, cases: dict[str, list[str]]) -> None:
     asked_remedies = len(sim.tool(s1.choose_remedy).calls())
     plan = sim.rollout(s1.wf, "v2", plan=True)
     assert (plan.open_cases, plan.unchanged, plan.requests_withdrawn) == (GOLD + STANDARD, STANDARD, GOLD)
-    assert (plan.calls_reasked, plan.committed_effects_undone, plan.failed) == (0, 0, 0)
+    assert (plan.calls_reasked, plan.confirmed_effects_undone, plan.failed) == (0, 0, 0)
     sim.rollout(s1.wf, "v2")
     sim.settle()
     for case in cases["gold"]:  # Under the doubled limit: the request is withdrawn and the refund made.
@@ -430,7 +430,7 @@ def test_plan_counts() -> None:
         assert (
             plan.requests_asked,
             plan.calls_reasked,
-            plan.committed_effects_undone,
+            plan.confirmed_effects_undone,
             plan.conflicts,
             plan.failed,
         ) == (0, 0, 0, 0, 0)

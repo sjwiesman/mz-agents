@@ -1,6 +1,6 @@
 # mz-agents
 
-Durable, reactive workflows and agents on Materialize. A workflow is one async Python function. Every run executes it from the top against one snapshot of the data it reads, and the engine runs it again when any of that data changes. Answers from models, tools and people are recorded, so a repeated run asks nobody twice. External writes commit once through a gate, under their business key, and an effect the latest decision omits is withdrawn, or undone by the undo its action declares. The engine is a set of SQL views over insert-only tables, so every decision it makes is a query you can run.
+Durable, reactive workflows and agents on Materialize. A workflow is one async Python function. Every run executes it from the top against one snapshot of the data it reads, and the engine runs it again when any of that data changes. Answers from models, tools and people are recorded, so a repeated run asks nobody twice. External writes go out once through a gate, under their business key, and an effect the latest decision omits is withdrawn, or undone by the undo its action declares. The engine is a set of SQL views over insert-only tables, so every decision it makes is a query you can run.
 
 ```python
 @wf.run

@@ -18,7 +18,7 @@ from typing import Any
 from mz_agents.protocol.models import CheckDecl, RevisitDecl, UndoDecl, ViewDecl
 from mz_agents.sdk.declarations import (
     Action,
-    CommittedEffect,
+    AdmittedEffect,
     Revisit,
     View,
     Workflow,
@@ -110,9 +110,9 @@ def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> 
     if fn is None:
         return []
 
-    def committed(e: Any) -> CommittedEffect[Any]:
+    def admitted(e: Any) -> AdmittedEffect[Any]:
         a = actions.get(e["action"])
-        return CommittedEffect(
+        return AdmittedEffect(
             effect_id=e["effect_id"],
             action=e["action"],
             state=e["state"],
@@ -124,6 +124,6 @@ def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> 
 
     @h.run
     async def handle(ctx: Any, inp: Any) -> Any:
-        return await _maybe_await(fn(ctx, Revisit(effects=[committed(e) for e in inp["effects"]])))
+        return await _maybe_await(fn(ctx, Revisit(effects=[admitted(e) for e in inp["effects"]])))
 
     return [h]
