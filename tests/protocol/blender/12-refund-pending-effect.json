@@ -1,6 +1,6 @@
 {
   "kind": "invoke",
-  "description": "A $40 refund under the auto limit, declared as an effect the body awaits.",
+  "description": "A $40 refund under the auto limit, committed as an effect the body awaits.",
   "request": {
     "protocol": 1,
     "invocation_id": "d7a21280-3a8f-5da5-93d6-72352b340427",
@@ -40,7 +40,7 @@
         }
       },
       "absent": [
-        "outcome:d1b6a72504d8ea822f8c264c056c8d7f"
+        "outcome:805bd1256eb75a310bd5cb4382811152"
       ]
     }
   },
@@ -82,18 +82,19 @@
         "key": "result:dc2c551dbf9a05329e82e52bab2985f2"
       },
       {
-        "key": "outcome:d1b6a72504d8ea822f8c264c056c8d7f"
+        "key": "outcome:805bd1256eb75a310bd5cb4382811152"
       }
     ],
     "effects": [
       {
-        "effect_id": "d1b6a72504d8ea822f8c264c056c8d7f",
+        "effect_id": "805bd1256eb75a310bd5cb4382811152",
         "action": "payments.refund",
         "key": "[\"o-4\"]",
         "args": {
           "order_id": "o-4",
           "amount_cents": 4000
-        }
+        },
+        "mode": "commit"
       }
     ],
     "logs": [
@@ -105,7 +106,7 @@
       }
     ],
     "suspended_on": [
-      "outcome:d1b6a72504d8ea822f8c264c056c8d7f"
+      "outcome:805bd1256eb75a310bd5cb4382811152"
     ]
   }
 }

@@ -40,9 +40,9 @@ from mz_agents.protocol import (
     ToolRequest,
     approval_fingerprint,
     call_fingerprint,
-    effect_id,
     effect_key,
 )
+from mz_agents.protocol.identity import commit_effect_id
 from mz_agents.protocol.keys import (
     outcome_key,
     race_key,
@@ -118,7 +118,8 @@ EMAIL_TEXT = "We can't issue a refund while a chargeback is open with your bank.
 
 EMAIL_ARGS = {"case_id": CASE, "purpose": "resolution", "customer_id": "cust-9", "body": EMAIL_TEXT}
 EMAIL_KEY = effect_key(["case_id", "purpose"], EMAIL_ARGS)
-EMAIL_ID = effect_id("email.send", EMAIL_KEY, EMAIL_ARGS)
+EMAIL_ID = commit_effect_id("email.send", EMAIL_KEY, WF, CASE)
+# The outcome of the args' maintained effect: `ctx.commit` reads it to find one the case maintains.
 
 TRIAGED = LogEntry(msg="triaged", fields={"intent": "damaged"})
 
@@ -298,8 +299,9 @@ def build() -> dict[str, dict]:
     add(
         _invoke(
             "07-run5-r2-pending-effect.json",
-            "The reply answer landed; round 1 asked for the outcome key. The email is declared and the body waits on "
-            "its outcome. The runtime sets ready_at = read_at + 2s.",
+            "The reply answer landed; round 1 asked for the outcome keys. The email is committed, under an ID scoped "
+            "to the case and its business key, and the body waits on its outcome. ctx.commit also reads the outcome of "
+            "the args' maintained effect, which it would convert. The runtime sets ready_at = read_at + 2s.",
             invocation="run-5",
             round=2,
             reason=f"read {result_key(BODY_FP)}",
@@ -310,7 +312,9 @@ def build() -> dict[str, dict]:
                 protocol=1,
                 status="pending",
                 reads=reply_reads,
-                effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],
+                effects=[
+                    Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS, mode="commit")
+                ],
                 logs=[TRIAGED],
                 suspended_on=[outcome_key(EMAIL_ID)],
             ),
@@ -334,8 +338,8 @@ def build() -> dict[str, dict]:
         _invoke(
             "09-run6-done.json",
             "outcome:<email> = confirmed broke the read. The awaited email is a hit, carrying the action's result; "
-            "the body returns, which finishes the case. The email is still emitted: an admitted effect the latest run "
-            "stops emitting would be an orphan.",
+            "the body returns ctx.end(remedy), which finishes the case. The email is still emitted: a run that stops "
+            "emitting an unsent commit withdraws it.",
             invocation="run-6",
             round=1,
             reason=f"read {outcome_key(EMAIL_ID)}",
@@ -344,13 +348,16 @@ def build() -> dict[str, dict]:
                 **replied,
                 outcome_key(EMAIL_ID): {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": None},
             },
+            absent=[],
             response=InvokeResponse(
                 protocol=1,
                 status="done",
                 reads=reply_reads,
                 output=REPLY_REMEDY,
                 finished=True,
-                effects=[Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS)],
+                effects=[
+                    Effect(effect_id=EMAIL_ID, action="email.send", key=EMAIL_KEY, args=EMAIL_ARGS, mode="commit")
+                ],
                 logs=[TRIAGED],
             ),
         )
@@ -398,7 +405,7 @@ def build() -> dict[str, dict]:
     small_ticket = app.Ticket(order_id="o-4", customer_id="cust-9", channel="email", body="The lid is cracked")
     refund_args = {"order_id": "o-4", "amount_cents": 4000}
     refund_key = effect_key(["order_id"], refund_args)
-    refund_id = effect_id("payments.refund", refund_key, refund_args)
+    refund_id = commit_effect_id("payments.refund", refund_key, WF, small)
     small_intent = {"kind": "damaged", "claims": ["lid cracked"]}
     small_classify_fp = call_fingerprint(WF, small, _call(app.classify, app.classify_prompt(small_ticket)))
     small_decide_fp = call_fingerprint(WF, small, _call(app.decide, app.decide_prompt(app.Intent(**small_intent))))
@@ -418,7 +425,7 @@ def build() -> dict[str, dict]:
     add(
         _invoke(
             "12-refund-pending-effect.json",
-            "A $40 refund under the auto limit, declared as an effect the body awaits.",
+            "A $40 refund under the auto limit, committed as an effect the body awaits.",
             case_id=small,
             invocation="run-small",
             round=1,
@@ -430,7 +437,11 @@ def build() -> dict[str, dict]:
                 protocol=1,
                 status="pending",
                 reads=_reads(*small_values, outcome_key(refund_id)),
-                effects=[Effect(effect_id=refund_id, action="payments.refund", key=refund_key, args=refund_args)],
+                effects=[
+                    Effect(
+                        effect_id=refund_id, action="payments.refund", key=refund_key, args=refund_args, mode="commit"
+                    )
+                ],
                 logs=[TRIAGED],
                 suspended_on=[outcome_key(refund_id)],
             ),

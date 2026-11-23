@@ -1,8 +1,8 @@
 # Client
 
-This page is the reference for `Client`, the application-side connection to a deployed engine, and the types it returns. Applications use it to start cases, send events, answer approvals and read results. Operators use it to pause the gate, resolve conflicts, decide unknown effects and roll out code. Step-by-step operator procedures and the matching CLI commands are in [Operations](../operations/index.md).
+This page is the reference for `Client`, the application-side connection to a deployed engine, and the types it returns. Applications use it to start cases, send events, answer approvals and read results. Operators use it to stop cases, pause the gate, resolve conflicts and roll out code. Step-by-step operator procedures and the matching CLI commands are in [Operations](../operations/index.md).
 
-Every `Client` call is plain SQL against the engine schema, so any SQL client can do the same. Every write is visible to the runtime as soon as Materialize ingests it, and no call waits for a workflow to react, except `CaseHandle.result`. The client sets `transaction_isolation = 'strict serializable'` on its connection.
+Every `Client` call is plain SQL against the engine schema, so any SQL client can do the same. Every write is visible to the runtime as soon as Materialize ingests it, and no call waits for a workflow to react, except `CaseHandle.result`.
 
 ```python
 from datetime import timedelta
@@ -53,15 +53,23 @@ The handle of a case, however it was started. Making a handle writes nothing. **
 def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None
 ```
 
-Sends an event named `name` to a case. `payload` is any JSON-able value. Bodies read it with `ctx.events(name)`, `ctx.signal(name)` or `ctx.each` over the events.
+Sends an event named `name` to a case. `payload` is any JSON-able value. Bodies read it with `ctx.events(name)`, and a body that reads events of that name re-runs. `ctx.signal(name)` waits for the first one.
 
-#### `Client.cancel`
+#### `Client.stop`
 
 ```python
-def cancel(self, workflow: Workflow | str, case_id: str) -> None
+def stop(self, workflow: Workflow | str, key: str) -> None
 ```
 
-Cancels a case, however it was started, whether it is running, kept open or finished. The case ends for good: it never runs again, even if its row or a `start` names it again. Its effects not yet admitted are withdrawn. Its admitted effects, and those of the steps, iterations and unfinished children it reaches, become orphans: each one whose action declares `undo=` is undone, newest confirmed first, and the others go to the workflow's revisit handler. A child that finished as its own case is not undone, nor is an effect another case still owns. Also `mz-agents cancel`.
+Stops a case, however it was started: it ends as if its row left the cases view. For a workflow with a case relation, `key` is the row key and the row's newest stay is stopped. A case that already ended with `ctx.end` is not changed.
+
+Its effects not yet sent are withdrawn. Every effect it maintains that is not committed, its unfinished children's included, is undone, newest confirmed first, once it is confirmed. What it committed stays. The case never runs again. For a row of a case relation, a new case starts once the row leaves and comes back.
+
+Also `mz-agents stop <workflow> <key>`.
+
+```python
+client.stop("entitlement", "sub-42")
+```
 
 #### `Client.result`
 
@@ -69,7 +77,31 @@ Cancels a case, however it was started, whether it is running, kept open or fini
 def result(self, workflow: Workflow | str, case_id: str) -> CaseResult | None
 ```
 
-The case's result, or `None` while it has neither finished nor failed.
+How the case ended (see [`CaseResult`](#caseresult)), or `None` while it has neither ended with `ctx.end` nor failed. A case ends when the runtime seals it, shortly after its body returns `ctx.end(value)` and only if that run's reads still hold. For a workflow with a case relation, `case_id` is the row key, and the row's newest stay is read. `outcome` reads a live case's current outcome.
+
+#### `Client.outcome`
+
+```python
+def outcome(self, workflow: Workflow | str, key: str) -> Any
+```
+
+The case's current outcome: what its newest done run that still holds returned, or the value it ended with. `None` before a run is done. For a workflow with a case relation, `key` is the row key, and the row's newest stay is read.
+
+```python
+tier = client.outcome("loyalty_tier", "cust-1")
+```
+
+#### `Client.stays`
+
+```python
+def stays(self, workflow: Workflow | str, key: str) -> list[str]
+```
+
+The case IDs of every stay of the row `key` of a workflow's case relation, oldest first: `key`, then `key~1`, `key~2`, ... Empty for a row that never entered it.
+
+```python
+assert client.stays("low_stock", "sku-9") == ["sku-9", "sku-9~1"]
+```
 
 #### `Client.describe`
 
@@ -77,7 +109,7 @@ The case's result, or `None` while it has neither finished nor failed.
 def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription
 ```
 
-Where a case stands and what it waits for, from one consistent read of the engine. `print()` it for the text `mz-agents why` shows. Also `CaseHandle.describe`. **Raises** `ValueError` for an empty `case_id`.
+Describes a case (see [`CaseDescription`](#casedescription)), from one consistent read of the engine. `print()` it for the text `mz-agents why` shows. Also `CaseHandle.describe` and `mz-agents why <workflow> <case>`. **Raises** `ValueError` for an empty `case_id`.
 
 ### Approvals
 
@@ -87,7 +119,7 @@ Where a case stands and what it waits for, from one consistent read of the engin
 def approvals(self, queue: str | None = None) -> list[ApprovalRequest]
 ```
 
-The open approval requests, of every queue or of `queue`, in no particular order. A request leaves the list once answered, when its body stops asking for it, when its case does not stand, or when its case finishes.
+The open approval requests, of every queue or of `queue`, in no particular order. A request leaves the list once answered, when its body stops asking for it, or when its case finishes.
 
 #### `Client.respond`
 
@@ -114,7 +146,7 @@ Answers an approval request, given as an `ApprovalRequest` or its fingerprint. W
 def pause(self, *, workflow: Workflow | str | None = None, action: str = "*") -> None
 ```
 
-Holds matching effects at the gate until `resume`. `workflow=None` matches every workflow, and `action="*"` every action. Effects already sent are not affected, and bodies keep running.
+Holds matching effects at the gate until `resume`. `workflow=None` matches every workflow, and `action="*"` every action. Effects already admitted are not affected, and bodies keep running.
 
 #### `Client.resume`
 
@@ -130,55 +162,9 @@ Lifts a pause. Pass the same `workflow` and `action` as the `pause`: only an exa
 def resolve_conflict(self, action: str, key: str, effect_id: str, *, resolver: str) -> None
 ```
 
-Settles a conflict: effects of one action under one business key with different arguments, which the gate holds under `on_conflict="hold"`. `effect_id` becomes the one version of (`action`, `key`) the gate may send, and `resolver` names who chose. `key` is the business key text, as the engine's `conflicts` view shows it. Once a key has a resolution, only resolved versions of it are sent.
+Settles a conflict: effects of one action under one business key with different args, which the gate holds until a person chooses. `effect_id` becomes the one version of (`action`, `key`) the gate may admit, and `resolver` names who chose. `key` is the effect's key text, as the engine's `conflicts` view shows it. Once a key has a resolution, only resolved versions of it are admitted.
 
-It also hands the key of a `failed` effect to another version. A `failed` effect keeps its business key against every version but its reissue. `resolve_conflict` accepts a key whose holder is `failed`, also when no version of it is contended, and the version it names may then be sent. It refuses a key whose holder is `unknown`: that effect may have written, and only [`Client.decide`](#clientdecide) settles it.
-
-**Raises** `ValueError` when the key's holder is `unknown`.
-
-#### `Client.unknown_effects`
-
-```python
-def unknown_effects(self) -> list[UnknownEffect]
-```
-
-The effects that ended `unknown`, one [`UnknownEffect`](#unknowneffect) each, with the decision each has, if any. An `unknown` effect stays `unknown` after a decision, so a decided effect remains in the list with its decision. Undos that ended `unknown` are listed too.
-
-```python
-for e in client.unknown_effects():
-    if e.decision is None:
-        print(e.effect_id, e.action, e.args)
-```
-
-#### `Client.decide`
-
-```python
-def decide(
-    self,
-    effect_id: str,
-    choice: Literal["done", "reissue", "abandon"],
-    *,
-    by: str,
-    result: Any = None,
-    note: str | None = None,
-) -> None
-```
-
-Records the operator's decision for an `unknown` effect. A body awaiting the effect in the default `on_unknown="wait"` mode applies it:
-
-| `choice` | Meaning | The awaiting body |
-|---|---|---|
-| `"done"` | The write was found at the target. `result` is what the action would have returned | receives `result` |
-| `"reissue"` | Send the effect again under a new issue. Both requests may have written | receives the reissue's outcome |
-| `"abandon"` | Give the effect up | gets `EffectAbandonedError` |
-
-`by` names who decided, and `note` is free text. A decision is written once, only while the effect is `unknown`, and never changes. The check and the write are one strictly serializable transaction. Also `mz-agents decide`.
-
-**Raises** `ValueError` when the effect is not `unknown`, when it already has a decision, or when `result` is given for a choice other than `"done"`.
-
-```python
-client.decide("9f86d081884c7d65", "done", by="ann", result={"refund_id": "re_123"}, note="found at the provider")
-```
+An effect whose outcome is `unknown` is reconciled by an operator. See [Operations](../operations/index.md).
 
 ### Code versions
 
@@ -199,7 +185,7 @@ def rollout(
 ) -> RolloutPlan | None
 ```
 
-Moves the open cases of `workflow` to code version `to`, which re-runs each moved case on that version.
+Moves the open cases of `workflow` to code version `to`, which re-runs each moved case, and the steps and iterations under it, on that version.
 
 | Parameter | Meaning |
 |---|---|
@@ -211,7 +197,7 @@ Moves the open cases of `workflow` to code version `to`, which re-runs each move
 | `endpoint` | The URL, or client, of the endpoint serving `to`. A rollout that moves no case needs none |
 | `secret` | That endpoint's bearer secret |
 
-Without `plan` or `force`, it plans first and raises `RolloutRefused`, writing nothing, when the new code would undo or revisit a confirmed effect. Otherwise it writes the rollout row and returns the plan. Derived `revisit:`, `undo:` and `hold:` cases run the live version of the workflow they act for. Also `mz-agents rollout plan` and `mz-agents rollout apply`.
+Without `plan` or `force`, it plans first and raises `RolloutRefused`, writing nothing, when the new code would undo an effect already confirmed. Otherwise it writes the rollout row and returns the plan. Steps and iterations run in their case's runs, so on its version. `undo:` and `hold:` cases run the live version of the workflow they act for. Also `mz-agents rollout plan` and `mz-agents rollout apply`.
 
 ```python
 print(client.rollout("order_exception", "refunds-4", plan=True, endpoint="http://refunds-4:8765"))
@@ -234,14 +220,14 @@ class CaseHandle:
 
     def result(self, timeout: timedelta | None = None) -> CaseResult
     def send(self, name: str, payload: Any = None) -> None
-    def cancel(self) -> None
+    def stop(self) -> None
     def describe(self) -> CaseDescription
 ```
 
 A name for one case, from `Client.start`, `Client.case` or `Simulation.start`. Making one writes nothing, and a handle for a case that does not exist waits until it does.
 
-- **`result(timeout=None)`** waits until the case has a result and returns it, or raises `TimeoutError` after `timeout` of real time. `None` waits for as long as it takes. A `"failed"` result is returned as soon as the case's latest run fails, and is not final.
-- **`send`**, **`cancel`**, **`describe`** are `Client.send`, `Client.cancel` and `Client.describe` for this case.
+- **`result(timeout=None)`** waits until the case has a result and returns it, or raises `TimeoutError` after `timeout` of real time. `None` waits for as long as it takes. A `"failed"` result is returned as soon as the case's latest run fails, and is not final. Under a Simulation the timeout is not scaled, and the Simulation settles while it waits.
+- **`send`**, **`stop`**, **`describe`** are `Client.send`, `Client.stop` and `Client.describe` for this case.
 
 ## `CaseResult`
 
@@ -253,7 +239,7 @@ class CaseResult:
     error: Any = None
 ```
 
-A case's result. `"done"`: the case finished, and `output` is its return value as JSON. `"failed"`: the case's latest run raised, and `error` describes it. A failed case is not final: it runs again when anything that run read changes.
+A case's result, from `Client.result` or `Simulation.result`. `"done"`: the case ended with `ctx.end(value)`, and `output` is `value` as JSON. `"failed"`: the case's latest run raised, and `error` describes it. A failed case is not final: it runs again when anything that run read changes.
 
 ## `CaseDescription`
 
@@ -278,7 +264,7 @@ class CaseDescription:
     children: list[CaseDescription] = []
     finished_children: int = 0
 
-CaseStatus = Literal["absent", "new", "waiting", "open", "sealing", "done", "failed", "cancelled"]
+CaseStatus = Literal["absent", "new", "waiting", "live", "sealing", "done", "ended", "failed", "stopped"]
 ```
 
 Where a case stands and what it waits for. `str()` renders it as `mz-agents why` prints it.
@@ -286,21 +272,22 @@ Where a case stands and what it waits for. `str()` renders it as `mz-agents why`
 | `status` | Meaning |
 |---|---|
 | `"absent"` | No case of this ID exists, and none ever ran |
-| `"new"` | The case exists and has not run |
+| `"new"` | The case exists and has not run yet |
 | `"waiting"` | Its newest run waits, on `waiting_on` |
-| `"open"` | Its newest run returned, and the case stays reactive under `ctx.keep_open` until a deadline |
-| `"sealing"` | Its newest run returned, and the engine is about to accept it |
-| `"done"` | Finished. `output` is its result |
-| `"failed"` | Its newest run failed with `error`. It runs again when something it read changes |
-| `"cancelled"` | Cancelled. `undos` shows its confirmed effects being undone |
+| `"live"` | Its newest run returned without ending the case. `output` is its current outcome, and it re-runs when something it read changes |
+| `"sealing"` | Its newest run returned `ctx.end(value)`, and the runtime is about to seal it |
+| `"done"` | It ended with `ctx.end`. `output` is its result |
+| `"ended"` | Its row left the cases view. `undos` shows its maintained effects being undone |
+| `"failed"` | Its newest run failed with `error`. It re-runs when something it read changes |
+| `"stopped"` | It was stopped with `Client.stop`. `undos` shows its maintained effects being undone |
 
 | Field | Meaning |
 |---|---|
-| `waiting_on` | The keys the newest run waits on that are still absent. `notes` says what each one is, such as an approval, an operator's decision on an `unknown` effect, or a timer, and the step or iteration that waits |
+| `waiting_on` | The keys the newest run waits on that are still absent. A live case waits on its timers. `notes` says what each one is, such as an approval or a timer, and the step or iteration that waits |
 | `due` | Why the engine is about to run the case again, if it is |
 | `pending_requests` | The open approvals of the case, its steps and iterations, and every child under it |
-| `held_effects` | `(action, key, why)` for effects of the case and the cases under it that wait at the gate or are held by a run that waits or failed |
-| `undos` | `(action, effect_id, state)` for effects being compensated |
+| `held_effects` | `(action, key, why)` for effects of the case and the cases under it that wait: held at the gate (`why` as the engine's `held` view gives it), or admitted, not declared by a newest run that waits or failed, and held by it until that run completes |
+| `undos` | `(action, effect_id, state)` for effects an undo or `ctx.undo()` is compensating: `"waiting"` before its undo is declared, then the compensating effect's state, `"confirmed"` once undone |
 | `voided` | Steps and iterations an automatic undo voided, which run afresh when reached |
 | `children` | What under the case has not finished: each step and iteration the newest run is in, and each child case |
 | `finished_children` | The count of sealed steps and iterations and finished children |
@@ -320,7 +307,7 @@ class RunSummary:
     at: int
 ```
 
-A case's newest run: its `version` within the case (1, 2, ...), `status` (`"done"`, `"pending"` or `"failed"`), whether it asked to end the case, the code version it ran, why it ran, and `at`, the logical time it was recorded.
+A case's newest run: its `version` within the case (1, 2, ...), `status` (`"done"`, `"pending"` or `"failed"`), whether it returned `ctx.end` (`finished`), the code version it ran, why it ran, and `at`, the logical time it was recorded.
 
 ## `ApprovalRequest`
 
@@ -339,38 +326,6 @@ class ApprovalRequest:
 
 An open request for a person's decision. `case_id` is where it was asked: the case, followed by `/` and the step or iteration (`scope`) when one asked it. `name` and `queue` are those the body passed. `show` is what to show the reviewer, and `material` the part the answer binds to. `fingerprint` identifies the request: if the body changes the material, the request is replaced by one with another fingerprint, and answers to the old one are ignored.
 
-## `UnknownEffect`
-
-```python
-@dataclass(frozen=True)
-class UnknownEffect:
-    effect_id: str
-    workflow: str
-    case_id: str
-    action: str
-    key: str
-    args: Any
-    issue: int
-    error: str | None
-    at: datetime
-    decision: Literal["done", "reissue", "abandon"] | None
-    decided_by: str | None
-```
-
-An effect that ended `unknown`, from `Client.unknown_effects`.
-
-| Field | Meaning |
-|---|---|
-| `effect_id` | The effect, as `Client.decide` takes it |
-| `workflow`, `case_id` | A case that declared the effect. Effects are shared by content, so other cases may own it too |
-| `action` | The action's name |
-| `key` | The business key as JSON text, as the `conflicts` view shows it |
-| `args` | The effect's arguments as JSON |
-| `issue` | The effect's issue number |
-| `error` | The last error the action body or the runtime reported, if any |
-| `at` | When the effect became `unknown` |
-| `decision`, `decided_by` | The operator's decision and who made it, or `None` before one is made |
-
 ## `RolloutPlan`
 
 ```python
@@ -385,16 +340,15 @@ class RolloutPlan:
     effects_declared: int
     calls_reasked: int
     confirmed_effects_undone: int
-    confirmed_effects_revisited: int
     conflicts: int
     sealed_steps_kept: int
     failed: int
     cases: list[CaseDiff]
 ```
 
-The preview of moving `workflow`'s open cases to code version `to`, imported from `mz_agents.runtime.rollout`. `open_cases` counts the cases the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do on the current version. The other counts sum the per-case lists of `cases`. `str()` renders a summary. An apply refuses a plan whose `confirmed_effects_undone` or `confirmed_effects_revisited` is above zero.
+The preview of moving `workflow`'s open cases to code version `to`, imported from `mz_agents.runtime.rollout`. `open_cases` counts the cases the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do on the current version. The other counts sum the per-case lists of `cases`. `str()` renders a summary. An apply refuses a plan whose `confirmed_effects_undone` is above zero.
 
-Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `confirmed_effects_undone` (withdrawn, confirmed, with `undo=`), `confirmed_effects_revisited` (withdrawn, confirmed, without `undo=`), `calls_reasked` (tool calls, by fingerprint, the new code makes that the case has not made, each of which runs its tool), `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
+Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `confirmed_effects_undone` (withdrawn, confirmed, with `undo=`, and not committed), `calls_reasked` (tool calls, by fingerprint, the new code makes that the case has not made, each of which runs its tool), `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
 
 ## `RolloutRefused`
 
@@ -403,4 +357,4 @@ class RolloutRefused(Exception):
     plan: RolloutPlan
 ```
 
-Raised by `Client.rollout` when applying would undo or revisit confirmed work. `plan` says which. Nothing was written. Pass `force=True` to apply anyway.
+Raised by `Client.rollout` when applying would undo confirmed work. `plan` says which. Nothing was written. Pass `force=True` to apply anyway.

@@ -18,14 +18,14 @@ chat = Workflow("assistant")
 
 @chat.run
 async def converse(ctx: Ctx, inp: Customer) -> Conversation:
-    if not ctx.events("closed"):
-        ctx.keep_open(timedelta(days=30))
     turns = ctx.each("turns", ctx.events("message"), init=Conversation())
     async for it in turns:
         history = [*it.state.turns, ChatMessage(role="user", content=it.item["text"])]
         reply = await agent(ctx, inp.customer_id, history)
-        ctx.act(send_message, Message(conversation_id=ctx.key, index=it.index, text=reply))
+        ctx.commit(send_message, Message(conversation_id=ctx.case_id, index=it.index, text=reply))
         it.state = Conversation(turns=[*history, ChatMessage(role="assistant", content=reply)])
+    if ctx.events("closed"):
+        return ctx.end(turns.state)
     return turns.state
 ```
 
@@ -33,10 +33,11 @@ async def converse(ctx: Ctx, inp: Customer) -> Conversation:
 - Each iteration is an `Iteration` with `item`, `index` and `state`. `state` starts as what the previous iteration left, `init` for the first. Set `it.state` to what the next iteration should see.
 - After the loop, read the final state from the loop's `.state`.
 - The loop ends when `items` runs out. An empty `items` never enters it.
+- Each reply is committed: a message sent is a fact. The case lives until a `closed` event makes the body return `ctx.end`, or until it is stopped. `ctx.end` raises `UsageError` inside an iteration, so end after the loop.
 
 Over `ctx.events(name)`, a run reads only the events after the newest sealed iteration. A new message runs only its own turn, and a reply already sent is never re-derived when an order row changes later.
 
-An iteration is reused only while the body's input, `init` and every item up to it are unchanged. Otherwise awaiting the loop raises `StepInputChangedError`. So feed `ctx.each` append-only items, such as events. If an accepted run's items stop reaching an iteration, that iteration and every later one are dropped: their effects are withdrawn, or undone if their action declares `undo=`.
+An iteration is reused only while the body's input, `init` and every item up to it are unchanged. Otherwise awaiting the loop raises `StepInputChangedError`. So feed `ctx.each` append-only items, such as events. If an accepted run's items stop reaching an iteration, that iteration and every later one are dropped: their effects not yet sent are withdrawn, and their maintained effects are undone.
 
 ## `ctx.loop`: iterate until you stop
 

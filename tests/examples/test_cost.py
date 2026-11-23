@@ -132,7 +132,7 @@ async def place(ctx: Ctx, inp: dict) -> int:
     item = ctx.get(items, inp["item_id"])
     if inp["wait"]:
         await ctx.signal("go")
-    return item.price
+    return ctx.end(item.price)
 
 
 WAITING = 100

@@ -1,9 +1,11 @@
-"""The runtime: four subscription loops, an effect sweep and a maintenance timer.
+"""The runtime: six subscription loops, an effect sweep and a maintenance timer.
 
-    due          -> Invoker  (run a case's body)
-    open_calls   -> Caller   (answer a tool call)
-    eligible     -> Effects  (admit and execute an effect)
-    sealing      -> Sealer   (seal a case, step or iteration whose run still holds)
+    due          -> Invoker     (run a case's body)
+    open_calls   -> Caller      (answer a tool call)
+    eligible     -> Effects     (admit and execute an effect)
+    sealing      -> Sealer      (seal a case, step or iteration whose run still holds)
+    stay_changes -> StayWriter  (record a row of a case relation arriving, leaving, coming back or departing)
+    commit_due   -> CommitWriter (record a conversion, or a maintained effect whose commit time passed)
 
 The Invoker also answers, through the Caller, the new calls a run waits on, and
 runs the case again without waiting for `open_calls` and `due`.
@@ -32,6 +34,7 @@ from mz_agents.runtime.invoker import Invoker
 from mz_agents.runtime.schema import DEFAULT_RETENTION
 from mz_agents.runtime.sealer import Sealer
 from mz_agents.runtime.sqltext import statements
+from mz_agents.runtime.stays import CommitWriter, StayWriter
 from mz_agents.runtime.watch import Watcher, WorkQueue
 
 log = logging.getLogger("mz_agents.runtime")
@@ -128,6 +131,10 @@ class Runtime:
             self.db, "eligible", "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible"
         )
         sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output, input, scope FROM sealing")
+        stays = Watcher(self.db, "stay_changes", "SELECT workflow, row_key, n, event FROM stay_changes")
+        stay_writer = StayWriter(self.pool)
+        commits = Watcher(self.db, "commit_due", "SELECT effect_id, action, key FROM commit_due")
+        commit_writer = CommitWriter(self.pool, effects.keys)
         queues = [
             # One task per case, whatever reasons `due` gives for it.
             WorkQueue("invoke", due, lambda r: r[:2], invoker.handle, db=self.db, concurrency=cfg.invoke_concurrency),
@@ -149,8 +156,25 @@ class Runtime:
                 db=self.db,
                 concurrency=cfg.seal_concurrency,
             ),
+            # One task per row: its stay's events are written one at a time.
+            WorkQueue(
+                "stay",
+                stays,
+                lambda r: (r[0], r[1]),
+                stay_writer.handle,
+                db=self.db,
+                concurrency=cfg.seal_concurrency,
+            ),
+            WorkQueue(
+                "commit",
+                commits,
+                lambda r: r[0],
+                commit_writer.handle,
+                db=self.db,
+                concurrency=cfg.seal_concurrency,
+            ),
         ]
-        watchers = (due, calls, eligible, sealing)
+        watchers = (due, calls, eligible, sealing, stays, commits)
         self.queues, self.watchers = queues, watchers
         tasks = [asyncio.create_task(w.run(), name=f"watch:{w.name}") for w in watchers]
         tasks += [asyncio.create_task(q.run(), name=f"queue:{q.name}") for q in queues]

@@ -66,16 +66,38 @@ CREATE TABLE IF NOT EXISTS results (
 -- What applications and operators tell a case, stamped with logical times:
 --   start   the case exists, with `payload` as its input (SQL NULL for none)
 --   event   an event `name` with `payload`, read through `events:<wf>/<case>/<name>`
---   cancel  the case leaves `cases` for good, sealed or not, so the effects it
---           and the children only it reaches declared are orphans
+--   stop    the case ends as if its row left, unless it already ended with
+--           `ctx.end`: the effects it and the children only it reaches
+--           declared and did not commit are orphans
 -- `name` is set on events only.
 CREATE TABLE IF NOT EXISTS facts (
     workflow text,
     case_id  text,
-    kind     text,              -- start | event | cancel
+    kind     text,              -- start | event | stop
     name     text,
     payload  jsonb,
     at       mz_timestamp
+);
+
+-- The stays of the rows of case relations, one row per event, written by the
+-- runtime from `stay_changes`: `arrive` when a row enters its relation (stay
+-- n, numbered from 0 per row), `leave` when it leaves, `back` when it returns
+-- before its workflow's grace has passed, `depart` once the grace passed.
+CREATE TABLE IF NOT EXISTS stays (
+    workflow text,
+    row_key  text,
+    n        int,
+    event    text,              -- arrive | leave | back | depart
+    at       mz_timestamp
+);
+
+-- Committed effects, and nothing else makes an effect committed. The runtime
+-- writes a row when the gate admits an effect a standing run declares with
+-- `ctx.commit`, and for each `commit_due` row: a conversion, or a maintained
+-- effect whose commit time passed.
+CREATE TABLE IF NOT EXISTS commitments (
+    effect_id text,
+    at        mz_timestamp
 );
 
 -- States: admitted | released | attempting | confirmed | failed | unknown |
@@ -85,8 +107,8 @@ CREATE TABLE IF NOT EXISTS facts (
 -- `owner` is the runtime that wrote the row. A `released` row ends only the
 -- reservation of its own owner. `retired` marks the row maintenance writes for
 -- a `confirmed` or `failed` effect once every case that declared it is
--- archived: a copy of its newest row that keeps its key claimed and its outcome
--- readable, and that is never an orphan. Its earlier rows move to the archive.
+-- archived: a copy of its newest row that keeps its outcome readable, frees
+-- its key (its cases ended), and is never an orphan. Its earlier rows move to the archive.
 CREATE TABLE IF NOT EXISTS outbox (
     workflow     text,
     effect_id    text,
@@ -100,7 +122,9 @@ CREATE TABLE IF NOT EXISTS outbox (
     owner        text,
     at           mz_timestamp,
     code_version text,
-    retired      bool
+    retired      bool,
+    replaces     text,          -- first `attempting` row of an update: the effect it replaces
+    ended        jsonb          -- first `attempting` row: the ended effects of its (action, key) at admission
 );
 
 -- Seals. Scope '' is the case seal: `reserved` by the runtime's Sealer, then
@@ -214,6 +238,8 @@ CREATE TABLE IF NOT EXISTS archive_outbox (
     at           mz_timestamp,
     code_version text,
     retired      bool,
+    replaces     text,
+    ended        jsonb,
     archived_at  mz_timestamp
 );
 

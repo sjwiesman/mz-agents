@@ -200,6 +200,7 @@ version.
       "name": "order_exception",
       "cases": {"relation": "support.open_tickets", "key": "case_id",
                 "columns": ["order_id", "customer_id", "channel", "body", "opened_at"]},
+      "grace_ms": 0,
       "uses": {"actions": ["payments.refund", "email.send"], "tools": ["carrier.track"],
                "children": ["fraud_review"]}
     }
@@ -219,7 +220,9 @@ version.
       "settle_ms": 8000,
       "idempotency": {"kind": "idempotent", "ttl_ms": 86400000},
       "retry": {"max_attempts": 5, "backoff_ms": 2000},
-      "on_conflict": "hold"
+      "on_conflict": "hold",
+      "undo": "payments.reverse",
+      "update": null
     }
   ],
   "tools": [
@@ -233,17 +236,14 @@ version.
 ### 4.1 Rules
 
 - **One body.** A workflow is one body, and a case is one cell: every
-  invocation names a workflow and a case, nothing finer. A `done` run is `finished` (§5.2), except in a
-  check, handler or undo workflow, whose cases re-run for as long as they exist.
+  invocation names a workflow and a case, nothing finer. A `done` run is
+  `finished` when the body returned `ctx.end(value)` (§5.2). A check or undo
+  workflow's cases never finish: they re-run for as long as they exist.
 - **Check workflows.** For every action with a `hold_while` check, the manifest
   carries a virtual workflow named `hold:<action>`, with `check: {kind, action}`
   and no case relation. Its cases are effects (docs/sql-deltas.md D7), its input
   is `{effect_id, args}`, and its output is a bool. It may only read; any other
   ctx call fails the run.
-- **Handler workflows.** `revisit:<wf>` (with `revisit: {workflow}`) is a virtual
-  workflow whose body is `<wf>`'s revisit handler, a full body (docs/sql-deltas.md
-  D8), steps and iterations included. It sees only orphans whose action
-  declares no `undo`.
 - **Undo workflows.** For every action with an `undo`, the manifest carries a
   virtual workflow named `undo:<action>`, with `undo: {action}` and no case
   relation. Its cases are the action's confirmed orphans, keyed by effect ID
@@ -256,6 +256,13 @@ version.
 
 - `cases` is `null` for a workflow whose cases only come from parents (`ctx.child`)
   or from application code (`client.start`).
+- **Stays.** A case of a workflow with `cases` is one stay of its row: it
+  starts when the row enters the relation and ends when the row leaves. The
+  first stay's case ID is the row key, and later stays are `<key>~<n>`
+  (`stay_case_id`, `split_stay`), so a row that comes back is a new case with
+  none of the earlier stay's seals, approvals or timers. `grace_ms` (default 0,
+  allowed only with `cases`) is how long a row may be gone before its stay
+  ends: a row back within it resumes the same case.
 - `views` has one entry per relation the endpoint reads, with the union of the
   columns any of its views reads. Every workflow's case relation is among them.
   A relation has one key.
@@ -268,7 +275,13 @@ version.
   superseded.
 - An action's `undo`, when set, names the action that reverses its confirmed
   effects. It must be an action of the same manifest. `ctx.undo()` declares it
-  with `compensates` set (§7.3), from the `undoable:` key (§6.2).
+  with `compensates` set (§7.3), from the `undoable:` key (§6.2). Only an
+  action with `undo` may be maintained.
+- An action's `update`, when set, names the action that changes a confirmed,
+  maintained effect of this one to new args in place. It needs `undo`, and must
+  be an action of the same manifest. When a case maintains the same business
+  key with other args, the runtime sends `update` with the new args. Without
+  it, the runtime undoes the old args and does the new ones.
 - Actions and tools are global by name. Two endpoints that declare the same action
   must declare it identically (except `args_schema` descriptions). The runtime
   refuses a manifest that disagrees with the deployed declaration. *Not
@@ -300,11 +313,10 @@ misrouting.
 | Case | Version |
 |---|---|
 | A case of a workflow with a rollout row | `canary` for `canary_percent` of cases by `crc32(case_id) % 100`, else `live`. With `drain`, a case that has run keeps the version of its newest run |
-| A `revisit:<wf>` case | The `live` version of `<wf>` |
 | An `undo:<action>` or `hold:<action>` case | The `live` version of the workflow whose case declared the effect, the first by name when several did |
 
 Steps and iterations run in their case, on its version. Canary and drain apply
-to the cases of user workflows only. A `revisit:`, `undo:` or `hold:` case
+to the cases of user workflows only. An `undo:` or `hold:` case
 whose assigned version does not serve it, or that has no assignment, runs on the
 first endpoint that serves it, since it acts on effects any version may have
 declared. Any other case with no assignment runs on the one endpoint serving its
@@ -398,20 +410,27 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 |---|---|---|
 | `needs` | The body touched keys missing from the snapshot. Only `missing` is set. | Nothing. It fetches `missing` at the same `read_at` and sends round + 1. |
 | `pending` | The body reached an `await` whose key is absent (a result, timer, outcome or child result), or a wait whose row does not satisfy it yet. `suspended_on` names those keys. | A `runs` row with `status = 'pending'` and its `suspended_on`, plus its intents and requests. |
-| `done` | The body returned. `output` holds the return value. | A `runs` row with `status = 'done'`. |
+| `done` | The body returned. `output` holds the return value, the case's current outcome, or with `finished` the value of `ctx.end`. | A `runs` row with `status = 'done'`. |
 | `failed` | User code raised. `error` is set. | A `runs` row with `status = 'failed'`. Only its reads count, so it re-runs when an input changes (Notion `live_intents`). |
 
-`finished: true` may accompany `done` only, and does on every `done` run of a
-workflow that is not a check or handler: returning ends the case. It asks the
-runtime to seal the case. The runtime seals it with the run's `output` once a
-recheck, after the run is recorded, finds the run still valid: the latest run of
-its case, with every read still current. A run whose read changed before the seal
-does not finish the case, and the body re-runs. A sealed case no longer runs and
-its reads stop counting. A case seal is permanent: the case keeps its result and
-its effects even when its case row or start is removed. A step or iteration that
-ended in a run is listed in `scopes_done` and sealed the same way under its scope
-(§5.5). An operator cancel (a `cancel` fact) ends a case whether it is sealed or
-not.
+`finished: true` may accompany `done` only, and means the body returned
+`ctx.end(value)`. A `done` run without it returned a plain value: the case
+stays live, `output` is its current outcome, and the body re-runs when
+something it read changes. `finished` asks the runtime to seal the case. The
+runtime seals it with the run's `output` once a recheck, after the run is
+recorded, finds the run still valid: the latest run of its case, with every
+read still current. A run whose read changed before the seal does not end the
+case, and the body re-runs. A sealed case no longer runs and its reads stop
+counting. Every effect the finishing run declares with `mode: "maintain"`
+becomes committed, and those it does not declare are undone as usual. A case
+seal is permanent: the case keeps its result and its committed effects even
+when its case row or start is removed. A step or iteration that ended in a run
+is listed in `scopes_done` and sealed the same way under its scope (§5.5).
+
+A case also ends when its row leaves the case relation (after `grace_ms`) or
+when a `stop` fact (`Client.stop`) names it. Either way its maintained effects
+that are not committed are undone, its commits not yet sent are withdrawn, and
+its children end the same way. A `stop` fact leaves a sealed case unchanged.
 
 | Field | Contents |
 |---|---|
@@ -419,10 +438,11 @@ not.
 | `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). `scope` is set on a key read only inside a step or iteration: the innermost scope that contains every read of it (§5.5). There are no values (Principle 2). |
 | `calls` | Tool calls whose result is still absent: `{fingerprint, kind, request}` with `kind` `"tool"` (§7.1), and `scope` for one a step or iteration makes. An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2), with `scope` for one a step or iteration asks. They become `requests` rows of kind `person`, `{case, scope, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
-| `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates, scope}` (§7.3). `scope` is set as on reads. The emission replaces the previous run's, so an admitted effect a re-run stops declaring becomes an orphan, unless a step or iteration the case still reaches declared it (§5.5). The runtime computes `ready_at` (§8.1). |
+| `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, value, compensates, scope, mode, commit_after_ms, commit_at_ms}` (§7.3). `scope` is set as on reads. The emission replaces the previous run's, so an admitted, maintained effect a re-run stops declaring becomes an orphan, unless a step or iteration the case still reaches declared it (§5.5). A committed effect that was sent is never an orphan. The runtime computes `ready_at` (§8.1). |
 | `children` | `{workflow, case_id, input, retain_ms, scope}` (§7.4). `retain_ms` is set for a child declared with `retain=`. |
 | `scopes_done` | (`pending` and `done`) `{scope, output, input}` for each step or iteration that ended in this run: what it returned, and the input its seal is checked against (§5.5). |
-| `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. |
+| `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. With `finished`, the value passed to `ctx.end`. |
+| `finished` | (`done` only) True when the body returned `ctx.end(value)`. |
 | `error` | `{type, message, traceback}` for `failed`. |
 | `logs` | `ctx.log` entries. They are recorded only with a recorded run, so a `needs` round logs nothing and each emission logs once. |
 | `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `events:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.get` or `ctx.until`. A `row:` key of `ctx.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
@@ -586,13 +606,13 @@ live runs read with the inverse replacements.
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed, or its retained result expired (§7.4) | `ctx.child` |
 | `sealed:<wf>/<case>/<scope>` | `{"status": "done" \| "voided", "output": <json>, "input": <json>}`: the output and input of the scope's seal (§5.5). `voided` once an automatic undo voided it | Scope not sealed | `ctx.step`, `ctx.each`, `ctx.first` |
 | `checkpoint:<wf>/<case>/<loop>` | `{"status": "done" \| "voided", "index": <int>, "output": <json>, "input": <json>}`: the seal of the newest sealed iteration of `<loop>`, an iteration's scope without its index (`loop:<name>`, `each:<name>`, generation suffix included). `voided` once an automatic undo voided any iteration of the loop | No iteration sealed | `ctx.loop`, `ctx.each` over `ctx.events` |
-| `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.keep_open`, `ctx.until(timeout=)` |
-| `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.act(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
-| `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.act` |
+| `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.until(timeout=)` |
+| `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.maintain(timeout=)`, `await ctx.commit(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
+| `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.maintain`, `await ctx.commit`. Both also read it to pick the issue of a maintained effect's ID, and `ctx.commit` to find a confirmed maintained effect it converts (§7.3) |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `events_since:<wf>/<case>/<name>/<n>` | The payloads of `events:<wf>/<case>/<name>` after the first `n`, oldest first. `current` holds the keys live runs read, and the runtime slices any other from the `events:` key | Fewer than `n + 1` events | `ctx.each` over `ctx.events` |
 | `version:<wf>/<case>` | The assigned code version (§4.3) | No rollout row assigns the case | runtime only |
-| `undoable:<wf>/<case>` | Array of `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case, those of the steps and iterations it still reaches included. Compensating effects are not listed | No such effect | `ctx.undo` |
+| `undoable:<wf>/<case>` | Array of `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case, those of the steps and iterations it still reaches included. Compensating and committed effects are not listed | No such effect | `ctx.undo` |
 
 **Body input.** The SDK derives the body's input reads from its manifest, so the
 request carries no separate input field:
@@ -622,17 +642,12 @@ model holding exactly those fields.
 - `ctx.sleep_until(t)` uses `t` and ignores `timers`. A run that records a
   different `t` replaces the timer seal, so the deadline moves with the data.
 
-`ctx.keep_open(duration, name=n)` reads `after:<wf>/<case>/keep_open:<n>` the
-same way, and `ctx.keep_open(until=t)` like `sleep_until`. While that key is
-absent, a `done` response has `finished = false`, so the case stays live. The
-first `done` response after it fires has `finished = true`.
-
 `ctx.until(view, id, predicate, timeout=, name=n)` reads the row, and only when
 the predicate does not hold, `after:<wf>/<case>/until:<n>`. `n` defaults to
 `<relation>:<id>`.
 
-`ctx.approval(..., timeout=)`, `await ctx.act(..., timeout=)`, `await
-ctx.child(..., timeout=)`, `await ctx.tool(..., timeout=)` and `await
+`ctx.approval(..., timeout=)`, `await ctx.maintain(..., timeout=)`, `await
+ctx.commit(..., timeout=)`, `await ctx.child(..., timeout=)`, `await ctx.tool(..., timeout=)` and `await
 ctx.signal(..., timeout=)` work the same way. They read **only**
 `race:<wf>/<case>/<name>`, with `ref` set to the awaited key, and take
 `fire_at` from `timers` or from `read_at + timeout`. They do not read the awaited
@@ -689,8 +704,8 @@ fingerprint = H("approval", {"workflow": wf, "case": case_id, "name": name,
 `show` and `queue` are stored on the run and are not part of the identity. A
 re-run that only rewords `show` keeps the same fingerprint, so an answer already
 given still counts. A re-run that changes a material field gets a new fingerprint
-and re-opens the request. This replaces the Notion rule that "a later call with
-the same name voids earlier answers" (SQL change S4).
+and re-opens the request. A later call with the same name does not void
+earlier answers.
 
 The answer value at `result:<fp>` is
 `{"result": {"outcome": "approved"|"rejected"|"edited", "note": str|null,
@@ -702,14 +717,41 @@ The answer value at `result:<fp>` is
 key       = JCS([args[f] for f in action.key])        -- the business key, as text
 key       = JCS([args[f] for f in action.key] + [compensates])   -- a compensating effect's key
 effect_id = H("effect", {"action": action, "key": key, "args": args, "issue": issue})
+                                                       -- a maintained or compensating effect
+effect_id = H("commit", {"action": action, "key": key, "workflow": wf, "case": case_id})
+                                                       -- a committed effect (commit_effect_id)
 idempotency_key = effect_id
 ```
 
-- An effect ID is **not** scoped to a case. Two cases that emit equal arguments
-  under one key emit the same effect (one refund, two emitters). Unequal arguments
-  under one key are two versions, and the gate sees a conflict.
+- `mode` is `"maintain"` (the default) or `"commit"`. A maintained effect
+  (`ctx.maintain`) holds while the case declares it: once an accepted run stops
+  declaring it, it is withdrawn before it is sent and undone after. A committed
+  effect (`ctx.commit`) is sent once per case and business key, and is a fact
+  once sent. Compensating effects are committed.
+- `commit_after_ms` and `commit_at_ms` go with `mode: "maintain"` only, and
+  exclude each other. The runtime commits the effect `commit_after_ms` after it
+  confirmed, or at `commit_at_ms`, epoch milliseconds. Until then it is
+  maintained.
+- A maintained effect's ID is **not** scoped to a case. Two cases that emit
+  equal arguments under one key emit the same effect (one refund, two
+  emitters). Unequal arguments under one key are two versions, and the gate
+  sees a conflict, unless one case maintains both in turn and the action has
+  `update` (§4.1).
+- A committed effect's ID is scoped to the case and does not depend on `args`.
+  A later run of the case that commits the same key with other args declares
+  the same effect. Once it was sent, nothing is sent again, and the engine
+  lists the declaration in its `notices` view. A new stay of
+  the row (§4.1) is another case, so it commits afresh.
+- **Conversion.** When a run commits args the case maintains under the same
+  key, in this run or confirmed by an earlier one, the SDK keeps the maintained
+  effect's ID and issue and declares it with `mode: "commit"`. The effect is
+  committed without being sent again.
 - `issue` is 0, unless the body re-issues a failed or compensated effect
-  (`ctx.act(..., reissue=e)`), which declares issue `e.issue + 1`.
+  (`ctx.maintain(..., reissue=e)`), which declares issue `e.issue + 1`. In the
+  body, a maintained effect whose outcome at issue `i` is `compensated` by an
+  automatic undo is declared at issue `i + 1`, so declaring it again does it
+  again. One the case compensated with `ctx.undo()` keeps its issue, and
+  awaiting it raises `EffectUndoneError`.
 - `compensates`, when set, is the effect ID this effect undoes. It is the last
   element of the key, so it is part of the identity: each target gets its own
   undo, with its own key and ID, even when the undo's args are equal. When the
@@ -883,16 +925,18 @@ appears.
    the queue. Its decide call was a ledger hit. The body calls the tool that writes
    the email text: `pending` with that call.
 8. **The text lands.** The body calls
-   `ctx.act(send_email, {case_id: "case-3", purpose: "resolution", …})` and
+   `ctx.commit(send_email, {case_id: "case-3", purpose: "resolution", …})` and
    `await`s it. Response: `pending` with
-   `effects = [{effect_id: e51, action: "email.send", key: "[\"case-3\",\"resolution\"]", …}]`
+   `effects = [{effect_id: e51, action: "email.send", key: "[\"case-3\",\"resolution\"]", mode: "commit", …}]`,
+   where `e51` is `commit_effect_id` of the action, key, workflow and case,
    and a read of `outcome:e51`. The runtime sets `ready_at = read_at + 2 s`.
 9. **The gate.** After the settle window, `e51` is in `eligible`. The runtime
    admits it and writes `attempting`, then `POST /act` returns `ok` and it writes
    `confirmed` with the body's result. `outcome:e51 = {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": null}`
    rolls the run back, and the body re-runs.
-10. **The body returns** the remedy. Response: `done`, `finished: true`. The
-    runtime rechecks the run and seals the case, which is then finished.
+10. **The body returns** `ctx.end(remedy)`. Response: `done`, `finished: true`,
+    with the remedy as `output`. The runtime rechecks the run and seals the
+    case, which has then ended.
 
 Fixtures for this trace live in `tests/protocol/blender/`, built by
 `tests/protocol/fixtures.py`. Where an invocation took several rounds, a fixture
@@ -913,7 +957,7 @@ These go into `docs/sql-deltas.md`.
 | S5 | Every generated ID component goes through the escaping expression, and single-row views use the ID `_` | §6.1 |
 | S6 | Timer, deadline and race keys are `<wf>/<case>/<name>`, one per case | §6.3 |
 | S7 | The runtime computes `intents.ready_at` with carry-forward. The SQL doesn't change, but `versions.min(ready_at)` now measures continuous emission. | §8.1 |
-| S8 | A child result comes from the case seal, the output of the run that returned | §5.2 |
+| S8 | A child result comes from the case seal, the output of the run that returned `ctx.end` | §5.2 |
 
 ## Open questions
 

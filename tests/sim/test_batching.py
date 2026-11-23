@@ -30,7 +30,7 @@ fan = Workflow("batch_fan")
 
 @fan.run
 async def run_fan(ctx: Ctx, inp: dict) -> int:
-    return await ctx.tool(work, inp["n"]) * 2
+    return ctx.end(await ctx.tool(work, inp["n"]) * 2)
 
 
 class Peak:

@@ -7,6 +7,7 @@ Each page is one iteration of `ctx.loop`: a tool call, folded into the running
 totals the iteration leaves as its state. A sealed iteration is a checkpoint,
 so a run for page 150 starts from the totals of page 149 instead of replaying
 the pages before it, and a crash on page 150 fetches no earlier page again.
+The statement mail is committed, and returning `ctx.end` ends the case.
 """
 
 from __future__ import annotations
@@ -68,7 +69,7 @@ async def build(ctx: Ctx, req: StatementRequest) -> Statement:
             it.stop()
     done = pages.state
     lines = "\n".join(f"{currency}: {cents / 100:.2f}" for currency, cents in sorted(done.totals_cents.items()))
-    ctx.act(
+    ctx.commit(
         send_mail,
         Email(
             ref=ctx.key,
@@ -78,4 +79,4 @@ async def build(ctx: Ctx, req: StatementRequest) -> Statement:
             body=lines,
         ),
     )
-    return Statement(pages=done.pages, totals_cents=done.totals_cents)
+    return ctx.end(Statement(pages=done.pages, totals_cents=done.totals_cents))

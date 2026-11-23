@@ -50,19 +50,19 @@ DELETE FROM logs WHERE (workflow, case_id) IN (
 DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
     SELECT workflow, case_id FROM finished WHERE at < now() - /*@RETENTION@*/);
 
--- Archiving. A case is archived once it sealed over the retention period ago,
--- or its retained result expired, and is settled: every effect it owns has its
--- key claimed or was compensated, none it declared is reserved, in flight or
+-- Archiving. A case is archived once it ended over the retention period ago
+-- (it sealed with `ctx.end`, or its newest run is that old and it no longer
+-- exists: its row left, or it was stopped), or its retained result expired,
+-- and is settled: every effect it owns has its
+-- key claimed, stays as an ended case's, or was compensated, none it declared is reserved, in flight or
 -- unknown, or still counts against a budget window, no orphan it declared
--- awaits its undo or its workflow's revisit handler, and every child it
--- declares is finished. Its runs, intents
+-- awaits its undo, and every child it declares is finished. Its runs, intents
 -- and seals move to the archive, and its `start` facts are deleted, so its ID
--- is free again. A `cancel` fact stays, so a cancelled case never comes back.
+-- is free again. A `stop` fact stays, so a stopped case never comes back.
 --
 -- `named`: a source other than its seal still names the case. A row of its
 -- case relation, a declaration as a child of a case not archived, a live read
--- of its `result:case:` key, or the effect a `hold:` or `undo:` case or the
--- orphans a revisit handler's case is about. Its case seal then stays, so it
+-- of its `result:case:` key, or the effect a `hold:` or `undo:` case is about. Its case seal then stays, so it
 -- stays finished with its result, and moves once nothing names it. A case
 -- whose retained result expired is never named: its seal moves, so the next
 -- parent that declares it runs it afresh.
@@ -80,17 +80,20 @@ SELECT f.workflow, f.case_id,
        OR EXISTS (SELECT FROM live_intents i
                   WHERE i.kind = 'read' AND i.key = 'result:case:' || ESC(f.workflow) || '/' || ESC(f.case_id))
        OR (f.workflow LIKE 'hold:%' AND EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = f.case_id))
-       OR (f.workflow LIKE 'undo:%' AND EXISTS (SELECT FROM orphans s WHERE s.effect_id = f.case_id))
-       OR EXISTS (SELECT FROM revisit_handlers h
-                  JOIN effect_declarers x ON x.workflow = h.workflow
-                  JOIN orphans s ON s.effect_id = x.effect_id
-                  WHERE h.handler = f.workflow AND x.case_id = f.case_id))
-FROM finished f
+       OR (f.workflow LIKE 'undo:%' AND EXISTS (SELECT FROM orphans s WHERE s.effect_id = f.case_id)))
+FROM (SELECT workflow, case_id, at, expires_at FROM finished
+      UNION ALL
+      SELECT r.workflow, r.case_id, max(r.at), NULL::mz_timestamp
+      FROM runs r
+      WHERE NOT EXISTS (SELECT FROM cases c WHERE c.workflow = r.workflow AND c.case_id = r.case_id)
+        AND NOT EXISTS (SELECT FROM finished g WHERE g.workflow = r.workflow AND g.case_id = r.case_id)
+      GROUP BY r.workflow, r.case_id) f
 WHERE (f.at < now() - /*@RETENTION@*/ OR f.expires_at <= now())
   AND NOT EXISTS (
       SELECT FROM owned o
       WHERE o.workflow = f.workflow AND o.case_id = f.case_id AND o.kind = 'effect'
         AND NOT EXISTS (SELECT FROM claims k WHERE k.action = o.val ->> 'action' AND k.key = o.val ->> 'key')
+        AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = o.ref)
         AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = o.ref AND s.state = 'compensated'))
   AND NOT EXISTS (
       SELECT FROM effect_declarers x
@@ -107,11 +110,7 @@ WHERE (f.at < now() - /*@RETENTION@*/ OR f.expires_at <= now())
       SELECT FROM effect_declarers x
       JOIN orphans s ON s.effect_id = x.effect_id
       WHERE x.workflow = f.workflow AND x.case_id = f.case_id
-        AND (EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action)
-             OR EXISTS (SELECT FROM revisit_handlers h
-                        WHERE h.workflow = f.workflow
-                          AND NOT EXISTS (SELECT FROM finished g
-                                          WHERE g.workflow = h.handler AND g.case_id = f.case_id))))
+        AND EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action))
   AND NOT EXISTS (
       SELECT FROM owned o
       WHERE o.workflow = f.workflow AND o.case_id = f.case_id AND o.kind = 'child'
@@ -169,16 +168,26 @@ WHERE s.state = 'released'
                   WHERE x.effect_id = s.effect_id)
 GROUP BY s.effect_id, s.state;
 
+-- A compensated effect whose admission recorded ended effects that still have
+-- outbox rows stays, so those effects never hold their key again.
+DELETE FROM archiving_effects a
+WHERE a.state = 'compensated'
+  AND EXISTS (SELECT FROM outbox o
+              JOIN outbox n ON n.effect_id IN (SELECT jsonb_array_elements_text(o.ended))
+              WHERE o.effect_id = a.effect_id AND o.ended IS NOT NULL);
+
 -- Claim compaction, first for the effects that keep their key: a `confirmed`
 -- or `failed` effect gets one `retired` row, a copy of its newest row stamped
--- just after it, before its declarations leave, so it is never an orphan. Its
--- earlier rows move.
+-- just after it, before its declarations leave, so it is never an orphan. It
+-- keeps the ended effects its admission recorded. Its earlier rows move.
 INSERT INTO outbox (workflow, effect_id, action, key, args, state, error, result, compensates, owner, at,
-                    code_version, retired)
+                    code_version, retired, ended)
 SELECT s.workflow, s.effect_id, s.action, s.key, s.args, s.state, s.error, s.result, s.compensates, s.owner,
-       (a.upto::text::bigint + 1)::text::mz_timestamp, s.code_version, true
+       (a.upto::text::bigint + 1)::text::mz_timestamp, s.code_version, true, e.ended
 FROM effect_state s
 JOIN archiving_effects a ON a.effect_id = s.effect_id
+LEFT JOIN (SELECT DISTINCT ON (effect_id) effect_id, ended FROM outbox
+           WHERE ended IS NOT NULL ORDER BY effect_id, at) e ON e.effect_id = s.effect_id
 WHERE a.state IN ('confirmed', 'failed');
 
 INSERT INTO archive_outbox

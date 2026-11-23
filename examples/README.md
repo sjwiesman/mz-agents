@@ -23,7 +23,7 @@ Set `MZ_URL` to use another Materialize. The default is
 |---|---|
 | `refunds` | The support agent from the design: one body with two steps (`triage`, `choose`), a carrier tool called in parallel with a model tool, an approval withdrawn by a chargeback, a fraud-review child shared by one customer's tickets with best-of-three votes told apart by an extra tool argument, reships. |
 | `rebooking` | A long-running decision under a moving world: a slipped sailing, space taken mid-approval, re-deciding with fewer options, rebooking, and a recovered ETA that withdraws everything. |
-| `assistant` | An agent loop: a chat assistant whose user messages are events, one `ctx.each` iteration per message. An iteration is fixed once it ends, so each message costs only its own model turns, and each reply is sent once. The conversation stays open until the user says goodbye. |
+| `assistant` | An agent loop: a chat assistant whose user messages are events, one `ctx.each` iteration per message. An iteration is fixed once it ends, so each message costs only its own model turns, and each reply is sent once. The conversation stays live until the user says goodbye. |
 
 To run an example as real processes instead (the endpoint and the runtime as two
 processes talking HTTP), create its tables, serve it, and run the runtime:
@@ -137,8 +137,7 @@ order_exception/case-7: waiting, run 2 on refunds-1 (read result:case:order_exce
 ```
 
 It also shows effects held at the gate or held by a run that waits, the undos
-running for a cancelled case, a case kept open by `ctx.keep_open` and the timer
-that ends it, and steps an undo voided. `CaseHandle.describe()` returns the same
+running for a stopped case, and steps an undo voided. `CaseHandle.describe()` returns the same
 as a `CaseDescription`.
 
 ## Exporting an audit trail

@@ -7,13 +7,14 @@ tables). Deploy drops and recreates every view, so the views hold no state. The
 views and the maintenance are templates, with these generated parts:
 
     /*@WORKFLOWS@*/         (workflow): every workflow the manifests declare
-    /*@CASE_ARMS@*/         one `cases` arm per workflow whose cases come from a relation
+    /*@CASE_ROWS@*/         (workflow, row_key) for every row of every case relation
+    /*@GRACES@*/            (workflow, grace_ms) for every workflow whose cases come from a relation
     /*@CHECK_ARMS@*/        `cases` arms for hold check workflows
     /*@CHECKED_ACTIONS@*/   (action, kind) for every action with a check
-    /*@REVISIT_HANDLERS@*/  (workflow, handler) for every workflow with a revisit handler
     /*@BUDGETS@*/           (action, rate_count, rate_ms, value_limit, value_ms)
     /*@FIRST_ACTIONS@*/     (action) for every action with on_conflict "first"
     /*@UNDO_ACTIONS@*/      (action, undo) for every action that declares an undo
+    /*@UPDATE_ACTIONS@*/    (action, update) for every action that declares an update
     /*@WORLD_ROWS@*/        one `world_rows` arm per (relation, column) any workflow may read
     /*@WORLD_ARMS@*/        the same arms in `world`, each over the rows of its relation some live run reads
     /*@CASE_RELATIONS@*/    (maintenance) (workflow, case_id) for every row of a case relation
@@ -115,19 +116,23 @@ class EngineSchema:
             return "SELECT NULL::text AS workflow WHERE false"
         return "SELECT * FROM (VALUES\n    " + ",\n    ".join(rows) + "\n) AS t(workflow)"
 
-    def _case_arms(self) -> str:
-        arms = []
-        for wf in self._sorted_workflows():
-            if wf.cases is None:
-                continue
-            key = ident(wf.cases.key)
-            arms.append(
-                f"        SELECT {lit(wf.name)}, ({key})::text, NULL::jsonb, NULL::text, NULL::text, false\n"
-                f"        FROM {relation(wf.cases.relation)}\n"
-                f"        WHERE {key} IS NOT NULL\n"
-                f"        UNION"
-            )
-        return "\n".join(arms)
+    def _case_rows(self) -> str:
+        arms = [
+            f"SELECT {lit(wf.name)}::text AS workflow, ({ident(wf.cases.key)})::text AS row_key\n"
+            f"FROM {relation(wf.cases.relation)}\n"
+            f"WHERE {ident(wf.cases.key)} IS NOT NULL"
+            for wf in self._sorted_workflows()
+            if wf.cases is not None
+        ]
+        if not arms:
+            return "SELECT NULL::text AS workflow, NULL::text AS row_key WHERE false"
+        return "\nUNION ALL\n".join(arms)
+
+    def _graces(self) -> str:
+        rows = [f"({lit(wf.name)}::text, {wf.grace_ms}::bigint)" for wf in self._sorted_workflows() if wf.cases]
+        if not rows:
+            return "SELECT NULL::text AS workflow, NULL::bigint AS grace_ms WHERE false"
+        return "SELECT * FROM (VALUES " + ", ".join(rows) + ") AS t(workflow, grace_ms)"
 
     def _checks(self, kind: str) -> list[str]:
         return sorted(w.check.action for w in self.workflows.values() if w.check and w.check.kind == kind)
@@ -143,10 +148,6 @@ class EngineSchema:
             return f"SELECT NULL::text AS {cols[0]}, NULL::text AS {cols[1]} WHERE false"
         rows = ", ".join(f"({lit(a)}::text, {lit(b)}::text)" for a, b in sorted(pairs))
         return f"SELECT * FROM (VALUES {rows}) AS t({cols[0]}, {cols[1]})"
-
-    def _revisit_handlers(self) -> str:
-        handlers = {w.revisit.workflow: w.name for w in self.workflows.values() if w.revisit}
-        return self._pairs("revisit", ("workflow", "handler"), list(handlers.items()))
 
     def _budgets(self) -> str:
         actions: dict = {}
@@ -186,6 +187,13 @@ class EngineSchema:
             for a in m.actions:
                 undo[a.name] = a.undo
         return self._pairs("undo", ("action", "undo"), [(a, u) for a, u in undo.items() if u is not None])
+
+    def _update_actions(self) -> str:
+        update: dict[str, str | None] = {}
+        for m in self.manifests:
+            for a in m.actions:
+                update[a.name] = a.update
+        return self._pairs("update", ("action", "update"), [(a, u) for a, u in update.items() if u is not None])
 
     def _check_arms(self) -> str:
         """Cases of hold check workflows, keyed by effect ID with input {effect_id, args}: an effect a live
@@ -272,13 +280,14 @@ class EngineSchema:
         sql = _views_template()
         for marker, text in (
             ("WORKFLOWS", self._workflows()),
-            ("CASE_ARMS", self._case_arms()),
+            ("CASE_ROWS", self._case_rows()),
+            ("GRACES", self._graces()),
             ("CHECK_ARMS", self._check_arms()),
             ("CHECKED_ACTIONS", self._checked_actions()),
-            ("REVISIT_HANDLERS", self._revisit_handlers()),
             ("BUDGETS", self._budgets()),
             ("FIRST_ACTIONS", self._first_actions()),
             ("UNDO_ACTIONS", self._undo_actions()),
+            ("UPDATE_ACTIONS", self._update_actions()),
             ("WORLD_ROWS", self._world_rows()),
             ("WORLD_ARMS", self._world_arms()),
         ):

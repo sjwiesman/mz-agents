@@ -1,13 +1,13 @@
 """S10. Expedited shipping for as long as the customer is gold.
 
-A case per customer, started from code, kept open for the membership year.
-The body reads `customers.tier`. A gold customer's run declares the grant. A
+A case per customer, started from code. The body reads `customers.tier`, and
+the perk is a picture of it, so a gold customer's run maintains the grant. A
 run that returns without it withdraws it: a grant not yet sent is dropped, and
 a confirmed one is revoked by the undo the action declares.
 
-A revoked grant never runs again under its ID, so a customer who returns to
-gold needs `reissue=`. The body re-runs from the top, so it walks every earlier
-gold period before it reaches the current one.
+A customer who returns to gold maintains the grant again, and the engine
+grants it again under the effect's next issue. The case stays live for as long
+as the customer is a member: `client.stop` ends it and revokes the grant.
 """
 
 from __future__ import annotations
@@ -19,9 +19,7 @@ from pydantic import BaseModel
 
 from comparisons.common.services import perks
 from comparisons.mz_agents.s1_refund import DAY
-from mz_agents.sdk import Ctx, EffectUndoneError, Idempotent, Retry, Workflow, action, view
-
-MEMBERSHIP = timedelta(days=365)
+from mz_agents.sdk import Ctx, Idempotent, Retry, Workflow, action, view
 
 
 class Customer(BaseModel):
@@ -57,14 +55,7 @@ wf = Workflow("s10_gold_perk")
 
 @wf.run
 async def track(ctx: Ctx, customer_id: str) -> str:
-    ctx.keep_open(MEMBERSHIP)
     if ctx.get(customers, customer_id).tier != "gold":
         return "standard"
-    perk = Perk(customer_id=customer_id)
-    granted = ctx.act(grant, perk)
-    while True:
-        try:
-            await granted
-            return "gold"
-        except EffectUndoneError as revoked:  # An earlier gold period ended. This one is a new issue.
-            granted = ctx.act(grant, perk, reissue=revoked)
+    await ctx.maintain(grant, Perk(customer_id=customer_id))
+    return "gold"

@@ -5,24 +5,17 @@ merged relations it reads.
 
 A check (`@action.hold_while`) runs as a workflow named `hold:<action>` whose
 cases are effects. The undo of an action (`undo=`) runs as `undo:<action>`,
-whose cases are orphaned effects. A revisit handler (`@wf.revisit`) runs as
-`revisit:<wf>`. Each has a body wrapping the user's function.
+whose cases are orphaned effects. Each has a body wrapping the user's function.
 """
 
 from __future__ import annotations
 
 import inspect
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
-from mz_agents.protocol.models import CheckDecl, RevisitDecl, UndoDecl, ViewDecl
-from mz_agents.sdk.declarations import (
-    Action,
-    AdmittedEffect,
-    Revisit,
-    View,
-    Workflow,
-)
+from mz_agents.protocol.models import CheckDecl, UndoDecl, ViewDecl
+from mz_agents.sdk.declarations import Action, View, Workflow
 from mz_agents.sdk.errors import UsageError
 
 
@@ -93,37 +86,10 @@ def undo_workflows(actions: Sequence[Action[Any, Any]]) -> list[Workflow]:
         def body(a: Action[Any, Any]) -> Any:
             async def undo(ctx: Any, inp: Any) -> None:
                 assert a.undo is not None
-                await ctx.act(a.undo, a.undo_of(inp["args"], inp["result"]), compensates=inp["effect_id"])
+                await ctx._declare(a.undo, a.undo_of(inp["args"], inp["result"]), compensates=inp["effect_id"])
 
             return undo
 
         wf.run(body(a))
         out.append(wf)
     return out
-
-
-def handler_workflows(wf: Workflow, actions: Mapping[str, Action[Any, Any]]) -> list[Workflow]:
-    """The virtual workflow `revisit:<wf>` for `wf`'s revisit handler. It may
-    start `wf`'s children. `actions` are the served actions, by name, for
-    decoding effect args."""
-    fn = wf._revisit
-    if fn is None:
-        return []
-
-    def admitted(e: Any) -> AdmittedEffect[Any]:
-        a = actions.get(e["action"])
-        return AdmittedEffect(
-            effect_id=e["effect_id"],
-            action=e["action"],
-            state=e["state"],
-            args=e["args"] if a is None else a.decode_args(e["args"]),
-        )
-
-    h = Workflow(f"revisit:{wf.name}", children=wf._children)
-    h._revisit_of = RevisitDecl(workflow=wf.name)
-
-    @h.run
-    async def handle(ctx: Any, inp: Any) -> Any:
-        return await _maybe_await(fn(ctx, Revisit(effects=[admitted(e) for e in inp["effects"]])))
-
-    return [h]

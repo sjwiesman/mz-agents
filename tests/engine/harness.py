@@ -100,7 +100,8 @@ class Engine:
 
         reads:   key -> value seen, ABSENT for a key with no value.
         timed:   key -> (fire_at, ref[, value seen]) for after: and race: reads; default absent.
-        effects: {effect_id, action, key, args, ready_at[, scope]}
+        effects: {effect_id, action, key, args, ready_at[, scope, mode, commit_at_ms, commit_after_ms,
+                 compensates]}
         children:{workflow, case_id, input[, scope]}
         scopes:  read key -> the step or iteration it was read in.
         scopes_done: {scope, output, input} for each step or iteration that ended in the run.
@@ -137,6 +138,7 @@ class Engine:
                 rows.append(("read", key, seen[0] if seen else ABSENT, ref, str(fire_at), None, tags.get(key)))
             for e in effects or []:
                 val = {"action": e["action"], "key": e["key"], "args": e["args"]}
+                val |= {k: e[k] for k in ("mode", "commit_at_ms", "commit_after_ms", "compensates") if k in e}
                 rows.append(
                     (
                         "effect",
@@ -251,8 +253,8 @@ _SMS = {
 
 
 def manifest(extra: bool = False) -> Manifest:
-    """The blender fixture manifest plus a child-only workflow, a code-started workflow with a revisit
-    handler, and a budgeted action. `extra` adds a column and a workflow."""
+    """The blender fixture manifest plus a child-only workflow, a code-started workflow, and a budgeted
+    action. `extra` adds a column and a workflow."""
     doc = json.loads((FIXTURES / "00-manifest.json").read_text())["response"]
     doc["actions"].append(_SMS)
     wf = doc["workflows"][0]
@@ -261,7 +263,6 @@ def manifest(extra: bool = False) -> Manifest:
     doc["workflows"] += [
         {"name": "fraud_review"},
         {"name": "price_check", "uses": {"actions": ["email.send"]}},
-        {"name": "revisit:price_check", "revisit": {"workflow": "price_check"}},
     ]
     if extra:
         doc["views"][0]["columns"].append("shipping_address")
@@ -270,7 +271,17 @@ def manifest(extra: bool = False) -> Manifest:
 
 
 def ticket(e: Engine, case: str, order: str, body: str = "broken") -> None:
+    """Inserts a ticket row and records its first stay, as the runtime's stay writer does."""
     e.execute("INSERT INTO support.open_tickets VALUES (%s, %s, 'cust-9', 'email', %s)", [case, order, body])
+    stay(e, case, 0, "arrive")
+
+
+def stay(e: Engine, row: str, n: int, event: str, workflow: str = "order_exception") -> None:
+    """Records one stay event (arrive, leave or back) of `row`, as the runtime's stay writer does."""
+    e.execute(
+        "INSERT INTO stays (workflow, row_key, n, event, at) VALUES (%s, %s, %s, %s, now())",
+        [workflow, row, n, event],
+    )
 
 
 def payment(e: Engine, order: str, refunded: int = 0, chargeback: bool = False) -> None:
@@ -305,19 +316,33 @@ def admissible(e: Engine, *eids: str, view: str = "eligible") -> set[str]:
     return {r[0] for r in rows}
 
 
-def outbox(e: Engine, eff: dict, state: str, at: str = "now()", result: Any = None) -> None:
+def outbox(
+    e: Engine,
+    eff: dict,
+    state: str,
+    at: str = "now()",
+    result: Any = None,
+    *,
+    replaces: str | None = None,
+    ended: list[str] | None = None,
+) -> None:
+    cols = {
+        "workflow": WF,
+        "effect_id": eff["effect_id"],
+        "action": eff["action"],
+        "key": eff["key"],
+        "args": Jsonb(eff["args"]),
+        "state": state,
+        "result": None if result is None else Jsonb(result),
+        "compensates": eff.get("compensates"),
+    }
+    if replaces is not None:
+        cols["replaces"] = replaces
+    if ended is not None:
+        cols["ended"] = Jsonb(ended)
     e.execute(
-        "INSERT INTO outbox (workflow, effect_id, action, key, args, state, result, at) "
-        f"VALUES (%s, %s, %s, %s, %s, %s, %s, {at})",
-        [
-            WF,
-            eff["effect_id"],
-            eff["action"],
-            eff["key"],
-            Jsonb(eff["args"]),
-            state,
-            None if result is None else Jsonb(result),
-        ],
+        f"INSERT INTO outbox ({', '.join(cols)}, at) VALUES ({', '.join(['%s'] * len(cols))}, {at})",
+        list(cols.values()),
     )
 
 

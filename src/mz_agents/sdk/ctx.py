@@ -28,14 +28,15 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
 from mz_agents.protocol.identity import (
+    commit_effect_id,
     effect_id,
     effect_key,
 )
 from mz_agents.protocol.keys import (
-    after_key,
     outcome_key,
     row_id_text,
     row_key,
+    split_stay,
 )
 from mz_agents.protocol.models import (
     Effect,
@@ -95,22 +96,39 @@ def _partial(model: Any, data: dict[str, Any]) -> Any:
     return inst
 
 
+class End:
+    """What `ctx.end(value)` returns: the body returns it to end its case with `value`."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __repr__(self) -> str:
+        return f"End({self.value!r})"
+
+
 class Ctx:
     """The toolbox a workflow uses to read data, call tools, wait, and make changes.
 
     The runtime passes one to every body: `async def body(ctx, input)`.
 
-    key       the case ID.
+    key       the case's key: the row key of a case of a cases view, else the
+              case ID.
+    stay      for a case of a cases view, which stay of its row it is: 0 for
+              the first, n for the row's n-th return after leaving.
+    case_id   the case ID: `key`, then `<key>~<stay>` for later stays.
     now       the snapshot's time, an aware UTC datetime. Use it instead of the
               wall clock: it is the same on every replay of one round.
     reason    why the body is running (for example "new case" or "read row:...").
               For logs only. A body must not branch on it.
     workflow  the Workflow being run.
 
-    Reads (`read`, `case`, `events`) return at once. Calls, approvals, children
-    and sleeps return a Pending to await. `act` declares an effect at once and
-    returns a handle to await for its result, or to leave as fire and forget. A
-    check (`@action.hold_while`) may only read: anything else raises UsageError.
+    Reads (`read`, `get`, `events`) return at once. Calls, approvals, children
+    and sleeps return a Pending to await. `maintain` and `commit` declare an
+    effect at once and return a handle to await for its result, or to leave as
+    fire and forget. A check (`@action.hold_while`) may only read: anything else
+    raises UsageError.
     """
 
     def __init__(
@@ -124,7 +142,11 @@ class Ctx:
         self.workflow = workflow
         self._actions = dict(actions or {})
         self._views = set(views)
+        self.case_id: str = request.case_id
         self.key: str = request.case_id
+        self.stay: int = 0
+        if workflow.cases is not None:
+            self.key, self.stay = split_stay(request.case_id)
         self.reason: str = request.reason
         self.now: datetime = datetime.fromtimestamp(request.read_at / 1000, tz=UTC)
         self._allowed_children = set(allowed_children)
@@ -189,8 +211,8 @@ class Ctx:
         all of it rather than "the latest" one. The events are read when the
         sequence is first used. Events are sent with `Client.send`.
 
-            if not ctx.events("closed"):
-                ctx.keep_open(IDLE)
+            if ctx.events("closed"):
+                return ctx.end("closed")
 
         `ctx.each` over it reads only the events its sealed iterations have
         not consumed, so a run of a long conversation reads no more than a run
@@ -293,8 +315,8 @@ class Ctx:
         retain: timedelta | None = None,
     ) -> Pending[Any]:
         """Starts, or joins, the case `key` of another workflow. Await it for the
-        child's result: what its body returned,
-        validated into `output`.
+        child's result: the value it ended with (`ctx.end(value)`), validated
+        into `output`. A child that ends no case keeps the parent waiting.
 
         The child case is shared: every parent that starts the same (workflow,
         key) waits on one case, so key children by what makes them the same work.
@@ -335,7 +357,7 @@ class Ctx:
             turns = ctx.each("turns", ctx.events("message"), init=Conversation())
             async for it in turns:
                 reply = await ctx.tool(respond, it.state, it.item)
-                ctx.act(send, Message(id=f"{ctx.key}/{it.index}", text=reply))
+                ctx.commit(send, Message(id=f"{ctx.key}/{it.index}", text=reply))
                 it.state = it.state.with_turn(it.item, reply)
             return turns.state
 
@@ -505,19 +527,18 @@ class Ctx:
         return _Sleep(self, name, when, None)
 
     def undo(self) -> Pending[None]:
-        """Undoes this case's confirmed work: every confirmed effect, of this
-        body or of a step or iteration it still reaches, whose action declares
-        `undo=`, newest confirmed first. Each undo is declared only once the
-        newer ones have confirmed. Await it: it returns once every one has
-        confirmed, and raises EffectFailedError (or another EffectError) if
-        one does not.
+        """Undoes this case's maintained work: every confirmed effect this case
+        maintains that is not committed yet, newest confirmed first. Each undo
+        is declared only once the newer ones have confirmed. Await it: it
+        returns once every one has confirmed, and raises EffectFailedError (or
+        another EffectError) if one does not.
 
             try:
                 for name, booking in BOOK.items():
-                    refs[name] = await ctx.act(booking, Booking(trip_id=t.trip_id))
+                    refs[name] = await ctx.maintain(booking, Booking(trip_id=t.trip_id))
             except EffectFailedError:   # also an undone booking, on a later run
                 await ctx.undo()
-                return None
+                return ctx.end("unwound")
 
         An undone effect is `compensated`: awaiting it raises EffectUndoneError,
         an EffectFailedError, so a saga that undoes on failure reaches
@@ -527,40 +548,6 @@ class Ctx:
         action."""
         self._no_check("undo")
         return _Undo(self)
-
-    def keep_open(
-        self, duration: timedelta | None = None, *, until: datetime | None = None, name: str = "watch"
-    ) -> None:
-        """Keeps the case reactive after the body returns, until `duration` has
-        passed since the first run that called this, or until the aware datetime
-        `until`. Returning then does not end the case: the returned value is
-        what the case currently decides, and a change to anything the body read
-        re-runs it. The deadline is a timer named `name`. Once it fires, the
-        body runs once more, and returning ends the case.
-
-            ctx.keep_open(timedelta(days=120))
-            if ctx.get(payments, t.order_id).open_chargeback:
-                return "chargeback"   # a refund an earlier run made is now unwanted
-
-        Each run that returns withdraws what it no longer declares, so a body
-        that changes its mind should return rather than wait: a run that is
-        waiting or failed holds everything earlier runs declared. Re-runs do not
-        move a `duration` deadline. An `until` deadline moves with the data it
-        is computed from, as `sleep_until` does.
-
-        Raises UsageError with neither or both of `duration` and `until`, with a
-        naive `until`, or when called in a step, an iteration, a check or a
-        handler."""
-        if (duration is None) == (until is None):
-            raise UsageError("keep_open takes a duration or until=, exactly one of them")
-        if self._round.scope is not None or not self.workflow.seals:
-            raise UsageError(
-                "ctx.keep_open runs only in a workflow body, not in a step, an iteration, a check or a handler"
-            )
-        if not self._round.timer_fired(
-            after_key(self.workflow.name, self.key, f"keep_open:{name}"), after=duration, at=until
-        ):
-            self._round.open = True
 
     def until(
         self,
@@ -602,90 +589,179 @@ class Ctx:
         self._no_check("wait")
         return _Signal(self, name, timeout)
 
-    def act(
+    def maintain(
         self,
         action: Action[A, R],
         args: A | Mapping[str, Any],
         *,
         timeout: timedelta | None = None,
+        commit_after: timedelta | None = None,
+        commit_at: datetime | None = None,
         reissue: EffectFailedError | None = None,
-        compensates: str | None = None,
     ) -> EffectHandle[R]:
-        """Declares an effect of `action` and returns its handle. Nothing runs
-        here: the effect waits for the gate, which admits it once it has been
-        declared continuously for the action's settle window and no pause, check,
-        budget or conflict holds it. Only then does the action body run.
+        """Declares that the effect of `action` on `args` should hold for as long
+        as this case declares it, and returns its handle. Nothing runs here: the
+        effect waits for the gate, which admits it once it has been declared
+        continuously for the action's settle window and no pause, check, budget
+        or conflict holds it.
 
-        Await the handle for what the body returned, validated into its return
-        annotation. Awaiting raises EffectFailedError, EffectUnknownError or
-        EffectSupersededError if the effect ends in that state instead,
-        EffectUndoneError (an EffectFailedError) if an effect that compensates
-        it confirmed, and, with `timeout`, EffectTimeoutError if the deadline
-        passes first. All are EffectErrors. A handle left unawaited is fire and
-        forget:
+        When a later run of the case stops declaring it, or the case ends
+        because its row left the cases view or `Client.stop` was called, the
+        engine undoes it with the action's `undo=`. When a run declares it again
+        after that, the engine does it again. Declaring the same business key
+        with other args updates it: through the action's `update=` when it has
+        one, else by undoing the old args and doing the new ones. When the case
+        ends with `ctx.end`, the effect is committed and stays.
 
-            ctx.act(notify, notice)  # fire and forget
-            receipt = await ctx.act(refund, Refund(order_id=o, amount_cents=4000))  # wait for it
-            try:
-                ref = await ctx.act(rebook, args, timeout=timedelta(hours=1))
-            except EffectError as e:
-                return {"action": "rebook_failed", "state": e.state}
+            await ctx.maintain(grant_access, Grant(user_id=u.id, plan=u.plan))
 
-        `args` is the action's args type, or a mapping validated into it. Its
-        identity is (action, args): re-declaring the same effect on a replay is a
-        no-op, and an effect is not scoped to a case, so two cases declaring equal
-        args under one key share one effect. A body that stops declaring an
-        effect before admission withdraws it. Different args under the same
-        `key=` fields are a conflict, held for an operator.
+        `commit_after` commits the effect that long after it confirmed, and
+        `commit_at` (an aware datetime) at that time. Until then it is
+        maintained, and after that it stays whatever the case does.
 
-        The body sees its own effects. Once an effect has happened the body runs
-        again, and its reads show the world as the effect left it, as soon as the
-        source's rows reflect it. So base the decision to act only
-        on facts the effect leaves unchanged, or that still justify it afterwards.
-        Checking a balance the effect itself reduces would reverse the decision
-        after the effect is done. Leave such checks to the target, which sees
-        each idempotency key once.
+        Await the handle for what the action body returned, validated into its
+        return annotation. Awaiting raises EffectFailedError, EffectUnknownError
+        or EffectSupersededError if the effect ends in that state instead,
+        EffectUndoneError (an EffectFailedError) if the case undid it with
+        `ctx.undo`, and, with `timeout`, EffectTimeoutError if the deadline
+        passes first. A handle left unawaited is fire and forget.
 
-        A failed or undone effect never runs again under its ID, except in a
-        step run afresh after an automatic undo (see `step`). To declare it
-        again, pass the error as `reissue=`, which bumps the effect's issue:
+        The effect's identity is (action, args): two cases declaring equal args
+        under one key share one effect. A failed effect, or one `ctx.undo`
+        undid, never runs again under its ID. To declare it again, pass the
+        error as `reissue=`, which bumps the effect's issue.
 
-            try:
-                await ctx.act(ship, shipment)
-            except EffectUndoneError as e:
-                await ctx.act(ship, shipment, reissue=e)
+        Raises UsageError if the action has no `undo=`, inside a step (a step
+        decides once: use `commit`), with both `commit_after` and `commit_at`,
+        with a naive `commit_at`, if the args lack a `key=` field or do not
+        serialize to an object, or if `reissue` is the error of another
+        effect."""
+        self._no_check("declare an effect")
+        if action.undo is None:
+            raise UsageError(f"ctx.maintain({action.name}): the action declares no undo=; use ctx.commit")
+        if self._round.scope is not None and self._round.scope.split("/")[0].startswith("step:"):
+            raise UsageError(f"ctx.maintain({action.name}) inside a step: a step decides once, use ctx.commit")
+        if commit_after is not None and commit_at is not None:
+            raise UsageError(f"ctx.maintain({action.name}): commit_after= and commit_at= exclude each other")
+        if commit_at is not None and commit_at.tzinfo is None:
+            raise UsageError(f"ctx.maintain({action.name}): commit_at= must be timezone-aware")
+        args_obj, args_json = self._effect_args(action, args)
+        key = effect_key(action.key, args_json)
+        eid, issue = self._effect_issue(action, key, args_json, reissue, None)
+        for e in self._round.effects.values():
+            if e.action == action.name and e.key == key and e.effect_id != eid and e.mode == "commit":
+                raise UsageError(f"ctx.maintain({action.name}): this run commits the same key with other args")
+        effect = Effect(
+            effect_id=eid,
+            action=action.name,
+            key=key,
+            args=args_json,
+            issue=issue,
+            value=self._budget_value(action, args_obj),
+            scope=self._round.scope,
+            commit_after_ms=None if commit_after is None else ms(commit_after),
+            commit_at_ms=None if commit_at is None else int(commit_at.timestamp() * 1000),
+        )
+        prior = self._round.effects.get(eid)
+        if prior is not None and prior.mode == "commit":
+            effect = prior  # This run already commits it.
+        self._round.effects[eid] = effect if prior is None else self._round.tagged(effect, self._round.scope)
+        return EffectHandle(self, eid, action.name, issue, action.result_type, timeout, what="ctx.maintain")
 
-        `compensates=` names, by effect ID, an effect this one undoes. When this
-        one confirms, that one becomes `compensated` and frees its key, and a
-        body that awaits it gets EffectUndoneError. The target is part of the
-        compensating effect's key and identity, so each effect gets its own
-        undo. A compensating effect is never revisited or orphaned itself:
+    def commit(
+        self,
+        action: Action[A, R],
+        args: A | Mapping[str, Any],
+        *,
+        timeout: timedelta | None = None,
+    ) -> EffectHandle[R]:
+        """Declares an effect of `action` on `args` that happens once for this
+        case and is never taken back, and returns its handle. Until it is sent
+        it can still be withdrawn: a run that stops declaring it within the
+        action's settle window, or the case's row leaving before it is sent,
+        withdraws it. Once sent it is a fact: no later run, departure or
+        `Client.stop` undoes it. Only an operator can reverse it.
 
-            ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
+            await ctx.commit(create_po, PurchaseOrder(sku=row.sku, qty=row.reorder_qty))
 
-        Raises UsageError if the args lack a `key=` field or do not serialize to
-        an object, or if `reissue` is the error of another effect."""
+        The effect is once per case for each (action, business key): a later
+        run that commits the same key with other args after it was sent
+        changes nothing, and the engine records a notice. A new case of the
+        same row (the row left and came back) commits afresh.
+
+        When this case maintains the same args (in this run, or confirmed by
+        an earlier one), `commit` turns that effect into a committed one
+        without sending anything again.
+
+        Await the handle as for `maintain`. Raises UsageError if this run
+        maintains the same key with other args, or commits it twice with
+        different args, or if the args lack a `key=` field or do not serialize
+        to an object."""
         self._no_check("declare an effect")
         args_obj, args_json = self._effect_args(action, args)
-        key = effect_key(action.key, args_json, compensates)
-        eid, issue = self._effect_issue(action, key, args_json, reissue, compensates)
+        key = effect_key(action.key, args_json)
         value = self._budget_value(action, args_obj)
-        prior = self._round.effects.get(eid)
-        self._round.effects[eid] = (
-            Effect(
-                effect_id=eid,
-                action=action.name,
-                key=key,
-                args=args_json,
-                issue=issue,
-                value=value,
-                compensates=compensates,
-                scope=self._round.scope,
-            )
-            if prior is None
-            else self._round.tagged(prior, self._round.scope)
+        maintained = [e for e in self._round.effects.values() if e.action == action.name and e.key == key]
+        for e in maintained:
+            if e.mode == "maintain" and e.args != args_json:
+                raise UsageError(f"ctx.commit({action.name}): this run maintains the same key with other args")
+            if e.mode == "commit" and e.args != args_json:
+                raise UsageError(f"ctx.commit({action.name}): committed twice in one run with different args")
+        # Only an action with an undo can be maintained, so only its commit can convert one.
+        eid, issue = self._effect_issue(action, key, args_json, None, None) if action.undo else ("", 0)
+        convert = eid in self._round.effects
+        if not convert and action.undo is not None and self._round.scope is None:
+            # A maintained effect an earlier run made happen keeps its ID.
+            outcome = self._round.get(outcome_key(eid)) if self._round.knows(outcome_key(eid)) else ABSENT
+            convert = outcome is not ABSENT and outcome.get("state") == "confirmed"
+        if not convert:
+            eid, issue = commit_effect_id(action.name, key, self.workflow.name, self.case_id), 0
+        self._round.effects[eid] = Effect(
+            effect_id=eid,
+            action=action.name,
+            key=key,
+            args=args_json,
+            issue=issue,
+            value=value,
+            scope=self._round.scope,
+            mode="commit",
         )
-        return EffectHandle(self, eid, action.name, issue, action.result_type, timeout)
+        return EffectHandle(self, eid, action.name, issue, action.result_type, timeout, what="ctx.commit")
+
+    def end(self, value: Any = None) -> End:
+        """Ends the case: return what this returns from the body.
+
+            return ctx.end("refunded")
+
+        Every effect this run maintains is committed, including those the gate
+        has not sent yet, and stays. `value` is the case's result, which
+        `Client.result` and a parent's `ctx.child` read. A body that returns
+        without `end` keeps its case live: its return value is the case's
+        current outcome, and the body re-runs when something it read changes.
+
+        Raises UsageError inside a step, an iteration, a check or an undo."""
+        if self._round.scope is not None or not self.workflow.seals:
+            raise UsageError("ctx.end runs only in a workflow body, not in a step, an iteration, a check or an undo")
+        return End(value)
+
+    def _declare(self, action: Action[A, R], args: A | Mapping[str, Any], *, compensates: str) -> EffectHandle[R]:
+        """Declares the effect that undoes the effect `compensates`. When it
+        confirms, that effect becomes `compensated` and frees its key."""
+        args_obj, args_json = self._effect_args(action, args)
+        key = effect_key(action.key, args_json, compensates)
+        eid, issue = self._effect_issue(action, key, args_json, None, compensates)
+        self._round.effects[eid] = Effect(
+            effect_id=eid,
+            action=action.name,
+            key=key,
+            args=args_json,
+            issue=issue,
+            value=self._budget_value(action, args_obj),
+            compensates=compensates,
+            scope=self._round.scope,
+            mode="commit",
+        )
+        return EffectHandle(self, eid, action.name, issue, action.result_type, None, what="undo")
 
     def log(self, msg: str, *, level: LogLevel = "info", **fields: Any) -> None:
         """Records a log line with structured `fields`. It is kept once per recorded
@@ -732,7 +808,12 @@ class Ctx:
         reissue: EffectFailedError | None,
         compensates: str | None,
     ) -> tuple[str, int]:
-        """Choose an explicit reissue, or advance past compensated generations."""
+        """Choose the effect's issue: one past `reissue`, or the first issue not undone by the engine.
+
+        In the body, an issue an undo case compensated is skipped: the case declares the effect again,
+        so the engine does it again. An issue undone at the case's own request (`ctx.undo`) stays undone.
+        In a step or iteration, issues are skipped only up to its generation: a scope run afresh after an
+        automatic undo redoes what was undone."""
         issue = 0
         if reissue is not None:
             if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):
@@ -742,10 +823,15 @@ class Ctx:
             issue = reissue.issue + 1
         eid = effect_id(action.name, key, args_json, issue)
         if reissue is None and compensates is None:
-            # A step run again after an automatic undo redoes what was undone.
-            while issue < self._round.generation:
+            in_body = self._round.scope is None
+            while in_body or issue < self._round.generation:
+                if in_body and not self._round.knows(outcome_key(eid)):
+                    self._round.defer(outcome_key(eid))
+                    break
                 outcome = self._round.get(outcome_key(eid))
                 if outcome is ABSENT or outcome.get("state") != "compensated":
+                    break
+                if in_body and not outcome.get("auto"):
                     break
                 issue += 1
                 eid = effect_id(action.name, key, args_json, issue)

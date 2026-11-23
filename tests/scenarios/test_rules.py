@@ -1,0 +1,457 @@
+"""The rules of maintain, commit and end, on both engines.
+
+A case is one stay of a row. `maintain` holds while declared, `commit` is a fact once sent, and `ctx.end`
+commits what the ending run maintains. A row leaving, or `stop`, undoes what is maintained and not
+committed, and withdraws what is not sent.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from mz_agents.sdk import Ctx, Workflow, action, view
+from tests.scenarios.conftest import simulate
+
+HOUR = timedelta(hours=1)
+
+
+class Row(BaseModel):
+    state: str
+
+
+class Order(BaseModel):
+    id: str
+
+
+class Po(BaseModel):
+    sku: str
+    qty: int
+
+
+class Stock(BaseModel):
+    qty: int
+
+
+class Note(BaseModel):
+    id: str
+    text: str
+
+
+class Text(BaseModel):
+    text: str
+
+
+class Tier(BaseModel):
+    id: str
+    tier: str
+
+
+class Level(BaseModel):
+    tier: str
+
+
+rows_a = view("rules.rows_a", key="id", row=Row)
+rows_b = view("rules.rows_b", key="id", row=Row)
+rows_c = view("rules.rows_c", key="id", row=Row)
+rows_d = view("rules.rows_d", key="id", row=Row)
+rows_e = view("rules.rows_e", key="id", row=Row)
+rows_g = view("rules.rows_g", key="id", row=Stock)
+rows_h = view("rules.rows_h", key="id", row=Text)
+rows_t = view("rules.rows_t", key="id", row=Level)
+rows_k = view("rules.rows_k", key="id", row=Row)
+rows_p = view("rules.rows_p", key="id", row=Row)
+
+
+@action("rules.release", key=("id",))
+async def release(args: Order, idempotency_key: str) -> None: ...
+
+
+@action("rules.hold", key=("id",), undo=release)
+async def hold(args: Order, idempotency_key: str) -> None: ...
+
+
+@action("rules.mail", key=("id",))
+async def mail(args: Order, idempotency_key: str) -> None: ...
+
+
+@action("rules.slow", key=("id",), settle=timedelta(hours=3))
+async def slow(args: Order, idempotency_key: str) -> None: ...
+
+
+@action("rules.po", key=("sku",))
+async def po(args: Po, idempotency_key: str) -> None: ...
+
+
+@action("rules.note", key=("id",))
+async def note(args: Note, idempotency_key: str) -> None: ...
+
+
+@action("rules.unset", key=("id",))
+async def unset(args: Tier, idempotency_key: str) -> None: ...
+
+
+@action("rules.edit", key=("id",))
+async def edit(args: Tier, idempotency_key: str) -> None: ...
+
+
+@action("rules.set", key=("id",), undo=unset, update=edit)
+async def set_tier(args: Tier, idempotency_key: str) -> None: ...
+
+
+# Maintains a hold and commits a mail while the row is "on" or "end", and ends on "end".
+maintained = Workflow("rules.maintained", cases=rows_a)
+
+
+@maintained.run
+async def maintained_body(ctx: Ctx, row: Row) -> str:
+    if row.state in ("on", "end"):
+        ctx.maintain(hold, Order(id=ctx.key))
+        ctx.commit(mail, Order(id=ctx.key))
+    if row.state == "end":
+        return ctx.end("ended")
+    if row.state == "unwind":
+        ctx.maintain(hold, Order(id=ctx.key))
+        await ctx.undo()
+        return ctx.end("unwound")
+    return row.state
+
+
+# Maintains a hold while the row is "on"; a row gone for less than an hour keeps its stay.
+graced = Workflow("rules.graced", cases=rows_b, grace=HOUR)
+
+
+@graced.run
+async def graced_body(ctx: Ctx, row: Row) -> str:
+    if row.state == "on":
+        ctx.maintain(hold, Order(id=ctx.key))
+    return row.state
+
+
+# Commits an action with a 3 hour settle window while the row is "on".
+withdrawn = Workflow("rules.withdrawn", cases=rows_c)
+
+
+@withdrawn.run
+async def withdrawn_body(ctx: Ctx, row: Row) -> str:
+    if row.state == "on":
+        ctx.commit(slow, Order(id=ctx.key))
+    return row.state
+
+
+# Maintains a hold while "flag", and commits it and ends on "confirm".
+converted = Workflow("rules.converted", cases=rows_d)
+
+
+@converted.run
+async def converted_body(ctx: Ctx, row: Row) -> str:
+    if row.state == "flag":
+        ctx.maintain(hold, Order(id=ctx.key))
+        return "flagged"
+    if row.state == "confirm":
+        await ctx.commit(hold, Order(id=ctx.key))
+        return ctx.end("confirmed")
+    return "clear"
+
+
+# Maintains a hold that commits four hours after it confirmed.
+after = Workflow("rules.after", cases=rows_e)
+
+
+@after.run
+async def after_body(ctx: Ctx, row: Row) -> str:
+    ctx.maintain(hold, Order(id=ctx.key), commit_after=4 * HOUR)
+    return row.state
+
+
+# Orders stock for each dip of a SKU below its reorder point.
+dips = Workflow("rules.dips", cases=rows_g)
+
+
+@dips.run
+async def dips_body(ctx: Ctx, row: Stock) -> str:
+    await ctx.commit(po, Po(sku=ctx.key, qty=100 - row.qty))
+    return "ordered"
+
+
+# Commits a note with the row's text.
+noted = Workflow("rules.noted", cases=rows_h)
+
+
+@noted.run
+async def noted_body(ctx: Ctx, row: Text) -> str:
+    await ctx.commit(note, Note(id=ctx.key, text=row.text))
+    return row.text
+
+
+# Maintains the row's tier, changed in place through the action's update.
+tiered = Workflow("rules.tiered", cases=rows_t)
+
+
+@tiered.run
+async def tiered_body(ctx: Ctx, row: Level) -> str:
+    ctx.maintain(set_tier, Tier(id=ctx.key, tier=row.tier))
+    return row.tier
+
+
+# A child that maintains a hold while its row is "on", and a parent that ends without waiting for it.
+kid = Workflow("rules.kid")
+
+
+@kid.run
+async def kid_body(ctx: Ctx, inp: dict) -> str:
+    if ctx.get(rows_k, ctx.key).state == "on":
+        ctx.maintain(hold, Order(id=ctx.key))
+    return "watching"
+
+
+parent = Workflow("rules.parent", children=[kid])
+
+
+@parent.run
+async def parent_body(ctx: Ctx, inp: dict) -> str:
+    """Ends once its row in rules.rows_p says "done", whether or not its child has a result."""
+    await ctx.first(
+        ctx.child(kid, ctx.key, {}), ctx.until(rows_p, ctx.key, lambda r: r.state == "done"), name="child_or_done"
+    )
+    return ctx.end("ended")
+
+
+# A step that maintains, and one that commits.
+stepped = Workflow("rules.stepped")
+
+
+@stepped.step
+async def maintain_in_step(ctx: Ctx, key: str) -> str:
+    ctx.maintain(hold, Order(id=key))
+    return "held"
+
+
+@stepped.step
+async def commit_in_step(ctx: Ctx, key: str) -> str:
+    await ctx.commit(mail, Order(id=key))
+    return "mailed"
+
+
+@stepped.run
+async def stepped_body(ctx: Ctx, inp: dict) -> str:
+    fn = maintain_in_step if inp["maintain"] else commit_in_step
+    return ctx.end(await ctx.step(fn, ctx.key))
+
+
+WORKFLOWS = [maintained, graced, withdrawn, converted, after, dips, noted, tiered, kid, parent, stepped]
+VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k, rows_p]
+ACTIONS = [hold, release, mail, slow, po, note, set_tier, unset, edit]
+
+
+@pytest.fixture(scope="module")
+def sim(engine: str) -> Iterator[Any]:
+    with simulate(engine, *WORKFLOWS, actions=ACTIONS, views=VIEWS) as s:
+        yield s
+
+
+def done(sim: Any, a: Any, key: str) -> int:
+    """How many times `a` succeeded for the business key `key`."""
+    return len(
+        [1 for args, _, ok in sim.action(a).log if ok and getattr(args, "id", getattr(args, "sku", None)) == key]
+    )
+
+
+def test_a_returned_value_is_the_current_outcome(sim: Any) -> None:
+    """Rule 2: returning finishes nothing. The outcome is readable while the case lives."""
+    sim.cases(maintained).insert({"id": "a1", "state": "off"})
+    sim.settle()
+    assert sim.outcome(maintained, "a1") == "off" and sim.result(maintained, "a1") is None
+    sim.cases(maintained).update("a1", state="idle")
+    sim.settle()
+    assert sim.outcome(maintained, "a1") == "idle" and sim.result(maintained, "a1") is None
+
+
+def test_departure_undoes_what_is_maintained_and_keeps_commits(sim: Any) -> None:
+    """Rules 3, 4 and 7: the row leaving undoes the maintained hold. The committed mail stays."""
+    sim.cases(maintained).insert({"id": "a2", "state": "on"})
+    sim.settle()
+    assert (done(sim, hold, "a2"), done(sim, mail, "a2")) == (1, 1)
+    sim.cases(maintained).delete("a2")
+    sim.settle()
+    assert (done(sim, release, "a2"), done(sim, mail, "a2")) == (1, 1)
+
+
+def test_maintained_again_is_done_again_and_committed_once(sim: Any) -> None:
+    """Rules 3 and 4: a hold no longer declared is undone, and declared again is done again. The mail is
+    sent once for the case."""
+    sim.cases(maintained).insert({"id": "a3", "state": "on"})
+    sim.settle()
+    sim.cases(maintained).update("a3", state="off")
+    sim.settle()
+    assert done(sim, release, "a3") == 1
+    sim.cases(maintained).update("a3", state="on")
+    sim.settle()
+    assert (done(sim, hold, "a3"), done(sim, release, "a3"), done(sim, mail, "a3")) == (2, 1, 1)
+
+
+def test_end_commits_what_the_ending_run_maintains(sim: Any) -> None:
+    """Rule 6: the hold the ending run maintains stays after the row leaves."""
+    sim.cases(maintained).insert({"id": "a4", "state": "end"})
+    sim.settle()
+    assert sim.result(maintained, "a4").output == "ended"
+    sim.cases(maintained).delete("a4")
+    sim.settle()
+    assert (done(sim, hold, "a4"), done(sim, release, "a4")) == (1, 0)
+
+
+def test_stop_ends_the_case_as_a_departure_does(sim: Any) -> None:
+    """Rule 7: stop undoes the maintained hold and keeps the committed mail."""
+    sim.cases(maintained).insert({"id": "a5", "state": "on"})
+    sim.settle()
+    sim.stop(maintained, "a5")
+    sim.settle()
+    assert (done(sim, release, "a5"), done(sim, mail, "a5")) == (1, 1)
+
+
+def test_a_row_back_later_is_a_new_case(sim: Any) -> None:
+    """Rule 1: a row that comes back after leaving starts a new case, which commits afresh."""
+    sim.cases(maintained).insert({"id": "a6", "state": "on"})
+    sim.settle()
+    sim.cases(maintained).delete("a6")
+    sim.settle()
+    sim.cases(maintained).insert({"id": "a6", "state": "on"})
+    sim.settle()
+    assert sim.stays(maintained, "a6") == ["a6", "a6~1"]
+    assert (done(sim, hold, "a6"), done(sim, release, "a6"), done(sim, mail, "a6")) == (2, 1, 2)
+
+
+def test_undo_undoes_what_is_maintained_and_not_committed(sim: Any) -> None:
+    """Rule 9: ctx.undo undoes the case's maintained hold, newest first, and leaves the mail."""
+    sim.cases(maintained).insert({"id": "a7", "state": "on"})
+    sim.settle()
+    sim.cases(maintained).update("a7", state="unwind")
+    sim.settle()
+    assert sim.result(maintained, "a7").output == "unwound"
+    assert (done(sim, release, "a7"), done(sim, mail, "a7")) == (1, 1)
+
+
+def test_a_row_back_within_grace_keeps_its_case(sim: Any) -> None:
+    """Rule 1: a row back within grace resumes its case and nothing is undone. Gone longer, it ends."""
+    sim.cases(graced).insert({"id": "b1", "state": "on"})
+    sim.settle()
+    sim.cases(graced).delete("b1")
+    sim.settle()
+    sim.cases(graced).insert({"id": "b1", "state": "on"})
+    sim.settle()
+    assert sim.stays(graced, "b1") == ["b1"] and done(sim, release, "b1") == 0
+    sim.cases(graced).delete("b1")
+    sim.advance(2 * HOUR)
+    assert done(sim, release, "b1") == 1
+
+
+def test_a_commit_dropped_inside_its_settle_window_is_withdrawn(sim: Any) -> None:
+    """Rule 4: a commit no run declares before its settle window ends, or whose row leaves first, is never
+    sent."""
+    sim.cases(withdrawn).insert({"id": "c1", "state": "on"})
+    sim.cases(withdrawn).insert({"id": "c2", "state": "on"})
+    sim.settle()
+    sim.cases(withdrawn).update("c1", state="off")
+    sim.cases(withdrawn).delete("c2")
+    sim.advance(timedelta(hours=4))
+    assert (done(sim, slow, "c1"), done(sim, slow, "c2")) == (0, 0)
+
+
+def test_commit_of_a_maintained_effect_sends_nothing(sim: Any) -> None:
+    """Rule 4: committing what the case maintains converts it. It is not sent again, and stays after the
+    row leaves."""
+    sim.cases(converted).insert({"id": "d1", "state": "flag"})
+    sim.settle()
+    sim.cases(converted).update("d1", state="confirm")
+    sim.settle()
+    assert sim.result(converted, "d1").output == "confirmed"
+    sim.cases(converted).delete("d1")
+    sim.settle()
+    assert (done(sim, hold, "d1"), done(sim, release, "d1")) == (1, 0)
+
+
+def test_commit_after_commits_a_maintained_effect_in_time(sim: Any) -> None:
+    """Rule 5: before its commit time a maintained effect is undone when its row leaves, after it stays."""
+    sim.cases(after).insert({"id": "e1", "state": "on"})
+    sim.cases(after).insert({"id": "e2", "state": "on"})
+    sim.settle()
+    sim.cases(after).delete("e1")
+    sim.settle()
+    sim.advance(5 * HOUR)
+    sim.cases(after).delete("e2")
+    sim.settle()
+    assert (done(sim, release, "e1"), done(sim, release, "e2")) == (1, 0)
+
+
+def test_each_dip_is_a_new_case_and_a_new_commit(sim: Any) -> None:
+    """Rules 1 and 4: a SKU that dips twice orders twice. The first order stands after its row leaves, and
+    frees its key for the next dip."""
+    sim.cases(dips).insert({"id": "sku1", "qty": 3})
+    sim.settle()
+    sim.cases(dips).delete("sku1")
+    sim.settle()
+    sim.cases(dips).insert({"id": "sku1", "qty": 3})
+    sim.settle()
+    assert done(sim, po, "sku1") == 2
+
+
+def test_other_args_update_in_place(sim: Any) -> None:
+    """Rule 3: maintaining the same key with other args goes through the action's update, and back to the
+    first args updates again. The row leaving undoes the args in force."""
+    sim.cases(tiered).insert({"id": "t1", "tier": "gold"})
+    sim.settle()
+    sim.cases(tiered).update("t1", tier="silver")
+    sim.settle()
+    sim.cases(tiered).update("t1", tier="gold")
+    sim.settle()
+    assert [a.tier for a, _, ok in sim.action(set_tier).log if ok and a.id == "t1"] == ["gold"]
+    assert [a.tier for a, _, ok in sim.action(edit).log if ok and a.id == "t1"] == ["silver", "gold"]
+    assert done(sim, unset, "t1") == 0
+    sim.cases(tiered).delete("t1")
+    sim.settle()
+    assert [a.tier for a, _, ok in sim.action(unset).log if ok and a.id == "t1"] == ["gold"]
+
+
+def test_a_parent_ending_keeps_only_what_its_child_still_maintains(sim: Any) -> None:
+    """Rules 6 and 7: a parent that ends keeps what its child maintains, while the child maintains it. A
+    stopped parent's child has its maintained effects undone."""
+    sim.table(rows_k).insert({"id": "k1", "state": "on"})
+    sim.table(rows_k).insert({"id": "k2", "state": "on"})
+    sim.start(parent, "k1")
+    sim.start(parent, "k2")
+    sim.settle()
+    assert (done(sim, hold, "k1"), done(sim, hold, "k2")) == (1, 1)
+    sim.stop(parent, "k2")
+    sim.table(rows_p).insert({"id": "k1", "state": "done"})
+    sim.settle()
+    assert sim.result(parent, "k1").output == "ended"
+    assert done(sim, release, "k1") == 0
+    sim.table(rows_k).update("k1", state="off")
+    sim.settle()
+    assert (done(sim, release, "k1"), done(sim, release, "k2")) == (1, 1)
+
+
+def test_maintain_in_a_step_fails_the_run(sim: Any) -> None:
+    """Rule 8: a step decides once. It may commit, and maintaining fails the run."""
+    sim.start(stepped, "s1", {"maintain": True})
+    sim.start(stepped, "s2", {"maintain": False})
+    sim.settle()
+    assert sim.result(stepped, "s1").status == "failed"
+    assert sim.result(stepped, "s2").output == "mailed"
+
+
+def test_a_commit_declared_again_with_new_args_is_a_notice(sim: Any) -> None:
+    """Rule 4: a commit already sent is not sent again with new args. The engine records a notice, which the
+    simulation treats as a failure."""
+    sim.cases(noted).insert({"id": "h1", "text": "first"})
+    sim.settle()
+    sim.cases(noted).update("h1", text="second")
+    with pytest.raises(AssertionError, match="other args"):
+        sim.settle()
+    assert done(sim, note, "h1") == 1
+    sim.cases(noted).delete("h1")
+    sim.settle()

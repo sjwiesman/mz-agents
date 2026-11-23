@@ -4,14 +4,18 @@
     open_calls   -> Caller   (answer a tool call)
     admitted     -> Effects  (execute an effect the program admitted)
     seals        -> Seals    (log each seal the program granted)
+    commitments  -> Store    (log each commitment the program granted)
 
-Admission and sealing are decided in the dataflow, with no request from the runtime. The program grants
-each eligible effect and holds its key from the next epoch, until the effect's `attempting` row lands; the
-runtime writes that row for each grant in `admitted`, and calls the action once it is logged. Two effects
-of one key are never both granted. A grant is never logged: one the runtime had not written `attempting`
-for when it stopped was not acted on, and is granted again. The program also seals on its own: it grants
-each sealable scope and keeps the seal from the next epoch. The runtime logs each seal as it appears,
-before it sends any later write, and moves loop checkpoints to it.
+Admission, sealing and commitments are decided in the dataflow, with no request from the runtime. The
+program grants each eligible effect and holds its key from the next epoch, until the effect's `attempting`
+row lands; the runtime writes that row for each grant in `admitted`, and calls the action once it is
+logged. A grant carries what its admission read: the effect it replaces by an update and the update action,
+and in `admitted_ended` the ended effects of its key. The `attempting` row records both, so a retry after a
+restart calls what the first attempt called. Two effects of one key are never both granted. A grant is
+never logged: one the runtime had not written `attempting` for when it stopped was not acted on, and is
+granted again. The program also seals and commits on its own: it grants each sealable scope and each
+commitment and keeps them from the next epoch. The runtime logs each as it appears, before it sends any
+later write, and moves loop checkpoints to a seal.
 
 An invocation reads every key at one pinned snapshot of `current`, as of the epoch it started at, and
 records its run in one write.
@@ -32,7 +36,7 @@ import httpx
 from mz_agents.ddir.codec import NULL
 from mz_agents.ddir.engine import Engine
 from mz_agents.ddir.server import DdirServer
-from mz_agents.ddir.store import Request, Run, Store, Wal
+from mz_agents.ddir.store import AUTO_UNDO, Request, Run, Store, Wal
 from mz_agents.protocol import (
     PROTOCOL_VERSION,
     ActRequest,
@@ -205,6 +209,9 @@ class Invoker:
                     "compensates": e.compensates,
                     "scope": e.scope,
                     "workflow": req.workflow,
+                    "mode": e.mode,
+                    "commit_after_ms": e.commit_after_ms,
+                    "commit_at_ms": e.commit_at_ms,
                 }
             )
         for c in res.children:
@@ -271,12 +278,18 @@ class Effects:
         self.registry = registry
 
     async def handle(self, row: tuple) -> None:
-        """Writes the `attempting` row of an `admitted` row `(effect_id, action, key)`, which ends its grant,
-        and executes the effect once that row is logged and visible."""
-        effect_id, action, key = row
+        """Writes the `attempting` row of an `admitted` row `(effect_id, action, key, replaces, update)`,
+        which ends its grant, and executes the effect once that row is logged and visible. The row records
+        the ended effects of its key that `admitted_ended` lists for the grant. An effect whose grant
+        replaces a confirmed effect calls the update action the grant names, and its confirmation
+        compensates the replaced effect."""
+        effect_id, action, key, replaces, update = row
         effect = self._effect(effect_id, action, key)
+        if replaces is not None:
+            effect.update(replaces=replaces, via=update)
+        ended = sorted(gone for eff, gone in self.engine.mirrors["admitted_ended"].snapshot() if eff == effect_id)
         log.info("effect %s %s admitted", action, key)
-        await self.engine.write(self.store.record_outbox(effect, "attempting"))
+        await self.engine.write(self.store.record_outbox(effect, "attempting", admission=True, ended=ended))
         await self._execute(effect, attempt=1)
 
     def _effect(self, effect_id: str, action: str, key: str) -> dict:
@@ -297,13 +310,18 @@ class Effects:
         """The `confirmed` row of `eff`, and when it compensates an effect, that effect's `compensated` row with
         the result it was confirmed with, in one write."""
         rows = self.store.record_outbox(eff, "confirmed", result=result)
-        target_id = eff.get("compensates")
+        target_id = eff.get("compensates") or eff.get("replaces")
         if target_id and self.store.outbox.get(target_id):
             last = self.store.outbox[target_id][-1]
             if last["state"] != "compensated":
                 target = {k: last[k] for k in ("effect_id", "action", "key", "args", "workflow")}
                 target["compensates"] = last.get("compensates")
-                rows += self.store.record_outbox(target, "compensated", result=self.store.confirmed_result(target_id))
+                rows += self.store.record_outbox(
+                    target,
+                    "compensated",
+                    result=self.store.confirmed_result(target_id),
+                    auto=bool(eff.get("replaces")) or str(eff.get("workflow", "")).startswith(AUTO_UNDO),
+                )
         return rows
 
     async def recover(self) -> list[asyncio.Task]:
@@ -315,7 +333,11 @@ class Effects:
             last = rows[-1]
             if last["state"] != "attempting":
                 continue
-            eff = {k: last.get(k) for k in ("effect_id", "action", "key", "args", "workflow", "compensates")}
+            eff = {
+                k: last.get(k)
+                for k in ("effect_id", "action", "key", "args", "workflow", "compensates", "replaces", "via")
+                if k in last
+            }
             decl, _ = self.registry.action(eff["action"])
             attempts = [r["at"] for r in rows if r["state"] == "attempting"]
             if (
@@ -348,7 +370,7 @@ class Effects:
                     ActRequest(
                         protocol=PROTOCOL_VERSION,
                         workflow=eff["workflow"],
-                        action=eff["action"],
+                        action=eff.get("via") or eff["action"],
                         effect_id=eff["effect_id"],
                         idempotency_key=eff["effect_id"],
                         args=eff["args"],
@@ -458,11 +480,20 @@ class DdirRuntime:
                 "seals": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), text(v[0]), v[1]),
                 "approvals": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
                 "case_results": lambda k, v: (text(k[0]), text(k[1]), v[0], text(v[1])),
-                "admitted": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
+                "admitted": lambda k, v: (
+                    text(k[0]),
+                    text(v[0]),
+                    text(v[1]),
+                    names.text_or_none(v[2]),
+                    names.text_or_none(v[3]),
+                ),
+                "admitted_ended": lambda k, v: (text(k[0]), text(k[1])),
+                "commitments": lambda k, v: (text(k[0]),),
                 "cases": lambda k, v: (text(k[0]), text(k[1])),
                 "orphans": lambda k, v: (text(k[0]), v[0]),
                 "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
                 "undoable": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), v[0]),
+                "case_outputs": lambda k, v: (text(k[0]), text(k[1]), text(v[0])),
             },
             {"due": lambda r: r[:2]},
         )
@@ -472,7 +503,12 @@ class DdirRuntime:
         # included, and each must be logged.
         seals = Seals(engine, store)
         engine.mirrors["seals"].listeners.append(seals.appeared)
+        engine.mirrors["commitments"].listeners.append(
+            lambda row, present: store.granted_commitment(row[0]) if present else None
+        )
         self.seals = seals
+        # A replayed stay keeps its grace, so the graces are known before the replay.
+        store.graces = {w.name: w.grace_ms for m in self.registry.manifests for w in m.workflows if w.cases}
         wal = None if cfg.wal is None else Wal(cfg.wal, sync=cfg.wal_sync)
         if wal is not None:
             restored = store.replay(wal.read())

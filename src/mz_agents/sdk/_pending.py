@@ -84,9 +84,10 @@ class Decision:
 class Pending(Generic[T]):
     """Something a workflow waits for.
 
-    `ctx.tool`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.first` and
-    `ctx.act` return one. Creating one does
-    nothing, except for `ctx.act`, which declares its effect at once. Awaiting it
+    `ctx.tool`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.first`,
+    `ctx.maintain` and `ctx.commit` return one. Creating one does nothing,
+    except for `ctx.maintain` and `ctx.commit`, which declare their effect at
+    once. Awaiting it
     records its emission and looks its key up: it returns the value, or ends the
     round.
 
@@ -170,7 +171,7 @@ class _Approval(Pending[Decision]):
         ctx, rnd = self._ctx, self._round
         show = to_identity_json(self.show)
         material = material_of(show, self.material)
-        fp = approval_fingerprint(ctx.workflow.name, ctx.key, self.name, material, rnd.scope)
+        fp = approval_fingerprint(ctx.workflow.name, ctx.case_id, self.name, material, rnd.scope)
         prior = rnd.approvals.get((rnd.scope, self.name))
         if prior is not None and prior.fingerprint != fp:
             raise UsageError(
@@ -192,16 +193,24 @@ class _Approval(Pending[Decision]):
 class EffectHandle(Pending[R]):
     """A side effect the workflow asked for.
 
-    One declared effect, as `ctx.act` returns it. `effect_id`, `action` and
+    One declared effect, as `ctx.maintain` and `ctx.commit` return it. `effect_id`, `action` and
     `issue` name it. Await it for what the action body returned, or leave it
     unawaited to fire and forget."""
 
     _must_await = False
 
     def __init__(
-        self, ctx: Ctx, effect_id: str, action: str, issue: int, result_type: Any, timeout: timedelta | None
+        self,
+        ctx: Ctx,
+        effect_id: str,
+        action: str,
+        issue: int,
+        result_type: Any,
+        timeout: timedelta | None,
+        *,
+        what: str = "ctx.maintain",
     ) -> None:
-        super().__init__(ctx, "ctx.act")
+        super().__init__(ctx, what)
         self.effect_id, self.action, self.issue = effect_id, action, issue
         self.result_type, self.timeout = result_type, timeout
         self._type = result_type
@@ -240,7 +249,7 @@ class _Sleep(Pending[None]):
 
     def _resolve(self) -> None:
         ctx, rnd = self._ctx, self._round
-        key = after_key(ctx.workflow.name, ctx.key, rnd.scoped(self.name))
+        key = after_key(ctx.workflow.name, ctx.case_id, rnd.scoped(self.name))
         if not rnd.timer_fired(key, after=self.duration, at=self.until):
             raise Suspend([key])
 
@@ -264,7 +273,7 @@ class _Until(Pending[Any]):
         rows = ctx._row_keys(self.view, self.key, self.view.columns)
         if self.timeout is None:
             raise Suspend(rows)
-        key = after_key(ctx.workflow.name, ctx.key, rnd.scoped(f"until:{self.name}"))
+        key = after_key(ctx.workflow.name, ctx.case_id, rnd.scoped(f"until:{self.name}"))
         if not rnd.timer_fired(key, after=self.timeout):
             raise Suspend([key, *rows])
         return None
@@ -279,7 +288,7 @@ class _Signal(Pending[Any]):
 
     def _resolve(self) -> Any:
         ctx, rnd = self._ctx, self._round
-        key = events_key(ctx.workflow.name, ctx.key, self.name)
+        key = events_key(ctx.workflow.name, ctx.case_id, self.name)
         val = rnd.await_key(key, timeout=self.timeout, race=rnd.scoped(f"signal:{self.name}"))
         if val is TIMED_OUT:
             raise SignalTimeoutError(self.name, self.timeout)
@@ -295,7 +304,7 @@ class _Undo(Pending[None]):
 
     def _resolve(self) -> None:
         ctx, rnd = self._ctx, self._round
-        val = rnd.get(undoable_key(ctx.workflow.name, ctx.key))
+        val = rnd.get(undoable_key(ctx.workflow.name, ctx.case_id))
         for e in [] if val is ABSENT else val:  # Newest confirmed first.
             action = ctx._actions.get(e["action"])
             if action is None or action.undo is None:
@@ -303,7 +312,7 @@ class _Undo(Pending[None]):
                     f"effect {e['effect_id']} of {e['action']} has an undo, but this endpoint does "
                     f"not serve {e['action']} with undo="
                 )
-            handle = ctx.act(action.undo, action.undo_of(e["args"], e["result"]), compensates=e["effect_id"])
+            handle = ctx._declare(action.undo, action.undo_of(e["args"], e["result"]), compensates=e["effect_id"])
             handle._awaited = True
             handle._resolve()  # One at a time: waits here until this undo confirms.
 
@@ -405,10 +414,10 @@ class _Step(Pending[Any]):
         except Suspend as e:
             if self.timeout is None:
                 raise
-            timer = after_key(ctx.workflow.name, ctx.key, f"{scope}/timeout")
+            timer = after_key(ctx.workflow.name, ctx.case_id, f"{scope}/timeout")
             if not rnd.timer_fired(timer, after=self.timeout):
                 raise Suspend([*e.keys, timer]) from None
-            raise ChildTimeoutError(ctx.workflow.name, f"{ctx.key}/{scope}", self.timeout) from None
+            raise ChildTimeoutError(ctx.workflow.name, f"{ctx.case_id}/{scope}", self.timeout) from None
 
 
 def drive(coro: Coroutine[Any, Any, Any]) -> Any:

@@ -139,7 +139,7 @@ CHECKS = [
     (EMAIL, put("response", "effects", 0, "args", value=["case-3"]), "args must be an object"),
     (EMAIL, lambda docs: docs["response"]["effects"][0]["args"].pop("purpose"), "lack key fields"),
     (EMAIL, put("response", "effects", 0, "key", value='["case-3","other"]'), ": key"),
-    (EMAIL, put("response", "effects", 0, "args", "body", value="changed"), "effect id"),
+    (EMAIL, put("response", "effects", 0, "mode", value="maintain"), "effect id"),
     (REFUND, value_budget, "value budget"),
     (TRIAGE, put("response", "children", value=[{"workflow": "stranger", "case_id": "k"}]), "does not use child"),
 ]

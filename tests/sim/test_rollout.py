@@ -1,4 +1,4 @@
-"""Moving open cases to new code: redeploys, rollout plans and guarded applies."""
+"""Moving live cases to new code: redeploys, rollout plans and guarded applies."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.runtime.rollout import RolloutRefused
-from mz_agents.sdk import Ctx, Workflow, action, view
+from mz_agents.sdk import Ctx, Workflow, action
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -42,11 +42,11 @@ def waiter(code: str) -> Workflow:
     @wf.run
     async def body(ctx: Ctx, inp: dict) -> str:
         if code == "v2":
-            ctx.act(notify_v2, NoticeV2(case=ctx.key))
+            ctx.commit(notify_v2, NoticeV2(case=ctx.key))
         else:
-            ctx.act(notify, Notice(case=ctx.key))
+            ctx.commit(notify, Notice(case=ctx.key))
         await ctx.approval("go", show={"case": ctx.key})
-        return code
+        return ctx.end(code)
 
     return wf
 
@@ -118,30 +118,24 @@ def payouts_held(ctx: Ctx, c: Charge) -> bool:
     return True
 
 
-revisited: list[str] = []
 ACTIONS = [charge, refund, mail, payout]
 
 
 def billing(code: str) -> Workflow:
-    """Charges and mails in the body, and stays open. Version 2 charges twice as
-    much, mails other text and pays out instead, so a case moved to it orphans
-    its confirmed charge and mail."""
+    """Maintains a charge and commits a mail in the body, and stays live.
+    Version 2 charges twice as much and pays out instead of mailing, so a case
+    moved to it undoes its confirmed charge and keeps its mail."""
     wf = Workflow("billing")
 
     @wf.run
     async def body(ctx: Ctx, inp: dict) -> str:
-        ctx.keep_open(timedelta(days=1))
         cents = 200 if code == "v2" else 100
-        ctx.act(charge, Charge(order=ctx.key, cents=cents))
+        ctx.maintain(charge, Charge(order=ctx.key, cents=cents))
         if code == "v1":
-            ctx.act(mail, Mail(order=ctx.key, text="charged"))
+            ctx.commit(mail, Mail(order=ctx.key, text="charged"))
         else:
-            ctx.act(payout, Charge(order=ctx.key, cents=cents))
+            ctx.commit(payout, Charge(order=ctx.key, cents=cents))
         return code
-
-    @wf.revisit
-    async def reconsider(ctx: Ctx, change) -> None:
-        revisited.extend(f"{code} {e.action} {e.args.order}" for e in change.effects)
 
     return wf
 
@@ -151,11 +145,10 @@ def assigned(sim: Simulation, workflow_like: str) -> dict[str, str]:
 
 
 def test_apply_refuses_undo() -> None:
-    """A rollout whose new code would orphan confirmed effects is refused unless
-    forced. Forced, the orphan with an undo is undone and the other goes to the
-    revisit handler, both on the version the rollout made live, and the new
-    code's held payout gets its check, without a routing failure."""
-    revisited.clear()
+    """A rollout whose new code would undo confirmed effects is refused unless
+    forced. Forced, the maintained charge is undone on the version the rollout
+    made live, the committed mail stays, and the new code's held payout gets its
+    check, without a routing failure."""
     with Simulation(billing("v1"), actions=ACTIONS, time_scale=600) as sim:
         for c in ("b1", "b2"):
             sim.start("billing", c)
@@ -165,7 +158,7 @@ def test_apply_refuses_undo() -> None:
 
         plan = sim.rollout("billing", "v2", plan=True)
         assert (plan.open_cases, plan.unchanged) == (2, 0)
-        assert (plan.confirmed_effects_undone, plan.confirmed_effects_revisited) == (2, 2)
+        assert plan.confirmed_effects_undone == 2
         assert plan.effects_declared == 4 and plan.failed == 0
         with pytest.raises(RolloutRefused) as refused:
             sim.rollout("billing", "v2")
@@ -178,8 +171,8 @@ def test_apply_refuses_undo() -> None:
         sim.settle()
         assert set(latest_versions(sim, "billing").values()) == {"v2"}
         assert sorted(r.order for r in sim.action(refund).calls()) == ["b1", "b2"]
-        assert sorted(revisited) == ["v2 rollout.mail b1", "v2 rollout.mail b2"]
-        for service in ("undo:%", "revisit:%", "hold:%"):
+        assert len(sim.action(mail).calls()) == 2
+        for service in ("undo:%", "hold:%"):
             assert ran_on(sim, service) == {"v2"}, service
 
 
@@ -200,7 +193,7 @@ def split(code: str) -> Workflow:
     @wf.run
     async def body(ctx: Ctx, inp: dict) -> str:
         await ctx.step(ask, 1)
-        return code
+        return ctx.end(code)
 
     return wf
 
@@ -230,73 +223,3 @@ def test_canary_steps_follow_their_root() -> None:
             "steps to follow their roots",
         )
         assert assigned(sim, "split%") == roots  # No case but the roots has a version of its own.
-
-
-class Parcel(BaseModel):
-    order: str
-
-
-class Flag(BaseModel):
-    n: int
-
-
-flags = view("rollout.flags", key="id", row=Flag)
-
-
-@action("rollout.recall", key=("order",))
-async def recall(p: Parcel, idempotency_key: str) -> None: ...
-
-
-@action("rollout.ship", key=("order",), undo=recall)
-async def ship(p: Parcel, idempotency_key: str) -> None: ...
-
-
-@action("rollout.note", key=("order",))
-async def note(p: Parcel, idempotency_key: str) -> None: ...
-
-
-def shipper(code: str) -> Workflow:
-    """Notes and ships in a step while the flag is 1. Version 2 ships whatever
-    the flag says."""
-    wf = Workflow("shipper")
-
-    @wf.step
-    async def send(ctx: Ctx, order: str) -> str:
-        ctx.act(note, Parcel(order=order))
-        await ctx.act(ship, Parcel(order=order))
-        return "sent"
-
-    @wf.run
-    async def body(ctx: Ctx, inp: dict) -> str:
-        ctx.keep_open(timedelta(days=1))
-        if code == "v1" and ctx.get(flags, ctx.key).n != 1:
-            return "idle"
-        return await ctx.step(send, ctx.key)
-
-    return wf
-
-
-def test_plan_runs_a_voided_step_again() -> None:
-    """A step whose shipment was undone is voided. New code that reaches it again
-    runs its next generation, which ships under the next issue: the plan counts that
-    shipment as declared, and the note, which was never undone, as nothing new."""
-    with Simulation(shipper("v1"), actions=[ship, recall, note], views=[flags], time_scale=600) as sim:
-        sim.table(flags).insert({"id": "p1", "n": 1})
-        sim.start("shipper", "p1")
-        sim.advance(timedelta(minutes=1))
-        sim.table(flags).update("p1", n=0)
-        sim.advance(timedelta(minutes=1))
-        assert len(sim.action(recall).calls()) == 1
-        assert sim._query("SELECT count(*) FROM voided WHERE workflow = 'shipper'") == [(1,)]
-        sim.deploy(shipper("v2"), code_version="v2", actions=[ship, recall, note], views=[flags])
-
-        plan = sim.rollout("shipper", "v2", plan=True)
-        assert (plan.open_cases, plan.unchanged, plan.effects_declared) == (1, 0, 1)
-        assert (plan.sealed_steps_kept, plan.confirmed_effects_undone, plan.failed) == (0, 0, 0)
-        shipped = {e["effect_id"] for e in sim.effects(ship)}
-        assert not shipped & set(plan.cases[0].effects_declared)
-
-        sim.rollout("shipper", "v2")
-        sim.advance(timedelta(minutes=1))
-        assert {e["effect_id"] for e in sim.effects(ship)} - shipped == set(plan.cases[0].effects_declared)
-        assert len(sim.action(note).calls()) == 1

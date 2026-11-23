@@ -1,4 +1,4 @@
-"""`mz-agents deploy`, `maintain`, `cancel`, `rollout` and `dev` against a scratch database."""
+"""`mz-agents deploy`, `maintain`, `stop`, `rollout` and `dev` against a scratch database."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
             admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
 
 
-def test_cancel_writes_a_cancel(tmp_path: Path) -> None:
+def test_stop_writes_a_stop(tmp_path: Path) -> None:
     wf = Workflow("w")
 
     @wf.run
@@ -75,8 +75,8 @@ def test_cancel_writes_a_cancel(tmp_path: Path) -> None:
                 "VALUES ('w', 'c', 'start', '{}', now())"
             )
             assert conn.execute("SELECT case_id FROM agents.cases").fetchall() == [("c",)]
-            main(["cancel", "--url", url, "w", "c"])
-            assert conn.execute("SELECT workflow, case_id FROM agents.facts WHERE kind = 'cancel'").fetchall() == [
+            main(["stop", "--url", url, "w", "c"])
+            assert conn.execute("SELECT workflow, case_id FROM agents.facts WHERE kind = 'stop'").fetchall() == [
                 ("w", "c")
             ]
             assert conn.execute("SELECT case_id FROM agents.cases").fetchall() == []
@@ -91,7 +91,6 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
 
     @wf.run
     def go(ctx: Ctx, inp: dict) -> str:
-        ctx.keep_open(timedelta(days=1))
         return "ok"
 
     manifest = tmp_path / "manifest.json"

@@ -1,4 +1,4 @@
-"""Undo, revisit handlers and hold checks on both engines, with the workflows of tests/sim/test_undo.py and
+"""Undo, stop and hold checks on both engines, with the workflows of tests/sim/test_undo.py and
 tests/sim/test_effects.py. What a case currently decides and an effect's state are read from each engine
 the way it keeps them."""
 
@@ -29,12 +29,10 @@ from tests.sim.test_undo import (
     notify,
     recall,
     release,
-    revisited,
     saga,
     seater,
     ship,
     shipper,
-    stepper,
     trip,
     watch,
 )
@@ -45,10 +43,9 @@ waiter = Workflow("waiter")
 
 @waiter.run
 async def waiter_body(ctx: Ctx, inp: dict) -> str:
-    ctx.keep_open(timedelta(days=1))
     if ctx.get(flags, inp["order"]).n == 2:
         await ctx.signal("go")
-    await ctx.act(ship, Ship(order=inp["order"]))
+    await ctx.maintain(ship, Ship(order=inp["order"]))
     return "shipped"
 
 
@@ -65,7 +62,6 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
         saga,
         shipper,
         watch,
-        stepper,
         looper,
         seater,
         trip,
@@ -141,9 +137,8 @@ def test_each_target_gets_its_own_undo(sim: Any) -> None:
 
 
 def test_s2_reversal_without_handler(sim: Any) -> None:
-    """A completed run that omits a confirmed effect whose action declares an undo gets it undone. The
-    note, whose action has no undo, goes to the revisit handler."""
-    del revisited[:]
+    """A completed run that stops maintaining a confirmed effect gets it undone. The committed note is a
+    fact that nothing undoes."""
     sim.table(flags).insert({"id": "w1", "n": 1})
     sim.start(watch, "w1", {"order": "w1"})
     sim.settle()
@@ -152,38 +147,22 @@ def test_s2_reversal_without_handler(sim: Any) -> None:
     sim.settle()
     assert deciding(sim, "watch", "w1") == "held"
     assert len(recalls(sim, "w1")) == 1 and len(ships(sim, "w1")) == 1
-    assert revisited == ["undo.notify w1"]
-    sim.table(flags).update("w1", n=1)  # The body sees the undone shipment.
+    assert [a.text for a in sim.action(notify).calls() if a.order == "w1"] == ["shipping"]
+    sim.table(flags).update("w1", n=1)  # The body declares the shipment again.
     sim.settle()
-    assert deciding(sim, "watch", "w1") == "recalled" and len(ships(sim, "w1")) == 1
+    assert deciding(sim, "watch", "w1") == "shipped" and len(set(ships(sim, "w1"))) == 2
 
 
 def test_a_pending_run_withdraws_nothing(sim: Any) -> None:
     """While the newest run waits, every run since the newest done one still owns the case, so an effect
     the done run declared is not orphaned, though the waiting run has not reached it."""
-    sim.table(flags).insert({"id": "p1", "n": 1})
-    sim.start(waiter, "p1", {"order": "p1"})
+    sim.table(flags).insert({"id": "pw1", "n": 1})
+    sim.start(waiter, "pw1", {"order": "pw1"})
     sim.settle()
-    assert deciding(sim, "waiter", "p1") == "shipped" and len(ships(sim, "p1")) == 1
-    sim.table(flags).update("p1", n=2)
+    assert deciding(sim, "waiter", "pw1") == "shipped" and len(ships(sim, "pw1")) == 1
+    sim.table(flags).update("pw1", n=2)
     sim.settle()
-    assert recalls(sim, "p1") == []
-
-
-def test_reached_again_after_undo_runs_the_step_fresh(sim: Any) -> None:
-    sim.table(flags).insert({"id": "s1", "n": 1})
-    sim.start(stepper, "s1", {"order": "s1"})
-    sim.settle()
-    assert deciding(sim, "stepper", "s1") == "sent s1" and len(ships(sim, "s1")) == 1
-    sim.table(flags).update("s1", n=0)
-    sim.settle()
-    assert deciding(sim, "stepper", "s1") == "idle" and len(recalls(sim, "s1")) == 1
-    sim.table(flags).update("s1", n=1)
-    sim.settle()
-    assert deciding(sim, "stepper", "s1") == "sent s1"
-    first, second = ships(sim, "s1")
-    assert first != second  # A new effect, so a new idempotency key.
-    assert [a.text for a in sim.action(notify).calls() if a.order == "s1"] == ["sent"]
+    assert recalls(sim, "pw1") == []
 
 
 def test_each_shrink_undoes(sim: Any) -> None:
@@ -215,26 +194,37 @@ def test_first_winner_undone_hands_the_key_to_the_next(sim: Any) -> None:
     assert [a.who for a in sim.action(assign).applied() if a.seat == "12A"] == ["p1", "p2"]
 
 
-def test_cancel_undoes_a_kept_open_case(sim: Any) -> None:
+def test_stop_undoes_a_live_case(sim: Any) -> None:
     sim.table(flags).insert({"id": "k1", "n": 1})
     h = sim.start(watch, "k1", {"order": "k1"})
     sim.settle()
     assert len(ships(sim, "k1")) == 1
-    h.cancel()
+    h.stop()
     sim.settle()
     assert len(recalls(sim, "k1")) == 1
-    sim.start(watch, "k1", {"order": "k1"})  # A cancelled case stays cancelled.
+    sim.start(watch, "k1", {"order": "k1"})  # A stopped case stays stopped.
     sim.settle()
     assert len(ships(sim, "k1")) == 1
 
 
-def test_cancel_unwinds_a_sealed_case_newest_first(sim: Any) -> None:
-    assert sim.start(trip, "t9", {"trip": "t9"}).result(WAIT).output == "FL-t9 HO-t9"
+def test_stop_unwinds_a_live_case_newest_first(sim: Any) -> None:
+    sim.start(trip, "t9", {"trip": "t9"})
+    sim.settle()
+    assert sim.outcome(trip, "t9") == "FL-t9 HO-t9"
     del cancelled[:]
-    sim.cancel(trip, "t9")
+    sim.stop(trip, "t9")
     sim.settle()
     assert cancelled == ["hotel HO-t9", "flight FL-t9"]
-    assert sim.result(trip, "t9").output == "FL-t9 HO-t9"  # The seal keeps the result it had.
+    assert sim.result(trip, "t9") is None  # Only ctx.end gives a case a result.
+
+
+def test_stop_leaves_an_ended_case(sim: Any) -> None:
+    assert sim.start(trip, "t8", {"trip": "t8", "end": True}).result(WAIT).output == "FL-t8 HO-t8"
+    del cancelled[:]
+    sim.stop(trip, "t8")
+    sim.settle()
+    assert cancelled == []
+    assert sim.result(trip, "t8").output == "FL-t8 HO-t8"
 
 
 def test_hold_while(sim: Any) -> None:
@@ -249,7 +239,7 @@ def test_hold_while(sim: Any) -> None:
     assert sim.action(fx.payout).calls() == []  # No health row: the hold fails closed.
     sim.table(fx.health).insert({"provider": "bank", "healthy": True})
     sim.settle()
-    assert sim.result(fx.wf, "po-1").output == "confirmed" and len(calls("po-1")) == 1
+    assert sim.outcome(fx.wf, "po-1") == "confirmed" and len(calls("po-1")) == 1
     start("po-2", 10)
     sim.settle()
     sim.table(fx.health).update("bank", healthy=False)

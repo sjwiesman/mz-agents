@@ -7,7 +7,9 @@
 Each open ticket row is a case. `triage` classifies the ticket and checks the
 carrier. `choose` picks a remedy, with a fraud review and a person's approval
 for large refunds. Both are steps: live while they run, and fixed once they
-return. The body then carries the remedy out and emails the customer.
+return. The body then carries the remedy out and emails the customer. The
+refund, the reship and the email are decisions taken once, so each is
+committed, and the body returns `ctx.end(remedy)` to end the case.
 
 Serve it with `mz-agents serve examples.refunds.app:ENDPOINT`.
 
@@ -289,31 +291,33 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     remedy = await ctx.step(choose, ev)
     if remedy.kind == "refund":
         try:
-            await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
+            await ctx.commit(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
         except EffectFailedError as e:
             remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
     elif remedy.kind == "reship":
-        await ctx.act(reship, Reship(order_id=ev.order_id))
+        await ctx.commit(reship, Reship(order_id=ev.order_id))
     body = await ctx.tool(
         write_reply, f"Write a short reply. channel={ticket.channel} remedy={remedy.kind} why={remedy.rationale}"
     )
-    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id, body=body))
-    return remedy
+    await ctx.commit(
+        send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id, body=body)
+    )
+    return ctx.end(remedy)
 
 
 @fraud_review.run
 async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
     s = ctx.read(signals, ctx.key)
     if s is None:
-        return FraudVerdict(risk="unknown", reason="no risk signals for customer")
+        return ctx.end(FraudVerdict(risk="unknown", reason="no risk signals for customer"))
     if s.chargebacks_90d >= 3:
-        return FraudVerdict(risk="high", reason="repeated chargebacks")
+        return ctx.end(FraudVerdict(risk="high", reason="repeated chargebacks"))
     # Best of three. Without the vote index the three identical calls would share one answer.
     prompt = risk_prompt(s.chargebacks_90d, s.account_age_days)
     votes = await ctx.all(*(ctx.tool(risk_vote, prompt, i) for i in range(3)))
     tally: Counter[Risk] = Counter(v.risk for v in votes)
     risk, _ = tally.most_common(1)[0]
-    return FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes))
+    return ctx.end(FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes)))
 
 
 ENDPOINT = Endpoint(

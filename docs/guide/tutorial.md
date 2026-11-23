@@ -130,10 +130,12 @@ Open a ticket:
 
 ```
 ticket case-1 o-1 9000 'The lid arrived cracked, refund $40'
-psql "$MZ_URL" -c "SELECT case_id, status, output FROM agents.case_results"
+psql "$MZ_URL" -c "SELECT case_id, output, ended FROM agents.case_outputs"
 ```
 
-The case is `done`, with a `refund` remedy for 4000 cents. Behind that result are two runs. The first run read the chargeback flag and the order, called `decide`, and stopped there, because the answer did not exist yet. The runtime called the tool on your endpoint and recorded the answer. The second run executed the body from the top again, found the answer, and returned. A run never resumes in the middle. It always starts at the first line, and anything already answered is read back. [Runs and reads](concepts/runs-and-reads.md) explains this.
+The case's current outcome is a `refund` remedy for 4000 cents, and `ended` is false. Returning a value does not end a case: the value is what the case currently decides, and the body runs again whenever something it read changes. A case ends when its row leaves the view, when it is stopped, or when the body returns `ctx.end(value)`, which stage 3 adds. So `agents.case_results`, which lists how cases ended, has no row for it yet.
+
+Behind that outcome are two runs. The first run read the chargeback flag and the order, called `decide`, and stopped there, because the answer did not exist yet. The runtime called the tool on your endpoint and recorded the answer. The second run executed the body from the top again, found the answer, and returned the remedy. A run never resumes in the middle. It always starts at the first line, and anything already answered is read back. [Runs and reads](concepts/runs-and-reads.md) explains this.
 
 A tool call is identified by the tool, its version and its arguments. A later run that builds the same prompt gets the recorded answer, and one that builds a different prompt asks again. Put in a prompt only what the answer should depend on, and bump the tool's `version` when the model behind it changes.
 
@@ -176,7 +178,14 @@ The answer is a row. It changes the value the waiting run read as absent, so the
 
 ## Stage 3: issue the refund through an action
 
-So far the workflow only decides. Issuing a refund is an *effect*: a write to a system the engine cannot roll back. Effects are declared with `@action` and sent by the engine through a *gate*, once per business key.
+So far the workflow only decides. Issuing a refund is an *effect*: a write to another system. Effects are declared with `@action` and sent by the engine through a *gate*, once per business key.
+
+A body asks for an effect in one of two ways:
+
+- `ctx.maintain(action, args)` means *this should be so for as long as I say it*. When a later run stops declaring it, the engine undoes it with the action's `undo=`, and when a run declares it again, the engine does it again.
+- `ctx.commit(action, args)` means *do this one time*. Once sent, it is a fact that no later run undoes.
+
+A refund is reversible for a while: if a chargeback opens, it should be reversed. So the body maintains it. A mail cannot be taken back, so the body commits it. [Choosing maintain or commit](programming/maintain-or-commit.md) covers the choice in full.
 
 Add `support/services.py`, which stands for your payment provider and mailer:
 
@@ -253,11 +262,11 @@ Each parameter is a promise about the outside world:
 - **`idempotency=`** is the *idempotency window*. `Idempotent(ttl=24h)` promises that the provider deduplicates by `idempotency_key` for a day, so the engine may send an uncertain request again with the same key inside that window. `NotIdempotent()` promises nothing, and its window is zero: a mail is never sent twice by the engine.
 - **`retry=`** bounds the attempts of one effect over its whole life.
 - **`permanent=`** lists exceptions that mean the request was refused and wrote nothing. The effect ends `failed`. `RetryableError` and `PermanentError` from `mz_agents` say the same thing explicitly. Any other exception means the engine cannot tell whether the request was sent.
-- **`undo=`** names the action that reverses a confirmed effect. You will see it run in stage 4.
+- **`undo=`** names the action that reverses a confirmed effect. `ctx.maintain` needs it. You will see it run in stage 6.
 
 [Effects](concepts/effects.md) and [Undo](concepts/undo.md) cover each one in full.
 
-Change the end of the body to issue the refund and tell the customer:
+Change the body to issue the refund, tell the customer, and end the case:
 
 ```python
 CHARGEBACK_NOTICE = "A chargeback is open on this order, so we cannot refund it directly."
@@ -266,8 +275,8 @@ CHARGEBACK_NOTICE = "A chargeback is open on this order, so we cannot refund it 
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     if ctx.get(payments, ticket.order_id).open_chargeback:
-        ctx.act(send_email, Email(case_id=ctx.key, purpose="chargeback",
-                                  customer_id=ticket.customer_id, body=CHARGEBACK_NOTICE))
+        ctx.commit(send_email, Email(case_id=ctx.key, purpose="chargeback",
+                                     customer_id=ticket.customer_id, body=CHARGEBACK_NOTICE))
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     order = ctx.get(orders, ticket.order_id)
     remedy = await ctx.tool(decide, decide_prompt(ticket, order))
@@ -275,12 +284,12 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
     if remedy.kind == "refund":
         try:
-            await ctx.act(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
+            await ctx.maintain(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
         except EffectFailedError as e:
             remedy = Remedy(kind="escalate", rationale=f"the refund did not go through: {e}")
-    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution",
-                                    customer_id=ticket.customer_id, body=f"About your order: {remedy.rationale}"))
-    return remedy
+    await ctx.commit(send_email, Email(case_id=ctx.key, purpose="resolution",
+                                       customer_id=ticket.customer_id, body=f"About your order: {remedy.rationale}"))
+    return ctx.end(remedy)
 
 
 ENDPOINT = Endpoint(
@@ -294,7 +303,9 @@ ENDPOINT = Endpoint(
 
 Keep the guard and the approval of stage 2 where the comment is, without the `return remedy` that ended the stage 2 snippet. The body returns at the end instead.
 
-`ctx.act` declares the effect at once. Awaiting the handle waits for the outcome and returns what the action body returned. A handle you do not await, like the chargeback notice, is fire and forget: the effect is still declared and still goes through the gate.
+`ctx.maintain` and `ctx.commit` declare the effect at once. Awaiting the handle waits for the outcome and returns what the action body returned. A handle you do not await, like the chargeback notice, is fire and forget: the effect is still declared and still goes through the gate.
+
+`return ctx.end(remedy)` ends the case with `remedy` as its result. Every effect the ending run maintains is committed, so once the case ends, the refund stays whatever happens to the order. The chargeback branch returns a plain value: the case stays live while the chargeback is open, and runs again if it clears.
 
 Open a $40 ticket and watch the first terminal:
 
@@ -303,13 +314,13 @@ ticket case-3 o-3 9000 'The lid arrived cracked, refund $40'
 psql "$MZ_URL" -c "SELECT action, key, state FROM agents.effect_state"
 ```
 
-Once the refund's 30 second settle window has passed, the first terminal prints `provider: refund 4000 cents on o-3`, and after the mail's 10 second window, the resolution mail. Both effects end `confirmed`. During the settle window, `why` lists the refund as waiting at the gate.
+Once the refund's 30 second settle window has passed, the first terminal prints `provider: refund 4000 cents on o-3`, and after the mail's 10 second window, the resolution mail. Both effects end `confirmed`, the case ends, and `agents.case_results` shows it `done` with the remedy as its output. During the settle window, `why` lists the refund as waiting at the gate.
 
-If the provider's answer is lost, the engine sends the refund again with the same idempotency key, inside the 24 hour window, up to five attempts. If it still cannot tell whether the refund happened, the effect is `unknown`, and `await ctx.act(...)` waits for an operator to decide. The operator records `done` (the await returns the result they found), `reissue` (the refund is sent again under a new issue) or `abandon` (the await raises `EffectAbandonedError`, an `EffectFailedError`, which the `except` above turns into an escalation). [Operations](operations/index.md) shows how operators find and decide unknown effects.
+If the provider's answer is lost, the engine sends the refund again with the same idempotency key, inside the 24 hour window, up to five attempts. If it still cannot tell whether the refund happened, the effect is `unknown`, and `await ctx.maintain(...)` raises `EffectUnknownError`. The engine does not send it again, and an operator reconciles it with the provider. [Operations](operations/index.md) shows how operators find unknown effects.
 
 ## Stage 4: react to a chargeback
 
-The payments team marks a chargeback by setting `open_chargeback`. This stage adds no code. The body read that flag in stage 1, and a read is a subscription: when the value changes, the body runs again with the new value, and the engine reconciles what the new run declares with what the old one did.
+The payments team marks a chargeback by setting `open_chargeback`. This stage adds no code. The body read that flag in stage 1, and a read is a subscription: when the value changes, the body runs again with the new value, and the engine reconciles what the new run declares with what the old one did. A maintained effect the new run does not declare is withdrawn before it is sent, and undone after.
 
 Try three timings by hand. Each needs a fresh ticket.
 
@@ -339,13 +350,13 @@ psql "$MZ_URL" -c "UPDATE payments.payment_state SET open_chargeback = true WHER
 
 The refund is declared and waits out its settle window. The chargeback re-runs the body, and the new run omits the refund. Once that run is *accepted*, the refund is *withdrawn* and the provider is never called. The first terminal prints no refund for `o-5`.
 
-**After the refund is paid.** Once the refund is confirmed, a run that omits it withdraws an effect that already happened. The engine calls the refund an *orphan* and runs its `undo=` action, `reverse`. The first terminal prints `provider: reverse ...`, and `effect_state` shows the refund as `compensated`. For this the case must still be open when the chargeback arrives. As written, the case ends soon after the refund, once the resolution mail is sent. Stage 6 keeps it open for 120 days, and stage 7 tests this timing.
+**After the refund is paid.** Once the refund is confirmed, a run that omits it stops maintaining an effect that already happened. The engine calls the refund an *orphan* and runs its `undo=` action, `reverse`. For this the case must still be live when the chargeback arrives. As written, the case ends with `ctx.end` soon after the refund, once the resolution mail is sent, and ending commits the refund, so a later chargeback changes nothing. Stage 6 keeps the case live for the 120 day chargeback window, and stage 7 tests this timing.
 
 Two rules decide what happens between the change and the outcome:
 
 - **Only an accepted run withdraws.** The engine *accepts* a run after a second check, made after the run was recorded, finds it still valid. A run that returned and was accepted withdraws what it omits. A run that is waiting, failed, or invalidated by a change withdraws nothing. What it omits is *held*: neither sent nor undone. So a body that changed its mind should return, not wait. [Acceptance and seals](concepts/acceptance-and-seals.md) and [Ownership](concepts/ownership.md) explain both.
 - **An undo waits for the case to decide.** The reversal is not sent while the case is still deciding. A chargeback that opens and clears before the run that omits the refund is accepted reverses nothing.
-- **A reversed refund comes back if the data asks for it.** If the chargeback is withdrawn after the reversal confirmed, the next run declares the refund again. The engine undid it, so the run gets the refund's next issue, a new effect, and the provider refunds again. Declare the action with `redo_after_undo=False` to keep a reversal final. See [Pay again after a reversal, or not](patterns/revise-on-change.md#pay-again-after-a-reversal-or-not).
+- **A reversed refund comes back if the data asks for it.** If the chargeback is withdrawn after the reversal confirmed, the next run maintains the refund again. The engine undid it, so the run gets the refund's next issue, a new effect, and the provider refunds again. To keep a reversal final, end the case in the chargeback branch with `return ctx.end(...)`: the ending run does not declare the refund, so it is undone, and the case never runs again.
 
 `why` shows held effects and running undos for a case. [Reacting to change](concepts/reacting-to-change.md) walks through every timing, and [Undo](concepts/undo.md) explains compensation.
 
@@ -381,7 +392,7 @@ and call it from the body, after the chargeback check:
 
 While the step runs, it reacts like the rest of the body: a change to the order or the policy re-runs it. Once it returns and the engine accepts it, the step is *sealed*. Its reads stop counting, and every later run gets its result without running it. The chargeback check stays outside the step, so the body keeps reacting to it. [Acceptance and seals](concepts/acceptance-and-seals.md) explains sealing.
 
-A step is also where to read a field that your own effect changes. If the decision read `refunded_cents`, the refund would change it and re-run the decision outside a step. Declare such fields with `changes=` on the action, and the SDK rejects a body that reads them outside a step.
+A step decides once, so it may `ctx.commit` but not `ctx.maintain`: an effect that should follow later changes belongs in the body. A step is also where to read a field that your own effect changes. If the decision read `refunded_cents`, the refund would change it and re-run the decision outside a step. Declare such fields with `changes=` on the action, and the SDK rejects a body that reads them outside a step.
 
 ### Draft the reply with a loop
 
@@ -427,9 +438,9 @@ and replace the resolution mail at the end of the body:
         if verdict.ok or it.index == 2:
             it.stop()
 
-    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution",
-                                    customer_id=ticket.customer_id, body=drafts.state.text))
-    return remedy
+    await ctx.commit(send_email, Email(case_id=ctx.key, purpose="resolution",
+                                       customer_id=ticket.customer_id, body=drafts.state.text))
+    return ctx.end(remedy)
 ```
 
 `ctx.loop(name, init=)` runs iterations until one calls `it.stop()`. Each iteration sees the state the previous one left in `it.state`, and `drafts.state` holds the final state once the loop ends. Each iteration is sealed when it ends, like a step, so a later run starts after the newest sealed iteration instead of replaying the whole loop. Use `ctx.each(name, items, init=)` to loop over a known list.
@@ -449,18 +460,18 @@ Two things in this workflow should end by themselves.
 
 If nobody answers in four hours, `decision.outcome` is `"timed_out"`, and the existing `!= "approved"` branch declines the refund. The deadline is fixed the first time the case asks, so later runs do not push it back. `why` shows the request with its deadline.
 
-**The case should keep watching for chargebacks.** Add one line at the top of the body:
+**The case should keep watching for chargebacks.** A refund can be reversed by a chargeback for 120 days. Until then the case should stay live, maintaining the refund, and after that it should end, which commits the refund. Replace the end of the body:
 
 ```python
-@wf.run
-async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    ctx.keep_open(timedelta(days=120))
-    ...
+    await ctx.commit(send_email, Email(case_id=ctx.key, purpose="resolution",
+                                       customer_id=ticket.customer_id, body=drafts.state.text))
+    await ctx.sleep(timedelta(days=120), name="chargeback-window")
+    return ctx.end(remedy)
 ```
 
-`ctx.keep_open` keeps the case reactive after the body returns. The returned value is what the case currently decides, and a change to anything the body read still re-runs it. After 120 days the timer fires, the body runs once more, and returning ends the case.
+`ctx.sleep` waits 120 days, counted from the first time the case reached it, so later runs do not push the deadline back. While it waits, every run still maintains the refund. When the timer fires, the body runs once more and returns `ctx.end(remedy)`, and the refund is committed.
 
-With this line, the third timing of stage 4 works at any point in those 120 days. Open a $40 ticket, wait for the refund, then open a chargeback:
+With this change, the third timing of stage 4 works at any point in those 120 days. Open a $40 ticket, wait for the refund, then open a chargeback:
 
 ```
 ticket case-6 o-6 9000 'The lid arrived cracked, refund $40'
@@ -468,11 +479,15 @@ ticket case-6 o-6 9000 'The lid arrived cracked, refund $40'
 psql "$MZ_URL" -c "UPDATE payments.payment_state SET open_chargeback = true WHERE order_id = 'o-6'"
 ```
 
-The body runs again and returns `reply_only` without the refund. Once that run is accepted, the refund is an orphan, the engine declares `reverse`, and after the reversal's 30 second settle window the first terminal prints `provider: reverse 4000 cents on o-6`. A chargeback that opens and clears again within the settle window reverses nothing.
+The body runs again and returns `reply_only` without the refund. Once that run is accepted, the refund is an orphan, the engine declares `reverse`, and after the reversal's 30 second settle window the first terminal prints `provider: reverse 4000 cents on o-6`. `effect_state` shows the refund as `compensated`. A chargeback that opens and clears again within the settle window reverses nothing.
 
-A kept-open case has no row in `case_results` until it ends. Use `why` to see what it currently decides and when its `keep_open` timer fires.
+`maintain` also takes `commit_after=timedelta(days=120)`, which commits the refund that long after it confirmed without ending the case. The sleep suits this workflow better, because a case that never ends keeps reading its data forever.
 
-Timers are rows that appear at their deadline in the database's own clock. No scheduler process runs them. `ctx.sleep(duration, name=)`, `ctx.sleep_until(when, name=)` and timeouts on `ctx.until`, `ctx.signal`, `ctx.tool` and `ctx.act` work the same way. [Time](concepts/time.md) explains them.
+A live case has no row in `case_results` until it ends. `agents.case_outputs` and `client.outcome` show what it currently decides, and `why` shows the timer it waits on.
+
+The ticket's row matters too. This workflow's cases come from `support.open_tickets`, and a row that leaves the view ends its case: what the case maintains and has not committed is undone. A refund should not be reversed because someone closed the ticket, so in production take cases from a view whose rows stay for the window, such as every ticket of the last 120 days. [Choosing maintain or commit](programming/maintain-or-commit.md) discusses how to choose the cases view.
+
+Timers are rows that appear at their deadline in the database's own clock. No scheduler process runs them. `ctx.sleep(duration, name=)`, `ctx.sleep_until(when, name=)` and timeouts on `ctx.until`, `ctx.signal`, `ctx.tool`, `ctx.maintain` and `ctx.commit` work the same way. [Time](concepts/time.md) explains them.
 
 ## Stage 7: test the chargeback interleaving
 
@@ -556,6 +571,7 @@ def test_a_chargeback_after_the_refund_reverses_it_once(sim: Simulation) -> None
     sim.advance(SETTLE)  # the reversal passes its settle window
     assert amounts(sim, reverse) == [4000]
     assert amounts(sim, refund) == [4000]  # refunded once, reversed once
+    assert sim.outcome(wf, "case-2")["kind"] == "reply_only"  # live: the case still watches the flag
 ```
 
 What the tools do:
@@ -565,6 +581,7 @@ What the tools do:
 - `sim.action(action)` scripts an action and records what the target received. `.applied()` lists what a deduplicating target did, once per idempotency key. `.fails()` and `.unknown()` script refusals and lost answers.
 - `sim.settle()` waits until the runtime has nothing left to do. Effects in their settle window and timers not yet due wait for `sim.advance(by)`, which lets `by` pass on the compressed clock and then settles.
 - `sim.approvals(queue)` and `sim.respond(request, outcome)` act as the reviewer.
+- `sim.outcome(wf, key)` is a case's current outcome, as JSON, and `sim.result(wf, key)` is how it ended, or None while it is live.
 
 Run it with Materialize up:
 
@@ -593,17 +610,16 @@ async def choose(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    ctx.keep_open(timedelta(days=120))
     if ctx.get(payments, ticket.order_id).open_chargeback:
-        ctx.act(send_email, Email(case_id=ctx.key, purpose="chargeback",
-                                  customer_id=ticket.customer_id, body=CHARGEBACK_NOTICE))
+        ctx.commit(send_email, Email(case_id=ctx.key, purpose="chargeback",
+                                     customer_id=ticket.customer_id, body=CHARGEBACK_NOTICE))
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
 
     remedy = await ctx.step(choose, ticket)
 
     if remedy.kind == "refund":
         try:
-            await ctx.act(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
+            await ctx.maintain(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
         except EffectFailedError as e:
             remedy = Remedy(kind="escalate", rationale=f"the refund did not go through: {e}")
 
@@ -615,16 +631,18 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
         if verdict.ok or it.index == 2:
             it.stop()
 
-    await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution",
-                                    customer_id=ticket.customer_id, body=drafts.state.text))
-    return remedy
+    await ctx.commit(send_email, Email(case_id=ctx.key, purpose="resolution",
+                                       customer_id=ticket.customer_id, body=drafts.state.text))
+    await ctx.sleep(timedelta(days=120), name="chargeback-window")
+    return ctx.end(remedy)
 ```
 
-Nothing in it says "when the chargeback flag changes, do this". The body states what the case should do given what it reads, and the engine keeps the outside world consistent with that.
+Nothing in it says "when the chargeback flag changes, do this". The body states what the case should do given what it reads, and the engine keeps the outside world consistent with that: it undoes the maintained refund when the body stops saying it, and leaves the committed mails alone.
 
 ## Where to go next
 
 - [How it works](concepts/how-it-works.md) and the other [concept pages](index.md#concepts) explain the model behind each stage.
-- [Programming](programming/index.md) covers the rest of the API: children, events, `ctx.until`, `ctx.first`, sagas with `ctx.undo()`, and revisit handlers for effects that cannot be undone.
+- [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to pick between the two for each effect, and how to choose the cases view.
+- [Programming](programming/index.md) covers the rest of the API: children, events, `ctx.until`, `ctx.first`, and sagas with `ctx.undo()`.
 - [Patterns](patterns/index.md) collects worked solutions to common problems.
 - [Operations](operations/index.md) covers running the engine in production, rollouts of new code, and deciding unknown effects.

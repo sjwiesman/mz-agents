@@ -10,10 +10,12 @@ Both requirements come from identity rather than coordination code:
   needs a review starts or joins the case keyed by that customer, and all of
   them wait on its one result. `retain=` lets the verdict expire 30 days after
   the review ends, so a ticket after that starts a fresh review.
-- An effect is named by (action, key fields, args), not by case. Two tickets
-  that declare a refund of the same amount for the same order declare the same
-  effect, which the gate admits once under one idempotency key. Different
-  amounts for one order are a conflict the gate holds for an operator.
+- A maintained effect is named by (action, key fields, args), not by case.
+  Two tickets that maintain a refund of the same amount for the same order
+  declare the same effect, which the gate admits once under one idempotency
+  key. Different amounts for one order are a conflict the gate holds for an
+  operator. A committed effect is named by its case, so the refund is
+  maintained until each ticket ends.
 """
 
 from __future__ import annotations
@@ -53,7 +55,7 @@ fraud_review = Workflow("s4_fraud_review")
 
 @fraud_review.run
 async def assess(ctx: Ctx, customer_id: str) -> FraudVerdict:
-    return await ctx.tool(review_risk, customer_id)
+    return ctx.end(await ctx.tool(review_risk, customer_id))  # Ending gives the parents the verdict.
 
 
 wf = Workflow("s4_shared_work", children=[fraud_review])

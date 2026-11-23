@@ -60,6 +60,27 @@ Choose as material the fields a reviewer's approval actually covers. A reviewer 
 
 Ask inside a [step](steps.md) when the approval is part of a decision you want fixed once made. After the step returns and is sealed, a later change to the data the step read does not ask the reviewer again about a refund already made.
 
+Approvals belong to one case. When a row leaves the cases view and comes back as a new case, the new case asks again.
+
+## Decide first, then maintain
+
+A run that waits on an approval holds everything earlier runs of the case declared. So an effect maintained before `await ctx.approval(...)` stays declared while the person decides. It can be sent before anyone approved it, and a change to the data that should withdraw it takes effect only once a run returns:
+
+```python
+ctx.maintain(hold_order, Hold(order_id=o.id))            # held before anyone approved it
+decision = await ctx.approval("hold", show=o, queue="recalls")
+```
+
+Ask first, and maintain only after the approval:
+
+```python
+decision = await ctx.approval("hold", show=o, queue="recalls")
+if decision.outcome == "approved":
+    ctx.maintain(hold_order, Hold(order_id=o.id))
+```
+
+When the effect itself is the proposal, such as a fraud flag an analyst confirms, maintain it while it is tentative and commit it on confirmation. See [Choosing maintain or commit](maintain-or-commit.md#tentative-until-a-person-confirms).
+
 ## Serve the reviewers' queue
 
 Your application lists open requests with `Client.approvals(queue)` and answers with `Client.respond`:

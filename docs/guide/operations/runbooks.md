@@ -30,7 +30,7 @@ SELECT workflow, action, key, effect_id, args FROM agents.conflicts ORDER BY act
 Find the cases behind each version, and read them:
 
 ```sql
-SELECT workflow, case_id, ref AS effect_id FROM agents.declared
+SELECT workflow, case_id, ref AS effect_id FROM agents.owned
 WHERE kind = 'effect' AND ref IN ('9f86d081884c7d65', '2c26b46b68ffc68f');
 ```
 
@@ -50,16 +50,16 @@ with Client(MZ_URL) as client:
 
 `resolve_conflict(action, key, effect_id, *, resolver)` takes `key` exactly as the `conflicts` view shows it. From then on only the chosen version of that business key may be sent. A later resolution of the same key replaces an earlier one, while no version has been sent.
 
-The other cases keep waiting on their versions, which will not be sent. Deal with them one by one: change the data they read so their bodies stop wanting the refund, or [cancel](#cancelling-a-case) them. If the same pattern recurs, the workflow design is the fix: a shared child case per order, or `on_conflict="first"` on the action. See [patterns](../patterns/index.md).
+The other cases keep waiting on their versions, which will not be sent. Deal with them one by one: change the data they read so their bodies stop wanting the refund, or [stop](#stopping-a-case) them. If the same pattern recurs, the workflow design is the fix: a shared child case per order, or `on_conflict="first"` on the action. See [patterns](../patterns/index.md).
 
 ## Stuck compensations
 
 ### Symptoms
 
 - `stuck_compensations` has rows.
-- `mz-agents why` on a cancelled or changed case shows `undo of ... : failed` or `: unknown`.
+- `mz-agents why` on an ended, stopped or changed case shows `undo of ... : failed` or `: unknown`.
 
-An *undo* is the effect that reverses another, declared with `undo=` on the action. When a confirmed effect is no longer owned by any case, it is an *orphan* and the engine runs its undo (see [undo](../concepts/undo.md)). An undo that ends `failed` or `unknown` is stuck: the target effect stays `confirmed` and keeps its business key, and nothing starts the undo again.
+An *undo* is the effect that reverses another, declared with `undo=` on the action. When a maintained effect that confirmed is no longer declared by any live case, it is an *orphan* and the engine runs its undo (see [undo](../concepts/undo.md)). A committed effect is never an orphan. An undo that ends `failed` or `unknown` is stuck: the target effect stays `confirmed` and keeps its business key, and nothing starts the undo again.
 
 ### Look
 
@@ -112,14 +112,17 @@ Then read the first line's status and follow the table.
 | `new` | The case exists and has never run. | It should be in `due`. If it stays there, the runtime is not running it: see [due but not running](#due-but-not-running). |
 | `waiting`, `waits on approval ...` | A person must answer. | Check your reviewers' queue, or `SELECT * FROM agents.approvals`. |
 | `waiting`, `waits on step` or a child | Look at the indented lines for the step or child, which say what *they* wait on. | Follow the innermost wait. |
-| `waiting`, `waits on a decision for effect ...` | An `unknown` effect needs an operator, at a `ctx.act` or at a saga's `ctx.undo()`. | [Unknown effects](unknown-effects.md). In a saga, `ctx.undo()` leaves the effect in place whatever you decide: after `done`, reverse the write at the target by hand if the saga is unwinding. See [unknown effects in a saga](unknown-effects.md#unknown-effects-in-a-saga). |
+| `waiting`, `waits on a decision for effect ...` | An `unknown` effect needs an operator, at a `ctx.maintain` or `ctx.commit` or at a saga's `ctx.undo()`. | [Unknown effects](unknown-effects.md). In a saga, `ctx.undo()` leaves the effect in place whatever you decide: after `done`, reverse the write at the target by hand if the saga is unwinding. See [unknown effects in a saga](unknown-effects.md#unknown-effects-in-a-saga). |
 | `waiting`, `waits on result:...` | A tool call has no answer. | `SELECT * FROM agents.open_calls`. If the call stays open, the tool, or the model behind it, is failing. Check the runtime log for its errors. |
 | `waiting`, `waits on after:...` | A timer. | It fires on its own at the time shown. |
 | `waiting`, `waits on events:...` | An event the application has not sent. | Check the application. |
 | `waiting`, `effect ...: <why>` | An effect waits at the gate. A saga's `ctx.undo()` also waits here, for the effects its run declared, before it undoes anything. | See [effects waiting at the gate](#effects-waiting-at-the-gate). |
 | `failed` | The newest run raised. | Read `error`. The case runs again when something it read changes. Fix the data or the code. |
-| `sealing` or `open` | It returned and is being accepted, or stays open by design. | Nothing, unless it stays `sealing`. Then check the runtime is running. |
-| `cancelled` | Someone cancelled it. | The `undo` lines show its reversals. |
+| `live` | Its newest run returned without `ctx.end`. The case is live by design and runs again when something it read changes. | Nothing. Read `output` for its current outcome. A case that should end needs `ctx.end` in its body, a cases view its row leaves, or a [stop](#stopping-a-case). |
+| `sealing` | It returned `ctx.end(value)` and is being sealed. | Nothing, unless it stays `sealing`. Then check the runtime is running. |
+| `done` | It ended with `ctx.end`. | Nothing. Its maintained effects are committed. |
+| `ended` | Its row left the cases view. | The `undo` lines show its maintained effects being undone. If the row comes back, that is a new case: `client.stays(workflow, key)` lists its case IDs. |
+| `stopped` | Someone stopped it. | The `undo` lines show its reversals. |
 
 #### Due but not running
 
@@ -144,17 +147,16 @@ SELECT action, key, versions, emitters, why FROM agents.held ORDER BY action, ke
 | `why` | Meaning | Do |
 |---|---|---|
 | `settling` | It waits out its action's settle window, the time an effect must stay declared before it is sent. | Nothing. It goes when the window ends. |
-| `no valid version` | No case that stands names this version through its latest run. | Usually transient while a case re-runs. If it persists, `why` the cases. |
+| `chosen version no longer wanted` | An operator chose a version of this key that no case declares anymore. | Choose again among the versions in `conflicts`. |
 | `held by a re-deciding owner` | A case that owns the effect does not stand: its newest run waits, failed or is out of date, and the case holds what it had until that run completes. | Unblock the case's wait. See [ownership](../concepts/ownership.md). |
 | `conflict` | Two versions compete. | [Conflicts](#conflicts-between-versions). |
 | `paused` | An operator paused it. | `Client.resume(...)` with the same arguments as the pause. |
 | `held by hold_while` | The action's `hold_while` check says hold. | Look at the data the check reads. It goes once the check clears. |
 | `over budget` | The action's rate or value budget is spent for the current window. | Wait for the window, or raise the budget in code and redeploy. |
-| `waiting for askers` | An undo waits until every case that asked for it is decided. | `why` the asking cases and unblock them. |
 
 A business key that is held by a `failed` effect does not appear in `held`, because it has a holder. See [the next runbook](#a-failed-effect-blocks-a-business-key).
 
-Holding is safe and not free. A case that stays pending on anything, including an approval unrelated to the effect, keeps what it holds, keeps a contested business key contested, and keeps the undos it asked for waiting. When a case is stuck in a wait for a long time, its holds are stuck with it.
+Holding is safe and not free. A case that stays pending on anything, including an approval unrelated to the effect, keeps what it holds, and keeps a contested business key contested. When a case is stuck in a wait for a long time, its holds are stuck with it.
 
 ## A failed effect blocks a business key
 
@@ -168,10 +170,11 @@ An effect is `failed` when its target refused it cleanly, so it wrote nothing. I
 ### Look
 
 ```sql
-SELECT h.action, h.key, h.effect_id AS failed_effect, s.error, w.workflow, w.case_id, w.effect_id AS waiting_effect
+SELECT h.action, h.key, h.effect_id AS failed_effect, s.error, o.workflow, o.case_id, o.ref AS waiting_effect
 FROM agents.key_holders h
 JOIN agents.effect_state s ON s.effect_id = h.effect_id
-JOIN agents.wanted_versions w ON w.action = h.action AND w.key = h.key AND w.effect_id <> h.effect_id
+JOIN agents.owned o ON o.kind = 'effect' AND o.val ->> 'action' = h.action AND o.val ->> 'key' = h.key
+                   AND o.ref <> h.effect_id
 WHERE h.state = 'failed';
 ```
 
@@ -204,8 +207,8 @@ An action body that raises an exception it does not classify makes its effect `u
 
 ```sql
 SELECT action, error, count(*) AS effects, min(at) AS first, max(at) AS last
-FROM agents.stuck_effects
-WHERE state = 'unknown' AND decision IS NULL
+FROM agents.effect_state
+WHERE state = 'unknown'
 GROUP BY action, error
 ORDER BY effects DESC;
 ```
@@ -238,27 +241,28 @@ ORDER BY effects DESC;
 
 5. **Resume.** `client.resume(action="payments.refund")`. The reissues go through the gate with the fixed code.
 
-## Cancelling a case
+## Stopping a case
 
 ### When
 
-A case must stop and its confirmed work must be reversed: a customer withdrew, a ticket was opened by mistake, a case is stuck on something that will never come.
+A case must end as if its row had left: a customer withdrew, a ticket was opened by mistake, a case is stuck on something that will never come, a case started from code is no longer wanted.
 
 ### Do
 
 ```
-mz-agents cancel order_exception case-9
+mz-agents stop order_exception case-9
 ```
 
-or `client.cancel("order_exception", "case-9")`, or `client.case("order_exception", "case-9").cancel()`.
+or `client.stop("order_exception", "case-9")`, or `client.case("order_exception", "case-9").stop()`. For a workflow with a cases view, the key is the row key, and the row's newest stay is stopped.
 
-A cancel works on a running, open or finished case. It is final. The case never runs again, even if its source row or a `start` names it again, and nothing waits on it. Its ID cannot be reused.
+A stop ends the case as if its row left. A case that already ended with `ctx.end` is unaffected. A stopped case never runs again under its ID, and nothing waits on it. If its row leaves and comes back later, that is a new case (`KEY~n`).
 
 What happens:
 
-- Effects not yet sent are withdrawn at no cost.
-- Confirmed effects of the case, and of the steps, iterations and children only it reaches, become *orphans*. Each orphan whose action declares `undo=` is undone, newest confirmed first. Orphans without an undo go to the workflow's `@wf.revisit` handler, if it has one.
-- A child that finished as its own case is not undone, and neither is an effect another live case also declares.
+- Commits not yet sent are withdrawn at no cost.
+- Maintained effects of the case, and of the children only it declares, that are not committed become *orphans*. Each is undone, newest confirmed first.
+- Committed effects stay: a commit that was sent, a maintained effect past its `commit_after=` or `commit_at=` time, and everything a child committed or kept by ending with `ctx.end`.
+- An effect another live case also declares is not undone.
 
 Watch the undos run:
 
@@ -267,20 +271,16 @@ mz-agents why order_exception case-9
 ```
 
 ```
-order_exception/case-9: cancelled, run 3 on refunds-1 (...)
+order_exception/case-9: stopped, run 3 on refunds-1 (...)
   undo of payments.refund 9f86d081884c7d65: confirmed
   undo of carrier.reship 1b4f0e9851971998: attempting
 ```
 
-An email has no undo and goes to the revisit handler, or stays sent. An undo that fails is a [stuck compensation](#stuck-compensations).
-
-### Voided steps
-
-You do not void anything by hand, but you will see the word. When an automatic undo reverses an effect that was declared inside a sealed step, the engine marks that step *voided*. A run that reaches the step again runs it afresh, as a new step, instead of reading its old result. `why` lists them as `voided by an undo, runs afresh when reached`. An undo a body asks for with `ctx.undo()` voids nothing.
+An email sent with `ctx.commit` stays sent. An undo that fails is a [stuck compensation](#stuck-compensations).
 
 ### Archiving a case
 
-Finished and cancelled cases are archived by maintenance once their effects are final. There is no command to archive one case. See [maintenance and archiving](maintenance.md).
+Cases that ended with `ctx.end`, by departure or by stop are archived by maintenance once their effects are final. There is no command to archive one case. See [maintenance and archiving](maintenance.md).
 
 ## Pausing and resuming an action
 

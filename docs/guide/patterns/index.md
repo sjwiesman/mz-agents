@@ -11,14 +11,14 @@ Every recipe has the same parts: the problem, the complete code, a table of what
 | A decision must be revised when data changes while the case is in flight | [Revise a decision when data changes](revise-on-change.md) | The body reads the data, and the engine re-runs it, withdraws what it omits and undoes what already happened. You write no handler, no re-check and no compensation branch. |
 | Wait until a row reaches some state, with a deadline | [Wait on a data condition](wait-for-data.md) | The read is the subscription, so there is no polling and no race between checking and starting to wait. |
 | Several cases need the same piece of work done once | [Deduplicate shared work](shared-work.md) | Effects and children are identified by content, so equal work collapses into one. |
-| Do something for every member of a set whose members come and go | [Fan out over a changing set](changing-membership.md) | A row starts a case and its removal ends it. Undo releases what a departed member held. |
-| Keep an entitlement in step with a policy for months | [Track a policy with an entitlement](tracked-entitlement.md) | The body states what should be true. The engine grants, revokes and grants again. |
-| A person must approve, and silence must not block forever | [Human approval with a timeout](human-approval.md) | The request is a read with a fixed deadline. It leaves the queue when the case stops asking. |
-| A chat assistant that calls tools | [An agent loop with tools](agent-loop.md) | Each user message is a sealed iteration, and replies are sent once. This is a poor fit for fast loops, and the page says why. |
+| Do something for every member of a set whose members come and go | [Fan out over a changing set](changing-membership.md) | A row starts a case and its removal ends it. What the case maintained is undone, and what it committed stays. |
+| Keep an entitlement in step with a policy for months | [Track a policy with an entitlement](tracked-entitlement.md) | The body maintains what should be true. The engine grants, updates in place, revokes and grants again. The page also covers the cost of cases that never end. |
+| A person must approve, and silence must not block forever | [Human approval with a timeout](human-approval.md) | The request is a read with a fixed deadline. It leaves the queue when the case stops asking. The page also shows why to decide before you maintain, and how to commit a tentative effect on confirmation. |
+| A chat assistant that calls tools | [An agent loop with tools](agent-loop.md) | Each user message is a sealed iteration, and each reply is committed, so it is sent once. This is a poor fit for fast loops, and the page says why. |
 | Fetch many pages, or fold a long sequence into a total | [Page through results with a loop](paging.md) | Each iteration is a checkpoint, so a restart repeats no page. |
-| Book several things, and unwind them if one fails | [A saga with explicit undo](saga.md) | `ctx.undo()` cancels what the case booked, newest first, once nothing is in flight. |
-| Tell the customer when the engine cannot tell whether a write happened | [Report an unknown effect](unknown-effects.md) | `on_unknown="raise"` hands the `unknown` outcome to the body at once, and a later call waits for an operator's decision. |
-| A decision must stand once it is made, whatever the data does later | [Decisions that must not be revised](stop-reacting.md) | Steps and seals fix what a run decided. The page also says when a replay engine's default suits you better. |
+| Book several things, and unwind them if one fails | [A saga with explicit undo](saga.md) | `ctx.undo()` takes back what the case booked, newest first. The row leaving takes back all of it, and `ctx.end` at departure commits all of it. |
+| Tell the customer when the engine cannot tell whether a write happened | [Report an unknown effect](unknown-effects.md) | Awaiting an `unknown` effect raises `EffectUnknownError` at once, and the body reads the operator's finding as data. |
+| A decision must stand once it is made, whatever the data does later | [Decisions that must not be revised](stop-reacting.md) | Steps fix what a run decided, `ctx.commit` makes an effect a fact, and `ctx.end` ends the case. The page also says how long a case reacts, and when a replay engine's default suits you better. |
 
 ## Where reacting to data helps, and where it does not
 
@@ -35,11 +35,12 @@ mz-agents re-runs a workflow body when data it read changes. That property is wo
 | A pipeline with no external reads | Paging, a saga | Nothing. The code is about as long as elsewhere. |
 | A decision that must not be revised | A quote honoured at the first price read | Nothing, and reacting is the hazard. Use a step. |
 
-Three rules come up in almost every recipe. Learn them once:
+Four rules come up in almost every recipe. Learn them once:
 
+- **Maintain a picture, commit a decision.** Ask of each effect: if the reason for this goes away, should it be taken back? If yes, `ctx.maintain` it, and the engine undoes it when no run declares it and does it again when a run does. If no, `ctx.commit` it, and once sent it is a fact. A case ends when its row leaves, which undoes what it maintains, or when the body returns `ctx.end(...)`, which commits it. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
 - **Returning withdraws, waiting holds.** Only a run that completes and is accepted withdraws what it omits. A run that waits holds everything earlier runs declared. A body that changes its mind should return. See [Ownership](../concepts/ownership.md).
 - **The engine sees states, not transitions.** A value that flips and flips back before a run reads it, or inside an effect's settle window, causes nothing. If every transition matters, read an event log, one row per event. See [Reacting to change](../concepts/reacting-to-change.md).
-- **A sent effect stays sent.** An undo can reverse a refund. Nothing reverses an email. Give irreversible effects a settle window, and phrase them so a later revision does not make them wrong. See [Effects](../concepts/effects.md).
+- **A committed effect stays sent.** An undo can reverse a maintained refund. Nothing reverses a committed email. Give committed effects a settle window, and phrase them so a later revision does not make them wrong. See [Effects](../concepts/effects.md).
 
 ## The shared module
 

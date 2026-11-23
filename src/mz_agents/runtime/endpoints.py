@@ -290,7 +290,7 @@ class Registry:
 
     def endpoint_for(self, workflow: str, assigned_version: str | None) -> EndpointClient:
         """The endpoint for a case: the one serving its assigned code version, or the only endpoint serving
-        the workflow when no rollout assigns one. A case of a check, revisit or undo workflow whose assigned
+        the workflow when no rollout assigns one. A case of a check or undo workflow whose assigned
         version does not serve it, or that no rollout assigns while several versions serve it, runs on the
         first endpoint serving it, since it acts on effects any version may have declared. Raises LookupError
         otherwise."""
@@ -309,10 +309,10 @@ class Registry:
 
     @staticmethod
     def _serves_effects(wf: WorkflowDecl) -> bool:
-        return wf.check is not None or wf.revisit is not None or wf.undo is not None
+        return wf.check is not None or wf.undo is not None
 
     def single_versions(self) -> dict[str, str]:
-        """Each workflow a user declared (not a check, revisit or undo workflow) that exactly one endpoint
+        """Each workflow a user declared (not a check or undo workflow) that exactly one endpoint
         serves, with that endpoint's code version."""
         served: dict[str, list[str]] = {}
         for c in self.clients:

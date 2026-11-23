@@ -1,5 +1,6 @@
--- Which cases exist, their ancestry, and each case's latest run and the intents
--- it declared.
+-- Which cases exist (the stays of rows of case relations among them), their
+-- ancestry, which effects are committed, and each case's latest run and the
+-- intents it declared.
 
 -- The newest outbox row per (effect, owner): what each runtime last wrote about
 -- an effect. Rows written at the same time are ordered by how far along the
@@ -20,17 +21,82 @@ FROM outbox_heads
 ORDER BY effect_id, state = 'released', at DESC,
          CASE state WHEN 'admitted' THEN 0 WHEN 'attempting' THEN 2 WHEN 'compensated' THEN 4 ELSE 3 END DESC;
 
--- Every runtime that reserves or holds each (action, key): its head for an
--- effect, unless that head is `released` or the effect was compensated. The
--- admission recheck reads it: a reservation stands only when no other effect,
--- and no other runtime, appears here for its key.
-CREATE VIEW key_holders AS
-SELECT h.action, h.key, h.effect_id, h.owner, h.state, h.at
-FROM outbox_heads h
-WHERE h.state NOT IN ('released', 'compensated')
-  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = h.effect_id AND s.state = 'compensated');
+-- Committed effects: what `commitments` records. No later run, departure or
+-- stop undoes a committed effect.
+CREATE VIEW committed AS
+SELECT DISTINCT effect_id FROM commitments;
 
-CREATE INDEX key_holders_action_key ON key_holders (action, key);
+CREATE DEFAULT INDEX ON committed;
+
+-- Updates in flight: an effect whose first `attempting` row replaces another
+-- (`replaces`), while it is `attempting` or `unknown`. The replacement was
+-- fixed when the update was admitted.
+CREATE VIEW update_admitted AS
+SELECT DISTINCT o.replaces, o.effect_id
+FROM outbox o
+JOIN effect_state s ON s.effect_id = o.effect_id
+WHERE o.replaces IS NOT NULL AND o.state = 'attempting' AND s.state IN ('attempting', 'unknown');
+
+-- Stays of the rows of case relations. Each row's stays are numbered from 0,
+-- and `stays` records each one's events: `arrive`, `leave` when the row left
+-- the relation, `back` when it returned within its workflow's grace, and
+-- `depart` once it stayed away for the grace. Every stay not departed is a
+-- case: stay 0 under the row key, stay n under `<row key>~<n>`.
+CREATE VIEW stay_heads AS
+SELECT DISTINCT ON (workflow, row_key, n) workflow, row_key, n, event, at
+FROM stays
+ORDER BY workflow, row_key, n, at DESC;
+
+CREATE VIEW departed AS
+SELECT workflow, row_key, n, at
+FROM stay_heads
+WHERE event = 'depart';
+
+CREATE VIEW open_stays AS
+SELECT h.workflow, h.row_key, h.n,
+       CASE WHEN h.n = 0 THEN h.row_key ELSE h.row_key || '~' || h.n::text END AS case_id
+FROM stay_heads h
+WHERE NOT EXISTS (SELECT FROM departed d WHERE d.workflow = h.workflow AND d.row_key = h.row_key AND d.n = h.n);
+
+-- Each row's newest stay, departed or not, and its case ID: the case the
+-- client means by the row key.
+CREATE VIEW latest_stays AS
+SELECT DISTINCT ON (workflow, row_key) workflow, row_key, n,
+       CASE WHEN n = 0 THEN row_key ELSE row_key || '~' || n::text END AS case_id
+FROM stay_heads
+ORDER BY workflow, row_key, n DESC;
+
+-- The events the runtime writes next: a row with no open stay arrives as its
+-- next stay, an open stay whose row is gone leaves, a stay that left departs
+-- once its grace has passed, and one whose row is back before that comes
+-- back. Only the runtime's subscription reads this view, so no write
+-- statement reads its temporal filter.
+CREATE VIEW stay_changes AS
+WITH last AS (
+    SELECT DISTINCT ON (s.workflow, s.row_key) s.workflow, s.row_key, s.n, s.event,
+           s.at::timestamptz + g.grace_ms * INTERVAL '1 millisecond' AS over_at
+    FROM stay_heads s
+    JOIN graces g ON g.workflow = s.workflow
+    ORDER BY s.workflow, s.row_key, s.n DESC
+)
+SELECT r.workflow, r.row_key, coalesce(l.n + 1, 0) AS n, 'arrive' AS event
+FROM case_rows r
+LEFT JOIN last l ON l.workflow = r.workflow AND l.row_key = r.row_key
+WHERE l.n IS NULL OR l.event = 'depart'
+UNION ALL
+SELECT l.workflow, l.row_key, l.n, 'leave'
+FROM last l
+WHERE l.event IN ('arrive', 'back')
+  AND NOT EXISTS (SELECT FROM case_rows r WHERE r.workflow = l.workflow AND r.row_key = l.row_key)
+UNION ALL
+SELECT l.workflow, l.row_key, l.n, 'depart'
+FROM last l
+WHERE l.event = 'leave' AND mz_now() >= l.over_at
+UNION ALL
+SELECT l.workflow, l.row_key, l.n, 'back'
+FROM last l
+WHERE l.event = 'leave' AND mz_now() < l.over_at
+  AND EXISTS (SELECT FROM case_rows r WHERE r.workflow = l.workflow AND r.row_key = l.row_key);
 
 -- The newest seal row per (case, scope). A `sealed` row is final: no later
 -- row of any runtime replaces it. Other rows written at the same time are
@@ -84,7 +150,7 @@ CREATE INDEX owning_runs_case ON owning_runs (workflow, case_id);
 
 -- Step and iteration seals an automatic undo voided: the scope, or a sealed
 -- scope under it, declared in the run that sealed it an effect that an
--- `undo:` or `revisit:` case compensated. A voided seal stays, so the scope
+-- `undo:` case compensated. A voided seal stays, so the scope
 -- never runs again under its name, and its `sealed:` key says `voided`: a run
 -- that reaches it again runs it afresh under its next generation. An effect
 -- undone by `ctx.undo()` voids nothing.
@@ -98,7 +164,7 @@ JOIN intents i ON i.run_id = t.run_id AND i.kind = 'effect'
 JOIN effect_state c ON c.effect_id = i.ref AND c.state = 'compensated'
 JOIN effect_state u ON u.compensates = c.effect_id AND u.state = 'confirmed'
 WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
-  AND (u.workflow LIKE 'undo:%' OR u.workflow LIKE 'revisit:%');
+  AND u.workflow LIKE 'undo:%';
 
 -- The sealed iterations of the loops of `ctx.loop` and `ctx.each`, with their
 -- loop (the scope without its index, generation suffix included), their index
@@ -211,51 +277,59 @@ FROM intents i
 JOIN runs r ON r.run_id = i.run_id
 WHERE i.kind = 'effect';
 
--- A case exists while some relation says it does: a row of a declared case
--- relation (generated arms), a `start` fact, or a child declaration, held
--- or not, of a live case. Check, handler and undo workflows get their cases
--- from effects. A finished case exists whatever its sources say, so its
--- effects stay owned. A cancelled case (a `cancel` fact) never exists, sealed
--- or not, so neither do the children only it declares. `found` is recursive
--- because a child exists only while its parent does. When several sources
--- name one case, a source other than the seal wins, then the root (no
--- parent), then the smallest parent and input.
+-- The effects a finished parent keeps: what the newest done run of each child
+-- its sealed run declares still declares. An effect the child withdraws by a
+-- later done run is no longer kept. A child stopped or departed after the
+-- parent ended keeps what its newest done run declares.
+CREATE VIEW kept_by_parent AS
+SELECT DISTINCT i.ref AS effect_id
+FROM declarations p
+JOIN finished f ON f.workflow = p.workflow AND f.case_id = p.case_id
+JOIN latest_done l ON l.workflow = p.val ->> 'workflow' AND l.case_id = p.val ->> 'case_id'
+JOIN intents i ON i.run_id = l.run_id AND i.kind = 'effect'
+WHERE p.kind = 'child';
+
+-- A case exists while some relation says it does: an open stay of a row of a
+-- case relation, a `start` fact, or a child declaration, held or not, of a
+-- live case. Check and undo workflows get their cases from effects. A case
+-- that ended with `ctx.end` (finished) exists whatever its sources say, so
+-- its effects stay owned and are never undone. A stopped case (a `stop`
+-- fact) that did not finish never exists, so neither do the children only it
+-- declares. `found` is recursive because a child exists only while its
+-- parent does. When several sources name one case, a source other than the
+-- seal wins, then the root (no parent), then the smallest parent and input.
 --
 -- `orphaned` holds the effects past the gate that no live case declares or
--- holds. An effect that compensates another, or that maintenance retired, is
--- never orphaned. An orphan
--- whose action declares an undo gets a case of `undo:<action>`, keyed by its
--- effect ID, once it is confirmed: the case declares the undo. Orphans one
--- case declared are undone newest confirmed first: an orphan waits while a
--- related orphan with an undo is in flight, or confirmed later and not yet
--- compensated. Every other orphan goes to its workflow's revisit handler,
--- when it has one.
+-- holds. An effect that compensates another, that is committed, that
+-- maintenance retired, or that a finished parent keeps (`kept_by_parent`), is
+-- never orphaned. An orphan whose action declares an
+-- undo gets a case of `undo:<action>`, keyed by its effect ID, once it is
+-- confirmed: the case declares the undo. Orphans one case declared are undone
+-- newest confirmed first: an orphan waits while a related orphan with an undo
+-- is in flight, or confirmed later and not yet compensated. An orphan that a
+-- live case replaces with other args under its key, of an action that
+-- declares an update, is updated by its replacement instead (`updates`), and
+-- one an admitted update replaces gets no undo case.
 CREATE VIEW cases AS
 WITH MUTUALLY RECURSIVE
     sourced (workflow text, case_id text, input jsonb, parent_workflow text, parent_case text,
              by_seal bool) AS (
-/*@CASE_ARMS@*/
-/*@CHECK_ARMS@*/
-        -- The handler of <wf>: a case of <wf> that once declared an orphan
-        -- whose action has no undo.
-        SELECT o.handler, o.case_id,
-               jsonb_build_object('effects', jsonb_agg(
-                   jsonb_build_object('effect_id', o.effect_id, 'action', o.action, 'args', o.args,
-                                      'state', o.state) ORDER BY o.effect_id)),
-               NULL::text, NULL::text, false
-        FROM (SELECT DISTINCT h.handler, x.case_id, s.effect_id, s.action, s.args, s.state
-              FROM orphaned s
-              JOIN effect_declarers x ON x.effect_id = s.effect_id
-              JOIN revisit_handlers h ON h.workflow = x.workflow
-              WHERE NOT EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action)) o
-        GROUP BY o.handler, o.case_id
+        SELECT workflow, case_id, NULL::jsonb, NULL::text, NULL::text, false
+        FROM open_stays
         UNION
+/*@CHECK_ARMS@*/
         SELECT 'undo:' || o.action, o.effect_id,
                jsonb_build_object('effect_id', o.effect_id, 'args', o.args, 'result', o.result),
                NULL::text, NULL::text, false
         FROM orphaned o
         WHERE o.state = 'confirmed'
           AND EXISTS (SELECT FROM undo_actions u WHERE u.action = o.action)
+          AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = o.effect_id)
+          AND NOT EXISTS (SELECT FROM declarations d
+                          JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
+                          JOIN update_actions ua ON ua.action = o.action
+                          WHERE d.kind = 'effect' AND d.ref <> o.effect_id
+                            AND d.val ->> 'action' = o.action AND d.val ->> 'key' = o.key)
           AND NOT EXISTS (
               SELECT FROM orphaned n
               JOIN effect_declarers dn ON dn.effect_id = n.effect_id
@@ -281,13 +355,16 @@ WITH MUTUALLY RECURSIVE
         SELECT *
         FROM sourced s
         WHERE NOT EXISTS (SELECT FROM facts x
-                          WHERE x.kind = 'cancel' AND x.workflow = s.workflow AND x.case_id = s.case_id)
+                          WHERE x.kind = 'stop' AND x.workflow = s.workflow AND x.case_id = s.case_id)
+           OR EXISTS (SELECT FROM finished f WHERE f.workflow = s.workflow AND f.case_id = s.case_id)
     ),
-    orphaned (effect_id text, action text, args jsonb, state text, result jsonb, at mz_timestamp) AS (
-        SELECT s.effect_id, s.action, s.args, s.state, s.result, s.at
+    orphaned (effect_id text, action text, key text, args jsonb, state text, result jsonb, at mz_timestamp) AS (
+        SELECT s.effect_id, s.action, s.key, s.args, s.state, s.result, s.at
         FROM effect_state s
         WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL
           AND s.retired IS NOT TRUE
+          AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
+          AND NOT EXISTS (SELECT FROM kept_by_parent k WHERE k.effect_id = s.effect_id)
           AND NOT EXISTS (SELECT FROM declarations d
                           JOIN found c ON c.workflow = d.workflow AND c.case_id = d.case_id
                           WHERE d.kind = 'effect' AND d.ref = s.effect_id)

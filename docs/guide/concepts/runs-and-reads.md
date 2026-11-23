@@ -8,9 +8,18 @@ A **workflow** is one body: the function you decorate with `@wf.run`. A **case**
 
 A case comes from one of three places:
 
-- **A row of a view.** `Workflow("order_exception", cases=tickets)` makes every row of the `tickets` view a case, keyed by the view's key. The row's fields are the case input.
-- **Your application.** `client.start(wf, "t-17", input)` starts a case directly.
+- **A row of a view.** `Workflow("order_exception", cases=tickets)` runs one case for each stay of a row in the `tickets` view, keyed by the view's key. The row's fields are the case input.
+- **Your application.** `client.start(wf, "t-17", input)` starts a case directly. It lives until its body returns `ctx.end(value)` or `client.stop` stops it.
 - **A parent case.** `await ctx.child(fraud_review, customer_id, ...)` declares a **child** case. See [Parents and children](parents-and-children.md).
+
+### Stays
+
+A case of a view is one **stay** of its row. It starts when the row enters the view, and ends when the row leaves, when `client.stop` stops it, or when its body returns `ctx.end(value)`.
+
+- A row that leaves and comes back within the workflow's `grace=` resumes the same case, and nothing is undone.
+- A row that comes back later starts a new case, with no memory of the last one: no approvals, sealed steps or timers. Its case ID is `key~1`, then `key~2`, and so on. The first stay's case ID is the row key itself.
+
+In a body, `ctx.key` is the row key, `ctx.stay` is the stay number (0 for the first), and `ctx.case_id` is the case ID. `client.stays(wf, key)` lists the case IDs of a row's stays. Tool answers are shared by every stay of a row, so a new stay that sends the same prompt reuses the answer. Approvals belong to one stay.
 
 A case that does not come from a parent is a **root**. The engine also starts some cases itself, such as the undo case that reverses an orphaned refund. See [Undo](undo.md).
 
@@ -44,11 +53,10 @@ A **key** names one value the body can read. A **read** is the body looking up o
 | a tool, including a model behind one | `ctx.tool` | never, unless `expire_after=` lets the answer expire and the new answer differs. Other arguments are a different key |
 | a person | `ctx.approval` | when the reviewer answers |
 | a timer | `ctx.sleep`, `timeout=` | once, at its deadline |
-| its own effect | `await ctx.act` | when the effect reaches a final state, and once more if it is undone |
-| a child case | `await ctx.child` | when the child finishes or fails |
+| its own effect | `await ctx.maintain`, `await ctx.commit` | when the effect reaches a final state, and once more if it is undone |
+| a child case | `await ctx.child` | when the child ends with `ctx.end` or fails |
 | a sealed step or choice | `ctx.step`, `ctx.first` | once, when it is sealed |
 | events | `ctx.signal`, `ctx.events` | on each `send` |
-| an operator's decision | `await ctx.act` on an `unknown` effect | once, when the operator decides |
 
 A key that has no value yet reads as **absent**. Absence is a value like any other. A tool answer that has not arrived is an absent key, and so is a timer that has not fired.
 
@@ -87,18 +95,19 @@ To **declare** is to state, during a run, something the case wants. Nothing happ
 
 | Declaration | With | What the engine does with it |
 |---|---|---|
-| an **effect** | `ctx.act(action, args)` | sends it through the [gate](effects.md) |
+| a **maintained effect** | `ctx.maintain(action, args)` | sends it through the [gate](effects.md), and undoes it when an accepted run stops declaring it |
+| a **committed effect** | `ctx.commit(action, args)` | sends it through the gate once. Once sent, it stays |
 | a **child** | `ctx.child(workflow, key, input)` | makes the child case exist. See [Parents and children](parents-and-children.md) |
 | a **request** | `ctx.tool`, `ctx.approval` | asks the tool or person, once |
 
-A declaration from an earlier run is not cancelled just because a later run omits it. What an omission means is the subject of [Ownership](ownership.md).
+A declaration from an earlier run is not withdrawn just because a later run omits it. What an omission means is the subject of [Ownership](ownership.md).
 
 ## What a run records
 
 For each run the engine stores:
 
 - its **status**: `done`, `pending` or `failed`
-- its **output**, for a done run, or its error, for a failed run
+- its **output**, for a done run, or its error, for a failed run, and whether the run returned `ctx.end`
 - every key it **read**, with the value it saw
 - every **declaration**: effects, children and requests
 - every step, iteration or choice that **ended** in the run, with its output.
@@ -109,7 +118,7 @@ The recorded values are what make validation possible. The engine does not need 
 
 | Status | Meaning | What happens next |
 |---|---|---|
-| `done` | The body returned. | The engine checks the run again and **accepts** it. If the run asked to end the case, the case is finished. With `ctx.keep_open`, the case stays open. See [Acceptance and seals](acceptance-and-seals.md). |
+| `done` | The body returned. | The engine checks the run again and **accepts** it. If the body returned `ctx.end(value)`, the case ends. Otherwise its return value is the case's current outcome, and the case stays live. See [Acceptance and seals](acceptance-and-seals.md). |
 | `pending` | The body awaited a key that is absent. | The case runs again when that key, or any other key the run read, changes. |
 | `failed` | Your code raised an exception that it did not catch. | The case runs again when any key the run read changes. A ticket whose body raises because the order row is missing re-runs when the row appears. |
 
@@ -120,13 +129,13 @@ A second property sits beside the status:
 | **valid** | Every value the run read still matches the current value. |
 | **rolled back** | Some value it read has changed. The name comes from optimistic concurrency control. Nothing is reversed: the run is simply out of date, and the case runs again. |
 
-A case is **due** when it exists, is not finished, and has no run yet or its latest run is rolled back. The engine runs each due case.
+A case is **due** when it exists, has not ended, and has no run yet or its latest run is rolled back. The engine runs each due case.
 
 ### What you observe
 
-`mz-agents why <workflow> <case>` prints where a case stands: its latest run and status, what it waits on, the steps and children under it, the effects waiting at the gate with the reason each one waits, and what it holds. `client.describe(wf, case_id)` returns the same information to your code. See [Operations](../operations/index.md) and the [Reference](../reference/index.md).
+`mz-agents why <workflow> <case>` prints where a case stands: its latest run and status, what it waits on, the steps and children under it, the effects waiting at the gate with the reason each one waits, and what it holds. `client.describe(wf, case_id)` returns the same information to your code. Its status is one of `absent`, `new`, `waiting`, `live` (the newest run returned without ending the case), `sealing` (it returned `ctx.end` and is about to be sealed), `done` (it ended with `ctx.end`), `ended` (its row left), `failed` or `stopped`. `client.outcome(wf, key)` reads a live case's current outcome, and `client.result(wf, key)` how it ended. See [Operations](../operations/index.md) and the [Reference](../reference/index.md).
 
-A failed run is not the end of a case. While the case is unfinished, the engine keeps watching what the failed run read. A failed run also freezes the case's effects: nothing new is admitted and nothing is undone until a later run succeeds. See [Ownership](ownership.md).
+A failed run is not the end of a case. While the case is live, the engine keeps watching what the failed run read. A failed run also freezes the case's effects: nothing new is admitted and nothing is undone until a later run succeeds. See [Ownership](ownership.md).
 
 ## Next
 

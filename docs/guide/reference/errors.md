@@ -12,8 +12,7 @@ Exception
     │   └── ToolTimeoutError              (also TimeoutError)
     ├── EffectError
     │   ├── EffectFailedError
-    │   │   ├── EffectUndoneError
-    │   │   └── EffectAbandonedError
+    │   │   └── EffectUndoneError
     │   ├── EffectUnknownError
     │   ├── EffectSupersededError
     │   └── EffectTimeoutError            (also TimeoutError)
@@ -45,7 +44,7 @@ The base of every exception the SDK raises to user code. Catching it catches all
 class UsageError(MzAgentsError)
 ```
 
-The SDK was used wrongly: an undeclared field, a view not registered on the endpoint, a `Pending` never awaited, a body that awaited something other than `ctx`, a naive datetime, an invalid declaration, a reissue of an effect that may not be reissued. Raised in a body, it fails the run. Raised by a declaration or by `Endpoint`, it fails at import or startup.
+The SDK was used wrongly: an undeclared field, a view not registered on the endpoint, a `Pending` never awaited, a body that awaited something other than `ctx`, a naive datetime, an invalid declaration, `ctx.maintain` on an action without `undo=` or inside a step, `ctx.end` outside the body. Raised in a body, it fails the run. Raised by a declaration or by `Endpoint`, it fails at import or startup.
 
 ## `ToolError`
 
@@ -74,7 +73,7 @@ class EffectError(MzAgentsError):
     issue: int
 ```
 
-Raised by `await ctx.act(...)` when the effect did not end `confirmed`. `effect_id` names the effect, `state` is the state it ended in, and `issue` is its issue number. Catch it to handle every subclass.
+Raised by awaiting an effect (`ctx.maintain`, `ctx.commit`) when it did not end `confirmed`. `effect_id` names the effect, `state` is the state it ended in, and `issue` is its issue number. Catch it to handle every subclass.
 
 ### `EffectFailedError`
 
@@ -82,7 +81,7 @@ Raised by `await ctx.act(...)` when the effect did not end `confirmed`. `effect_
 class EffectFailedError(EffectError)
 ```
 
-The effect failed: the target refused, and no request for the effect wrote. `state` is `"failed"`. Pass the error as `ctx.act(..., reissue=e)` to declare the effect again under its next issue. `reissue=` accepts the errors of `failed` and `compensated` effects only. It raises `UsageError` for the two errors that name an `unknown` effect: `EffectAbandonedError`, which is an `EffectFailedError` by type, and `EffectUnknownError`. A failed effect keeps its business key against other versions until it is reissued, unless an operator's conflict resolution chooses another version.
+The effect failed: its body raised `PermanentError`, or ran out of retries. `state` is `"failed"`. Pass it as `ctx.maintain(..., reissue=e)` to declare the effect again under a new issue. A failed effect keeps its business key against other versions until it is reissued, unless an operator's conflict resolution chooses another version.
 
 ### `EffectUndoneError`
 
@@ -91,19 +90,9 @@ class EffectUndoneError(EffectFailedError):
     result: object
 ```
 
-The effect was confirmed, then an effect that compensates it confirmed. `state` is `"compensated"`, and `result` is what the action body returned the first time. Passing it as `reissue=` declares the effect anew.
+The effect was confirmed, then the case undid it with `ctx.undo`. `state` is `"compensated"`, and `result` is what the action body returned the first time. Its ID never runs again: `ctx.maintain(..., reissue=e)` declares it anew.
 
-A body sees it only where the case keeps the undone issue: the case declared the undo itself, with `ctx.undo()` or `ctx.act(..., compensates=)`, or the action has `redo_after_undo=False`. A case whose effect the engine undid after a withdrawal declares the next issue instead, and its await follows that issue. See [An undone effect declared again](../concepts/effects.md#an-undone-effect-declared-again).
-
-### `EffectAbandonedError`
-
-```python
-class EffectAbandonedError(EffectFailedError):
-    decided_by: str
-    note: str | None
-```
-
-The effect was `unknown`, and an operator decided `abandon`. `state` is `"unknown"`: the effect may have written, it keeps its business key, and it is never undone. `decided_by` and `note` are from the operator's decision. Raised by `await ctx.act(...)` in the default `on_unknown="wait"` mode. Because it is an `EffectFailedError`, a body's failure path handles it. It cannot be passed as `reissue=`: `ctx.act` raises `UsageError`.
+An effect the engine undid because a run stopped declaring it raises nothing: a run that declares it again declares its next issue, so it happens again, and the await follows that issue.
 
 ### `EffectUnknownError`
 
@@ -111,7 +100,7 @@ The effect was `unknown`, and an operator decided `abandon`. `state` is `"unknow
 class EffectUnknownError(EffectError)
 ```
 
-The effect's outcome cannot be known. `state` is `"unknown"`. Raised only by `await ctx.act(..., on_unknown="raise")`. The effect still awaits an operator's decision, and a later `ctx.act` of the same effect in `"wait"` mode waits for it. It cannot be passed as `reissue=`: `ctx.act` raises `UsageError`.
+The effect's outcome cannot be known, so an operator must reconcile it. `state` is `"unknown"`. The effect may have written, and it keeps its business key.
 
 ### `EffectSupersededError`
 
@@ -119,7 +108,7 @@ The effect's outcome cannot be known. `state` is `"unknown"`. Raised only by `aw
 class EffectSupersededError(EffectError)
 ```
 
-The effect is idle, and another version of its business key, with equal key fields and different arguments, holds the key in a final state. This effect never runs.
+Another version of the effect, with equal key fields and different args, holds its key, so this one never runs. `state` is `"superseded"`.
 
 ### `EffectTimeoutError`
 
@@ -127,7 +116,7 @@ The effect is idle, and another version of its business key, with equal key fiel
 class EffectTimeoutError(EffectError, TimeoutError)
 ```
 
-Raised by `await ctx.act(..., timeout=)` when the deadline passed before the effect had a final outcome for the body. `state` is `"timed_out"`. The effect itself keeps going.
+Raised by awaiting an effect declared with `timeout=` when the deadline passed before the effect settled. `state` is `"timed_out"`. The effect itself keeps going.
 
 ## Child and step errors
 
@@ -162,7 +151,7 @@ class ChildTimeoutError(MzAgentsError, TimeoutError):
     case_id: str
 ```
 
-Raised by `await ctx.child(..., timeout=)` when the deadline passed before the child finished or failed. The child keeps running while the parent declares it. Also raised by `await ctx.step(..., timeout=)` when the step waited past its deadline: `case_id` is then `<case>/<scope>`.
+Raised by `await ctx.child(..., timeout=)` when the deadline passed before the child ended or failed. The child keeps running while the parent declares it. Also raised by `await ctx.step(..., timeout=)` when the step waited past its deadline: `case_id` is then `<case>/<scope>`.
 
 ### `StepInputChangedError`
 
@@ -194,7 +183,7 @@ Raise these from your own action and tool bodies to tell the engine what happene
 class RetryableError(MzAgentsError)
 ```
 
-This request did not write, and trying again may work. For an action, a clean `retryable` refusal: the effect is retried with the same idempotency key, counts toward `max_attempts`, and ends `failed` when attempts run out. For a tool, the call is retried up to its `max_attempts`. Types listed in `@action(retryable=...)` are treated the same way.
+This request did not write, and trying again may work. For an action, a clean `retryable` refusal: the effect is retried with the same idempotency key, counts toward `max_attempts`, and ends `failed` when attempts run out. For a tool, the call is retried up to its `max_attempts`.
 
 ### `PermanentError`
 
@@ -210,4 +199,4 @@ This request did not write, and retrying cannot fix it. For an action, the effec
 class OutcomeUnknownError(MzAgentsError)
 ```
 
-This request may or may not have written, for example on a timeout waiting for the target. For an action, the answer `unknown`: an `Idempotent` action is sent again with the same idempotency key inside its idempotency window, up to `max_attempts`, then ends `unknown`. A `NotIdempotent` action ends `unknown` at once. Either way an `unknown` effect goes to an operator. Any exception an action body raises that is not `RetryableError`, `PermanentError`, or a type in `permanent=` or `retryable=` is treated exactly like this one. For a tool, it is retried like `RetryableError`.
+This request may or may not have written, for example on a timeout waiting for the target. For an action, the answer `unknown`: an `Idempotent` action is sent again with the same idempotency key inside its idempotency window, up to `max_attempts`, then ends `unknown`. A `NotIdempotent` action ends `unknown` at once. Either way an `unknown` effect goes to an operator. Any other exception an action body raises, one that is not `RetryableError`, `PermanentError` or a type in `permanent=`, is treated like `RetryableError` for an `Idempotent` action and like this one otherwise. For a tool, it is retried like `RetryableError`.

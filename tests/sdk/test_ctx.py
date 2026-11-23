@@ -23,6 +23,7 @@ from mz_agents.protocol import (
 from mz_agents.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
+    commit_effect_id,
     each_chain,
     each_seed,
     effect_id,
@@ -130,23 +131,31 @@ def invoke(
     absent: list[str] = (),
     timers: dict | None = None,
     read_at: int = T0,
+    outcomes: bool = True,
 ) -> InvokeResponse:
+    """One invocation of workflow "w". With `outcomes`, an `outcome:` key the test does not give is absent,
+    as for an effect never sent: the round that asks for it is answered and the body invoked again."""
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
-    req = InvokeRequest(
-        protocol=1,
-        invocation_id=str(uuid.uuid4()),
-        round=1,
-        code_version=CODE,
-        workflow="w",
-        case_id="c1",
-        reason="test",
-        read_at=read_at,
-        snapshot=Snapshot(values=values, absent=list(absent)),
-        timers=timers or {},
-    )
-    res = handle_invoke(endpoint, req)
-    assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
-    return res
+    absent = list(absent)
+    while True:
+        req = InvokeRequest(
+            protocol=1,
+            invocation_id=str(uuid.uuid4()),
+            round=1,
+            code_version=CODE,
+            workflow="w",
+            case_id="c1",
+            reason="test",
+            read_at=read_at,
+            snapshot=Snapshot(values=values, absent=absent),
+            timers=timers or {},
+        )
+        res = handle_invoke(endpoint, req)
+        assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
+        unsent = [k for k in res.missing if k.startswith("outcome:")]
+        if res.status != "needs" or not outcomes or not unsent:
+            return res
+        absent += unsent
 
 
 def keys(res: InvokeResponse) -> list[str]:
@@ -393,10 +402,10 @@ def test_suspended_on_names_what_the_body_waits_for() -> None:
 # --- effects --------------------------------------------------------------------------------
 
 
-def test_act_emits_one_effect_per_identity() -> None:
+def test_commit_emits_one_effect_per_identity() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        h = ctx.act(do, {"id": "k1", "n": 5})
-        ctx.act(do, Args(id="k1", n=5))  # The same effect twice is one emission.
+        h = ctx.commit(do, {"id": "k1", "n": 5})
+        ctx.commit(do, Args(id="k1", n=5))  # The same effect twice is one emission.
         return h.effect_id
 
     res = invoke(build(root))
@@ -410,15 +419,15 @@ def outcome(state: str, result: Any = None, error: str | None = None) -> dict:
 def test_awaiting_an_effect_returns_its_result() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         try:
-            return await ctx.act(done, {"id": "k1", "n": 1})
+            return await ctx.commit(done, {"id": "k1", "n": 1})
         except EffectError as e:
             return e.state
 
     ep = build(root)
     base = row_key("s.things", "k1", "a")
     args = {"id": "k1", "n": 1}
-    k = outcome_key(effect_id("act.done", effect_key(["id"], args), args))
-    assert invoke(ep, values={base: 0}).missing == [k]
+    k = outcome_key(commit_effect_id("act.done", effect_key(["id"], args), "w", "c1"))
+    assert k in invoke(ep, values={base: 0}, outcomes=False).missing
     assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
     assert invoke(ep, values={base: 0, k: outcome("confirmed", {"ref": "r-1"})}).output == {"ref": "r-1"}
     for state in ("failed", "unknown", "superseded"):
@@ -427,17 +436,92 @@ def test_awaiting_an_effect_returns_its_result() -> None:
 
 def test_an_unawaited_effect_is_fire_and_forget() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.act(do, {"id": "k1", "n": 1})
+        ctx.commit(do, {"id": "k1", "n": 1})
         return "sent"
 
     res = invoke(build(root))
     assert res.status == "done" and res.output == "sent" and len(res.effects) == 1
 
 
-def test_act_timeout_raises_when_the_race_times_out() -> None:
+def _with_book(root: Any) -> Endpoint:
+    wf = Workflow("w")
+    wf.run(root)
+    return Endpoint([wf], actions=[do, book, cancel], code_version=CODE)
+
+
+def test_maintain_declares_an_args_scoped_effect_with_its_commit_time() -> None:
+    args = {"id": "k1", "n": 1}
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.maintain(book, args, commit_after=timedelta(days=1))
+        return "held"
+
+    (eff,) = invoke(_with_book(root)).effects
+    assert eff.effect_id == effect_id("act.book", effect_key(["id"], args), args)
+    assert (eff.mode, eff.commit_after_ms, eff.commit_at_ms) == ("maintain", 86_400_000, None)
+
+
+def test_commit_is_once_per_case_and_key() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.commit(do, {"id": "k1", "n": 1})
+        return "sent"
+
+    (eff,) = invoke(build(root)).effects
+    key = effect_key(["id"], {"id": "k1", "n": 1})
+    assert (eff.effect_id, eff.mode) == (commit_effect_id("act.do", key, "w", "c1"), "commit")
+
+
+def test_commit_converts_the_effect_the_run_maintains() -> None:
+    args = {"id": "k1", "n": 1}
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.maintain(book, args)
+        ctx.commit(book, args)
+        return "kept"
+
+    (eff,) = invoke(_with_book(root)).effects
+    assert (eff.effect_id, eff.mode) == (effect_id("act.book", effect_key(["id"], args), args), "commit")
+
+
+def test_maintain_and_commit_misuse_raise() -> None:
+    async def no_undo(ctx: Ctx, inp: Any) -> Any:
+        ctx.maintain(do, {"id": "k1", "n": 1})
+
+    async def both_times(ctx: Ctx, inp: Any) -> Any:
+        ctx.maintain(book, {"id": "k1", "n": 1}, commit_after=timedelta(days=1), commit_at=datetime.now(UTC))
+
+    async def naive(ctx: Ctx, inp: Any) -> Any:
+        ctx.maintain(book, {"id": "k1", "n": 1}, commit_at=datetime(2030, 1, 1))
+
+    async def other_args(ctx: Ctx, inp: Any) -> Any:
+        ctx.maintain(book, {"id": "k1", "n": 1})
+        ctx.commit(book, {"id": "k1", "n": 2})
+
+    for root in (no_undo, both_times, naive, other_args):
+        assert invoke(_with_book(root)).error.type == "UsageError", root.__name__
+
+
+def test_maintain_inside_a_step_raises() -> None:
+    wf = Workflow("w")
+
+    @wf.step
+    async def decide(ctx: Ctx, n: int) -> int:
+        ctx.maintain(book, {"id": "k1", "n": n})
+        return n
+
+    @wf.run
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return await ctx.step(decide, 1)
+
+    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    res = invoke(ep, absent=[sealed_key("w", "c1", step_scope(decide, (1,)))])
+    assert res.error.type == "UsageError" and "inside a step" in res.error.message
+
+
+def test_effect_timeout_raises_when_the_race_times_out() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         try:
-            await ctx.act(do, {"id": "k1", "n": 1}, timeout=timedelta(minutes=5))
+            await ctx.commit(do, {"id": "k1", "n": 1}, timeout=timedelta(minutes=5))
             return "confirmed"
         except EffectTimeoutError as e:
             return e.state
@@ -1168,33 +1252,20 @@ def test_each_iteration_rejects_stop_and_loop_names_are_unique() -> None:
     assert res.error.type == "UsageError"
 
 
-# --- keep_open, until, signal and timeouts -----------------------------------------
+# --- end, until, signal and timeouts -----------------------------------------
 
 
-def test_keep_open_holds_finish_until_its_timer_fires() -> None:
-    async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.keep_open(timedelta(days=1))
+def test_returning_keeps_the_case_live_and_end_finishes_it() -> None:
+    async def returns(ctx: Ctx, inp: Any) -> Any:
         return "decided"
 
-    ep = build(root)
-    k = after_key("w", "c1", "keep_open:watch")
-    open_ = invoke(ep, absent=[k])
-    assert (open_.status, open_.output, open_.finished) == ("done", "decided", False)
-    assert open_.reads[-1].fire_at == T0 + 86_400_000
-    assert invoke(ep, absent=[k], timers={k: T0 + 5}).reads[-1].fire_at == T0 + 5
-    fired = invoke(ep, values={k: {"fired_at": T0 + 5}})
-    assert (fired.status, fired.finished) == ("done", True)
+    async def ends(ctx: Ctx, inp: Any) -> Any:
+        return ctx.end("decided")
 
-
-def test_keep_open_needs_one_deadline() -> None:
-    async def neither(ctx: Ctx, inp: Any) -> Any:
-        ctx.keep_open()
-
-    async def both(ctx: Ctx, inp: Any) -> Any:
-        ctx.keep_open(timedelta(days=1), until=datetime.now(UTC))
-
-    assert invoke(build(neither)).error.type == "UsageError"
-    assert invoke(build(both)).error.type == "UsageError"
+    live = invoke(build(returns))
+    assert (live.status, live.output, live.finished) == ("done", "decided", False)
+    ended = invoke(build(ends))
+    assert (ended.status, ended.output, ended.finished) == ("done", "decided", True)
 
 
 def test_until_returns_the_row_or_none_at_the_deadline() -> None:
@@ -1264,7 +1335,7 @@ def test_iteration_waiting_outside_the_loop_records_what_it_read() -> None:
     assert invoke(ep, values={a: 1, b: 1}, absent=[sealed_key("w", "c1", "each:turns:0")]).output == 1
 
 
-def test_each_and_keep_open_inside_a_step_fail() -> None:
+def test_each_and_end_inside_a_step_fail() -> None:
     wf = Workflow("w")
 
     @wf.step
@@ -1274,9 +1345,8 @@ def test_each_and_keep_open_inside_a_step_fail() -> None:
         return n
 
     @wf.step
-    async def keeps(ctx: Ctx, n: int) -> int:
-        ctx.keep_open(timedelta(days=1))
-        return n
+    async def keeps(ctx: Ctx, n: int) -> Any:
+        return ctx.end(n)
 
     @wf.run
     async def root(ctx: Ctx, inp: Any) -> Any:
@@ -1355,7 +1425,7 @@ def test_changes_lint() -> None:
 
     @wf.step
     async def decide(ctx: Ctx, order: str) -> int:
-        ctx.act(refund_changes, RefundArgs(order_id=order, cents=300))
+        ctx.commit(refund_changes, RefundArgs(order_id=order, cents=300))
         return ctx.get(PAYMENTS, order).refunded_cents
 
     @wf.run
@@ -1363,7 +1433,7 @@ def test_changes_lint() -> None:
         if inp["in_step"]:
             return await ctx.step(decide, "o1")
         if ctx.get(PAYMENTS, inp["order"]).refunded_cents == 0:
-            ctx.act(refund_changes, RefundArgs(order_id="o1", cents=300))
+            ctx.commit(refund_changes, RefundArgs(order_id="o1", cents=300))
         return "ok"
 
     ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
@@ -1410,26 +1480,30 @@ class ShipV2(BaseModel):
     express: bool = False
 
 
-@action("act.ship", key=("order_id",))
+@action("act.recall", key=("order_id",))
+async def recall(a: Any, idempotency_key: str) -> None: ...
+
+
+@action("act.ship", key=("order_id",), undo=recall)
 async def ship_v1(a: ShipV1, idempotency_key: str) -> None: ...
 
 
-@action("act.ship", key=("order_id",))
+@action("act.ship", key=("order_id",), undo=recall)
 async def ship_v2(a: ShipV2, idempotency_key: str) -> None: ...
 
 
-@action("act.ship", key=("order_id", "express"))
+@action("act.ship", key=("order_id", "express"), undo=recall)
 async def ship_express(a: ShipV2, idempotency_key: str) -> None: ...
 
 
 def _ship_effect(ship: Any, args: BaseModel) -> Any:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.act(ship, args)
+        ctx.maintain(ship, args)
         return "ok"
 
     wf = Workflow("w")
     wf.run(root)
-    res = invoke(Endpoint([wf], actions=[ship], code_version=CODE))
+    res = invoke(Endpoint([wf], actions=[ship, recall], code_version=CODE))
     assert res.status == "done", res.error
     return res.effects[0]
 

@@ -58,9 +58,9 @@ with Client(url) as client:
     print(plan)
 ```
 
-The plan invokes the new version for every case the rollout would move, with the reads its latest run recorded, and writes nothing. It reports per case what the new code withdraws, newly declares, asks again, and would undo or revisit.
+The plan invokes the new version for every case the rollout would move, with the reads its latest run recorded, and writes nothing. It reports per case what the new code withdraws, newly declares, asks again, and would undo.
 
-Applying a rollout refuses one that would undo or revisit a confirmed effect, raising `RolloutRefused` and writing nothing, unless you pass `force=True`:
+Applying a rollout refuses one that would undo a confirmed effect, raising `RolloutRefused` and writing nothing, unless you pass `force=True`:
 
 ```python
 client.rollout("order_exception", "refunds-4", endpoint="http://refunds-4:8765")
@@ -77,7 +77,7 @@ client.rollout("order_exception", "refunds-4", endpoint="http://refunds-4:8765")
 
 ## A single endpoint
 
-A runtime that serves a workflow at exactly one code version moves the workflow's cases to that version when it starts. So a single endpoint redeployed with changed code re-runs every unfinished case on it, without a plan. Use a plan first whenever confirmed work could be reversed.
+A runtime that serves a workflow at exactly one code version moves the workflow's cases to that version when it starts. So a single endpoint redeployed with changed code re-runs every live case on it, without a plan. Use a plan first whenever confirmed work could be reversed.
 
 ## Test a new version
 

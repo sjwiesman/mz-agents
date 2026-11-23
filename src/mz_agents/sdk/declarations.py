@@ -27,7 +27,6 @@ from mz_agents.protocol.models import (
     Idempotent as IdempotentDecl,
     NotIdempotent as NotIdempotentDecl,
     RetryPolicy,
-    RevisitDecl,
     ToolDecl,
     UndoDecl,
     ViewDecl,
@@ -227,8 +226,8 @@ class Changes:
 class Action(Generic[A, R]):
     """A side effect such as a payment or an email.
 
-    A side effect, declared with `@action(...)`. Steps declare effects of it with
-    `ctx.act`, and the body runs only after the gate admits one. `A` is the args
+    A side effect, declared with `@action(...)`. Bodies declare effects of it with
+    `ctx.maintain` or `ctx.commit`, and the body runs only after the gate admits one. `A` is the args
     type and `R` what the body returns. Calling the action runs its body
     directly, for tests."""
 
@@ -247,6 +246,7 @@ class Action(Generic[A, R]):
         on_conflict: Literal["hold", "first"] = "hold",
         undo: Action[Any, Any] | None = None,
         undo_args: Callable[[A, R], Any] | None = None,
+        update: Action[Any, Any] | None = None,
         changes: Sequence[Changes] = (),
     ) -> None:
         functools.update_wrapper(self, fn)
@@ -266,8 +266,13 @@ class Action(Generic[A, R]):
             raise UsageError(f"action {name}: undo_args= needs undo=")
         if undo is not None and not isinstance(undo, Action):
             raise UsageError(f"action {name}: undo= must be an action, not {undo!r}")
+        if update is not None and not isinstance(update, Action):
+            raise UsageError(f"action {name}: update= must be an action, not {update!r}")
+        if update is not None and undo is None:
+            raise UsageError(f"action {name}: update= needs undo=: only a maintained effect is updated")
         self.undo = undo
         self.undo_args = undo_args
+        self.update = update
         self.changes = tuple(changes)
         for c in self.changes:
             if not isinstance(c, Changes):
@@ -338,6 +343,7 @@ class Action(Generic[A, R]):
             budget=None if self.budget is None else self.budget.decl(),
             on_conflict=self.on_conflict,
             undo=None if self.undo is None else self.undo.name,
+            update=None if self.update is None else self.update.name,
         )
 
     def __repr__(self) -> str:
@@ -366,9 +372,11 @@ def action(
     on_conflict: Literal["hold", "first"] = "hold",
     undo: Action[Any, Any] | None = None,
     undo_args: Callable[[Any, Any], Any] | None = None,
+    update: Action[Any, Any] | None = None,
     changes: Sequence[Changes] = (),
 ) -> _ActionDecorator:
-    """Declares an action: a side effect steps request with `ctx.act`.
+    """Declares an action: a side effect a body asks for with `ctx.maintain` or
+    `ctx.commit`.
 
     The decorated body is `fn(args, idempotency_key)`, sync or async, and runs in
     the endpoint once the gate admits an effect. Pass `idempotency_key` to the
@@ -376,7 +384,7 @@ def action(
     by raising RetryableError, PermanentError or OutcomeUnknownError, or an
     exception type listed in `permanent`. Any other exception is classified by
     `idempotency`. Its return value is recorded with the confirmed effect, and
-    `await ctx.act(...)` returns it, validated into the body's return
+    awaiting the effect returns it, validated into the body's return
     annotation. It must be JSON-able.
 
     name         a stable name, unique within the endpoint.
@@ -396,11 +404,16 @@ def action(
                  one version. "first": the version first declared, the one whose
                  settle window ends first, runs and the others are superseded.
     undo         the action that reverses a confirmed effect of this one. The
-                 endpoint must serve it too. `ctx.undo()` declares it, and so
-                 does the engine, for a confirmed effect that no case declares
-                 anymore: a completed run that dropped it, or a cancelled case.
+                 endpoint must serve it too. `ctx.maintain` needs it. The engine
+                 declares it for a maintained effect the case stops declaring,
+                 or whose case ends because its row left or it was stopped,
+                 and `ctx.undo()` declares it too.
     undo_args    `(args, result) -> undo args`, from the effect's args and what
                  its body returned. Default: the effect's own args.
+    update       the action that changes a maintained effect to new args in
+                 place, called with the new args when a case maintains the same
+                 business key with other args. Without it, the old args are
+                 undone and the new ones done. Needs `undo=`.
     changes      the view fields this action's effects change, as Changes.
                  Metadata only, nothing is predicted: a workflow body that reads
                  one of them outside a step or iteration, in a run that declares
@@ -429,6 +442,7 @@ def action(
             on_conflict=on_conflict,
             undo=undo,
             undo_args=undo_args,
+            update=update,
             changes=changes,
         )
 
@@ -511,33 +525,6 @@ def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolD
     return wrap  # type: ignore[return-value]
 
 
-EffectState = Literal["admitted", "attempting", "confirmed"]
-
-
-@dataclass(frozen=True)
-class AdmittedEffect(Generic[A]):
-    """A side effect that already happened.
-
-    An effect already admitted, as a revisit handler sees it. `args` are
-    decoded to the action's args type when the endpoint serves the action, and
-    left as JSON otherwise."""
-
-    effect_id: str
-    action: str
-    args: A
-    state: EffectState
-
-
-@dataclass(frozen=True)
-class Revisit:
-    """Past side effects that no case wants anymore.
-
-    What a `@wf.revisit` handler receives: the case's admitted effects that no
-    live case declares or holds anymore, and whose action declares no undo."""
-
-    effects: list[AdmittedEffect[Any]]
-
-
 Body = Callable[..., Any]
 
 
@@ -580,31 +567,42 @@ class Workflow:
             ...
             return "refunded"
 
-    A case is one run of the workflow, identified by a case ID. Cases come from
-    a relation (`cases=`, a view keyed by the case ID, whose rows start cases),
-    from code (`Client.start`), or from a parent (`ctx.child`). The body
-    re-runs from the top whenever something it read changes, and returning
-    ends the case: its return value is the case's result. `children` names the
-    workflows this one may start with `ctx.child`. By default it is every other
-    workflow served by the same endpoint.
+    Cases come from a relation (`cases=`, a view keyed by the row key: one
+    case for each stay of a row in it), from code (`Client.start`), or from a
+    parent (`ctx.child`). The body re-runs from the top whenever something it
+    read changes, and what it returns is the case's current outcome. A case
+    ends when its row leaves the view (after `grace`), when `Client.stop` is
+    called, or when the body returns `ctx.end(value)`. A row that comes back
+    within `grace` resumes the same case, and one that comes back later starts
+    a new case. `children` names the workflows this one may start with
+    `ctx.child`. By default it is every other workflow served by the same
+    endpoint.
     """
 
     def __init__(
-        self, name: str, *, cases: View[Any] | None = None, children: Sequence[str | Workflow] | None = None
+        self,
+        name: str,
+        *,
+        cases: View[Any] | None = None,
+        grace: timedelta = timedelta(0),
+        children: Sequence[str | Workflow] | None = None,
     ) -> None:
         if cases is not None and cases.key is None:
-            raise UsageError(f"{name}: cases= must be a view with a key, the case ID column")
+            raise UsageError(f"{name}: cases= must be a view with a key, the row key column")
+        if grace and cases is None:
+            raise UsageError(f"{name}: grace= needs cases=")
+        if grace < timedelta(0):
+            raise UsageError(f"{name}: grace= must not be negative")
         self.name = name
         self.cases = cases
+        self.grace = grace
         self._children = None if children is None else [c if isinstance(c, str) else c.name for c in children]
         self._bodies: list[Body] = []
         self.steps: dict[str, StepFn[Any]] = {}
-        # Set only on the virtual workflows the SDK derives (checks, handlers and undos).
+        # Set only on the virtual workflows the SDK derives (checks and undos).
         self._check: CheckDecl | None = None
-        self._revisit_of: RevisitDecl | None = None
         self._undo_of: UndoDecl | None = None
         self._origin: Workflow | None = None
-        self._revisit: Callable[..., Any] | None = None
 
     def __repr__(self) -> str:
         return f"<workflow {self.name}>"
@@ -621,16 +619,17 @@ class Workflow:
 
     @property
     def seals(self) -> bool:
-        """Whether returning ends a case. A check, handler or undo case re-runs
+        """Whether a case can end with `ctx.end`. A check or undo case re-runs
         for as long as it exists."""
-        return self._check is None and self._revisit_of is None and self._undo_of is None
+        return self._check is None and self._undo_of is None
 
     def run(self, fn: Callable[[Ctx, Any], Any]) -> Callable[[Ctx, Any], Any]:
         """`@wf.run`: declares the body, `async def body(ctx, input) -> output`.
         Its annotation of `input` is the type the case input is validated into:
         the `cases` row, or the input a parent or `Client.start` gave. With
         `cases=` and no annotation, the input is the view's row model. Its return
-        value is the case's result and must be JSON-able. A workflow has exactly
+        value is the case's current outcome, and `ctx.end(value)` ends the case
+        with `value` as its result. Both must be JSON-able. A workflow has exactly
         one body: Endpoint raises UsageError otherwise. Returns `fn`."""
         self._bodies.append(fn)
         return fn
@@ -669,31 +668,6 @@ class Workflow:
         self.steps[s.name] = s
         return s
 
-    def revisit(self, fn: Callable[[Ctx, Revisit], Any]) -> Callable[[Ctx, Revisit], Any]:
-        """`@wf.revisit`: handles effects this workflow stopped declaring after they
-        were already admitted, too late to withdraw, whose action declares no
-        `undo=`. This happens when a re-run decides differently, or the case is
-        cancelled. An effect whose action declares an undo is undone instead.
-
-        The handler runs once the declaring case's latest run is done (a pending
-        run is still deciding) and receives a Revisit listing those effects. It
-        is a full body: it can read, call tools and declare effects, typically
-        compensating ones, which pass the gate like any other. A compensating
-        effect names its target with `compensates=e.effect_id`: once it
-        confirms, the target is `compensated`, leaves the Revisit and frees its
-        key. Raises UsageError for a second handler. Returns the handler.
-
-            @wf.revisit
-            async def undo(ctx: Ctx, change: Revisit) -> None:
-                for e in change.effects:
-                    if e.action == ship.name:
-                        ctx.act(recall, Recall(order_id=e.args.order_id), compensates=e.effect_id)
-        """
-        if self._revisit is not None:
-            raise UsageError(f"{self.name}: a workflow has one revisit handler")
-        self._revisit = fn
-        return fn
-
     def case_view(self) -> ViewDecl | None:
         """The case relation as a view declaration, with the columns cases carry."""
         return None if self.cases is None else self.cases.decl()
@@ -713,8 +687,8 @@ class Workflow:
         return WorkflowDecl(
             name=self.name,
             cases=None if cv is None else CasesDecl(relation=cv.relation, key=cv.key, columns=list(cv.columns)),
+            grace_ms=ms(self.grace),
             check=self._check,
-            revisit=self._revisit_of,
             undo=self._undo_of,
             uses=WorkflowUses(
                 actions=[a.name for a in actions],

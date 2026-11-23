@@ -28,8 +28,17 @@ What this file adds to the record files:
 * `classify`: the answer of an action body that raised, with the lists `retryable=` and
   `permanent=`.
 * `undoStep`: `ctx.undo()` waits for the effects of its case that are in flight.
-* `released`, `issue`: a declaration of a compensated effect declares its next issue, unless
-  the case declared the undo or the action sets `redo_after_undo=False`.
+* `released`, `issue`: a maintained declaration of an effect the engine compensated declares
+  its next issue. A commit reads no issue.
+* `committed`, `keptByParent`, `keptBy`: a committed effect, and an effect a finished parent
+  keeps for its child, is never an orphan. A parent keeps what the child's latest accepted run
+  declares. `undoable` leaves out committed effects.
+* `stopped`: a case that departed or that an operator stopped exists only if it finished.
+* `claims`: an effect an ended case keeps, and an orphan being updated in place, hold no key.
+* `endedFor`, `admitMarks`: an admission records the ended effects of its key, and a recorded
+  effect never claims the key again.
+* `updatable`, `undoWanted`: an effect is taken back once, by an undo or by an update.
+* `Converts`: a conversion is recorded for a case that stands.
 * `prune`: maintenance deletes the runs that are not owning runs and changes no relation.
 * `Accept`, `sealOf`: a seal is a row of `accepted`, and its output is read from its run.
 -/
@@ -51,13 +60,19 @@ structure Rec where
 
 /-- The rows the static rules read.
 `runs c`: the recorded runs of case `c`, newest first, runs recorded after it finished included.
-`pastGate e`: the outbox has `e` attempting or confirmed, and `e` is not compensated. -/
+`stopped c`: the row of `c` departed, or a `stop` fact names `c`.
+`pastGate e`: the outbox has `e` attempting or confirmed, and `e` is not compensated.
+`committed e`: the table `commitments` has `e`.
+`keptByParent e`: the latest accepted run of a child declares `e`, and the parent finished with a
+sealed run that declares the child (`keptBy`). -/
 structure State where
   ids : List Nat
   runs : Nat → List Rec
   root : Nat → Bool
-  cancelled : Nat → Bool
+  stopped : Nat → Bool
   pastGate : Nat → Bool
+  committed : Nat → Bool := fun _ => false
+  keptByParent : Nat → Bool := fun _ => false
 
 /-- The base of a case: its newest accepted run. -/
 def base (rs : List Rec) : Option Rec := rs.find? fun r => fix.completed r.run
@@ -84,7 +99,7 @@ def world (s : State) : World where
   runs := caseRuns s
   root := s.root
   finished := fun c => (sealedRun s c).isSome
-  cancelled := s.cancelled
+  cancelled := fun c => s.stopped c && (sealedRun s c).isNone
   pastGate := s.pastGate
 
 /-! ## The derived relations -/
@@ -93,9 +108,11 @@ def world (s : State) : World where
 def Cases (s : State) (c : Nat) : Prop := Live (world s) (childRel fix (world s)) c
 /-- `owned`: case `c` has a declaration of effect `e`, held or not. -/
 def owned (s : State) (c e : Nat) : Bool := ownRel fix (world s) c e
-/-- `orphaned`: past the gate, and no case that exists owns it. -/
+/-- `orphaned`: past the gate, no case that exists owns it, it is not committed, and no
+finished parent keeps it. -/
 def Orphaned (s : State) (e : Nat) : Prop :=
-  Ownership.Orphaned (world s) (childRel fix (world s)) (ownRel fix (world s)) e
+  Ownership.Orphaned (world s) (childRel fix (world s)) (ownRel fix (world s)) e ∧
+    s.committed e = false ∧ s.keptByParent e = false
 /-- `settled`. -/
 def Settled (s : State) (c : Nat) : Prop := Ownership.Settled (world s) c
 /-- The ownership conjuncts of `admissible`. -/
@@ -156,18 +173,24 @@ theorem sealed_owns (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRun s 
     (e : Nat) : owned s c e = r.names e := by
   simp [owned, ownRel, owns, ownAny, world, sealed_owning s c r hs, asSealed_names]
 
-/-- A finished case exists whatever its parent declares, and whatever its parent records
-after: the case seal is a root. With `sealed_owns`, a parent that drops a finished child
-withdraws nothing of it. -/
-theorem finished_exists (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRun s c = some r)
-    (hx : s.cancelled c = false) : Cases s c :=
-  ⟨0, by simp [liveN, World.base, world, hx, hs]⟩
+/-- A finished case exists whatever its parent declares, whatever its parent records after,
+and whether or not its row departed or an operator stopped it: the case seal is a root. With
+`sealed_owns`, a parent that drops a finished child withdraws nothing of it. -/
+theorem finished_exists (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRun s c = some r) :
+    Cases s c :=
+  ⟨0, by simp [liveN, World.base, world, hs]⟩
+
+/-- A case that departed or that an operator stopped, and that did not finish, does not exist
+as a root: only a parent that exists could declare it. -/
+theorem stopped_not_base (s : State) (c : Nat) (hx : s.stopped c = true) (hs : sealedRun s c = none) :
+    (world s).base c = false := by
+  simp [World.base, world, hx, hs]
 
 /-- A finished case is decided: it stands, and it never keeps an undo waiting. -/
-theorem finished_decided (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRun s c = some r)
-    (hx : s.cancelled c = false) : Decided s c := by
+theorem finished_decided (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRun s c = some r) :
+    Decided s c := by
   have hc := sealed_accepted s c r hs
-  have hset : Settled s c := ⟨0, by simp [liveN, World.base, world, hx, hs]⟩
+  have hset : Settled s c := ⟨0, by simp [liveN, World.base, world, hs]⟩
   refine ⟨⟨hset, ?_⟩, ?_⟩
   · simp only [fix, Ownership.Run.isDone] at hc
     simp only [newest, world, caseRuns, hs, asSealed]
@@ -176,10 +199,10 @@ theorem finished_decided (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedR
 
 /-- No effect of a sealed run is an orphan, whatever was recorded after the seal. -/
 theorem sealed_effect_not_orphan (s : State) (c : Nat) (r : Ownership.Run) (hc : c ∈ s.ids)
-    (hs : sealedRun s c = some r) (hx : s.cancelled c = false)
+    (hs : sealedRun s c = some r)
     (e : Nat) (he : r.names e = true) : ¬ Orphaned s e := by
-  rintro ⟨_, h⟩
-  have := h c hc (finished_exists s c r hs hx)
+  rintro ⟨⟨_, h⟩, _⟩
+  have := h c hc (finished_exists s c r hs)
   have ho : ownRel fix (world s) c e = r.names e := sealed_owns s c r hs e
   rw [ho, he] at this
   cases this
@@ -235,12 +258,15 @@ theorem unaccepted_orphans_nothing (s : State) (c : Nat) (r : Rec) (ha : r.run.a
   cases hs : sealedRun s c with
   | some q =>
     have hw := late_record_invisible s c r ha (by simp [hs])
-    simpa only [Orphaned, hw] using h
+    have h1 := h.1
+    rw [hw] at h1
+    exact ⟨h1, h.2⟩
   | none =>
     have hw := record_world s c r ha hs
     have hc : fix.completed r.run = false := by simp [fix, ha]
-    simp only [Orphaned, hw] at h
-    exact tree_hold fix (world s) c r.run hc e h
+    have h1 := h.1
+    rw [hw] at h1
+    exact ⟨tree_hold fix (world s) c r.run hc e h1, h.2⟩
 
 /-- Withdrawal is a decision. If an effect is an orphan and a run the engine reads names it,
 a newer run of that case that is done and accepted omits it, and so does every run after. -/
@@ -249,7 +275,7 @@ theorem orphan_only_if_decided (s : State) (e : Nat) (h : Orphaned s e)
     (hn : r.names e = true) :
     ∃ pre d post, caseRuns s c = pre ++ d :: post ∧ d.isDone = true ∧ d.accepted = true ∧
       d.names e = false ∧ (∀ x ∈ pre, x.names e = false) ∧ r ∈ post :=
-  fix_orphan_only_if_decided (world s) e h c hc hl r hr hn
+  fix_orphan_only_if_decided (world s) e h.1 c hc hl r hr hn
 
 /-! ## The gate's ownership conjuncts (A3, K4) -/
 
@@ -431,6 +457,11 @@ theorem maintenance_invisible (s : State) (c : Nat) (pre post : List Rec) (d : R
     intro x
     simp only [world]
     rw [(prune_runs s c pre post d hr hd x).1]
+  have hcan : ∀ x, (world s').cancelled x = (world s).cancelled x := by
+    intro x
+    simp only [world]
+    rw [(prune_runs s c pre post d hr hd x).1]
+    rfl
   have hown : ∀ (f : Ownership.Run → Bool) x, ownAny fix f ((world s').runs x) = ownAny fix f ((world s).runs x) := by
     intro f x
     simp only [ownAny, world]
@@ -451,10 +482,10 @@ theorem maintenance_invisible (s : State) (c : Nat) (pre post : List Rec) (d : R
     rw [(hp x).2]
   have hlive : ∀ n x, liveN (world s') (childRel fix (world s')) n x =
       liveN (world s) (childRel fix (world s)) n x :=
-    liveN_congr _ _ _ _ rfl (fun x => by simp only [World.base, hfin]; rfl) (fun _ => rfl) hD
+    liveN_congr _ _ _ _ rfl (fun x => by simp only [World.base, hfin, hcan]; rfl) (fun x => hcan x) hD
   have hset : ∀ n x, liveN (world s') (commitsChild (world s')) n x =
       liveN (world s) (commitsChild (world s)) n x :=
-    liveN_congr _ _ _ _ rfl (fun x => by simp only [World.base, hfin]; rfl) (fun _ => rfl) hC
+    liveN_congr _ _ _ _ rfl (fun x => by simp only [World.base, hfin, hcan]; rfl) (fun x => hcan x) hC
   have hCases : ∀ x, Cases s' x ↔ Cases s x := by
     intro x
     simp only [Cases, Live, hlive]
@@ -888,7 +919,7 @@ inductive Waited (d : Declared) (s : State) (u e : Nat) : Nat → Prop
 /-- The undo `u` of the confirmed effect `o` may be admitted at the request of its owners:
 some case asks for it, every case that exists and owns `o` asks for it, and every other asker
 that exists is decided. The order is in the reads of `ctx.undo()` (`undoStep`). -/
-def AskedUndo (d : Declared) (s : State) (u : Nat) (os : List Undo.Orphan) (o : Undo.Orphan) :
+def AskedUndo (d : Declared) (s : State) (u : Nat) (_os : List Undo.Orphan) (o : Undo.Orphan) :
     Prop :=
   o.confirmed = true ∧ (∃ c ∈ s.ids, Asks s u c) ∧
     (∀ c ∈ s.ids, Cases s c → owned s c o.id = true → Asks s u c) ∧
@@ -962,7 +993,7 @@ theorem all_declarers_ask_no_wait (d : Declared) (s : State) (u e : Nat)
 never hold for one target on the word of one owner. -/
 theorem orphan_has_no_owner (s : State) (e c : Nat) (h : Orphaned s e) (hc : c ∈ s.ids)
     (hl : Cases s c) : owned s c e = false :=
-  h.2 c hc hl
+  h.1.2 c hc hl
 
 /-- The `admissible` of an undo is one of the two arms, at every attempt step. So no
 `attempting` row is written for an idle undo, first request or retry, while a case that
@@ -1169,14 +1200,13 @@ theorem held_idle_not_in_flight (o : Held) (hs : o.state = .idle) (hn : o.named 
     o.inFlight = false := by
   simp [Held.inFlight, hs, hn]
 
-/-! ## The next issue of a compensated effect (DD30, DD32) -/
+/-! ## The next issue of an effect the engine compensated (DD30) -/
 
-/-- An issue is released to a case when it is `confirmed`, its undo is confirmed, the case
-has no row in `declared` for that undo (`asked e = false`), and its action redoes after an
-undo (`redo e = true`, the `redo_after_undo` of `@action`). -/
-def released (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked redo : Nat → Bool) (e : Nat) :
-    Bool :=
-  st e == .confirmed && compensated st undoOf e && !asked e && redo e
+/-- An issue is released to a case when it is `confirmed`, its undo is confirmed, and the case
+has no row in `declared` for that undo (`asked e = false`): the engine undid it, for an orphan
+or by an update, not the case. -/
+def released (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool) (e : Nat) : Bool :=
+  st e == .confirmed && compensated st undoOf e && !asked e
 
 /-- The key `issue:`: how many issues of `chain`, from its first, are released to the case.
 A declaration of the first effect of `chain` declares the issue at that index. -/
@@ -1184,44 +1214,44 @@ def issue (rel : Nat → Bool) : List Nat → Nat
   | [] => 0
   | e :: rest => if rel e then issue rel rest + 1 else 0
 
-/-- A declaration moves to the next issue only past a compensated effect whose action redoes
-after an undo, and only in a case that did not declare the undo. -/
-theorem issue_after_undo (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked redo : Nat → Bool)
-    (e : Nat) (rest : List Nat) (h : 0 < issue (released st undoOf asked redo) (e :: rest)) :
-    compensated st undoOf e = true ∧ st e = .confirmed ∧ asked e = false ∧ redo e = true := by
+/-- The issue a declaration gets: a maintained one reads the key `issue:`, and a commit, whose
+ID names its case and no issue, reads none. -/
+def declIssue (commit : Bool) (rel : Nat → Bool) (chain : List Nat) : Nat :=
+  if commit then 0 else issue rel chain
+
+/-- A commit is never redone: it declares its first issue, whatever happened to it. -/
+theorem commit_not_redone (rel : Nat → Bool) (chain : List Nat) : declIssue true rel chain = 0 := rfl
+
+/-- A declaration moves to the next issue only past a compensated effect, and only in a case
+that did not declare the undo. -/
+theorem issue_after_undo (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
+    (e : Nat) (rest : List Nat) (h : 0 < issue (released st undoOf asked) (e :: rest)) :
+    compensated st undoOf e = true ∧ st e = .confirmed ∧ asked e = false := by
   unfold issue at h
   split at h
   · rename_i hr
     simp only [released, Bool.and_eq_true] at hr
-    exact ⟨hr.1.1.2, by simpa using hr.1.1.1, by simpa using hr.1.2, hr.2⟩
+    exact ⟨hr.1.2, by simpa using hr.1.1, by simpa using hr.2⟩
   · cases h
 
 /-- A case that declared the undo of an effect keeps declaring that effect: what a saga
 undid is not sent again by the line that declared it. -/
 theorem own_undo_keeps_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat)
-    (asked redo : Nat → Bool) (e : Nat) (rest : List Nat) (h : asked e = true) :
-    issue (released st undoOf asked redo) (e :: rest) = 0 := by
+    (asked : Nat → Bool) (e : Nat) (rest : List Nat) (h : asked e = true) :
+    issue (released st undoOf asked) (e :: rest) = 0 := by
   simp [issue, released, h]
 
-/-- An effect whose action sets `redo_after_undo=False` has no next issue by this rule,
-whatever its state and whichever case declares it. -/
-theorem no_redo_keeps_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat)
-    (asked redo : Nat → Bool) (e : Nat) (rest : List Nat) (h : redo e = false) :
-    issue (released st undoOf asked redo) (e :: rest) = 0 := by
-  simp [issue, released, h]
-
-/-- With `redo_after_undo` true the rule is DD30: compensated, by an undo the case did not
-declare. -/
-theorem redo_default_released (st : Nat → Outbox) (undoOf : Nat → Option Nat)
-    (asked redo : Nat → Bool) (e : Nat) (h : redo e = true) :
-    released st undoOf asked redo e = (st e == .confirmed && compensated st undoOf e && !asked e) := by
-  simp [released, h]
+/-- A maintained effect the engine compensated is released, with no flag of its action. -/
+theorem engine_undo_released (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
+    (e : Nat) (hs : st e = .confirmed) (hc : compensated st undoOf e = true) (ha : asked e = false) :
+    released st undoOf asked e = true := by
+  simp [released, hs, hc, ha]
 
 /-- A `failed` or an `unknown` effect has no next issue by this rule. The first keeps
 `reissue=`, the second the operator's decision. -/
-theorem gave_up_no_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked redo : Nat → Bool)
+theorem gave_up_no_issue (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
     (e : Nat) (rest : List Nat) (h : (st e).gaveUp = true) :
-    issue (released st undoOf asked redo) (e :: rest) = 0 := by
+    issue (released st undoOf asked) (e :: rest) = 0 := by
   have : (st e == .confirmed) = false := by
     cases hs : st e <;> simp [hs, Outbox.gaveUp] at h ⊢
   simp [issue, released, this]
@@ -1245,27 +1275,210 @@ theorem issue_is_first_unreleased (rel : Nat → Bool) (chain : List Nat) :
 
 /-- The await of the issue a declaration got raises `EffectUndoneError` when that issue is
 compensated. A compensated issue is kept, not released, exactly when the case declared its
-undo or its action sets `redo_after_undo=False`. -/
-theorem undone_kept_iff (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked redo : Nat → Bool)
+undo. -/
+theorem undone_kept_iff (st : Nat → Outbox) (undoOf : Nat → Option Nat) (asked : Nat → Bool)
     (e : Nat) (hs : st e = .confirmed) (hc : compensated st undoOf e = true) :
-    released st undoOf asked redo e = false ↔ asked e = true ∨ redo e = false := by
-  cases ha : asked e <;> cases hr : redo e <;> simp [released, hs, hc, ha, hr]
+    released st undoOf asked e = false ↔ asked e = true := by
+  cases ha : asked e <;> simp [released, hs, hc, ha]
 
 /-- The next issue finds its key free of the issue before it: a released issue is compensated
 and holds its key against no effect. -/
 theorem released_frees_key (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
-    (valid chosen asked redo : Nat → Bool) (f e : Nat) (h : released st undoOf asked redo f = true) :
+    (valid chosen asked : Nat → Bool) (f e : Nat) (h : released st undoOf asked f = true) :
     blocks st undoOf reissueOf valid chosen f e = false := by
   simp only [released, Bool.and_eq_true] at h
-  exact compensated_frees_key st undoOf reissueOf valid chosen f e h.1.1.2
+  exact compensated_frees_key st undoOf reissueOf valid chosen f e h.1.2
 
 /-- The explicit reissue stays possible for a kept issue: `reissue=` accepts the
-`EffectUndoneError`, and the compensated issue holds its key against no effect, whatever
-`redo_after_undo` says and whichever case asked for the undo. -/
+`EffectUndoneError`, and the compensated issue holds its key against no effect, whichever case
+asked for the undo. -/
 theorem undone_reissue_possible (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
     (valid chosen : Nat → Bool) (f e : Nat) (h : compensated st undoOf f = true) :
     reissueArg .undone = true ∧ blocks st undoOf reissueOf valid chosen f e = false :=
   ⟨rfl, compensated_frees_key st undoOf reissueOf valid chosen f e h⟩
+
+/-! ## Maintain, commit and end -/
+
+/-- A committed effect is never an orphan: no departure, stop or later run takes it back. -/
+theorem committed_not_orphan (s : State) (e : Nat) (h : s.committed e = true) : ¬ Orphaned s e :=
+  fun ho => by rw [ho.2.1] at h; cases h
+
+/-- An effect a finished parent keeps for its child is never an orphan: the parent's end
+keeps what its child still declares. -/
+theorem kept_by_parent_not_orphan (s : State) (e : Nat) (h : s.keptByParent e = true) :
+    ¬ Orphaned s e :=
+  fun ho => by rw [ho.2.2] at h; cases h
+
+/-- `kept_by_parent`: the parent ended with a sealed run that declares the child
+(`parentEnded`), and the latest accepted run of the child (`childBase`) names the effect. -/
+def keptBy (parentEnded : Bool) (childBase : Option Ownership.Run) (e : Nat) : Bool :=
+  parentEnded && match childBase with
+    | some r => r.names e
+    | none => false
+
+/-- An effect the child withdrew is not kept: its latest accepted run omits it, whatever its
+earlier runs declared. -/
+theorem withdrawn_not_kept (parentEnded : Bool) (r : Ownership.Run) (e : Nat)
+    (h : r.names e = false) : keptBy parentEnded (some r) e = false := by
+  simp [keptBy, h]
+
+/-- A child with no accepted run has nothing kept. -/
+theorem unaccepted_not_kept (parentEnded : Bool) (e : Nat) : keptBy parentEnded none e = false := by
+  simp [keptBy]
+
+/-- What is kept is what the child still declares, and only once the parent ended. -/
+theorem kept_iff (parentEnded : Bool) (r : Ownership.Run) (e : Nat) :
+    keptBy parentEnded (some r) e = true ↔ parentEnded = true ∧ r.names e = true := by
+  simp [keptBy]
+
+/-- `undoable:`: the effects `ctx.undo()` may undo, of those its case owns, newest confirmed
+first. A committed effect is not among them. -/
+def undoable (committed : Nat → Bool) (owned : List Nat) : List Nat :=
+  owned.filter (!committed ·)
+
+theorem undoable_not_committed (committed : Nat → Bool) (owned : List Nat) (e : Nat)
+    (h : e ∈ undoable committed owned) : committed e = false := by
+  simp only [undoable, List.mem_filter] at h
+  simpa using h.2
+
+/-- So no undo `ctx.undo()` declares, from `undoable:` or for an orphan, targets a committed
+effect: the case's own list leaves it out, and it is no orphan. -/
+theorem no_undo_of_committed (s : State) (owned : List Nat) (e : Nat) (h : s.committed e = true) :
+    e ∉ undoable s.committed owned ∧ ¬ Orphaned s e :=
+  ⟨fun hm => absurd h (by rw [undoable_not_committed s.committed owned e hm]; decide),
+   committed_not_orphan s e h⟩
+
+/-- `claims`: the business keys are claimed among live cases. An effect an ended case keeps
+(`ended`: confirmed or failed, committed or declared by a finished case, and declared by no
+live unfinished case) and an orphan a live case is updating in place (`updating`) hold no
+key. Otherwise the lock is `blocks`. -/
+def claims (ended updating : Nat → Bool) (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat)
+    (valid chosen : Nat → Bool) (f e : Nat) : Bool :=
+  !ended f && !updating f && blocks st undoOf reissueOf valid chosen f e
+
+/-- An effect an ended case keeps frees its key: a later case may act on the same key. -/
+theorem ended_frees_key (ended updating : Nat → Bool) (st : Nat → Outbox)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (f e : Nat) (h : ended f = true) :
+    claims ended updating st undoOf reissueOf valid chosen f e = false := by
+  simp [claims, h]
+
+/-- An orphan being updated frees its key for the version that replaces it. -/
+theorem updating_frees_key (ended updating : Nat → Bool) (st : Nat → Outbox)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (f e : Nat)
+    (h : updating f = true) : claims ended updating st undoOf reissueOf valid chosen f e = false := by
+  simp [claims, h]
+
+/-- Among live cases the lock is the one of K5: every claim is a block, so each property of
+`blocks` that says an effect waits holds of `claims` for an effect of a live case. -/
+theorem claims_blocks (ended updating : Nat → Bool) (st : Nat → Outbox)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (f e : Nat)
+    (h : claims ended updating st undoOf reissueOf valid chosen f e = true) :
+    blocks st undoOf reissueOf valid chosen f e = true := by
+  simp only [claims, Bool.and_eq_true] at h
+  exact h.2
+
+theorem claims_live (ended updating : Nat → Bool) (st : Nat → Outbox)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (f e : Nat)
+    (he : ended f = false) (hu : updating f = false) :
+    claims ended updating st undoOf reissueOf valid chosen f e = blocks st undoOf reissueOf valid chosen f e := by
+  simp [claims, he, hu]
+
+/-- `ended`, as the lock reads it: the effect has ended at this instant (`now`), or the
+admission of another effect of its key recorded it (`marked`). -/
+def endedFor (now marked : Nat → Bool) (f : Nat) : Bool := now f || marked f
+
+/-- The rows of `ended` after the admission of `e`: the rows before it, and every other effect
+of the key of `e` that has ended at the instant of the admission. -/
+def admitMarks (keyOf : Nat → Nat) (now marked : Nat → Bool) (e f : Nat) : Bool :=
+  marked f || (f != e && keyOf f == keyOf e && now f)
+
+/-- `ended` is insert-only: an admission removes no row. -/
+theorem marks_grow (keyOf : Nat → Nat) (now marked : Nat → Bool) (e f : Nat) (h : marked f = true) :
+    admitMarks keyOf now marked e f = true := by
+  simp [admitMarks, h]
+
+/-- An admission records every ended effect of its key. -/
+theorem admission_marks_ended (keyOf : Nat → Nat) (now marked : Nat → Bool) (e f : Nat)
+    (hne : f ≠ e) (hk : keyOf f = keyOf e) (hn : now f = true) :
+    admitMarks keyOf now marked e f = true := by
+  simp [admitMarks, hne, hk, hn]
+
+/-- A recorded effect claims no key, whatever the cases declare: `now` is any later instant. -/
+theorem marked_frees_key (now marked updating : Nat → Bool) (st : Nat → Outbox)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (f e : Nat)
+    (h : marked f = true) :
+    claims (endedFor now marked) updating st undoOf reissueOf valid chosen f e = false := by
+  simp [claims, endedFor, h]
+
+/-- So an effect that had ended when another effect of its key was admitted never claims the
+key again: not at a later instant `later` at which a case declares it again, and not against
+any effect `g`. -/
+theorem ended_never_reclaims (keyOf : Nat → Nat) (now later marked updating : Nat → Bool)
+    (st : Nat → Outbox) (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool)
+    (e f g : Nat) (hne : f ≠ e) (hk : keyOf f = keyOf e) (hn : now f = true) :
+    claims (endedFor later (admitMarks keyOf now marked e)) updating st undoOf reissueOf valid chosen
+      f g = false :=
+  marked_frees_key later _ updating st undoOf reissueOf valid chosen f g
+    (admission_marks_ended keyOf now marked e f hne hk hn)
+
+/-- An undo of `f` is in flight or `unknown`: it may write, or may have written. -/
+def undoInFlight (st : Nat → Outbox) (undoOf : Nat → Option Nat) (f : Nat) : Bool :=
+  match undoOf f with
+  | some u => st u == .attempting || st u == .unknown
+  | none => false
+
+/-- `updates`, the part that reads the outbox: a confirmed orphan (`orphan`) may be updated in
+place while no undo of it is in flight or `unknown`. -/
+def updatable (orphan : Nat → Bool) (st : Nat → Outbox) (undoOf : Nat → Option Nat) (f : Nat) : Bool :=
+  orphan f && st f == .confirmed && !compensated st undoOf f && !undoInFlight st undoOf f
+
+/-- An admitted update replaces `f`: the admission of some `g` recorded `f` (`repl`), and `g`
+is `attempting` or `unknown`. -/
+def updateAdmitted (st : Nat → Outbox) (repl : Nat → Option Nat) (es : List Nat) (f : Nat) : Bool :=
+  es.any fun g => repl g == some f && (st g == .attempting || st g == .unknown)
+
+/-- An undo of `f` may be admitted: by the rule `wanted` (an undo case or an asked undo), and
+while no admitted update replaces `f`. -/
+def undoWanted (wanted : Nat → Bool) (st : Nat → Outbox) (repl : Nat → Option Nat) (es : List Nat)
+    (f : Nat) : Bool :=
+  wanted f && !updateAdmitted st repl es f
+
+/-- No update is admitted for an effect while an undo of it is in flight or `unknown`. -/
+theorem update_waits_for_undo (orphan : Nat → Bool) (st : Nat → Outbox) (undoOf : Nat → Option Nat)
+    (f u : Nat) (hu : undoOf f = some u) (h : st u = .attempting ∨ st u = .unknown) :
+    updatable orphan st undoOf f = false := by
+  rcases h with h | h <;> simp [updatable, undoInFlight, hu, h]
+
+/-- No undo is admitted for an effect while an admitted update replaces it. -/
+theorem undo_waits_for_update (wanted : Nat → Bool) (st : Nat → Outbox) (repl : Nat → Option Nat)
+    (es : List Nat) (f g : Nat) (hg : g ∈ es) (hr : repl g = some f)
+    (h : st g = .attempting ∨ st g = .unknown) : undoWanted wanted st repl es f = false := by
+  have : updateAdmitted st repl es f = true := by
+    simp only [updateAdmitted, List.any_eq_true]
+    exact ⟨g, hg, by rcases h with h | h <;> simp [hr, h]⟩
+  simp [undoWanted, this]
+
+/-- A failed undo wrote nothing, and an idle one has no request outstanding: neither keeps an
+update from its target. -/
+theorem settled_undo_allows_update (orphan : Nat → Bool) (st : Nat → Outbox)
+    (undoOf : Nat → Option Nat) (f u : Nat) (hu : undoOf f = some u) (ho : orphan f = true)
+    (hf : st f = .confirmed) (h : st u = .idle ∨ st u = .failed) :
+    updatable orphan st undoOf f = true := by
+  rcases h with h | h <;> simp [updatable, undoInFlight, compensated, hu, ho, hf, h]
+
+/-- Case `c` converts `e`: it stands, and its latest run declares `e` with `ctx.commit`
+(`commits`). -/
+def Converts (s : State) (commits : Ownership.Run → Bool) (c : Nat) : Prop :=
+  Stands s c ∧ newest (world s) c commits = true
+
+/-- A case whose latest run is rolled back or failed converts nothing: a commitment is not
+recorded on the word of a run that does not stand (K4). -/
+theorem rolled_back_does_not_convert (s : State) (commits : Ownership.Run → Bool) (c : Nat)
+    (h : newest (world s) c (fun n => n.status != .failed && !n.rolledBack) = false) :
+    ¬ Converts s commits c := by
+  intro ha
+  rw [ha.1.2] at h
+  cases h
 
 /-! ## Seals, and the recursion of `cases` restated from Recursion.lean -/
 

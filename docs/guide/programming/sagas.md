@@ -1,11 +1,11 @@
 # Sagas and `ctx.undo()`
 
-This page shows how to undo confirmed work, either automatically when a run withdraws an effect, or explicitly with `ctx.undo()` when a sequence of bookings must be unwound. It is for anyone whose effects can be reversed: refunds, reservations, holds.
+This page shows how to undo maintained work, either automatically when a run withdraws an effect or the case's row leaves, or explicitly with `ctx.undo()` when a sequence of bookings must be unwound. It is for anyone whose effects can be reversed: refunds, reservations, holds.
 
-There are two ways an effect is undone, and both use the undo action you declare with `@action(undo=...)`.
+Only maintained effects are undone, and both ways use the undo action you declare with `@action(undo=...)`.
 
-- **Automatically.** When an accepted run omits an effect that has already been confirmed, and no other case wants it, the effect is an **orphan**. If its action declares an undo, the engine runs that undo. You write no code for this. See [Undo](../concepts/undo.md).
-- **Explicitly.** A body calls `await ctx.undo()` to unwind what the case has confirmed, newest first. This is the saga pattern.
+- **Automatically.** When an accepted run omits a maintained effect that has already been confirmed, and no other case wants it, the effect is an **orphan**, and the engine runs its undo. The same happens to every maintained effect of a case whose row leaves the cases view, or that is stopped. You write no code for this. See [Undo](../concepts/undo.md).
+- **Explicitly.** A body calls `await ctx.undo()` to unwind what the case maintains and has not committed, newest confirmed first. This is the saga pattern.
 
 Both forms produce the same undo effect, with the same ID and business key, so a target is undone at most once whichever form asked first.
 
@@ -14,7 +14,7 @@ Both forms produce the same undo effect, with the same ID and business key, so a
 Each booking declares its cancellation as `undo=`, and `undo_args=` builds the cancellation's arguments from the booking's arguments and result.
 
 ```python
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pydantic import BaseModel
 from mz_agents import Ctx, EffectFailedError, Idempotent, Retry, Workflow, action
 
@@ -22,6 +22,7 @@ from mz_agents import Ctx, EffectFailedError, Idempotent, Retry, Workflow, actio
 class Trip(BaseModel):
     trip_id: str
     traveller_id: str
+    departs_at: datetime
 
 
 class Booking(BaseModel):
@@ -55,31 +56,41 @@ Give undo actions a real retry budget. An undo that ends `failed` or `unknown` l
 
 ## Unwind with `ctx.undo()`
 
+The cases view holds the trips a traveller has booked and not cancelled. The body maintains each booking, so a booking holds while the trip does.
+
 ```python
-trip = Workflow("trip")
+trips = view("travel.booked_trips", key="trip_id", row=Trip)
+trip = Workflow("trip", cases=trips)
 BOOK = {"flight": book_flight, "hotel": book_hotel, "car": book_car}
 
 
 @trip.run
-async def plan(ctx: Ctx, t: Trip) -> dict[str, str] | None:
+async def plan(ctx: Ctx, t: Trip) -> dict[str, str]:
     refs: dict[str, str] = {}
     try:
         for kind, book in BOOK.items():
-            refs[kind] = await ctx.act(book, Booking(trip_id=t.trip_id))
+            refs[kind] = await ctx.maintain(book, Booking(trip_id=t.trip_id))
     except EffectFailedError:
         await ctx.undo()
-        ctx.act(send_email, Email(case_id=ctx.key, purpose="not-booked", customer_id=t.traveller_id,
-                                  body="One of the bookings failed. Nothing was charged."))
-        return None
-    ctx.act(send_email, Email(case_id=ctx.key, purpose="itinerary", customer_id=t.traveller_id,
-                              body=", ".join(f"{k} {r}" for k, r in refs.items())))
-    return refs
+        ctx.commit(send_email, Email(case_id=ctx.case_id, purpose="not-booked", customer_id=t.traveller_id,
+                                     body="One of the bookings failed. Nothing was charged."))
+        return ctx.end({})
+    ctx.commit(send_email, Email(case_id=ctx.case_id, purpose="itinerary", customer_id=t.traveller_id,
+                                 body=", ".join(f"{k} {r}" for k, r in refs.items())))
+    await ctx.sleep_until(t.departs_at, name="departure")
+    return ctx.end(refs)
 ```
+
+The case ends in one of three ways:
+
+- **A booking fails.** `ctx.undo()` cancels the bookings that confirmed, the body commits the apology, and `ctx.end` ends the case. The ending run maintains no booking, so nothing is left to commit.
+- **The traveller cancels the trip.** The row leaves the cases view, and the engine cancels every booking. The itinerary email was committed and stays sent.
+- **The trip departs.** `ctx.end` commits every booking the ending run maintains. A cancellation after departure changes nothing.
 
 `await ctx.undo()`:
 
 1. Waits for what the case still has open: every effect it owns that is `attempting`, every idle effect this run declared, and an operator's decision on every effect it owns that is `unknown`. So nothing it booked can confirm after the saga ends.
-2. Undoes the confirmed effects whose action declares `undo=`, newest confirmed first, one at a time. That includes effects declared in steps and iterations the body still reaches.
+2. Undoes the confirmed effects the case maintains and has not committed, newest confirmed first, one at a time. Committed effects stay.
 3. Returns `None` once every undo has confirmed.
 
 If an undo ends `failed`, the await raises `EffectFailedError`, and the case waits there for an operator.
@@ -88,14 +99,9 @@ An effect that ended `unknown` is never undone. `ctx.undo()` waits for the opera
 
 ### Why the saga reaches `ctx.undo()` again and finds nothing
 
-An undone effect is `compensated`. The saga asked for that undo, so its case keeps the undone issue of the booking, and awaiting it raises `EffectUndoneError`, which is an `EffectFailedError`. So after the hotel fails and the flight is cancelled, every later run awaits the flight booking, gets `EffectUndoneError`, enters the same `except`, calls `ctx.undo()` again, and finds nothing left to undo. The body needs no flag to remember that it already unwound.
+An undone effect is `compensated`. The saga asked for that undo, so its case keeps the undone issue of the booking, and awaiting it raises `EffectUndoneError`, which is an `EffectFailedError`. So after the hotel fails and the flight is cancelled, every later run of the case awaits the flight booking, gets `EffectUndoneError`, enters the same `except`, calls `ctx.undo()` again, and finds nothing left to undo. The body needs no flag to remember that it already unwound.
 
 To book again after unwinding, pass the error as `reissue=`. Another case that declares the same booking is not bound by this saga's undo: it gets the next issue. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again).
-
-### Undo by hand
-
-You can also declare an undo yourself, with `ctx.act(cancel_flight, args, compensates=effect_id)`. The engine does not order undos you write this way. The order is the order of your lines and awaits. Use `ctx.undo()` when you want newest first without writing it.
-
 
 ### Shared effects
 
@@ -103,21 +109,25 @@ Effects are shared across cases by their ID. If another case also owns the fligh
 
 ## Undo without a saga
 
-Most workflows never call `ctx.undo()`. They declare what the data justifies, and the engine undoes what a later accepted run omits:
+Most workflows never call `ctx.undo()`. They maintain what the data justifies, and the engine undoes what a later accepted run omits:
 
 ```python
-@wf.run
-async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    ctx.keep_open(timedelta(days=120))
-    if ctx.get(payments, ticket.order_id, fields=("open_chargeback",)).open_chargeback:
+refunds = Workflow("refunds", cases=refund_requests)
+
+
+@refunds.run
+async def handle(ctx: Ctx, req: RefundRequest) -> Remedy:
+    order = ctx.get(orders, req.order_id)
+    if ctx.get(payments, req.order_id, fields=("open_chargeback",)).open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
-    remedy = await ctx.step(choose, await ctx.step(triage, ticket))
+    remedy = await ctx.step(choose, await ctx.step(triage, req))
     if remedy.kind == "refund":
-        await ctx.act(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
-    return remedy
+        ctx.maintain(refund, Refund(order_id=req.order_id, amount_cents=remedy.amount_cents))
+    await ctx.sleep_until(order.paid_at + timedelta(days=120), name="window")
+    return ctx.end(remedy)
 ```
 
-When a chargeback opens a month later, the next run returns `reply_only` and omits the refund. Once that run is accepted, the refund is an orphan, and the engine runs `reverse`. If the chargeback clears before the reversal is sent, nothing is undone. If it clears after the reversal confirmed, the next run declares the refund under its next issue and the refund is paid again, unless the action has `redo_after_undo=False`. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again).
+When a chargeback opens a month later, the next run returns `reply_only` and omits the refund. Once that run is accepted, the refund is an orphan, and the engine runs `reverse`. If the chargeback clears before the reversal is sent, nothing is undone. If it clears after the reversal confirmed, the next run maintains the refund again under its next issue, and the refund is paid again. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again). Once the 120-day window closes, `ctx.end` commits the refund, and no later chargeback reverses it through this case.
 
 The engine undoes an orphan only once every case that declared the effect has **decided**: its latest run is accepted. A case that waits on anything, even an unrelated approval, delays the undo. See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
 
@@ -125,9 +135,10 @@ The engine undoes an orphan only once every case that declared the effect has **
 
 | Situation | Use |
 |---|---|
-| The data says the effect is unwanted | Omit it, and let the engine undo it |
-| A sequence of effects must all succeed or all be reversed | `ctx.undo()` in the failure path |
-| An effect has no undo action, such as an email | A [revisit handler](revisit-handlers.md) |
+| The data says the effect is unwanted | Omit it from the run, and let the engine undo it |
+| The reason for the whole case is gone | Let the row leave the cases view, or call `Client.stop` |
+| A sequence of effects must all succeed or all be reversed | `ctx.undo()` in the failure path, then `ctx.end` |
+| The effect must never be taken back, such as an email | `ctx.commit`. See [Choosing maintain or commit](maintain-or-commit.md) |
 
 ## Related
 

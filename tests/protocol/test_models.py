@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from mz_agents.protocol import SUPPORTED_VERSIONS, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
+from mz_agents.protocol.models import Effect
 
 FP = "a" * 32
 
@@ -79,11 +80,26 @@ def test_snapshot_present_xor_absent() -> None:
 
 
 def test_virtual_workflows_are_named_for_what_they_mark() -> None:
-    with pytest.raises(ValidationError, match="revisit:w"):
-        WorkflowDecl(name="other", revisit={"workflow": "w"})
     with pytest.raises(ValidationError, match="hold:a"):
         WorkflowDecl(name="other", check={"kind": "hold", "action": "a"})
-    WorkflowDecl(name="revisit:w", revisit={"workflow": "w"})
+    with pytest.raises(ValidationError, match="undo:a"):
+        WorkflowDecl(name="other", undo={"action": "a"})
+
+
+def test_grace_needs_a_case_relation() -> None:
+    with pytest.raises(ValidationError, match="grace_ms needs a case relation"):
+        WorkflowDecl(name="w", grace_ms=1000)
+    decl = WorkflowDecl(name="w", cases={"relation": "s.t", "key": "id", "columns": []}, grace_ms=1000)
+    assert decl.grace_ms == 1000
+
+
+def test_effect_commit_times() -> None:
+    base = {"effect_id": FP, "action": "a", "key": "[]", "args": {}}
+    assert Effect(**base).mode == "maintain"
+    with pytest.raises(ValidationError, match="exclude each other"):
+        Effect(**base, commit_after_ms=1, commit_at_ms=1)
+    with pytest.raises(ValidationError, match="no commit time"):
+        Effect(**base, mode="commit", commit_after_ms=1)
 
 
 def test_manifest_references() -> None:

@@ -79,7 +79,7 @@ async def unstable_body(ctx: Ctx, t: Ticket) -> str:
     paid = ctx.get(payments, t.order_id)
     owed = order.total_cents - paid.refunded_cents
     if owed > 0:
-        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=owed))
+        await ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=owed))
     return "refunded"
 
 
@@ -96,8 +96,8 @@ async def owed(ctx: Ctx, order_id: str) -> int:
 async def stable_body(ctx: Ctx, t: Ticket) -> str:
     amount = await ctx.step(owed, t.order_id)
     if amount > 0:
-        receipt = await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=amount))
-        ctx.act(send, Note(case_id=ctx.key, text=f"refunded {amount}, receipt {receipt}"))
+        receipt = await ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=amount))
+        ctx.commit(send, Note(case_id=ctx.key, text=f"refunded {amount}, receipt {receipt}"))
     return "refunded"
 
 
@@ -137,7 +137,7 @@ async def paging(ctx: Ctx, t: Ticket) -> int:
     pages = ctx.loop("pages", init=0)
     async for it in pages:
         n = await ctx.tool(get_page, it.index)
-        ctx.act(send, Note(case_id=f"{ctx.key}/{it.index}", text=str(n)))
+        ctx.commit(send, Note(case_id=f"{ctx.key}/{it.index}", text=str(n)))
         it.state += n
         if it.index == 3:
             it.stop()
@@ -185,7 +185,7 @@ async def chat_body(ctx: Ctx, t: Ticket) -> str:
     if decision.outcome != "approved":
         return "declined"
     try:
-        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents))
+        await ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=remedy.amount_cents))
     except EffectFailedError:
         return "failed"
     return f"refunded, parcel {tracking.status}"
@@ -230,7 +230,7 @@ def test_endpoint_lints_changes() -> None:
     @linted.run
     async def body(ctx: Ctx, t: Ticket) -> None:
         if ctx.get(payments, t.order_id).refunded_cents == 0:
-            ctx.act(refund2, Refund(order_id=t.order_id, amount_cents=1))
+            ctx.commit(refund2, Refund(order_id=t.order_id, amount_cents=1))
 
     endpoint = Endpoint([linted], actions=[refund2], views=[tickets, payments], code_version="t")
     run = run_step(linted, Ticket(order_id="o-1"), rows=WORLD, endpoint=endpoint)
@@ -241,8 +241,8 @@ reviewer = Workflow("reviewer")
 
 
 @reviewer.run
-async def review(ctx: Ctx, t: Ticket) -> str:
-    return "known" if ctx.read(orders, t.order_id) is not None else "unknown"
+async def review(ctx: Ctx, t: Ticket) -> object:
+    return ctx.end("known" if ctx.read(orders, t.order_id) is not None else "unknown")
 
 
 parent = Workflow("parent")
@@ -250,14 +250,11 @@ parent = Workflow("parent")
 
 @parent.run
 async def parent_body(ctx: Ctx, t: Ticket) -> str:
-    ctx.keep_open(timedelta(days=1))
     return await ctx.child(reviewer, t.order_id, t, output=str)
 
 
 def test_children_run_in_memory_or_from_answers() -> None:
     run = run_step(parent, Ticket(order_id="o-1"), rows=WORLD)
-    assert (run.status, run.output, run.finished) == ("done", "known", False)  # Kept open for a day.
+    assert (run.status, run.output, run.finished) == ("done", "known", False)  # Returning keeps the case live.
     assert run_step(parent, Ticket(order_id="o-9"), rows=WORLD).output == "unknown"
     assert run_step(parent, Ticket(order_id="o-1"), answers={reviewer: "answered"}).output == "answered"
-    later = run_step(parent, Ticket(order_id="o-1"), rows=WORLD, now=NOW + timedelta(days=2))
-    assert later.finished is False  # Durations never pass in memory: the deadline is a day after `now`.

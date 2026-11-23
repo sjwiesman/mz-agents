@@ -22,7 +22,7 @@ mz-agents run --endpoint http://refunds-1:8765
 
 ## Installing the engine
 
-The engine is SQL generated from the *manifests* of your endpoints. A manifest is the JSON description of an endpoint's declarations: its workflows, the relations they read, its actions with their settle windows, budgets and undos, its tools, and the derived check, undo and revisit workflows. Fetch one from `GET /manifest`, or save it to a file.
+The engine is SQL generated from the *manifests* of your endpoints. A manifest is the JSON description of an endpoint's declarations: its workflows, the relations they read, its actions with their settle windows, budgets and undos, its tools, and the derived check and undo workflows. Fetch one from `GET /manifest`, or save it to a file.
 
 `mz-agents deploy MANIFEST...` installs or updates the engine in the engine schema:
 
@@ -45,7 +45,7 @@ mz-agents sql --part maintenance http://refunds-1:8765 > maintenance.sql
 
 ### Deploy with the runtime stopped
 
-Dropping a view ends every `SUBSCRIBE` on it, so the runtime's loops end too. Stop the runtime, deploy, then start it again. After a deploy, Materialize rebuilds the state of every view from the tables (*hydration*). Reads wait until hydration is done, so the runtime starts acting only once it completes. The more unfinished cases there are, the longer it takes.
+Dropping a view ends every `SUBSCRIBE` on it, so the runtime's loops end too. Stop the runtime, deploy, then start it again. After a deploy, Materialize rebuilds the state of every view from the tables (*hydration*). Reads wait until hydration is done, so the runtime starts acting only once it completes. The more live cases there are, the longer it takes.
 
 Deploy only when the manifests change in a way the views care about: a new workflow, action or relation, a changed settle window, budget, undo or conflict policy. A change to the body of a workflow needs no deploy. It needs a new code version and a rollout.
 
@@ -94,9 +94,10 @@ The engine keeps no history of a case to replay, so nothing about the old code i
 - Tool calls whose tool, version and arguments did not change, such as a model asked the same prompt, are answered from the recorded ledger.
 - Sealed steps answer from their seals.
 - Approval requests whose material did not change keep their answers and deadlines.
-- What the new code no longer declares is withdrawn once its run is accepted. If it was already confirmed, it is undone by the ordinary rule: an action with `undo=` is undone, and one without goes to the workflow's revisit handler.
+- A maintained effect the new code no longer declares is withdrawn if it was not sent, and undone if it confirmed, by the ordinary rule for `ctx.maintain`. A maintained effect the new code declares with other args is updated.
+- A committed effect stays, whatever the new code declares. A commit the new code declares again with other args sends nothing and records a [notice](observability.md#effects).
 
-That last point can reverse confirmed work, so a rollout is previewed first.
+The first point can reverse confirmed work, so a rollout is previewed first.
 
 ### Procedure
 
@@ -114,7 +115,7 @@ That last point can reverse confirmed work, so a rollout is previewed first.
    mz-agents rollout plan order_exception --to refunds-3 --endpoint http://refunds-3:8765
    ```
 
-   It reports, per case, what the new code withdraws, newly declares, asks again, and would undo or send to a revisit handler. Read the counts `confirmed effects undone` and `confirmed effects sent to revisit` first. Each is real work in the world that the rollout would reverse.
+   It reports, per case, what the new code withdraws, newly declares, asks again, and would undo. Read the count `confirmed effects undone` first. Each is a maintained effect in the world that the rollout would reverse.
 
 5. **Apply, optionally to a canary first.**
 
@@ -122,11 +123,11 @@ That last point can reverse confirmed work, so a rollout is previewed first.
    mz-agents rollout apply order_exception --to refunds-3 --endpoint http://refunds-3:8765 --canary 10
    ```
 
-   `--canary 10` moves 10 percent of cases, picked by case ID. Watch them with the [operator views](observability.md), then apply without `--canary` to move the rest. `apply` plans first and refuses, writing nothing, when the plan would undo or revisit a confirmed effect. `--force` applies anyway, without a plan.
+   `--canary 10` moves 10 percent of cases, picked by case ID. Watch them with the [operator views](observability.md), then apply without `--canary` to move the rest. `apply` plans first and refuses, writing nothing, when the plan would undo a confirmed effect. `--force` applies anyway, without a plan.
 
-6. **Retire the old endpoint** once no unfinished case is assigned to the old version.
+6. **Retire the old endpoint** once no live case is assigned to the old version.
 
-With `--drain`, cases that have already run keep their version, and only new cases take the new one. Use it when you do not want running cases to re-execute at all. The old endpoint must then serve until its cases finish.
+With `--drain`, cases that have already run keep their version, and only new cases take the new one. Use it when you do not want live cases to re-execute at all. The old endpoint must then serve until its cases end. A case that never ends, such as one per subscription, keeps the old endpoint in service for as long as its row stays, so plan a rollout without `--drain` for those.
 
 From Python, `Client.rollout(workflow, to, plan=True, endpoint=...)` returns the same `RolloutPlan`, and `plan=False` applies it, raising `RolloutRefused` when it would undo confirmed work.
 
@@ -136,17 +137,17 @@ from mz_agents.client import Client
 with Client(MZ_URL) as client:
     plan = client.rollout("order_exception", "refunds-3", plan=True, endpoint="http://refunds-3:8765")
     print(plan)
-    if plan.confirmed_effects_undone == 0 and plan.confirmed_effects_revisited == 0:
+    if plan.confirmed_effects_undone == 0:
         client.rollout("order_exception", "refunds-3", endpoint="http://refunds-3:8765")
 ```
 
 ### Derived cases
 
-Undo cases (`undo:<action>`), revisit cases (`revisit:<workflow>`) and check cases (`hold:<action>`) run the version of the workflow they act for. You do not roll them out separately.
+Undo cases (`undo:<action>`) and check cases (`hold:<action>`) run the version of the workflow they act for. You do not roll them out separately.
 
 ### The single-endpoint shortcut
 
-When exactly one endpoint serves a workflow, the runtime moves that workflow's rollout to the endpoint's version on start. Replacing the endpoint with a new build under a new `code_version` and restarting the runtime therefore re-runs every unfinished case on the new code, with no plan and no refusal. That is convenient in development and risky in production. In production, serve the new version beside the old one and use `rollout plan` and `rollout apply`.
+When exactly one endpoint serves a workflow, the runtime moves that workflow's rollout to the endpoint's version on start. Replacing the endpoint with a new build under a new `code_version` and restarting the runtime therefore re-runs every live case on the new code, with no plan and no refusal. That is convenient in development and risky in production. In production, serve the new version beside the old one and use `rollout plan` and `rollout apply`.
 
 ## Deploying action changes
 

@@ -39,9 +39,9 @@ listener = Workflow("listener")
 @listener.run
 async def listen(ctx: Ctx, inp: dict) -> Any:
     try:
-        return await ctx.signal("go", timeout=timedelta(hours=1))
+        return ctx.end(await ctx.signal("go", timeout=timedelta(hours=1)))
     except SignalTimeoutError:
-        return "timed out"
+        return ctx.end("timed out")
 
 
 class Page(BaseModel):
@@ -73,8 +73,8 @@ async def page_through(ctx: Ctx, inp: dict) -> int:
         it.state = {"cursor": page.cursor, "items": it.state["items"] + page.items}
         if page.cursor is None:
             it.stop()
-    await ctx.act(report, Total(id=ctx.key, items=pages.state["items"]))
-    return pages.state["items"]
+    await ctx.commit(report, Total(id=ctx.key, items=pages.state["items"]))
+    return ctx.end(pages.state["items"])
 
 
 def pages(cursor: int) -> Page:

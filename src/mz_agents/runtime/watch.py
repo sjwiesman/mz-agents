@@ -31,7 +31,11 @@ log = logging.getLogger("mz_agents.runtime")
 class Watcher:
     """Follows `SUBSCRIBE (select)` on its own connection. `rows` counts each row's multiplicity at
     `frontier - 1`, and each of `listeners` is called with a row and True when it appears, False when it
-    leaves. `run` returns or raises when the subscription ends, for example when a deploy drops the view."""
+    leaves. `run` raises when the subscription fails, for example when a deploy drops the view. It returns
+    when the subscription completes, which a view that folds to a constant does at once: its rows never
+    change again, so `frontier` becomes `COMPLETE`."""
+
+    COMPLETE = 2**64 - 1
 
     def __init__(self, db: Database, name: str, select: str) -> None:
         self.db = db
@@ -71,6 +75,9 @@ class Watcher:
                     self.frontier = ts
                     self.ready.set()
                     self.changed.set()
+            self.frontier = self.COMPLETE
+            self.ready.set()
+            self.changed.set()
         finally:
             await conn.close()
 

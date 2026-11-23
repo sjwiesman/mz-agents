@@ -13,25 +13,31 @@ class Workflow:
         name: str,
         *,
         cases: View[Any] | None = None,
+        grace: timedelta = timedelta(0),
         children: Sequence[str | Workflow] | None = None,
     ) -> None
 ```
 
 A named workflow: one body, run for each of its cases.
 
+Cases come from a relation (`cases=`, a view keyed by the row key: one case for each stay of a row in it), from code (`Client.start`), or from a parent (`ctx.child`). The body re-runs from the top whenever something it read changes, and what it returns is the case's current outcome. A case ends when its row leaves the view (after `grace`), when `Client.stop` is called, or when the body returns `ctx.end(value)`. A row that comes back within `grace` resumes the same case, and one that comes back later starts a new case.
+
 | Parameter | Meaning |
 |---|---|
 | `name` | A stable name, unique within the endpoint. It appears in every key of the workflow's cases |
-| `cases` | A [view](#view-function) keyed by the case ID column. Each row starts a case and is its input. Without it, cases come from `Client.start` or from a parent's `ctx.child` |
+| `cases` | A [view](#view-function) keyed by the row key column. Each stay of a row is a case, and the row is its input. Without it, cases come from `Client.start` or from a parent's `ctx.child`, and live until `ctx.end` or `Client.stop` |
+| `grace` | How long a row may be gone from `cases` before its case ends. A row back within it resumes the same case, and nothing is undone. Default: `timedelta(0)`. Needs `cases` |
 | `children` | The workflows this one may start with `ctx.child`, as names or `Workflow` objects. `None`, the default, allows every other workflow the endpoint serves. `()` allows none |
 
-Raises `UsageError` if `cases` is a single-row view (`key=None`).
+Raises `UsageError` if `cases` is a single-row view (`key=None`), if `grace` is given without `cases`, or if `grace` is negative.
 
-Attributes: `name`, `cases`, `steps` (a `dict[str, StepFn]` of the declared steps).
+Attributes: `name`, `cases`, `grace`, `steps` (a `dict[str, StepFn]` of the declared steps).
 
 ```python
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
+low_stock = view("inventory.low_stock", key="sku", row=StockLevel)
 wf = Workflow("order_exception", cases=tickets)
+stock = Workflow("low_stock", cases=low_stock, grace=timedelta(minutes=5))
 fraud_review = Workflow("fraud_review")
 ```
 
@@ -41,7 +47,7 @@ fraud_review = Workflow("fraud_review")
 def run(self, fn: Callable[[Ctx, Any], Any]) -> Callable[[Ctx, Any], Any]
 ```
 
-Decorator. Declares the body, `async def body(ctx, input) -> output`. The annotation of `input` is the type the case input is validated into. With `cases=` and no annotation, the input is the view's row model. The return value is the case's result and must be JSON-able. Returns `fn` unchanged.
+Decorator. Declares the body, `async def body(ctx, input) -> output`. The annotation of `input` is the type the case input is validated into. With `cases=` and no annotation, the input is the view's row model. Its return value is the case's current outcome, and `ctx.end(value)` ends the case with `value` as its result. Both must be JSON-able. Returns `fn` unchanged.
 
 A workflow has exactly one body. `Endpoint` raises `UsageError` for none or more than one.
 
@@ -49,6 +55,7 @@ A workflow has exactly one body. `Endpoint` raises `UsageError` for none or more
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     ...
+    return ctx.end(remedy)
 ```
 
 ### `Workflow.step`
@@ -57,7 +64,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 def step(self, fn: Callable[..., Any]) -> StepFn[Any]
 ```
 
-Decorator. Declares a step, `async def fn(ctx, *args) -> T`, which the body runs with `await ctx.step(fn, *args)`. A step is a sealed scope of the case: live while it runs and fixed once it returns. Its arguments and return value must be JSON-able, and its parameter annotations are the types its arguments are validated into. Returns a [`StepFn`](#stepfn).
+Decorator. Declares a step, `async def fn(ctx, *args) -> T`, which the body runs with `await ctx.step(fn, *args)`. A step is a sealed scope of the case: live while it runs, re-running when what it read changes, and fixed once it returns. A step decides once: it may `ctx.commit`, and `ctx.maintain` raises `UsageError` in it. Its arguments and return value must be JSON-able, and its parameter annotations are the types its arguments are validated into. Returns a [`StepFn`](#stepfn).
 
 Raises `UsageError` if a step of the same function name is already declared on the workflow.
 
@@ -66,26 +73,6 @@ Raises `UsageError` if a step of the same function name is already declared on t
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     return await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking))
 ```
-
-### `Workflow.revisit`
-
-```python
-def revisit(self, fn: Callable[[Ctx, Revisit], Any]) -> Callable[[Ctx, Revisit], Any]
-```
-
-Decorator. Declares the workflow's revisit handler. It receives the workflow's orphans whose action declares no `undo=`: admitted effects that no case owns, because an accepted run omitted them or a case was cancelled. The handler is a full body that runs as a case of the derived workflow `revisit:<name>`. It may read, call models and tools, ask people and declare effects. A compensating effect names its target with `ctx.act(..., compensates=e.effect_id)`. Returns `fn`.
-
-Raises `UsageError` for a second handler on one workflow. Inside the handler, `ctx.act` raises `UsageError` for the effect ID of an orphan the handler was given.
-
-```python
-@shipping.revisit
-async def recall(ctx: Ctx, change: Revisit) -> None:
-    for e in change.effects:
-        if e.action == ship.name:
-            ctx.act(recall_shipment, Recall(order_id=e.args.order_id), compensates=e.effect_id)
-```
-
-See [Revisit handlers](../programming/revisit-handlers.md).
 
 ## `StepFn`
 
@@ -149,16 +136,15 @@ def action(
     retry: Retry | None = None,
     budget: Budget | None = None,
     permanent: tuple[type[BaseException], ...] = (),
-    retryable: tuple[type[BaseException], ...] = (),
     on_conflict: Literal["hold", "first"] = "hold",
     undo: Action[Any, Any] | None = None,
     undo_args: Callable[[Any, Any], Any] | None = None,
-    redo_after_undo: bool = True,
+    update: Action[Any, Any] | None = None,
     changes: Sequence[Changes] = (),
 ) -> Callable[[Callable[[A, str], R | Awaitable[R]]], Action[A, R]]
 ```
 
-Declares an action: a kind of external write that bodies declare effects of with `ctx.act`. The decorated body is `fn(args, idempotency_key)`, sync or async. It runs in the endpoint only after the gate sends an effect. `idempotency_key` equals the effect ID. Pass it to the target so the target can deduplicate repeats. The body's return value is recorded with the confirmed effect, and `await ctx.act(...)` returns it validated into the body's return annotation. It must be JSON-able.
+Declares an action: a side effect a body asks for with `ctx.maintain` or `ctx.commit`. The decorated body is `fn(args, idempotency_key)`, sync or async. It runs in the endpoint once the gate admits an effect. `idempotency_key` equals the effect ID. Pass it to the target so the target can deduplicate repeats. The body's return value is recorded with the confirmed effect, and awaiting the effect returns it validated into the body's return annotation. It must be JSON-able.
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -170,11 +156,10 @@ Declares an action: a kind of external write that bodies declare effects of with
 | `retry` | `Retry()`, one attempt | Bounds the requests of one effect ID over its whole life. See [`Retry`](#retry) |
 | `budget` | `None` | A rate and value limit shared by every effect of the action. See [`Budget`](#budget) |
 | `permanent` | `()` | Exception types that mean "this request did not write, and retrying cannot fix it". The effect fails at once |
-| `retryable` | `()` | Exception types that mean "no request was sent". Treated as a clean retryable refusal: the effect is retried, counts toward `max_attempts`, and fails when attempts run out |
 | `on_conflict` | `"hold"` | When cases want different versions of one business key: `"hold"` waits for an operator to choose with `Client.resolve_conflict`. `"first"` sends the version whose settle window ended first, and the others are superseded |
-| `undo` | `None` | The action that reverses a confirmed effect of this one. The endpoint must serve it too |
+| `undo` | `None` | The action that reverses a confirmed effect of this one. The endpoint must serve it too. `ctx.maintain` needs it. The engine declares it for a maintained effect the case stops declaring, or whose case ends because its row left or it was stopped, and `ctx.undo()` declares it too |
 | `undo_args` | the effect's own args | `(args, result) -> undo args`, built from the effect's args and what its body returned. Needs `undo` |
-| `redo_after_undo` | `True` | What a case gets when it declares an effect again after the engine undid it. `True`: the next issue, which runs again. `False`: the undone issue, so awaiting raises `EffectUndoneError`, an unawaited declaration sends nothing, and only `ctx.act(..., reissue=)` runs it again. A case that asked for the undo itself keeps the undone issue either way. See [An undone effect declared again](../concepts/effects.md#an-undone-effect-declared-again) |
+| `update` | `None` | The action that changes a maintained effect to new args in place, called with the new args when a case maintains the same business key with other args. Without it, the old args are undone and the new ones done. Needs `undo`. The endpoint must serve it too |
 | `changes` | `()` | The view fields this action's effects change, as [`Changes`](#changes). Metadata for a lint |
 
 **How the body's outcome is classified:**
@@ -182,26 +167,39 @@ Declares an action: a kind of external write that bodies declare effects of with
 | The body | Answer |
 |---|---|
 | returns | `ok`: the effect is `confirmed` with the result |
-| raises `RetryableError` or a type in `retryable` | `retryable` |
+| raises `RetryableError` | `retryable` |
 | raises `PermanentError` or a type in `permanent` | `permanent` |
 | raises `OutcomeUnknownError` | `unknown` |
-| raises any other exception | `unknown` |
+| raises any other exception | `retryable` for an `Idempotent` action, else `unknown` |
 
 An args value that cannot be decoded into the args type is `permanent`, because the body never ran. A result that has no JSON form is recorded as `null`, because the write happened. See [Classify failures](../programming/actions.md#classify-failures) for what the gate does with each answer.
 
 **The `changes` lint:** a workflow body that reads one of the listed fields outside a step or iteration, in a run that declares an effect changing it for the same row, fails with `UsageError`.
 
-**Raises** `UsageError` when `on_conflict` is not `"hold"` or `"first"`, when `undo_args` is given without `undo`, when `undo` is not an `Action`, when an entry of `changes` is not a `Changes`, or when a type is in both `permanent` and `retryable`, or a type in one is a subclass of a type in the other.
+**Raises** `UsageError` when `on_conflict` is not `"hold"` or `"first"`, when `undo_args` is given without `undo`, when `undo` or `update` is not an `Action`, when `update` is given without `undo`, or when an entry of `changes` is not a `Changes`.
 
 ```python
 @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
         idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
-        permanent=(CardDeclined,), retryable=(ProviderBusy,), undo=reverse,
+        permanent=(CardDeclined,), undo=reverse,
         undo_args=lambda r, receipt: Reversal(order_id=r.order_id, refund_id=receipt.refund_id),
         changes=[Changes(payments, "order_id", "refunded_cents")])
 async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     r = await provider.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
     return RefundReceipt(refund_id=r.id)
+```
+
+An action whose maintained effects are edited in place declares `update=`:
+
+```python
+@action("access.change_plan", key=("user_id",))
+async def change_plan(args: Grant, idempotency_key: str) -> None: ...
+
+@action("access.revoke", key=("user_id",))
+async def revoke(args: Grant, idempotency_key: str) -> None: ...
+
+@action("access.grant", key=("user_id",), undo=revoke, update=change_plan)
+async def grant_access(args: Grant, idempotency_key: str) -> None: ...
 ```
 
 ## `Action` class
@@ -215,11 +213,10 @@ class Action(Generic[A, R]):
     retry: Retry
     budget: Budget | None
     permanent: tuple[type[BaseException], ...]
-    retryable: tuple[type[BaseException], ...]
     on_conflict: Literal["hold", "first"]
     undo: Action[Any, Any] | None
     undo_args: Callable[[A, R], Any] | None
-    redo_after_undo: bool
+    update: Action[Any, Any] | None
     changes: tuple[Changes, ...]
     args_type: Any
     result_type: Any
@@ -348,7 +345,7 @@ Limits on how fast an action's effects are sent, shared by every effect of the a
 | `value_limit` | The most total value sent per `window`. Needs `value` |
 | `window` | The sliding window of `value_limit` |
 
-Raises `UsageError` when exactly one of `value` and `value_limit` is given. `ctx.act` raises `UsageError` when `value` returns NaN or an infinity.
+Raises `UsageError` when exactly one of `value` and `value_limit` is given. `ctx.maintain` and `ctx.commit` raise `UsageError` when `value` returns NaN or an infinity.
 
 ```python
 budget=Budget(rate=Rate(100, per=timedelta(minutes=1)), value=lambda r: r.amount_cents, value_limit=5_000_000)
@@ -380,34 +377,3 @@ What an action changes: the `field` of the row of `view` whose key is the action
 ```python
 Changes(payments, "order_id", "refunded_cents")
 ```
-
-## `Revisit`
-
-```python
-@dataclass(frozen=True)
-class Revisit:
-    effects: list[AdmittedEffect[Any]]
-```
-
-What a [revisit handler](#workflowrevisit) receives: the workflow's admitted effects that no case owns and whose action declares no `undo=`. An effect leaves the list once an effect that compensates it confirms.
-
-## `AdmittedEffect`
-
-```python
-@dataclass(frozen=True)
-class AdmittedEffect(Generic[A]):
-    effect_id: str
-    action: str
-    args: A
-    state: EffectState
-```
-
-One orphan, as a revisit handler sees it. `args` are decoded into the action's args type when the endpoint serves the action, and left as JSON otherwise.
-
-## `EffectState`
-
-```python
-EffectState = Literal["admitted", "attempting", "confirmed"]
-```
-
-The state of an admitted effect in a `Revisit`: `"admitted"` before its request is sent, `"attempting"` while a request for it may be in flight, `"confirmed"` once the target wrote.

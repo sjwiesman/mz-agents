@@ -42,13 +42,13 @@ payments = view("payments.payment_state", key="order_id", row=Payment)
 wf = Workflow("order_exception", cases=tickets)
 ```
 
-Each name is a relation in Materialize: a table, a view, or a source table that replicates a table of another system's database. `key` is the column that identifies a row. A workflow with `cases=` gets one case per row of that relation. The case ID is the row's key, and the case exists while the row does.
+Each name is a relation in Materialize: a table, a view, or a source table that replicates a table of another system's database. `key` is the column that identifies a row. A workflow with `cases=` gets one case per stay of a row in that relation. The case starts when the row enters and ends when it leaves, after the workflow's `grace`, unless the body ends it first with `ctx.end`. The case ID is the row's key for its first stay, and `KEY~n` when the row comes back later.
 
 In production, these relations usually come from your operational databases by CDC: a PostgreSQL, MySQL or SQL Server source in Materialize, or a Kafka topic with change events. Materialize keeps them current as the source changes, and a change to a row a run read makes that case run again. No poller, trigger or consumer is needed. Follow Materialize's documentation for creating the source, then:
 
 1. **Create every relation the manifests name before you deploy the engine.** The engine's generated views read them, so a deploy fails if one is missing. Run `mz-agents sql --part views MANIFEST` to see which relations it reads.
 2. **Shape them with views if you need to.** A relation can be a view over source tables, for example `support.open_tickets` as the tickets whose status is open. The view's key column must be unique.
-3. **Keep the key stable.** A row whose key changes is a different row. When a row of a case relation disappears, a finished case keeps its result, but an unfinished case stops existing: its pending effects are withdrawn and its confirmed effects become [orphans](../concepts/undo.md), which are undone.
+3. **Keep the key stable.** A row whose key changes is a different row. When a row of a case relation disappears, a case that ended with `ctx.end` keeps its result and what it committed. A live case ends: its unsent effects are withdrawn and the effects it maintains and did not commit become [orphans](../concepts/undo.md), which are undone. Committed effects stay. Choose a relation whose rows leave exactly when the reason for the work goes away. See [choosing maintain or commit](../programming/maintain-or-commit.md).
 
 Ask the team that owns each source for replication access early. It is often the longest step.
 
@@ -72,7 +72,7 @@ You can also pick the cluster in the connection URL:
 postgresql://agents_runtime@mz.example.com:6875/materialize?options=--cluster%3Dagents
 ```
 
-The engine's views are maintained all the time, whether or not cases are active, so the engine cluster runs continuously. Its memory grows with the number of unfinished cases and the keys they read, not with the size of your source relations. Size the cluster by watching it, not by a formula.
+The engine's views are maintained all the time, whether or not cases are active, so the engine cluster runs continuously. Its memory grows with the number of live cases and the keys they read, not with the size of your source relations. Size the cluster by watching it, not by a formula.
 
 ## Configuration
 
@@ -118,7 +118,7 @@ asyncio.run(Runtime(config).run())
 | `error_retry` | 5 minutes | How long a tool error stands before the call opens again. |
 | `sweep` | 60 s | How often the sweep looks for `attempting` effects this process is not sending. |
 | `maintenance_every` | 5 minutes | How often maintenance runs. `None` turns it off. |
-| `retention` | 7 days | How long a finished case stays in the hot tables before it may be archived. Keep it longer than every budget window and every wait a reader of a case's result may have. |
+| `retention` | 7 days | How long an ended case stays in the hot tables before it may be archived. Keep it longer than every budget window and every wait a reader of a case's result may have. |
 
 ### Batching
 
@@ -152,7 +152,7 @@ ENDPOINT = Endpoint(
 
 ## One runtime at a time
 
-Run exactly one runtime against an engine schema. A restarted runtime must start only after the one before it has stopped. This is an assumption the engine's guarantees rest on, not a convention: two runtimes could each send the same effect, or accept runs out of order.
+Run exactly one runtime against an engine schema. A restarted runtime must start only after the one before it has stopped. This is an assumption the engine's guarantees rest on, not a convention: two runtimes could each send the same effect, or seal runs out of order.
 
 The engine has no lease, lock or fencing token to enforce it. Your supervisor must:
 
@@ -164,7 +164,7 @@ Endpoints have no such limit. Run as many replicas of an endpoint as you like be
 
 ### What a restart does
 
-A restart runs the loops, and nothing else. There is no failover, no standby and no separate recovery procedure. While the runtime is down, nothing is run, sent or accepted. Timers keep firing and settle windows keep elapsing in Materialize, so a restarted runtime meets the work that queued behind it. [Restarts and recovery](recovery.md) walks through what happens to work that was in flight.
+A restart runs the loops, and nothing else. There is no failover, no standby and no separate recovery procedure. While the runtime is down, nothing is run, sent or sealed. Timers keep firing and settle windows keep elapsing in Materialize, so a restarted runtime meets the work that queued behind it. [Restarts and recovery](recovery.md) walks through what happens to work that was in flight.
 
 ## Checklist
 

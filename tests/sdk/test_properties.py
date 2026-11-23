@@ -105,7 +105,7 @@ async def run(ctx: Ctx, inp: dict) -> list:
         elif k == "all":
             out.append([to_json(x) for x in await ctx.all(*(ctx.tool(say, p) for p in op["prompts"]))])
         elif k == "act":
-            handle = ctx.act(
+            handle = ctx.commit(
                 do, {"id": op["id"], "n": op["n"]}, timeout=timedelta(minutes=5) if op["timeout"] else None
             )
             if op["wait"]:
@@ -287,22 +287,27 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
 
     @w.run
     def go(ctx: Ctx, inp: Any) -> None:
-        ctx.act(bump, {"k": key_value})
+        ctx.commit(bump, {"k": key_value})
 
     ep = Endpoint([w], actions=[bump], code_version="v")
     base = {input_key("flags", "c"): {}}
-    req = InvokeRequest(
-        protocol=1,
-        invocation_id=str(uuid.UUID(int=0)),
-        round=1,
-        code_version="v",
-        workflow="flags",
-        case_id="c",
-        reason="t",
-        read_at=T0,
-        snapshot=Snapshot(values=base),
-    )
-    res = handle_invoke(ep, req)
+    absent: list[str] = []
+    while True:
+        req = InvokeRequest(
+            protocol=1,
+            invocation_id=str(uuid.UUID(int=0)),
+            round=1,
+            code_version="v",
+            workflow="flags",
+            case_id="c",
+            reason="t",
+            read_at=T0,
+            snapshot=Snapshot(values=base, absent=absent),
+        )
+        res = handle_invoke(ep, req)
+        if res.status != "needs":
+            break
+        absent += res.missing  # The effect's outcome: it was never sent.
     assert res.status == "done"
     assert verify_invoke(ep.manifest(), req, res) == []
 

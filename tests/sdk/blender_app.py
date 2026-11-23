@@ -146,7 +146,7 @@ def guard(remedy: Remedy, total_cents: int, pay) -> Remedy:
 
 
 @wf.run
-async def resolve(ctx: Ctx, ticket: Ticket) -> Remedy:
+async def resolve(ctx: Ctx, ticket: Ticket) -> object:
     order = ctx.read(orders, ticket.order_id, fields=("total_cents", "tracking_no"))
     intent = await ctx.tool(classify, classify_prompt(ticket))
     ctx.log("triaged", intent=intent.kind)
@@ -164,12 +164,12 @@ async def resolve(ctx: Ctx, ticket: Ticket) -> Remedy:
             remedy = Remedy(kind="reply_only", amount_cents=0, rationale=decision.note or "not approved")
 
     if remedy.kind == "refund":
-        await ctx.act(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
+        await ctx.commit(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
 
     body = await ctx.tool(write_reply, reply_prompt(ticket.channel, remedy.rationale))
     email = Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id, body=body)
-    await ctx.act(send_email, email)
-    return remedy
+    await ctx.commit(send_email, email)
+    return ctx.end(remedy)
 
 
 ENDPOINT = Endpoint(

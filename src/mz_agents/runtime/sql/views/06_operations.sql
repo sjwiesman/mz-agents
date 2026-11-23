@@ -1,14 +1,27 @@
--- Views for operators and maintenance: orphaned and stuck effects, open calls,
--- the approval queue, superseded and retired runs, and each case's result.
+-- Views for operators and maintenance: orphaned and stuck effects, notices,
+-- open calls, the approval queue, superseded and retired runs, and each
+-- case's outcome and result.
 
 -- Effects past the gate that no live case declares or holds anymore. An effect
--- that compensates another, or that maintenance retired, is never an orphan. An
--- orphan whose action declares an undo leaves once its undo confirms.
+-- that compensates another, that is committed, or that maintenance retired,
+-- is never an orphan. An orphan whose action declares an undo leaves once its
+-- undo confirms.
 CREATE VIEW orphans AS
 SELECT s.*
 FROM effect_state s
 WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NULL AND s.retired IS NOT TRUE
+  AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
   AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id);
+
+-- Committed effects a live run declares again with other args than the ones
+-- sent. Nothing is sent for them: a commit is once per case and key. Usually
+-- the author meant a new case, which a cases view whose rows leave gives.
+CREATE VIEW notices AS
+SELECT DISTINCT i.workflow, i.case_id, s.action, s.key, s.effect_id, s.args AS sent, i.val -> 'args' AS declared
+FROM live_intents i
+JOIN effect_state s ON s.effect_id = i.ref
+WHERE i.kind = 'effect' AND i.val ->> 'mode' = 'commit' AND i.val ->> 'compensates' IS NULL
+  AND s.state NOT IN ('released', 'compensated') AND s.args <> i.val -> 'args';
 
 -- Compensating effects that ended failed or unknown. The effect each one
 -- compensates stays confirmed and keeps its key, and nothing retries it.
@@ -87,11 +100,7 @@ WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
 -- newer than the latest done run that declares an effect or child, or reads a
 -- step or iteration's seal or a loop's checkpoint, that no newer run does:
 -- `declarations` holds it. It keeps a run that sealed a step or iteration:
--- what the scope declared, and the seals it read, are that run's intents. It
--- also keeps a run that
--- declared an effect now past the gate whose action has no undo, for a
--- workflow with a revisit handler: the revisit case is found through that
--- run's intents, so deleting them would cancel the revisit.
+-- what the scope declared, and the seals it read, are that run's intents.
 CREATE VIEW stale_runs AS
 SELECT r.run_id
 FROM runs r
@@ -115,19 +124,12 @@ WHERE EXISTS (SELECT FROM runs n
                             WHERE n.workflow = r.workflow AND n.case_id = r.case_id
                               AND n.version > r.version AND j.kind = i.kind AND j.key = i.key)))
   AND NOT EXISTS (SELECT FROM seal_state s
-                  WHERE s.run_id = r.run_id AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%')
-  AND NOT EXISTS (
-          SELECT FROM intents i
-          JOIN revisit_handlers h ON h.workflow = r.workflow
-          JOIN effect_state s ON s.effect_id = i.ref
-          WHERE i.run_id = r.run_id AND i.kind = 'effect'
-            AND s.state IN ('admitted', 'attempting', 'confirmed')
-            AND NOT EXISTS (SELECT FROM undo_actions u WHERE u.action = s.action));
+                  WHERE s.run_id = r.run_id AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%');
 
 CREATE DEFAULT INDEX ON stale_runs;
 
 -- Latest runs of finished cases with nothing left to admit: every effect they
--- declare has its key claimed, or was compensated.
+-- declare has its key claimed, stays as an ended case's, or was compensated.
 CREATE VIEW retired_runs AS
 SELECT l.run_id
 FROM latest l
@@ -136,12 +138,14 @@ WHERE NOT EXISTS (
     SELECT FROM intents e
     WHERE e.run_id = l.run_id AND e.kind = 'effect'
       AND NOT EXISTS (SELECT FROM claims k WHERE k.action = e.val ->> 'action' AND k.key = e.val ->> 'key')
+      AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = e.ref)
       AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = e.ref AND s.state = 'compensated'));
 
 CREATE DEFAULT INDEX ON retired_runs;
 
--- Each case's final outcome: the output its case seal holds, or the error of
--- its latest failed run while it is unfinished.
+-- How each case ended: the output of the run that ended it with `ctx.end`,
+-- which its case seal holds, or the error of its latest failed run while it
+-- has not ended.
 CREATE VIEW case_results AS
 SELECT workflow, case_id, 'done' AS status, output, NULL::text AS error
 FROM finished
@@ -150,3 +154,16 @@ SELECT workflow, case_id, 'failed', NULL::jsonb, error
 FROM (SELECT DISTINCT ON (workflow, case_id) * FROM latest WHERE status = 'failed'
       ORDER BY workflow, case_id, at DESC) x
 WHERE NOT EXISTS (SELECT FROM finished f WHERE f.workflow = x.workflow AND f.case_id = x.case_id);
+
+-- Each live case's current outcome: the output of its newest done run that
+-- still holds, until a newer run is done. A case that ended keeps the output
+-- it ended with.
+CREATE VIEW case_outputs AS
+SELECT DISTINCT ON (workflow, case_id) workflow, case_id, output, ended
+FROM (SELECT workflow, case_id, output, true AS ended, 1 AS rank FROM finished
+      UNION ALL
+      SELECT d.workflow, d.case_id, d.output, false, 2
+      FROM latest_done d
+      JOIN cases c ON c.workflow = d.workflow AND c.case_id = d.case_id
+      WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = d.run_id)) x
+ORDER BY workflow, case_id, rank;

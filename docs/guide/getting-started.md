@@ -113,11 +113,11 @@ def classify_prompt(ticket: Ticket) -> str:
 @wf.run
 async def acknowledge(ctx: Ctx, ticket: Ticket) -> str:
     category = await ctx.tool(classify, classify_prompt(ticket))
-    await ctx.act(
+    await ctx.commit(
         send_ack,
         Ack(case_id=ctx.key, customer_id=ticket.customer_id, body=f"We got your message about a {category.kind} order."),
     )
-    return category.kind
+    return ctx.end(category.kind)
 
 
 ENDPOINT = Endpoint([wf], actions=[send_ack], tools=[classify], views=[tickets], code_version="v1")
@@ -126,11 +126,14 @@ ENDPOINT = Endpoint([wf], actions=[send_ack], tools=[classify], views=[tickets],
 What each part does:
 
 - `view(...)` binds `support.open_tickets` for reads by `case_id`, with `Ticket` as the row type. Only the model's fields are read.
-- `Workflow("acknowledge", cases=tickets)` makes every row of the view a *case*: one instance of the workflow. The row is the case's input, and `ctx.key` is its case ID.
-- `@wf.run` marks the *body*, an ordinary async function. Each *run* executes it from the first line.
+- `Workflow("acknowledge", cases=tickets)` makes every row of the view a *case*: one instance of the workflow, which lasts while the row is in the view. The row is the case's input, and `ctx.key` is its row key.
+- `@wf.run` marks the *body*, an ordinary async function. Each *run* executes it from the first line. The engine runs it again whenever something it read changes.
 - `@tool(...)` declares an external read, here a stand-in for a model. `ctx.tool(...)` calls it and returns the answer validated into `Category`, the tool's return type. The answer is recorded, so a later run of the case gets the same answer without a second call.
-- `@action(...)` declares a side effect. `ctx.act(...)` *declares* an effect of it. The engine sends it once, through a *gate*, after it has stayed declared for its settle window of 5 seconds. `key=("case_id",)` says which business object the effect acts on, so one ticket gets one acknowledgement however many times the body runs. [Effects](concepts/effects.md) explains each parameter.
+- `@action(...)` declares a side effect. `ctx.commit(...)` *declares* an effect of it that happens one time: once sent, it is a fact. The engine sends it through a *gate*, after it has stayed declared for its settle window of 5 seconds. `key=("case_id",)` says which business object the effect acts on, so one ticket gets one acknowledgement however many times the body runs. [Effects](concepts/effects.md) explains each parameter.
+- `return ctx.end(category.kind)` ends the case, with `category.kind` as its result. A body that returns a plain value keeps its case live: the value is the case's current outcome, and the body runs again when something it read changes.
 - `Endpoint(...)` lists everything the engine needs to know, and `code_version` names this version of the code.
+
+An acknowledgement is a decision at a moment, so the body commits it. An effect that should hold only while its reason holds, such as access or a hold on an account, is *maintained* instead: `ctx.maintain(...)` declares it, and the engine undoes it when a later run stops declaring it or the ticket's row leaves the view. [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to decide.
 
 [How it works](concepts/how-it-works.md) explains why the body runs more than once and why that is safe.
 
@@ -162,7 +165,7 @@ Once the acknowledgement's 5 second settle window has passed, the first terminal
 to cust-1: We got your message about a damaged order.
 ```
 
-Ask the engine how the case ended:
+Ask the engine how the case ended. It ended with `ctx.end`, so its status is `done` and its output is the value it ended with:
 
 ```
 psql "$MZ_URL" -c "SELECT workflow, case_id, status, output FROM agents.case_results"
@@ -214,8 +217,10 @@ def test_declares_one_acknowledgement() -> None:
 
 def test_returns_the_category() -> None:
     run = run_step(wf, TICKET, answers={classify: Category(kind="damaged"), send_ack: None})
-    assert run.status == "done" and run.output == "damaged"
+    assert run.status == "done" and run.finished and run.output == "damaged"
 ```
+
+`run.finished` is true when the run returned `ctx.end(value)`, and `run.output` is then `value`.
 
 `answers` maps what the body waits on to its answer. A tool answers every call of that tool. An action answers an awaited effect of that action with the action's result.
 

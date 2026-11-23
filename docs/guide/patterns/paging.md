@@ -70,14 +70,14 @@ async def build(ctx: Ctx, req: StatementRequest) -> Running:
             it.stop()
     done = pages.state
     lines = "\n".join(f"{cur}: {cents / 100:.2f}" for cur, cents in sorted(done.totals_cents.items()))
-    ctx.act(send_mail, Email(
+    ctx.commit(send_mail, Email(
         ref=ctx.key,
         purpose="statement",
         customer_id=req.customer_id,
         subject=f"Your statement for {req.month}",
         body=lines,
     ))
-    return done
+    return ctx.end(done)
 
 
 ENDPOINT = Endpoint([wf], actions=[send_mail], tools=[list_page], code_version="statements-1")

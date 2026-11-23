@@ -8,8 +8,11 @@ customer, while other shippers book space and ETAs keep moving underneath it.
 Two design choices carry the example:
 
 - The case is the alert, not the condition. "Containers on late sailings" stops
-  being true the moment the rebooking lands, which would cancel the case before
-  it tells the customer. An alert row outlives the problem it was raised for.
+  being true the moment the rebooking lands, which would end the case and
+  withdraw the customer's notice before it is sent. An alert row outlives the
+  problem it was raised for.
+- The rebooking and the notices are decisions taken once, so each is
+  committed, and every branch returns `ctx.end(...)` to end the case.
 - The model's prompt holds only facts the rebooking does not change: which
   sailings have space for this container, not how much, and the sailing the
   container is already on has space for it. Otherwise the re-run after the
@@ -149,7 +152,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
     late = ctx.get(sailings, alert.sailing_id, fields=("route", "eta"))
     deliver_by, late_eta = box.deliver_by, late.eta
     if late_eta <= deliver_by:
-        return {"action": "none"}  # The delay recovered.
+        return ctx.end({"action": "none"})  # The delay recovered.
 
     options = []
     for sid in ctx.get(routes, late.route).sailings:
@@ -162,7 +165,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
     plan = await ctx.tool(plan_rebooking, plan_prompt(box.reefer, deliver_by, late_eta, options))
     to = plan.to
     if plan.kind == "hold" or to is None or to not in [o[0] for o in options]:
-        ctx.act(
+        ctx.commit(
             notify,
             Notice(
                 customer_id=box.customer_id,
@@ -171,7 +174,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
                 text=f"Your container is delayed to {late_eta.date()}.",
             ),
         )
-        return {"action": "hold"}
+        return ctx.end({"action": "hold"})
 
     q = await ctx.tool(quote, alert.container_id, to, expire_after=timedelta(minutes=15))
     limit = ctx.get(policy).auto_limit_cents
@@ -180,7 +183,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
             "rebook", show={"to": to, "cost_cents": q.cost_cents}, queue="ops", timeout=timedelta(hours=6)
         )
         if decision.outcome != "approved":
-            ctx.act(
+            ctx.commit(
                 notify,
                 Notice(
                     customer_id=box.customer_id,
@@ -189,19 +192,19 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
                     text=f"Your container is delayed to {late_eta.date()}.",
                 ),
             )
-            return {"action": "declined"}
+            return ctx.end({"action": "declined"})
 
     try:
-        await ctx.act(rebook, Rebook(container_id=alert.container_id, to=to))
+        await ctx.commit(rebook, Rebook(container_id=alert.container_id, to=to))
     except EffectError as e:
-        return {"action": "rebook_failed", "state": e.state}
-    ctx.act(
+        return ctx.end({"action": "rebook_failed", "state": e.state})
+    ctx.commit(
         notify,
         Notice(
             customer_id=box.customer_id, case_id=ctx.key, kind="rebooked", text=f"Your container moved to sailing {to}."
         ),
     )
-    return {"rebooked_to": to, "cost_cents": q.cost_cents}
+    return ctx.end({"rebooked_to": to, "cost_cents": q.cost_cents})
 
 
 ENDPOINT = Endpoint(

@@ -90,8 +90,8 @@ def retired_runs(e: Engine, ns: str) -> str:
     return f"SELECT 1 FROM intents WHERE run_id = '{ns}-t1' AND kind <> 'effect'"
 
 
-def revisit(e: Engine, ns: str, handled: bool) -> str:
-    """The body dropped its admitted email and the case finished. The revisit handler has run when `handled`."""
+def dropped(e: Engine, ns: str) -> str:
+    """The body dropped its confirmed email and the case finished: the email is an orphan with no undo."""
     case = f"{ns}-p"
     e.execute(
         "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
@@ -110,25 +110,13 @@ def revisit(e: Engine, ns: str, handled: bool) -> str:
     e.record_run(
         f"{ns}-n3", case, workflow="price_check", version=3, status="done", finished=True, sealed=True, output={}
     )
-    assert e.due(case) == {case: "new case"}
-    if handled:
-        e.record_run(f"{ns}-h1", case, workflow="revisit:price_check", status="done", output={})
     return f"SELECT 1 FROM runs WHERE run_id = '{ns}-n2'"
-
-
-def revisit_pending(e: Engine, ns: str) -> str:
-    return revisit(e, ns, handled=False)
-
-
-def revisit_handled(e: Engine, ns: str) -> str:
-    return revisit(e, ns, handled=True)
 
 
 ARMS = [
     stale_runs,
     stale_results,
-    revisit_pending,
-    revisit_handled,
+    dropped,
     retired_runs,
 ]
 
@@ -247,30 +235,31 @@ def test_archive_moves_a_settled_case(engine: Engine, ns: str) -> None:
     assert e.query("SELECT state, retired FROM outbox WHERE effect_id = %s", [eff["effect_id"]]) == [
         ("confirmed", True)
     ]
-    assert e.query("SELECT 1 FROM claims WHERE action = 'email.send' AND key = %s", [eff["key"]]) == [(1,)]
+    # Its cases ended, so the retired effect frees its key.
+    assert e.query("SELECT 1 FROM claims WHERE action = 'email.send' AND key = %s", [eff["key"]]) == []
     assert e.query("SELECT 1 FROM orphans WHERE effect_id = %s", [eff["effect_id"]]) == []
     assert e.query("SELECT workflow FROM cases WHERE case_id = %s", [case]) == []
     assert e.current(outcome_key(eff["effect_id"])) == outcome
 
 
-def test_archived_cancel_stays(engine: Engine, ns: str) -> None:
-    """A cancelled case is archived like any sealed case, and its `cancel` fact stays: its ID never starts a
-    case again. An archived case's ID that was not cancelled starts a new case."""
+def test_archived_stop_stays(engine: Engine, ns: str) -> None:
+    """A stopped case is archived like any sealed case, and its `stop` fact stays: its ID never starts a
+    case again. An archived case's ID that was not stopped starts a new case."""
     e = engine
-    cancelled = finished(e, ns)
-    e.execute(f"INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'cancel', {OLD})", [PRICE, cancelled])
+    stopped = finished(e, ns)
+    e.execute(f"INSERT INTO facts (workflow, case_id, kind, at) VALUES (%s, %s, 'stop', {OLD})", [PRICE, stopped])
     other = finished(e, f"{ns}b")
     maintained(e)
-    assert hot(e, cancelled) == hot(e, other) == [0, 0, 0]
-    started(e, cancelled, "now()")
+    assert hot(e, stopped) == hot(e, other) == [0, 0, 0]
+    started(e, stopped, "now()")
     started(e, other, "now()")
-    assert e.query("SELECT case_id FROM cases WHERE case_id = ANY(%s::text[])", [[cancelled, other]]) == [(other,)]
+    assert e.query("SELECT case_id FROM cases WHERE case_id = ANY(%s::text[])", [[stopped, other]]) == [(other,)]
 
 
 def test_archive_waits_for_unsettled_cases(engine: Engine, ns: str) -> None:
     """A case stays hot while it sealed within the retention period, while an effect it declared is in
-    flight, while a child it declares has not finished, and while an orphan it declared awaits its
-    workflow's revisit handler."""
+    flight, and while a child it declares has not finished. An orphan it declared whose action has no undo
+    awaits nothing, so its case is archived."""
     e = engine
     recent = finished(e, f"{ns}a", at="now()")
     inflight = finished(e, f"{ns}b", effects=[eff := email(f"{ns}b-p", hexid(ns, "b"))])
@@ -287,7 +276,7 @@ def test_archive_waits_for_unsettled_cases(engine: Engine, ns: str) -> None:
     cases = (recent, inflight, parent, orphaned)
     maintained(e)
     # Runs and seals stay. The delete arms may drop reads of a finished case.
-    assert [hot(e, c)[0::2] for c in cases] == [[1, 1], [1, 1], [1, 1], [2, 1]]
+    assert [hot(e, c)[0::2] for c in cases] == [[1, 1], [1, 1], [1, 1], [0, 0]]
 
 
 def test_named_case_keeps_its_seal(engine: Engine, ns: str) -> None:

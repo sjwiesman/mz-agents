@@ -44,7 +44,7 @@ from mz_agents.sdk.declarations import Action, Tool, View, Workflow
 from mz_agents.sdk.errors import UsageError
 from mz_agents.sdk.invoke import NotFound, VersionMismatch, invoke_batch, run_act, tool_batch
 from mz_agents.sdk.timescale import scale
-from mz_agents.sdk.virtual import check_workflows, handler_workflows, undo_workflows, world_views
+from mz_agents.sdk.virtual import check_workflows, undo_workflows, world_views
 
 
 def _sdk_version() -> str:
@@ -95,11 +95,17 @@ class Endpoint:
         )
         if unserved:
             raise UsageError(f"undo actions are not served: {unserved}; pass them in actions=")
+        unserved = sorted(
+            f"{a.name} -> {a.update.name}"
+            for a in self.actions
+            if a.update is not None and a.update.name not in self._actions
+        )
+        if unserved:
+            raise UsageError(f"update actions are not served: {unserved}; pass them in actions=")
         checks = [c for a in self.actions for c in check_workflows(a)]
         unique_actions = [self._actions[name] for name in dict.fromkeys(a.name for a in self.actions)]
         undos = undo_workflows(unique_actions)
-        handlers = [h for w in self.workflows for h in handler_workflows(w, self._actions)]
-        self.virtual_workflows = [*checks, *undos, *handlers]
+        self.virtual_workflows = [*checks, *undos]
         served = [*self.workflows, *self.virtual_workflows]
         self._workflows = {w.name: w for w in reversed(served)}
         counts = Counter(w.name for w in served)

@@ -68,7 +68,7 @@ Three points a reviewer should hold on to:
 
 | | Lines | Mechanisms the author uses |
 |---|---|---|
-| mz-agents | 23, plus 10 in `s1_refund.py` for the reversal action and `undo=` | 6: a view read is a premise. `keep_open`. Returning withdraws what the run omits, waiting holds it. A step is fixed once it returns. `undo=` with `EffectUndoneError`. The settle window |
+| mz-agents | 19, plus 10 in `s1_refund.py` for the reversal action and `undo=` | 7: a view read is a premise. `ctx.maintain` with `commit_after=` for the refund, `ctx.commit` for the mails. A plain return keeps the case live, `ctx.end` ends it. Returning withdraws what the run omits, waiting holds it. A step is fixed once it returns. `undo=`. The settle window |
 | Temporal | 117, plus the 75-line bridge | 8: a signal handler. `wait_condition` over approval and flag. The `RowWatch` workflow with Signal-With-Start. A subscribe activity that holds a client. A re-read of the flag in the refund activity. A watch window after the refund with a reversal branch. A search attribute and an update validator to withdraw the request. Continue-as-new for the watch |
 | DBOS | 120: the 89-line workflow of S2, and 31 for the trigger and wiring | 7: the trigger. A workflow ID that carries the order, for routing. One mailbox topic for approvals and changes. A recorded clock to rebuild the deadline. The re-read before the refund. A watch loop after the refund with its own re-read. Attributes that hide the request |
 | Restate | 168 | 8: the subscription. A feed object. A watch object per ticket. Numbered promises, because a promise resolves once and the flag flips more than once. `select` over promise and timer. The re-read. A reversal owned by the watch. Subscribe and unsubscribe |
@@ -101,7 +101,7 @@ Findings:
 
 ### What mz-agents gets wrong or makes the author learn
 
-- **Mail cannot be withdrawn after it is sent.** In I2 the customer receives "a chargeback is in progress" and later "we refunded" (stated in `mz_agents/NOTES.md`, not asserted by a test). After a reversal that later clears, three mails (asserted by `test_s2_chargeback_after_the_refund_reverses_it`). Only a flap shorter than the mail's 10 second window sends nothing. The other frameworks send the first mail once, by a flag in the code.
+- **Mail cannot be withdrawn after it is sent.** In I2 the customer receives "a chargeback is in progress" and later "we refunded" (stated in `mz_agents/NOTES.md`, not asserted by a test). After a refund, a chargeback and a clear, the customer has the "refunded" and the "chargeback" mail and nothing for the second refund, because a committed mail is sent once per case (asserted by `test_s2_chargeback_after_the_refund_reverses_it`). Only a flap shorter than the mail's 10 second window sends nothing. The other frameworks send the first mail once, by a flag in the code.
 - **Returning withdraws and waiting holds.** A body that parks after it changes its mind keeps the refund. Nothing checks this rule.
 
 ## 4. Class B: a wait on a data condition (S3, S3c)
@@ -110,7 +110,7 @@ Findings:
 
 | | Lines | Mechanisms |
 |---|---|---|
-| mz-agents | 32, of which the body is 9 | 1: `ctx.until` |
+| mz-agents | 34, of which the body is 11 | 1: `ctx.until` |
 | Temporal | 25, plus the bridge | 3: the signal, `wait_condition` with a timeout, the subscription |
 | DBOS | 36, of which the trigger is 11 | 4: the trigger, a registration attribute, `recv` with a timeout, a read after registering and another at the deadline |
 | Restate | 31 | 4: the subscription, the feed object, an awakeable, `select` |
@@ -126,13 +126,13 @@ With a change feed, S3 is a tie on lines. Polling versions are 47 (Temporal), 37
 | W2. Delivered during the wait | Right. **Run** | Right. **Run** | Right. **Run** | Right. Reasoned | Right. Reasoned |
 | W3. The delivery lands between "check" and "wait is registered" | Cannot occur. The read and the wait are one read at one timestamp. Reasoned | Cannot occur. The watch workflow orders subscribers and changes. Reasoned | **Seen only at the deadline.** Survey sent seven days late. Without the second read, an apology for a delivered parcel. **Run** | Cannot occur. Reasoned | **Seen only at the deadline.** The documentation states the cause: "A matching event sent earlier will not resume this wait." Reasoned |
 | W4. Never delivered | Apology at the deadline. **Run** | Apology. **Run**, with time skipped | Apology. Reasoned | Apology. Reasoned | Apology. Reasoned |
-| W5. Delivered, then corrected before the mail goes out | Either. The body returns on `delivered` without `keep_open`. A correction after the engine seals the case, a fraction of a second later, is not seen and the survey is sent. A correction before the seal withdraws the survey and the wait resumes. Both observed. **Run** | Stale. Reasoned | Stale. Reasoned | Stale. Reasoned | Stale. Reasoned |
+| W5. Delivered, then corrected before the mail goes out | Either, as S3 is written. The body returns `ctx.end` on `delivered`. A correction after the engine seals the case, a fraction of a second later, is not seen and the survey is sent. A correction before the seal withdraws the survey and the wait resumes. Both observed. **Run**. A body that returns without `ctx.end` stays live, so the correction always re-runs it and a survey still inside its settle window is withdrawn. Reasoned | Stale. Reasoned | Stale. Reasoned | Stale. Reasoned | Stale. Reasoned |
 | W6. Delivered, then `lost`, with no time between | No survey. The wait reads values and sees `lost`. **Run** | Survey sent, in every run. **Run** | Survey. The trigger fires on `delivered`. Reasoned | Survey. Reasoned | Survey. Reasoned |
 
 Findings:
 
 - The registration race (W3) is the classic bug of event-driven waits, and it is where a read-as-subscription helps most. It is real in the two routes where the event source and the wait registration are not ordered by one component: the DBOS trigger and Inngest's `wait_for_event` (https://www.inngest.com/docs/features/inngest-functions/steps-workflows/wait-for-event). Temporal and Restate close it with a small single-writer object, which the author must think to write.
-- W5 shows that mz-agents is reactive only for as long as the body says. Once the S3 case seals, its survey is as stale as the others'. Which of the two outcomes occurs is decided by a race the author does not control. A body that must honour corrections calls `keep_open`.
+- W5 shows that mz-agents is reactive only for as long as the case is live. Once the S3 case ends with `ctx.end`, its survey is as stale as the others'. Which of the two outcomes occurs is decided by a race the author does not control. A body that must honour corrections returns without `ctx.end`, and the case stays live until it is stopped.
 - W6 is the mirror of I6. mz-agents sees states, the others see transitions. A terminal state that is later overwritten is invisible to mz-agents and visible to them.
 
 ## 5. Classes D and E: changing membership and tracked entitlements (S9, S10)
@@ -143,7 +143,7 @@ Restate and Inngest were not implemented for these. Restate's shape is the feed 
 
 | | S9 lines | S10 lines | Mechanisms |
 |---|---|---|---|
-| mz-agents | 38 | 33 | S9: `cases=` on a relation, `keep_open`, `undo=`. S10: `keep_open`, `undo=`, and `reissue=` in a loop |
+| mz-agents | 36 | 25 | S9: `cases=` on a relation, `ctx.maintain` with `undo=`, `ctx.commit` for the mail. S10: `ctx.maintain` with `undo=` |
 | Temporal | 47 | 36, plus the bridge | An entity workflow with a reconcile loop, Signal-With-Start, an idempotency key per transition, continue-as-new |
 | DBOS | 36 | 40 | A trigger with `dbos.enqueue_workflow` and `dbos.send_message`, a workflow ID that carries the transaction, `recv` in a loop, a recorded clock |
 
@@ -157,19 +157,19 @@ These are ties. An entity that reconciles one boolean against one row is a dozen
 | F2. A member leaves after its hold | Released once. **Run** | Released once. **Run** | Released once. **Run** |
 | F3. A member leaves before its hold is sent | Nothing is sent. **Run** | Hold, then release. **Run** (as F4) | Hold, then release, also when the insert and the delete share a transaction. **Run** |
 | F4. A member leaves during the hold call | Hold, then release. **Run** | Hold, then release. **Run** | Hold, then release. **Run** |
-| F7. A member leaves, is released, and returns with a row equal to the first | Model: held again. The case did not ask for the release, so its declaration reads the hold's next issue (`formal/MODEL.md`, DD30). Today's engine: **not held**. The hold is the released effect, the run fails with `EffectUndoneError` and waits for an operator. **Run**, on today's engine | Not run. A new run under the same workflow ID, as in F5 | Not run. A new workflow, because its ID carries the inserting transaction |
+| F7. A member leaves, is released, and returns with a row equal to the first | Held again. The return is a new stay of the row, so a new case, and it maintains the hold. The engine undid the first hold without the case asking, so a declaration of it runs again under its next issue. **Run** | Not run. A new run under the same workflow ID, as in F5 | Not run. A new workflow, because its ID carries the inserting transaction |
 | F5. A member leaves and is recalled again | Held again. The second hold differs from the first by `since`. **Run** | Held again. **Run** | Held again. **Run** |
 | F6. A row is deleted and inserted again with no time between | The hold stays. Nothing is sent. **Run** | Hold, release, hold. **Run** | Hold, release, hold. **Run** |
-| E1 to E3. Grant, revoke, grant again | Model: right, with no `reissue=`, by the rule of DD30. Today's engine: right with `reissue=`. Without it the third run fails with `EffectUndoneError` and a gold customer has no perk until an operator acts. **Run**, both ways, on today's engine | Right. **Run** | Right. **Run** |
+| E1 to E3. Grant, revoke, grant again | Right. The body maintains the grant while the customer is gold, and the engine grants it again under its next issue. No `reissue=`. **Run** | Right. **Run** | Right. **Run** |
 | E4. Gold, standard, gold with no time between | No call. **Run** | Revoke, then grant. **Run** | Revoke, then grant. **Run** |
 | E5. Downgraded during the grant call | Granted, then revoked. **Run** | Granted, then revoked. **Run** | Granted, then revoked. **Run** |
 | E6. Three gold periods | Three grants, two revokes. **Run** | Covered by E1 to E3 | Covered by E1 to E3 |
 
 Findings:
 
-- **The one stale end state in these runs is mz-agents' (F7), on today's engine.** An order that is recalled, released and recalled again with identical row content is not held. S9 as written avoids it only because the quality team's row carries `since`. The model resolves it: a declaration of an effect the engine undid, by a case that did not ask for the undo, declares the effect's next issue, which runs again (`formal/MODEL.md`, DD30). The tests ran against today's engine, which predates DD30, so F7 is reported as run. The trigger race of I8 applies to the DBOS versions in principle and was not run for them.
+- **No run of S9 or S10 left a stale end state in mz-agents.** An order recalled, released and recalled again with identical row content is held again (F7), and a customer who returns to gold has the perk again (E3). The trigger race of I8 applies to the DBOS versions in principle and was not run for them.
 - mz-agents sends fewer calls under flapping (F3, F6, E4), because an effect waits out its settle window and a flap inside it cancels out.
-- **Today's engine has a trap here, and the model removes it.** On today's engine an effect that was undone never runs again under its ID. A cyclic effect needs either a field that distinguishes the periods (`since` in S9) or `reissue=` (S10). Without one the effect is not repeated (F7). The first S10 written for this document left `reissue=` out and failed, and the body walks every earlier period on every run, so its work grows with the number of flips. Under the model, every `ctx.act` reads which issue of the effect its case uses, and after an undo the case did not ask for, that is the next issue. A cyclic effect then needs neither a distinguishing field nor `reissue=`, and S10's body reduces to declaring the grant while the customer is gold. A case that asked for the undo with `ctx.undo()` keeps the undone issue, and an action declared with `redo_after_undo=False` never runs again without `reissue=`. The scenario code keeps its `reissue=` loop and `since` field until DD30 is implemented, and the results above stay those of today's engine.
+- **A cyclic effect needs no bookkeeping.** Every `ctx.maintain` reads which issue of the effect its case uses. After an undo the case did not ask for, that is the next issue, so a body that declares the effect whenever its data says so gets it whenever its data says so. S9 needs no field to tell the periods apart (its `since` is there for the mail), and S10's body is a tier check and one `ctx.maintain`. A case that asked for the undo with `ctx.undo()` keeps the undone issue, and its await raises `EffectUndoneError`. A write that must never repeat is declared with `ctx.commit`, which has no next issue.
 
 ## 6. Where reacting does not help, or hurts
 
@@ -180,26 +180,27 @@ Findings:
 - **Irreversible effects.** A mail that has been sent stays sent when the decision behind it is revised (section 3).
 - **Transitions.** A state that is overwritten before the body runs was never seen (I6, W6). An audit trail of every chargeback, or a reaction to each one, needs an event log, not a current-value read.
 - **Sources without a change feed.** A SaaS API has no replication slot. Every framework polls it, mz-agents included.
-- **Rules that fail silently.** "Return to withdraw" is not checked: a body that waits instead of returning holds a refund without an error. On today's engine "re-issue what was undone" is a second such rule, which drops a perk with a failed run. Under the model it is not a rule the author keeps (DD30).
+- **Rules that fail silently.** "Return to withdraw" is not checked: a body that waits instead of returning holds a refund without an error. "Return `ctx.end` only when nothing more should be seen" is a second: a body that ends early stops reacting, as W5 shows.
 
 ## 7. What depends on the model in `formal/MODEL.md`
 
-Every mz-agents result is a test on the engine as it is. None was checked rule by rule against `formal/MODEL.md`. That file lists as not modelled: cancellation, approvals and tool calls (a model's among them), loops, and revisit handlers. So these results rest on engine behaviour the model does not state:
+Every mz-agents result is a test on the engine. None was checked rule by rule against `formal/MODEL.md`. That file lists as not modelled: cancellation, approvals and tool calls (a model's among them), and loops. Its checks model one kind of effect and finishing on request. The rules for `ctx.maintain`, `ctx.commit`, `ctx.end` and stays are stated there as superseding the checked ones and are not checked yet. So these results rest on engine behaviour the checks do not cover:
 
 - I2: an approval request that leaves the queue and returns with its answer.
-- F2, F3, F4 and F6: a case that ends because its row left the case relation, and one that returns when the row does.
+- F2, F3, F4, F6 and F7: a case that is one stay of a row in the case relation, ends when the row leaves, and is followed by a new case when the row returns.
+- I5 and E6: a maintained refund or grant that stays live after a plain return, and a committed mail that is sent once per case.
 
-These rest on rules the model does state, and should survive it: withdrawal by a completed run that omits an effect (I3), the undo of a confirmed orphan (I4, I5, E2), an undo that is not sent once a case owns its target again (I6), and a new issue after `EffectUndoneError` (E3). Under DD30 E3 needs no `reissue=`, and F7 changes from not held to held. Neither change has been run.
+These rest on rules the checks do state: withdrawal by a completed run that omits an effect (I3), the undo of a confirmed orphan (I4, I5, E2), an undo that is not sent once a case owns its target again (I6), and the next issue of an effect the engine undid, declared again by a case that did not ask for the undo (E3, F7).
 
 ## 8. Summary
 
-**Where reacting to data makes the program simpler.** One class: a multi-step decision that must be revised while it is in flight, with effects to withdraw or undo (class A). There mz-agents is 33 lines against 98 to 192, and six mechanisms the author never writes. The saving is not the change feed. With a feed allowed, the other frameworks' S2 barely shrinks, because the bulk is the handler, the re-check before acting, the withdrawal, the compensation branch and the watch after the effect.
+**Where reacting to data makes the program simpler.** One class: a multi-step decision that must be revised while it is in flight, with effects to withdraw or undo (class A). There mz-agents is 29 lines against 98 to 192, and six mechanisms the author never writes. The saving is not the change feed. With a feed allowed, the other frameworks' S2 barely shrinks, because the bulk is the handler, the re-check before acting, the withdrawal, the compensation branch and the watch after the effect.
 
 **Where it makes the program safer, not shorter.** Waits on data (class B) and anything fed by a trigger or a wait-for-event. Two races were found: a change that commits around a workflow's start (I8, run, DBOS trigger) and a change that lands between a check and the registration of a wait (W3, run for DBOS, documented by Inngest). Both come from a read and a subscription being two operations. In mz-agents they are one. Temporal and Restate avoid both with a single-writer object, at the cost of writing it.
 
 **Where it makes no difference to the program.** Waits, changing membership and tracked entitlements, once a change feed exists (classes B, D, E): 22 to 47 lines in every framework. Shared work (class C), which is identity. Agent loops and pipelines (classes F, G).
 
-**Where it hurts.** On today's engine, cyclic effects need `reissue=` or a distinguishing field. The first attempt at S10 got it wrong, and S9 leaves a recalled order unheld when the source row repeats (F7), the only stale end state any run produced for D and E. The model resolves both (DD30): an effect the engine undid runs again when a case declares it again, unless its action sets `redo_after_undo=False`. That is untested until the engine implements it. Irreversible effects are sent for decisions that are later revised. Transitions shorter than a settle window are invisible. Decisions that must stand need an explicit step.
+**Where it hurts.** A case is reactive only while it is live, so a body that returns `ctx.end` too early misses a correction (W5). Irreversible effects are sent for decisions that are later revised. Transitions shorter than a settle window are invisible. Decisions that must stand need an explicit step.
 
 **What is not shown.** Restate and Inngest were not run. The mz-agents tests write source rows directly and do not exercise a Postgres source. Debezium and Kafka were not run for Temporal. No crash was injected in any interleaving. Each scenario was written by one author, who knows mz-agents best, and the S2 body is the product of an API revised against this scenario. Lines of code are a weak proxy for difficulty.
 

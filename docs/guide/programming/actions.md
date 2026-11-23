@@ -2,7 +2,12 @@
 
 This page shows how to declare an action, the external write a workflow requests, and how to choose its business key, settle window, idempotency class, retry policy and failure classification. It is for anyone whose workflow changes a system the engine does not control: a payment provider, a mailer, a warehouse.
 
-An **action** is the declaration of a kind of write. An **effect** is one declared write of that action with specific arguments. A body declares an effect with `ctx.act`. Nothing runs at that point. The effect waits at the **gate**, which sends it once the effect has been declared long enough and nothing blocks it, and admits it at most once under its business key. If a later accepted run omits the effect, it is **withdrawn** before it is sent, or **undone** after. See [Effects](../concepts/effects.md).
+An **action** is the declaration of a kind of write. An **effect** is one declared write of that action with specific arguments. A body declares an effect with `ctx.maintain` or `ctx.commit`. Nothing runs at that point. The effect waits at the **gate**, which sends it once the effect has been declared long enough and nothing blocks it, and admits it at most once under its business key.
+
+- A **maintained** effect holds while the case declares it. If a later accepted run omits it, it is **withdrawn** before it is sent, or **undone** after.
+- A **committed** effect is sent once per case. Before it is sent, a run that omits it withdraws it. Once sent, it is a fact.
+
+[Choosing maintain or commit](maintain-or-commit.md) shows which to use. See [Effects](../concepts/effects.md).
 
 ## Write an action
 
@@ -28,7 +33,6 @@ class RefundReceipt(BaseModel):
     idempotency=Idempotent(ttl=timedelta(hours=24)),
     retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
     permanent=(CardDeclined,),
-    retryable=(ProviderBusy,),
     undo=reverse,
     changes=[Changes(payments, "order_id", "refunded_cents")],
 )
@@ -37,26 +41,31 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     return RefundReceipt(refund_id=r.id)
 ```
 
-The body is `fn(args, idempotency_key)`, sync or async. It runs in your endpoint only after the gate sends the effect. Pass `idempotency_key` to the target so the target can deduplicate repeats. It equals the effect ID. The return value is recorded with the confirmed effect, and `await ctx.act(...)` returns it validated into the return annotation. It must be JSON-able.
+The body is `fn(args, idempotency_key)`, sync or async. It runs in your endpoint only after the gate sends the effect. Pass `idempotency_key` to the target so the target can deduplicate repeats. It equals the effect ID. The return value is recorded with the confirmed effect, and awaiting the effect's handle returns it validated into the return annotation. It must be JSON-able.
 
 Declare the effect from a body:
 
 ```python
-receipt = await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
+receipt = await ctx.maintain(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
+await ctx.commit(send_email, Email(case_id=ctx.case_id, purpose="refund", customer_id=t.customer_id, body=text))
 ```
 
-Pass every action to `Endpoint(actions=[...])`, including the undo actions.
+Pass every action to `Endpoint(actions=[...])`, including the undo and update actions.
 
 ## Choose the business key
 
 `key=` names the argument fields that identify the business object the effect acts on. The engine locks on the pair (action, business key): at most one effect of a business key is admitted and stands uncompensated.
 
-An effect's ID is a hash of its action, business key, arguments and issue number. It is not scoped to a case. Two tickets about one order that both decide on a $40 refund declare the same effect, and it is admitted once.
+A maintained effect's ID is a hash of its action, business key, arguments and issue number. It is not scoped to a case. Two tickets about one order that both maintain a $40 refund declare the same effect, and it is admitted once.
 
-Two effects with the same business key and different arguments are two **versions** of that key. If cases want both before either is sent, they are in **conflict**. `on_conflict=` decides:
+A committed effect's ID is a hash of its action, business key, workflow and case. It does not depend on the arguments, so a case commits each business key once. Two live cases that commit the same key declare two effects of that key.
+
+Two distinct effects with the same business key are two **versions** of that key. If cases want both before either is sent, they are in **conflict**. `on_conflict=` decides:
 
 - `"hold"`, the default: neither is admitted until an operator chooses one with `Client.resolve_conflict`. See [Operations](../operations/index.md).
 - `"first"`: the version whose settle window ended first is admitted, and the others are superseded. Awaiting a superseded effect raises `EffectSupersededError`.
+
+Business keys are enforced among live cases only. A confirmed or failed effect of a case that ended, and that stays because it was committed or the case ended with `ctx.end`, releases its key. The next case of the same row can act on the key again.
 
 Choose the key to match what the target considers one thing. For a refund, `("order_id",)` means one refund per order. For an email, `("case_id", "purpose")` means one email per case and purpose:
 
@@ -96,7 +105,7 @@ The action body tells the gate what happened to each request. The gate can see o
 | The body | Means | The gate |
 |---|---|---|
 | returns | the write happened | records `confirmed` with the result |
-| raises `RetryableError`, or a type in `retryable=` | this request did not write, and trying again may work | makes the effect idle again and retries it, up to `max_attempts`, then records `failed` |
+| raises `RetryableError` | this request did not write, and trying again may work | makes the effect idle again and retries it, up to `max_attempts`, then records `failed` |
 | raises `PermanentError`, or a type in `permanent=` | this request did not write, and trying again will not help | records `failed` |
 | raises `OutcomeUnknownError` | this request may have written | treats the effect as uncertain: sends again with the same key inside the idempotency window, up to `max_attempts`, then records `unknown` |
 | raises any other exception | the SDK cannot tell whether the request was sent | the same as `OutcomeUnknownError` |
@@ -112,7 +121,6 @@ So classify every failure you understand:
     idempotency=Idempotent(ttl=timedelta(hours=24)),
     retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
     permanent=(CardDeclined, RefundExceedsCharge),
-    retryable=(ProviderBusy,),
 )
 async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     if args.amount_cents <= 0:
@@ -125,8 +133,7 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
 ```
 
 - `permanent=` lists exception types that mean "this request did not write, and retrying cannot fix it". The effect fails at once.
-- `retryable=` lists exception types that mean "this request did not write". You promise that a listed type is raised only when no request was sent. It is treated as a clean `retryable` refusal, counts toward `max_attempts`, and ends `failed` when attempts run out.
-- A type may appear in only one of the two lists. `@action` raises `UsageError` when a type is in both, or when a type in one list is a subclass of a type in the other.
+- Raise `RetryableError` only when no request was sent. It is a clean refusal, counts toward `max_attempts`, and ends `failed` when attempts run out.
 - Raise `PermanentError` for a failure in your own code before the first request, such as invalid arguments.
 - A timeout waiting for the target's answer is not a refusal. Let it propagate, or raise `OutcomeUnknownError`.
 
@@ -153,34 +160,51 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     ...
 ```
 
-With an undo declared, the engine compensates a confirmed refund that no case wants, and `ctx.undo()` can unwind it in a saga. An undo is an action like any other and takes the same parameters. Give it enough retries: an undo with `max_attempts=1` leaves its target in place after one transient refusal. See [Sagas and `ctx.undo()`](sagas.md) and [Undo](../concepts/undo.md).
+`ctx.maintain` needs an undo, and raises `UsageError` for an action without one. A maintained effect promises to hold only while the case declares it, and the undo is how the engine keeps that promise. The engine declares the undo when:
 
-An action with no undo goes to the workflow's [revisit handler](revisit-handlers.md) when it needs reversing.
+- an accepted run stops declaring the effect,
+- the case's row leaves the cases view, after the workflow's `grace=`,
+- the case is stopped with `Client.stop`,
+- the body awaits `ctx.undo()`. See [Sagas and `ctx.undo()`](sagas.md).
 
-### After an undo: run again or stay undone
+An effect that was committed, by `ctx.commit`, by `commit_after=` or `commit_at=`, or by the case ending with `ctx.end`, is never undone by the engine. An action without an undo can still be committed. An undo is an action like any other and takes the same parameters. Give it enough retries: an undo with `max_attempts=1` leaves its target in place after one transient refusal. See [Undo](../concepts/undo.md).
 
-When the engine undoes an effect because an accepted run withdrew it, and a case later declares the effect again, the default is to run it again under its next issue. That matches the data: the body asks for the refund again, so the refund is paid again. `redo_after_undo=` chooses per action.
+### Declared again after an undo
+
+When a run declares a maintained effect again after the engine undid it, the engine does it again under the effect's next issue. The body asks for the refund again, so the refund is paid again:
 
 ```python
-# Default: a refund reversed after a chargeback is paid again if the chargeback is withdrawn.
-@action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
-        idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
-        undo=reverse)
-async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
-    ...
-
-
-# A reversal is final: the refund is paid again only if the body reissues it.
-@action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
-        idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
-        undo=reverse, redo_after_undo=False)
-async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
-    ...
+@wf.run
+async def handle(ctx: Ctx, req: RefundRequest) -> str:
+    if ctx.read(chargebacks, req.order_id) is not None:
+        return "held for chargeback"          # the refund is undone
+    ctx.maintain(refund, Refund(order_id=req.order_id, amount_cents=req.amount_cents))
+    return "refunded"                         # a withdrawn chargeback refunds again
 ```
 
-With `redo_after_undo=False`, a case that declares the effect again gets the undone issue. Awaiting it raises `EffectUndoneError`, a declaration that is not awaited sends nothing, and the body runs it again only by passing that error as `reissue=`. Use it where a repeat is wrong, such as money paid out or goods shipped. Keep the default where the action states a fact that should track the data, such as a stock hold or an entitlement.
+An effect the case undid itself with `ctx.undo()` is not done again. Awaiting it raises `EffectUndoneError`, and the body declares it again only by passing that error as `reissue=`. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again).
 
-A case that asked for the undo itself, with `ctx.undo()` or its own `ctx.act(..., compensates=)`, keeps the undone issue under either setting. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again).
+## Update a maintained effect in place
+
+`update=` names the action that changes a maintained effect to new arguments. It applies when a case maintains the same business key with other arguments than the confirmed effect. The update action is called with the new arguments, the new effect takes the key, and the old one is retired once the update confirms. `update=` needs `undo=`, and the endpoint must serve the update action.
+
+```python
+@action("github.edit_comment", key=("issue_id",))
+async def edit_comment(args: BotComment, idempotency_key: str) -> None:
+    await github.edit(args.issue_id, args.body)
+
+
+@action("github.delete_comment", key=("issue_id",))
+async def delete_comment(args: BotComment, idempotency_key: str) -> None:
+    await github.delete(args.issue_id)
+
+
+@action("github.comment", key=("issue_id",), undo=delete_comment, update=edit_comment)
+async def post_comment(args: BotComment, idempotency_key: str) -> None:
+    await github.comment(args.issue_id, args.body)
+```
+
+A body that maintains `post_comment` with a different `body` edits the comment. Without `update=`, the engine undoes the old arguments and does the new ones: the comment is deleted and posted again.
 
 ## Declare what an action changes
 
@@ -220,14 +244,14 @@ Operators can also pause a whole action or workflow with `Client.pause`. See [Op
 
 ## Fire and forget
 
-`ctx.act` declares the effect when it is called. Leave the handle unawaited when the body does not need the outcome:
+`ctx.maintain` and `ctx.commit` declare the effect when they are called. Leave the handle unawaited when the body does not need the outcome:
 
 ```python
-ctx.act(send_email, Email(case_id=ctx.key, purpose="chargeback", customer_id=t.customer_id, body=NOTICE))
+ctx.commit(send_email, Email(case_id=ctx.case_id, purpose="chargeback", customer_id=t.customer_id, body=NOTICE))
 return Remedy(kind="reply_only", rationale="a chargeback is in progress")
 ```
 
-The effect still passes the gate and is still withdrawn if a later accepted run omits it.
+The effect still passes the gate, and is still withdrawn if a later accepted run omits it before it is sent.
 
 ## Test an action
 
@@ -235,6 +259,7 @@ Calling an action runs its body directly, so a unit test can exercise it without
 
 ## Related
 
+- [Choosing maintain or commit](maintain-or-commit.md)
 - [Effects](../concepts/effects.md)
 - [Handling effect outcomes](effect-outcomes.md)
 - [Reference: `@action`](../reference/declarations.md#action-decorator), [`Idempotent`](../reference/declarations.md#idempotent), [`Retry`](../reference/declarations.md#retry), [errors an action raises](../reference/errors.md#errors-an-action-or-tool-body-raises)

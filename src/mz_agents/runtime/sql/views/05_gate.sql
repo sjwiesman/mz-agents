@@ -4,7 +4,7 @@
 
 -- The effect gate. Each distinct (effect_id, action, key, args) wanted by a valid
 -- run is a version of its (action, key). Several emitters of one version share it.
--- A compensated effect is no version: it never runs again under its ID.
+-- A compensated or ended effect is no version: it never runs again under its ID.
 CREATE VIEW versions AS
 SELECT i.ref AS effect_id,
        i.val ->> 'action' AS action,
@@ -18,6 +18,7 @@ SELECT i.ref AS effect_id,
 FROM valid_intents i
 WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state = 'compensated')
+  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = i.ref)
 GROUP BY i.ref, i.val ->> 'action', i.val ->> 'key', i.val -> 'args';
 
 -- The versions that may take their key, before any gate predicate: the version
@@ -120,24 +121,29 @@ SELECT effect_id, 'over budget'
 FROM over_budget;
 
 -- May this effect run now, ignoring whether its key is already claimed? A
--- candidate past its settle window, not held by a re-deciding owner, and
--- blocked by no gate predicate. The runtime's admission recheck reads this
+-- candidate past its settle window, not held by a re-deciding owner, not an
+-- undo of an effect an admitted update replaces, and blocked by no gate
+-- predicate. The runtime's admission recheck reads this
 -- after writing its reservation, so it must not exclude an effect for its own
 -- reservation.
 CREATE VIEW admissible AS
 SELECT c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates
 FROM candidates c
 WHERE mz_now() >= c.ready_at
+  AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = c.compensates)
   AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = c.effect_id)
   AND NOT EXISTS (SELECT FROM blocked_admissions b WHERE b.effect_id = c.effect_id);
 
 CREATE INDEX admissible_effect_id ON admissible (effect_id);
 
--- What the runtime may try to admit: admissible, and its key unclaimed.
+-- What the runtime may try to admit: admissible, past the gate never before
+-- (or only released), and its key unclaimed. An ended case's effect frees its
+-- key but is never admitted again.
 CREATE VIEW eligible AS
 SELECT a.*
 FROM admissible a
-WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = a.action AND k.key = a.key);
+WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = a.action AND k.key = a.key)
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = a.effect_id AND s.state <> 'released');
 
 CREATE DEFAULT INDEX ON eligible;
 

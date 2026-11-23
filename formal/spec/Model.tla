@@ -15,15 +15,16 @@
 (*       declare CE0 or CE1                by the value of z                   *)
 (*       await AwaitC                      when declared                       *)
 (*                                                                             *)
-(* A declaration of "e" reads the issue key of "e" for the case. "1": the      *)
-(* body declares "r", the next issue, in place of "e", and an await of "e"     *)
-(* awaits "r". The key stays "0" for an effect in NoRedo, whose action sets    *)
-(* redo_after_undo=False.                                                      *)
+(* A body declares an effect with `ctx.maintain`, or with `ctx.commit` when    *)
+(* the effect is in CommitP or CommitC for its case. A maintained declaration  *)
+(* of "e" reads the issue key of "e" for the case. "1": the body declares "r", *)
+(* the next issue, in place of "e", and an await of "e" awaits "r". A          *)
+(* committed declaration reads no issue key: a commit is never redone.         *)
 (*                                                                             *)
 (* An await reads the effect's outcome key. Absent: the run is pending.        *)
 (* Confirmed: the body goes on and the run is done. Failed: with UseReissue    *)
 (* and the awaited effect "e" the body declares the reissue "r" and is done,   *)
-(* otherwise it takes the failure path. Unknown: `ctx.act` reads the           *)
+(* otherwise it takes the failure path. Unknown: `ctx.maintain` reads the      *)
 (* operator's decision on the awaited effect. No decision: the run is          *)
 (* pending. "reissue": the call declares the reissue "r" and awaits its        *)
 (* outcome in turn. "done": the body goes on and the run is done. "abandon":   *)
@@ -32,8 +33,36 @@
 (* raises `EffectUndoneError`. With ReissueUndone and the awaited effect "e"   *)
 (* the body passes the error as `reissue=`, declares "r" and is done,          *)
 (* otherwise it takes the failure path. On the failure path the run failed,    *)
-(* unless the case is in Saga. A done run of a case outside KeepOpen asks to   *)
-(* end the case.                                                               *)
+(* unless the case is in Saga. A done run of a case outside NoEnd returns      *)
+(* `ctx.end` and asks to end the case. A done run of a case in NoEnd returns   *)
+(* plainly, and the case stays live.                                           *)
+(*                                                                             *)
+(* A case in Leavers may stop existing: its row departs (after its grace) or   *)
+(* an operator stops it. A case that ended exists whatever happens to it.      *)
+(* What a stopped case maintains is orphaned and undone, and what it           *)
+(* committed stays.                                                            *)
+(*                                                                             *)
+(* An effect is committed once the table `commitments` records it. The         *)
+(* admission of an effect a standing run declares with `ctx.commit` records    *)
+(* it. The runtime records an effect already past the gate that an owning      *)
+(* run declares with `ctx.commit` (a conversion), and a maintained effect      *)
+(* whose commit time passed (`commit_after=`, `commit_at=`, for the effects    *)
+(* in Timed). A committed effect is never orphaned and never undone. An ended  *)
+(* case commits what its sealed run declares by owning it. It also keeps       *)
+(* what its child still declares: the effects of the child's latest accepted   *)
+(* run. An effect the child withdraws by a later accepted run is an orphan.    *)
+(*                                                                             *)
+(* An effect an ended case keeps holds no key once no live unfinished case     *)
+(* owns it. The admission of another effect of its key records it in `ended`,  *)
+(* and from then on it holds no key, whatever the cases declare.               *)
+(*                                                                             *)
+(* The action of the effects of a key in UpdKeys declares `update=`. An        *)
+(* orphan of such a key that a live case replaces with another version is      *)
+(* updated in place by that version, not undone: the version takes the key,    *)
+(* and its confirmation compensates the orphan. An effect is taken back once:  *)
+(* an update is not admitted while an undo of the effect it replaces is in     *)
+(* flight, and no undo is admitted while an update that replaces its target    *)
+(* is.                                                                         *)
 (*                                                                             *)
 (* A case in Saga calls `ctx.undo()` on its failure path. When its input is    *)
 (* in UndoVals it declares no effect and calls `ctx.undo()` at once. The call  *)
@@ -71,8 +100,11 @@
 (*  - The undo case of an orphan is not a case of the model. Its one effect,   *)
 (*    the undo, is: it takes both steps of the gate, and `UndoAdmissible` is   *)
 (*    what makes it wanted.                                                    *)
-(*  - No clock. The settle window, pauses, budgets, timers, loops, voiding,    *)
-(*    cancellation and requests to models and people are not modelled.         *)
+(*  - No clock. The settle window, pauses, budgets, timers, loops, voiding     *)
+(*    and requests to models and people are not modelled. A commit time that   *)
+(*    passes is a step of the environment, and so is the end of a stay's       *)
+(*    grace. A row that returns after its grace is a new case, which the       *)
+(*    model does not have: a stopped case never returns.                       *)
 (*                                                                             *)
 (* `Off` names the rules switched off, for the mutation configs that show a    *)
 (* property is not vacuous. The model is `Off = {}`.                           *)
@@ -87,9 +119,13 @@ CONSTANTS
     AwaitP, AwaitC, \* the effect whose outcome the body awaits, or "none"
     UseReissue,     \* TRUE: a body that sees "e" failed declares "r"
     ReissueUndone,  \* TRUE: a body that sees "e" compensated declares "r", by `reissue=`
-    NoRedo,         \* the effects whose action sets redo_after_undo=False
+    CommitP,        \* the effects P declares with `ctx.commit`, the others with `ctx.maintain`
+    CommitC,        \* the same for C
+    Timed,          \* the effects maintained with `commit_after=` or `commit_at=`
+    Leavers,        \* the cases that may depart or be stopped
+    UpdKeys,        \* the keys whose action declares `update=`
     RaiseUnknown,   \* the cases whose await passes on_unknown="raise"
-    KeepOpen,       \* the cases whose done runs do not ask to end the case
+    NoEnd,          \* the cases whose done runs return without `ctx.end`
     UseStep,        \* TRUE: P has step S
     NonIdem,        \* the effects and undos whose window is empty (NotIdempotent)
     HasUndo,        \* the effects whose action declares an undo
@@ -154,8 +190,24 @@ CONSTANTS
 \* "R1":  the next issue is declared only once the effect is compensated
 \* "R2":  a case that declared the undo of an effect keeps declaring that effect
 \* "R3":  a failed or an unknown effect has no next issue without a reissue
-\* "R4":  an effect whose action sets redo_after_undo=False has no next issue
-\*        without a reissue
+\* "CM":  a committed effect is never orphaned
+\* "CU":  `undoable:` leaves out committed effects
+\* "CA":  the admission of an effect a standing run commits records it in
+\*        `commitments`
+\* "CD":  a commit time is recorded only for an effect a live case owns and
+\*        whose undo has not started
+\* "CV":  a conversion is recorded only while its undo has not started
+\* "CS":  a conversion is recorded only for a standing run that commits the
+\*        effect, not for a held declaration
+\* "KP":  a finished parent keeps the effects its child still declares
+\* "EK":  an effect an ended case keeps frees its key
+\* "ES":  the admission of an effect records the ended effects of its key, and
+\*        a recorded effect never holds the key again
+\* "UP":  an orphan a live case replaces under an `update=` key gets no undo
+\* "UU":  an effect whose undo is in flight or `unknown` is not updated
+\* "UA":  no undo is admitted for an effect while an admitted update replaces it
+\* "KL":  a finished parent keeps what the latest accepted run of its child
+\*        declares, not every effect the child ever declared
 On(n) == n \notin Off
 
 VARIABLES
@@ -170,6 +222,12 @@ VARIABLES
     expired,    \* the effects with a nonempty window whose window has closed
     conf,       \* the confirmed effects, in the order they confirmed
     res,        \* key -> the effect an operator chose, or "none"
+    stopped,    \* the cases that departed or that an operator stopped
+    cmts,       \* table commitments: the committed effects
+    upd,        \* the effects compensated by the confirmation of an update
+    repl,       \* effect -> the effect its admission replaces by an update, or "none"
+    ended,      \* the ended effects the admission of another effect of their key recorded
+    cadm,       \* history: the effects admitted while a standing run commits them
     up,         \* the runtime process is running
     inv,        \* case -> the invocation in flight
     slr,        \* case -> scope -> the run of the Settler verdict in flight, 0 when idle
@@ -185,10 +243,10 @@ VARIABLES
     flips, crashes, losts, ufails, resolves
 
 durable == <<runs, base, sseal, decl>>
-outbox == <<st, natt, expired, conf>>
+outbox == <<st, natt, expired, conf, cmts, upd, repl, ended, cadm>>
 memory == <<inv, slr, fresh>>
 counts == <<flips, crashes, losts, ufails, resolves>>
-vars == <<world, durable, outbox, res, up, memory, applied, sent, dirty, wasValid, bad, counts>>
+vars == <<world, durable, outbox, res, stopped, up, memory, applied, sent, dirty, wasValid, bad, counts>>
 
 Cases == {"P", "C"}
 Vals == {"0", "1"}
@@ -228,8 +286,8 @@ Scopes == {"", "S"}
 \*       does not declare "e"
 \*   oc  the outcome read by the await, "-" when the body awaited nothing
 \*   d   the operator's decision on the awaited effect, "0" when there is
-\*       none and "-" when `ctx.act` did not read it
-\*   ro  the outcome of the reissue that `ctx.act` declared on the decision
+\*       none and "-" when `ctx.maintain` did not read it
+\*   ro  the outcome of the reissue that `ctx.maintain` declared on the decision
 \*       "reissue", "-" when it declared none
 \*   fl  what `ctx.undo()` found in flight, {} when it found nothing or was
 \*       not called
@@ -249,10 +307,10 @@ Decl(c, r) ==
 AwEff(c, r) == IF Awaited(c, r.v) = "e" /\ r.ai = "1" THEN "r" ELSE Awaited(c, r.v)
 \* The operator's decision on an effect. The model has one, for "e".
 Dec(e) == IF e = "e" THEN world["u"] ELSE "0"
-\* `ctx.act` reads the decision when it sees the awaited effect unknown.
+\* `ctx.maintain` reads the decision when it sees the awaited effect unknown.
 Asks(c, r) == AwEff(c, r) # "none" /\ r.oc = "unknown" /\ c \notin RaiseUnknown
 \* The run declares "r" as the reissue of "e": the body passes `reissue=` for
-\* a failed "e" or for a compensated "e", or `ctx.act` applies the operator's
+\* a failed "e" or for a compensated "e", or `ctx.maintain` applies the operator's
 \* decision "reissue".
 Reissues(c, r) ==
     /\ AwEff(c, r) = "e" /\ "r" \in Effects
@@ -288,28 +346,30 @@ UndoNames(c, r) == IF Undoes(c, r) /\ r.ul # <<>> THEN {UndoOf(Head(r.ul))} ELSE
 Fwd(c, r) == (Decl(c, r) \cup (IF Reissues(c, r) THEN {"r"} ELSE {})) \cap Effects
 Names(c, r) == Fwd(c, r) \cup UndoNames(c, r)
 Spawns(c, r) == c = "P" /\ r.v \in KidOn
-Ends(c, r) == Status(c, r) = "done" /\ c \notin KeepOpen
+Ends(c, r) == Status(c, r) = "done" /\ c \notin NoEnd
+\* The declaration of e by case c is a commit.
+IsCommit(c, e) == e \in (IF c = "P" THEN CommitP ELSE CommitC)
 
-\* An effect is compensated when its undo is confirmed. The outcome key and
-\* every relation that asks for `compensated` read the state through `State`.
-Compensated(a) == a \in Effects \cap HasUndo /\ st[UndoOf(a)] = "confirmed"
+\* An effect is compensated when its undo is confirmed, or when the update
+\* that replaced it is. The outcome key and every relation that asks for
+\* `compensated` read the state through `State`.
+Compensated(a) == a \in Effects \cap HasUndo /\ (st[UndoOf(a)] = "confirmed" \/ a \in upd)
 State(a) == IF Compensated(a) THEN "compensated" ELSE st[a]
 Outcome(e) == IF State(e) \in Final \cup {"compensated"} THEN State(e) ELSE "absent"
 
-\* The issue key of "e" for a case: "1" once "e" is compensated, unless the
-\* case itself declared the undo of "e", and unless the action of "e" sets
-\* redo_after_undo=False. `Released` is the rule.
+\* The issue key of "e" for a case: "1" once the engine compensated "e": by
+\* the undo of an orphan or by an update, not by an undo the case itself
+\* declared. `Released` is the rule. A commit reads no issue key.
 Undone(c) == Compensated("e") /\ <<UndoOf("e"), c>> \notin decl
-Released(c) == Undone(c) /\ "e" \notin NoRedo
+Released(c) == Undone(c)
 Issue(c) ==
     IF ~On("AR") \/ {"e", "r"} \ Effects # {} THEN "0"
     ELSE IF \/ Released(c)
-            \/ ~On("R4") /\ Undone(c)
             \/ ~On("R1") /\ "e" \in HasUndo /\ st[UndoOf("e")] = "attempting"
             \/ ~On("R2") /\ Compensated("e")
             \/ ~On("R3") /\ st["e"] \in {"failed", "unknown"}
          THEN "1" ELSE "0"
-TrueIssue(c) == IF {"e", "r"} \subseteq Effects /\ Released(c) THEN "1" ELSE "0"
+TrueIssue(c) == IF {"e", "r"} \subseteq Effects /\ ~IsCommit(c, "e") /\ Released(c) THEN "1" ELSE "0"
 
 ----------------------------------------------------------------------------
 \* The derived relations of MODEL.md.
@@ -357,20 +417,59 @@ LRun(c) == runs[c][Latest(c)]
 \* owning_runs: the runs from the base to the latest.
 OwningRuns(c) == {i \in Kept(c) : Base(c) <= i /\ i <= Latest(c)}
 
-\* cases: P is a root. C exists while its seal or an owning run of P declares it.
-\* A finished case is a root (A4): it exists whatever its parent declares.
-Rooted(c) == c = "P" \/ (Finished(c) /\ On("A4"))
-Live(c) == Rooted(c) \/ \E i \in OwningRuns("P") : Spawns("P", runs["P"][i])
+\* cases: P is a root while it is not stopped. C exists while its seal or an
+\* owning run of P declares it, P exists and C is not stopped. A finished
+\* case is a root (A4): it exists whatever its parent declares, and a stop
+\* does not end it.
+Rooted(c) == (c = "P" /\ c \notin stopped) \/ (Finished(c) /\ On("A4"))
+Live(c) ==
+    \/ Rooted(c)
+    \/ /\ c = "C" /\ c \notin stopped /\ Rooted("P")
+       /\ \E i \in OwningRuns("P") : Spawns("P", runs["P"][i])
 
 \* owned: what the owning runs of a live case declare, held or not.
 Owned(c) == IF Live(c) THEN UNION {Names(c, runs[c][i]) : i \in OwningRuns(c)} ELSE {}
 OwnedAny(e) == \E c \in Cases : e \in Owned(c)
 
+\* committed: the table `commitments` records it.
+Committed(e) == e \in cmts
+Sent(e) == State(e) \in {"attempting", "confirmed", "failed", "unknown"}
+\* Its undo has started, or an admitted update replaces it.
+UndoStarted(e) ==
+    \/ e \in HasUndo /\ (st[UndoOf(e)] # "idle" \/ natt[UndoOf(e)] > 0)
+    \/ \E g \in Effects : repl[g] = e /\ st[g] # "idle"
+\* An owning run of a live case, done or pending, declares e. With `commit`:
+\* declares it with `ctx.commit`.
+OwnDeclared(e, commit) ==
+    \E c \in Cases : /\ Live(c) /\ (commit => IsCommit(c, e))
+                    /\ \E i \in OwningRuns(c) : /\ e \in Names(c, runs[c][i])
+                                                /\ Status(c, runs[c][i]) \in {"done", "pending"}
+
+\* The child still declares e: its latest accepted run names it.
+ChildKeeps(e) == Base("C") # 0 /\ e \in Names("C", runs["C"][Base("C")])
+\* A finished parent whose sealed run declares C keeps what C still declares,
+\* whether or not C is stopped. `ParentKeeps` is the rule. With KL off the
+\* parent keeps every effect a run of C declared: a row of `declared`.
+ParentEnded == Finished("P") /\ Spawns("P", runs["P"][Base("P")])
+ParentKeeps(e) == ParentEnded /\ ChildKeeps(e)
+KeptByParent(e) ==
+    On("KP") /\ ParentEnded /\ (IF On("KL") THEN ChildKeeps(e) ELSE <<e, "C">> \in decl)
+
+\* ended: confirmed or failed, committed or named by a sealed run, and owned
+\* by no live unfinished case. It claims no key. `EndedNow` is a function of
+\* the cases, and a case may declare the effect again. `ended` is stored: the
+\* effects that had ended when another effect of their key was admitted.
+EndedNow(e) ==
+    /\ e \in Effects /\ st[e] \in {"confirmed", "failed"} /\ ~Compensated(e)
+    /\ Committed(e) \/ \E c \in Cases : Finished(c) /\ e \in Names(c, runs[c][Base(c)])
+    /\ ~\E c \in Cases : Live(c) /\ ~Finished(c) /\ e \in Owned(c)
+Ended(e) == EndedNow(e) \/ e \in ended
 \* The key `undoable:` of a case: the confirmed effects with a declared undo
 \* that the case owns, newest confirmed first.
 Rev(q) == [i \in 1..Len(q) |-> q[Len(q) + 1 - i]]
 Undoable(c) ==
-    SelectSeq(Rev(conf), LAMBDA e : e \in HasUndo /\ State(e) = "confirmed" /\ e \in Owned(c))
+    SelectSeq(Rev(conf), LAMBDA e : /\ e \in HasUndo /\ State(e) = "confirmed" /\ e \in Owned(c)
+                                    /\ (On("CU") => ~Committed(e)))
 
 \* What `ctx.undo()` of run r waits for. An effect the case owns that is
 \* `attempting` may confirm. An idle effect that the run names may be
@@ -402,7 +501,7 @@ RolledBack(c) == Latest(c) # 0 /\ ~Finished(c) /\ Changed(c, Latest(c))
 \* parent declares, that run neither failed nor rolled back.
 Settled(c) ==
     \/ Rooted(c)
-    \/ /\ Latest("P") # 0
+    \/ /\ Live(c) /\ Latest("P") # 0
        /\ Status("P", LRun("P")) # "failed"
        /\ ~RolledBack("P")
        /\ Spawns("P", LRun("P"))
@@ -450,13 +549,34 @@ Yields(f, e) ==
     \/ GaveUp(f) /\ Reissued(f) /\ (On("F10") => ReissueOf(e) = f)
     \/ st[f] = "failed" /\ (IF On("FR") THEN Chosen(e) ELSE ~Conflict(e))
     \/ st[f] = "unknown" /\ ~On("FRU") /\ Chosen(e)
-Holds(f) == State(f) \notin {"idle", "compensated"} /\ (On("FK") \/ st[f] # "failed")
+\* An undo of f may write, or may have written.
+UndoInFlight(f) == f \in HasUndo /\ st[UndoOf(f)] \in {"attempting", "unknown"}
+\* An orphan of an `update=` key that a live case replaces with another
+\* version, confirmed, not committed and not kept by a finished parent: the
+\* version updates it in place.
+\* An effect is not updated while an undo of it is in flight or `unknown`.
+Updates(f, e) ==
+    /\ KeyOf(f) \in UpdKeys /\ f \in Effects /\ e \in Effects /\ f # e
+    /\ KeyOf(e) = KeyOf(f) /\ State(f) = "confirmed" /\ ~Committed(f) /\ ~OwnedAny(f)
+    /\ ~KeptByParent(f)
+    /\ On("UU") => ~UndoInFlight(f)
+    /\ \E c \in Cases : Live(c) /\ Latest(c) # 0 /\ e \in Names(c, LRun(c))
+\* An admitted update keeps its replacement, whatever the cases declare after,
+\* until it fails: the outbox row of its admission records it.
+UpdateAdmitted(f) == \E e \in Effects : repl[e] = f /\ st[e] \in {"attempting", "unknown"}
+UpdatedAway(f) == (\E e \in Effects : Updates(f, e)) \/ UpdateAdmitted(f)
+Holds(f) ==
+    /\ State(f) \notin {"idle", "compensated"} /\ (On("FK") \/ st[f] # "failed")
+    /\ ~(On("EK") /\ Ended(f)) /\ ~UpdatedAway(f)
 Blocks(f, e) == f # e /\ KeyOf(f) = KeyOf(e) /\ Holds(f) /\ ~Yields(f, e)
 KeyFree(e) == On("K") => \A f \in All : ~Blocks(f, e)
 
-\* orphaned: in flight or confirmed, and no live case owns it, held
-\* declarations included.
-Orphaned(e) == State(e) \in {"attempting", "confirmed"} /\ ~OwnedAny(e)
+\* orphaned: in flight or confirmed, no live case owns it, held declarations
+\* included, it is not committed, and no finished parent keeps it.
+OrphanedBy(e, Kp(_)) ==
+    /\ State(e) \in {"attempting", "confirmed"} /\ ~OwnedAny(e)
+    /\ ~(On("CM") /\ Committed(e)) /\ ~Kp(e)
+Orphaned(e) == OrphanedBy(e, KeptByParent)
 
 \* Two effects are related when one case declared both. The table, or with C2
 \* off the runs maintenance has kept.
@@ -468,10 +588,16 @@ Later(n, o) == Pos(n) > Pos(o)
 
 \* The undo case of an orphan: confirmed, with a declared undo, and no related
 \* orphan with an undo is in flight or was confirmed later.
-UndoWanted(e) ==
-    /\ State(e) = "confirmed" /\ e \in HasUndo /\ Orphaned(e)
+\* An orphan that a live case replaces under an `update=` key gets no undo.
+HasSuccessor(e) ==
+    /\ KeyOf(e) \in UpdKeys
+    /\ \E c \in Cases : Live(c) /\ \E e2 \in Owned(c) \cap Effects : e2 # e /\ KeyOf(e2) = KeyOf(e)
+Replacing(e) == On("UP") /\ HasSuccessor(e)
+UndoWantedBy(e, Kp(_)) ==
+    /\ State(e) = "confirmed" /\ e \in HasUndo /\ OrphanedBy(e, Kp) /\ ~Replacing(e)
     /\ \A n \in Effects \ {e} :
-        (n \in HasUndo /\ Orphaned(n) /\ Related(n, e)) => (State(n) = "confirmed" /\ ~Later(n, e))
+        (n \in HasUndo /\ OrphanedBy(n, Kp) /\ Related(n, e)) => (State(n) = "confirmed" /\ ~Later(n, e))
+UndoWanted(e) == UndoWantedBy(e, KeptByParent)
 
 \* Every case that asked for the effect, itself or through a child (C3). The
 \* child rows of the table, or with C3V off the runs maintenance has kept.
@@ -528,7 +654,9 @@ AskedUndo(e) ==
 \* that may be undone, or while the owners of its target ask for it. An
 \* effect that is not idle is never admissible (F9).
 Wanted(a) ==
-    IF a \in Undos THEN UndoAdmissible(Target(a)) \/ AskedUndo(Target(a))
+    IF a \in Undos
+    THEN /\ UndoAdmissible(Target(a)) \/ AskedUndo(Target(a))
+         /\ On("UA") => ~UpdateAdmitted(Target(a))
     ELSE (On("H") => ValidDecl(a)) /\ ~Conflict(a)
 Ready(a) == st[a] = "idle" \/ (~On("F9") /\ GaveUp(a) /\ Reissued(a))
 Admissible(a) == Ready(a) /\ Wanted(a) /\ KeyFree(a)
@@ -550,6 +678,19 @@ Offered(c, s) == IF s = "" THEN Acceptable(c) ELSE SealableStep(c)
 \* stale_runs: the kept runs that are not owning runs. The run a scope
 \* acceptance names is kept: the seal's output is read from it (M2).
 Stale(c, i) == i \in Kept(c) \ OwningRuns(c) /\ (On("M2") => ~(c = "P" /\ i = sseal))
+
+\* What the runtime may record in `commitments`: a commit time that passed,
+\* and a conversion.
+TimeDue(e) ==
+    /\ e \in Timed /\ e \notin cmts /\ State(e) \in {"attempting", "confirmed"}
+    /\ IF On("CD") THEN OwnDeclared(e, FALSE) /\ ~UndoStarted(e)
+       ELSE \E c \in Cases : \E i \in Kept(c) :
+               e \in Names(c, runs[c][i]) /\ Status(c, runs[c][i]) \in {"done", "pending"}
+Convertible(e) ==
+    /\ e \notin cmts /\ Sent(e)
+    /\ IF On("CS") THEN \E c \in Cases : Admits(c) /\ e \in Names(c, LRun(c)) /\ IsCommit(c, e)
+       ELSE OwnDeclared(e, TRUE)
+    /\ On("CV") => ~UndoStarted(e)
 
 ----------------------------------------------------------------------------
 \* What the properties mean, written from the base facts.
@@ -577,9 +718,6 @@ NamedNow(c, a) ==
          /\ Status(c, runs[c][Top(c)]) # "failed"
          /\ a \in Names(c, runs[c][Top(c)])
 TrulyWanted(e) == \E c \in Cases : NamedNow(c, e)
-\* The run `NamedNow` reads, and whether it names the effect as a reissue.
-NowRun(c) == IF Finished(c) THEN runs[c][Base(c)] ELSE runs[c][Top(c)]
-ChosenRedo(a) == \E c \in Cases : NamedNow(c, a) /\ Reissues(c, NowRun(c))
 \* The cases whose newest run asks for the undo of e, in that sense.
 Askings(e) == {c \in Cases : NamedNow(c, UndoOf(e))}
 \* Every asker of e that still exists is decided, except a case that asks for
@@ -601,15 +739,18 @@ OutOfOrder(e) ==
 \* is between two attempts and still valid and unconflicted, another effect
 \* of its key is `unknown` and no operator chose this one as its reissue, or
 \* another effect of its key is `failed` and this one is neither its reissue
-\* nor the version an operator's resolution names, or it is the next issue of
-\* a compensated effect whose action sets redo_after_undo=False and no
-\* standing run names it by `reissue=`.
+\* nor the version an operator's resolution names. For an undo, also: its
+\* target is committed, a finished parent keeps its target and no case asks,
+\* or its target is an orphan a live case replaces under an `update=` key.
 Breaks(a) ==
     IF a \in Undos
     THEN (IF UndoQuiet(Target(a)) THEN {} ELSE {"undoUndecided"})
          \cup (IF OutOfOrder(Target(a)) THEN {"undoOrder"} ELSE {})
          \cup (IF \E c \in Cases : Target(a) \in Owned(c) /\ c \notin Askings(Target(a))
                THEN {"undoUnasked"} ELSE {})
+         \cup (IF Committed(Target(a)) THEN {"undoCommitted"} ELSE {})
+         \cup (IF ParentKeeps(Target(a)) /\ Askings(Target(a)) = {} THEN {"undoKept"} ELSE {})
+         \cup (IF ~OwnedAny(Target(a)) /\ HasSuccessor(Target(a)) THEN {"undoReplaced"} ELSE {})
     ELSE (IF TrulyWanted(a) THEN {} ELSE {"heldAdmission"})
          \cup (IF res[KeyOf(a)] # a /\ ContendedBy(a, TRUE) THEN {"contested"} ELSE {})
          \cup (IF \E g \in Effects \ {a} :
@@ -621,12 +762,9 @@ Breaks(a) ==
                     /\ ~(ReissueOf(a) = f /\ world["u"] = "reissue")
                THEN {"unchosen"} ELSE {})
          \cup (IF \E f \in Effects \ {a} :
-                    /\ KeyOf(f) = KeyOf(a) /\ st[f] = "failed"
+                    /\ KeyOf(f) = KeyOf(a) /\ st[f] = "failed" /\ ~Ended(f)
                     /\ ReissueOf(a) # f /\ res[KeyOf(a)] # a
                THEN {"failedKey"} ELSE {})
-         \cup (IF /\ ReissueOf(a) \in NoRedo /\ Compensated(ReissueOf(a))
-                  /\ ~ChosenRedo(a)
-               THEN {"redone"} ELSE {})
 
 ----------------------------------------------------------------------------
 Init ==
@@ -640,6 +778,7 @@ Init ==
     /\ expired = {}
     /\ conf = <<>>
     /\ res = [k \in Keys |-> "none"]
+    /\ stopped = {} /\ cmts = {} /\ upd = {} /\ repl = [e \in Effects |-> "none"] /\ ended = {} /\ cadm = {}
     /\ up = TRUE
     /\ inv = [c \in Cases |-> IdleInv]
     /\ slr = [c \in Cases |-> [s \in Scopes |-> 0]]
@@ -662,7 +801,7 @@ Flip(k) ==
     /\ flips < MaxFlips
     /\ world' = [world EXCEPT ![k] = Other(world[k])]
     /\ flips' = flips + 1
-    /\ UNCHANGED <<durable, outbox, res, up, memory, applied, sent, dirty, bad,
+    /\ UNCHANGED <<durable, outbox, res, stopped, up, memory, applied, sent, dirty, bad,
                    crashes, losts, ufails, resolves>>
     /\ Hist
 
@@ -673,7 +812,7 @@ Flip(k) ==
 Expire(e) ==
     /\ InWindow(e) /\ st[e] = "attempting" /\ e \notin fresh
     /\ expired' = expired \cup {e}
-    /\ UNCHANGED <<world, durable, st, natt, conf, res, up, memory, applied, sent,
+    /\ UNCHANGED <<world, durable, st, natt, conf, cmts, upd, repl, ended, cadm, res, stopped, up, memory, applied, sent,
                    dirty, bad, counts>>
     /\ Hist
 
@@ -685,7 +824,7 @@ Decide(ch) ==
     /\ "e" \in Effects /\ st["e"] = "unknown"
     /\ ch = "reissue" => "r" \in Effects
     /\ world' = [world EXCEPT !["u"] = ch]
-    /\ UNCHANGED <<durable, outbox, res, up, memory, applied, sent, dirty, bad, counts>>
+    /\ UNCHANGED <<durable, outbox, res, stopped, up, memory, applied, sent, dirty, bad, counts>>
     /\ Hist
 
 \* An operator resolves a conflict on a key.
@@ -694,8 +833,39 @@ Resolve(k, e) ==
     /\ KeyOf(e) = k /\ res[k] = "none"
     /\ res' = [res EXCEPT ![k] = e]
     /\ resolves' = resolves + 1
-    /\ UNCHANGED <<world, durable, outbox, up, memory, applied, sent, dirty, bad,
+    /\ UNCHANGED <<world, durable, outbox, stopped, up, memory, applied, sent, dirty, bad,
                    flips, crashes, losts, ufails>>
+    /\ Hist
+
+\* A case departs (its row left and its grace passed) or an operator stops
+\* it. A finished case is left as it is by either: `cases` keeps it.
+Stop(c) ==
+    /\ c \in Leavers /\ c \notin stopped
+    /\ stopped' = stopped \cup {c}
+    /\ UNCHANGED <<world, durable, outbox, res, up, memory, applied, sent, dirty, bad, counts>>
+    /\ Hist
+
+\* The commit time of a maintained effect passes, and the runtime records it
+\* in `commitments`: for an effect that an owning run of a live case, done or
+\* pending, declares, and whose undo has not started. With CD off: for an
+\* effect that any kept done or pending run declares.
+CommitDue(e) ==
+    /\ up /\ TimeDue(e)
+    /\ cmts' = cmts \cup {e}
+    /\ UNCHANGED <<world, durable, st, natt, expired, conf, upd, repl, ended, cadm, res, stopped, up, memory, applied,
+                   sent, dirty, bad, counts>>
+    /\ Hist
+
+\* A conversion: an effect already past the gate that the latest run of a
+\* case that stands declares with `ctx.commit`. The runtime records it, with
+\* CV only while the undo of the effect has not started. With CS off: an
+\* effect that any owning run of a live case commits.
+Convert(e) ==
+    /\ up /\ Convertible(e)
+    /\ cmts' = cmts \cup {e}
+    /\ bad' = bad \cup (IF \E c \in Cases : NamedNow(c, e) /\ IsCommit(c, e) THEN {} ELSE {"heldCommit"})
+    /\ UNCHANGED <<world, durable, st, natt, expired, conf, upd, repl, ended, cadm, res, stopped, up, memory, applied,
+                   sent, dirty, counts>>
     /\ Hist
 
 \* The process dies. What it held in memory is gone. An attempt it had
@@ -708,7 +878,7 @@ Crash ==
     /\ slr' = [c \in Cases |-> [s \in Scopes |-> 0]]
     /\ dirty' = dirty \cup fresh
     /\ fresh' = {}
-    /\ UNCHANGED <<world, durable, outbox, res, applied, sent, bad, flips, losts, ufails, resolves>>
+    /\ UNCHANGED <<world, durable, outbox, res, stopped, applied, sent, bad, flips, losts, ufails, resolves>>
     /\ Hist
 
 \* A new process starts. Recovery is the loops themselves: every loop reads
@@ -716,7 +886,7 @@ Crash ==
 Start ==
     /\ ~up
     /\ up' = TRUE
-    /\ UNCHANGED <<world, durable, outbox, res, memory, applied, sent, dirty, bad, counts>>
+    /\ UNCHANGED <<world, durable, outbox, res, stopped, memory, applied, sent, dirty, bad, counts>>
     /\ Hist
 
 ----------------------------------------------------------------------------
@@ -731,7 +901,7 @@ Begin(c) ==
        \E ss \in {IF ~HasStep(c) THEN "none" ELSE IF SSealRun # 0 THEN SSealOut ELSE "absent"} :
        \E r0 \in {[IdleInv EXCEPT !.st = "run", !.v = v, !.ss = ss,
                                    !.y = IF ss = "absent" THEN world["y"] ELSE "none",
-                                   !.ai = IF "e" \in BodyEff(c, v) THEN Issue(c) ELSE "-"]} :
+                                   !.ai = IF "e" \in BodyEff(c, v) /\ ~IsCommit(c, "e") THEN Issue(c) ELSE "-"]} :
        \E r1 \in {[r0 EXCEPT !.oc = IF AwEff(c, r0) = "none" THEN "-" ELSE Outcome(AwEff(c, r0))]} :
        \E r2 \in {[r1 EXCEPT !.d = IF Asks(c, r1) THEN Dec(AwEff(c, r1)) ELSE "-"]} :
        \E r3 \in {[r2 EXCEPT !.ro = IF Asks(c, r2) /\ Reissues(c, r2) THEN Outcome("r") ELSE "-"]} :
@@ -740,7 +910,7 @@ Begin(c) ==
            inv' = [inv EXCEPT ![c] =
                       [r4 EXCEPT !.ul = ul,
                                  !.uo = IF ul = <<>> THEN "-" ELSE Outcome(UndoOf(Head(ul)))]]
-    /\ UNCHANGED <<world, durable, outbox, res, up, slr, fresh, applied, sent, dirty,
+    /\ UNCHANGED <<world, durable, outbox, res, stopped, up, slr, fresh, applied, sent, dirty,
                    bad, counts>>
     /\ Hist
 
@@ -761,7 +931,7 @@ Record(c) ==
            /\ base' = IF ~On("A2") /\ ~Finished(c) /\ Status(c, r) = "done"
                        THEN [base EXCEPT ![c] = Len(runs[c]) + 1] ELSE base
     /\ inv' = [inv EXCEPT ![c] = IdleInv]
-    /\ UNCHANGED <<world, sseal, outbox, res, up, slr, fresh, applied, sent, dirty, bad, counts>>
+    /\ UNCHANGED <<world, sseal, outbox, res, stopped, up, slr, fresh, applied, sent, dirty, bad, counts>>
     /\ Hist
 
 ----------------------------------------------------------------------------
@@ -774,7 +944,7 @@ Check(c, s) ==
     /\ On("B2") => \A s2 \in Scopes : slr[c][s2] = 0
     /\ Offered(c, s)
     /\ slr' = [slr EXCEPT ![c][s] = Latest(c)]
-    /\ UNCHANGED <<world, durable, outbox, res, up, inv, fresh, applied, sent, dirty,
+    /\ UNCHANGED <<world, durable, outbox, res, stopped, up, inv, fresh, applied, sent, dirty,
                    bad, counts>>
     /\ Hist
 
@@ -785,7 +955,7 @@ Write(c, s) ==
     /\ base' = IF s = "" THEN [base EXCEPT ![c] = slr[c][s]] ELSE base
     /\ sseal' = IF s = "S" THEN slr[c][s] ELSE sseal
     /\ slr' = [slr EXCEPT ![c][s] = 0]
-    /\ UNCHANGED <<world, runs, decl, outbox, res, up, inv, fresh, applied, sent, dirty,
+    /\ UNCHANGED <<world, runs, decl, outbox, res, stopped, up, inv, fresh, applied, sent, dirty,
                    bad, counts>>
     /\ Hist
 
@@ -793,7 +963,7 @@ Write(c, s) ==
 Maintain(c, i) ==
     /\ up /\ Stale(c, i)
     /\ runs' = [runs EXCEPT ![c][i].gone = TRUE]
-    /\ UNCHANGED <<world, base, sseal, decl, outbox, res, up, memory, applied, sent,
+    /\ UNCHANGED <<world, base, sseal, decl, outbox, res, stopped, up, memory, applied, sent,
                    dirty, bad, counts>>
     /\ Hist
 
@@ -811,6 +981,18 @@ Attempt(a) ==
           /\ st' = [st EXCEPT ![a] = "attempting"]
           /\ natt' = [natt EXCEPT ![a] = Count(@)]
           /\ fresh' = fresh \cup {a}
+          \* The admission records a commit, and the effect an update replaces.
+          /\ LET commit == /\ a \in Effects /\ st[a] = "idle"
+                           /\ \E c \in Cases : Admits(c) /\ a \in Names(c, LRun(c)) /\ IsCommit(c, a)
+             IN  /\ cmts' = IF On("CA") /\ commit THEN cmts \cup {a} ELSE cmts
+                 /\ cadm' = IF commit THEN cadm \cup {a} ELSE cadm
+          /\ repl' = IF a \in Effects /\ \E f \in Effects : Updates(f, a)
+                     THEN [repl EXCEPT ![a] = CHOOSE f \in Effects : Updates(f, a)]
+                     ELSE [repl EXCEPT ![a] = "none"]
+          \* The admission records the ended effects of its key.
+          /\ ended' = IF On("ES") /\ a \in Effects
+                      THEN ended \cup {f \in Effects \ {a} : KeyOf(f) = KeyOf(a) /\ EndedNow(f)}
+                      ELSE ended
           /\ bad' = bad \cup Breaks(a)
                         \cup (IF Wanted(a) /\ KeyFree(a) THEN {} ELSE {"staleRetry"})
        \/ /\ Uncertain(a)
@@ -819,10 +1001,11 @@ Attempt(a) ==
                   /\ natt' = [natt EXCEPT ![a] = Count(@)]
                   /\ bad' = IF a \in dirty \/ (Wanted(a) /\ KeyFree(a)) THEN bad
                             ELSE bad \cup {"staleResume"}
-                  /\ UNCHANGED st
+                  /\ UNCHANGED <<st, repl, ended, cmts, cadm>>
              ELSE /\ st' = [st EXCEPT ![a] = "unknown"]
-                  /\ UNCHANGED <<natt, fresh, bad>>
-    /\ UNCHANGED <<world, durable, expired, conf, res, up, inv, slr, applied, sent, dirty, counts>>
+                  /\ UNCHANGED <<natt, fresh, bad, repl, ended, cmts, cadm>>
+    /\ UNCHANGED <<world, durable, expired, conf, upd, res, stopped, up, inv, slr, applied, sent, dirty,
+                   counts>>
     /\ Hist
 
 \* Send: the request reaches the target and its answer is recorded, or is
@@ -851,6 +1034,8 @@ Send(a) ==
        IN  \/ /\ applied' = IF dedup THEN applied ELSE [applied EXCEPT ![a] = Bump(@)]
               /\ st' = [st EXCEPT ![a] = "confirmed"]
               /\ conf' = IF a \in Undos THEN conf ELSE Append(conf, a)
+              \* The confirmation of an update compensates the effect it replaced.
+              /\ upd' = IF a \in Effects /\ repl[a] # "none" THEN upd \cup {repl[a]} ELSE upd
               /\ UNCHANGED <<dirty, losts, ufails, bad>>
            \/ /\ refused
               /\ IF ~left THEN st' = [st EXCEPT ![a] = end] /\ UNCHANGED bad
@@ -860,15 +1045,15 @@ Send(a) ==
                  ELSE IF RuleOn(a, "F6", "UF6")
                  THEN st' = [st EXCEPT ![a] = "idle"] /\ UNCHANGED bad
                  ELSE UNCHANGED <<st, bad>>
-              /\ UNCHANGED <<applied, conf, dirty, losts>>
+              /\ UNCHANGED <<applied, conf, upd, dirty, losts>>
            \/ /\ refused
               /\ st' = [st EXCEPT ![a] = end]
-              /\ UNCHANGED <<applied, conf, dirty, losts, bad>>
+              /\ UNCHANGED <<applied, conf, upd, dirty, losts, bad>>
            \/ /\ losts < MaxLost
               /\ losts' = losts + 1
               /\ dirty' = dirty \cup {a}
               /\ applied' \in IF dedup THEN {applied} ELSE {applied, [applied EXCEPT ![a] = Bump(@)]}
-              /\ UNCHANGED <<st, conf, ufails, bad>>
+              /\ UNCHANGED <<st, conf, upd, ufails, bad>>
            \/ /\ losts < MaxLost
               /\ losts' = losts + 1
               /\ applied' \in IF dedup THEN {applied} ELSE {applied, [applied EXCEPT ![a] = Bump(@)]}
@@ -880,9 +1065,9 @@ Send(a) ==
                       /\ IF left THEN UNCHANGED <<st, bad>>
                          ELSE IF On("UC") THEN st' = [st EXCEPT ![a] = "unknown"] /\ UNCHANGED bad
                          ELSE UNCHANGED st /\ bad' = bad \cup {"uncounted"}
-              /\ UNCHANGED <<conf, ufails>>
+              /\ UNCHANGED <<conf, upd, ufails>>
     /\ expired' = IF st'[a] = "idle" THEN expired \ {a} ELSE expired
-    /\ UNCHANGED <<world, durable, natt, res, up, inv, slr, flips, crashes, resolves>>
+    /\ UNCHANGED <<world, durable, natt, cmts, repl, ended, cadm, res, stopped, up, inv, slr, flips, crashes, resolves>>
     /\ Hist
 
 ----
@@ -895,6 +1080,8 @@ Next ==
     \/ \E a \in All : Expire(a) \/ GateStep(a)
     \/ \E e \in Effects : Resolve(KeyOf(e), e)
     \/ (\E ch \in Choices : Decide(ch)) \/ Crash \/ Start
+    \/ \E c \in Cases : Stop(c)
+    \/ \E e \in Effects : CommitDue(e) \/ Convert(e)
     \/ \E c \in Cases : InvokerStep(c) \/ SettlerStep(c) \/ (\E i \in 1..Len(runs[c]) : Maintain(c, i))
 
 Spec == Init /\ [][Next]_vars
@@ -905,6 +1092,7 @@ Fair ==
     /\ WF_vars(Start)
     /\ \A c \in Cases : WF_vars(Begin(c)) /\ WF_vars(Record(c)) /\ WF_vars(SettlerStep(c))
     /\ \A a \in All : WF_vars(GateStep(a))
+    /\ \A e \in Effects : WF_vars(Convert(e))
 LiveSpec == Spec /\ Fair
 
 ----------------------------------------------------------------------------
@@ -915,7 +1103,8 @@ TypeOK ==
     /\ \A c \in Cases : Len(runs[c]) <= MaxRuns /\ base[c] \in 0..Len(runs[c])
     /\ sseal \in 0..Len(runs["P"])
     /\ st \in [All -> States] /\ natt \in [All -> 0..MaxAttempts]
-    /\ fresh \subseteq All /\ up \in BOOLEAN
+    /\ fresh \subseteq All /\ up \in BOOLEAN /\ repl \in [Effects -> Effects \cup {"none"}]
+    /\ stopped \subseteq Leavers /\ cmts \subseteq Effects /\ upd \subseteq Effects /\ ended \subseteq Effects
 
 \* S1. A seal never changes: a finished case stays finished with the same
 \* sealed run, that run is kept with its content, and the seal of S keeps its
@@ -974,7 +1163,7 @@ WithdrawalDecided ==
 
 \* O3. A child that no longer exists was dropped by a valid run of its parent.
 ChildDropDecided ==
-    (<<"C", "P">> \in decl /\ ~Live("C")) =>
+    (<<"C", "P">> \in decl /\ ~Live("C") /\ stopped = {}) =>
         \E j \in Vis("P") : /\ j \in wasValid["P"]
                             /\ \A i \in Vis("P") : i >= j => ~Spawns("P", runs["P"][i])
 
@@ -1007,16 +1196,19 @@ Replaced(f) == st[f] = "unknown" /\ \E e \in Effects : ReissueOf(e) = f /\ st[e]
 \* G4. The key is a lock: one effect of a key holds it at a time. An effect
 \* between two attempts does not hold it, and no effect takes the key while
 \* such an effect of its key is still valid and unconflicted.
+\* Business keys are claimed among live cases: an effect an ended case keeps,
+\* and an orphan being updated in place, hold no key.
 KeyExclusive ==
     \A k \in Keys :
-        Cardinality({e \in Effects : /\ KeyOf(e) = k /\ ~Replaced(e)
+        Cardinality({e \in Effects : /\ KeyOf(e) = k /\ ~Replaced(e) /\ ~Ended(e) /\ ~UpdatedAway(e)
                                      /\ State(e) \in {"attempting", "confirmed", "unknown"}}) <= 1
 RetryKeepsKey == "tookKey" \notin bad
 
-\* G5. Of the effects of one key, at most one is written and not compensated.
+\* G5. Of the effects of one key, at most one is written, not compensated, not
+\* kept by an ended case and not being updated in place.
 OneWritePerKey ==
     \A k \in Keys :
-        Cardinality({e \in Effects : /\ KeyOf(e) = k /\ ~Replaced(e)
+        Cardinality({e \in Effects : /\ KeyOf(e) = k /\ ~Replaced(e) /\ ~Ended(e) /\ ~UpdatedAway(e)
                                      /\ applied[e] > 0 /\ ~Compensated(e)}) <= 1
 
 \* G6. The recorded outcome is true. A compensated effect has a `confirmed` row.
@@ -1074,11 +1266,35 @@ UndoNewestFirst == "undoOrder" \notin bad
 
 \* U2. Only a confirmed effect is undone: an undo leaves idle only for a
 \* target the outbox has `confirmed`, and that row never changes (G7). The
-\* target is compensated exactly when the undo is confirmed, by definition,
-\* and the undo then wrote.
+\* target is compensated exactly when the undo or the update that replaced it
+\* is confirmed, by definition, and then wrote.
 UndoOnlyConfirmed ==
     /\ \A u \in Undos : (st[u] # "idle" \/ natt[u] > 0) => st[Target(u)] = "confirmed"
-    /\ \A e \in Effects : Compensated(e) => st[e] = "confirmed" /\ applied[UndoOf(e)] >= 1
+    /\ \A e \in Effects : Compensated(e) => st[e] = "confirmed" /\ (applied[UndoOf(e)] >= 1 \/ e \in upd)
+
+\* U5. An effect is taken back once: never both undone and updated.
+TakenBackOnce == \A e \in upd : applied[UndoOf(e)] = 0
+
+\* U6. An orphan that a live case replaces under an `update=` key is updated,
+\* not undone: no undo request starts for it.
+ReplacedNotUndone == "undoReplaced" \notin bad
+
+\* C1. A committed effect, and an effect admitted while a standing run commits
+\* it, is never compensated, and no undo request starts for an effect while
+\* it is committed.
+CommittedKept ==
+    /\ \A e \in cmts \cup cadm : ~Compensated(e)
+    /\ "undoCommitted" \notin bad
+
+\* C3. A commitment is a binding write: a conversion is recorded only while
+\* the newest run of a live settled case commits the effect, is current and
+\* did not fail.
+NoHeldCommit == "heldCommit" \notin bad
+
+\* C2. A finished parent keeps what its child declared: no undo request starts
+\* for an effect a run of a child declared, once the parent's sealed run
+\* declares that child, unless the child asks for the undo itself.
+ChildOfEndedKept == "undoKept" \notin bad
 
 \* U3. `ctx.undo()` leaves nothing in flight. A case that an accepted run
 \* ended or decided by returning from `ctx.undo()` owns no effect that is idle
@@ -1090,27 +1306,23 @@ SagaLeavesNothing ==
             \A e \in Owned(c) \cap Effects :
                 /\ st[e] \in Final
                 /\ st[e] = "unknown" => Dec(e) # "0"
-                /\ e \in HasUndo => State(e) # "confirmed"
+                /\ e \in HasUndo /\ ~Committed(e) => State(e) # "confirmed"
 
 \* U4. The next issue is declared in place of an effect only by a run that
 \* read the effect compensated, so a run recorded after the undo confirmed,
-\* only for a case that did not declare that undo, and only for an effect
-\* whose action redoes after an undo.
+\* only for a case that did not declare that undo, and only by a run that
+\* maintains the effect: a commit is never redone.
 IssueAfterUndo ==
     \A c \in Cases : \A i \in Kept(c) :
         runs[c][i].ai = "1" =>
-            Compensated("e") /\ <<UndoOf("e"), c>> \notin decl /\ "e" \notin NoRedo
-
-\* U4. No `attempting` row is written for the next issue of a compensated
-\* effect whose action sets redo_after_undo=False, unless the newest run of a
-\* live settled case names it by `reissue=`, is current and did not fail.
-RedoIsChosen == "redone" \notin bad
+            Compensated("e") /\ <<UndoOf("e"), c>> \notin decl /\ ~IsCommit(c, "e")
 
 \* M1. Maintenance is invisible: deleting a stale run changes no derived relation.
 Derived ==
     <<[c \in Cases |-> <<Live(c), Settled(c), Stands(c), Decided(c), Owned(c), RolledBack(c), Due(c),
                          Acceptable(c), SealableStep(c), Latest(c), Base(c), Finished(c)>>],
-      [e \in Effects |-> <<Orphaned(e), UndoAdmissible(e), ValidDecl(e)>>],
+      [e \in Effects |-> <<Orphaned(e), UndoAdmissible(e), ValidDecl(e), Committed(e), Ended(e),
+                            UpdatedAway(e), KeptByParent(e), TimeDue(e), Convertible(e)>>],
       [a \in All |-> Admissible(a)],
       <<SSealRun, SSealOut>>>>
 GoneSet == {<<c, i>> \in Cases \X (1..MaxRuns) : i <= Len(runs[c]) /\ runs[c][i].gone}
@@ -1125,7 +1337,7 @@ Entitled(e) ==
     /\ \E c \in Cases : Stands(c) /\ e \in Names(c, LRun(c))
     /\ ~Conflict(e) /\ st[e] = "idle"
     /\ \A f \in Effects \ {e} : KeyOf(f) = KeyOf(e) =>
-          \/ State(f) \in {"idle", "compensated"}
+          \/ State(f) \in {"idle", "compensated"} \/ Ended(f) \/ UpdatedAway(f)
           \/ st[f] \in {"failed", "unknown"} /\ ReissueOf(e) = f
           \/ st[f] = "failed" /\ res[KeyOf(e)] = e
 
@@ -1166,7 +1378,7 @@ EntitledIsAdmitted == \A e \in Effects : <>[]~Entitled(e)
 \* its undo ended `failed` or `unknown`.
 OrphanIsUndone ==
     \A e \in Effects \cap HasUndo :
-        <>[]~(UndoWanted(e) /\ Quiet(e) /\ st[UndoOf(e)] \notin {"failed", "unknown"})
+        <>[]~(UndoWantedBy(e, ParentKeeps) /\ Quiet(e) /\ st[UndoOf(e)] \notin {"failed", "unknown"})
 
 \* L7. An undo that the owners of its target ask for reaches a final state:
 \* every case that owns the target stands on a run that names the undo, every
@@ -1189,10 +1401,10 @@ UndoWaitEnds ==
         <>[]~(/\ Stands(c) /\ Undoes(c, LRun(c)) /\ LRun(c).fl # {}
               /\ \A e \in LRun(c).fl : st[e] = "attempting" \/ Entitled(e))
 
-\* L9. A declaration of a compensated effect whose action redoes after an
-\* undo gets the next issue: a case that did not declare the undo does not
-\* stay on a run that names the compensated effect. With L5 the next issue is
-\* then attempted. `TrueIssue` is "0" for an effect in NoRedo.
+\* L9. A maintained declaration of an effect the engine compensated gets the
+\* next issue: a case that did not declare the undo does not stay on a run
+\* that names the compensated effect. With L5 the next issue is then
+\* attempted. `TrueIssue` is "0" for a commit.
 UndoneIsReissued ==
     \A c \in Cases :
         <>[]~(/\ Live(c) /\ ~Finished(c) /\ RunsLeft(c) /\ Top(c) # 0
@@ -1306,10 +1518,10 @@ W_DecidedDone ==
 W_DecidedAbandon ==
     \A c \in Cases : ~(Latest(c) # 0 /\ ~RolledBack(c) /\ LRun(c).oc = "unknown"
                         /\ LRun(c).d = "abandon" /\ Status(c, LRun(c)) = "failed")
-\* `ctx.act` declared the reissue on the decision and waits for its outcome.
+\* `ctx.maintain` declared the reissue on the decision and waits for its outcome.
 W_ReissueAwaited ==
     \A c \in Cases : ~(Stands(c) /\ LRun(c).d = "reissue" /\ LRun(c).ro = "absent")
-\* A case finished by a run whose `ctx.act` returned the reissue's result.
+\* A case finished by a run whose `ctx.maintain` returned the reissue's result.
 W_ReissueReturned ==
     \A c \in Cases : ~((Finished(c) \/ Decided(c)) /\ LRun(c).d = "reissue" /\ LRun(c).ro = "confirmed")
 \* The reissue ended `unknown`, and the run waits again.
@@ -1364,25 +1576,41 @@ W_OwnUndoKeeps ==
                         /\ Current(c, runs[c][Top(c)]))
 \* A second issue that is compensated in its turn.
 W_IssueUndone == ~("r" \in Effects /\ Compensated("r"))
-\* redo_after_undo=False. Recall, lift, recall again: the runtime has nothing
-\* left to do, the case is decided on a run that declares the compensated
-\* effect again, and no request was made for the next issue.
-W_NotRedone ==
-    \A c \in Cases : ~(/\ "e" \in NoRedo /\ Stable /\ Decided(c) /\ "e" \in Names(c, LRun(c))
-                        /\ Undone(c) /\ natt["r"] = 0)
-\* The await of the compensated effect raised `EffectUndoneError` in a case
-\* that did not declare the undo, and the run failed on it.
-W_UndoneRaised ==
-    \A c \in Cases : ~(/\ "e" \in NoRedo /\ Latest(c) # 0 /\ ~RolledBack(c) /\ Undone(c)
-                        /\ LRun(c).ai = "0" /\ LRun(c).oc = "compensated"
-                        /\ Status(c, LRun(c)) = "failed" /\ natt["r"] = 0)
-\* The body passed the `EffectUndoneError` as `reissue=`: the case stands on a
-\* run that read the effect compensated and declared the next issue.
-W_UndoneReissued ==
-    \A c \in Cases : ~(/\ "e" \in NoRedo /\ Stands(c) /\ Undone(c) /\ LRun(c).ai = "0"
-                        /\ LRun(c).oc = "compensated" /\ "r" \in Names(c, LRun(c)))
-\* The next issue that a body asked for by `reissue=` is confirmed.
-W_RedoChosen ==
-    \A c \in Cases : ~(/\ "e" \in NoRedo /\ Decided(c) /\ Undone(c) /\ LRun(c).ai = "0"
-                        /\ LRun(c).oc = "compensated" /\ st["r"] = "confirmed")
+\* Maintain, commit and end.
+\* An effect is committed.
+W_Committed == \A e \in Effects : ~Committed(e)
+\* A commit time is recorded.
+W_TimedCommitted == cmts = {}
+\* A stopped case: what it maintained is compensated, and what it committed
+\* is confirmed.
+W_StopUndoes == ~(stopped # {} /\ \E e \in Effects : Compensated(e))
+W_StopKeepsCommit == ~(stopped # {} /\ \E e \in Effects : Committed(e) /\ st[e] = "confirmed")
+\* An effect an ended case keeps frees its key, and another effect of the key
+\* is confirmed.
+W_EndedFreed ==
+    ~\E e, f \in Effects : e # f /\ KeyOf(e) = KeyOf(f) /\ Ended(f) /\ st[e] = "confirmed"
+\* An ended effect that a live unfinished case owns again while another
+\* effect of its key holds the key.
+W_EndedReclaimed ==
+    ~\E e \in ended : \E f \in Effects \ {e} :
+        /\ KeyOf(f) = KeyOf(e) /\ st[f] \in {"attempting", "confirmed"}
+        /\ \E c \in Cases : Live(c) /\ ~Finished(c) /\ e \in Owned(c)
+\* An update waits for an undo of the effect it would replace.
+W_UpdateWaitsUndo ==
+    ~\E f, e \in Effects : /\ f # e /\ KeyOf(f) = KeyOf(e) /\ KeyOf(f) \in UpdKeys /\ UndoInFlight(f)
+                            /\ st[e] = "idle" /\ ValidDecl(e)
+\* A conversion is recorded.
+W_Converted == [][\A e \in Effects : ~(Sent(e) /\ e \notin cmts /\ e \in cmts' /\ st' = st)]_vars
+\* An orphan is updated in place.
+W_Updated == upd = {}
+\* The redo of an effect an update compensated is confirmed.
+W_UpdatedRedone == ~("e" \in upd /\ st["r"] = "confirmed")
+\* A finished parent keeps an effect its child no longer declares.
+W_ParentKeeps ==
+    ~\E e \in Effects : ParentKeeps(e) /\ ~OwnedAny(e) /\ State(e) = "confirmed"
+\* An effect the child of a finished parent withdrew is undone.
+W_KeptWithdrawn ==
+    ~\E e \in Effects \cap HasUndo :
+        /\ ParentEnded /\ "C" \notin stopped /\ <<e, "C">> \in decl /\ Compensated(e)
+        /\ applied[UndoOf(e)] > 0
 =============================================================================

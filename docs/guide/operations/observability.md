@@ -4,7 +4,7 @@ This page shows how to see what the engine is doing: the operator views you can 
 
 ## The engine's reasoning is queryable
 
-Every decision the engine makes is a SQL view, exact as of one moment. What is due and why, what waits at the gate and why, what conflicts, what is an orphan, which undos are stuck, what each case returned: each is a `SELECT`. Nothing is sampled or aggregated away, and nothing lives only in the runtime's memory.
+Every decision the engine makes is a SQL view, exact as of one moment. What is due and why, what waits at the gate and why, what conflicts, what is maintained and what is committed, which undos are stuck, what each case returned: each is a `SELECT`. Nothing is sampled or aggregated away, and nothing lives only in the runtime's memory.
 
 Connect with `psql`, a BI tool or `Client`, and set the search path or qualify names with the engine schema:
 
@@ -14,17 +14,57 @@ SET search_path = agents;
 
 A query against a view is computed from the same data the runtime sees. A query that reads the whole of a large view builds a temporary computation in Materialize, so for dashboards that poll, prefer the narrow queries below, or `SUBSCRIBE` to a view to receive its changes as they happen.
 
+## Maintained, lapsed and committed
+
+Dashboards describe an effect that confirmed in one of three words:
+
+| Word | Means | Where it shows |
+|---|---|---|
+| **maintained** | In force because a live case declares it with `ctx.maintain`. It can still be undone. | `effect_state` is `confirmed`, the effect is not in `committed`, and it is not in `orphans`. |
+| **lapsed** | Undone because its reason went away: a run stopped declaring it, its row left, or its case was stopped. | `effect_state` is `compensated`. While its undo is on the way it is in `orphans`. An effect undone by `ctx.undo()`, or replaced through `update=`, is `compensated` too. |
+| **committed** | Permanent. No run, departure or stop undoes it. Only an operator can reverse it. | `committed`. |
+
+```sql
+SELECT s.action,
+       CASE WHEN m.effect_id IS NOT NULL THEN 'committed'
+            WHEN s.state = 'compensated' THEN 'lapsed'
+            ELSE 'maintained' END AS kind,
+       count(*)
+FROM effect_state s
+LEFT JOIN committed m USING (effect_id)
+WHERE s.compensates IS NULL AND s.state IN ('confirmed', 'compensated')
+GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
 ## The operator views
 
 ### Cases
 
-**`case_results`**: each case's result.
+A case is one stay of a row of a cases view, or one case started from code. Its case ID is the row key for the first stay and `KEY~n` for the n-th return of the row after it left.
+
+**`case_outputs`**: each case's current outcome, with `workflow`, `case_id`, `output` and `ended`. For a live case, `output` is what its newest done run that still holds returned. For a case that ended with `ctx.end`, it is the value it ended with, and `ended` is true. `Client.outcome` reads it.
+
+```sql
+SELECT case_id, output, ended FROM case_outputs WHERE workflow = 'order_exception';
+```
+
+**`case_results`**: how each case ended.
 
 ```sql
 SELECT workflow, case_id, status, output, error FROM case_results WHERE workflow = 'order_exception';
 ```
 
-`status` is `done`, with the body's `output`, or `failed`, with the `error` of the latest run. A `failed` case is not final: it runs again when something it read changes.
+`status` is `done`, with the `output` the case ended with (`ctx.end(value)`), or `failed`, with the `error` of the latest run. A `failed` case is not final: it runs again when something it read changes. A live case that has not ended has no row here. `Client.result` reads it.
+
+**`stays`** (a table): the stay events of the rows of cases views, with `workflow`, `row_key`, `n` (the stay number, from 0), `event` and `at`. `event` is `arrive` when the row enters the view, `leave` when it leaves, and `back` when it returns within the workflow's `grace`. A stay whose row has been gone for longer than `grace` has ended, and its maintained effects are undone.
+
+```sql
+SELECT n, event, at FROM stays WHERE workflow = 'loyalty' AND row_key = 'cust-42' ORDER BY n, at;
+```
+
+**`latest_stays`**: each row's newest stay, with its `n` and `case_id`. The client means this case when you pass a row key.
+
+**`stay_changes`**: the stay events the runtime writes next. Rows here should come and go quickly. A row that stays means the runtime is not running.
 
 **`due`**: cases that must run now, with the first changed key as `reason`. Rows here should come and go quickly. A row that stays means the runtime is not running that case.
 
@@ -40,11 +80,12 @@ For one case, `mz-agents why <workflow> <case>` reads all of these at once and e
 
 ### Effects
 
-**`effect_state`**: one row per effect with its state.
+**`effect_state`**: one row per effect that passed the gate, with its state.
 
 | State | Meaning |
 |---|---|
-| `idle` | Declared, not sent, or refused cleanly with attempts left. |
+| `admitted` | The gate reserved its business key, and the runtime is about to send it. |
+| `released` | The reservation was withdrawn and the key freed. It never ran. |
 | `attempting` | A request is being sent or may have been sent. |
 | `confirmed` | The target confirmed the write. |
 | `failed` | The target refused, and no request wrote. Final. |
@@ -59,19 +100,26 @@ SELECT action, state, count(*) FROM effect_state GROUP BY action, state ORDER BY
 
 **`conflicts`**: business keys with competing versions and no operator choice. Each needs a person.
 
-**`stuck_effects`**: effects `attempting` for longer than expected, which the sweep will pick up, and every `unknown` effect with its `decision` and `decided_by`, or nulls before a decision. Its columns are `effect_id`, `workflow`, `case_id`, `action`, `key`, `args`, `issue`, `state`, `error`, `at`, `decision` and `decided_by`. `Client.unknown_effects()` reads its `unknown` rows, one [`UnknownEffect`](../reference/client.md#unknowneffect) each.
+**`stuck_effects`**: effects `admitted` or `attempting` for more than five minutes, which the sweep picks up. Its columns are `effect_id`, `workflow`, `action`, `key`, `args`, `compensates`, `state`, `owner` and `at`.
 
-**`orphans`**: confirmed effects that no case owns anymore. Each one with an undo is being undone. One without an undo goes to its workflow's revisit handler. Orphans are normal after a cancel or a change of mind, and should drain.
+**`committed`**: the effects that are facts, by `effect_id`. An effect is committed once it is sent and a live run declared it with `ctx.commit`, or once a maintained effect's `commit_after=` or `commit_at=` time has passed. The maintained effects of a case that ended with `ctx.end` stay too, and are never orphans.
 
-**`stuck_compensations`**: orphans whose undo ended `failed` or `unknown`. Each needs a person.
+**`orphans`**: maintained effects past the gate that no live case declares, awaiting their undo. Each leaves once its undo confirms. Orphans are normal after a change of mind, a departure or a stop, and should drain. A committed effect is never an orphan.
 
-**`undo_waits`**: undos that wait for the cases that asked for them to be decided.
+**`updates`**: maintained effects being updated in place. `effect_id` is the effect with the new args, `replaces` the one it replaces, and `update` the action that changes it. Once the update confirms, the replaced effect is compensated.
+
+**`notices`**: commits a live run declares again with other args than the ones sent, with `workflow`, `case_id`, `action`, `key`, `effect_id`, `sent` and `declared`. Nothing is sent for them: a commit is once per case and business key. A notice usually means a cases view whose rows never leave, where the author meant a new case for each episode. The test harness fails on any notice.
+
+```sql
+SELECT workflow, case_id, action, key, sent, declared FROM notices;
+```
+
+**`stuck_compensations`**: undos that ended `failed` or `unknown`. The effect each one undoes stays confirmed. Each needs a person.
 
 ### Tables worth reading directly
 
 - `runs` for the history of a case: `SELECT version, status, reason, code_version, error FROM runs WHERE workflow = 'order_exception' AND case_id = 'case-9' ORDER BY version`.
 - `outbox` for the transitions of one effect, oldest first.
-- `decisions` for the audit of operator decisions.
 - `logs` for what bodies wrote with `ctx.log`, by `workflow` and `case_id`.
 
 ## Tracing
@@ -100,9 +148,9 @@ The runtime then emits one span for each of these units of work:
 | Span | Around |
 |---|---|
 | `invoke` | One invocation of a due case, through the runs it records. |
-| `attempt` | One attempt step of the gate for an effect, with whether it wrote `attempting` or `unknown`. |
+| `admit` | One admission of an effect by the gate. |
 | `act` | One `POST /act` call, with its attempt number and outcome. |
-| `accept` | One acceptance by the Settler, with its scope. |
+| `seal` | One seal of a case, step or iteration, with its scope. |
 
 Attributes are prefixed `mz_agents.`, for example `mz_agents.workflow`, `mz_agents.case_id`, `mz_agents.effect_id`. Without a configured provider, spans cost nothing and go nowhere.
 
@@ -118,8 +166,8 @@ Thresholds depend on your settle windows, your approvals and your tolerance, so 
 
 **Page someone:**
 
-- **The runtime is down.** While it is down, nothing runs, nothing is sent, nothing is accepted. Monitor the process, and `/healthz` of every endpoint.
-- **New `unknown` effects without a decision.** `SELECT count(*) FROM agents.stuck_effects WHERE state = 'unknown' AND decision IS NULL`. Each one has a case waiting for a person. A burst for one action usually means [a bad action deploy](runbooks.md#a-bad-action-deploy-made-many-effects-unknown).
+- **The runtime is down.** While it is down, nothing runs, nothing is sent, nothing is sealed. Monitor the process, and `/healthz` of every endpoint.
+- **`unknown` effects.** `SELECT count(*) FROM agents.effect_state WHERE state = 'unknown'`. Each one has a case waiting for a person. A burst for one action usually means [a bad action deploy](runbooks.md#a-bad-action-deploy-made-many-effects-unknown).
 - **Stuck compensations.** `SELECT count(*) FROM agents.stuck_compensations`. A reversal did not happen.
 
 **Ticket or dashboard:**
@@ -132,6 +180,8 @@ Thresholds depend on your settle windows, your approvals and your tolerance, so 
 - **Approvals waiting too long.** `approvals` grouped by `queue`.
 - **Failed cases.** `SELECT count(*) FROM agents.case_results WHERE status = 'failed'`, by workflow. Each re-runs when its data changes, but a rising count is a code or data problem.
 - **Orphans that do not drain.** `orphans` rows older than the undo action's settle window.
+- **Notices.** `SELECT count(*) FROM agents.notices`. A commit declared again with other args sends nothing. Check whether the cases view should let rows leave.
+- **Lapses by action.** A burst of lapsed effects for one action, often right after a deploy, usually means a cases view emptied by mistake or an effect that empties its own view.
 - **Source lag.** Every recheck waits for every source a view reads, so one stalled source stalls the engine. Alert on Materialize's freshness of your CDC sources.
 
-**Capacity:** watch the engine cluster's memory in Materialize. It grows with unfinished cases and the keys they read.
+**Capacity:** watch the engine cluster's memory in Materialize. It grows with live cases and the keys they read. A case that never ends, such as one per subscription, reads for as long as its row stays.

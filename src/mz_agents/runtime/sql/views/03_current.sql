@@ -27,13 +27,83 @@ WITH read_rows AS (
           SELECT 'input:' || ESC(workflow) || '/' || ESC(case_id) AS key, coalesce(input, 'null'::jsonb) AS val
           FROM cases;
 
--- (action, key) pairs held by an effect whose reservation was not released and
--- that was not compensated. Only one effect can hold a key, and it keeps it until
--- an effect that compensates it confirms.
+-- Effects of ended cases that stay: confirmed or failed, committed or declared
+-- by a case that ended with `ctx.end`, and declared by no live case that has
+-- not ended. They no longer claim their key, so business-key conflicts are
+-- enforced among live cases only: the next case of the same row may act on
+-- the same key again.
+CREATE VIEW ended_now AS
+SELECT s.effect_id, s.action, s.key
+FROM effect_state s
+WHERE s.state IN ('confirmed', 'failed') AND s.compensates IS NULL
+  AND (EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
+       OR EXISTS (SELECT FROM declarations d
+                  JOIN finished f ON f.workflow = d.workflow AND f.case_id = d.case_id
+                  WHERE d.kind = 'effect' AND d.ref = s.effect_id))
+  AND NOT EXISTS (SELECT FROM owned o
+                  WHERE o.kind = 'effect' AND o.ref = s.effect_id
+                    AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = o.workflow AND f.case_id = o.case_id));
+
+CREATE INDEX ended_now_action_key ON ended_now (action, key);
+
+-- The ended effects an admission of their (action, key) passed, as its first
+-- `attempting` row records them. A recorded effect stays ended whatever the
+-- cases declare later, so it never holds its key again.
+CREATE VIEW ended_recorded AS
+SELECT DISTINCT jsonb_array_elements_text(ended) AS effect_id
+FROM outbox
+WHERE ended IS NOT NULL;
+
+CREATE VIEW ended_effects AS
+SELECT effect_id FROM ended_now
+UNION
+SELECT effect_id FROM ended_recorded;
+
+-- Confirmed maintained effects no live case declares, of an action that
+-- declares an update, that a live run replaces with other args under the same
+-- key: the replacing effect (`effect_id`) runs the update action and takes the
+-- key, and once it confirms the replaced one is compensated. An effect whose
+-- undo is admitted or in flight is not updated: it is taken back once.
+CREATE VIEW updates AS
+SELECT DISTINCT i.ref AS effect_id, s.effect_id AS replaces, u.update
+FROM live_intents i
+JOIN update_actions u ON u.action = i.val ->> 'action'
+JOIN effect_state s ON s.action = i.val ->> 'action' AND s.key = i.val ->> 'key' AND s.effect_id <> i.ref
+WHERE i.kind = 'effect' AND i.val ->> 'compensates' IS NULL
+  AND s.state = 'confirmed' AND s.compensates IS NULL
+  AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
+  AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id)
+  AND NOT EXISTS (SELECT FROM kept_by_parent k WHERE k.effect_id = s.effect_id)
+  AND NOT EXISTS (SELECT FROM effect_state c
+                  WHERE c.compensates = s.effect_id AND c.state IN ('admitted', 'attempting', 'unknown'));
+
+-- (action, key) pairs held by an effect whose reservation was not released,
+-- that was not compensated, and that is not an ended case's (maintenance's
+-- retired rows included) or being updated. Only one effect
+-- can hold a key, and it keeps it until an effect that compensates it
+-- confirms, or its case ends.
 CREATE VIEW claims AS
 SELECT DISTINCT action, key
 FROM effect_state s
-WHERE state NOT IN ('released', 'compensated');
+WHERE state NOT IN ('released', 'compensated') AND retired IS NOT TRUE
+  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = s.effect_id)
+  AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = s.effect_id)
+  AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = s.effect_id);
+
+-- Every runtime that reserves or holds each (action, key): its head for an
+-- effect, unless that head is `released`, the effect was compensated, or it
+-- is an ended case's or being updated. The admission recheck reads it: a reservation stands
+-- only when no other effect, and no other runtime, appears here for its key.
+CREATE VIEW key_holders AS
+SELECT h.action, h.key, h.effect_id, h.owner, h.state, h.at
+FROM outbox_heads h
+WHERE h.state NOT IN ('released', 'compensated') AND h.retired IS NOT TRUE
+  AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = h.effect_id AND s.state = 'compensated')
+  AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = h.effect_id)
+  AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = h.effect_id)
+  AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = h.effect_id);
+
+CREATE INDEX key_holders_action_key ON key_holders (action, key);
 
 -- An emitted version that never got its key, because another version holds
 -- it, is superseded, unless the holder is being compensated (`compensating`: a
@@ -74,8 +144,7 @@ ORDER BY workflow, at DESC;
 -- The code version each case runs, for cases whose workflow has a rollout row
 -- or belongs to one that does. A case of a draining rollout keeps the version
 -- of its newest run. Otherwise canary_percent of cases, chosen by a hash of
--- the case ID, run the canary, and the rest run live. A `revisit:<wf>` case
--- runs the live version of <wf>, and an `undo:<action>` or `hold:<action>`
+-- the case ID, run the canary, and the rest run live. An `undo:<action>` or `hold:<action>`
 -- case the live version of the workflow whose case declared the effect (the
 -- first by name when several did). Canary and drain do not apply to them.
 CREATE VIEW assigned_version AS
@@ -89,11 +158,6 @@ JOIN rollouts r ON r.workflow = c.workflow
 LEFT JOIN (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, code_version
            FROM latest
            ORDER BY workflow, case_id, at DESC) l ON l.workflow = c.workflow AND l.case_id = c.case_id
-UNION ALL
-SELECT c.workflow, c.case_id, r.live
-FROM cases c
-JOIN revisit_handlers h ON h.handler = c.workflow
-JOIN rollouts r ON r.workflow = h.workflow
 UNION ALL
 SELECT workflow, case_id, version
 FROM (SELECT DISTINCT ON (c.workflow, c.case_id) c.workflow, c.case_id, r.live AS version
@@ -160,8 +224,20 @@ UNION ALL SELECT 'result:' || r.fingerprint,
 UNION ALL SELECT DISTINCT i.key, jsonb_build_object('fired_at', i.fire_at), i.fire_at
           FROM live_intents i
           WHERE i.kind = 'read' AND i.key LIKE 'after:%' AND mz_now() >= i.fire_at
+-- A `compensated` outcome carries `auto`: whether the engine undid it (an
+-- `undo:` case) or replaced it with an update, not the owning case. A body
+-- that declares an effect whose issue was undone that way declares the next
+-- issue.
 UNION ALL SELECT 'outcome:' || s.effect_id,
-                 jsonb_build_object('state', s.state, 'result', es.result, 'error', es.error), es.at
+                 jsonb_build_object('state', s.state, 'result', es.result, 'error', es.error)
+                 || CASE WHEN s.state = 'compensated'
+                         THEN jsonb_build_object('auto', EXISTS (
+                             SELECT FROM effect_state u
+                             WHERE u.compensates = s.effect_id AND u.state = 'confirmed'
+                               AND u.workflow LIKE 'undo:%')
+                             OR es.workflow LIKE 'update:%')
+                         ELSE '{}'::jsonb END,
+                 es.at
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
           WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded', 'compensated')
@@ -189,9 +265,9 @@ UNION ALL SELECT 'sealed:' || ESC(s.workflow) || '/' || ESC(s.case_id) || '/' ||
           LEFT JOIN voided v ON v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope
           WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
 -- What `ctx.undo()` may undo for a case: the confirmed effects whose action
--- declares an undo that the case owns, those of the steps and iterations it
--- still reaches included, newest confirmed first. Compensating effects are
--- never listed.
+-- declares an undo that the case owns and that are not committed, those of
+-- the steps and iterations it still reaches included, newest confirmed
+-- first. Compensating effects are never listed.
 UNION ALL SELECT 'undoable:' || ESC(x.workflow) || '/' || ESC(x.case_id),
                  jsonb_agg(jsonb_build_object('effect_id', s.effect_id, 'action', s.action, 'args', s.args,
                                               'result', s.result) ORDER BY s.at DESC, s.effect_id),
@@ -200,6 +276,7 @@ UNION ALL SELECT 'undoable:' || ESC(x.workflow) || '/' || ESC(x.case_id),
           JOIN effect_state s ON s.effect_id = x.ref
           JOIN undo_actions u ON u.action = s.action
           WHERE s.state = 'confirmed' AND s.compensates IS NULL
+            AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
           GROUP BY x.workflow, x.case_id;
 
 -- current_base plus race: keys. A race takes the raced key's value if it appeared
@@ -261,3 +338,47 @@ FROM cases c
 WHERE NOT EXISTS (SELECT FROM settled x WHERE x.workflow = c.workflow AND x.case_id = c.case_id);
 
 CREATE DEFAULT INDEX ON unsettled;
+
+-- Effects to record in `commitments`, which the runtime writes for each row.
+-- A conversion: an effect past the gate that the latest run of a settled case
+-- declares with `ctx.commit`, as `valid_intents` has it. A commit time: a
+-- maintained effect, `attempting` or `confirmed`, that an owning done or
+-- pending run of a live case declares with a `commit_at_ms` that passed, or a
+-- `commit_after_ms` that passed since it confirmed. Neither is due once an
+-- undo or an update that replaces the effect has started, or once it is
+-- recorded. Only the runtime reads this view, so no write statement reads its
+-- temporal filters.
+CREATE VIEW commit_due AS
+WITH owned_times AS (
+    SELECT s.effect_id, s.action, s.key, s.state, s.at,
+           i.val ->> 'commit_at_ms' AS commit_at_ms, i.val ->> 'commit_after_ms' AS commit_after_ms
+    FROM effect_state s
+    JOIN intents i ON i.kind = 'effect' AND i.ref = s.effect_id
+    JOIN owning_runs o ON o.run_id = i.run_id
+    JOIN cases c ON c.workflow = o.workflow AND c.case_id = o.case_id
+    JOIN runs r ON r.run_id = i.run_id AND r.status IN ('done', 'pending')
+    WHERE s.state IN ('attempting', 'confirmed') AND s.compensates IS NULL
+)
+SELECT DISTINCT d.effect_id, d.action, d.key
+FROM (SELECT s.effect_id, s.action, s.key
+      FROM effect_state s
+      JOIN valid_intents i ON i.kind = 'effect' AND i.ref = s.effect_id AND i.val ->> 'mode' = 'commit'
+      WHERE s.state IN ('attempting', 'confirmed', 'failed', 'unknown') AND s.compensates IS NULL
+        AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = i.workflow AND u.case_id = i.case_id)
+      UNION ALL
+      SELECT effect_id, action, key
+      FROM owned_times
+      WHERE commit_at_ms IS NOT NULL AND mz_now() >= commit_at_ms::mz_timestamp
+      UNION ALL
+      SELECT effect_id, action, key
+      FROM owned_times
+      WHERE state = 'confirmed' AND commit_after_ms IS NOT NULL
+        AND mz_now() >= at::timestamptz + commit_after_ms::bigint * INTERVAL '1 millisecond') d
+WHERE NOT EXISTS (SELECT FROM commitments c WHERE c.effect_id = d.effect_id)
+  AND NOT EXISTS (SELECT FROM effect_state u WHERE u.compensates = d.effect_id AND u.state <> 'released')
+  AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = d.effect_id)
+  AND NOT EXISTS (SELECT FROM updates x
+                  JOIN effect_state a ON a.effect_id = x.effect_id AND a.state = 'admitted'
+                  WHERE x.replaces = d.effect_id);
+
+CREATE INDEX commit_due_effect_id ON commit_due (effect_id);

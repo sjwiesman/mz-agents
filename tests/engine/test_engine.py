@@ -102,15 +102,15 @@ def test_started_case_input_key(engine: Engine, ns: str, value: object) -> None:
 
 
 def test_start_and_send_write_facts(engine: Engine, ns: str) -> None:
-    """Start, send and cancel are rows of one `facts` table, stamped with logical times in write order. A
-    case's events are its `events:` key, and a cancel removes the case whatever else names it."""
+    """Start, send and stop are rows of one `facts` table, stamped with logical times in write order. A
+    case's events are its `events:` key, and a stop removes the case whatever else names it."""
     case = f"{ns}-p"
     with Client(engine.url, engine.schema) as client:
         client.start("price_check", case, {"sku": "A1"})
         client.send("price_check", case, "poke", {"n": 1})
         client.send("price_check", case, "poke", {"n": 2})
         assert engine.current(events_key("price_check", case, "poke")) == [{"n": 1}, {"n": 2}]
-        client.cancel("price_check", case)
+        client.stop("price_check", case)
     rows = engine.query(
         "SELECT kind, name, payload, at::text::bigint FROM facts WHERE case_id = %s ORDER BY at, kind", [case]
     )
@@ -118,7 +118,7 @@ def test_start_and_send_write_facts(engine: Engine, ns: str) -> None:
         ("start", None, {"sku": "A1"}),
         ("event", "poke", {"n": 1}),
         ("event", "poke", {"n": 2}),
-        ("cancel", None, None),
+        ("stop", None, None),
     ]
     assert [r[3] for r in rows] == sorted(r[3] for r in rows)
     assert engine.query("SELECT 1 FROM cases WHERE case_id = %s", [case]) == []
@@ -478,10 +478,6 @@ def test_a_step_seal_holds_only_while_reached(engine: Engine, ns: str) -> None:
     # A done run that omits it leaves it unreached.
     engine.record_run(f"{ns}-p3", case, workflow="price_check", version=3, status="done", output="x")
     assert engine.query("SELECT scope FROM reached WHERE case_id = %s", [case]) == []
-    # The workflow's revisit handler gets the orphan, in a case named for the case that declared it.
-    assert engine.query("SELECT workflow FROM cases WHERE case_id = %s AND workflow LIKE 'revisit:%%'", [case]) == [
-        ("revisit:price_check",)
-    ]
     assert engine.query("SELECT effect_id FROM orphans WHERE effect_id = %s", [eff["effect_id"]]) == [
         (eff["effect_id"],)
     ]
