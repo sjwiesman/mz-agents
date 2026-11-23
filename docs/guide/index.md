@@ -4,23 +4,27 @@ This is the user guide for mz-agents. This page says what the system is, when it
 
 ## What mz-agents is
 
-mz-agents is a durable workflow engine for long-running business processes, including ones that call language models. You write a workflow as one ordinary async Python function. Every *run* of that function executes it from the first line against one consistent snapshot of the data it reads. The engine records what each run read, and when any of it changes, it runs the function again. Answers from models, tools and people are recorded, so a run that repeats asks nobody twice. External writes, such as a refund or an email, are *effects*: the function declares them, and the engine sends each one once, through a *gate*, under its business key. When a later run omits an effect, the engine withdraws it if it has not happened, or runs the undo you declared if it has.
+mz-agents is a durable workflow engine for long-running business processes, including ones that call language models. You write a workflow as one ordinary async Python function.
+
+A materialized agent runs one **case** for each row of a view, for as long as the row is there. The body is a plain function of the data: the engine runs it again from the top whenever something it read changes, and whatever it returns is the case's current outcome. The body asks for actions in two ways. **maintain** means *this should be so for as long as I say it*: when a later run stops saying it, the engine undoes it, and when a run says it again, the engine does it again. **commit** means *do this one time*: once sent, it is a fact. A case ends in one of two ways. If the row leaves the view, what was maintained is undone. If the body says **end**, what was maintained is committed. Either way, what was committed stays. If the row comes back later, that is a new case, starting fresh.
+
+Every *run* of the body executes it from the first line against one consistent snapshot of the data it reads. The engine records what each run read, and when any of it changes, it runs the function again. Answers from models, tools and people are recorded, so a run that repeats asks nobody twice. External writes, such as a refund or an email, are *effects*: the body declares them with `ctx.maintain` or `ctx.commit`, and the engine sends each one once, through a *gate*, under its business key.
 
 The engine itself is a set of SQL views over insert-only tables, maintained by [Materialize](https://materialize.com). Every decision it makes, such as which cases are due, which effects may be admitted and which must be undone, is a query you can run. A small runtime process moves rows between the database and the HTTP endpoints that host your code.
 
 ```python
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    ctx.keep_open(timedelta(days=120))                    # keep reacting to chargebacks
     if ctx.get(payments, ticket.order_id).open_chargeback:
-        return Remedy(kind="reply_only", rationale="a chargeback is in progress")
+        return ctx.end(Remedy(kind="reply_only", rationale="a chargeback is in progress"))
     remedy = await ctx.step(choose, ticket)               # a model and a person, fixed once chosen
     if remedy.kind == "refund":
-        await ctx.act(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
-    return remedy
+        await ctx.maintain(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
+    await ctx.sleep(timedelta(days=120), name="chargeback_window")
+    return ctx.end(remedy)                                # the refund is committed
 ```
 
-If a chargeback opens while a person is deciding, the request leaves their queue. If it opens after the refund was paid, the refund's undo reverses it. Nothing in the code says "when the chargeback flag changes, do this".
+If a chargeback opens while a person is deciding, the request leaves their queue. If it opens after the refund was paid, the ending run does not maintain the refund, so the refund's undo reverses it. After 120 days the case ends and the refund is permanent. Nothing in the code says "when the chargeback flag changes, do this". [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to decide which of the two an action wants.
 
 ## Who it is for
 
@@ -35,9 +39,9 @@ mz-agents is built for decisions that must track data other teams write, and for
 
 - **A decision that must be revised when its facts change.** A refund that must stop, or be reversed, when a chargeback opens. In other durable execution systems you write a change feed, a handler, a re-check before acting, the withdrawal of pending requests, and a compensation branch. Here the body reads the flag, and the engine does the rest.
 - **A wait on a data condition.** Send a survey when a shipment is marked delivered. `ctx.until` waits on the row, with no feed or poller to write.
-- **Work whose membership changes.** Hold every order while it is on a recall list. A case per row starts when the row appears and ends, with its effects undone, when the row leaves.
-- **A long-lived entitlement that tracks a policy.** A perk granted while a customer is gold, and revoked when they are not.
-- **Effects that must not repeat.** An effect is identified by its action and arguments, not by the case that declared it, so equal effects from two cases are sent once. An action whose target cannot deduplicate is attempted at most once, and doubt goes to an operator.
+- **Work whose membership changes.** Hold every order while it is on a recall list. A case per row starts when the row appears and ends, with its maintained effects undone, when the row leaves.
+- **A long-lived entitlement that tracks a policy.** A perk maintained while a customer is gold, and revoked when they are not.
+- **Effects that must not repeat.** A maintained effect is identified by its action and arguments, not by the case that declared it, so equal effects from two cases are sent once. A committed effect is sent once per case and business key. An action whose target cannot deduplicate is attempted at most once, and doubt goes to an operator.
 - **Many cases that wait for a long time.** A waiting case is a few rows and a timer in the database, with no process, poller or timer service.
 
 ## When it does not fit
@@ -47,7 +51,7 @@ mz-agents is built for decisions that must track data other teams write, and for
 - **Uptime targets.** The runtime is one process per engine, with no failover. While it is down, nothing runs. Restarting it loses nothing, but it does not take over automatically.
 - **A small footprint.** A deployment needs a Materialize cluster that runs all the time, replication from each source system (which the team that owns it must grant), a runtime process and your endpoints. It does not shrink to a library on Postgres or a single binary.
 - **Acting on every transition.** Effects wait out a settle window, and the engine acts on the value that survives it. A design that must act on every flip of a flag, however brief, should not use it.
-- **Decisions that must never be revised.** These work, but you must put them in a step, which fixes its result once it returns. A body that reads outside a step reacts to every change.
+- **Decisions that must never be revised.** These work, but you must put the decision in a step, which fixes its result once it returns, and `commit` what it decides. A body that reads outside a step reacts to every change.
 
 ## Map of the documentation
 
@@ -63,18 +67,18 @@ How the engine works, and the terms the rest of the guide uses. [Concepts overvi
 - [How it works](concepts/how-it-works.md): the model in one page, from a ticket arriving to a refund reversed.
 - [Runs and reads](concepts/runs-and-reads.md): cases, runs, and why the body executes from the top every time.
 - [Reacting to change](concepts/reacting-to-change.md): what happens when data a run read changes, at every point in a case's life.
-- [Acceptance and seals](concepts/acceptance-and-seals.md): how a run, a step, an iteration or a whole case is fixed.
+- [Acceptance and seals](concepts/acceptance-and-seals.md): how a run, a step or an iteration is fixed, and how a case ends.
 - [Ownership](concepts/ownership.md): what a case owns, and why only an accepted run withdraws what it omits.
 - [Effects](concepts/effects.md): business keys, the gate, settle and idempotency windows, and the states of an effect.
-- [Undo](concepts/undo.md): orphans, compensation, `undo=`, revisit handlers and sagas.
+- [Undo](concepts/undo.md): what is undone and when, `undo=`, `update=` and sagas.
 - [Parents and children](concepts/parents-and-children.md): child cases, shared children, and what a parent's decision means for them.
-- [Time](concepts/time.md): timers, deadlines, `keep_open` and the database's clock.
+- [Time](concepts/time.md): timers, deadlines, `commit_after=`, `grace=` and the database's clock.
 - [Guarantees](concepts/guarantees.md): what the engine guarantees, under which assumptions, and what it does not.
 - [Glossary](concepts/glossary.md): every term, defined once.
 
 ### Programming
 
-Writing workflows: views, actions, tools, the context API, steps, loops, children, events, errors and testing. [Programming guide](programming/index.md).
+Writing workflows: views, actions, tools, the context API, steps, loops, children, events, errors and testing. [Programming guide](programming/index.md). Start with [Choosing maintain or commit](programming/maintain-or-commit.md).
 
 ### Reference
 

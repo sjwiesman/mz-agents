@@ -54,7 +54,7 @@ DELETE FROM facts WHERE kind = 'event' AND (workflow, case_id) IN (
 -- (it sealed with `ctx.end`, or its newest run is that old and it no longer
 -- exists: its row left, or it was stopped), or its retained result expired,
 -- and is settled: every effect it owns has its
--- key claimed or was compensated, none it declared is reserved, in flight or
+-- key claimed, stays as an ended case's, or was compensated, none it declared is reserved, in flight or
 -- unknown, or still counts against a budget window, no orphan it declared
 -- awaits its undo, and every child it declares is finished. Its runs, intents
 -- and seals move to the archive, and its `start` facts are deleted, so its ID
@@ -93,6 +93,7 @@ WHERE (f.at < now() - /*@RETENTION@*/ OR f.expires_at <= now())
       SELECT FROM owned o
       WHERE o.workflow = f.workflow AND o.case_id = f.case_id AND o.kind = 'effect'
         AND NOT EXISTS (SELECT FROM claims k WHERE k.action = o.val ->> 'action' AND k.key = o.val ->> 'key')
+        AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = o.ref)
         AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = o.ref AND s.state = 'compensated'))
   AND NOT EXISTS (
       SELECT FROM effect_declarers x

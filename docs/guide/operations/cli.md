@@ -11,7 +11,7 @@ This page documents every `mz-agents` command, for operators and for developers 
 | [`dev`](#mz-agents-dev) | Deploy, serve one endpoint and run the runtime in one process. |
 | [`why`](#mz-agents-why) | Say where a case stands and what it waits for. |
 | [`decide`](#mz-agents-decide) | Record the decision on an `unknown` effect. |
-| [`cancel`](#mz-agents-cancel) | Cancel a case. |
+| [`stop`](#mz-agents-stop) | Stop a case as if its row left. |
 | [`rollout plan`, `rollout apply`](#mz-agents-rollout) | Preview or apply moving a workflow's cases to another code version. |
 | [`maintain`](#mz-agents-maintain) | Run maintenance once. |
 | [`export`](#mz-agents-export) | Write an audit trail as JSON lines. |
@@ -83,7 +83,7 @@ mz-agents dev examples.refunds.app:ENDPOINT
 mz-agents why [--url URL] [--schema agents] WORKFLOW CASE
 ```
 
-Prints where a case stands and what it waits for, from one consistent read. It includes the steps, iterations and children under the case, so you do not need their IDs.
+Prints where a case stands and what it waits for, from one consistent read. It includes the steps, iterations and children under the case, so you do not need their IDs. `CASE` is a case ID: the row key for a row's first stay, and `KEY~n` for its later stays (`Client.stays` lists them).
 
 ```
 $ mz-agents why order_exception case-7
@@ -102,13 +102,14 @@ The first line gives the status, the newest run's number and code version, and w
 | `absent` | No case of this ID exists, and none ever ran. Check the workflow name and case ID. |
 | `new` | The case exists and has not run yet. |
 | `waiting` | Its newest run waits for something. The `waits on` lines say what. |
-| `open` | Its newest run returned, and the case stays reactive until a deadline (`ctx.keep_open`). |
-| `sealing` | Its newest run returned, and the runtime is about to accept it. |
-| `done` | Finished. The `output` line shows the result. |
+| `live` | Its newest run returned without ending the case. The `output` line shows its current outcome. It runs again when something it read changes. |
+| `sealing` | Its newest run returned `ctx.end(value)`, and the runtime is about to seal it. |
+| `done` | It ended with `ctx.end`. The `output` line shows its result. |
+| `ended` | Its row left the cases view. The `undo` lines show its maintained effects being undone. |
 | `failed` | Its newest run raised. The `error` line shows why. It runs again when something it read changes. |
-| `cancelled` | An operator cancelled it. The `undo` lines show its confirmed effects being undone. |
+| `stopped` | It was stopped with `mz-agents stop` or `Client.stop`. The `undo` lines show its maintained effects being undone. |
 
-Further lines say what the case waits on (a step, a child, an approval, a timer, an event, the operator's decision on an `unknown` effect), whether it is due to run again and why, the approvals it asks, each effect it holds or that waits at the gate with the first reason, each undo running or waiting for it, and steps an automatic undo voided. A case waiting for a decision shows a line like:
+Further lines say what the case waits on (a step, a child, an approval, a timer, an event, the operator's decision on an `unknown` effect), whether it is due to run again and why, the approvals it asks, each effect it holds or that waits at the gate with the first reason, and each undo running or waiting for it. A case waiting for a decision shows a line like:
 
 ```
   waits on a decision for effect email.send ["case-9","apology"] (4b1e0c2a9f3d...)
@@ -131,13 +132,20 @@ mz-agents decide 4b1e0c2a9f3d... done --by ana --note "provider shows the email 
 
 Read [unknown effects](unknown-effects.md) before you use it. It is `Client.decide` from the command line.
 
-## mz-agents cancel
+## mz-agents stop
 
 ```
-mz-agents cancel [--url URL] [--schema agents] WORKFLOW CASE
+mz-agents stop [--url URL] [--schema agents] WORKFLOW KEY
 ```
 
-Cancels a case, whether it is running, kept open or finished. The case ends for good and never runs again, even if its source row or a `start` names it again. Its effects not yet sent are withdrawn, and its confirmed effects are undone. See [cancelling a case](runbooks.md#cancelling-a-case). It is `Client.cancel` from the command line.
+Stops a case: it ends as if its row left the cases view. For a workflow with a cases view, `KEY` is the row key and the row's newest stay is stopped. For a workflow started from code, `KEY` is the case ID. Every effect the case maintains and has not committed is undone, every commit not yet sent is withdrawn, and the children the case declared end the same way. Committed effects stay. A case that already ended with `ctx.end` is unaffected. Prints `stopped WORKFLOW/KEY`.
+
+```
+$ mz-agents stop order_exception case-9
+stopped order_exception/case-9
+```
+
+A stopped case never runs again under its ID. If its row leaves and comes back, the new stay is a new case. See [stopping a case](runbooks.md#stopping-a-case). It is `Client.stop` from the command line.
 
 ## mz-agents rollout
 
@@ -148,7 +156,7 @@ mz-agents rollout apply [--url URL] [--schema agents] WORKFLOW --to VERSION [--e
                         [--canary PERCENT] [--drain] [--force]
 ```
 
-`plan` prints what moving the workflow's unfinished cases to code version `VERSION` would change, and writes nothing. `apply` plans, refuses when the plan would undo or revisit a confirmed effect, and otherwise writes the rollout row.
+`plan` prints what moving the workflow's live cases to code version `VERSION` would change, and writes nothing. `apply` plans, refuses when the plan would undo a confirmed effect, and otherwise writes the rollout row.
 
 | Option | Meaning |
 |---|---|
@@ -166,7 +174,7 @@ See [rolling out a new code version](deploying.md#rolling-out-a-new-code-version
 mz-agents maintain [--url URL] [--schema agents] [--retention-days 7] MANIFEST...
 ```
 
-Runs one pass of maintenance: deletes stale runs and old answers, and archives finished cases whose effects are all final. `--retention-days` is how long after it finished a case may be archived. The runtime runs the same pass on a timer, so use this command for a one-off pass with another retention. See [maintenance and archiving](maintenance.md).
+Runs one pass of maintenance: deletes stale runs and old answers, and archives ended cases whose effects are all final. `--retention-days` is how long after it ended a case may be archived. The runtime runs the same pass on a timer, so use this command for a one-off pass with another retention. See [maintenance and archiving](maintenance.md).
 
 ## mz-agents export
 

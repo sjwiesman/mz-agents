@@ -21,11 +21,11 @@ from mz_agents.testing import Simulation, check_stable, run_step
 
 | Page | Covers |
 |---|---|
-| [Declarations](declarations.md) | `Workflow`, `StepFn`, `view`, `View`, `action`, `Action`, `tool`, `Tool`, `Retry`, `Idempotent`, `NotIdempotent`, `Budget`, `Rate`, `Changes`, `Revisit`, `AdmittedEffect`, `EffectState` |
-| [Ctx](ctx.md) | `Ctx` and every `ctx.*` method, `Pending`, `EffectHandle`, `Decision`, `ApprovalOutcome`, `Each`, `Loop`, `Iteration`, `Events`, `LogLevel` |
+| [Declarations](declarations.md) | `Workflow`, `StepFn`, `view`, `View`, `action`, `Action`, `tool`, `Tool`, `Retry`, `Idempotent`, `NotIdempotent`, `Budget`, `Rate`, `Changes` |
+| [Ctx](ctx.md) | `Ctx` and every `ctx.*` method, `Pending`, `EffectHandle`, `Decision`, `ApprovalOutcome`, `Each`, `Loop`, `Iteration`, `Events`, `LogLevel`, `End` |
 | [Errors](errors.md) | The full exception hierarchy |
 | [Endpoint](endpoint.md) | `Endpoint`, `serve`, the HTTP routes |
-| [Client](client.md) | `Client`, `CaseHandle`, `CaseResult`, `CaseDescription`, `RunSummary`, `ApprovalRequest`, `UnknownEffect`, `RolloutPlan`, `RolloutRefused` |
+| [Client](client.md) | `Client`, `CaseHandle`, `CaseResult`, `CaseDescription`, `RunSummary`, `ApprovalRequest`, `RolloutPlan`, `RolloutRefused` |
 | [Testing](testing.md) | `Simulation`, `Table`, `ModelScript`, `ToolScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` |
 
 CLI commands and operator procedures are in [Operations](../operations/index.md).
@@ -48,9 +48,6 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 | `NotIdempotent` | class | [Declarations](declarations.md#notidempotent) |
 | `Budget` | class | [Declarations](declarations.md#budget) |
 | `Rate` | class | [Declarations](declarations.md#rate) |
-| `Revisit` | class | [Declarations](declarations.md#revisit) |
-| `AdmittedEffect` | class | [Declarations](declarations.md#admittedeffect) |
-| `EffectState` | type alias | [Declarations](declarations.md#effectstate) |
 | `Ctx` | class | [Ctx](ctx.md) |
 | `Pending` | class | [Ctx](ctx.md#pending) |
 | `EffectHandle` | class | [Ctx](ctx.md#effecthandle) |
@@ -70,7 +67,6 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 | `EffectError` | exception | [Errors](errors.md#effecterror) |
 | `EffectFailedError` | exception | [Errors](errors.md#effectfailederror) |
 | `EffectUndoneError` | exception | [Errors](errors.md#effectundoneerror) |
-| `EffectAbandonedError` | exception | [Errors](errors.md#effectabandonederror) |
 | `EffectUnknownError` | exception | [Errors](errors.md#effectunknownerror) |
 | `EffectSupersededError` | exception | [Errors](errors.md#effectsupersedederror) |
 | `EffectTimeoutError` | exception | [Errors](errors.md#effecttimeouterror) |
@@ -89,4 +85,4 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 - **JSON-able** means a value the SDK can store: a pydantic model, a dataclass, a `datetime`, a `Decimal`, or plain JSON values. Sets are refused, because their order differs between processes. NaN and the infinities are refused, because JSON has no form for them.
 - **Identity** values, such as action arguments, tool arguments, step arguments and approval material, are hashed. A pydantic or dataclass field equal to its declared default is left out of the hash, so adding a defaulted field changes no identity.
 - A **`Pending[T]`** is something a body awaits for a `T`. See [Pending](ctx.md#pending).
-- Terms such as case, run, effect, business key, issue, accepted and sealed are defined in the [glossary](../concepts/glossary.md).
+- Terms such as case, stay, run, effect, maintain, commit, business key, issue and sealed are defined in the [glossary](../concepts/glossary.md).

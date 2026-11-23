@@ -2,7 +2,7 @@
 
 This page shows how to declare a workflow, where its cases come from, how the body receives its input and how a case ends. It is for anyone writing their first real workflow.
 
-A **workflow** is a named body. A **case** is one instance of the workflow, identified by a case ID, such as one support ticket. The engine runs the body once per case and again whenever something the case read changes. See [How it works](../concepts/how-it-works.md) for the full cycle.
+A **workflow** is a named body. A **case** is one instance of the workflow, identified by a case ID, such as one stay of a support ticket in the view of open tickets. The engine runs the body once per case and again whenever something the case read changes, for as long as the case lives. See [How it works](../concepts/how-it-works.md) for the full cycle.
 
 ## Declare a workflow
 
@@ -36,21 +36,21 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     return Remedy(kind="reply_only", rationale="nothing to do yet")
 ```
 
-- `Workflow(name, cases=..., children=...)` names the workflow. The name is stable: it appears in every key and every row the engine writes for the case.
-- `@wf.run` declares the body. A workflow has exactly one body. The body takes `ctx` and the case input, and returns the case's result.
+- `Workflow(name, cases=..., grace=..., children=...)` names the workflow. The name is stable: it appears in every key and every row the engine writes for the case.
+- `@wf.run` declares the body. A workflow has exactly one body. The body takes `ctx` and the case input, and returns the case's current outcome. Returning does not end the case.
 - The return value must be JSON-able: a pydantic model, a dataclass, or plain JSON values.
 
 ## Where cases come from
 
 A case starts in one of three ways.
 
-**From a relation.** Pass `cases=` a [view](reading-data.md) keyed by the case ID column. Each row of the relation starts a case, and the row is the body's input. Your application inserts a row into `support.open_tickets`, and the case `case_id` exists. You do not call the engine at all.
+**From a relation.** Pass `cases=` a [view](reading-data.md) keyed by a row key column. A row entering the relation starts a case, and the row is the body's input. Your application inserts a row into `support.open_tickets`, and the case exists. You do not call the engine at all.
 
 ```python
 wf = Workflow("order_exception", cases=tickets)    # tickets is keyed by case_id
 ```
 
-Deleting the row of a case that has not finished cancels it. Deleting the row of a finished case changes nothing: a finished case exists whatever its sources say.
+A case of a relation is one **stay** of its row: it starts when the row enters the relation and ends when the row leaves. What the row leaving should mean decides which relation to use. See [Choosing the cases view](maintain-or-commit.md#choosing-the-cases-view).
 
 **From code.** Declare the workflow without `cases=`, and start cases with `Client.start`:
 
@@ -65,6 +65,28 @@ with Client(url) as client:
 `input` is any JSON-able value, or `None` for no input. See [Client](../reference/client.md).
 
 **From a parent.** Another workflow declares the case with `ctx.child`. See [Child cases](child-cases.md).
+
+## Stays and case IDs
+
+A row that leaves the cases view and comes back starts a new case, with no memory of the last one: no recorded approvals, no sealed steps, no timers. Each stay has its own case ID:
+
+| Stay | `ctx.stay` | `ctx.case_id` |
+|---|---|---|
+| The row's first stay | `0` | `t-1` |
+| The row back after leaving once | `1` | `t-1~1` |
+| The row back after leaving twice | `2` | `t-1~2` |
+
+`ctx.key` is the row key, `t-1`, in every stay. Tool answers are shared by every stay of a row, so a new stay that asks the same prompt reuses the answer. Approvals belong to one stay, so a new stay asks the person again.
+
+`grace=` keeps a stay alive across a short absence:
+
+```python
+tickets_wf = Workflow("support_chat", cases=open_tickets, grace=timedelta(minutes=10))
+```
+
+A row that comes back within `grace` resumes the same case, and nothing is undone. A row that stays away longer ends the case when `grace` has passed, counted from when it left. `grace=` needs `cases=`. The default is no grace.
+
+`Client.stays(workflow, key)` lists the case IDs of a row's stays, oldest first.
 
 ## The input
 
@@ -82,7 +104,9 @@ The input is itself a read. A body never runs on an input it cannot see: until t
 
 | Attribute | Meaning |
 |---|---|
-| `ctx.key` | The case ID, as a string |
+| `ctx.key` | The row key, for a case of a cases view. Otherwise the case ID |
+| `ctx.stay` | Which stay of its row the case is: `0` for the first, `n` for the row's n-th return |
+| `ctx.case_id` | The case ID: `ctx.key` for stay 0, `ctx.key~n` after |
 | `ctx.now` | The snapshot's time, an aware UTC `datetime`. Use it in place of the wall clock |
 | `ctx.workflow` | The `Workflow` being run |
 | `ctx.reason` | Why this run started, for logs only. Never branch on it |
@@ -92,7 +116,32 @@ Everything else on `ctx` reads data, asks for something, or declares something. 
 
 ## How a case ends
 
-Returning from the body ends the case. The engine checks that the run's reads are still current, then **accepts** the run. The acceptance of a run that returns is the **case seal**: the case is **finished**, its output is the result, and nothing re-runs it. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
+Returning from the body does not end the case. The return value is the case's **current outcome**, and the body runs again whenever something it read changes. A case ends in one of three ways:
+
+| The case ends when | Maintained effects | Unsent commits |
+|---|---|---|
+| The body returns `ctx.end(value)` | committed | still sent |
+| Its row leaves the cases view, after `grace` | undone | withdrawn |
+| `Client.stop` or `mz-agents stop` | undone | withdrawn |
+
+Either way, what was committed and sent stays. See [Choosing maintain or commit](maintain-or-commit.md).
+
+```python
+@wf.run
+async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
+    remedy = await ctx.step(choose, await ctx.step(triage, ticket))
+    if remedy.kind == "refund":
+        ctx.maintain(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
+    order = ctx.get(orders, ticket.order_id)
+    await ctx.sleep_until(order.paid_at + timedelta(days=120), name="window")
+    return ctx.end(remedy)
+```
+
+Until the window closes, the case keeps tracking the data, and a run that omits the refund undoes it. When the timer fires, `ctx.end` commits the refund and ends the case. The engine checks that the ending run's reads are still current, then **accepts** it and **seals** the case: `value` is the case's result, and nothing re-runs it. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
+
+`ctx.end` raises `UsageError` inside a step, an iteration, a check or an undo.
+
+A workflow without a cases view lives until its body returns `ctx.end` or it is stopped.
 
 A run that raises an exception **fails**. A failed case is not final: it runs again when anything that run read changes.
 
@@ -104,24 +153,20 @@ order = ctx.get(orders, ticket.order_id)
 
 See [Reading data](reading-data.md).
 
-## Keep a case open
+## Long-lived cases
 
-Some decisions must keep tracking the data after the body returns. A refund may need reversing if a chargeback arrives a month later. `ctx.keep_open` keeps the case reactive for a period:
+A case whose row never leaves, and whose body never returns `ctx.end`, lives for as long as the workflow does. An entitlement workflow over every subscription is one. Such a case keeps its reads registered, and every change to a row it read runs the body again. Each run that calls a tool with new arguments calls the tool again, and a model behind it costs money each time. So for a long-lived case:
 
-```python
-@wf.run
-async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    ctx.keep_open(timedelta(days=120))
-    if ctx.get(payments, ticket.order_id, fields=("open_chargeback",)).open_chargeback:
-        return Remedy(kind="reply_only", rationale="a chargeback is in progress")
-    ...
-```
+- Read only the fields the decision needs, with `fields=`, so unrelated changes do not run the body.
+- Pass a tool only what its answer should depend on. A tool's answer is memoized by its arguments, so a run with the same arguments calls nothing. See [Tools](tools.md).
+- Bound what the case can spend. A [budget](actions.md#limit-the-rate-and-value-of-effects) limits the rate and value of an action's effects. Budgets apply to actions only, so bound tool calls in the tool body or the service behind it, such as a per-row rate limit on a model call.
 
-While the window is open, a run that returns is accepted but does not end the case. Its return value is what the case currently decides, and the engine withdraws or undoes what it omits. When the timer fires, the body runs once more and that run ends the case. See [Timers and waiting on data](timers-and-waiting.md).
+## Read the outcome and the result
 
-## Read the result
+- `Client.outcome(workflow, key)` returns the case's current outcome: what its newest done run that still holds returned, or the value it ended with. It reads a live case.
+- `Client.result(workflow, key)` returns a `CaseResult` with `status` `"done"` once the case ended with `ctx.end`, or `"failed"` when its latest run raised. It returns `None` while the case has neither ended with `ctx.end` nor failed. `CaseHandle.result(timeout=)` waits for one.
 
-From an application, `Client.result(workflow, case_id)` returns a `CaseResult` with `status` `"done"` or `"failed"`, or `None` while the case has neither finished nor failed. `CaseHandle.result(timeout=)` waits for one. `Client.describe` and `mz-agents why` say where a case stands and what it waits on. See [Client](../reference/client.md) and [Operations](../operations/index.md).
+For a workflow with a cases view, `key` is the row key, and both read the row's newest stay. `Client.describe` and `mz-agents why` say where a case stands and what it waits on. See [Client](../reference/client.md) and [Operations](../operations/index.md).
 
 ## Related
 

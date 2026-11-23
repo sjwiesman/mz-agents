@@ -98,8 +98,8 @@ CREATE TABLE IF NOT EXISTS stays (
 -- `owner` is the runtime that wrote the row. A `released` row ends only the
 -- reservation of its own owner. `retired` marks the row maintenance writes for
 -- a `confirmed` or `failed` effect once every case that declared it is
--- archived: a copy of its newest row that keeps its key claimed and its outcome
--- readable, and that is never an orphan. Its earlier rows move to the archive.
+-- archived: a copy of its newest row that keeps its outcome readable, frees
+-- its key (its cases ended), and is never an orphan. Its earlier rows move to the archive.
 CREATE TABLE IF NOT EXISTS outbox (
     workflow     text,
     effect_id    text,

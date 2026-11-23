@@ -1,6 +1,6 @@
 # Time
 
-This page explains how time works in a workflow: the clock a body reads, timers as reads, deadlines fixed by the first run, timeouts, `ctx.until`, and what happens to time while the runtime is down. It is for workflow authors who write waits and timeouts.
+This page explains how time works in a workflow: the clock a body reads, timers as reads, deadlines fixed by the first run, timeouts, `ctx.until`, commit times, grace, and what happens to time while the runtime is down. It is for workflow authors who write waits and timeouts.
 
 ## The clock: `ctx.now`
 
@@ -25,9 +25,8 @@ The first run that reaches a timed wait fixes its deadline. Later runs get the s
 | Wait | Deadline |
 |---|---|
 | `ctx.sleep(duration, name=)` | `duration` after the first run that reached it |
-| `ctx.approval(..., timeout=)`, `ctx.tool(..., timeout=)`, `ctx.signal(..., timeout=)`, `ctx.child(..., timeout=)`, `ctx.step(..., timeout=)`, `ctx.act(..., timeout=)` | `timeout` after the first run that reached the wait |
-| `ctx.keep_open(duration)` | `duration` after the first run that called it |
-| `ctx.sleep_until(when, name=)`, `ctx.keep_open(until=)` | `when`, computed from data. A run that computes a different `when` moves it |
+| `ctx.approval(..., timeout=)`, `ctx.tool(..., timeout=)`, `ctx.signal(..., timeout=)`, `ctx.child(..., timeout=)`, `ctx.step(..., timeout=)`, `ctx.maintain(..., timeout=)`, `ctx.commit(..., timeout=)` | `timeout` after the first run that reached the wait |
+| `ctx.sleep_until(when, name=)` | `when`, computed from data. A run that computes a different `when` moves it |
 
 Name your timers. The `name=` is what makes the deadline the same timer across runs.
 
@@ -66,6 +65,35 @@ It is a read of the row plus a named timer, not a race. That has two consequence
 
 - **It is level-triggered.** Each run reports the row as it is at that run's snapshot. A predicate that held briefly between two runs is not seen.
 - **A late row still counts.** After the timeout returned `None`, a later run returns the row as soon as the predicate holds. If your body must not change its mind after a timeout, record the decision in a step.
+
+## Commit times
+
+A maintained effect can become permanent at a set time without the case ending:
+
+```python
+await ctx.maintain(refund, Refund(order_id=o.order_id, amount_cents=o.amount_cents),
+                   commit_after=timedelta(days=120))
+```
+
+| Parameter | The effect is committed |
+|---|---|
+| `commit_after=duration` | `duration` after the effect confirmed |
+| `commit_at=when` | at `when`, an aware datetime. A naive one raises `UsageError` |
+
+Until then it is maintained: a run that stops declaring it, or the row leaving, undoes it. After that it stays, whatever the case does. Pass one or the other: both raise `UsageError`.
+
+To end the whole case at a time, sleep and then end:
+
+```python
+await ctx.sleep(timedelta(days=120), name="chargeback_window")
+return ctx.end(remedy)
+```
+
+## Grace
+
+`Workflow(name, cases=view, grace=timedelta(minutes=5))` lets a row leave the cases view for up to five minutes without ending its case. A row back within the grace resumes the same case, and nothing is undone. A row that stays away longer ends the case: what it maintains is undone. A row that comes back after that starts a new case. The default is no grace. `grace=` needs `cases=`.
+
+Use a grace when a source rewrites a row by deleting and inserting it, or when a row may leave the view briefly while its data catches up.
 
 ## While the runtime is down
 

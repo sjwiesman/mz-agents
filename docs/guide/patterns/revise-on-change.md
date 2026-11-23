@@ -6,23 +6,31 @@ This recipe shows a refund that reacts to a chargeback opened by another team's 
 
 A customer opens a ticket asking for a refund. The workflow asks a model for a remedy, asks a person to approve large refunds, refunds, and mails the customer. The payments team records chargebacks in its own Postgres database, in `payments.payment_state.open_chargeback`. You cannot change their code.
 
-The business rule: while a chargeback is open, do not refund. If the refund already happened, reverse it. If the chargeback clears, carry on as if it never happened. Stay alert to chargebacks for 120 days after the ticket.
+The business rule: while a chargeback is open, do not refund. If the refund already happened, reverse it. If the chargeback clears, carry on as if it never happened. Stay alert to chargebacks for 120 days after the request. After that the refund is final.
 
 ## The code
 
 ```python
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectFailedError, Endpoint, Workflow
+from mz_agents.sdk import Ctx, EffectFailedError, Endpoint, Workflow, view
 from support.common import (
     Order, Payment, Refund, Ticket, decide, orders, outcome_mail, payments, policy,
-    refund, reverse_refund, send_mail, tickets,
+    refund, reverse_refund, send_mail,
 )
 
 CHARGEBACK_WINDOW = timedelta(days=120)
+
+
+class RefundRequest(Ticket):
+    opened_at: datetime
+
+
+# One row per refund request, kept after the ticket closes.
+refund_requests = view("support.refund_requests", key="case_id", row=RefundRequest)
 
 
 class Choice(BaseModel):
@@ -38,11 +46,11 @@ def remedy_prompt(t: Ticket, order: Order, paid: Payment) -> str:
     )
 
 
-wf = Workflow("refund_ticket", cases=tickets)
+wf = Workflow("refund_ticket", cases=refund_requests)
 
 
 @wf.step
-async def choose(ctx: Ctx, t: Ticket) -> Choice:
+async def choose(ctx: Ctx, t: RefundRequest) -> Choice:
     order = ctx.get(orders, t.order_id)
     paid = ctx.get(payments, t.order_id, fields=("refunded_cents",))
     remedy = await ctx.tool(decide, remedy_prompt(t, order, paid))
@@ -62,39 +70,42 @@ async def choose(ctx: Ctx, t: Ticket) -> Choice:
 
 
 @wf.run
-async def handle(ctx: Ctx, t: Ticket) -> str:
-    ctx.keep_open(CHARGEBACK_WINDOW)
+async def handle(ctx: Ctx, t: RefundRequest) -> str:
     if ctx.get(payments, t.order_id, fields=("open_chargeback",)).open_chargeback:
-        ctx.act(send_mail, outcome_mail(ctx.key, t, "chargeback"))
+        ctx.commit(send_mail, outcome_mail(ctx.key, t, "chargeback"))
         return "chargeback"
     choice = await ctx.step(choose, t)
     if choice.kind != "refund":
-        ctx.act(send_mail, outcome_mail(ctx.key, t, choice.kind))
-        return choice.kind
+        ctx.commit(send_mail, outcome_mail(ctx.key, t, choice.kind))
+        return ctx.end(choice.kind)
     try:
-        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
+        await ctx.maintain(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
     except EffectFailedError:
-        ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_failed"))
-        return "refund_failed"
-    ctx.act(send_mail, outcome_mail(ctx.key, t, "refunded", choice.amount_cents))
-    return "refunded"
+        ctx.commit(send_mail, outcome_mail(ctx.key, t, "refund_failed"))
+        return ctx.end("refund_failed")
+    ctx.commit(send_mail, outcome_mail(ctx.key, t, "refunded", choice.amount_cents))
+    await ctx.sleep_until(t.opened_at + CHARGEBACK_WINDOW, name="chargeback-window")
+    return ctx.end("refunded")
 
 
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
     tools=[decide],
-    views=[tickets, orders, payments, policy],
+    views=[refund_requests, orders, payments, policy],
     code_version="refunds-1",
 )
 ```
 
-Nothing in this code says "when the chargeback flag changes, do this". Four things make it work:
+Nothing in this code says "when the chargeback flag changes, do this". Five things make it work:
 
 1. **The read is the subscription.** The body reads `open_chargeback`, so the engine re-runs it whenever that field changes. The data reaches the engine through a Materialize source on the payments database. Nothing polls.
-2. **`ctx.keep_open(CHARGEBACK_WINDOW)`** keeps the case reactive after the body returns. Without it, returning ends the case and later chargebacks are not seen. When the window ends the body runs once more and the case is sealed. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
-3. **A completed run withdraws what it omits.** The run that returns `"chargeback"` declares no refund. Once that run is accepted, a refund that has not been sent is withdrawn, and one that was confirmed is an orphan, which the engine reverses through `undo=reverse_refund`. See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
-4. **`choose` is a step.** It is fixed once it returns and is sealed. A later change to the policy or to `refunded_cents` does not re-ask the model or the reviewer about a refund already made. The model sees `refunded_cents`, which the refund itself changes, and that is safe only because the read is inside the step. See [Runs and reads](../concepts/runs-and-reads.md).
+2. **The refund is maintained.** It is reversible for the chargeback window, then final: the "reversible for a while, then not" row of [Choosing maintain or commit](../programming/maintain-or-commit.md). The run that returns `"chargeback"` does not declare it. Once that run is accepted, a refund that has not been sent is withdrawn, and a confirmed one is undone through `undo=reverse_refund`. When a later run maintains it again, the engine pays it again. See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
+3. **The mails are committed.** Each is a decision at a moment: sent once per case, and never taken back.
+4. **`ctx.end` makes the refund final.** The body sleeps until 120 days after the request, then returns `ctx.end("refunded")`. Every effect that run maintains is committed, so a later chargeback changes nothing. A run that returns `"chargeback"` without `end` keeps the case live, so the body runs again when the flag clears.
+5. **`choose` is a step.** It is fixed once it returns. A later change to the policy or to `refunded_cents` does not re-ask the model or the reviewer about a refund already made. The model sees `refunded_cents`, which the refund itself changes, and that is safe only because the read is inside the step. See [Runs and reads](../concepts/runs-and-reads.md).
+
+The cases view is a table of refund requests whose rows stay after the ticket closes. A view of open tickets would end the case when the ticket closes, and the engine would undo the refund. See "Choosing the cases view" in [Choosing maintain or commit](../programming/maintain-or-commit.md).
 
 ## What a replay-based engine needs for the same rule
 
@@ -123,80 +134,46 @@ The routing from the payments table to the workflow, the handler, the re-check b
 
 | The chargeback | What happens |
 |---|---|
-| Opens before the ticket's first run | The body returns `"chargeback"` at once. The model is never asked, and the customer gets the chargeback mail. |
-| Opens while the approval waits | The case stops standing, so the approval request leaves the reviewers' queue at once. The next run returns `"chargeback"`. |
+| Opens before the request's first run | The body returns `"chargeback"` at once. The model is never asked, and the customer gets the chargeback mail. |
+| Opens while the approval waits | The run does not reach `choose`, so the approval request leaves the reviewers' queue. The run returns `"chargeback"`. |
 | Opens while the approval waits, then clears | The body reaches `choose` again. The model's answer is recorded, so it is not asked again. The approval request returns to the queue with the same identity, any answer already given and the same deadline. |
 | Opens after the decision, inside the refund's settle window | The refund is withdrawn before the gate sends it. The provider is never called. |
-| Opens during the provider call or after the refund | The refund completes. Once the run that returns `"chargeback"` is accepted, the confirmed refund is an orphan and the engine sends `reverse_refund` once. |
+| Opens during the provider call or after the refund | The refund completes. Once the run that returns `"chargeback"` is accepted, the engine sends `reverse_refund` once. |
 | Opens and clears inside the reversal's settle window | Nothing is reversed. The reversal was never sent. |
-| Clears while the reversal is in flight | The reversal finishes. Then the body's declaration moves to the refund's next issue, as in the row below. One reversal and one new refund are sent. |
-| Clears after the reversal | The body declares the refund again. The engine undid the refund, not this case, so the declaration reads the refund's next issue: a new effect ID that goes through the gate like a first refund. After its settle window the refund is sent once more and the customer is refunded. The "refunded" mail is the effect already sent, so it is not sent again. With `redo_after_undo=False`, see [Pay again after a reversal, or not](#pay-again-after-a-reversal-or-not). |
-| Opens after the 120-day window | Nothing. The case is sealed and its reads stop counting. |
+| Clears while the reversal is in flight | The reversal finishes. Then the refund runs again under its next issue. One reversal and one new refund are sent. |
+| Clears after the reversal | The body maintains the refund again, and the engine pays it again under the effect's next issue. The "refunded" mail is committed and already sent, so it is not sent again. To keep the reversal instead, see [Keep the reversal](#keep-the-reversal). |
+| Opens after the 120-day window | Nothing. The case ended with `ctx.end` and the refund is committed. |
 
-## Pay again after a reversal, or not
+## Keep the reversal
 
-A refund is paid, a chargeback opens and the refund is reversed, then the chargeback is withdrawn. Should the customer get the refund again? The action decides, with `redo_after_undo=`.
+A refund is paid, a chargeback opens and the refund is reversed, then the chargeback is withdrawn. By default the customer is refunded again: the refund is maintained, and a maintained effect follows the data.
 
-**Pay again, the default.** The body above declares the refund whenever the data says so. Once the chargeback is withdrawn, the next run declares the refund under its next issue and the customer is refunded. Nothing in the body changes. Choose this when the refund should track the facts.
-
-**Keep the reversal.** Declare `refund` in `support/common.py` with `redo_after_undo=False`:
+To make the reversal final, end the case in the chargeback branch:
 
 ```python
-@action(
-    "payments.refund",
-    key=("order_id",),
-    settle=timedelta(seconds=30),
-    idempotency=Idempotent(ttl=DAY),
-    retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
-    permanent=(CardClosed,),
-    undo=reverse_refund,
-    redo_after_undo=False,
-    changes=[Changes(payments, "order_id", "refunded_cents")],
-)
-async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
-    return await provider.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
+    if ctx.get(payments, t.order_id, fields=("open_chargeback",)).open_chargeback:
+        ctx.commit(send_mail, outcome_mail(ctx.key, t, "chargeback"))
+        return ctx.end("chargeback")
 ```
 
-Then the run after the chargeback is withdrawn declares the reversed refund, not a new one. Its await raises `EffectUndoneError`, and nothing is sent. Handle it before the general failure path, since it is an `EffectFailedError`:
+The ending run does not declare the refund, so the engine undoes it as usual. The case is over, so a chargeback that clears later runs nothing. The chargeback mail is committed and stays sent.
 
-```python
-    try:
-        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
-    except EffectUndoneError:
-        ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_reversed"))
-        return "refund_reversed"
-    except EffectFailedError:
-        ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_failed"))
-        return "refund_failed"
-```
-
-Import `EffectUndoneError` from `mz_agents.sdk` with the others. To refund again in this variant, a body passes the error as `reissue=`, for example after an approval:
-
-```python
-    except EffectUndoneError as e:
-        again = await ctx.approval("refund-again", show={"order_id": t.order_id},
-                                   material=("order_id",), queue="refunds")
-        if again.outcome != "approved":
-            ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_reversed"))
-            return "refund_reversed"
-        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents), reissue=e)
-```
-
-| The chargeback | Default | `redo_after_undo=False` |
+| The chargeback | Default | Ending on a chargeback |
 |---|---|---|
-| Opens and clears before the reversal is sent | The reversal is not sent. The refund stands. | The same. |
-| Clears after the reversal confirmed | The refund is paid again under its next issue. | Nothing is sent. The body sees `EffectUndoneError` and mails "refund reversed". |
+| Opens and clears before the reversal is sent | The reversal is not sent. The refund stands. | The case ends at the first accepted chargeback run. The refund is reversed and stays reversed. |
+| Clears after the reversal confirmed | The refund is paid again under its next issue. | Nothing is sent. |
 
 ## Pitfalls
 
-- **Return to change your mind.** Only a run that completes and is accepted withdraws. A body that sees the chargeback and then waits, say on a manual review, holds the refund: it is neither sent nor reversed until a run that omits it is accepted. Return first, and start the follow-up work as a [child](../concepts/parents-and-children.md) or a separate case.
-- **Mail stays sent.** In the "opens while the approval waits, then clears" row, the customer receives "a chargeback is open" and later "we refunded". The first mail is an orphan with no undo and stays in the `orphans` view. A flap shorter than the mail's settle window sends nothing. Word such messages so a later one can follow them.
+- **Return to change your mind.** Only a run that completes and is accepted withdraws. A body that sees the chargeback and then waits, say on a manual review, holds the refund: it is neither sent nor reversed until a run that omits it is accepted. Return first, and start the follow-up work as a [child](../concepts/parents-and-children.md) or a separate case. For the same reason the chargeback branch returns without sleeping. A request whose chargeback never clears keeps its case live.
+- **Mail stays sent.** In the "opens while the approval waits, then clears" row, the customer receives "a chargeback is open" and later "we refunded". A flap shorter than the mail's settle window sends nothing. Word committed messages so a later one can follow them.
 - **The engine sees states, not transitions.** A chargeback that opens and clears before a run reads it, or inside a settle window, is invisible. If every chargeback must be acted on, even short ones, read a log with one row per chargeback.
 - **Read only the fields you mean.** `fields=("open_chargeback",)` makes the body depend on that one field. A read of the whole payment row would also depend on `refunded_cents`, which the refund changes, and the refund would re-run the body that declared it. The `changes=` declaration on `refund` makes the SDK reject such a body with `UsageError`. See [Runs and reads](../concepts/runs-and-reads.md).
-- **The refund comes back by default.** A chargeback that opens, is reversed and then clears ends with the customer refunded. If a reversal must be final, declare the action with `redo_after_undo=False`, record the reversal in data the body reads, or seal the choice. See [Pay again after a reversal, or not](#pay-again-after-a-reversal-or-not) and [Decisions that must not be revised](stop-reacting.md).
+- **`commit_after=` is the other way to bound the window.** `ctx.maintain(refund, ..., commit_after=CHARGEBACK_WINDOW)` commits the refund 120 days after it confirmed, and the case stays live. Use `sleep_until` and `ctx.end` when the whole case should end with the window.
 
 ## See also
 
 - [Reacting to change](../concepts/reacting-to-change.md), [Ownership](../concepts/ownership.md), [Undo](../concepts/undo.md), [Effects](../concepts/effects.md)
 - [Human approval with a timeout](human-approval.md), for the approval inside `choose`
-- [Reference](../reference/index.md) for `ctx.keep_open`, `ctx.step`, `ctx.act` and `@action`
+- [Choosing maintain or commit](../programming/maintain-or-commit.md)
+- [Reference](../reference/index.md) for `ctx.maintain`, `ctx.commit`, `ctx.end`, `ctx.step` and `@action`

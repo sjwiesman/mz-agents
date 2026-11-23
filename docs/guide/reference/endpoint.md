@@ -23,15 +23,15 @@ The workflows, actions, tools and views one code version serves.
 | Parameter | Meaning |
 |---|---|
 | `workflows` | The workflows to serve |
-| `actions` | Every action a workflow declares effects of, including every undo action |
+| `actions` | Every action a workflow declares effects of, including every `undo=` and `update=` action |
 | `tools` | Every tool a workflow calls |
 | `views` | Every view a workflow reads. Case relations are added from `Workflow(cases=)` |
 | `code_version` | Names this build of the code. Every run records it, and the endpoint refuses invocations for any other version. Change it whenever workflow behavior changes |
 | `secret` | When set, every request but `/healthz` must carry `Authorization: Bearer <secret>` |
 
-The endpoint also serves the workflows the SDK derives from the declarations: `hold:<action>` for each `@action.hold_while`, `undo:<action>` for each action with `undo=`, and `revisit:<workflow>` for each `@wf.revisit`.
+The endpoint also serves the workflows the SDK derives from the declarations: `hold:<action>` for each `@action.hold_while`, and `undo:<action>` for each action with `undo=`.
 
-**Raises** `UsageError` at construction if a workflow does not have exactly one `@wf.run` body, two views key one relation differently, an action's `undo=` is not served, two workflows share a name, or an annotation cannot be resolved.
+**Raises** `UsageError` at construction if a workflow does not have exactly one `@wf.run` body, two views key one relation differently, an action's `undo=` or `update=` is not served, two workflows share a name, or an annotation cannot be resolved.
 
 ```python
 ENDPOINT = Endpoint(

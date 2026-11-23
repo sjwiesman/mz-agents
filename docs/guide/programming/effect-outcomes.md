@@ -1,18 +1,18 @@
 # Handling effect outcomes
 
-This page shows what `await ctx.act(...)` returns or raises for each way an effect can end, and how to respond: going on with a result, taking a failure path, reissuing, or letting an operator settle an effect whose outcome is unknown. It is for anyone who awaits an effect and must handle it not going to plan.
+This page shows what awaiting an effect's handle, from `ctx.maintain` or `ctx.commit`, returns or raises for each way an effect can end, and how to respond: going on with a result, taking a failure path, reissuing, or letting an operator settle an effect whose outcome is unknown. It is for anyone who awaits an effect and must handle it not going to plan.
 
 An awaited effect is a read of its outcome. The run waits until the gate has a final answer, then the body runs again and the await returns or raises. See [Effects](../concepts/effects.md) for the states an effect passes through.
 
 ## The outcomes at a glance
 
-| The effect ends | `await ctx.act(...)` |
+| The effect ends | Awaiting its handle |
 |---|---|
 | `confirmed`: the target wrote | returns the action body's result, validated into its return annotation |
 | `failed`: the target refused, and no request for the effect wrote | raises `EffectFailedError` |
 | `unknown`: the effect may have written, and the engine cannot tell | waits for an operator's decision, then returns, reissues or raises `EffectAbandonedError`. With `on_unknown="raise"`, raises `EffectUnknownError` at once |
-| `compensated`: it was confirmed, then undone at this case's request, or its action has `redo_after_undo=False` | raises `EffectUndoneError`, a subclass of `EffectFailedError` that carries the original result |
-| `compensated` by the engine after a withdrawal | the case declares the next issue, and the await returns that issue's outcome. See [An undone effect declared again](#an-undone-effect-declared-again) |
+| `compensated`: it was maintained, confirmed, then undone by this case's `ctx.undo()` | raises `EffectUndoneError`, a subclass of `EffectFailedError` that carries the original result |
+| `compensated` by the engine after a withdrawal, then maintained again | the case declares the next issue, and the await returns that issue's outcome. See [An undone effect declared again](#an-undone-effect-declared-again) |
 | never sent, because another version of its business key holds the key in a final state | raises `EffectSupersededError` |
 | not final by the `timeout=` deadline | raises `EffectTimeoutError` |
 
@@ -21,7 +21,7 @@ Every one of these errors is an `EffectError`, with `effect_id`, `state` and `is
 ## Go on with the result
 
 ```python
-receipt = await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
+receipt = await ctx.maintain(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
 ctx.log("refunded", refund_id=receipt.refund_id)
 ```
 
@@ -33,7 +33,7 @@ A `failed` effect is one the engine knows did not write: every request was refus
 
 ```python
 try:
-    await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
+    await ctx.maintain(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
 except EffectFailedError as e:
     remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
 ```
@@ -44,28 +44,30 @@ A failed effect keeps its business key against other versions. If your body decl
 
 ## Reissue a failed effect
 
-A failed effect is never sent again under its ID. To try again, pass the error as `reissue=`. That declares the effect under its next **issue**, which is a different effect ID, a different idempotency key and a fresh attempt budget. The failed effect yields its business key to that reissue alone.
+A failed effect is never sent again under its ID. To try a maintained effect again, pass the error to `ctx.maintain` as `reissue=`. That declares the effect under its next **issue**, which is a different effect ID, a different idempotency key and a fresh attempt budget. The failed effect yields its business key to that reissue alone.
 
 ```python
 try:
-    await ctx.act(reship, Reship(order_id=o))
+    await ctx.maintain(reship, Reship(order_id=o))
 except EffectFailedError as e:
     if e.state == "failed" and ctx.now < deadline:
-        await ctx.act(reship, Reship(order_id=o), reissue=e)
+        await ctx.maintain(reship, Reship(order_id=o), reissue=e)
     else:
         raise
 ```
 
 `reissue=` takes the error of a `failed` effect, `EffectFailedError`, or of a `compensated` one, `EffectUndoneError`, for the same action and arguments. It raises `UsageError` for an error of another effect, for an `EffectUnknownError`, and for an `EffectAbandonedError`. An effect whose outcome is unknown is reissued only on an operator's decision, as the next section shows.
 
-Passing an `EffectUndoneError` as `reissue=` declares a compensated effect anew. A body sees that error only for an effect its own case asked to undo, or one whose action has `redo_after_undo=False`:
+Passing an `EffectUndoneError` as `reissue=` declares a compensated effect anew. A body sees that error only for an effect its own case undid with `ctx.undo()`:
 
 ```python
 try:
-    await ctx.act(ship, shipment)
+    await ctx.maintain(ship, shipment)
 except EffectUndoneError as e:
-    await ctx.act(ship, shipment, reissue=e)
+    await ctx.maintain(ship, shipment, reissue=e)
 ```
+
+`ctx.commit` takes no `reissue=`. A committed effect is once per case for its business key, so a failed commit stays failed for the rest of the case.
 
 A reissue is a decision, so make it on a condition that cannot loop forever. Each reissue that fails raises again, and your body reaches the `except` again on the next run.
 
@@ -78,9 +80,9 @@ An effect is `unknown` when the engine cannot tell whether it happened and canno
 - An action body that raised an exception it did not classify. See [Classify failures](actions.md#classify-failures).
 - A refusal that followed an uncertain request, which says nothing about the earlier request.
 
-Only a person can settle such an effect, by checking the target. So by default `await ctx.act(...)` on an `unknown` effect waits for an **operator's decision** and applies it. The run is pending meanwhile, like any wait, and `mz-agents why` names the decision the case waits for. The operator writes one of three choices, once:
+Only a person can settle such an effect, by checking the target. So by default awaiting an `unknown` effect waits for an **operator's decision** and applies it. The run is pending meanwhile, like any wait, and `mz-agents why` names the decision the case waits for. The operator writes one of three choices, once:
 
-| Decision | Meaning | `await ctx.act(...)` |
+| Decision | Meaning | Awaiting the effect |
 |---|---|---|
 | `done` | The operator found the write at the target | returns the result the operator recorded, validated into the action's return annotation |
 | `reissue` | The operator chose to send it again, accepting that both requests may have written | sends the effect again under a new issue and returns that effect's outcome |
@@ -90,7 +92,7 @@ Your code needs no special handling for the default. An `except EffectFailedErro
 
 ```python
 try:
-    receipt = await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
+    receipt = await ctx.maintain(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
 except EffectFailedError as e:      # failed, or abandoned by an operator
     return Remedy(kind="escalate", rationale=f"the refund did not go through: {e}")
 ```
@@ -117,38 +119,26 @@ When the body has something better to do than wait for a person, pass `on_unknow
 
 ```python
 try:
-    await ctx.act(send_email, notice, on_unknown="raise")
+    await ctx.commit(send_email, notice, on_unknown="raise")
 except EffectUnknownError:
     ctx.log("the notice may not have been sent, continuing")
 ```
 
-The effect is still `unknown` and still awaits an operator. A later `ctx.act` of the same effect in the default `"wait"` mode waits for the decision. You cannot reissue it with `reissue=`.
+The effect is still `unknown` and still awaits an operator. A later declaration of the same effect in the default `"wait"` mode waits for the decision. You cannot reissue it with `reissue=`.
 
 A body that does not catch `EffectUnknownError` fails its run, and the case holds what it owns until the run is replaced.
 
 ## An undone effect declared again
 
-Every `ctx.act` reads which issue of the effect your case uses. When the engine undid an effect because an accepted run withdrew it, and your case declares the effect again, the case gets the next issue: a new effect ID that the gate sends like a first declaration, settle window included. The await returns that issue's outcome, and an unawaited declaration is sent too. You do not need `reissue=`.
+Every `ctx.maintain` reads which issue of the effect your case uses. When the engine undid a maintained effect because an accepted run withdrew it, or because the case's row left, and your case declares the effect again, the case gets the next issue: a new effect ID that the gate sends like a first declaration, settle window included. The await returns that issue's outcome, and an unawaited declaration is sent too. You do not need `reissue=`.
 
-For example, a chargeback opens, the refund is withdrawn and reversed, and then the chargeback is settled for the customer. The next run declares the refund again under its next issue, and the customer is refunded again.
+For example, a chargeback opens, the refund is withdrawn and reversed, and then the chargeback is settled for the customer. The next run maintains the refund again under its next issue, and the customer is refunded again.
 
-A case that asked for the undo itself, with `ctx.undo()` or a `ctx.act(..., compensates=)` of its own, keeps the undone issue. Its await raises `EffectUndoneError`, and the effect runs again only through `reissue=`. That is what lets a saga reach `ctx.undo()` again on a later run and find nothing to undo. See [Sagas and `ctx.undo()`](sagas.md).
+A case that asked for the undo itself, with `ctx.undo()`, keeps the undone issue. Its await raises `EffectUndoneError`, and the effect runs again only through `reissue=`. That is what lets a saga reach `ctx.undo()` again on a later run and find nothing to undo. See [Sagas and `ctx.undo()`](sagas.md).
 
 A brief flap sends nothing extra. A declaration before the undo is sent stops the undo. One while the undo is in flight moves to the next issue only after the undo confirms.
 
-### Keep an undone effect undone
-
-Declare the action with `redo_after_undo=False` when a repeat is wrong. Then no case gets the next issue automatically. The await raises `EffectUndoneError`, an unawaited declaration sends nothing, and only an explicit `reissue=` runs the effect again:
-
-```python
-try:
-    await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
-except EffectUndoneError:
-    ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_reversed"))
-    return "refund_reversed"
-```
-
-See [Declare an undo](actions.md#declare-an-undo).
+A committed effect is never undone by the engine, so it is never done again either. When a repeat would be wrong, such as money paid out or goods shipped, commit the effect, or maintain it and end the case with `ctx.end` once it should stand. See [Choosing maintain or commit](maintain-or-commit.md).
 
 ## Time out the wait
 
@@ -156,7 +146,7 @@ With `timeout=`, the await raises `EffectTimeoutError` if the effect has no fina
 
 ```python
 try:
-    ref = await ctx.act(rebook, args, timeout=timedelta(hours=1))
+    ref = await ctx.commit(rebook, args, timeout=timedelta(hours=1))
 except EffectTimeoutError:
     return {"action": "rebook_pending"}
 ```
@@ -165,4 +155,4 @@ except EffectTimeoutError:
 
 - [Effects](../concepts/effects.md)
 - [Declaring effects](actions.md)
-- [Reference: `ctx.act`](../reference/ctx.md#ctxact), [effect errors](../reference/errors.md#effect-errors), [`Client.decide`](../reference/client.md#clientdecide)
+- [Reference: `ctx.maintain`](../reference/ctx.md#ctxmaintain), [`ctx.commit`](../reference/ctx.md#ctxcommit), [effect errors](../reference/errors.md#effect-errors), [`Client.decide`](../reference/client.md#clientdecide)

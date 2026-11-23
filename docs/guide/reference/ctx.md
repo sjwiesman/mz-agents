@@ -13,7 +13,9 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.events(name)`](#ctxevents) | `Events`, at once | read |
 | [`ctx.tool(tool, *args, expire_after, timeout)`](#ctxtool) | `Pending[T]` | call |
 | [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `Pending[Decision]` | request to a person |
-| [`ctx.act(action, args, *, timeout, reissue, compensates, on_unknown)`](#ctxact) | `EffectHandle[R]` | declares an effect |
+| [`ctx.maintain(action, args, *, timeout, commit_after, commit_at, reissue)`](#ctxmaintain) | `EffectHandle[R]` | declares a maintained effect |
+| [`ctx.commit(action, args, *, timeout)`](#ctxcommit) | `EffectHandle[R]` | declares a committed effect |
+| [`ctx.end(value)`](#ctxend) | `End` | ends the case |
 | [`ctx.undo()`](#ctxundo) | `Pending[None]` | declares undos |
 | [`ctx.step(step, *args, key, timeout)`](#ctxstep) | `Pending[T]` | sealed scope |
 | [`ctx.child(workflow, key, input, *, output, timeout, retain)`](#ctxchild) | `Pending[T]` | declares a child |
@@ -25,22 +27,23 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.sleep_until(when, *, name)`](#ctxsleep_until) | `Pending[None]` | timer |
 | [`ctx.until(view, key, predicate, *, timeout, name)`](#ctxuntil) | `Pending[T \| None]` | read and timer |
 | [`ctx.signal(name, *, timeout)`](#ctxsignal) | `Pending[Any]` | event wait |
-| [`ctx.keep_open(duration, *, until, name)`](#ctxkeep_open) | `None` | timer |
 | [`ctx.log(msg, *, level, **fields)`](#ctxlog) | `None` | log |
 
 ## Attributes
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `ctx.key` | `str` | The case ID |
-| `ctx.now` | `datetime` | The snapshot's time, an aware UTC datetime. Use it in place of the wall clock. It is the same on every replay of one run |
+| `ctx.key` | `str` | The case's key: the row key of a case of a cases view, else the case ID |
+| `ctx.stay` | `int` | For a case of a cases view, which stay of its row it is: 0 for the first, n for the row's n-th return after leaving. Always 0 otherwise |
+| `ctx.case_id` | `str` | The case ID: `key`, then `<key>~<stay>` for later stays |
+| `ctx.now` | `datetime` | The snapshot's time, an aware UTC datetime. Use it in place of the wall clock. It is the same on every replay of one round |
 | `ctx.workflow` | `Workflow` | The workflow being run |
 | `ctx.reason` | `str` | Why this run started, such as `"new case"` or `"read row:..."`. For logs only: a body must not branch on it |
 
 ## Rules that apply to every method
 
 - A body that awaits anything other than a `ctx` call fails the run with `UsageError`, because bodies may not do their own I/O.
-- Every `Pending` a body creates must be awaited, directly or through `ctx.all` or `ctx.first`. One that is never awaited fails the run with `UsageError` naming where it was created. The exception is the `EffectHandle` from `ctx.act`, which may be left unawaited to fire and forget.
+- Every `Pending` a body creates must be awaited, directly or through `ctx.all` or `ctx.first`. One that is never awaited fails the run with `UsageError` naming where it was created. The exceptions are the `EffectHandle`s from `ctx.maintain` and `ctx.commit`, which may be left unawaited to fire and forget.
 - The SDK ends a round by raising internal exceptions that derive from `BaseException`. `except Exception` in your code cannot swallow them. Never catch `BaseException` in a body.
 - In a check (`@action.hold_while`), only reads are allowed. Every method that calls, asks, declares or waits raises `UsageError` there.
 
@@ -51,7 +54,7 @@ class Pending(Generic[T]):
     def __await__(self) -> Generator[Any, None, T]
 ```
 
-Something a body awaits. Creating one does nothing, except through `ctx.act`, which declares its effect at once. Awaiting records the declaration and looks the key up: it returns the value or ends the round.
+Something a body awaits. Creating one does nothing, except through `ctx.maintain` and `ctx.commit`, which declare their effect at once. Awaiting records the declaration and looks the key up: it returns the value or ends the round.
 
 ## Reads
 
@@ -99,8 +102,8 @@ def events(self, name: str) -> Events
 The payloads of every event of this name sent to the case with `Client.send`, oldest first, as a read-only [`Events`](#events) sequence. It is empty if there are none. The events are read when the sequence is first used. A new event re-runs the body, which sees the whole sequence again. `ctx.each` over it reads only the events its sealed iterations have not consumed.
 
 ```python
-if not ctx.events("closed"):
-    ctx.keep_open(timedelta(days=30))
+if ctx.events("closed"):
+    return ctx.end("closed")
 ```
 
 ## Calls
@@ -169,66 +172,114 @@ decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_c
 
 ## Effects
 
-### `ctx.act`
+### `ctx.maintain`
 
 ```python
-def act(
+def maintain(
     self,
     action: Action[A, R],
     args: A | Mapping[str, Any],
     *,
     timeout: timedelta | None = None,
+    commit_after: timedelta | None = None,
+    commit_at: datetime | None = None,
     reissue: EffectFailedError | None = None,
-    compensates: str | None = None,
-    on_unknown: Literal["wait", "raise"] = "wait",
 ) -> EffectHandle[R]
 ```
 
-Declares an effect of `action` and returns its [handle](#effecthandle). Nothing runs at the call. The effect waits at the gate, which sends it once it has been declared for the action's settle window and no pause, check, budget, conflict or other version of its business key blocks it. Await the handle for what the action body returned, or leave it unawaited to fire and forget.
+Declares that the effect of `action` on `args` should hold for as long as this case declares it, and returns its [handle](#effecthandle). Nothing runs here: the effect waits for the gate, which admits it once it has been declared continuously for the action's settle window and no pause, check, budget or conflict holds it.
+
+When a later run of the case stops declaring it, or the case ends because its row left the cases view or `Client.stop` was called, the engine undoes it with the action's `undo=`. When a run declares it again after that, the engine does it again. Declaring the same business key with other args updates it: through the action's `update=` when it has one, else by undoing the old args and doing the new ones. When the case ends with `ctx.end`, the effect is committed and stays.
+
+| Parameter | Meaning |
+|---|---|
+| `action` | An action registered on the endpoint that declares `undo=` |
+| `args` | The action's args type, or a mapping validated into it |
+| `timeout` | A deadline for the await, fixed when the body first awaits. The effect itself keeps going |
+| `commit_after` | Commits the effect this long after it confirmed. Until then it is maintained, and after that it stays whatever the case does |
+| `commit_at` | Commits the effect at this aware datetime, as `commit_after` does |
+| `reissue` | The `EffectFailedError` of a failed effect of this action and args, or the `EffectUndoneError` of one the case undid with `ctx.undo`. Declares the effect under its next issue: a new effect ID, which runs again |
+
+The effect's identity is (action, args): two cases declaring equal args under one key share one effect. Declaring the same effect on a later run is a no-op. A failed effect, or one `ctx.undo` undid, never runs again under its ID. To declare it again, pass the error as `reissue=`, which bumps the effect's issue. An effect the engine undid because a run stopped declaring it is declared under its next issue when a run declares it again, so it happens again.
+
+**Awaiting the handle:**
+
+| The effect | The await |
+|---|---|
+| `confirmed` | returns what the action body returned, validated into its return annotation |
+| `failed` | raises `EffectFailedError` |
+| `compensated` by `ctx.undo` | raises `EffectUndoneError`, an `EffectFailedError`, with the original `result` |
+| `unknown` | raises `EffectUnknownError` |
+| `superseded`: another version of its business key holds the key | raises `EffectSupersededError` |
+| not final by `timeout` | raises `EffectTimeoutError` |
+
+A handle left unawaited is fire and forget.
+
+**Raises** `UsageError` at once if the action has no `undo=`, inside a step (a step decides once: use `commit`), with both `commit_after` and `commit_at`, with a naive `commit_at`, if the args lack a `key=` field or do not serialize to an object, if `reissue` is the error of another effect, or if this run commits the same key with other args.
+
+```python
+await ctx.maintain(grant_access, Grant(user_id=u.id, plan=u.plan))
+ctx.maintain(hold, Hold(order_id=o.order_id), commit_after=timedelta(days=14))   # fire and forget
+try:
+    await ctx.maintain(reserve, Reserve(sku=row.sku))
+except EffectFailedError as e:
+    await ctx.maintain(reserve, Reserve(sku=row.sku), reissue=e)
+```
+
+See [Choosing maintain or commit](../programming/maintain-or-commit.md) and [Handling effect outcomes](../programming/effect-outcomes.md).
+
+### `ctx.commit`
+
+```python
+def commit(
+    self,
+    action: Action[A, R],
+    args: A | Mapping[str, Any],
+    *,
+    timeout: timedelta | None = None,
+) -> EffectHandle[R]
+```
+
+Declares an effect of `action` on `args` that happens once for this case and is never taken back, and returns its [handle](#effecthandle). Until it is sent it can still be withdrawn: a run that stops declaring it within the action's settle window, or the case's row leaving before it is sent, withdraws it. Once sent it is a fact: no later run, departure or `Client.stop` undoes it. Only an operator can reverse it.
 
 | Parameter | Meaning |
 |---|---|
 | `action` | An action registered on the endpoint |
 | `args` | The action's args type, or a mapping validated into it |
 | `timeout` | A deadline for the await, fixed when the body first awaits. The effect itself keeps going |
-| `reissue` | The `EffectFailedError` of a `failed` effect, or the `EffectUndoneError` of a `compensated` one, of this action and args. Declares the effect under its next issue, a new effect ID with a fresh attempt budget, which takes over the business key of the failed effect |
-| `compensates` | The effect ID of an effect this one undoes. When this one confirms, the target becomes `compensated` and frees its business key. The target is part of this effect's business key and identity |
-| `on_unknown` | What the await does when the effect is `unknown`. `"wait"` waits for an operator's decision and applies it. `"raise"` raises `EffectUnknownError` at once |
 
-The effect's identity is a hash of the action, its business key, its arguments and its issue number. It is not scoped to a case: two cases that declare equal arguments declare one effect. Re-declaring the same effect on a later run is a no-op.
+The effect is once per case for each (action, business key). Its effect ID is scoped to the case and does not depend on the args. A later run that commits the same key with other args after it was sent changes nothing, and the engine records a notice. A new case of the same row (the row left and came back) commits afresh.
 
-Every call reads which issue of the effect this case uses, whether the handle is awaited or not. The read never makes the run wait. It gives the issue the body computed, except after the engine undid that issue: then a case that did not ask for the undo gets the next issue, with a new effect ID, unless the action has `redo_after_undo=False`. See [An undone effect declared again](../concepts/effects.md#an-undone-effect-declared-again).
+When this case maintains the same args (in this run, or confirmed by an earlier one), `commit` turns that effect into a committed one without sending anything again. It keeps that effect's ID.
 
-**Awaiting the handle:**
+`commit` is allowed in a step. A committed effect declared in a step is a fact once sent.
 
-| The effect | The await |
-|---|---|
-| `confirmed` | returns the body's result, validated into its return annotation |
-| `failed` | raises `EffectFailedError` |
-| `compensated`, and this case declared its undo, or the action has `redo_after_undo=False` | raises `EffectUndoneError`, with the original `result` |
-| `compensated` by the engine, in any other case | not reached: the call declared the next issue, and the await follows that issue by this same table |
-| `unknown`, `on_unknown="wait"`, no decision yet | waits |
-| `unknown`, decision `done` | returns the result the operator recorded, validated into the return annotation |
-| `unknown`, decision `reissue` | declares the effect under its next issue and returns that effect's outcome, by this same table |
-| `unknown`, decision `abandon` | raises `EffectAbandonedError` |
-| `unknown`, `on_unknown="raise"` | raises `EffectUnknownError` |
-| idle, and another version of its business key holds the key in a final state | raises `EffectSupersededError` |
-| not final by `timeout` | raises `EffectTimeoutError` |
+Await the handle as for [`ctx.maintain`](#ctxmaintain), or leave it unawaited to fire and forget.
 
-A failed or compensated effect never runs again under its ID. To try a failed effect again, or a compensated one whose await raised `EffectUndoneError`, pass its error as `reissue=`.
-
-**Raises** `UsageError` at once if the args lack a `key` field or do not serialize to an object, if `reissue` is the error of another effect, if `reissue` is an `EffectUnknownError` or an `EffectAbandonedError`, if a budget `value` is not finite, or, inside a revisit handler, if the effect ID is one of the handler's orphans.
+**Raises** `UsageError` at once if this run maintains the same key with other args, or commits it twice with different args, or if the args lack a `key=` field or do not serialize to an object.
 
 ```python
-receipt = await ctx.act(refund, Refund(order_id="o-1", amount_cents=4000))
-ctx.act(send_email, notice)                                     # fire and forget
-try:
-    await ctx.act(reship, Reship(order_id="o-1"))
-except EffectFailedError as e:
-    await ctx.act(reship, Reship(order_id="o-1"), reissue=e)
+await ctx.commit(create_po, PurchaseOrder(sku=row.sku, qty=row.reorder_qty))
+ctx.commit(send_email, notice)                                     # fire and forget
 ```
 
-See [Handling effect outcomes](../programming/effect-outcomes.md).
+### `ctx.end`
+
+```python
+def end(self, value: Any = None) -> End
+```
+
+Ends the case: return what this returns from the body.
+
+Every effect this run maintains is committed, including those the gate has not sent yet, and stays. Effects the ending run does not declare are undone as usual. `value` is the case's result, which `Client.result` and a parent's `ctx.child` read. A body that returns without `end` keeps its case live: its return value is the case's current outcome, and the body re-runs when something it read changes.
+
+The case ends when the runtime seals it, shortly after the run returns, and only if that run's reads still hold.
+
+**Raises** `UsageError` inside a step, an iteration, a check or an undo.
+
+```python
+return ctx.end("refunded")
+```
 
 ### `ctx.undo`
 
@@ -236,31 +287,19 @@ See [Handling effect outcomes](../programming/effect-outcomes.md).
 def undo(self) -> Pending[None]
 ```
 
-Undoes the case's confirmed work. Awaiting it first waits for what the case has in flight:
+Undoes this case's maintained work: every confirmed effect this case maintains that is not committed yet, newest confirmed first. Each undo is declared only once the newer ones have confirmed. Await it: it returns once every one has confirmed, and raises `EffectFailedError` (or another `EffectError`) if one does not. The undo's args are `undo_args(args, result)`, by default the effect's own args.
 
-- every effect the case owns that is `attempting`
-- every idle effect the calling run declares, in the body or in a step or iteration it reaches
-- an operator's decision on every effect the case owns that is `unknown` and has no decision
+An undone effect is `compensated`: awaiting it raises `EffectUndoneError`, an `EffectFailedError`, so a saga that undoes on failure reaches `ctx.undo()` again on every later run and finds nothing left to undo. A later run that declares the effect again does not redo it. Pass the error as `reissue=` to declare it anew.
 
-Then it undoes every `confirmed` effect the case owns whose action declares `undo=`, including those of steps and iterations the body still reaches, newest confirmed first, one at a time. Each undo's arguments are `undo_args(args, result)`, by default the effect's own args. It returns `None` once every undo has confirmed.
-
-An `unknown` effect is left in place whatever the operator decided: `done`, `reissue` or `abandon`. On `done` the write is at the target, and the operator reverses it by hand if it should go. `ctx.undo()` never declares a reissue.
-
-If another case also owns an effect, the undo of that effect waits until every owner asks for it or stops owning it.
-
-The case declared these undos, so it keeps the undone issues. Awaiting an undone effect raises `EffectUndoneError`, an `EffectFailedError`. A saga that calls `ctx.undo()` in `except EffectFailedError` reaches it again on every later run and finds nothing left to undo.
-
-The engine orders only the undos `ctx.undo()` declares. An undo you declare yourself with `ctx.act(..., compensates=)` goes to the gate when your body declares it, and the order of such undos is the order your body declares and awaits them.
-
-**Raises** on await `EffectFailedError` if an undo ends `failed`, `UsageError` if the endpoint does not serve an undone action with its `undo=`.
+**Raises** on await `UsageError` if the endpoint does not serve the undone action.
 
 ```python
 try:
-    for kind, book in BOOK.items():
-        refs[kind] = await ctx.act(book, Booking(trip_id=t.trip_id))
-except EffectFailedError:
+    for name, booking in BOOK.items():
+        refs[name] = await ctx.maintain(booking, Booking(trip_id=t.trip_id))
+except EffectFailedError:   # also an undone booking, on a later run
     await ctx.undo()
-    return None
+    return ctx.end("unwound")
 ```
 
 ## Scopes
@@ -280,7 +319,9 @@ Runs a `@wf.step` of this workflow on `args`, inline, as a sealed scope of the c
 | `key` | Names the step instance. Without it, the instance is named by the hash of `args`, and other args are another instance |
 | `timeout` | A deadline, fixed when the step first waits |
 
-A step whose effects were undone because a run withdrew them is voided, and runs afresh when reached again. Its undone effects are declared under their next issue, except those of an action with `redo_after_undo=False`.
+A step is unreached when no completed run of the body calls it any more: its maintained effects are undone. A step whose effects were undone that way is not fixed. Calling it again runs it afresh, and each undone effect it declares again is declared under its next issue, so it happens again. Effects that were not undone keep their identity, and are not repeated.
+
+A step decides once, so in a step `ctx.commit` is allowed and `ctx.maintain` raises `UsageError`.
 
 **Raises** on await what the step raises, `StepInputChangedError` when a keyed step is reached with other args, `ChildTimeoutError` once the step has waited past `timeout`, and `UsageError` if the step belongs to another workflow or takes another number of arguments.
 
@@ -304,7 +345,7 @@ def child(
 ) -> Pending[T]
 ```
 
-Starts, or joins, the case `key` of another workflow. Await it for the child's result, validated into `output`.
+Starts, or joins, the case `key` of another workflow. Await it for the child's result, the value it ended with through `ctx.end`, validated into `output`. A child the parent stops waiting for keeps running while the parent declares it, and after the parent's case ends. When the parent's case ends because its row left or it was stopped, the children it declared end the same way.
 
 | Parameter | Meaning |
 |---|---|
@@ -330,15 +371,15 @@ def each(self, name: str, items: Sequence[T], *, init: S) -> Each[T, S]
 
 Loops over `items`, each iteration a sealed scope of the case. Iterate the result with `async for`. Iteration `i` sees the state iteration `i - 1` left, starting from `init`. Read the final state from the loop's `.state` after the loop.
 
-A later run starts after the newest sealed iteration, with the state it left. Over `ctx.events(name)` it reads only the events after that iteration. Iteration `i` is reused only while the body's input, `init` and every item up to `i` are unchanged. An accepted run whose items stop reaching an iteration drops it and every later one, and their effects are withdrawn or undone.
+A later run starts after the newest sealed iteration, with the state it left. Over `ctx.events(name)` it reads only the events after that iteration. Iteration `i` is reused only while the body's input, `init` and every item up to `i` are unchanged. A completed run whose items stop reaching an iteration drops it and every later one: their effects are orphaned, and those whose action declares `undo=` are undone. An iteration reached again after that runs afresh, as a step does.
 
-**Raises** `UsageError` when a run reaches one name twice, or when called inside a step, an iteration, a check or a handler. Iterating raises `StepInputChangedError` when the input, `init` or an item before a sealed iteration changed, and `UsageError` when an iteration calls `stop()`.
+**Raises** `UsageError` when a run reaches one name twice, or when called inside a step, an iteration, a check or an undo. Iterating raises `StepInputChangedError` when the input, `init` or an item before a sealed iteration changed, and `UsageError` when an iteration calls `stop()`.
 
 ```python
 turns = ctx.each("turns", ctx.events("message"), init=Conversation())
 async for it in turns:
     reply = await ctx.tool(write_reply, prompt(it.state, it.item))
-    ctx.act(send_message, Message(conversation_id=ctx.key, index=it.index, text=reply))
+    ctx.commit(send_message, Message(conversation_id=ctx.key, index=it.index, text=reply))
     it.state = it.state.with_turn(it.item, reply)
 return turns.state
 ```
@@ -451,21 +492,7 @@ Waits for the first event `name` sent to the case with `Client.send`, and return
 try:
     answer = await ctx.signal("customer_reply", timeout=timedelta(days=3))
 except SignalTimeoutError:
-    return "closed without reply"
-```
-
-### `ctx.keep_open`
-
-```python
-def keep_open(self, duration: timedelta | None = None, *, until: datetime | None = None, name: str = "watch") -> None
-```
-
-Keeps the case reactive after the body returns, until `duration` has passed since the first run that called this, or until the aware datetime `until`. A run that returns before the deadline is accepted but does not end the case: its value is what the case currently decides, a change to anything it read re-runs it, and its acceptance withdraws what it omits. When the timer, named `name`, fires, the body runs once more and returning ends the case. A `duration` deadline does not move on re-runs. An `until` deadline moves with the data it is computed from.
-
-**Raises** `UsageError` with neither or both of `duration` and `until`, with a naive `until`, or when called in a step, an iteration, a check or a handler.
-
-```python
-ctx.keep_open(timedelta(days=120))
+    return ctx.end("closed without reply")
 ```
 
 ## Logging
@@ -495,7 +522,7 @@ class EffectHandle(Pending[R]):
     issue: int
 ```
 
-One declared effect, as `ctx.act` returns it. Await it for the result, or leave it unawaited to fire and forget. `effect_id` is also the idempotency key the action body receives.
+One declared effect, as `ctx.maintain` and `ctx.commit` return it. `effect_id`, `action` and `issue` name it. Await it for the result, or leave it unawaited to fire and forget. `effect_id` is also the idempotency key the action body receives.
 
 ### `Decision`
 
@@ -554,3 +581,12 @@ class Events(Sequence[Any]):
 ```
 
 The payloads of the events of one name, oldest first, as `ctx.events` returns them. It supports `len`, indexing, slicing, iteration and equality with a list. `tail(start)` returns the events after the first `start` without reading the others.
+
+### `End`
+
+```python
+class End:
+    value: Any
+```
+
+What `ctx.end(value)` returns: the body returns it to end its case with `value`. It is defined in `mz_agents.sdk.ctx` and not exported from `mz_agents`.

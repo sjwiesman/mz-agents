@@ -78,17 +78,17 @@ async def choose(ctx: Ctx, t: Ticket) -> Choice:
 
 @wf.run
 async def handle(ctx: Ctx, t: Ticket) -> str:
-    choice = await ctx.step(choose, t)
+    choice = await ctx.step(choose, t)  # Decide first: the approvals are in the step.
     if choice.kind != "refund":
-        ctx.act(send_mail, outcome_mail(ctx.key, t, choice.kind))
-        return choice.kind
+        ctx.commit(send_mail, outcome_mail(ctx.key, t, choice.kind))
+        return ctx.end(choice.kind)
     try:
-        await ctx.act(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
+        await ctx.maintain(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
     except EffectFailedError:
-        ctx.act(send_mail, outcome_mail(ctx.key, t, "refund_failed"))
-        return "refund_failed"
-    ctx.act(send_mail, outcome_mail(ctx.key, t, "refunded", choice.amount_cents))
-    return "refunded"
+        ctx.commit(send_mail, outcome_mail(ctx.key, t, "refund_failed"))
+        return ctx.end("refund_failed")
+    ctx.commit(send_mail, outcome_mail(ctx.key, t, "refunded", choice.amount_cents))
+    return ctx.end("refunded")
 
 
 ENDPOINT = Endpoint(
@@ -118,6 +118,40 @@ with Client("postgres://materialize@localhost:6875/materialize") as client:
 
 The approvals sit inside the step `choose`. Once the step returns and is sealed, a later change to the policy or the order does not ask anyone again. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
 
+The body maintains the refund only after the step returns. The refund is maintained until it confirms, then `ctx.end` commits it. The mails are committed.
+
+## Decide before you maintain
+
+An effect maintained before `await ctx.approval(...)` stays declared while the person decides. The run waits at the approval, and a run that waits holds what it declared, so the gate sends the effect once its settle window passes, before anyone answered. A rejection then undoes it.
+
+```python
+# The refund is paid while the reviewer decides, and reversed if they reject.
+ctx.maintain(refund, Refund(order_id=t.order_id, amount_cents=amount))
+decision = await ctx.approval("refund", show=proposal, material=material, queue="refunds")
+```
+
+When the effect must wait for the answer, decide first: ask for the approval, ideally inside a step, and maintain or commit only after it returns, as `handle` above does.
+
+## Tentative until a person confirms
+
+Some effects should be in force at once and become permanent only when a person confirms them: a fraud flag, a hold on an account. Maintain the effect while the evidence supports it, and commit it when the confirmation arrives. Read the confirmation as data, so the body does not wait on it:
+
+```python
+@reviewer.run
+async def review(ctx: Ctx, a: Account) -> str:
+    ref = AccountRef(account=ctx.key)
+    ruling = ctx.read(rulings, ctx.key)                  # Written by the analysts' tool.
+    if ruling is not None and ruling.fraud:
+        await ctx.commit(flag, ref)                      # The maintained flag, committed without a second send.
+        return ctx.end("confirmed")
+    if await ctx.tool(score, a.activity) == "high":
+        ctx.maintain(flag, ref)                          # Undone if the score drops or the account leaves the view.
+        return "high"
+    return "low"
+```
+
+`ctx.commit` on an effect the case maintains with the same args turns it into a committed one and sends nothing. Before the ruling, the flag follows the score: a low score undoes it, and a high score flags the account again. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
+
 ## When the data changes
 
 | Situation | What happens |
@@ -134,6 +168,7 @@ The approvals sit inside the step `choose`. Once the step returns and is sealed,
 
 ## Pitfalls
 
+- **Maintain after the approval, not before.** An effect maintained before the body awaits an approval is sent while the person decides. See [Decide before you maintain](#decide-before-you-maintain).
 - **Put approvals inside a step.** Outside a step, the approval is part of the live body, and a change to anything the body read before it can re-run the request logic, change the material, and open a new request.
 - **Validate edits like model output.** `Decision.edited` is raw JSON from a person. Validate it and apply the same bounds you apply to the model. The `approved_amount` helper above does both.
 - **Choose material fields deliberately.** Material fields are what the answer is about. Leave the explanatory text out of `material`, or a reworded prompt discards the reviewer's answer.
@@ -145,4 +180,5 @@ The approvals sit inside the step `choose`. Once the step returns and is sealed,
 
 - [Time](../concepts/time.md), [Acceptance and seals](../concepts/acceptance-and-seals.md), [Ownership](../concepts/ownership.md)
 - [Operations](../operations/index.md) for running review queues
-- [Reference](../reference/index.md) for `ctx.approval`, `Decision`, `Client.approvals` and `Client.respond`
+- [Choosing maintain or commit](../programming/maintain-or-commit.md)
+- [Reference](../reference/index.md) for `ctx.approval`, `ctx.maintain`, `ctx.commit`, `Decision`, `Client.approvals` and `Client.respond`

@@ -29,7 +29,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 - `@wf.step` declares a step of the workflow: `async def fn(ctx, *args) -> T`. Its arguments and return value must be JSON-able. Its parameter annotations are the types its arguments are validated into.
 - `await ctx.step(fn, *args)` runs it inline, in the case's own run, and returns its result. What the step raises, the await raises.
-- A step may call tools and approvals, declare effects and children, and run other steps.
+- A step may call tools and approvals, commit effects, declare children, and run other steps. `ctx.maintain` inside a step raises `UsageError`, and so does `ctx.end`.
 
 ## What a step fixes
 
@@ -41,20 +41,33 @@ While the step runs, its reads are live like any other: a chargeback that opens 
 
 This is also how you read a field your own effect changes. `choose` reads `refunded_cents` inside the step. The refund changes that field, but the step is sealed by then, so its decision stands. A body that read the field outside a step would be rolled back by its own refund. See [Declare what an action changes](actions.md#declare-what-an-action-changes).
 
+## Effects in a step
+
+A step is a decision taken once, so what it does is a fact. Inside a step, declare effects with `ctx.commit`:
+
+```python
+@wf.step
+async def onboard(ctx: Ctx, m: Merchant) -> str:
+    report = await ctx.tool(credit_report, m.tax_id)
+    decision = await ctx.approval("open", show=report, queue="onboarding")
+    if decision.outcome != "approved":
+        return "declined"
+    acct = await ctx.commit(open_account, Account(merchant_id=m.id))
+    return acct.account_id
+```
+
+A committed effect declared in a step is a fact once sent, whether or not later runs still reach the step. Before it is sent, it is withdrawn if no accepted run reaches the step any more. Effects that should follow the data, such as access or a hold, belong in the body outside the step, declared with `ctx.maintain`. See [Choosing maintain or commit](maintain-or-commit.md).
+
 ## A step's identity
 
 A step's identity within the case is the step's name plus the hash of its arguments.
 
-- **Without `key=`**, other arguments are another step instance. If a later accepted run stops reaching an instance, that instance is dropped: its effects are withdrawn, or undone if they were confirmed and their action declares `undo=`.
+- **Without `key=`**, other arguments are another step instance. If a later accepted run stops reaching an instance, that instance is dropped: its effects that were not sent yet are withdrawn. Effects it sent stay.
 - **With `key=`**, the step is named by the key, and reaching it with other arguments raises `StepInputChangedError`. Use a key when the step must run exactly once whatever its inputs become:
 
 ```python
 summary = await ctx.step(summarize, history, key="summary")
 ```
-
-## When a step runs again
-
-A sealed step whose effects were undone, because a run withdrew them, is **voided**. A run that reaches it again runs it afresh, and its undone effects are declared under their next issue, so they happen again, except those of an action declared with `redo_after_undo=False`. Effects that were not undone keep their identity and are not repeated. An undo the body requested with `ctx.undo()` voids nothing. See [Undo](../concepts/undo.md).
 
 ## Time out a step
 
@@ -74,7 +87,7 @@ except ChildTimeoutError:
 - Reads of a row many cases share, such as a policy row, so that a policy change re-runs only cases still deciding.
 - Expensive work whose result you want fixed, so later runs read one seal.
 
-Keep in the body what must keep tracking the data, such as the chargeback check that withdraws a refund.
+Keep in the body what must keep tracking the data, such as the chargeback check that withdraws a maintained refund.
 
 ## Errors
 
@@ -87,4 +100,5 @@ Keep in the body what must keep tracking the data, such as the chargeback check 
 ## Related
 
 - [Acceptance and seals](../concepts/acceptance-and-seals.md)
+- [Choosing maintain or commit](maintain-or-commit.md)
 - [Reference: `@wf.step`](../reference/declarations.md#workflowstep), [`ctx.step`](../reference/ctx.md#ctxstep)

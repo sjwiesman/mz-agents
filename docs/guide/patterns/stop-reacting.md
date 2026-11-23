@@ -73,17 +73,17 @@ async def lock_price(ctx: Ctx, req: QuoteRequest) -> LockedQuote:
 @wf.run
 async def quote(ctx: Ctx, req: QuoteRequest) -> str:
     q = await ctx.step(lock_price, req)
-    ctx.act(send_mail, Email(ref=ctx.key, purpose="quote", customer_id=req.customer_id,
-                             subject="Your quote", body=f"{q.quantity} x {q.sku}: {q.total_cents / 100:.2f}"))
+    ctx.commit(send_mail, Email(ref=ctx.key, purpose="quote", customer_id=req.customer_id,
+                                subject="Your quote", body=f"{q.quantity} x {q.sku}: {q.total_cents / 100:.2f}"))
     try:
         await ctx.signal("accepted", timeout=QUOTE_VALID)
     except SignalTimeoutError:
-        return "expired"
+        return ctx.end("expired")
     try:
-        await ctx.act(charge, Charge(quote_id=ctx.key, customer_id=req.customer_id, amount_cents=q.total_cents))
+        await ctx.commit(charge, Charge(quote_id=ctx.key, customer_id=req.customer_id, amount_cents=q.total_cents))
     except EffectFailedError:
-        return "charge_failed"
-    return "charged"
+        return ctx.end("charge_failed")
+    return ctx.end("charged")
 
 
 ENDPOINT = Endpoint([wf], actions=[charge, send_mail], views=[prices], code_version="quotes-1")
@@ -91,15 +91,16 @@ ENDPOINT = Endpoint([wf], actions=[charge, send_mail], views=[prices], code_vers
 
 Your application sends the customer's acceptance with `client.send("quote", quote_id, "accepted")`.
 
-The price is read inside the step `lock_price`. A step is live while it runs and fixed once it returns and the runtime seals it. After the seal, a later run of the body reads the step's sealed result instead of running it, whatever `catalog.prices` says. The quote mail and the charge are built from the sealed result, so they never change. The body reads nothing else that changes, and it does not call `ctx.keep_open`, so once it returns the case is sealed and nothing re-runs it. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
+The price is read inside the step `lock_price`. A step is live while it runs and fixed once it returns and the runtime seals it. After the seal, a later run of the body reads the step's sealed result instead of running it, whatever `catalog.prices` says. The quote mail and the charge are built from the sealed result, so they never change. Both are committed: each is a decision at a moment, a fact once sent. Every path ends with `ctx.end`, so once the case ends nothing re-runs it. See [Acceptance and seals](../concepts/acceptance-and-seals.md) and [Choosing maintain or commit](../programming/maintain-or-commit.md).
 
-## Four ways to stop reacting
+## Five ways to stop reacting
 
 | Technique | What it fixes | Use it when |
 |---|---|---|
 | Read inside a `@wf.step` | The step's result, once sealed. Its reads stop counting. | A decision must be made once from the data as it was. This recipe, and the `choose` steps of the refund recipes. |
 | Call a tool without `expire_after` | The tool's first answer, for the life of the case. | The fact comes from an API, not a view. The answer is the case's memory of what it observed. |
-| Return without `ctx.keep_open` | The whole case, at its seal. | Nothing after the decision should be seen. |
+| `ctx.commit` | One effect, once sent. No later run, departure or stop takes it back. | The effect is a decision at a moment: a mail, a charge, an order. |
+| `return ctx.end(value)` | The whole case. Every effect the ending run maintains is committed. | Nothing after the decision should be seen. |
 | `ctx.first(..., name=)` | Which of several waits won, once sealed. | A race, such as an answer against a deadline, must not be re-decided when a loser resolves later. |
 
 `ctx.now` is the time of the run's snapshot. Inside a step it is fixed with the step, which is why `quoted_at` above is stable.
@@ -109,16 +110,37 @@ The price is read inside the step `lock_price`. A step is live while it runs and
 | The price | What happens |
 |---|---|
 | Changes after `lock_price` is sealed | Nothing. The sealed step's read stops counting. |
-| Changes before `lock_price` is sealed | The step runs again with the new price, and the quote is built from that. The quote mail declared with the old price is withdrawn while inside its settle window. |
+| Changes before `lock_price` is sealed | The step runs again with the new price, and the quote is built from that. While the quote mail is inside its settle window, it goes out with the price the step keeps. |
 | Changes after the customer accepts | Nothing. The charge uses the sealed total. |
-| Changes after the case is sealed | Nothing. A sealed case is never run again. |
+| Changes after the case ended | Nothing. An ended case is never run again. |
 
 ## Pitfalls
 
-- **A read outside a step is live.** This is the opposite of a replay engine's default, and it fails silently: a price read in the body instead of the step re-runs the body on every price change. The quote mail with the new number is a second version of a business key that the mail already sent holds, so the customer never sees it, while the charge goes out at the new price. Put every read that a fixed decision depends on inside the step.
+- **A read outside a step is live.** This is the opposite of a replay engine's default, and it fails silently: a price read in the body instead of the step re-runs the body on every price change. The quote mail is committed and already sent, so the new number sends nothing and the engine records a notice, while the charge goes out at the new price. Put every read that a fixed decision depends on inside the step.
 - **A step is live until it is sealed.** Between the run that executes the step and its seal there is a short interval in which a change re-runs it. Settle windows on the effects that follow keep them from going out with a value the step did not keep.
 - **Do not read what your own effect changes outside a step.** The body would see its own effect and decide differently. Declare `changes=` on the action and the SDK rejects such a body.
 - **A sealed step is fixed for its arguments.** Calling it with other arguments is another step instance. Use `key=` to make a changed argument an error instead, `StepInputChangedError`.
+
+## How long a case reacts
+
+A case reacts for as long as it lives. Give it the lifetime the business rule says, in one of three ways:
+
+- **The cases view.** A case ends when its row leaves. A view of open tickets, of recalled orders or of past-due invoices ends each case when the reason for it goes away, and what the case maintained is undone. See [Fan out over a changing set](changing-membership.md).
+- **`sleep_until` and `ctx.end`.** A body that sleeps until a deadline taken from the data, then returns `ctx.end(...)`, reacts until the deadline and commits what it maintains at the end. The refund in [Revise a decision when data changes](revise-on-change.md) does this with a 120-day chargeback window:
+
+  ```python
+  ctx.maintain(refund, Refund(order_id=t.order_id, amount_cents=amount))
+  await ctx.sleep_until(t.opened_at + timedelta(days=120), name="chargeback-window")
+  return ctx.end("refunded")
+  ```
+
+- **`commit_after=` or `commit_at=`.** One maintained effect becomes committed that long after it confirmed, or at that time, while the case stays live for everything else:
+
+  ```python
+  ctx.maintain(refund, Refund(order_id=t.order_id, amount_cents=amount), commit_after=timedelta(days=120))
+  ```
+
+A case with none of these, on a view whose rows never leave, lives and reads for as long as its row exists. See the note on long-lived cases in [Track a policy with an entitlement](tracked-entitlement.md#long-lived-cases).
 
 ## When a replay engine is the better fit
 
@@ -128,4 +150,5 @@ In a replay-based engine, a value a step read stays read: the recorded result is
 
 - [Acceptance and seals](../concepts/acceptance-and-seals.md), [Runs and reads](../concepts/runs-and-reads.md), [Reacting to change](../concepts/reacting-to-change.md)
 - [Revise a decision when data changes](revise-on-change.md), the opposite case
-- [Reference](../reference/index.md) for `@wf.step`, `ctx.step`, `ctx.tool(expire_after=)` and `ctx.first`
+- [Choosing maintain or commit](../programming/maintain-or-commit.md)
+- [Reference](../reference/index.md) for `@wf.step`, `ctx.step`, `ctx.commit`, `ctx.end`, `ctx.maintain(commit_after=)`, `ctx.tool(expire_after=)` and `ctx.first`

@@ -124,7 +124,7 @@ class Ctx:
               For logs only. A body must not branch on it.
     workflow  the Workflow being run.
 
-    Reads (`read`, `case`, `events`) return at once. Calls, approvals, children
+    Reads (`read`, `get`, `events`) return at once. Calls, approvals, children
     and sleeps return a Pending to await. `maintain` and `commit` declare an
     effect at once and return a handle to await for its result, or to leave as
     fire and forget. A check (`@action.hold_while`) may only read: anything else
@@ -315,8 +315,8 @@ class Ctx:
         retain: timedelta | None = None,
     ) -> Pending[Any]:
         """Starts, or joins, the case `key` of another workflow. Await it for the
-        child's result: what its body returned,
-        validated into `output`.
+        child's result: the value it ended with (`ctx.end(value)`), validated
+        into `output`. A child that ends no case keeps the parent waiting.
 
         The child case is shared: every parent that starts the same (workflow,
         key) waits on one case, so key children by what makes them the same work.

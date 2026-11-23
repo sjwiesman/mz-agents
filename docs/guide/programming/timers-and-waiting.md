@@ -1,18 +1,18 @@
 # Timers and waiting on data
 
-This page shows how a workflow waits: for a duration, until a time, until a row satisfies a condition, for an event, or for a window in which it stays reactive. It is for anyone whose process spans hours or days.
+This page shows how a workflow waits: for a duration, until a time, until a row satisfies a condition, or for an event, and how a wait sets when a case ends. It is for anyone whose process spans hours or days.
 
 Every wait is a read. A timer is a key the clock writes once its deadline passes. The run that waits ends **pending** and costs nothing while it waits: no process, no poll. When the key appears, the body runs again and the wait returns. See [Time](../concepts/time.md).
 
 ## Deadlines are fixed by the first run
 
-A duration is counted from the first run that reached the wait. Later runs read the stored deadline, so a re-run never pushes a deadline back. A deadline computed from data, with `sleep_until` or `keep_open(until=)`, moves when the data does.
+A duration is counted from the first run that reached the wait. Later runs read the stored deadline, so a re-run never pushes a deadline back. A deadline computed from data, with `sleep_until`, moves when the data does.
 
 ## Sleep for a duration
 
 ```python
 await ctx.sleep(timedelta(days=3), name="follow-up")
-ctx.act(send_email, Email(case_id=ctx.key, purpose="follow-up", customer_id=t.customer_id, body=FOLLOW_UP))
+ctx.commit(send_email, Email(case_id=ctx.case_id, purpose="follow-up", customer_id=t.customer_id, body=FOLLOW_UP))
 ```
 
 `name` identifies the timer and must be unique within the case, or within the step or iteration that sleeps.
@@ -51,27 +51,33 @@ except SignalTimeoutError:
 
 The deadline is fixed when the body first waits. An event sent after it is ignored, so a timed-out signal stays timed out. To see every event of a name, use [`ctx.events`](reading-data.md#read-events).
 
-## Keep a case open
+## End a case at a time
 
-`ctx.keep_open(duration=None, *, until=None, name="watch")` keeps the case reactive after the body returns. Returning does not end the case until the deadline: a change to anything the body read re-runs it, and each accepted run withdraws or undoes what it omits. When the timer fires, the body runs once more, and that run ends the case.
+A case lives until its row leaves the cases view, it is stopped, or its body returns `ctx.end`. To keep a case tracking the data for a window and then make what it maintains permanent, sleep until the window closes and end:
 
 ```python
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    ctx.keep_open(timedelta(days=120))               # track chargebacks for 120 days
+    order = ctx.get(orders, ticket.order_id)
     if ctx.get(payments, ticket.order_id, fields=("open_chargeback",)).open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
-    ...
+    remedy = await ctx.step(choose, await ctx.step(triage, ticket))
+    if remedy.kind == "refund":
+        ctx.maintain(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
+    await ctx.sleep_until(order.paid_at + timedelta(days=120), name="window")
+    return ctx.end(remedy)
 ```
 
-Pass exactly one of `duration` and `until`. Call it only from the workflow body, not from a step, an iteration, a check or a handler. A body that changes its mind should return rather than wait: a pending run holds everything earlier runs declared, while a returning run lets the engine withdraw.
+Until the timer fires, a change to anything the body read re-runs it, and each accepted run withdraws or undoes what it omits. A run that returns early, as the chargeback branch does, returns the case's current outcome and keeps the case live. When the timer fires, the run that reaches `ctx.end` commits every effect it maintains and ends the case.
 
-To end a case early on a signal, call `keep_open` conditionally:
+To make one effect permanent at a time while the case goes on, pass `commit_after=` or `commit_at=` to `ctx.maintain`. To end a case on an event, end when the event is there:
 
 ```python
-if not ctx.events("closed"):
-    ctx.keep_open(timedelta(days=30))
+if ctx.events("closed"):
+    return ctx.end(turns.state)
 ```
+
+A body that changes its mind should return rather than wait: a pending run holds everything earlier runs declared, while a returning run lets the engine withdraw.
 
 ## Timeouts on other waits
 
@@ -83,7 +89,7 @@ if not ctx.events("closed"):
 | `ctx.child` | raises `ChildTimeoutError` |
 | `ctx.step` | raises `ChildTimeoutError` |
 | `ctx.until` | returns `None` |
-| `ctx.act` | raises `EffectTimeoutError` |
+| `ctx.maintain`, `ctx.commit` | awaiting the handle raises `EffectTimeoutError` |
 
 Each deadline is fixed when the body first waits. An answer stamped before the deadline wins, including one that becomes visible just after it. See [Time](../concepts/time.md).
 
@@ -94,4 +100,4 @@ A `Simulation` compresses time: every duration the SDK uses is divided by `time_
 ## Related
 
 - [Time](../concepts/time.md)
-- [Reference: `ctx.sleep`](../reference/ctx.md#ctxsleep), [`ctx.sleep_until`](../reference/ctx.md#ctxsleep_until), [`ctx.until`](../reference/ctx.md#ctxuntil), [`ctx.signal`](../reference/ctx.md#ctxsignal), [`ctx.keep_open`](../reference/ctx.md#ctxkeep_open)
+- [Reference: `ctx.sleep`](../reference/ctx.md#ctxsleep), [`ctx.sleep_until`](../reference/ctx.md#ctxsleep_until), [`ctx.until`](../reference/ctx.md#ctxuntil), [`ctx.signal`](../reference/ctx.md#ctxsignal), [`ctx.end`](../reference/ctx.md#ctxend)

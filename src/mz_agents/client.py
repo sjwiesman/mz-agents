@@ -43,7 +43,7 @@ Response = Literal["approved", "rejected", "edited"]
 class CaseResult:
     """A case's result, from `Client.result` or `Simulation.result`.
 
-    status "done": the body returned, and `output` is its return value.
+    status "done": the case ended with `ctx.end(value)`, and `output` is `value`.
     status "failed": the case's latest run raised, and `error` describes
     it. A failed case is not final: it re-runs when anything that run read
     changes, so it may later succeed.

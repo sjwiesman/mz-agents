@@ -4,7 +4,7 @@ This page explains what happens when the runtime stops and starts again, whether
 
 ## There is no recovery procedure
 
-A restart runs the loops, and nothing else. There is no recovery mode, no replay, no log to repair and no command to run. The runtime keeps nothing in memory that the tables do not also say, so when it starts, the views tell it what is due, which calls are open, which effects may be sent and which runs may be accepted, exactly as they would have told the process before it.
+A restart runs the loops, and nothing else. There is no recovery mode, no replay, no log to repair and no command to run. The runtime keeps nothing in memory that the tables do not also say, so when it starts, the views tell it what is due, which calls are open, which effects may be sent, which runs may be sealed and which stays changed, exactly as they would have told the process before it.
 
 Restart it whenever you need to: after a crash, after a deploy, to add an endpoint, or to change its configuration.
 
@@ -14,7 +14,8 @@ Restart it whenever you need to: after a crash, after a deploy, to add an endpoi
 2. Loads the manifests of its endpoints.
 3. Deploys, when asked to.
 4. Pins the rollout of each workflow that exactly one endpoint serves to that endpoint's code version.
-5. Starts the loops. The first pass of the sweep runs at once.
+5. Recovers the effects it left admitted or attempting and the seals it left reserved.
+6. Starts the loops. The first pass of the sweep runs at once.
 
 ## What happens to work that was in flight
 
@@ -22,8 +23,9 @@ Restart it whenever you need to: after a crash, after a deploy, to add an endpoi
 |---|---|
 | A body being run | Nothing was recorded, so the case is still in `due`, and it runs again. |
 | A tool call | No result was recorded, so the call is still in `open_calls`, and it is made again. Tools may be called more than once, which is why a tool must tolerate repeats. |
-| A run that passed its recheck but whose acceptance was not written | Nothing was written, so the run is still acceptable, and the Settler rechecks it again. |
-| An effect with no `attempting` row yet | It is still `idle`, and the gate attempts it when it is admissible. |
+| A run that returned `ctx.end(value)` whose seal was not written | The start recovers reserved seals. The run is still in `sealing`, and the Sealer rechecks it again. |
+| An effect with an `admitted` row and no `attempting` row | The start recovers it: the gate rechecks it and either sends it or releases it. |
+| A row that left or came back in a cases view | Its stay event is still in `stay_changes`, and the runtime writes it once the loops start. `grace` counts from the time it is written. |
 | An effect with an `attempting` row | It is *uncertain*: the request may or may not have left. The first sweep hands it to the attempt step. Inside its idempotency window it is sent again with the same idempotency key, which the target deduplicates. Outside the window it becomes `unknown`. |
 | A `NotIdempotent` effect with an `attempting` row | Its window is 0, so it becomes `unknown`, even if the crash came before the request left. An operator [decides it](unknown-effects.md). |
 | A timer that came due during the outage | Its value appears in `current` the moment the subscriptions start, and the waiting case is due. |
@@ -37,7 +39,8 @@ While the runtime is down:
 
 - No body runs, so no case reacts to changes in its data.
 - No effect is sent and no undo runs.
-- No run is accepted, so nothing is withdrawn and no case finishes.
+- No seal is written, so no case ends with `ctx.end`.
+- No stay event is written, so a row that leaves the cases view does not end its case until the runtime is back, and nothing maintained is undone for it.
 - Clients still write: cases start, events arrive, approvals are answered, decisions are recorded. Each is acted on after the restart.
 
 Materialize keeps the views current throughout, so `mz-agents why` and the operator views stay accurate, and show the work queuing up.

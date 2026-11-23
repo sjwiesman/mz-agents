@@ -4,7 +4,7 @@ This recipe runs one case for every member of a set that changes over time, and 
 
 ## The problem
 
-The quality team keeps a table of recalled orders, `quality.recalled_orders`, one row per order while it is recalled. While an order is on the list, the warehouse must hold its shipment and the customer must be told. When the row is deleted, the hold must be released. An order can be recalled, released, and recalled again.
+The quality team keeps a table of recalled orders, `quality.recalled_orders`, one row per order while it is recalled. While an order is on the list, the warehouse must hold its shipment and the customer must be told. When the row is deleted, the hold must be released. An order can be recalled, released, and recalled again. Once the warehouse destroys a recalled order, its hold is final.
 
 ## The code
 
@@ -17,15 +17,17 @@ from mz_agents.sdk import Ctx, Endpoint, Idempotent, Retry, Workflow, action, vi
 from support.clients import warehouse
 from support.common import DAY, Email, send_mail
 
-RECALL_WINDOW = timedelta(days=365)
-
 
 class Recalled(BaseModel):
     customer_id: str
-    since: str  # When this recall started, as the quality team records it.
+
+
+class Destruction(BaseModel):
+    destroyed_at: str
 
 
 recalled_orders = view("quality.recalled_orders", key="order_id", row=Recalled)
+destructions = view("quality.destruction_orders", key="order_id", row=Destruction)
 
 
 class Hold(BaseModel):
@@ -54,49 +56,56 @@ wf = Workflow("recall_hold", cases=recalled_orders)
 
 @wf.run
 async def hold_order(ctx: Ctx, r: Recalled) -> str:
-    ctx.keep_open(RECALL_WINDOW)
     order_id = ctx.key
-    await ctx.act(hold, Hold(order_id=order_id))
-    ctx.act(send_mail, Email(
+    ctx.maintain(hold, Hold(order_id=order_id))
+    ctx.commit(send_mail, Email(
         ref=order_id,
-        purpose=f"recall:{r.since}",  # One notice per recall, not one per order.
+        purpose="recall",
         customer_id=r.customer_id,
         subject="Your order is on hold",
         body="A product in your order was recalled. We are holding the shipment.",
     ))
+    if ctx.read(destructions, order_id) is not None:
+        return ctx.end("destroyed")
     return "held"
 
 
-ENDPOINT = Endpoint([wf], actions=[hold, release, send_mail], views=[recalled_orders], code_version="recall-1")
+ENDPOINT = Endpoint(
+    [wf], actions=[hold, release, send_mail], views=[recalled_orders, destructions], code_version="recall-1"
+)
 ```
 
-`Workflow("recall_hold", cases=recalled_orders)` makes the table the set of cases. Each row starts a case whose case ID is the row's key and whose input is the row. Deleting the row removes the case. Everything the case owned that was confirmed becomes an orphan, and the hold's declared `undo=release` releases it. There is no code for "the order left the list". See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
+`Workflow("recall_hold", cases=recalled_orders)` makes the table the set of cases. Each stay of a row in it is a case: it starts when the row is inserted and ends when the row is deleted. The input is the row, and `ctx.key` is the row key.
 
-`ctx.keep_open(RECALL_WINDOW)` keeps the case open, so it keeps reading its row and stays a member of the set. Without it the body returns, the case is sealed, and a sealed case stands whatever its source rows say: deleting the row would release nothing.
+The two effects answer the question in [Choosing maintain or commit](../programming/maintain-or-commit.md) differently:
+
+- **The hold is a picture of current data**, so the body maintains it. When the row leaves, the case ends and the engine undoes what the case maintains and did not commit: the hold's declared `undo=release` releases it. There is no code for "the order left the list".
+- **The notice is a decision at a moment**, so the body commits it. It is sent once per case and stays sent when the row leaves.
+
+When a destruction order exists, the body returns `ctx.end("destroyed")`. Every effect that run maintains is committed, so the hold stays in force after the row leaves.
 
 ## When the data changes
 
 | The recall row | What happens |
 |---|---|
-| Is inserted | A case starts. The hold is sent once its settle window passes, then the notice. |
-| Is deleted after the hold | The case is removed. The hold is an orphan, and `release` is sent once. |
-| Is deleted before the hold is sent | The hold is withdrawn. Nothing reaches the warehouse. |
+| Is inserted | A case starts. The hold and the notice are sent once their settle windows pass. |
+| Is deleted after the hold | The case ends. `release` is sent once. The notice stays sent. |
+| Is deleted before the hold is sent | The case ends. The hold and the notice are withdrawn. Nothing reaches the warehouse or the customer. |
 | Is deleted during the hold call | The hold completes, then `release` is sent. |
 | Is deleted and inserted again with no time between | The hold stays. Nothing is sent. |
-| Is deleted, the hold is released, and the order is recalled again | The case exists again, and its run declares the hold again. The engine released the hold, not this case, so the declaration reads the hold's next issue and the order is held once more. The new `since` gives a new notice. |
-| Is recalled again with exactly the same row as before | The same as the row above. The hold runs again. Only the notice depends on `since`, and with an identical `since` it is the notice already sent, so it is not sent again. |
-| Changes `customer_id` | The body runs again. The hold is the same effect and is not repeated. The notice has other arguments under the same business key, which the notice already sent holds, so it is never sent. |
-| Stays past the 365-day window | The case is sealed. Deleting the row afterwards releases nothing. |
+| Is deleted, the hold is released, and the order is recalled again | A new case starts (`order_id~1`). It maintains the hold, which the engine undid, so the engine holds the order again under the hold's next issue. The new case commits its own notice, so the customer is told again. |
+| Changes `customer_id` after the notice was sent | The body runs again. The hold is the same effect and is not repeated. The notice was sent with other args, so nothing is sent and the engine records a notice for the operator. |
+| Gets a destruction order | The run returns `ctx.end("destroyed")`. The hold is committed. Deleting the row afterwards releases nothing. |
 
 ## Pitfalls
 
-- **Keep the case open as long as membership matters.** A sealed case owns what its sealed run declared, permanently. Choose a `keep_open` window longer than any membership, or use `ctx.keep_open(until=...)` with a deadline taken from the row.
-- **Only compensated effects run again.** The hold comes back on a second recall because its undo compensated it, and `hold` keeps the default `redo_after_undo=True`. An effect with no undo, such as a mail, that was orphaned and is declared again is the same confirmed effect and is not sent again. Put what distinguishes one membership period from the next, here `since`, into the arguments of effects that must repeat.
+- **Choose the cases view by what its rows leaving means.** Here a row leaving means the reason for the hold is gone, so undoing the hold is right. If an effect must outlive the row, commit it, or end the case from the body before the row leaves. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
+- **A new stay starts fresh.** A row back after it left is a new case with no memory: its commits are sent again, its approvals are asked again. Use `grace=` on the workflow when a short absence must not count as leaving. A row back within `grace` resumes the same case and nothing is undone.
 - **Flapping is absorbed, not replayed.** A row deleted and re-inserted inside the hold's settle window sends nothing. If the warehouse must see every transition, this is the wrong tool. Read a log of recall events instead.
-- **Keep the business key stable.** The case's own key, `order_id`, is the hold's business key. If the hold's arguments carried a field that changes while the order is recalled, each change would declare another version of the key. The confirmed hold keeps the key, so the new version is never sent, and awaiting it raises `EffectSupersededError`.
+- **Keep the business key stable.** The case's own key, `order_id`, is the hold's business key. If the hold's args carried a field that changes while the order is recalled, each change would update the hold: through the action's `update=` if it declares one, otherwise by releasing it and holding it again.
 
 ## See also
 
-- [Ownership](../concepts/ownership.md), [Undo](../concepts/undo.md), [Acceptance and seals](../concepts/acceptance-and-seals.md)
-- [Track a policy with an entitlement](tracked-entitlement.md), the same shape for one long-lived case
-- [Reference](../reference/index.md) for `Workflow(cases=)`, `ctx.keep_open` and `@action(undo=)`
+- [Choosing maintain or commit](../programming/maintain-or-commit.md), [Undo](../concepts/undo.md), [Ownership](../concepts/ownership.md)
+- [Track a policy with an entitlement](tracked-entitlement.md), the same shape with in-place updates
+- [Reference](../reference/index.md) for `Workflow(cases=, grace=)`, `ctx.maintain`, `ctx.commit`, `ctx.end` and `@action(undo=)`

@@ -235,7 +235,12 @@ let committed_at = commit_due | delay((_, (t)) -> (t));
 let committed = (commit_now + (committed_at | map((e, _) -> (e, ())))) | distinct;
 let past_gate_all = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> (((state, 2) eq, (state, 3) eq) or, (comp, 0) eq) and)
                   | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, state, at)));
-let past_gate = past_gate_all - (past_gate_all | join(committed, (e, v, ()) -> (e, v)));
+-- A child of a finished case keeps what it declared: the parent's end commits it.
+let ended_children = child_decls | join(finished_cases, (p, (cwf, ccase, ik, iv), ()) -> ((cwf, ccase), ())) | distinct;
+let kept_by_parent = effect_declarers | map(((eff), (wf, case)) -> ((wf, case), (eff)))
+                   | join(ended_children, (c, (eff), ()) -> ((eff), ())) | distinct;
+let past_gate = past_gate_all - (past_gate_all | join(committed, (e, v, ()) -> (e, v)))
+                              - (past_gate_all | join(kept_by_parent, (e, v, ()) -> (e, v)));
 let effect_keys = effect_state | map((e, (action, key, state, ok, ov, at, comp, auto)) -> (e, (action, key)));
 let decl_effects = declarations | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((wf, case), (eff)));
 let hold_decls = declarations | filter(((_, _, kind, _), (held, _, _, _, _, _)) -> ((kind, 1) eq, (held, 0) eq) and)

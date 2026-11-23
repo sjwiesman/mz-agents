@@ -82,8 +82,8 @@ Every read is recorded with the value seen. The engine compares recorded reads w
 Events are messages your application sends to one case with `Client.send(workflow, case_id, name, payload)`. `ctx.events(name)` returns every payload of that name, oldest first, as a read-only sequence.
 
 ```python
-if not ctx.events("closed"):
-    ctx.keep_open(timedelta(days=30))
+if ctx.events("closed"):
+    return ctx.end("closed")
 ```
 
 A new event re-runs the body, which sees the whole sequence again. Derive state from all of it, not from "the latest" event. To process each event once, iterate with [`ctx.each`](loops.md), which reads only the events its fixed iterations have not consumed. To wait for the first event of a name, use [`ctx.signal`](timers-and-waiting.md#wait-for-an-event).

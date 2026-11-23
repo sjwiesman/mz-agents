@@ -76,7 +76,7 @@ def check_stable(
 ) -> StepRun
 ```
 
-Checks that the effects a body declares do not change its mind once they happen. It runs the body on `input` against `world` as `run_step` does, then lets every declared effect happen: `apply[action](world, args)` changes the world as the action would, and the effect is confirmed with what `apply` returned. An action without an entry changes nothing. It runs the body again, and repeats until a run declares no new effect. A step or iteration that finished keeps its result, as in the engine. Returns the last run.
+Checks that the effects a body declares do not change its mind once they happen. It runs the body on `input` against `world` as `run_step` does, then lets every declared effect happen: `apply[action](world, args)` changes the world as the action would, and the effect is confirmed with what `apply` returned. An action without an entry changes nothing. It runs the body again, and repeats until a run declares no new effect. A step or iteration that ended keeps its result, as in the engine. Returns the last run.
 
 `apply` functions must be sync. An effect whose answer in `answers` is an exception fails instead of happening.
 
@@ -105,7 +105,7 @@ class StepRun:
     def effects_of(self, action: Action[Any, Any] | str) -> list[Any]
 ```
 
-What one in-memory run did. `output` is what a done run returned, as JSON. `error` is why a failed run failed. `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the keys the run itself read. `finished` is whether the run ended its case, which is false for a body kept open. `effects_of(action)` returns the args of the declared effects of one action.
+What one in-memory run did. `output` is what a done run returned, as JSON. `error` is why a failed run failed. `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the keys the run itself read. `finished` is whether the run returned `ctx.end`. A run that returns without it leaves its case live, and `output` is the case's current outcome. `effects_of(action)` returns the args of the declared effects of one action.
 
 ### `LocalEffect`
 
@@ -199,14 +199,14 @@ Runs workflows on the real engine and runtime, for tests. It creates a scratch d
 | `url` | The Materialize to use |
 | `time_scale` | How many times faster than real time durations pass. At 600, ten minutes take one second |
 | `maintenance_every` | Runs maintenance on this real-time schedule. Default: never. `maintain()` runs it once |
-| `retention` | Real time after which maintenance archives a finished case |
+| `retention` | Real time after which maintenance archives a case that ended by `ctx.end`, by its row leaving or by `stop` |
 | `max_rounds` | The rounds of one invocation, as in the runtime's configuration |
 | `runtimes` | Run this many runtimes against one engine |
 | `eager_calls` | The calls one invocation answers inline, as in the runtime's configuration |
 
 **Raises** `ValueError` for a `time_scale` that is not positive.
 
-Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call `settle` or `advance` before asserting on what the workflows did.
+Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Call `settle` or `advance` before asserting on what the workflows did.
 
 **Time.** Materialize's clock cannot be stopped, so time is compressed: every duration the SDK uses (settle windows, sleeps, timeouts, `expire_after`, budget windows, `retain`) is divided by `time_scale`. Absolute times are not scaled: `ctx.sleep_until` waits for the real wall-clock time. Deadlines fire up to about a second of real time late, so a scale that makes the durations a test cares about shorter than a second makes the test flaky.
 
@@ -215,11 +215,11 @@ Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call `sett
 | Method | Meaning |
 |---|---|
 | `table(view) -> Table` | The world relation of `view`, to insert, update and delete rows |
-| `cases(workflow) -> Table` | The case relation of `workflow`. Inserting a row starts a case. Deleting it cancels the case unless it has finished. Raises `ValueError` if the workflow has none |
+| `cases(workflow) -> Table` | The case relation of `workflow`. Inserting a row starts a case, deleting it ends the case (after the workflow's `grace`) unless it ended with `ctx.end`, and inserting it again later starts a new case. Raises `ValueError` if the workflow has none |
 | `start(workflow, case_id, input=None) -> CaseHandle` | As `Client.start`. The handle's `result(timeout)` settles while it waits |
 | `case(workflow, case_id) -> CaseHandle` | As `Client.case` |
 | `send(workflow, case_id, name, payload=None)` | As `Client.send` |
-| `cancel(workflow, case_id)` | As `Client.cancel` |
+| `stop(workflow, key)` | Stops a case, however it was started, as `Client.stop`: for a workflow with a case relation, the newest stay of the row `key` |
 
 #### Scripts
 
@@ -232,7 +232,7 @@ Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call `sett
 
 | Method | Meaning |
 |---|---|
-| `settle(timeout=timedelta(seconds=30))` | Waits until the runtime has nothing left to do: no case due, no call open, no effect admissible or in flight, no case waiting to be accepted. Effects inside their settle window and timers not yet due wait for `advance`. Raises `TimeoutError` after `timeout` of real time, and re-raises the runtime's error if it crashed |
+| `settle(timeout=timedelta(seconds=30))` | Waits until the runtime has nothing left to do: no case due, no call open, no effect eligible or in flight, no case waiting to be sealed. Effects still in their settle window and timers not yet due wait for `advance`. Raises `TimeoutError` after `timeout` of real time, and re-raises the runtime's error if it crashed. Raises `AssertionError` when the engine has notices (`notices()`): a commit declared again with other args, which usually means a cases view whose rows never leave |
 | `advance(by)` | Lets `by` pass, scaled by `time_scale`, then settles |
 | `restart()` | Stops the runtime and starts a new one on the same database, as after a crash or a deploy. Work in flight is abandoned and recovered by the ordinary loops |
 | `fail_requests(path, *, status=503, timeout=False, after_running=False, times=1)` | Makes the next `times` runtime requests to `path` (`"/invoke"`, `"/tool"`, `"/act"`) fail with HTTP `status`, or with a timeout when `timeout` is set. With `after_running`, the endpoint handles the request first and only the response is lost, so an action body runs and the runtime cannot tell |
@@ -242,13 +242,16 @@ Writes (`table`, `cases`, `start`, `send`, `respond`) return at once. Call `sett
 
 | Method | Meaning |
 |---|---|
-| `result(workflow, case_id) -> CaseResult \| None` | As `Client.result` |
-| `output(workflow, case_id, step=None, *args, key=None, scope=None) -> Any` | What a finished case returned, as JSON, else `None`. With `step`, the sealed output of `ctx.step(step, *args, key=key)`. With `scope`, the sealed output of that scope, such as `"each:turns:0"` |
+| `result(workflow, case_id) -> CaseResult \| None` | How the case ended, or `None` while it is still live, as `Client.result` |
+| `outcome(workflow, key) -> Any` | The case's current outcome, as `Client.outcome` |
+| `stays(workflow, key) -> list[str]` | The case IDs of every stay of the row `key`, oldest first, as `Client.stays` |
+| `notices() -> list[tuple]` | The engine's notices: `(workflow, case_id, action, key)` of each commit a live run declares again with other args than the ones sent |
+| `output(workflow, case_id, step=None, *args, key=None, scope=None) -> Any` | What a case ended with, as JSON, once it is sealed, else `None`. With `step`, the sealed output of `ctx.step(step, *args, key=key)`. With `scope`, the sealed output of that scope, such as `"each:turns:0"` |
 | `approvals(queue=None) -> list[ApprovalRequest]` | As `Client.approvals`, ordered by case and name |
 | `respond(approval, outcome, *, approver="sim", note=None, edited=None, shown=None)` | As `Client.respond` |
 | `describe(workflow, case_id) -> CaseDescription` | As `Client.describe`. Settle first to describe a case at rest |
-| `effects(action) -> list[dict]` | Every effect of `action` ever declared, as `{"effect_id", "args", "status"}`. `status` is `"emitted"` (declared and wanted, not yet attempted), `"dropped"` (withdrawn before any attempt), or the effect's state: `"attempting"`, `"confirmed"`, `"failed"`, `"unknown"` or `"compensated"` |
-| `client` | A `Client` on the simulation's database, for `unknown_effects`, `decide`, `pause`, `resume` and `resolve_conflict` |
+| `effects(action) -> list[dict]` | Every effect of `action` ever declared, as `{"effect_id", "args", "status"}`. `status` is `"emitted"` (wanted, not yet admitted), `"dropped"` (not wanted, never admitted), or the effect's state: `"admitted"`, `"attempting"`, `"confirmed"`, `"failed"`, `"unknown"` or `"compensated"` |
+| `client` | A `Client` on the simulation's database, for `pause`, `resume` and `resolve_conflict` |
 
 #### Code versions
 
@@ -270,7 +273,7 @@ A world relation of a `Simulation`, from `sim.table(view)` or `sim.cases(wf)`. K
 
 - **`insert(row)`** inserts a row, given as a mapping, a pydantic model or a dataclass. Only the key and declared columns are written.
 - **`update(key, **fields)`** sets fields on the row with this key. For a single-row view the key is ignored.
-- **`delete(key)`** deletes the row. Deleting the row of a running case cancels it. A finished case stays finished.
+- **`delete(key)`** deletes the row. Deleting the row of a case relation ends its case after the workflow's `grace`, and its maintained effects are undone. A case that ended with `ctx.end` is not changed.
 
 ### `ToolScript`
 
@@ -312,4 +315,17 @@ An action's scripted body, from `sim.action(action)`. Unscripted, every call suc
 sim.action(refund).succeeds(lambda r: sim.table(payments).update(r.order_id, refunded_cents=r.amount_cents))
 sim.action(send_email).fails()
 sim.action(reship).runs(lambda args, key: f"TRK-{args.order_id}")
+```
+
+A test of a cases view checks stays and outcomes:
+
+```python
+sim.cases(stock).insert({"sku": "sku-9", "on_hand": 2})
+sim.settle()
+sim.cases(stock).delete("sku-9")
+sim.advance(timedelta(minutes=10))         # past the workflow's grace
+sim.cases(stock).insert({"sku": "sku-9", "on_hand": 1})
+sim.settle()
+assert sim.stays(stock, "sku-9") == ["sku-9", "sku-9~1"]
+assert sim.outcome(stock, "sku-9") == "ordered"
 ```

@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, action, view
+from mz_agents.sdk import ChildTimeoutError, Ctx, Workflow, action, view
 from tests.scenarios.conftest import simulate
 
 HOUR = timedelta(hours=1)
@@ -63,6 +63,7 @@ rows_e = view("rules.rows_e", key="id", row=Row)
 rows_g = view("rules.rows_g", key="id", row=Stock)
 rows_h = view("rules.rows_h", key="id", row=Text)
 rows_t = view("rules.rows_t", key="id", row=Level)
+rows_k = view("rules.rows_k", key="id", row=Row)
 
 
 @action("rules.release", key=("id",))
@@ -196,6 +197,29 @@ async def tiered_body(ctx: Ctx, row: Level) -> str:
     return row.tier
 
 
+# A child that maintains a hold while its row is "on", and a parent that ends without waiting for it.
+kid = Workflow("rules.kid")
+
+
+@kid.run
+async def kid_body(ctx: Ctx, inp: dict) -> str:
+    if ctx.get(rows_k, ctx.key).state == "on":
+        ctx.maintain(hold, Order(id=ctx.key))
+    return "watching"
+
+
+parent = Workflow("rules.parent", children=[kid])
+
+
+@parent.run
+async def parent_body(ctx: Ctx, inp: dict) -> str:
+    try:
+        await ctx.child(kid, ctx.key, {}, timeout=timedelta(minutes=10))
+    except ChildTimeoutError:
+        pass
+    return ctx.end("ended")
+
+
 # A step that maintains, and one that commits.
 stepped = Workflow("rules.stepped")
 
@@ -218,8 +242,8 @@ async def stepped_body(ctx: Ctx, inp: dict) -> str:
     return ctx.end(await ctx.step(fn, ctx.key))
 
 
-WORKFLOWS = [maintained, graced, withdrawn, converted, after, dips, noted, tiered, stepped]
-VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t]
+WORKFLOWS = [maintained, graced, withdrawn, converted, after, dips, noted, tiered, kid, parent, stepped]
+VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k]
 ACTIONS = [hold, release, mail, slow, po, note, set_tier, unset, edit]
 
 
@@ -389,6 +413,23 @@ def test_other_args_update_in_place(sim: Any) -> None:
     sim.cases(tiered).delete("t1")
     sim.settle()
     assert [a.tier for a, _, ok in sim.action(unset).log if ok and a.id == "t1"] == ["gold"]
+
+
+def test_a_parent_ending_commits_its_childs_maintained_effects(sim: Any) -> None:
+    """Rules 6 and 7: a parent that ends commits what its child maintains. A stopped parent's child has its
+    maintained effects undone."""
+    sim.table(rows_k).insert({"id": "k1", "state": "on"})
+    sim.table(rows_k).insert({"id": "k2", "state": "on"})
+    sim.start(parent, "k1")
+    sim.start(parent, "k2")
+    sim.settle()
+    assert (done(sim, hold, "k1"), done(sim, hold, "k2")) == (1, 1)
+    sim.stop(parent, "k2")
+    sim.advance(timedelta(minutes=20))
+    assert sim.result(parent, "k1").output == "ended"
+    sim.table(rows_k).update("k1", state="off")
+    sim.settle()
+    assert (done(sim, release, "k1"), done(sim, release, "k2")) == (0, 1)
 
 
 def test_maintain_in_a_step_fails_the_run(sim: Any) -> None:

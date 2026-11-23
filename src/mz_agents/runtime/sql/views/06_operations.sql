@@ -137,7 +137,7 @@ WHERE EXISTS (SELECT FROM runs n
 CREATE DEFAULT INDEX ON stale_runs;
 
 -- Latest runs of finished cases with nothing left to admit: every effect they
--- declare has its key claimed, or was compensated.
+-- declare has its key claimed, stays as an ended case's, or was compensated.
 CREATE VIEW retired_runs AS
 SELECT l.run_id
 FROM latest l
@@ -146,6 +146,7 @@ WHERE NOT EXISTS (
     SELECT FROM intents e
     WHERE e.run_id = l.run_id AND e.kind = 'effect'
       AND NOT EXISTS (SELECT FROM claims k WHERE k.action = e.val ->> 'action' AND k.key = e.val ->> 'key')
+      AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = e.ref)
       AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = e.ref AND s.state = 'compensated'));
 
 CREATE DEFAULT INDEX ON retired_runs;

@@ -109,12 +109,13 @@ def test_refund_after_approval() -> None:
         sim.advance(timedelta(minutes=1))            # past the refund's settle window
 
         assert [r.amount_cents for r in sim.action(refund).applied()] == [50000]
-        assert sim.result(wf, "case-1").status == "done"
+        assert sim.outcome(wf, "case-1")["kind"] == "refund"   # the case lives on
 ```
 
 - A `Simulation` creates a scratch database, deploys the engine, serves your workflows in-process, and runs the real runtime. It drops the database on `close`. It needs a Materialize, from `url=` or `$MZ_URL`.
 - Tools, a model behind one included, are scripted with `sim.tool(t).returns(...)` or `.raises(...)`, and `sim.tool(t).calls()` lists what each was asked. Actions are scripted with `sim.action(a).succeeds(...)`, `.fails()`, `.unknown()` or `.runs(body)`.
 - Writes return at once. Call `sim.settle()` to wait until the runtime has nothing left to do, and `sim.advance(by)` to let time pass and then settle.
+- `sim.settle()` raises `AssertionError` when the engine has **notices**: a commit declared again with other args after it was sent. It usually means a cases view whose rows never leave. `sim.notices()` lists them as (workflow, case_id, action, key).
 - `sim.action(a).calls()` lists every attempt the target received. `.applied()` lists what a deduplicating target would have applied, one per idempotency key.
 
 ### Compressed time
@@ -158,10 +159,52 @@ Useful points to place a change:
 - before the first run, so the decision sees it
 - while a step waits on a model, a tool or a person
 - inside an effect's settle window, before the gate sends it, where the change withdraws the effect at no cost
-- after the effect is confirmed, where the change undoes it
-- after the case finished, where the change does nothing.
+- after the effect is confirmed, where the change undoes a maintained effect and leaves a committed one
+- after the case ended, where the change does nothing.
 
 Share one `Simulation` across a module with a fixture and give each test its own case IDs and rows, because starting a simulation deploys the whole engine.
+
+## Test how a case ends
+
+A case ends when its row leaves the cases view, when it is stopped, or when its body returns `ctx.end`. Test each ending, and what it does to maintained and committed effects:
+
+```python
+def test_departure_undoes_the_hold_and_keeps_the_mail(sim: Simulation) -> None:
+    sim.cases(recalls).insert({"order_id": "o-5", "shipped": True})
+    sim.advance(timedelta(minutes=1))
+    assert len(sim.action(hold_order).applied()) == 1
+    assert len(sim.action(send_email).applied()) == 1
+
+    sim.cases(recalls).delete("o-5")                    # the recall is lifted
+    sim.advance(timedelta(minutes=1))
+    assert len(sim.action(release_order).applied()) == 1   # the maintained hold is undone
+    assert len(sim.action(send_email).applied()) == 1      # the committed mail stays
+
+
+def test_stop(sim: Simulation) -> None:
+    sim.cases(recalls).insert({"order_id": "o-6", "shipped": False})
+    sim.advance(timedelta(minutes=1))
+    sim.stop(recall_hold, "o-6")                        # as if the row left
+    sim.settle()
+    assert len(sim.action(release_order).applied()) == 1
+
+
+def test_a_second_recall_is_a_new_case(sim: Simulation) -> None:
+    sim.cases(recalls).insert({"order_id": "o-7", "shipped": False})
+    sim.settle()
+    sim.cases(recalls).delete("o-7")
+    sim.settle()
+    sim.cases(recalls).insert({"order_id": "o-7", "shipped": False})
+    sim.settle()
+    assert sim.stays(recall_hold, "o-7") == ["o-7", "o-7~1"]
+```
+
+- `sim.outcome(wf, key)` is the case's current outcome, what its newest done run returned. It reads a live case.
+- `sim.result(wf, key)` is how the case ended: `status` `"done"` once it ended with `ctx.end`, `"failed"` when its latest run raised, and `None` otherwise.
+- `sim.stop(wf, key)` stops a case, as `Client.stop`.
+- `sim.stays(wf, key)` lists the case IDs of a row's stays, oldest first.
+
+For a workflow with a cases view, `key` is the row key, and these read or stop the row's newest stay.
 
 ### Inject failures and crashes
 
@@ -178,10 +221,10 @@ def test_lost_email_needs_an_operator(sim: Simulation) -> None:
     sim.advance(timedelta(minutes=1))
 
     (e,) = [u for u in sim.client.unknown_effects() if u.action == "email.send"]
-    assert sim.result(wf, "case-4") is None            # the case waits for a decision
+    assert sim.describe(wf, "case-4").status == "waiting"   # the case waits for a decision
     sim.client.decide(e.effect_id, "done", by="test")
     sim.settle()
-    assert sim.result(wf, "case-4").status == "done"
+    assert sim.describe(wf, "case-4").status == "live"
 ```
 
 `sim.client` is a `Client` on the simulation's database, for operations `Simulation` does not mirror: `unknown_effects`, `decide`, `pause`, `resume` and `resolve_conflict`.

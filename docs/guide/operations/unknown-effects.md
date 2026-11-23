@@ -159,8 +159,8 @@ A saga's `ctx.undo()` waits for your decision on every `unknown` effect its case
 
 | You decide | Then |
 |---|---|
-| `done` | The write is at the target, and the saga does not undo it. If the saga is unwinding, reverse the write by hand at the target, for example cancel the booking in the provider's console, and record that in your notes. |
-| `reissue` | `ctx.undo()` itself sends no reissue. If the saga's body still reaches the `ctx.act` line of the effect, that line declares the reissue, `ctx.undo()` waits for it, and undoes it once it confirms. The original stays in place. |
+| `done` | The write is at the target, and the saga does not undo it. If the saga is unwinding, reverse the write by hand at the target, for example release the booking in the provider's console, and record that in your notes. |
+| `reissue` | `ctx.undo()` itself sends no reissue. If the saga's body still reaches the `ctx.maintain` line of the effect, that line declares the reissue, `ctx.undo()` waits for it, and undoes it once it confirms. The original stays in place. |
 | `abandon` | Nothing more is sent for the effect. |
 
 Prefer `abandon` for an effect of a saga that is unwinding when you found no write at the target. Choose `done` only when you found the write, and then reverse it yourself.
