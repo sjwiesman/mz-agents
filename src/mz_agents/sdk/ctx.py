@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
 from mz_agents.protocol.identity import (
+    budget_part,
     commit_effect_id,
     effect_id,
     effect_key,
@@ -42,6 +43,7 @@ from mz_agents.protocol.models import (
     Effect,
     InvokeRequest,
     LogEntry,
+    Spend,
     ToolCallRequest,
 )
 from mz_agents.sdk._loops import Each, Events, Loop
@@ -657,7 +659,7 @@ class Ctx:
             key=key,
             args=args_json,
             issue=issue,
-            value=self._budget_value(action, args_obj),
+            spend=self._budget_spend(action, args_obj, args_json),
             scope=self._round.scope,
             commit_after_ms=None if commit_after is None else ms(commit_after),
             commit_at_ms=None if commit_at is None else int(commit_at.timestamp() * 1000),
@@ -700,7 +702,7 @@ class Ctx:
         self._no_check("declare an effect")
         args_obj, args_json = self._effect_args(action, args)
         key = effect_key(action.key, args_json)
-        value = self._budget_value(action, args_obj)
+        spend = self._budget_spend(action, args_obj, args_json)
         maintained = [e for e in self._round.effects.values() if e.action == action.name and e.key == key]
         for e in maintained:
             if e.mode == "maintain" and e.args != args_json:
@@ -722,7 +724,7 @@ class Ctx:
             key=key,
             args=args_json,
             issue=issue,
-            value=value,
+            spend=spend,
             scope=self._round.scope,
             mode="commit",
         )
@@ -756,7 +758,7 @@ class Ctx:
             key=key,
             args=args_json,
             issue=issue,
-            value=self._budget_value(action, args_obj),
+            spend=self._budget_spend(action, args_obj, args_json),
             compensates=compensates,
             scope=self._round.scope,
             mode="commit",
@@ -838,10 +840,18 @@ class Ctx:
         return eid, issue
 
     @staticmethod
-    def _budget_value(action: Action[A, Any], args_obj: A) -> float | None:
-        value = None
-        if action.budget is not None and action.budget.value is not None:
-            value = float(action.budget.value(args_obj))
-            if not math.isfinite(value):
-                raise UsageError(f"{action.name}: budget value has no JSON form (NaN or Infinity): {value}")
-        return value
+    def _budget_spend(action: Action[A, Any], args_obj: A, args_json: dict[str, Any]) -> list[Spend]:
+        """What an effect of `action` with these args spends against each of its budgets."""
+        spend = []
+        for name, b in action.budgets:
+            value = None
+            if b.value is not None:
+                value = float(b.value(args_obj))
+                if not math.isfinite(value):
+                    raise UsageError(f"{action.name}: budget {name} value has no JSON form (NaN or Infinity): {value}")
+            try:
+                part = budget_part(b.per, args_json)
+            except KeyError as e:
+                raise UsageError(f"{action.name}: budget {name} per field {e} is not in the args") from None
+            spend.append(Spend(budget=name, part=part, value=value))
+        return spend

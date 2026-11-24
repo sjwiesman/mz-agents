@@ -208,6 +208,7 @@ The effect's identity is (action, args): two cases declaring equal args under on
 |---|---|
 | `confirmed` | returns what the action body returned, validated into its return annotation |
 | `failed` | raises `EffectFailedError` |
+| `failed`, refused by a budget declared with `on_exceed="fail"` | raises `BudgetExceededError`, an `EffectFailedError` naming the budget |
 | `compensated` by `ctx.undo` | raises `EffectUndoneError`, an `EffectFailedError`, with the original `result` |
 | `unknown` | raises `EffectUnknownError` |
 | `superseded`: another version of its business key holds the key | raises `EffectSupersededError` |

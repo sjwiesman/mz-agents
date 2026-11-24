@@ -54,7 +54,7 @@ The **gate** is the part of the engine that admits effects. It is the only path 
 | It has been declared for the action's **settle window** | A decision that flaps never reaches the target. See [Reacting to change](reacting-to-change.md#the-settle-window) |
 | It has no **conflict** on its business key | No last writer wins on one order |
 | No other effect holds its business key | One write per business key |
-| The action is not paused, its `hold_while` check passes, and it is under budget | Operator and safety controls |
+| The action is not paused, its `hold_while` check passes, and it is under every budget | Operator and safety controls. A budget declared with `on_exceed="fail"` refuses an effect over it instead: it ends `failed`, with nothing written |
 
 A pending run's effects may be admitted. Awaiting the outcome is how a body waits for its effect, so a pending run that is valid lets its effects through.
 

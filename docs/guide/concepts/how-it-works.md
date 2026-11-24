@@ -2,9 +2,17 @@
 
 This page gives you the whole model of mz-agents on one page. Read it first. The other concept pages take each idea in turn and add the detail.
 
+## Why
+
+An agent that acts on business data takes actions that outlive the data behind them. A hold placed for a recall must be released when the recall is lifted, and a refund must be reversed when a chargeback opens. A materialized agent lets you declare which actions should be in effect given the current data, and the engine keeps them so: it runs the decision again when something it read changes, and brings the agent's actions in line with the new decision. A materialized view keeps a query's results current as its inputs change. A materialized agent does the same for the actions a decision calls for. [Compared with durable workflows](compared.md) sets this against the process-shaped model of Temporal, Restate and DBOS.
+
+In code, a materialized agent is a `Workflow`, and each instance of it is a **case**.
+
 ## The model
 
-A materialized agent runs one **case** for each row of a view, for as long as the row is there. The body is a plain function of the data: the engine runs it again from the top whenever something it read changes, and whatever it returns is the case's current outcome. The body asks for actions in two ways. **maintain** means *this should be so for as long as I say it*: when a later run stops saying it, the engine undoes it, and when a run says it again, the engine does it again. **commit** means *do this one time*: once sent, it is a fact. A case ends in one of two ways. If the row leaves the view, what was maintained is undone. If the body says **end**, what was maintained is committed. Either way, what was committed stays. If the row comes back later, that is a new case, starting fresh.
+A materialized agent runs one **case** for each row of a view, for as long as the row is there. The body is a plain function of the data: the engine runs it again from the top whenever something it read changes, and whatever it returns is the case's current outcome. The body asks for actions in two ways. **maintain** means *this should be so for as long as I say it*: when a later run stops saying it, the engine undoes it, and when a run says it again, the engine does it again. **commit** means *do this one time*: once sent, it is a fact. A case ends in one of two ways. If the row leaves the view, what was maintained is undone. If the body says **end**, what was maintained is committed. Either way, what was committed stays. If the row comes back later, after any `grace=` the workflow allows, that is a new case, starting fresh.
+
+For each action, the choice between maintain and commit comes down to one question: *if the reason for this goes away, should it be taken back?*
 
 ## The example
 

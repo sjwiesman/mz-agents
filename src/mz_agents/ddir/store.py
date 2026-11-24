@@ -111,7 +111,7 @@ class Store:
         self.events: dict[tuple[str, str, str], list[tuple[Any, int]]] = defaultdict(list)  # (payload, at)
         self._tails: dict[str, set[int]] = defaultdict(set)  # events: key -> the starts of its events_since: keys
         self._values: dict[str, tuple[int, int]] = {}  # key -> (since, value) fed to `values`
-        self.effect_values: dict[str, int] = {}  # effect -> the largest value declared for it, times 1000
+        self.effect_spend: dict[tuple[str, str], tuple[str, int]] = {}  # (effect, budget) -> (part, value * 1000)
         self.pauses: set[tuple[str | None, str]] = set()
         self.voided: set[tuple[str, str, str]] = set()  # Seals an automatic undo voided, as the engine reports them.
         self.undo_actions: dict[str, str] = {}  # action -> its undo action
@@ -199,15 +199,16 @@ class Store:
                 )
             )
         for e in run.effects:
-            if e.get("value") is not None:
-                milli = round(float(e["value"]) * 1000)
-                old = self.effect_values.get(e["effect_id"])
-                if old is None or milli > old:
-                    self.effect_values[e["effect_id"]] = milli
-                    eff = (self._n(e["effect_id"]),)
+            for sp in e.get("spend") or []:
+                milli = 0 if sp.get("value") is None else round(float(sp["value"]) * 1000)
+                k = (e["effect_id"], sp["budget"])
+                old = self.effect_spend.get(k)
+                if old is None or milli > old[1]:
+                    self.effect_spend[k] = (sp["part"], milli)
+                    key = (self._n(e["effect_id"]), self._n(sp["budget"]))
                     if old is not None:
-                        rows.append(("effect_values", eff, (old,), -1))
-                    rows.append(("effect_values", eff, (milli,), 1))
+                        rows.append(("effect_spend", key, (self._n(old[0]), old[1]), -1))
+                    rows.append(("effect_spend", key, (self._n(sp["part"]), milli), 1))
             if e.get("compensates"):
                 rows.append(("effect_compensates", (self._n(e["effect_id"]),), (self._n(e["compensates"]),), 1))
             commit_at, commit_after = e.get("commit_at_ms"), e.get("commit_after_ms")
@@ -490,7 +491,7 @@ class Store:
         return _consolidate(rows)
 
     def manifest_rows(self, manifests: list[Any]) -> list[Row]:
-        """Each action's budget, in epochs and value times 1000, and the actions whose conflicts go to the
+        """Each action's budgets, in epochs and value times 1000, and the actions whose conflicts go to the
         version ready first."""
         rows: list[Row] = []
         seen: set[str] = set()
@@ -500,17 +501,18 @@ class Store:
                 if a.name in seen:
                     continue
                 seen.add(a.name)
-                if a.budget is not None:
-                    b = a.budget
+                for b in a.budgets:
                     rows.append(
                         (
                             "budgets",
-                            (self._n(a.name),),
+                            (self._n(a.name), self._n(b.name)),
                             (
                                 b.rate_count or 0,
                                 -(-(b.rate_ms or 0) // per),
                                 -1 if b.value_limit is None else round(b.value_limit * 1000),
                                 -(-(b.value_ms or 0) // per),
+                                int(b.on_exceed == "fail"),
+                                int(b.count_undone),
                             ),
                             1,
                         )

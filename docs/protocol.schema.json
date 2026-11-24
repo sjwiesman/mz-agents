@@ -89,16 +89,13 @@
           "title": "Args Schema",
           "type": "object"
         },
-        "budget": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BudgetDecl"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+        "budgets": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BudgetDecl"
+          },
+          "title": "Budgets",
+          "type": "array"
         },
         "idempotency": {
           "discriminator": {
@@ -315,8 +312,37 @@
     },
     "BudgetDecl": {
       "additionalProperties": false,
-      "description": "Limits shared by every effect of an action, across cases and workflows: at\nmost `rate_count` admissions per `rate_ms`, and at most `value_limit` total\nvalue (each effect's `value`) per `value_ms`.",
+      "description": "A limit on an action's admissions: at most `rate_count` admissions per\n`rate_ms`, and at most `value_limit` total value (each effect's spend\n`value`) per `value_ms`.\n\nSpend is counted per partition: the values of the args fields `per`, so\n`per=[\"customer_id\"]` gives each customer a budget of its own. With no `per`,\none partition covers every effect of the action, across cases and\nworkflows. An effect over a limit waits at the gate (`on_exceed=\"wait\"`) or\nis refused, ending `failed` with nothing written (`on_exceed=\"fail\"`).\nEffects that ended `failed` never count, and compensated ones count only\nwith `count_undone`.",
       "properties": {
+        "count_undone": {
+          "default": false,
+          "title": "Count Undone",
+          "type": "boolean"
+        },
+        "name": {
+          "default": "budget",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "on_exceed": {
+          "default": "wait",
+          "enum": [
+            "wait",
+            "fail"
+          ],
+          "title": "On Exceed",
+          "type": "string"
+        },
+        "per": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Per",
+          "type": "array"
+        },
         "rate_count": {
           "anyOf": [
             {
@@ -573,17 +599,13 @@
           "default": null,
           "title": "Scope"
         },
-        "value": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Value"
+        "spend": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Spend"
+          },
+          "title": "Spend",
+          "type": "array"
         }
       },
       "required": [
@@ -1253,6 +1275,39 @@
         }
       },
       "title": "Snapshot",
+      "type": "object"
+    },
+    "Spend": {
+      "additionalProperties": false,
+      "description": "What an effect spends against one budget of its action: the budget's name, the partition (budget_part\nof the args fields the budget is `per`), and the value it spends, for a value budget.",
+      "properties": {
+        "budget": {
+          "minLength": 1,
+          "title": "Budget",
+          "type": "string"
+        },
+        "part": {
+          "title": "Part",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "budget",
+        "part"
+      ],
+      "title": "Spend",
       "type": "object"
     },
     "ToolBatch": {

@@ -25,23 +25,14 @@ from typing import Any
 import httpx
 import psycopg
 
-from mz_agents.protocol import ActRequest, Ok, wire
+from mz_agents.protocol import ActRequest, Ok, budget_part, wire
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
-from mz_agents.protocol.models import Idempotent
+from mz_agents.protocol.models import BUDGET_EXCEEDED, ActionDecl, Idempotent
 from mz_agents.runtime.db import Pool, logical_now
 from mz_agents.runtime.endpoints import Registry
 from mz_agents.runtime.tracing import span
 
 log = logging.getLogger("mz_agents.runtime")
-
-
-class _NoLock:
-    async def __aenter__(self) -> None: ...
-
-    async def __aexit__(self, *exc: Any) -> None: ...
-
-
-_NO_LOCK = _NoLock()
 
 
 class KeyLocks:
@@ -155,9 +146,11 @@ CONTENTION_CAP = 8.0
 
 # Each query is a lookup in one index, which Materialize answers without building a dataflow.
 _ADMISSIBLE_SQL = "SELECT 1 FROM admissible WHERE effect_id = %s"
+_REFUSABLE_SQL = "SELECT budget FROM refusable WHERE effect_id = %s"
 _HOLDERS_SQL = "SELECT effect_id, owner, state FROM key_holders WHERE action = %s AND key = %s"
 _ELIGIBLE_SQL = (
-    "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE action = %s AND key = %s"
+    "SELECT effect_id, action, key, args::text, workflow, compensates, refuse FROM eligible "
+    "WHERE action = %s AND key = %s"
 )
 _ATTEMPTS_SQL = "SELECT at::text, replaces FROM outbox WHERE effect_id = %s AND state = 'attempting'"
 _UPDATES_SQL = "SELECT replaces, update FROM updates WHERE effect_id = %s ORDER BY replaces LIMIT 1"
@@ -168,7 +161,7 @@ _TARGET_KEY_SQL = "SELECT action, key FROM effect_state WHERE effect_id = %s"
 
 
 def _effect(row: tuple) -> dict:
-    effect_id, action, key, args_text, workflow, compensates = row
+    effect_id, action, key, args_text, workflow, compensates, *refuse = row
     return {
         "effect_id": effect_id,
         "action": action,
@@ -176,7 +169,21 @@ def _effect(row: tuple) -> dict:
         "args": wire.loads(args_text),
         "workflow": workflow,
         "compensates": compensates,
+        "refuse": refuse[0] if refuse else None,
     }
+
+
+def _partitions(decl: ActionDecl, args: Any) -> list[tuple[str, str, str]]:
+    """The budget partitions an effect of `decl` with JSON `args` spends in, as (action, budget, part), sorted
+    so locks on them are always taken in one order. A budget whose `per` field the args lack is skipped: the
+    effect's declaration failed verification, so no row of it reaches the gate."""
+    parts = set()
+    for b in decl.budgets:
+        try:
+            parts.add((decl.name, b.name, budget_part(b.per, args)))
+        except (KeyError, TypeError):
+            continue
+    return sorted(parts)
 
 
 class Effects:
@@ -188,14 +195,14 @@ class Effects:
         self.concurrency = concurrency
         self.registry = registry
         self.owner = owner
-        self._budget_locks: dict[str, asyncio.Lock] = {}
+        self._budget_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
         self._live: set[str] = set()  # Effects a task of this runtime is admitting or executing.
         self._contended: dict[tuple[str, str], int] = {}  # Consecutive contended reservations per key.
         self.keys = KeyLocks()
 
     async def handle(self, row: tuple) -> None:
-        """Admits and executes the effect `eligible` now offers for the (action, key) of `row`, a row
-        `(effect_id, action, key, args, workflow, compensates)` of `eligible`.
+        """Admits and executes, or refuses, the effect `eligible` now offers for the (action, key) of `row`, a
+        row `(effect_id, action, key, args, workflow, compensates, refuse)` of `eligible`.
 
         The row is read again from `eligible` first, so a row that waited for a slot runs the version the
         gate offers now, or nothing. Returns once the effect is released or has reached a final outbox
@@ -209,9 +216,41 @@ class Effects:
             return
         self._live.add(fresh[0])
         try:
-            await self._admit(_effect(fresh))
+            eff = _effect(fresh)
+            if eff["refuse"] is not None:
+                await self._refuse(eff)
+            else:
+                await self._admit(eff)
         finally:
             self._live.discard(fresh[0])
+
+    @contextlib.asynccontextmanager
+    async def _budget_lock(self, decl: ActionDecl, eff: dict) -> AsyncIterator[None]:
+        """Holds the locks of every budget partition `eff` spends in, taken in one order. Admissions and
+        refusals in one partition are serialized: concurrent rechecks would each count the other's
+        reservation, both release, and retry without end."""
+        async with contextlib.AsyncExitStack() as stack:
+            for p in _partitions(decl, eff["args"]):
+                await stack.enter_async_context(self._budget_locks.setdefault(p, asyncio.Lock()))
+            yield
+
+    async def _refuse(self, eff: dict) -> None:
+        """Refuses `eff` for the budget `refusable` names: reserves its key, rechecks that the gate still
+        refuses it and that nothing else reserves or holds its key, and records `failed` with the budget in
+        the error. Nothing was sent, so `failed` is the truth. Otherwise releases the reservation."""
+        decl, _ = self.registry.action(eff["action"])
+        async with self.pool.connection() as conn, self._budget_lock(decl, eff):
+            with span("refuse", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"]):
+                await _outbox(conn, eff, "admitted", self.owner)
+                cur = await conn.execute(_REFUSABLE_SQL, [eff["effect_id"]])
+                row = await cur.fetchone()
+                adm = await self._recheck(conn, eff)
+                if row is None or adm.others:
+                    await _outbox(conn, eff, "released", self.owner)
+                    return
+                budget = row[0]
+                await _outbox(conn, eff, "failed", self.owner, error=f"{BUDGET_EXCEEDED}{budget}")
+        log.info("effect %s %s refused: over budget %s", eff["action"], eff["key"], budget)
 
     async def _admit(self, eff: dict) -> None:
         """Reserves `eff`, rechecks it on the same connection, and executes it or releases the reservation.
@@ -259,10 +298,7 @@ class Effects:
         """Writes the `admitted` reservation of `eff` and rechecks it, releasing it when it does not stand.
         Returns the recheck."""
         decl, _ = self.registry.action(eff["action"])
-        # Admissions under one budget are serialized: concurrent rechecks would each
-        # count the other's reservation, both release, and retry without end.
-        lock = self._budget_locks.setdefault(eff["action"], asyncio.Lock()) if decl.budget else _NO_LOCK
-        async with lock:
+        async with self._budget_lock(decl, eff):
             with span("admit", action=eff["action"], key=eff["key"], effect_id=eff["effect_id"]) as s:
                 await _outbox(conn, eff, "admitted", self.owner)  # Reserve: claims (action, key).
                 adm = await self._recheck(conn, eff)

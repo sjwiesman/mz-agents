@@ -23,6 +23,10 @@ class _Model(BaseModel):
 
 
 Version = Literal[1]
+
+# The error the gate records on an effect it refuses for a budget declared with on_exceed "fail", followed by
+# the budget's name. The SDK turns it into BudgetExceededError.
+BUDGET_EXCEEDED = "budget exceeded: "
 Ms = Annotated[int, Field(ge=0, description="Milliseconds, or an mz_timestamp in epoch ms")]
 Name = Annotated[str, Field(min_length=1)]
 Fingerprint = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -141,14 +145,26 @@ def _schema_properties(schema: JsonObject) -> set[str] | None:
 
 
 class BudgetDecl(_Model):
-    """Limits shared by every effect of an action, across cases and workflows: at
-    most `rate_count` admissions per `rate_ms`, and at most `value_limit` total
-    value (each effect's `value`) per `value_ms`."""
+    """A limit on an action's admissions: at most `rate_count` admissions per
+    `rate_ms`, and at most `value_limit` total value (each effect's spend
+    `value`) per `value_ms`.
 
+    Spend is counted per partition: the values of the args fields `per`, so
+    `per=["customer_id"]` gives each customer a budget of its own. With no `per`,
+    one partition covers every effect of the action, across cases and
+    workflows. An effect over a limit waits at the gate (`on_exceed="wait"`) or
+    is refused, ending `failed` with nothing written (`on_exceed="fail"`).
+    Effects that ended `failed` never count, and compensated ones count only
+    with `count_undone`."""
+
+    name: Name = "budget"
+    per: list[Name] = []
     rate_count: Annotated[int, Field(ge=1)] | None = None
     rate_ms: Ms | None = None
     value_limit: float | None = None
     value_ms: Ms | None = None
+    on_exceed: Literal["wait", "fail"] = "wait"
+    count_undone: bool = False
 
     @model_validator(mode="after")
     def _pairs(self) -> BudgetDecl:
@@ -156,6 +172,9 @@ class BudgetDecl(_Model):
             raise ValueError("rate_count and rate_ms go together")
         if (self.value_limit is None) != (self.value_ms is None):
             raise ValueError("value_limit and value_ms go together")
+        if self.rate_count is None and self.value_limit is None:
+            raise ValueError(f"budget {self.name}: needs a rate or a value limit")
+        _unique(self.per, f"budget {self.name} per field")
         return self
 
 
@@ -166,12 +185,24 @@ class ActionDecl(_Model):
     settle_ms: Ms = 0
     idempotency: Idempotency
     retry: RetryPolicy = RetryPolicy()
-    budget: BudgetDecl | None = None
+    budgets: list[BudgetDecl] = []
     on_conflict: Literal["hold", "first"] = "hold"
     undo: Name | None = Field(default=None, description="The action that reverses a confirmed effect of this one")
     update: Name | None = Field(
         default=None, description="The action that changes a confirmed effect of this one to new args in place"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_budget(cls, data: object) -> object:
+        """Accepts the single `budget` of earlier manifests as a one-item `budgets`."""
+        if isinstance(data, dict) and "budget" in data:
+            data = dict(data)
+            one = data.pop("budget")
+            if "budgets" in data:
+                raise ValueError("give budget or budgets, not both")
+            data["budgets"] = [] if one is None else [one]
+        return data
 
     @model_validator(mode="after")
     def _fields_exist(self) -> ActionDecl:
@@ -180,7 +211,16 @@ class ActionDecl(_Model):
             for f in self.key:
                 if f not in props:
                     raise ValueError(f"action {self.name}: {f!r} is not a property of args_schema")
+            for b in self.budgets:
+                for f in b.per:
+                    if f not in props:
+                        raise ValueError(f"action {self.name}: budget {b.name} per {f!r} is not in args_schema")
+        _unique([b.name for b in self.budgets], f"action {self.name} budget name")
         return self
+
+    def budget(self, name: str) -> BudgetDecl | None:
+        """The budget named `name`, or None."""
+        return next((b for b in self.budgets if b.name == name), None)
 
 
 class ToolDecl(_Model):
@@ -336,6 +376,15 @@ class Approval(_Model):
     scope: Scope | None = None
 
 
+class Spend(_Model):
+    """What an effect spends against one budget of its action: the budget's name, the partition (budget_part
+    of the args fields the budget is `per`), and the value it spends, for a value budget."""
+
+    budget: Name
+    part: str
+    value: float | None = None
+
+
 class Effect(_Model):
     """An effect a run declares. `maintain` holds while declared: a run of the case that stops declaring
     it has it undone. `commit` is a fact once sent. A maintained effect becomes committed at
@@ -346,7 +395,7 @@ class Effect(_Model):
     key: str
     args: JsonValue
     issue: Annotated[int, Field(ge=0)] = 0
-    value: float | None = None  # What the effect spends against its action's value budget.
+    spend: list[Spend] = []  # One entry per budget of its action: the partition it spends in, and how much.
     compensates: Fingerprint | None = None  # The effect this one undoes. Its confirmation compensates that one.
     scope: Scope | None = None  # The innermost step or iteration every declaration of it was made in.
     mode: Literal["maintain", "commit"] = "maintain"

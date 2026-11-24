@@ -218,13 +218,34 @@ Such a body would see its own effect, decide again, and withdraw the effect it j
 
 ## Limit the rate and value of effects
 
-`budget=Budget(...)` limits how fast an action's effects are sent, shared by every effect of the action across all cases and workflows. An effect over budget waits at the gate until older spend leaves the window. Nothing fails.
+`budget=Budget(...)` limits how fast an action's effects are sent and how much they spend. By default it is shared by every effect of the action across all cases and workflows, and an effect over budget waits at the gate until older spend leaves the window.
 
 ```python
 @action("payments.refund", key=("order_id",),
         budget=Budget(rate=Rate(100, per=timedelta(minutes=1)),
                       value=lambda r: r.amount_cents, value_limit=5_000_000, window=timedelta(days=1)))
 ```
+
+`per=` gives each value of some argument fields a budget of its own, and `on_exceed="fail"` refuses an effect over budget instead of holding it. The refused effect ends `failed` with nothing written, and awaiting it raises `BudgetExceededError`, an `EffectFailedError`. An action may declare several budgets as a list, and an effect is sent only when all of them have room:
+
+```python
+@action("payments.refund", key=("order_id",), undo=reverse,
+        budget=[Budget(value=lambda r: r.amount_cents, value_limit=5_000_000, name="daily"),
+                Budget(per=("customer_id",), rate=Rate(3, per=timedelta(days=30)),
+                       on_exceed="fail", name="per_customer")])
+async def refund(args: Refund, idempotency_key: str) -> None: ...
+
+
+@wf.run
+async def handle(ctx: Ctx, t: Ticket) -> str:
+    try:
+        await ctx.maintain(refund, Refund(order_id=t.order_id, customer_id=t.customer_id, amount_cents=c))
+    except BudgetExceededError:
+        return "refund_limit_reached"
+    ...
+```
+
+The admission that decides a budget is atomic: the gate serializes admissions in each partition and rechecks spend after reserving, so two cases cannot both take the last of a budget. An effect that ends `failed` never counts, and an undone one gives its spend back unless the budget sets `count_undone=True`. Effects competing for the last of a budget are admitted in the order their settle windows ended. The `budget_usage` view shows what each partition has used; see [Observability](../operations/observability.md).
 
 ## Hold effects while a check fails
 

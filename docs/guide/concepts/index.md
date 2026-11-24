@@ -1,15 +1,16 @@
 # Concepts
 
-These pages explain how mz-agents runs a workflow, so you can predict what your workflow will do when data changes, when a person answers, when a payment provider times out, or when the runtime restarts. They are for anyone who writes workflows or runs them. You need to know Python and `async`. You do not need to know Materialize.
+A materialized agent declares which actions should be in effect given the current data, and the engine keeps them in line as the data changes. These pages explain what that means and how mz-agents runs a workflow, so you can predict what your workflow will do when data changes, when a person answers, when a payment provider times out, or when the runtime restarts. They are for anyone who writes workflows or runs them. You need to know Python and `async`. You do not need to know Materialize.
 
-Every page uses one example: a support workflow that handles a ticket about an order, may refund the customer, and emails a reply. If you have not seen it yet, the [tutorial](../tutorial.md) builds it step by step.
+Most pages use one example: a support workflow that handles a ticket about an order, may refund the customer, and emails a reply. If you have not seen it yet, the [tutorial](../tutorial.md) builds it step by step.
 
 ## Reading order
 
-Read the first four pages in order. They give you the model. The rest you can read when you need them.
+Read [How it works](how-it-works.md) and the three pages after it in order. They give you the model. [Compared with durable workflows](compared.md) places it among other tools. The rest you can read when you need them.
 
 | Page | What it covers |
 |---|---|
+| [Compared with durable workflows](compared.md) | What a materialized agent is for: a decision kept current versus a process replayed, agent frameworks, how they combine, and what a materialized agent does not do. |
 | [How it works](how-it-works.md) | The whole picture on one page: a case per row, a body that re-runs from the top, maintain, commit and end. |
 | [Runs and reads](runs-and-reads.md) | Cases, stays, runs, snapshots and keys. What a run records, and the statuses you see. |
 | [Reacting to change](reacting-to-change.md) | What triggers a re-run, what a re-run repeats and what it does not, the settle window and flapping data. |

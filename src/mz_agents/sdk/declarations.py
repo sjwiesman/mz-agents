@@ -128,38 +128,83 @@ class Rate:
 
 @dataclass(frozen=True, kw_only=True)
 class Budget:
-    """Limits on how often an action runs and how much it spends.
+    """A limit on how often an action runs and how much it spends.
 
-    Limits on how fast an action's effects are admitted, shared by every effect
-    of the action across all cases and workflows. An effect over budget waits at
-    the gate until older spend leaves the window. Nothing fails.
+    By default one budget covers every effect of the action, across all cases
+    and workflows. `per=` gives each value of some args fields a budget of its
+    own: `per=("customer_id",)` limits each customer separately. An effect over
+    a limit waits at the gate until older spend leaves the window
+    (`on_exceed="wait"`, the default), or is refused at once
+    (`on_exceed="fail"`): it ends `failed`, nothing is written, and awaiting it
+    raises BudgetExceededError, an EffectFailedError. Spend counts effects from
+    their admission. An effect that ends `failed` stops counting, and so does
+    one whose undo confirmed, unless `count_undone=True`. When several effects
+    compete for the last of a budget, the one whose settle window ended first
+    is admitted first.
 
-    rate         a Rate: at most that many admissions per window.
-    value        args -> the effect's value, for example `lambda r: r.amount_cents`.
-                 It must be finite.
-    value_limit  the most total value admitted per `window`. Needs `value`.
+    rate          a Rate: at most that many admissions per window, per partition.
+    value         args -> the effect's value, for example `lambda r: r.amount_cents`.
+                  It must be finite.
+    value_limit   the most total value admitted per `window`, per partition. Needs `value`.
+    window        the window of `value_limit`. Default: one day.
+    per           args fields that partition the budget. Default: none, one partition.
+    on_exceed     "wait" or "fail".
+    count_undone  whether an effect whose undo confirmed still counts. Default: False.
+    name          names the budget among the action's budgets, in errors and in the
+                  `budget_usage` view. Default: "budget", or "budget1", "budget2", ...
+                  when an action declares several.
 
         @action("payments.refund", key=("order_id",),
-                budget=Budget(rate=Rate(100, per=timedelta(minutes=1)),
-                              value=lambda r: r.amount_cents, value_limit=5_000_000))
+                budget=[Budget(rate=Rate(100, per=timedelta(minutes=1)), name="global"),
+                        Budget(per=("customer_id",), rate=Rate(3, per=timedelta(days=30)),
+                               on_exceed="fail", name="per_customer")])
     """
 
     rate: Rate | None = None
     value: Callable[[Any], float] | None = None
     value_limit: float | None = None
     window: timedelta = timedelta(days=1)
+    per: Sequence[str] = ()
+    on_exceed: Literal["wait", "fail"] = "wait"
+    count_undone: bool = False
+    name: str | None = None
 
     def __post_init__(self) -> None:
         if (self.value_limit is None) != (self.value is None):
             raise UsageError("a value budget needs both value= and value_limit=")
+        if self.rate is None and self.value is None:
+            raise UsageError("a budget needs rate= or value= and value_limit=")
+        if self.on_exceed not in ("wait", "fail"):
+            raise UsageError(f"on_exceed must be 'wait' or 'fail', not {self.on_exceed!r}")
+        if isinstance(self.per, str):
+            raise UsageError(f"per= takes a tuple of args fields, not the string {self.per!r}")
+        object.__setattr__(self, "per", tuple(self.per))
 
-    def decl(self) -> BudgetDecl:
+    def decl(self, name: str = "budget") -> BudgetDecl:
         return BudgetDecl(
+            name=self.name or name,
+            per=list(self.per),
             rate_count=None if self.rate is None else self.rate.count,
             rate_ms=None if self.rate is None else ms(self.rate.per),
             value_limit=self.value_limit,
             value_ms=None if self.value_limit is None else ms(self.window),
+            on_exceed=self.on_exceed,
+            count_undone=self.count_undone,
         )
+
+
+def _budgets(action: str, budget: Budget | Sequence[Budget] | None) -> tuple[tuple[str, Budget], ...]:
+    """An action's budgets with their names, checked: each a Budget, names unique."""
+    items = () if budget is None else (budget,) if isinstance(budget, Budget) else tuple(budget)
+    for b in items:
+        if not isinstance(b, Budget):
+            raise UsageError(f"action {action}: budget= takes a Budget or a list of them, not {b!r}")
+    default = ["budget"] if len(items) == 1 else [f"budget{i + 1}" for i in range(len(items))]
+    named = tuple((b.name or d, b) for b, d in zip(items, default, strict=True))
+    names = [n for n, _ in named]
+    if len(set(names)) != len(names):
+        raise UsageError(f"action {action}: budget names must be unique, got {names}")
+    return named
 
 
 @dataclass(frozen=True)
@@ -241,7 +286,7 @@ class Action(Generic[A, R]):
         settle: timedelta,
         idempotency: Idempotent | NotIdempotent,
         retry: Retry,
-        budget: Budget | None = None,
+        budget: Budget | Sequence[Budget] | None = None,
         permanent: tuple[type[BaseException], ...] = (),
         on_conflict: Literal["hold", "first"] = "hold",
         undo: Action[Any, Any] | None = None,
@@ -257,7 +302,7 @@ class Action(Generic[A, R]):
         self.settle = settle
         self.idempotency = idempotency
         self.retry = retry
-        self.budget = budget
+        self.budgets = _budgets(name, budget)  # ((name, Budget), ...)
         self.permanent = tuple(permanent)
         if on_conflict not in ("hold", "first"):
             raise UsageError(f"action {name}: on_conflict must be 'hold' or 'first', not {on_conflict!r}")
@@ -340,7 +385,7 @@ class Action(Generic[A, R]):
             settle_ms=ms(self.settle),
             idempotency=self.idempotency.decl(),
             retry=self.retry.decl(),
-            budget=None if self.budget is None else self.budget.decl(),
+            budgets=[b.decl(n) for n, b in self.budgets],
             on_conflict=self.on_conflict,
             undo=None if self.undo is None else self.undo.name,
             update=None if self.update is None else self.update.name,
@@ -367,7 +412,7 @@ def action(
     settle: timedelta = timedelta(0),
     idempotency: Idempotent | NotIdempotent | None = None,
     retry: Retry | None = None,
-    budget: Budget | None = None,
+    budget: Budget | Sequence[Budget] | None = None,
     permanent: tuple[type[BaseException], ...] = (),
     on_conflict: Literal["hold", "first"] = "hold",
     undo: Action[Any, Any] | None = None,
@@ -397,7 +442,8 @@ def action(
                  a decision that flips back and forth never reaches the target.
     idempotency  Idempotent(ttl=...) or NotIdempotent() (the default).
     retry        Retry policy for attempts. Default: Retry(), a single attempt.
-    budget       a Budget shared by every effect of the action.
+    budget       a Budget, or a list of them, that limits how often effects are
+                 admitted and how much they spend, across cases.
     permanent    exception types the body may raise for a failure retrying cannot
                  fix, like PermanentError: the effect fails at once.
     on_conflict  "hold" (the default): a conflict waits for an operator to choose

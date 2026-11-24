@@ -1,16 +1,16 @@
 # mz-agents documentation
 
-This is the user guide for mz-agents. This page says what the system is, when it fits your problem and when it does not, and where to find everything else. It is for Python developers who build workflows and agents, and for the operators who run them.
+This is the user guide for mz-agents. This page says what a materialized agent is, why you would build one, when it fits your problem and when it does not, and where to find everything else. It is for Python developers who build agents and workflows, and for the operators who run them.
 
-## What mz-agents is
+## What a materialized agent is
 
-mz-agents is a durable workflow engine for long-running business processes, including ones that call language models. You write a workflow as one ordinary async Python function.
+Operational agents do work on the systems that run the business: they hold orders, issue refunds, book shipments and grant access. When the data behind a decision changes, the actions taken from it stay in the world. An order held for a recall must be released when the recall is lifted. A refund must be reversed when a chargeback opens. Keeping actions in line with changing data usually means writing machinery around each agent: something that detects which changes matter, wakes the agent, gives it fresh and consistent context, decides whether to ask the model again, works out which earlier actions no longer hold, and reverses them safely.
 
-A materialized agent runs one **case** for each row of a view, for as long as the row is there. The body is a plain function of the data: the engine runs it again from the top whenever something it read changes, and whatever it returns is the case's current outcome. The body asks for actions in two ways. **maintain** means *this should be so for as long as I say it*: when a later run stops saying it, the engine undoes it, and when a run says it again, the engine does it again. **commit** means *do this one time*: once sent, it is a fact. A case ends in one of two ways. If the row leaves the view, what was maintained is undone. If the body says **end**, what was maintained is committed. Either way, what was committed stays. If the row comes back later, that is a new case, starting fresh.
+A materialized agent removes that machinery. You describe which actions should be in effect given the current data, and the engine keeps them so. A materialized view keeps a query's results current as its inputs change. A materialized agent keeps its actions aligned with its decision as its context changes.
 
-Every *run* of the body executes it from the first line against one consistent snapshot of the data it reads. The engine records what each run read, and when any of it changes, it runs the function again. Answers from models, tools and people are recorded, so a run that repeats asks nobody twice. External writes, such as a refund or an email, are *effects*: the body declares them with `ctx.maintain` or `ctx.commit`, and the engine sends each one once, through a *gate*, under its business key.
+The decision is ordinary async Python. It may call a model or ask a person, and it does not have to. In code, a materialized agent is a `Workflow`, and each instance of it is a **case**.
 
-The engine itself is a set of SQL views over insert-only tables, maintained by [Materialize](https://materialize.com). Every decision it makes, such as which cases are due, which effects may be admitted and which must be undone, is a query you can run. A small runtime process moves rows between the database and the HTTP endpoints that host your code.
+A materialized agent runs one case for each row of a view, for as long as the row is there. The body is a plain function of the data: the engine runs it again from the top whenever something it read changes, and whatever it returns is the case's current outcome. The body asks for actions in two ways. **maintain** means *this should be so for as long as I say it*: when a later run stops saying it, the engine undoes it, and when a run says it again, the engine does it again. **commit** means *do this one time*: once sent, it is a fact. To choose between them, ask: *if the reason for this goes away, should it be taken back?* A case ends in one of two ways. If the row leaves the view, what was maintained is undone. If the body says **end**, what was maintained is committed. Either way, what was committed stays. If the row comes back later, after any `grace=` the workflow allows, that is a new case, starting fresh.
 
 ```python
 @wf.run
@@ -26,9 +26,19 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 If a chargeback opens while a person is deciding, the request leaves their queue. If it opens after the refund was paid, the ending run does not maintain the refund, so the refund's undo reverses it. After 120 days the case ends and the refund is permanent. Nothing in the code says "when the chargeback flag changes, do this". [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to decide which of the two an action wants.
 
+The agent keeps its own actions in line with its decision. It does not undo what other systems or people change, and it leaves committed actions alone.
+
+## How it runs
+
+Every *run* of the body executes it from the first line against one consistent snapshot of the data it reads. The engine records what each run read, and when any of it changes, it runs the function again. A change to data the run did not read does not wake it. Answers from models, tools and people are recorded, so a run that repeats asks nobody twice, and the model is asked again only when what it is asked changes. The engine also records the rest of the execution history it needs, such as fixed steps and loop iterations, so a crash or a restart resumes without repeating work. External writes, such as a refund or an email, are *effects*: the body declares them with `ctx.maintain` or `ctx.commit`, and the engine sends each one once, through a *gate*, under its business key.
+
+The engine itself is a set of SQL views over insert-only tables, maintained by [Materialize](https://materialize.com). Materialize observes each source transaction atomically, gives every read in a run one logical timestamp, and pushes changes as they happen, so the engine knows which runs a change affects without polling. Every decision the engine makes, such as which cases are due, which effects may be admitted and which must be undone, is a query you can run. A small runtime process moves rows between the database and the HTTP endpoints that host your code.
+
+A durable workflow engine such as Temporal records a process and replays it. A materialized agent recomputes what should be from current data. [Compared with durable workflows](concepts/compared.md) explains the difference, and how the two combine.
+
 ## Who it is for
 
-- **Developers** who write processes that read data other systems own, wait hours or days for people and data, call a model for a few decisions, and perform effects that must not repeat.
+- **Developers** who write agents and processes that read data other systems own, wait hours or days for people and data, call a model for a few decisions, and perform effects that must not repeat.
 - **Operators** who run those processes and need to see, from SQL, why any case is waiting and what any effect is doing.
 
 You need to know Python and `async`. You do not need to know Materialize, SQL view maintenance, or any internal vocabulary. The [concepts](#concepts) introduce every term.
@@ -64,6 +74,7 @@ mz-agents is built for decisions that must track data other teams write, and for
 
 How the engine works, and the terms the rest of the guide uses. [Concepts overview](concepts/index.md).
 
+- [Compared with durable workflows](concepts/compared.md): a decision versus a process, agent frameworks, and what a materialized agent does not do.
 - [How it works](concepts/how-it-works.md): the model in one page, from a ticket arriving to a refund reversed.
 - [Runs and reads](concepts/runs-and-reads.md): cases, runs, and why the body executes from the top every time.
 - [Reacting to change](concepts/reacting-to-change.md): what happens when data a run read changes, at every point in a case's life.

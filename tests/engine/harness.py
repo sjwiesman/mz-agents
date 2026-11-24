@@ -20,7 +20,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from mz_agents.protocol import Manifest, wire
+from mz_agents.protocol import Manifest, budget_part, wire
 from mz_agents.protocol.keys import row_key
 from mz_agents.runtime.db import Database, Pool
 from mz_agents.runtime.deploy import deploy
@@ -137,7 +137,9 @@ class Engine:
             for key, (fire_at, ref, *seen) in (timed or {}).items():
                 rows.append(("read", key, seen[0] if seen else ABSENT, ref, str(fire_at), None, tags.get(key)))
             for e in effects or []:
-                val = {"action": e["action"], "key": e["key"], "args": e["args"]}
+                val = {"action": e["action"], "key": e["key"], "args": e["args"], "spend": e.get("spend")}
+                if val["spend"] is None:
+                    val["spend"] = default_spend(e["action"], e["args"])
                 val |= {k: e[k] for k in ("mode", "commit_at_ms", "commit_after_ms", "compensates") if k in e}
                 rows.append(
                     (
@@ -252,6 +254,14 @@ _SMS = {
 }
 
 
+def default_spend(action: str, args: dict) -> list[dict]:
+    """What an effect of `action` spends against its budgets in the test manifest, as the SDK records it."""
+    decl = next((a for a in manifest().actions if a.name == action), None)
+    if decl is None:
+        return []
+    return [{"budget": b.name, "part": budget_part(b.per, args)} for b in decl.budgets]
+
+
 def manifest(extra: bool = False) -> Manifest:
     """The blender fixture manifest plus a child-only workflow, a code-started workflow, and a budgeted
     action. `extra` adds a column and a workflow."""
@@ -349,7 +359,8 @@ def outbox(
 def eligible_row(e: Engine, eid: str) -> tuple:
     """The row the runtime's `eligible` subscription would hand to Effects.handle."""
     (row,) = e.query(
-        "SELECT effect_id, action, key, args::text, workflow, compensates FROM eligible WHERE effect_id = %s", [eid]
+        "SELECT effect_id, action, key, args::text, workflow, compensates, refuse FROM eligible WHERE effect_id = %s",
+        [eid],
     )
     return row
 
