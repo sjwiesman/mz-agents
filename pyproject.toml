@@ -16,6 +16,8 @@ dependencies = [
 otel = ["opentelemetry-api>=1.27"]
 # mz_agents.integrations.mcp: MCP server tools as tools and actions. Written against the 2.x SDK.
 mcp = ["mcp>=2.3"]
+# mz_agents.integrations.langchain: run a LangChain or LangGraph agent as a workflow's decision.
+langchain = ["langchain>=1.0", "langgraph>=1.0"]
 
 [project.scripts]
 mz-agents = "mz_agents.cli:main"
@@ -24,6 +26,8 @@ mz-agents = "mz_agents.cli:main"
 dev = [
     "hypothesis>=6.100",
     "mcp>=2.3",
+    "langchain>=1.0",
+    "langgraph>=1.0",
     "opentelemetry-sdk>=1.27",
     "pytest>=8",
 ]
