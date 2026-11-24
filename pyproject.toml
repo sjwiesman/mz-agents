@@ -14,6 +14,14 @@ dependencies = [
 [project.optional-dependencies]
 # Spans named invoke, admit, act and seal, sent to the tracer provider the application configures.
 otel = ["opentelemetry-api>=1.27"]
+# mz_agents.integrations.mcp: MCP server tools as tools and actions. Written against the 2.x SDK.
+mcp = ["mcp>=2.3"]
+# mz_agents.integrations.langchain: run a LangChain or LangGraph agent as a workflow's decision.
+langchain = ["langchain>=1.0", "langgraph>=1.0"]
+# mz_agents.integrations.openai_agents: run an OpenAI Agents SDK agent as a workflow's decision.
+openai-agents = [
+    "openai-agents>=0.26",
+]
 
 [project.scripts]
 mz-agents = "mz_agents.cli:main"
@@ -21,6 +29,10 @@ mz-agents = "mz_agents.cli:main"
 [dependency-groups]
 dev = [
     "hypothesis>=6.100",
+    "mcp>=2.3",
+    "langchain>=1.0",
+    "langgraph>=1.0",
+    "openai-agents>=0.26",
     "opentelemetry-sdk>=1.27",
     "pytest>=8",
 ]

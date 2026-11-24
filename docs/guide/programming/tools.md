@@ -90,6 +90,26 @@ intent = await ctx.tool(classify, classify_prompt(ticket))
 
 For tests and demos, the body can be a deterministic stand-in. `examples/refunds/app.py` declares `classify`, `decide`, `risk_vote` and `write_reply` that way.
 
+## Call an MCP server
+
+`mz_agents.integrations.mcp` (install `mz-agents[mcp]`) declares a tool for each read-only tool of an MCP server, from the server's tool listing:
+
+```python
+from mz_agents.integrations.mcp import McpServer
+
+helpdesk = McpServer("helpdesk", "http://127.0.0.1:8931/mcp")
+reads = helpdesk.read_tools()  # Lists the tools now, so the server must be up when the endpoint starts.
+
+customer = await ctx.tool(reads["get_customer"], {"customer_id": order.customer_id})
+```
+
+- A tool is read-only when the server marks it `readOnlyHint`. `only=[...]` names the tools instead.
+- Each takes the MCP arguments object and returns the call's structured content, or its text. An error result raises `McpToolError`, which is retried under `retry=`.
+- Its version is the `version=` you pass plus a digest of the tool's input and output schemas, so recorded answers stop being reused when the server changes the tool.
+- An MCP tool that changes something is an [action](actions.md): call it with `helpdesk.call(...)` from an `@action` body, and pass it the idempotency key if the server accepts one.
+
+`examples/mcp_helpdesk` has a model choosing among MCP reads and effects.
+
 ## Arguments are memo keys
 
 A recorded answer is read back only while the tool, its version and the arguments are unchanged. So pass a tool only what the answer should depend on. For a model, that means the prompt holds only what the answer depends on.

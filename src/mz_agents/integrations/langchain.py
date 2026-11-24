@@ -1,0 +1,162 @@
+"""Run a LangChain or LangGraph agent inside a materialized agent's body. Needs `mz-agents[langchain]`.
+
+Declare the model as a tool, register it on the endpoint, and build and run the
+agent in the body, on every run:
+
+    LLM = model_tool("llm.clerk", init_chat_model("anthropic:claude-opus-5-5"), version="opus-5-5.1")
+
+    @wf.run
+    async def review(ctx: Ctx, inv: Invoice) -> Verdict:
+        agent = create_agent(
+            chat_model(ctx, LLM),
+            tools=tools_for(ctx, inv),
+            middleware=[HumanInTheLoopMiddleware(interrupt_on={"email_vendor": True}, interrupt_mode="per_call")],
+            checkpointer=InMemorySaver(),
+        )
+        messages = [{"role": "user", "content": brief(inv)}]
+        state = await run_agent(ctx, agent, {"messages": messages}, approval_queue="ap")
+        return state["structured_response"]
+
+    ENDPOINT = Endpoint([wf], tools=[LLM], ...)
+
+Every model turn is a call of the model tool, recorded per case by its request:
+the transcript, the bound tool schemas and the binding options. A re-run of the
+body replays the agent from recorded answers up to the first turn whose request
+changed, and asks the model only from there. Bump the tool's `version` when the
+model, its settings or the system prompt change.
+
+The agent's tools are LangChain tools written in the body, closing over `ctx`.
+What a tool's body calls on the ctx says what kind of tool it is:
+
+- `ctx.read` reads a view. A change to the row re-runs the body, the tool returns
+  the new row, and the model is asked again from the turn that saw it.
+- `await ctx.tool(...)` calls an outside service, recorded like the model.
+- `ctx.maintain` or `ctx.commit` declares an effect. The gate sends it after its
+  settle window, so the tool returns that it is requested, not that it is done.
+  A maintained effect stays in effect while the agent keeps calling the tool,
+  and is undone when a later run stops calling it.
+
+A tool gated by `HumanInTheLoopMiddleware` in `per_call` mode is asked as
+`ctx.approval` in `approval_queue`, named after the tool and its call ID.
+Approved, the call runs. Anything else, the model is told the call was not made.
+
+The agent's graph state lives for one run: give it no checkpointer, or a fresh
+`InMemorySaver` if it interrupts. The engine's record is what survives a run.
+Turn tracing off (LANGSMITH_TRACING) where the body runs, and keep volatile
+values such as timestamps out of the prompt, or every run asks the model again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from typing import Any
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from langgraph.types import Command
+from pydantic import ConfigDict, Field
+
+from mz_agents.sdk import Ctx, Tool, tool
+
+__all__ = ["chat_model", "model_tool", "run_agent"]
+
+
+def _canonical(m: BaseMessage) -> dict[str, Any]:
+    """`m` as the JSON a model turn is recorded by. IDs and metadata are left out:
+    LangGraph gives every message a fresh ID on every run."""
+    d: dict[str, Any] = {"role": m.type, "content": m.content}
+    if isinstance(m, AIMessage) and m.tool_calls:
+        d["tool_calls"] = [{"name": c["name"], "args": c["args"], "id": c["id"]} for c in m.tool_calls]
+    if isinstance(m, ToolMessage):
+        d["tool_call_id"] = m.tool_call_id
+    return d
+
+
+def _message(d: dict[str, Any]) -> BaseMessage:
+    match d["role"]:
+        case "system":
+            return SystemMessage(d["content"])
+        case "human":
+            return HumanMessage(d["content"])
+        case "ai":
+            return AIMessage(d["content"], tool_calls=d.get("tool_calls", []))
+        case _:
+            return ToolMessage(d["content"], tool_call_id=d["tool_call_id"])
+
+
+def model_tool(name: str, model: BaseChatModel, *, version: str) -> Tool[[dict[str, Any]], dict[str, Any]]:
+    """A tool that asks `model` for one turn. Register it with `Endpoint(tools=...)`
+    and hand it to the agent through `chat_model`. Its body runs in the endpoint
+    only for a request the case has not recorded."""
+
+    async def ask(request: dict[str, Any]) -> dict[str, Any]:
+        bound = model.bind_tools(request["tools"], **request["options"]) if request["tools"] else model
+        return _canonical(await bound.ainvoke([_message(m) for m in request["messages"]]))
+
+    return tool(name, version=version)(ask)
+
+
+class _Recorded(BaseChatModel):
+    """A chat model whose every turn is a call of a model tool."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    ctx: Any = Field(exclude=True)
+    llm: Any = Field(exclude=True)
+    tools: list[dict[str, Any]] = Field(default_factory=list)
+    options: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def _llm_type(self) -> str:
+        return "mz-agents-recorded"
+
+    def bind_tools(self, tools: Sequence[Any], **options: Any) -> _Recorded:
+        options = {k: v for k, v in options.items() if v is not None}
+        return self.model_copy(update={"tools": [convert_to_openai_tool(t) for t in tools], "options": options})
+
+    # BaseChatModel.agenerate swallows a BaseException, which is how a run stops to wait, so
+    # the turn is taken here rather than in `_agenerate`.
+    async def ainvoke(self, input: Any, config: Any = None, **_: Any) -> AIMessage:  # type: ignore[override]
+        messages = [_canonical(m) for m in self._convert_input(input).to_messages()]
+        request = {"messages": messages, "tools": self.tools, "options": self.options}
+        return _message(await self.ctx.tool(self.llm, request))  # type: ignore[return-value]
+
+    def _generate(self, *args: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError("run the agent with run_agent, which calls the model with ainvoke")
+
+
+def chat_model(ctx: Ctx, llm: Tool[[dict[str, Any]], dict[str, Any]]) -> BaseChatModel:
+    """A chat model for an agent built in the body, whose every turn is a call of `llm`, a `model_tool`."""
+    return _Recorded(ctx=ctx, llm=llm)
+
+
+async def run_agent(ctx: Ctx, agent: Any, input: Any, *, approval_queue: str = "default") -> Any:
+    """Runs a compiled LangGraph graph, such as `create_agent` returns, to the end and
+    returns its final state. Each interrupt of `HumanInTheLoopMiddleware(interrupt_mode="per_call")`
+    is asked with `ctx.approval` in `approval_queue`, and the graph resumes with the answers.
+
+    The graph runs within this call, on an event loop of its own: a body may not yield.
+    A turn or approval the case has no answer for yet ends this run of the body, which
+    runs again from the top when the answer is recorded."""
+    config = {"configurable": {"thread_id": ctx.case_id}}
+    state = asyncio.run(agent.ainvoke(input, config))
+    while interrupts := state.get("__interrupt__"):
+        asks = [
+            ctx.approval(
+                f"{i.value['name']}:{i.value['tool_call_id']}",
+                show={"tool": i.value["name"], "arguments": i.value["args"]},
+                queue=approval_queue,
+            )
+            for i in interrupts
+        ]
+        decisions = await ctx.all(*asks)
+        answers = {
+            i.id: {"type": "approve"}
+            if d.outcome == "approved"
+            else {"type": "reject", "message": f"The call was not made: a reviewer answered {d.outcome}."}
+            for i, d in zip(interrupts, decisions, strict=True)
+        }
+        state = asyncio.run(agent.ainvoke(Command(resume=answers), config))
+    return state

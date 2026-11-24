@@ -94,6 +94,27 @@ open until the user says goodbye.
 - An iteration is fixed once it ends, so each message costs only its own model
   turns and each reply is sent once.
 
+## langchain_invoices
+
+An accounts payable agent built with LangChain's `create_agent`. It checks each
+open invoice against its purchase order and the goods received, holds payment
+of an invoice that bills for more than arrived, and asks the vendor for a credit
+note. Needs the `langchain` extra (`uv sync --extra langchain`).
+
+### What it shows
+
+- Every model turn as a recorded tool call (`model_tool`): a re-run replays
+  the agent and asks the model only from the first turn whose transcript
+  changed. A clerk assigned to the invoice costs no model call, and the
+  missing goods arriving cost one.
+- LangChain tools written in the body that read views (`ctx.read`), call a
+  recorded outside service (`ctx.tool`), or declare effects (`ctx.maintain`,
+  `ctx.commit`), and return that a declared effect is requested, not done.
+- The agent stops calling `hold_payment`, so the maintained hold is released by
+  its `undo=`. The committed email stays sent.
+- `HumanInTheLoopMiddleware` asked as `ctx.approval`, with a checkpointer that
+  lives for one run.
+
 ## late_orders
 
 A carrier delay puts an order past its promised date. The model tracks the
@@ -242,6 +263,49 @@ closes when the check passes. No model is involved.
 - The smallest maintained effect: one `ctx.maintain` with `update=` and
   `undo=`, driven entirely by a cases view.
 - A check that fails again after passing opens a new ticket.
+
+## mcp_helpdesk
+
+A late order gets a helpdesk ticket and a message to the customer. The model
+works the order with tools served by the helpdesk's MCP server, written with
+the official MCP Python SDK (`server.py`). Needs `mz-agents[mcp]`.
+
+### What it shows
+
+- MCP read-only tools declared as `@tool`s from the server's tool listing with
+  `McpServer.read_tools` (`mz_agents.integrations.mcp`), versioned by a digest
+  of their schemas.
+- A body that classifies what the model asks for: MCP reads go through
+  `ctx.tool`, and effects are intents the body turns into actions, supplying
+  the business key and the idempotency key itself.
+- A maintained ticket created, escalated (`update=`) and closed (`undo=`)
+  through MCP tools, with a lost answer retried under the same idempotency key.
+- A committed message through an MCP tool that takes no idempotency key.
+- A restart, then a change that asks the model again: the MCP server hears
+  nothing.
+
+## payables
+
+An accounts payable clerk built with the OpenAI Agents SDK (`Agent`,
+`Runner`, `@function_tool`, a handoff and `needs_approval`) runs in the body
+through `mz_agents.integrations.openai_agents`. It pays, holds or escalates
+each open invoice. Install the extra with `uv sync --extra openai-agents`.
+
+### What it shows
+
+- Every model turn as a recorded tool call (`model_tool`): a re-run replays
+  the agent and asks the model only from the first turn whose transcript
+  changed.
+- Function tools that read views (`ctx.read`), call a recorded outside
+  service (`ctx.tool`), or declare effects (`ctx.maintain`, `ctx.commit`), and
+  return that a declared effect is requested, not done.
+- A receipt posted under a held invoice: the model is asked again from the
+  turn that read it, the hold is released by `undo=`, and the vendor email
+  stays sent once.
+- `needs_approval` asked as `ctx.approval`: approving re-runs the body, which
+  asks the model nothing it already answered.
+- A handoff to a fraud desk, taken back when treasury verifies the vendor's
+  bank details.
 
 ## Testing without the engine
 
