@@ -112,8 +112,8 @@ note. Needs the `langchain` extra (`uv sync --extra langchain`).
   `ctx.commit`), and return that a declared effect is requested, not done.
 - The agent stops calling `hold_payment`, so the maintained hold is released by
   its `undo=`. The committed email stays sent.
-- `HumanInTheLoopMiddleware` asked as `ctx.approval`, with a checkpointer that
-  lives for one run.
+- `HumanInTheLoopMiddleware` asked as `ctx.approval`. The agent is built with no
+  checkpointer: `run_agent` gives it one that lasts for a single run.
 
 ## late_orders
 

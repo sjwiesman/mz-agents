@@ -70,3 +70,34 @@ def test_email_waits_for_a_person() -> None:
 
     rejected = run(6, {**answers, EMAIL: "rejected"})
     assert rejected.output["decision"] == "hold" and [e.action for e in rejected.effects] == ["payments.hold"]
+
+
+def test_run_agent_supplies_a_fresh_checkpointer() -> None:
+    from langchain.agents import create_agent
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from mz_agents.integrations.langchain import _per_run
+
+    built = create_agent(app.ClerkModel(), tools=[])
+    first, second = _per_run(built), _per_run(built)
+    assert built.checkpointer is None
+    assert isinstance(first.checkpointer, InMemorySaver) and first.checkpointer is not second.checkpointer
+
+    shared = InMemorySaver()
+    reused = create_agent(app.ClerkModel(), tools=[], checkpointer=shared)
+    assert _per_run(reused).checkpointer is not shared  # A graph built once still starts each run empty.
+
+
+def test_run_agent_refuses_a_persistent_checkpointer() -> None:
+    from langchain.agents import create_agent
+    from langgraph.checkpoint.base import BaseCheckpointSaver
+
+    from mz_agents.integrations.langchain import _per_run
+    from mz_agents.sdk import UsageError
+
+    class Persistent(BaseCheckpointSaver):
+        """Stands in for a Postgres or SQLite saver: any checkpointer that is not in memory."""
+
+    agent = create_agent(app.ClerkModel(), tools=[], checkpointer=Persistent())
+    with pytest.raises(UsageError, match="Persistent checkpointer"):
+        _per_run(agent)

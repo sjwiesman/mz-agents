@@ -11,7 +11,6 @@ agent in the body, on every run:
             chat_model(ctx, LLM),
             tools=tools_for(ctx, inv),
             middleware=[HumanInTheLoopMiddleware(interrupt_on={"email_vendor": True}, interrupt_mode="per_call")],
-            checkpointer=InMemorySaver(),
         )
         messages = [{"role": "user", "content": brief(inv)}]
         state = await run_agent(ctx, agent, {"messages": messages}, approval_queue="ap")
@@ -40,8 +39,13 @@ A tool gated by `HumanInTheLoopMiddleware` in `per_call` mode is asked as
 `ctx.approval` in `approval_queue`, named after the tool and its call ID.
 Approved, the call runs. Anything else, the model is told the call was not made.
 
-The agent's graph state lives for one run: give it no checkpointer, or a fresh
-`InMemorySaver` if it interrupts. The engine's record is what survives a run.
+The agent's graph state lives for one run. `run_agent` gives the graph a fresh
+`InMemorySaver` of its own, which it needs to pause at an interrupt and resume,
+and drops it when the run ends: the engine's record is what survives a run, and
+a re-run starts the graph from the top against current data. Build the agent
+without a checkpointer. A persistent one, such as a Postgres or SQLite saver,
+raises UsageError: resuming its saved state would carry on from a transcript
+that may no longer match the data.
 Turn tracing off (LANGSMITH_TRACING) where the body runs, and keep volatile
 values such as timestamps out of the prompt, or every run asks the model again.
 """
@@ -55,10 +59,12 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import ConfigDict, Field
 
-from mz_agents.sdk import Ctx, Tool, tool
+from mz_agents.sdk import Ctx, Tool, UsageError, tool
 
 __all__ = ["chat_model", "model_tool", "run_agent"]
 
@@ -139,7 +145,12 @@ async def run_agent(ctx: Ctx, agent: Any, input: Any, *, approval_queue: str = "
 
     The graph runs within this call, on an event loop of its own: a body may not yield.
     A turn or approval the case has no answer for yet ends this run of the body, which
-    runs again from the top when the answer is recorded."""
+    runs again from the top when the answer is recorded.
+
+    The graph runs with a fresh `InMemorySaver` that lasts for this call only, in place of
+    any checkpointer it was compiled with. Raises UsageError if it was compiled with a
+    persistent checkpointer."""
+    agent = _per_run(agent)
     config = {"configurable": {"thread_id": ctx.case_id}}
     state = asyncio.run(agent.ainvoke(input, config))
     while interrupts := state.get("__interrupt__"):
@@ -160,3 +171,22 @@ async def run_agent(ctx: Ctx, agent: Any, input: Any, *, approval_queue: str = "
         }
         state = asyncio.run(agent.ainvoke(Command(resume=answers), config))
     return state
+
+
+def _per_run(agent: Any) -> Any:
+    """A copy of the compiled graph `agent` whose checkpointer is a fresh `InMemorySaver`.
+
+    The graph needs a checkpointer to pause at an interrupt and resume within one run.
+    A fresh one per run means no state outlives the run, even for a graph built once and
+    reused: thread IDs are case IDs, so a shared saver would resume an earlier run. A
+    persistent checkpointer is refused rather than replaced, because whoever configured
+    it expects its state to last."""
+    saver = getattr(agent, "checkpointer", None)
+    if isinstance(saver, BaseCheckpointSaver) and not isinstance(saver, InMemorySaver):
+        raise UsageError(
+            f"run_agent: the agent is compiled with a {type(saver).__name__} checkpointer. Build it without "
+            "one. Each run starts the graph from the top against current data, replaying recorded model turns, "
+            "and run_agent gives the graph an in-memory checkpointer for that run. Resuming a persisted "
+            "graph state would continue from a transcript that may no longer match the data."
+        )
+    return agent.copy(update={"checkpointer": InMemorySaver()})

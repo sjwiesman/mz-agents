@@ -50,7 +50,6 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool, tool as lc_tool
-from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel
 
 from mz_agents.integrations.langchain import chat_model, model_tool, run_agent
@@ -228,7 +227,6 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
         system_prompt=SYSTEM,
         response_format=ToolStrategy(Verdict),
         middleware=[HumanInTheLoopMiddleware(interrupt_on={"email_vendor": True}, interrupt_mode="per_call")],
-        checkpointer=InMemorySaver(),  # Lives for this run only. The engine's record is what lasts.
     )
     messages = [{"role": "user", "content": brief(ctx.key, inv)}]
     state = await run_agent(ctx, agent, {"messages": messages}, approval_queue="ap")
