@@ -107,6 +107,85 @@ Being automatic is safe only where a wrong guess is cheap. Two guesses are not:
 
 Several servers are merged into one catalog with server-prefixed names. It must run in a step, and it raises `UsageError` at body level. A step makes the answer a decision that seals.
 
+## Wrapping a client
+
+`wrap` also takes an MCP client the application already has, in place of a URL. This covers stdio servers, in-process servers, custom auth, and agent code that already calls `session.call_tool`:
+
+```python
+from mcp import ClientSession
+from mcp.client.stdio import stdio_client, StdioServerParameters
+
+@contextlib.asynccontextmanager
+async def linear_session():
+    async with stdio_client(StdioServerParameters(command="linear-mcp")) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            yield s
+
+linear = mcp.wrap(linear_session, name="linear", principal="svc-linear")
+```
+
+### What `wrap` accepts
+
+| Accepts | Example | Notes |
+|---|---|---|
+| a zero-argument factory returning an async context manager that yields a session | the example above | **Preferred.** The endpoint opens a session per (server, principal) and reopens it after a restart or a dropped connection. |
+| a reusable client object | FastMCP `Client(...)`, entered with `async with` per use | Treated as a factory. |
+| an open `ClientSession` | `mcp.wrap(session, name=...)` | Allowed in `dev` and tests only. An open session can't be reopened, so it dies with the process. |
+
+`wrap` needs only `list_tools()` and `call_tool(name, arguments)` from the session. Anything with those two methods works, including a test double.
+
+### What a client takes away, and what `wrap` does instead
+
+With a URL, the SDK owns the transport. With a client, the application owns it, so several defaults change:
+
+| With a URL | With a client |
+|---|---|
+| Name from the host | `name=` required, or the server's self-reported `serverInfo.name`. The name only labels declarations and the lockfile, so self-reporting is harmless. |
+| Principal from the token | `principal=` required. The SDK can't see the client's credentials. Leaving it out is an error, not a default, because a shared default label reintroduces the cross-principal reuse finding. |
+| Auth discovered from a 401 | the client's own auth. `wrap` doesn't touch it. |
+| **Write failures classified by transport stage** (connect refused is safe to retry, a timeout after send is in doubt) | **Exceptions classified by type.** `httpx.ConnectError` and `ConnectionRefusedError` are retried. `McpError` is classified by its JSON-RPC code. **Anything else from a write is unknown.** The SDK can't tell whether an arbitrary exception came before or after the server got the call, so it assumes after. A `classify=` hook lets the application name its own safe exceptions. |
+| Byte cap enforced while streaming | cap enforced after the client returns. A hostile server can still exhaust endpoint memory inside the client, so a client wraps only servers you trust not to do that. |
+| Server-to-client requests rejected by the SDK | `wrap` checks the session for sampling, elicitation and roots callbacks and refuses a session that has any. A callback runs mid-call inside the endpoint, where nothing is recorded. |
+| stdio refused | **allowed**, because the application chose to spawn it. `wrap` warns once per replica if the server isn't marked `stateless=True`. A stdio server answers from the replica's disk, and two replicas can record different answers. |
+
+Every other part stays the same:
+
+- the lockfile, written by `dev` from the client's `list_tools()`
+- read or write inference from annotations
+- `bind`
+- the write policy
+- keys, caps and expiry
+- `ctx.mcp.agent`
+
+### Drop-in: keep calling `call_tool`
+
+Existing agent code that holds a session and calls `call_tool` can keep doing so. `ctx.mcp.session(server)` returns an object with the client's own interface. Every call through it is recorded:
+
+```python
+@wf.step
+async def investigate(ctx: Ctx, issue: IssueRef) -> Finding:
+    session = ctx.mcp.session(linear, bind=issue)
+    return await existing_agent_loop(session, issue)    # unchanged code: session.list_tools(), session.call_tool(...)
+```
+
+- **`list_tools()`** returns the catalog that was listed at body level and filtered by the lock.
+- **`call_tool(name, args)`** goes through the same path as `catalog.run`:
+  - a read is a memoized tool answer;
+  - a write is gated under the server's write policy;
+  - a refusal, invalid arguments or a changed tool comes back as a `CallToolResult` with `isError: true`, which agent code already handles.
+- **Key without `tool_use_id`.** Drop-in code doesn't pass a `tool_use_id`, so the key uses the **call ordinal within the step**: the *n*th call through this session. The ordinal is deterministic under replay because everything before it is memoized. `asyncio.gather` and `ctx.all` assign ordinals in argument order. The ordinal also makes a read after a write a new question, as `tool_use_id` does.
+- **What drop-in costs.** The model call inside `existing_agent_loop` must also be durable, or every replay re-asks the model and the ordinals shift. So `existing_agent_loop` has to call its model through a `@tool` (`ctx.tool(model_turn, ...)`), or through `ctx.mcp.model(anthropic_client)`, which wraps an Anthropic or OpenAI client the same way. A loop that calls the model SDK directly is refused at the first replay that sees a different `list_tools`/`call_tool` sequence: the step fails with `NondeterministicMcpCall` rather than recording answers under the wrong ordinals.
+
+### Not covered: MCP inside the model call
+
+Some model APIs call MCP servers themselves, for example the Anthropic API's MCP connector, where the API, not your code, runs `tools/call`. Those calls happen inside one model answer:
+
+- They are recorded only as part of that answer, when the model `@tool` is memoized.
+- They never pass the gate, so a write made that way can't be approved, budgeted or keyed.
+
+`wrap` can't intercept them. `mz-agents mcp check` flags a model `@tool` that passes `mcp_servers` to the API, and the docs say: use server-side MCP for reads only, or wrap the server on your side instead.
+
 The rest of this document is the explicit form that `wrap` expands into. Use it to override one tool, bind an argument whose name doesn't match, or classify a server you don't trust.
 
 ## Shape of the API (explicit)
@@ -403,6 +482,7 @@ Changes to the lockfile, the refusal text or `tool_specs()` rendering change mem
 ## v1 scope
 
 0. `mcp.wrap(url)` and `ctx.mcp.agent(...)`, with the inferred defaults, a lockfile written by `mz-agents dev`, and auth discovered from the 401.
+0. `mcp.wrap(client_factory, name=, principal=)` with exception-type classification, and `ctx.mcp.session(...)` as a drop-in recorded session.
 1. Streamable HTTP servers. `Bearer` or `ClientCredentials` auth. Lockfile required.
 2. One `@tool` per read and one `@action` per write, expanded offline. `tools-list` is memoized at body level.
 3. Reads keyed with `tool_use_id`, definition hash and principal. 32 KiB streaming cap. Default expiry for user-authored content.
@@ -481,6 +561,7 @@ The four reviews ran independently against revision 1. Findings that more than o
 
 ## Open questions
 
+0. Drop-in sessions key on call ordinal. Is detecting a shifted ordinal (the `NondeterministicMcpCall` check, which compares the recorded tool name and args at each ordinal) enough? The alternative is to make `ctx.mcp.session` usable only from code that also routes its model through `ctx.mcp.model`.
 0. Is binding by argument-name match too clever? It is what makes `wrap` safe to use with `writes="commit"`, but a server whose `owner` means something else than the case's `owner` gets a silently wrong argument. The alternative is to bind only names the developer lists, which costs one line per server.
 1. Where do model and MCP tool calls run? On the existing `EndpointClient` with per-tool timeouts, or on a separate client with `eager_calls=0`, so that 16 agent cases can't starve other workflows' invocations?
 2. Is `bind` enough for multi-tenant writes, or should `authorize` be mandatory for every write without approval?
