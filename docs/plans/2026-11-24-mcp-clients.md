@@ -598,6 +598,145 @@ On Temporal, the integration makes OpenAI agents durable: crashes resume, and mo
 
 The price is the pass cost in [Fit](#fit). It is the same trade the rest of this document makes.
 
+## Integrating LangChain and LangGraph
+
+LangChain v1 agents (`create_agent`) are LangGraph graphs, so this section covers both. Unlike the OpenAI Agents SDK, LangGraph is already partly durable: a checkpointer saves state after each superstep, `interrupt()` pauses a node, and `Command(resume=)` continues it. So the question is not only "how do we make it durable" but also "which engine owns state", and what ours adds.
+
+> Read from source: langchain-core 1.8.4, langchain 1.5.2, langgraph 1.2.24, langchain-mcp-adapters, `temporalio-langgraph` 1.0.0, Restate's `ext/langchain` and `agents/langgraph`, and the pre-release `inngest_langchain`. I didn't run any of them. Line references are to those versions.
+
+### How the others do it
+
+| Engine | Seam | State | Interrupts | Parallel tool calls |
+|---|---|---|---|---|
+| **Temporal** (`temporalio-langgraph`, GA) | The Pregel loop runs in the workflow. A node with `metadata={"execute_in": "activity"}` has its function replaced by an activity call. | `InMemorySaver` only, rebuilt by replaying history. LangGraph `retry_policy`, `idle_timeout` and cache TTL are refused. | A `GraphInterrupt` raised in an activity is returned and re-raised in the workflow | concurrent, as activities |
+| **Restate** | `RestateMiddleware`: `awrap_model_call` journals the model call. `awrap_tool_call` does not journal tool side effects; users wrap them. For graphs, a `SqlCheckpointSaver` in Restate's store, with `durability="sync"`. | Restate's store | durable signal waits keyed by interrupt id | made sequential by a turnstile in `tool_call_id` order |
+| **Inngest** (pre-release, the closest analogue: its step interrupts are also `BaseException`s) | middleware: each model call is a step (`agent/model-<n>`), each tool call a step (`agent/tool-<tool_call_id>`) | **any checkpointer refused** | n/a | `max_concurrency=1`. The first interrupt is stored and re-raised before any later step starts. |
+| **DBOS** | no library: a demo combines `PostgresSaver`, a tool that is also a DBOS workflow, and `DBOS.recv` for approval | Postgres checkpointer | `recv` | n/a |
+
+**What none of them give you:**
+
+- exactly-once side effects under a business key;
+- approval bound to the exact effect it approved. A HITL `edit` decision changes the arguments, and nothing ties the approval to what then runs;
+- reaction to changes in external data. A checkpoint is a snapshot.
+
+That is the case for doing this on mz-agents.
+
+### Shape
+
+```python
+from langchain.agents import create_agent
+from mz_agents.langchain import MzMiddleware, tool_as_lc, action_as_lc
+
+agent = create_agent(
+    model="anthropic:claude-opus-5-5",
+    tools=[tool_as_lc(track), action_as_lc(refund, approval=mcp.Approve(queue="refunds")),
+           *github.as_langchain_tools()],               # github = mcp.wrap(url)
+    middleware=[..., MzMiddleware()],                    # last = innermost
+)
+
+@wf.step
+async def investigate(ctx: Ctx, ticket: Ticket) -> str:
+    out = await agent.ainvoke({"messages": [("user", ticket.body)]})   # no checkpointer
+    return out["messages"][-1].content
+```
+
+**`MzMiddleware`** is the whole integration for `create_agent`.
+
+- **`awrap_model_call(request, handler)`** turns the request into a canonical document and runs `ctx.tool(langchain.model, doc)`. The real `handler` runs in the endpoint's model tool. The document holds the system message, the messages **with their ids removed**, tool schemas, `tool_choice`, `response_format` and model settings.
+  - Message ids are random: callback run ids are `uuid7`, and `add_messages` assigns `uuid4` to any message without an id. Hashing them would miss the memo on every pass.
+  - The recorded `AIMessage` is returned with its recorded id, so `tool_call_id`s are stable across passes.
+- **Prefetch.** Before returning a response that holds tool calls, `awrap_model_call` looks up every *read* among them with `ctx.all`. This is the same prefetch as the OpenAI integration: LangGraph dispatches tool calls as separate `Send` tasks and cancels siblings when one raises (`pregel/_runner.py:626,665`). Without the prefetch, *k* parallel reads cost *k* passes. With it, no read tool suspends.
+- **`awrap_tool_call(request, handler)`** dispatches on the tool's declaration:
+  - a read is `ctx.tool`;
+  - a write is the gated commit from [Writes](#writes), keyed on (scope, `tool_call_id`);
+  - an undeclared tool is refused.
+  - It returns a `ToolMessage` with a deterministic id derived from the case and the `tool_call_id`.
+  - `tool_as_lc` and `action_as_lc` build `StructuredTool`s with a `coroutine` but no `func`, so nothing runs on an executor thread. Their metadata carries the declaration the middleware dispatches on.
+- **It must be the last middleware in the list**, the innermost. `ModelRetryMiddleware`, fallbacks and summarization then sit outside it, and each retry attempt is its own memoized call. Outside middleware sees recorded answers like any other.
+
+### Where `Suspend` must not be raised
+
+Our runs suspend by raising `Suspend(BaseException)`. LangChain mostly catches `Exception`, so `Suspend` passes, with two exceptions that decide where the seams go.
+
+- **Never from inside a chat model.** `BaseChatModel.agenerate` gathers with `return_exceptions=True`. On error it calls `on_llm_end` for every result that `not isinstance(res, Exception)`, and builds that list by reading `res.generations`. A `Suspend` is not an `Exception`, so it becomes an `AttributeError` (`language_models/chat_models.py:1897-1910`, checked). So the integration is middleware, not a wrapping `BaseChatModel`. A wrapping model also loses to `bind_tools`, which returns a binding around the *inner* model.
+- **Never into a LangGraph node with an `error_handler`.** With more than one task in a superstep, a task's exception is committed as an `ERROR` write. If the node has an error handler, the exception is routed to it and swallowed, because only `GraphBubbleUp` is excluded (`pregel/_runner.py:505-512`, checked). The runner refuses graphs whose nodes declare error handlers. That includes `create_agent`'s, if a future version adds any.
+
+Everywhere else, `Suspend` passes through:
+
+- `BaseTool.arun`: fires `on_tool_error` and re-raises.
+- `ToolNode`: `except GraphBubbleUp: raise` / `except Exception`.
+- The retry layer: catches `Exception` only.
+- The single-task fast path.
+
+Suspends show up as tool and chain errors in callbacks. See [Tracing](#tracing-and-callbacks).
+
+### Who owns state: no checkpointer
+
+**The engine is the only source of truth, as with Inngest.**
+
+- `MzRunner` refuses a graph compiled with a checkpointer, and runs the graph fresh on every pass.
+- State is rebuilt by re-executing nodes against recorded answers, the same way our body re-runs from the top.
+- A LangGraph checkpointer would be redundant, and would also be wrong here:
+  - Checkpoint ids are `uuid6`, timestamps are wall-clock, and task ids hash the checkpoint id (`pregel/_checkpoint.py:45`, `_algo.py:551`). Nothing it saved is stable across our passes.
+  - A suspend leaves an `ERROR` write carrying `repr(Suspend)` in the store.
+
+**Cost.** A pass replays every superstep up to the one that is waiting. That is the same O(turns²) as our own loop in [Fit](#fit). LangGraph's own checkpointer avoids it by resuming from the last superstep. That is the main thing this integration gives up, and history by reference is the fix for it too.
+
+### `interrupt()` and human-in-the-loop
+
+`interrupt()` needs a checkpointer to store its resume value. Its ids derive from checkpoint namespaces, which aren't stable across our passes. So the runner doesn't let LangGraph handle it:
+
+- **`mz_agents.langgraph.interrupt(value)`** is a drop-in for nodes. It calls `ctx.approval(name=f"{node}:{n}", show=value, material=value)`, where `n` counts interrupts within the node. On a later pass the recorded decision is returned.
+  - This matches LangGraph's own semantics, in which the node re-runs from the top when resumed.
+  - It adds what LangGraph lacks: if the node re-runs with a different `value`, the material changed and the reviewer is asked again.
+- **A `GraphInterrupt` that reaches the runner** means some code called LangGraph's own `interrupt`. The runner fails the step with a `UsageError` that names the node, and does not return a half-finished graph as an answer.
+- **`HumanInTheLoopMiddleware`** is replaced by `approval=` on `action_as_lc`, or `MzMiddleware(approve={"tool_name": ...})`.
+  - An *edit* decision returns new arguments, and the gate commits exactly those, with the approval's material equal to them.
+  - A *reject* or *respond* decision becomes the `ToolMessage` the model sees.
+  - The approval and the effect are one record, which is the property LangGraph's HITL doesn't have.
+
+### Plain LangGraph graphs and the functional API
+
+For a hand-built `StateGraph`, or for `@entrypoint`/`@task`, `MzMiddleware` doesn't apply. The seams are the model and tools the nodes call:
+
+- **Models:** `durable_model(chat_model)` returns a `Runnable` that wraps the model at the `ainvoke` level, above `agenerate`. Its `bind_tools` and `with_structured_output` bind on the inner model and keep the wrapper outermost. Calls are memoized on the same id-free canonical document.
+- **Tools:** `tool_as_lc`, `action_as_lc` and `as_langchain_tools()` work in a hand-built `ToolNode` as they do in `create_agent`. No prefetch here, since there's no model-response seam, so parallel tool calls cost a pass each. `max_concurrency=1` is the honest default.
+- **`@task`:** without a checkpointer it is not memoized, and it re-runs every pass. A `@task` that does I/O must call a `@tool` or `@action` inside it. The runner can't detect this; the docs say it. There's a lint for `@task` bodies that await network clients.
+- **Node retries:** LangGraph `retry_policy` on a node is refused, as Temporal refuses it. A retry re-runs the node, and the node's tool calls are already retried by the endpoint.
+- **Terminal errors:** `GraphRecursionError` and `InvalidUpdateError` are terminal step errors, as in Restate.
+
+### langchain-mcp-adapters
+
+People using `MultiServerMCPClient` have two ways in:
+
+- **Preferred: `mcp.wrap(url)` and `wrapped.as_langchain_tools()`.** You get the lockfile, pinned descriptions, `bind`, and the read/write split from [Wrapping a URL](#wrapping-a-url).
+- **Drop-in: `MultiServerMCPClient(..., tool_interceptors=[mz_interceptor(principal=...)])`.**
+  - The adapter copies MCP annotations into `tool.metadata` (`langchain_mcp_adapters/tools.py:509`). The interceptor uses them to classify the call:
+    - `readOnlyHint: true` is a memoized read;
+    - everything else is a gated write under `writes="approve"`.
+  - The interceptor raises `Suspend` *outside* the MCP session's anyio task group, which might otherwise wrap it in a `BaseExceptionGroup` (not verified).
+  - The gap: the model sees the live descriptions from `get_tools()`, so a rug pull reaches it. The interceptor can withhold a call whose definition drifted from a lock, but it can't stop the description being shown. This path is "wrapping a client" with one more hole, and the docs say so.
+
+### Tracing and callbacks
+
+Every pass fires the callbacks again with new run ids: `on_chain_start`, `on_llm_*`, and `on_tool_error` for every `Suspend`. Left alone, LangSmith shows a duplicate trace per pass, full of errors.
+
+- Inside a step, the runner sets `tracing_context(enabled=False)` and filters callbacks: it drops events whose error is an `Interrupt`, and events for answers read from the record.
+- Real traces come from the endpoint, where the model and tool calls actually run, once. This is the same choice as the OpenAI integration.
+- Temporal's LangSmith plugin does the opposite: deterministic run ids, and no posting during replay. That needs a notion of "replaying" that our runs don't have; every read of a recorded answer looks the same.
+
+### Compared with the OpenAI Agents integration
+
+| | OpenAI Agents SDK | LangChain / LangGraph |
+|---|---|---|
+| Seam | a replacement runner and model provider (SDK hook marked experimental) | middleware (public API) for `create_agent`; a `Runnable` wrapper for graphs |
+| Native durability to displace | none | the checkpointer, `interrupt`, `@task` caching |
+| Where `Suspend` breaks | sibling tool tasks are cancelled | chat model `agenerate`, node `error_handler`s, sibling `Send` tasks are cancelled |
+| Parallel reads | prefetch in the model stub | prefetch in `awrap_model_call` (agents only) |
+| HITL | `needs_approval` → `ctx.approval` | `interrupt` / HITL middleware → `ctx.approval`, material-bound |
+
+LangChain's seam is the more stable of the two, since middleware is public API. The integration also has more to take over, because LangGraph already does part of an engine's job.
+
 ## v1 scope
 
 0. `mcp.wrap(url)` and `ctx.mcp.agent(...)`, with the inferred defaults, a lockfile written by `mz-agents dev`, and auth discovered from the 401.
@@ -680,6 +819,7 @@ The four reviews ran independently against revision 1. Findings that more than o
 
 ## Open questions
 
+0. LangGraph without a checkpointer replays every superstep on each pass. Is that acceptable, or should a later version implement `BaseCheckpointSaver` over the engine? That would need deterministic checkpoint and task ids, which means patching LangGraph's `uuid6` and time sources, as Temporal patches randomness for its LangSmith plugin. Restate instead runs a real checkpointer with `durability="sync"`, which trades our "engine is the only source of truth" for skipping the replay.
 0. Should the OpenAI Agents integration ship before or after MCP wrapping? It reuses everything here (the model `@tool`, gated writes, `mcp.wrap`), so after is cheaper. But it is the more recognizable entry point, and it is what Temporal users will compare against. It depends on `set_default_agent_runner`, which the SDK marks experimental. Temporal accepts that risk too.
 0. Drop-in sessions key on call ordinal. Is detecting a shifted ordinal (the `NondeterministicMcpCall` check, which compares the recorded tool name and args at each ordinal) enough? The alternative is to make `ctx.mcp.session` usable only from code that also routes its model through `ctx.mcp.model`.
 0. Is binding by argument-name match too clever? It is what makes `wrap` safe to use with `writes="commit"`, but a server whose `owner` means something else than the case's `owner` gets a silently wrong argument. The alternative is to bind only names the developer lists, which costs one line per server.
