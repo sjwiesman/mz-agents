@@ -307,6 +307,26 @@ each open invoice. Install the extra with `uv sync --extra openai-agents`.
 - A handoff to a fraud desk, taken back when treasury verifies the vendor's
   bank details.
 
+## ar_sync
+
+Every posted AR payment in the operating system is mirrored into the
+accounting system, with its invoice applications, until its period closes. No
+model is involved.
+
+### What it shows
+
+- A replacement for notify-then-fetch. There is no change message for a
+  consumer to read and then query back. The payment's row is the case, and
+  the body reads it at the timestamp that woke it, so the posting is never
+  empty and never half applied.
+- A payment and its applications written in one transaction, read as one
+  object through a `jsonb_agg` view.
+- A correction edited in place with `update=`, and a reversal voided with
+  `undo=`.
+- The settle window: a payment keyed in and reversed within it is never sent.
+- Period close as data: the body reads the period and returns `ctx.end`, which
+  commits the posting, so later corrections leave the accounting system alone.
+
 ## Testing without the engine
 
 `run_step` and `check_stable` (from `mz_agents.testing`) run workflow code in
