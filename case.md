@@ -1,35 +1,18 @@
-# The Case for Materialized Agents
+# Maintaining What an Application Does
 
-Materialize should offer **materialized agents**: durable programs that keep their actions aligned with changing business data. Today, Materialize keeps the context applications read current. Materialized agents would extend that capability to the actions applications take.
+Nov 24, 2026 · @Seth
 
-This creates two opportunities. Existing customers could use the sources and business models they already maintain in Materialize to automate more operational work. New customers could adopt Materialize to build a specific agent, then use the same data foundation for additional agents, APIs and applications. Each application gives customers another reason to bring operational data into Materialize; each new source makes more applications possible.
+Materialize keeps the results of computations current as their inputs change. An application can read a result and act on it. The input can then change again, leaving the application with an action whose reason has gone away.
 
-The prototype in this repository demonstrates the execution model. We should take it into a focused design-partner program, starting with applications whose decisions must change as the business changes. The next step is to establish that the coordination we remove is valuable enough to buy, and that the offering can both expand existing accounts and bring new developers to Materialize.
+We should give developers a way to describe which actions their applications should keep in effect, and take responsibility for following those decisions as the data changes. We'll call these programs **materialized agents**. They extend Materialize's existing role in maintaining live business context into the applications that use it.
 
-## An action outlives its context
+There is a prototype in this repository. To explain the product opportunity, we'll build up the execution model from a small example, then consider what changes when a model and a person participate in the decision.
 
-Consider an agent that rescues late orders. A carrier reports a delay. The agent investigates, reserves stock at a closer warehouse, books a replacement shipment and tells the customer what to expect.
+## Start with a warehouse hold
 
-Two hours later, the original parcel recovers. The replacement is no longer needed. Someone must release the stock, cancel the booking and remove the note from the order. If the replacement has already dispatched, someone must recognize that those actions have become final.
+Suppose a company needs to stop shipping orders that contain a recalled product. Its orders and recall records are maintained by other systems, and ingested into Materialize. For this example, each order has one product, and each product has at most one active recall.
 
-The model's initial decision may have been reasonable. Every tool call may have succeeded. The business still ends up with an unnecessary shipment unless the application keeps following the facts behind the decision.
-
-Developers handle this with change feeds, event routing, polling, approval queues, re-checks and compensation logic. They decide which changes matter, find the affected work, distinguish pending actions from completed ones, and work out what to undo. Every new dependency adds another path to maintain and test.
-
-Agents make this problem more common. They can investigate more cases and propose more interventions, but each intervention creates work that must remain appropriate while people, data and external systems move on. The opportunity for Materialize is to own that coordination.
-
-## Decisions maintained over live data
-
-A materialized view keeps a query's result current as its inputs change. A materialized agent applies that idea to the actions a program declares should be in effect.
-
-The developer writes an ordinary function that reads business context, optionally calls a model or asks for approval, and declares actions. The runtime records its dependencies and results. When relevant data changes, it re-evaluates the decision and reconciles the actions with the new result.
-
-Actions have two lifecycles:
-
-- **Maintain:** keep this action in effect while the decision calls for it. When the decision changes, update it or undo it through the adapter the developer supplies. A stock reservation or a warehouse hold belongs here.
-- **Commit:** carry out this action as a permanent decision. Later changes do not cause the runtime to undo it. Sending a customer email belongs here. A maintained action can also become committed at an explicit boundary, such as dispatch.
-
-A recall hold illustrates the model. Start with a materialized view joining open orders to the current recall status of their products:
+We can identify the affected orders with a materialized view:
 
 ```sql
 CREATE MATERIALIZED VIEW quality.recalled_orders AS
@@ -39,7 +22,31 @@ JOIN quality.product_recalls AS r ON o.product_id = r.product_id
 WHERE o.status = 'open' AND r.active;
 ```
 
-Bind that view to the SDK, using `order_id` to identify each case:
+Materialize maintains this result as orders and recalls change. Introduce a recall, and the affected open orders appear. Lift the recall, and they disappear. Add another order for a recalled product, and that order appears too.
+
+The warehouse also needs to do something. Every order in this view should have a shipment hold, and a hold placed for this reason should be released when the order leaves the view.
+
+A developer could subscribe to the view and translate insertions and deletions into warehouse calls. They would need to record which holds were placed, retry failed calls, and recover after a restart. If a removal arrived while a placement was in flight, they would need to remember to release the hold after it finished. This is already an application with persistent state.
+
+We can give that application a more direct expression. First declare the external operations:
+
+```python
+class Hold(BaseModel):
+    order_id: str
+    since: str
+
+@action("warehouse.release", key=("order_id",))
+async def release(args: Hold, idempotency_key: str):
+    await warehouse.release(args.order_id, idempotency_key)
+
+@action("warehouse.hold", key=("order_id",), undo=release)
+async def hold(args: Hold, idempotency_key: str):
+    await warehouse.hold(args.order_id, idempotency_key)
+```
+
+These adapters tell the runtime how to place a hold and how to release it. The business key is the order. The `since` argument distinguishes the recall that prompted this particular hold. The idempotency key identifies the individual effect to the target; safe retry behavior must be configured to match what that target supports.
+
+Now connect the view to a workflow:
 
 ```python
 class Recalled(BaseModel):
@@ -52,115 +59,189 @@ holds = Workflow("recall_holds", cases=recalled_orders)
 @holds.run
 async def hold_order(ctx, order):
     await ctx.maintain(hold, Hold(order_id=ctx.key, since=order.since))
+    return {"status": "held", "since": order.since}
 
 endpoint = Endpoint([holds], actions=[hold, release], views=[recalled_orders])
 ```
 
-Materialize keeps the join current as orders and recalls change. A row entering the view starts a case and places its hold. Lifting a recall removes its affected rows, ending those cases and releasing their holds. The developer supplies the warehouse adapter and declares `release` as the hold's undo operation once; no additional arrival, departure or cleanup handlers are required. The [full example](comparisons/mz_agents/s9_recall_hold.py) includes those adapters and a committed customer notification.
+Each row starts an instance of the workflow, called a **case**. The function declares that its hold should be maintained. When the row leaves, the case ends and the runtime releases the hold through its declared undo operation. If the order is recalled again later, a new case places a new hold.
 
-The same model accommodates a longer investigation. Recorded model answers are reused when the same call is reached with the same inputs. Decisions can remain live while an approval is pending, and explicit steps can preserve results that should become fixed. Developers choose which parts of the application must follow changing data and which should retain a decision already made.
+The developer still implements the warehouse calls. The runtime supplies the lifecycle: when to place the hold, when its reason has disappeared, and how to coordinate the placement and release. The [complete example](comparisons/mz_agents/s9_recall_hold.py) also configures retries and the target's idempotency contract.
 
-## What customers gain
+This is a useful extension of a materialized view. The view maintains the set of affected orders. The workflow maintains the actions associated with that set.
 
-The initial fit is operational work that depends on data owned by other systems, waits for people or external events, and must revise its actions as conditions change.
+## Return values are data too
 
-| Application | What changes | Customer value | Coordination the runtime supplies |
-| --- | --- | --- | --- |
-| **Late-order rescue** | The original parcel recovers, or its delay is reclassified | Avoid unnecessary replacement shipments and release inventory for other orders | Reconsider the rescue plan, withdraw maintained bookings and reservations, and preserve committed notifications |
-| **Refund approval** | A chargeback opens while a reviewer is deciding | Remove obsolete approval work and prevent a refund from proceeding on an invalidated decision | Withdraw the pending request and reconsider the remedy as payment state changes |
-| **Entitlements** | A customer pauses, resumes or changes plan | Keep access aligned with the customer's current entitlement | Grant, update or revoke access through declared adapters |
+The function also returns a value after the hold is confirmed. That value becomes the case's current output, queryable in Materialize through `agents.case_outputs`. Returning does not end the case: it remains live and can run again when its inputs change.
 
-The refund scenario can also maintain a reversible remedy after approval, provided the target system supports reversal. The runtime handles its lifecycle; the application defines the business policy and the integration's capabilities.
+We can build another view over these outputs:
 
-These applications offer three forms of value. They reduce the time engineers spend building coordination around business logic. They reduce operational waste from interventions that are no longer needed. And they let a business monitor a broad population of orders, accounts or incidents while reserving model calls for decisions that need them.
+```sql
+CREATE MATERIALIZED VIEW quality.held_orders AS
+SELECT case_id AS order_id, output ->> 'since' AS recall_since
+FROM agents.case_outputs
+WHERE workflow = 'recall_holds'
+  AND NOT ended
+  AND output ->> 'status' = 'held';
+```
 
-That last point matters to the economics of agents. Continuously watching data does not have to mean continuously asking a model. Materialize maintains the context and identifies relevant changes; the runtime reuses recorded answers where their inputs and the program's retention rules permit it. Database compute and retained state still have costs, but inference need not grow with every incoming update.
+This view can be joined with warehouse data to show which affected orders have confirmed holds, or used as the cases view for another workflow. As the current outputs change or live cases disappear, downstream views follow those changes too.
 
-Entitlements demonstrate that the foundation is useful without a model. Agents are a compelling entry point into a broader class of operational automation: decisions whose actions should follow live business state.
+An agent can therefore sit in the middle of a larger computation. A model's classification, a person's decision or an external action's result can return to the data model, where SQL combines it with other context and determines the next work. Existing applications can query these results through the same interface they use for other Materialize views.
 
-## Differentiation: the runtime owns the reaction
+## Some actions should stay done
 
-Durable execution makes long-running programs recoverable. It records progress so work can survive crashes, deployments and long waits. Materialized agents need that foundation too.
+The company might also want to notify the customer. Placing the hold and sending the notification can happen in the same decision, but they have different lifecycles.
 
-The additional capability is deriving the lifecycle of actions from the data the decision read. With a conventional durable workflow, the developer wires changes into the process and writes its response. With a materialized agent, the runtime tracks those dependencies and reconciles the declared actions.
+When a recall is lifted, the shipment should be released. The email has already been delivered. Removing the order from the view should leave that fact alone.
 
-Both approaches can produce the same business outcome. The difference is how much coordination the application author must supply.
+We express the distinction with two operations:
 
-| Responsibility | Application built on durable execution | Materialized agent |
-| --- | --- | --- |
-| Identify affected work when business data changes | Connect change events to workflow instances | Track reads of modeled data and schedule affected cases |
-| Reconsider a pending approval | Write the event handler and withdrawal logic | Withdraw a request when the current decision no longer reaches it |
-| Remove an action that is no longer warranted | Write the compensation branch and its lifecycle bookkeeping | Invoke the declared undo when a maintained action loses its reason |
-| Preserve expensive work | Record results and define reuse rules | Reuse recorded calls by their inputs and preserve explicitly fixed steps |
-| Explain the runtime's next action | Inspect workflow state, history and integration logic | Query the relations describing dependencies, pending work and action state |
+```python
+ctx.maintain(hold, Hold(order_id=ctx.key, since=order.since))
+ctx.commit(send_email, recall_notice(ctx.key, order))
+```
 
-Materialize makes this combination practical. A tracked read both obtains a value and establishes the dependency used to reconsider the decision. The application does not separately register a listener and hope no update falls between the read and registration. Reads through Materialize use a consistent logical snapshot, and dependencies can be restricted to the fields a decision actually needs.
+`maintain` declares an action whose continued justification matters. `commit` declares an action that, once sent, should remain a fact. A later decision can withdraw an unsent notification, but it cannot recall an email already delivered.
 
-The advantage grows with the number of dependencies, changing conditions and reversible actions. The [comparison suite](comparisons/REACTIVITY.md) shows this most clearly in decisions revised while work is in flight. It also shows where the advantage is small: waiting on one condition or reconciling one boolean can be straightforward in several systems. Our product should target applications where the accumulated coordination is the problem.
+This distinction also applies over time. A replacement booking may be cancellable until dispatch. Before dispatch, the application should follow changes and cancel a replacement that is no longer needed. After dispatch, it should retain the booking as a completed decision. The runtime supports explicit boundaries at which maintained actions become committed.
 
-There is a natural integration with existing durable engines. A materialized agent can commit an action that starts a Temporal workflow; that workflow's progress can flow back into Materialize as context. The agent determines whether an intervention is warranted, and the workflow carries out the process. Customers can adopt the capability around work they already run.
+Developers must choose these boundaries. An action's reversibility depends on the business process and the external system. What the runtime can take over is the bookkeeping needed to honor that choice.
 
-## Why this belongs in Materialize
+## Let the decision read more data
 
-Materialize already does much of the work an application needs before it can act: ingest changes from operational systems, join them into business objects, maintain derived results and serve consistent context. Materialized agents would put that foundation to use throughout an application's lifecycle.
+So far the view determines whether the hold exists. Many decisions depend on additional context that is easier to express in ordinary code.
 
-The connection to our core capabilities is direct:
+For an order-rescue workflow, suppose the intervention should pause whenever a payment dispute opens. Payment state comes from another materialized view, `payments.payment_state`, with one row per order. Materialize keeps this view current as the underlying payment and dispute records change. Bind it to the SDK just as we bound the recalled-orders view:
 
-- **Live models determine which work exists.** A view can identify every late order, at-risk account or affected shipment. As membership changes, cases begin and end.
-- **Incremental computation keeps shared context current.** Many agents can use the same customer, order or payment model instead of each assembling and polling its own copy.
-- **Logical time makes decisions explainable.** Reads within a run use one Materialize snapshot. Recorded inputs and action state provide a basis for understanding why the runtime reconsidered a decision.
-- **SQL makes the control state inspectable.** In the prototype, which cases are due, which actions may be sent and which must be undone are relations that can be queried.
+```python
+class Payment(BaseModel):
+    open_chargeback: bool
 
-This is an application of the structure we already provide for changing data. It gives that structure a larger role in the customer's operational systems. The [Control discussion](https://docs.google.com/document/d/1Oq3WMe5mK1KXWrceIzYBXrPPQGa1GaWaMAWFoO9Sh5s/edit) describes the broader opportunity: Materialize can take responsibility for repeated work that customers currently coordinate themselves. Continual tasks extend what customers can express within the data platform; materialized agents extend that control through adapters into external systems.
+payments = view("payments.payment_state", key="order_id", row=Payment)
+```
 
-Our ingestion, modeling and incremental execution capabilities give us a substantial head start. The prototype demonstrates that agent control state can itself be expressed as a Materialize workload. Building a supported offering still requires a managed runtime and operational tooling, but it builds on the core product and increases the value of using it.
+Inside the workflow, read that view before declaring the intervention's actions:
 
-## Two paths to adoption
+```python
+payment = ctx.get(payments, ctx.key, fields=("open_chargeback",))
+if payment.open_chargeback:
+    return "payment dispute"
 
-### Existing customers: more value from the same data
+# Continue with the intervention.
+```
 
-A customer already using Materialize has done much of the foundational work: connecting sources, resolving identities and defining business models. Materialized agents would let application teams use those models to automate interventions.
+This read uses the same logical timestamp as every other Materialize read in the run. The order context and the payment state therefore describe one consistent moment, even though they come from different views.
 
-For example, a late-order view could serve a customer support screen and drive the rescue agent. An account-health model could support a dashboard and maintain intervention tasks. Both applications use the same definitions and benefit from improvements to the same data model.
+The read also records a dependency on this order's `open_chargeback` value. If the value changes while the case is live, the runtime runs the function again from the top against a new consistent snapshot. A dispute opening takes the branch above; a dispute clearing lets the intervention proceed again. The new run may declare different actions, or omit an action an earlier run maintained. Once the new decision is accepted, an omitted maintained action can be undone.
 
-This creates an expansion path from serving context to operating applications. More teams can use Materialize, more business processes can depend on it, and an existing investment in data becomes useful for additional work. Design partners should establish which opportunities customers would fund and how much integration effort the shared foundation actually saves.
+A pending or failed run does not count as a completed decision to withdraw everything it has not reached. Otherwise waiting for an approval halfway through a function could accidentally remove the actions declared by an earlier run. The runtime retains those obligations until it has a valid decision that replaces them.
 
-### New customers: an application worth adopting Materialize for
+This is where the programming model starts to remove substantial work. The developer writes the condition that matters to the business. Reading that condition also establishes the dependency used to reconsider it. There is no separate payment-change handler to write, route to the case, and keep consistent with the decision code.
 
-A developer may arrive with a concrete requirement: build an agent that follows every delayed order and changes course when the carrier does. That application can make the need for Materialize immediately understandable.
+The dependency can be narrow. Here `fields=("open_chargeback",)` means a change to another payment field does not invalidate this read.
 
-The first deployment should require a bounded set of sources and views, an SDK function, and adapters for the actions it takes. Once connected, those sources and models can support adjacent agents, operational APIs and other applications. Materialized agents give developers a reason to reach for Materialize at the beginning of a project, with a path to broader adoption as their needs grow.
+That snapshot covers the data available in Materialize. It does not make independent source systems or an external payment API participate in one transaction. We will return to external writes shortly.
 
-This path has a higher initial hurdle than expansion within an existing account. Ingestion permissions, data modeling and an always-running service must be justified by the first application. We should target work whose changing dependencies already require substantial engineering or cause meaningful operational waste. Fast setup and clear operating costs are part of the product we need to validate.
+## Add a model and an approval
 
-The two paths reinforce each other: a useful data model makes agents easier to build, and a valuable agent creates demand for a richer data model.
+An order-rescue agent might need to investigate why a parcel is delayed, choose a replacement warehouse, and ask a person to approve an expensive shipment. The workflow now depends on answers that do not exist when it starts.
 
-## Why now
+We can treat each answer as data too.
 
-Long-running agents are creating demand for infrastructure that can preserve progress through failures, approvals and external calls. Temporal's [2026 funding announcement](https://temporal.io/blog/temporal-raises-usd550m-series-e-at-usd12-55b-valuation-ai) describes this shift in customer workloads, and [Vercel Workflows](https://vercel.com/docs/workflows) brings durable execution into an application platform.
+A model call is a request with a recorded result. When the result is absent, the workflow waits. The runtime calls the tool, records its answer and runs the function again. On that run, the answer is available. An approval works similarly: the function reaches a question for a person, waits, and continues when the recorded answer arrives.
 
-That demand creates an opening for a distinct promise: keep an agent's maintained actions aligned with the live business conditions that warrant them. Materialize has the data foundation for that promise, and the prototype gives us a concrete way to demonstrate it. Customer validation should now determine where this distinction is valuable enough to drive adoption.
+Inside the workflow, a replacement decision could look like this:
 
-## What the prototype establishes
+```python
+plan = await ctx.tool(plan_rescue, order_facts, delay_reason)
+decision = await ctx.approval(
+    "replacement", show=plan, material=("warehouse", "service"), queue="reships"
+)
+if decision.outcome != "approved":
+    return "replacement declined"
+ctx.maintain(book, Booking(order_id=ctx.key, warehouse=plan.warehouse, service=plan.service))
+return "replacement requested"
+```
 
-The repository contains an SDK, a runtime and runnable examples. The SQL implementation represents execution history, dependencies and action state in tables and derives scheduling and action decisions through views. It demonstrates how this capability can run on Materialize and remain inspectable with SQL.
+Here `plan_rescue` is a tool adapter that calls a model, and `book` is an action adapter with a cancellation operation. The approval identifies which parts of the plan the person is approving. A different warehouse or service requires approval of that new proposal.
 
-The examples exercise changing case membership, approvals, maintained and committed actions, recorded model calls, and updates to decisions already in flight. Model and external-service responses are simulated so scenarios can be controlled and asserted. These demonstrate runtime behavior; they do not establish the quality of a production model's decisions or the reliability of a real warehouse or payment integration.
+The workflow body performs its external I/O through these runtime operations. Its ordinary control flow is a function of the values it reads. A process does not have to remain alive while the case waits for a reviewer.
 
-The [comparison suite](comparisons/README.md) implements shared scenarios in Temporal, Restate, DBOS and mz-agents, with additional reactive examples in Inngest. It documents the infrastructure each route needs and distinguishes executed tests from outcomes reasoned from code and documentation. This provides evidence about the coordination the programming model removes.
+Now suppose the original parcel recovers while the reviewer is deciding. The data that justified the rescue changes. The next run no longer reaches the approval, so the request leaves the reviewer's queue. If a replacement was already booked and is still maintained, the new decision can withdraw it and trigger its cancellation.
 
-A second implementation runs the engine program directly on differential dataflow. It provides a path to investigate performance closer to the underlying execution engine. The product decision should rely on reproducible measurements of representative workloads, including retained state, inference reuse, ingestion latency and external-action handling.
+The application author did not write a second version of the rescue logic for the event in which the parcel recovered. The runtime derived the reaction from the decision's dependencies and declarations.
 
-The [guarantees](docs/guide/concepts/guarantees.md) also define the boundaries. A consistent database snapshot does not make external services one transaction. Changes can arrive after an action is checked, undo can fail, and safe retries depend on the target's idempotency contract. The runtime records uncertain outcomes for resolution. The current prototype assumes one runtime and has no failover; a supported service needs to address that availability gap.
+This also gives us a way to control inference costs. Calls are recorded by tool, version and arguments within a case. Reaching the same call with the same inputs reuses its answer. A change that affects a later action can leave the investigation intact. A change to the facts supplied to the model can cause a new question.
 
-## The next investment
+The developer has to identify those facts carefully. Passing an entire account record into a prompt makes every included field part of the call's identity. Passing the relevant evidence gives the runtime a better opportunity to reuse work. Explicit steps can also fix a completed decision that should survive subsequent changes.
 
-We should fund a focused design-partner phase around decisions that revise while in flight. Order exceptions and account interventions are promising starting points because they combine changing context, human judgment and actions with a useful reversible period.
+The result is an agent that can follow every order in flight without asking a model about every incoming update. Materialize does the continuous data maintenance; model calls happen where the program needs new judgment. Compute and retained state still cost money, but the inference bill need not track the carrier's update frequency.
 
-Recruit both existing Materialize customers and teams that would adopt Materialize for their first agent application. Build one complete application with each partner, including real sources, model calls where useful, action adapters and operator handling. Measure time to first working application, coordination code removed, unnecessary interventions avoided, model-call reuse and total operating cost. Test whether the resulting data model supports a second application.
+## What is the runtime computing?
 
-In parallel, scope the production service around the gaps these applications expose: runtime availability and recovery, secure endpoint execution, deployment and versioning, visibility into actions and approvals, and resolution of failed or uncertain effects. We should size that work explicitly before committing to a general release.
+The runtime records runs, the values they read, the answers they requested and the actions they declared. These are relations. Much of the control logic is then a computation over those relations.
 
-The decision to expand should rest on three findings: customers will pay for the application value, the runtime removes meaningful engineering work after integration costs are counted, and adoption increases the usefulness of Materialize's shared data foundation. A first deployment that leads naturally to a second application would be especially strong evidence.
+For example, a run becomes invalid when a value it read differs from the current value. Stripped of finished cases, fixed steps and the other lifecycle rules, that check has this shape:
 
-Materialized agents would give Materialize responsibility for more of the work customers want their computers to do. We already maintain the data that tells an application what is happening. This offering would let us help maintain what the application should do about it.
+```sql
+-- Simplified relations illustrating the dependency check.
+SELECT DISTINCT r.run_id
+FROM run_reads AS r
+LEFT JOIN current_values AS c ON r.key = c.key
+WHERE r.value IS DISTINCT FROM c.value;
+```
+
+The result identifies runs that need reconsideration. Joining it to the latest run of each live case determines work the runtime should schedule. Comparing maintained declarations with recorded action state helps determine which effects need to be placed, updated or undone.
+
+The [prototype's actual SQL](src/mz_agents/runtime/sql/views/04_agenda.sql) includes the rules omitted here. It handles new cases, waiting work, fixed decisions and finalization. The point is that the control logic itself is a data workload: the runtime records facts, and maintained views derive what should happen next. An operator can inspect those views to see why a case is due or an action is waiting.
+
+This is closely related to the opportunity described in [Beyond IVM](https://github.com/frankmcsherry/blog/blob/master/posts/2026-11-20.md). Dataflow can combine changing input with recorded state to compute subsequent state. An agent runtime has that shape: business data, recorded answers and action outcomes inform its next decisions. The prototype expresses the control logic in SQL, and a second implementation runs the engine program directly on differential dataflow.
+
+This gives Materialize an architectural starting point. We already ingest changing data, maintain shared business models and incrementally compute derived state. Materialized agents would use those capabilities to operate applications as well as serve their context.
+
+## External actions have external consequences
+
+A warehouse call is different from a row in a view. Retracting a declaration does not itself retract the shipment hold. The runtime must call the release adapter and record what happened.
+
+Likewise, a timeout does not establish that a request failed. The warehouse may have placed the hold and lost the response. Retrying safely requires a target that recognizes the idempotency key. When the runtime cannot safely determine or retry an outcome, it records the uncertainty for resolution.
+
+There is also time between checking an action's justification and sending it. Data can change in that interval. Maintained actions provide a way to correct an intervention after the runtime learns its reason has gone away, subject to the target's ability to undo it. Committed actions require a business policy that accepts finality.
+
+These boundaries are part of the offering. The developer supplies the policy and adapters; the runtime records dependencies, coordinates action lifecycles and exposes outcomes that need attention. The [guarantees](docs/guide/concepts/guarantees.md) state the assumptions and limits in detail.
+
+## Where durable workflows fit
+
+A durable workflow engine records progress so a program can survive failures and long waits. That is valuable machinery for agents. It can also support every warehouse and order-rescue outcome described here, with the appropriate event delivery and reconciliation code.
+
+The distinction is who supplies that coordination. A workflow author ordinarily connects changes to running work and describes how the process responds. A materialized agent author describes the current decision and its actions, and the runtime derives the reaction from recorded dependencies.
+
+The [comparison suite](comparisons/REACTIVITY.md) implements shared scenarios across several systems. The benefit is largest when decisions are revised while work is in flight. The difference is smaller for a simple wait or a single entitlement flag. A fixed sequence of bookings or a fast conversational loop offers less reason to adopt this model.
+
+The two approaches also compose. A materialized agent can commit an action that starts a Temporal workflow. That workflow carries out a process, and its progress can return to Materialize as context for subsequent decisions. A customer can add this capability around an existing application.
+
+## An application offering built on the data product
+
+The warehouse example began with a view a Materialize customer could already have. Connecting an agent gives that model another use. The same definition of affected orders can serve a support screen, a report and the workflow that places holds.
+
+For existing customers, this is an expansion opportunity. They have connected sources and modeled operational data; application teams can use that investment to automate interventions. Shared models reduce the work each new application must do and give the organization a common definition of the conditions it acts on.
+
+Order rescue, account interventions, incident routing and entitlement management all fit this pattern. Some use models to investigate or choose an action. Others use deterministic rules. In each case the value comes from keeping the application's actions aligned with business state as it changes.
+
+There is also a path for a developer who has never used Materialize. They might arrive needing to build an agent that follows delayed orders and changes course as the carrier does. That application gives them a concrete reason to connect data and define their first views. Once those models exist, they can support adjacent agents, operational APIs and other applications.
+
+This adoption path has a real cost. A new customer must arrange ingestion permissions, model the relevant data and operate an always-running service. The first application must justify that effort. We should pursue applications where changing dependencies already cause substantial engineering work or operational waste, and make the first deployment small enough to evaluate directly.
+
+The relationship to Materialize is reinforcing in both directions. Existing data makes new applications easier to build. A useful application creates demand for more data and more shared models. Materialized agents would give us a new entry point into the same operational data foundation we want customers to grow.
+
+## What to build next
+
+The prototype establishes that the execution model can run on Materialize. Its examples exercise changing case membership, approvals, recorded calls, maintained actions and final decisions. Model and external-service responses are simulated so the runtime behavior can be tested. Production integrations and customer value still need to be established.
+
+We should fund a focused design-partner phase, with both existing customers and teams adopting Materialize for their first agent application. Order exceptions and account interventions are useful starting points: the context changes, people may participate, and actions often have a period in which they can be revised.
+
+Build a complete application with each partner. Measure how long integration takes, how much coordination code it removes, which unnecessary interventions it avoids, and what it costs to operate. Then try to build a second application on the same data model. That tests both the immediate product value and the proposed expansion path.
+
+In parallel, size the work needed for a supported service. The prototype assumes a single runtime and has no failover. Runtime availability, endpoint security, deployment, versioning and operator handling all need a production design. Those are concrete engineering requirements to assess alongside customer demand.
+
+Materialize already takes responsibility for keeping a computation's answer current. The examples here show how much of an application's behavior can be expressed in terms of that answer, recorded decisions and declared actions. Taking responsibility for that behavior would make Materialize useful for more of the operational work its customers need to do.
