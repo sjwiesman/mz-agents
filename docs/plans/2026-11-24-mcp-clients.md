@@ -1,12 +1,36 @@
 # Sketch: durably recording MCP clients
 
-Status: sketch, not a plan of record. 2026-11-24.
+Status: sketch, revision 2, after four adversarial reviews (engine semantics, MCP spec, security, operability). Not a plan of record. 2026-11-24.
+
+Revision 1 proposed mapping MCP onto tools and actions with a thin `ctx.mcp.call` that chose between them. The reviews found that the mapping is right but almost every detail around it was wrong: the maintain path can't be reached from a step, model-chosen business keys crash or wedge cases, a read after a write returns the answer recorded before the write, a write that times out can be repeated, model-chosen arguments can send data anywhere the token can write, and the MCP protocol revision the sketch assumed is no longer current. [Review findings and dispositions](#appendix-review-findings-and-dispositions) records each finding and what changed.
 
 ## The question
 
-A workflow that acts as an MCP client (an agent loop whose model can call the tools of one or more MCP servers) should get the same guarantees as any other workflow: a re-run asks nobody twice, a write goes out once through the gate, and every exchange is a row you can query. What would that look like?
+A workflow that acts as an MCP client, typically an agent loop whose model calls tools on one or more MCP servers, should keep the engine's guarantees: a re-run asks nobody twice, a write goes out at most once through the gate, and every exchange is a row you can query, within retention. What does that take?
 
-The short answer: **no new engine concept.** An MCP `tools/call` is either a tool answer (a read, memoized in `requests` / `results`) or an effect (a write, admitted by the gate). The work is in the SDK and the endpoint: declaring a server, deciding which of its tools are reads and which are writes, and choosing the memo keys. The runtime keeps calling `/tool` and `/act` and never speaks MCP, just as it never calls a model.
+## Short answer
+
+The engine needs no new concept. Every MCP exchange is a **tool answer** (a read, memoized in `requests`/`results`) or an **effect** (a write, admitted by the gate). The runtime keeps calling `/tool` and `/act` and never speaks MCP.
+
+What revision 1 underestimated is that MCP adds a **second, untrusted decision-maker**. The model chooses which tool to call and with which arguments, and the server chooses what the tool does and what text comes back. So the design is mostly about three things:
+
+1. **Who chooses each part of a call.** Identity, business keys and scoping arguments come from the case, never from the model.
+2. **What a durable record means when the inputs are hostile.** Answers are replayed forever and are part of later memo keys.
+3. **What "at most once" means over a protocol with no idempotency and best-effort cancellation.**
+
+## Fit
+
+The engine's pass costs, as measured on the emulator (comparisons/COMPARISON.md; paper §costs):
+
+- Each awaited answer is at least one engine pass, about 0.3–0.5 s.
+- Inline answering covers at most 4 new calls and 30 s per invocation.
+- A write is 2–3 passes plus its settle window.
+
+**A typical task.** 25 reads, 5 writes and about 31 model turns come to about 70 passes, or about 30 s of engine overhead. That sits on top of about 250 s of model time.
+
+**Storage.** A loop inside a step can't use `ctx.loop` (loops.md), so each pass replays every earlier turn. Each run also records every value it read (`intents.val`). So bytes per case grow as turns² × result size.
+
+**When it fits.** Use MCP from mz-agents when the agent's **writes need the gate or a person**, or when the loop is **one step inside a long case**. For chat, or a read-only research agent, run a plain agent loop outside the engine. This matches [the agent-loop pattern](../guide/patterns/agent-loop.md#is-this-a-good-fit).
 
 ## Shape of the API
 
@@ -15,113 +39,372 @@ from mz_agents import mcp
 
 github = mcp.server(
     "github",
-    url="https://api.githubcopilot.com/mcp/",
-    auth=mcp.Bearer(env="GITHUB_TOKEN"),        # resolved in the endpoint, never recorded
-    version="2026-11",                          # bump to stop reusing recorded answers
-    reads={"get_issue", "list_issues", "search_code", "get_file_contents"},
-    writes={
-        "create_issue": mcp.Write(key=("owner", "repo", "title"), commit_only=True),
-        "add_labels":   mcp.Write(key=("owner", "repo", "issue_number"),
-                                  undo=mcp.Undo("remove_labels", args=lambda a, _r: a)),
+    url="https://api.githubcopilot.com/mcp/",           # Streamable HTTP only in v1
+    auth=mcp.Bearer(env="GITHUB_TOKEN", principal="svc-triage"),
+    lock="mcp/github.lock.json",                        # pinned tool definitions, see below
+    reads={
+        "get_issue":   mcp.Read(bind={"owner": "owner", "repo": "repo"}),
+        "list_issues": mcp.Read(bind={"owner": "owner", "repo": "repo"}),
     },
-    unlisted="refuse",                          # tools in neither set are hidden from the model
+    writes={
+        "create_issue": mcp.Write(bind={"owner": "owner", "repo": "repo"},
+                                  approval=mcp.Approve(queue="triage")),
+        "add_labels":   mcp.Write(bind={"owner": "owner", "repo": "repo"},
+                                  budget=Budget(per_case=10)),
+    },
+    max_result_bytes=32 * 1024,
+    max_concurrency=8,
 )
 
 endpoint = Endpoint([triage_wf], mcp=[github], ...)
 ```
 
-`mcp.server(...)` expands at endpoint start into ordinary declarations:
+- **`bind`** maps a tool argument to a field of the case's binding object. A bound argument is removed from the schema the model sees and filled in by the SDK. The model can never choose `owner` or `repo`.
+- **Only listed tools exist.** No `unlisted=` option: a tool in neither `reads` nor `writes` is hidden from the model, and if the model names it anyway, the call is refused.
+- **There are no maintain, `Undo` or `key_arg` options in v1** (see [Writes](#writes)).
+
+### Expansion is offline
+
+`mcp.server(...)` expands into ordinary declarations **from the declaration and the lockfile alone**. It never touches the network. This keeps the manifest a pure function of `code_version`. `Endpoint.__init__` is synchronous, the runtime loads one manifest per endpoint, and two replicas must publish the same one.
 
 | MCP thing | Becomes | Name |
 |---|---|---|
-| `tools/list` | a `@tool` | `mcp.github/tools.list` |
-| a tool in `reads` | one generic `@tool` | `mcp.github/call` |
-| a tool in `writes` | one `@action` per tool | `mcp.github/create_issue` |
-| an `undo` | an `@action` named in the write's `undo=` | `mcp.github/remove_labels` |
+| `tools/list` | a `@tool` | `mcp.github.tools-list` |
+| each tool in `reads` | its own `@tool` | `mcp.github.read.get_issue` |
+| each tool in `writes` | its own `@action`, `args_schema={}` | `mcp.github.write.create_issue` |
 
-So the manifest, `mz-agents why`, the audit views and the tests see nothing new.
+**One declaration per tool, not a generic `call` tool.** This settles revision 1's open question:
+
+- The manifest then lists exactly what can be called, and `/tool` can't be used to run a write as an ungated read.
+- `retry` is per `ToolDecl`, so per-tool retry needs per-tool declarations.
+- `mz-agents why` names the MCP tool.
+
+MCP tool names allow `.` and `-` and are unique only per server. The SDK escapes them and rejects a name containing `/`.
 
 ### Using it from a body
 
 ```python
+@wf.run
+async def triage(ctx: Ctx, issue: IssueRef) -> Finding:
+    catalog = await ctx.mcp.catalog(github, bind=issue)    # body level: memoized for the life of the case
+    return await ctx.step(investigate, issue, catalog)
+
+
 @wf.step
-async def investigate(ctx: Ctx, ticket: Ticket) -> Finding:
-    catalog = await ctx.mcp.tools(github)             # recorded tools/list, fixed for this step
-    history = [user_msg(ticket)]
+async def investigate(ctx: Ctx, issue: IssueRef, catalog: mcp.Catalog) -> Finding:
+    history = [user_msg(issue)]
     for _ in range(MAX_TURNS):
-        turn = await ctx.tool(agent_turn, history, catalog.for_model())
-        if turn.answer is not None:
-            return turn.answer
-        result = await ctx.mcp.call(github, turn.tool, turn.arguments, catalog=catalog)
-        history = [*history, turn.as_message(), result.as_tool_result()]
+        turn = await ctx.tool(agent_turn, history, catalog.tool_specs())
+        if turn.final is not None:
+            return turn.final
+        results = await catalog.run(ctx, turn.tool_uses, on_write="approve")
+        history = [*history, turn.as_message(), *results.as_messages()]
     return FALLBACK
 ```
 
-`ctx.mcp.call` dispatches on the server's declaration:
+- **`ctx.mcp.catalog` runs at body level.** A tool call's fingerprint is scoped to workflow, case and step or iteration (`protocol/identity.py:25`). Listing inside the step would list again for every step instance. At body level, the answer is kept for the life of the case and passed in.
+- **`catalog.tool_specs()`** returns a neutral `ToolSpec` list, sorted by name and canonically encoded. It is part of the next model turn's memo key, so it must be stable. Adapters render it for the Anthropic or OpenAI formats.
+- **`catalog.run(ctx, tool_uses, on_write=...)`** handles every `tool_use` block of a model turn through one `ctx.all`, so independent reads cost one pass rather than *k*. It returns exactly one result per `tool_use`, which the Messages API requires.
+- **`on_write` makes the write policy explicit** at the loop, because the model, not the call site, picks the tool. The values are `"refuse"` (the default), `"approve"` and `"commit"`. An `mcp.Write(approval=...)` always asks, whatever `on_write` says.
+- **Every outcome becomes a model-visible result** of one type that records how it was produced: `read`, `refused`, `invalid_args`, `write_confirmed`, `write_failed`, `write_unknown`, `write_declined`, `superseded` or `tool_changed`. Nothing an MCP call does raises into the step, except an infrastructure error (see [Errors](#errors)).
 
-- **read** → `ctx.tool(mcp.github/call, tool, arguments, schema_hash)`. Memoized like any tool.
-- **write** → `ctx.commit(mcp.github/<tool>, args)` (or `ctx.maintain` when the write declares an `undo`, and the caller asks for it). The run waits at the gate; the awaited handle returns the recorded `CallToolResult`.
-- **unlisted / unknown** → no call; returns a synthetic `isError` result ("tool not allowed") so the model can recover. Recorded only through the model turn that asked for it.
+## Reads
 
-Because the result goes back into `history`, and `history` is the memo key of the next model turn, the whole loop replays from recorded answers, exactly like [the agent-loop pattern](../guide/patterns/agent-loop.md).
+### Memo key
 
-## What is recorded, and under which key
+The fingerprint already includes the workflow, case and scope (`identity.py:25`). The request adds:
 
-| Exchange | Fingerprint inputs | Stored in |
+| Field | Why |
+|---|---|
+| tool name, arguments (after `bind`) | the question |
+| **`tool_use_id`** of the model block that asked | so a read that repeats after a write is a new question, not the old answer (**review blocker**). Replay is unaffected: the id is part of the recorded model turn. |
+| **definition hash** from the catalog | so a changed tool definition asks again |
+| **principal** (non-secret) | so a rotated or different credential does not reuse answers fetched under another identity |
+
+Two calls from the same model block share one answer. Repeats across turns do not.
+
+### Answers
+
+The endpoint parses and caps the result before it records anything:
+
+- **Size cap.** The byte cap is enforced while streaming: an over-cap stream is aborted, not parsed and then truncated. The default is 32 KiB, so that results fit a model context and the turns² growth stays bounded.
+- **Over-cap results** record a truncated text block and a note. No hash is stored that nobody can resolve.
+- **`structuredContent`** is validated against the pinned `outputSchema`. A mismatch is an error answer.
+- **`resource_link`s** are recorded as links and never fetched.
+- **Content blocks** with `audience: ["user"]` are left out of the model result.
+- **Untrusted framing.** `as_messages()` frames every result as untrusted data (the delimiter pattern of tools.md's `classify_prompt`).
+
+### Expiry
+
+Answers that carry text from other people (issue bodies, file contents) default to `expire_after=` of a day. A poisoned answer then does not live for the life of the case. A tool of a frozen dataset can opt out. `isError` answers default to an expiry of 5 minutes.
+
+## Writes
+
+A write is a commit, issued from a step, and decided once. There is no maintain path in v1:
+
+- **Maintain can't be used here.** The loop is in a step, and `ctx.maintain` inside a step raises `UsageError` (`sdk/ctx.py:642`). A model's write is a decision, which is what commit is for (maintain-or-commit.md).
+- **MCP has no undo.** A hand-mapped undo (for example `remove_labels` for `add_labels`) also removes labels that were already there, and it adds the same args as the default anyway.
+
+### Identity and business key
+
+A commit's ID is a hash of the action, business key, workflow and case, **not of the args** (`identity.py:93`). Committing one key twice in one run with different args raises `UsageError` (`ctx.py:708`). So a business key the model chooses, such as `("owner", "repo", "title")`:
+
+- crashes the run deterministically on every replay when the model retries the same title with a new body, and
+- puts two cases that pick the same title in a `hold` conflict.
+
+v1 therefore keys every MCP write on reserved fields that the SDK adds and `/act` strips before sending: **(step scope, `tool_use_id`)**. That means one effect per model request. Replay is deterministic because the model turn is memoized. A developer can add bound arguments to the key (`mcp.Write(key=("owner", "repo"))`) to get cross-case exclusivity, but never arguments the model chooses.
+
+### Gate options pass through
+
+`settle`, `budget`, `on_conflict`, `retry`, `permanent`, `hold_while` and `approval` all pass through.
+
+- **`approval=`** expands to `ctx.approval(...)` before the commit, with `material` set to (tool, all args, definition hash).
+- **Writes without `bind` default to requiring approval.** That is the main brake on prompt-injected exfiltration.
+
+### Outcomes
+
+| What happened | Effect state | What the model sees |
 |---|---|---|
-| `initialize` | not recorded; per-connection plumbing in the endpoint | – |
-| `tools/list` | server name, server `version=`, cursor-flattened | `requests`/`results`, `kind=tool` |
-| read `tools/call` | server, tool name, **hash of the tool's `inputSchema`**, arguments | same |
-| write `tools/call` | action `mcp.<server>/<tool>`, business key from `Write(key=...)` | effects (gate), result on the confirmed effect |
+| result, `isError` false | confirmed | the result |
+| result, `isError` true | **failed**: the body raises `PermanentError` | the result, marked failed. A new attempt is a new `tool_use`, so a new effect. |
+| connect refused, DNS failure, 5xx before the request was accepted | retried under `retry` | nothing until it settles |
+| **timeout, stream lost after send, reset mid-response** | **unknown**: never retried | "outcome unknown; do not assume it happened or didn't" |
+| JSON-RPC `-32602` / unknown tool | failed | `tool_changed` |
+| approval declined | not issued | `write_declined` |
+| budget exhausted | waits for the budget | nothing until it settles |
 
-Notes on the keys:
+The **unknown** row is the main change from revision 1, which retried transport errors.
 
-- **Schema hash in the read key.** If the server changes a tool's input schema, old answers stop being reused without anyone bumping `version=`. Description-only changes do not invalidate.
-- **The catalog is a sealed step output**, not re-listed per run. Otherwise a server that reorders `tools/list` changes the model prompt, which changes the memo key of every later model turn and re-asks the model. `ctx.mcp.tools(github, expire_after=...)` opts into refresh for long cases; a changed catalog only matters to steps that have not sealed.
-- **`isError: true` is an answer, not a failure.** It is recorded and handed to the model. Only transport errors, timeouts and JSON-RPC errors are retried under the tool's `Retry`; a JSON-RPC `-32602` (invalid params) is `PermanentError`.
-- **Large content.** `CallToolResult.content` can hold images, audio and embedded resources. Inline up to a cap (say 256 KiB); above it the endpoint returns a truncated text block plus a content hash, and the full payload is not recorded. A later phase could add a `blobs` table keyed by hash.
+- MCP has no idempotency key.
+- The spec says a disconnection should not be read as cancellation, so the server may finish the call.
+- `notifications/cancelled` is best-effort.
 
-## Reads vs writes: why the developer decides
+So any write whose request may have reached the server is in doubt. It goes to the existing unknown-effect runbook: an operator, or a reconcile read the developer declares (`mcp.Write(reconcile=lambda args, catalog: ("get_issue", {...}))`). It is never re-sent automatically. A write declares `Idempotent` only with an argument the developer has verified the server deduplicates on. It is never inferred from `_meta` or `idempotentHint`.
 
-MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) are, per the spec, untrusted hints. They are useful as a **default suggestion at `mz-agents dev` time** (print "these 3 tools say readOnly, these 5 don't; classify them") and as a **startup check** (fail if a tool in `reads` claims `readOnlyHint: false`). They never decide on their own, because misfiling a write as a read means it can be called any number of times, with no gate.
+`EffectTimeoutError` from the await is reported to the model as "still pending". The commit is still declared on replay and may still go out, so telling the model it failed would be a lie.
 
-Writes default to `NotIdempotent()`, since MCP has no idempotency-key convention. When a server supports one, `Write(idempotency=Idempotent(ttl=...), key_arg="idempotency_key")` puts the effect ID into that argument, or into `_meta["mz-agents/idempotency-key"]` for servers that read `_meta`.
+## The catalog and the lockfile
 
-`maintain` needs an undo, and MCP gives none. A write is `commit_only` unless it names an `mcp.Undo(...)` mapping to another tool on the same server. That is enough for label/assign/lock style tools and honest about everything else.
+Tool descriptions are prompt text written by the server. Revision 1 said a description change "does not invalidate". Every reviewer flagged that as the tool-poisoning (rug-pull) vector.
 
-## Things MCP has that don't fit, yet
+- **`mz-agents mcp lock`** writes a lockfile. For each declared tool it pins a canonical (JCS) hash of the name, description, `inputSchema`, `outputSchema` and annotations, plus the server's self-reported version. The lockfile is part of the code, so changing it is a `code_version` change.
+- **The model sees only pinned definitions**, or developer overrides of the descriptions. It never sees live ones.
+- **`ctx.mcp.catalog`** lists live and compares each declared tool with the lock:
+  - A match: the tool is offered.
+  - A mismatch or a missing tool: the tool is withheld and an operator notice is recorded. A drifted tool that the model calls anyway (from an older recorded turn) gets `tool_changed`.
+  - It never fails the case.
+- **Behaviour changes under an unchanged definition can't be detected.** A server in `reads` must be trusted not to write. Use read-only scopes for read-only servers, and put such servers on a separate token from servers with writes.
+- **Annotations** (`readOnlyHint`, `destructiveHint`, `idempotentHint`) are untrusted hints. They are recorded in the lock and compared at `mz-agents mcp check`, in both directions, as warnings. Absent annotations default to `readOnlyHint: false`, so the check flags only explicit contradictions. They never decide anything.
+- **No catalog `expire_after`.**
+  - Before the step seals, a refreshed catalog changes the next model turn's key. The model is then asked again after writes were already sent.
+  - After the seal, nothing awaits the catalog, so nothing refreshes it.
+  - Refresh by re-locking and rolling out. In-flight cases keep their recorded catalog.
 
-- **Server-initiated requests.** Sampling, elicitation and roots arrive *during* a `tools/call`, inside the endpoint, after the body has already suspended. v1 does not advertise those client capabilities. A later version could map elicitation to `ctx.approval`: the endpoint answers the elicitation with `cancel`, records a `needs_input` answer carrying the schema, the body turns that into an approval, and re-calls with the person's answer as an extra argument (new memo key). Sampling could map to a model `@tool`, but only if the endpoint can block on it synchronously.
-- **Stateful sessions.** MCP sessions (`Mcp-Session-Id`) are opportunistic connection reuse in the endpoint. A server whose tools depend on session state (a browser, a REPL) is not replayable: the recorded answers assume each call stands alone. Declare such servers with `stateful=True` and the SDK refuses them, with a pointer to running that loop outside mz-agents.
-- **Resources and prompts.** `resources/read` fits as another read tool (`mcp.<server>/resource`, keyed by URI, with `expire_after`). Subscriptions and `list_changed` notifications could later expire the recorded catalog or resource answer early; that is the reactive piece MCP would add, and it needs the runtime to hold a connection, which it does not do today.
-- **Progress and cancellation.** Ignored in v1. A `timeout=` on `ctx.mcp.call` maps to `ToolTimeoutError` as for any tool; the endpoint sends `notifications/cancelled` on its side.
-- **Secrets in arguments.** Arguments are recorded in plain JSONB. Auth stays in `mcp.server(auth=...)`; a `redact=` list of argument names would hash those fields into the fingerprint but store `"<redacted>"`.
+## Errors
+
+| Error | Handling |
+|---|---|
+| connect error, 5xx, 429 on a read | retried. 429 honours `Retry-After` (a new `RetryAfterError` the runtime schedules). Per-server `max_concurrency` limits fan-out. |
+| `isError` that is really transient (a server that wraps upstream 429s) | a per-server `is_transient(result)` hook turns it into a retry instead of a recorded answer |
+| 401 | refresh once if the provider can, then `PermanentError`. The case fails visibly and retries on `error_retry`. **Never shown to the model.** |
+| 403 `insufficient_scope` | `PermanentError`. A configuration problem. |
+| `-32602` / unknown tool / method not found on a call | recorded `isError`, shown to the model as `tool_changed` |
+| `-32021` missing client capability, `-32022` unsupported protocol version | `PermanentError`. A configuration problem. |
+| invalid args (fails the pinned `inputSchema`, wrong key fields) | caught in `catalog.run` **before** `ctx.tool`/`ctx.commit` and returned as `invalid_args`. Revision 1 let these raise `UsageError` and fail the run. |
+
+`error` text recorded in `results.error` is scrubbed to class, code and a truncated message, with no URLs or headers.
+
+## Protocol revisions and transports
+
+According to the spec review, the current MCP revision is **2026-07-28**. It changes several things revision 1 relied on:
+
+- There is no `initialize`, protocol session or `Mcp-Session-Id`.
+- Protocol version and client capabilities travel in each request's `_meta`.
+- `server/discover` is added.
+- Server-initiated requests are replaced by **Multi Round-Trip Requests** (`resultType: "input_required"` + `requestState`).
+- Tasks move to an extension.
+- Sampling and roots are deprecated.
+
+Servers will speak 2025-11-25 for some time, so the endpoint uses the `mcp` 2.x SDK, which supports both. Each recorded answer stores the negotiated protocol version and self-reported `serverInfo`, **for audit only and never as a memo key**.
+
+> These protocol claims come from the spec reviewer's reading of modelcontextprotocol.io/specification/2026-07-28 and its changelog. Check them against the spec before implementing.
+
+**v1 transports.** v1 supports Streamable HTTP only, including the 2025-11-25 rule "404 on a session id → initialize again". stdio is refused:
+
+- An endpoint is stateless and replicated, so a stdio subprocess per replica answers from that replica's disk.
+- The spec still recommends that clients support stdio, so a later version can allow it for servers declared `stateless=True`.
+
+**Stateful tools.** Under 2026-07-28, server state travels as explicit handles inside results. That makes it invisible to the protocol, so a `stateful=True` flag can't be checked. A recorded handle (a cart id, a browser context) may have expired by the time a resumed loop uses it live, and the server then returns an `isError` that the model has to handle. Reads that return handles should set a short `expire_after`.
+
+## Security model
+
+**Assets:**
+
+- the credentials
+- the data behind them
+- recorded answers and model histories
+- reviewers' attention
+- endpoint resources
+
+**Adversaries:**
+
+- anyone who can write text a read returns (issue bodies, file contents)
+- a malicious or compromised server
+- a customer steering their own case
+- an insider with SQL read access
+
+| Threat | Mitigation in this revision |
+|---|---|
+| Injected text makes the model write data somewhere the token can reach | `bind` scoping arguments to the case; approval by default for unbound writes; per-case budgets; one token per trust zone |
+| Poisoned answer replayed on every re-run | default `expire_after` on user-authored content; untrusted framing; `mz-agents forget` (below) |
+| Rug pull or tool poisoning | the lockfile; pinned descriptions only; drift withholds the tool |
+| Running a write through `/tool` | one declaration per tool. `/tool` rejects names outside `reads`. A test asserts the manifest has no path from `/tool` to a write. |
+| Answers reused across principals or credential rotations | principal in the read key; connection pool keyed on (server, principal) |
+| A row key reused for another tenant replaying tenant A's answers into tenant B's stay | answers are shared across stays of a row (`case_id` is the row key). A `share_across_stays=False` option adds the stay to the key. The docs say: don't key a cases view on a reusable identifier. |
+| Resource exhaustion (huge results, endless cursors, schema bombs, 100k tools) | streaming byte cap; caps on page count, tool count, schema depth and size, and description length; `$ref` not resolved when hashing; hard per-call timeout |
+| SSRF through `resource_link` or OAuth discovery | links never followed; no cross-origin redirects; `auth` sent only to the declared origin; private and link-local ranges blocked; no dynamic OAuth discovery in v1 |
+| Secrets in recorded args and results | **no `redact=`.** Revision 1's version both breaks calls (the runtime sends the stored args, `caller.py:120`) and leaks through the model turn's history. Args carry secret *references* the endpoint resolves at send time. `authorize=` forbids reading secret-bearing paths. A result secret scanner runs before recording. |
+| SQL readers seeing every tenant's MCP traffic | `mcp_calls` lives in its own schema, with no default grants and an operator role. Hashes rather than args for analysts. |
+| Server-initiated requests (sampling, elicitation) | the endpoint rejects every server-to-client request whatever it advertised, until MRTR support exists |
+
+**`authorize=lambda case, args: bool`** on `Read` and `Write` is the general form of `bind`, the same idea as the agent-loop pattern's `row.customer_id == customer_id` check. A refusal is a `refused` result shown to the model.
+
+**`mz-agents forget --tool ... --where ...`** writes a newer, expired `results` row for the matching fingerprints, so a replay asks again. It is also the erasure path within retention.
+
+## Auth
+
+`auth=` is a provider interface, not a token:
+
+- **`Bearer(env=, principal=)`** for servers that accept a static token. The principal is a required non-secret label that goes into memo keys.
+- **`ClientCredentials(issuer=, client_id=, secret_ref= | private_key_jwt=)`** for the OAuth client-credentials extension. It refreshes before expiry, sends the RFC 8707 `resource` parameter, and pins the issuer.
+- **Deferred: `Delegated(principal=lambda case: ...)`**, acting for a person through stored per-principal refresh tokens. It needs consent UX and a token store, and it is the reason the principal is in memo keys from day one.
+
+Several replicas refreshing one rotating refresh token race each other. v1 supports only client credentials or static tokens.
 
 ## What a query sees
 
-A thin view, no new tables:
+The view goes in a separate schema (`<engine>_mcp`) with no default grants:
 
 ```sql
-CREATE VIEW agents.mcp_calls AS
+CREATE VIEW mcp_calls AS
 SELECT r.workflow,
-       r.request ->> 'case'                     AS case_id,
-       split_part(r.request ->> 'tool', '/', 1) AS server,
-       r.request -> 'args' ->> 0                AS mcp_tool,
-       r.request -> 'args' -> 1                 AS arguments,
-       res.result -> 'isError'                  AS is_error,
-       res.result -> 'structuredContent'        AS structured,
-       r.at                                     AS asked_at,
-       res.at                                   AS answered_at
+       r.request ->> 'case'                    AS case_id,
+       r.request ->> 'scope'                   AS scope,
+       r.request ->> 'tool'                    AS decl,           -- mcp.github.read.get_issue
+       r.request -> 'args' -> 'tool_use_id'    AS tool_use_id,
+       COALESCE((res.result ->> 'isError')::bool, false) AS is_error,
+       res.error                               AS error,
+       r.at AS asked_at, res.at AS answered_at
 FROM requests r
-LEFT JOIN results res USING (fingerprint)
-WHERE r.kind = 'tool' AND r.request ->> 'tool' LIKE 'mcp.%/call';
+LEFT JOIN latest_results res USING (fingerprint)
+WHERE r.kind = 'tool' AND r.request ->> 'tool' LIKE 'mcp.%';
 ```
 
-Writes already show up in the effects views under `action LIKE 'mcp.%'`.
+- **Fixes from revision 1.** It joins `latest_results` rather than raw `results`, which duplicated rows after refreshes and error retries. It includes `error`, which is the only field set on error answers. It has the right server prefix and the scope.
+- **What it leaves out.** Arguments and results stay out of the default view. An operator-only variant includes them.
+- **Writes** union in from the effects views (`action LIKE 'mcp.%'`).
+- **Cost.** `mcp_cost_by_case` sums the model tool's `usage`. The model `@tool` must return it.
+- **Retention.** Retention and archiving delete `requests`/`results` 7 days after a case ends (`maintenance.sql`). Export before then for audit.
+
+## Testing
+
+- **`mcp.testing.FakeServer(github, {"get_issue": fn, ...})`** produces the `answers=` for `run_step` and the scripting for `Simulation`. It generates catalog answers whose definition hashes match the lock.
+- **A cassette recorder** in `mz-agents dev` saves real exchanges under the same fingerprint inputs, for replay in tests.
+- **`mz-agents mcp check ENDPOINT`** for CI. It compares the live server with the lockfile, compares annotations with the classification, and flags a tool that moved between `reads` and `writes`.
+
+## Rollout
+
+A tool moved between `reads` and `writes` runs again:
+
+- Read to write: it already ran as a read, and the commit runs it again.
+- Write to read: it runs ungated.
+
+So reclassification must be a `rollout plan` warning. A write removed from `writes` stays as a **tombstone action** until its effects are final, because views are generated from manifests.
+
+Changes to the lockfile, the refusal text or `tool_specs()` rendering change memo keys of in-flight model turns. They need a `code_version` bump. `rollout plan` can't predict an agent's writes once a replay diverges.
+
+## v1 scope
+
+1. Streamable HTTP servers. `Bearer` or `ClientCredentials` auth. Lockfile required.
+2. One `@tool` per read and one `@action` per write, expanded offline. `tools-list` is memoized at body level.
+3. Reads keyed with `tool_use_id`, definition hash and principal. 32 KiB streaming cap. Default expiry for user-authored content.
+4. Writes are commit-only, keyed on (scope, `tool_use_id`), with `bind`, `authorize`, `approval`, `budget` and `settle`. Unknown means in doubt, never re-sent.
+5. `catalog.run` with parallel `tool_use` blocks, one tagged result per block, and an explicit `on_write`.
+6. The error classification above. Server-to-client requests rejected.
+7. `FakeServer`, `mz-agents mcp lock/check`, and the `mcp_calls` view with its grants.
+8. The documented fit statement and sizing.
+
+**Deferred:**
+
+- stdio
+- delegated auth
+- MRTR and elicitation through `ctx.approval`
+- MCP tasks
+- resources
+- `subscriptions/listen`
+- maintain/undo
+- history by reference
+
+## Later
+
+- **MCP tasks** (an extension in 2026-07-28, experimental core in 2025-11-25) fit durable writes best. The server durably creates a task before it answers, and the spec tells clients to persist task IDs. A write would record the task ID as the effect's in-flight state, poll `tasks/get` on resume instead of re-issuing, and treat a purged task as unknown. This shrinks the "unknown" window to the call that creates the task.
+- **MRTR elicitation** maps to `ctx.approval`. Record the `input_required` result as the answer, show the input requests as quoted untrusted content (URL mode forbidden), and call again with `inputResponses` and the echoed `requestState`. Key the retry on the responses. Expect a new `input_required` when a slow reviewer outlives the server's `requestState` TTL. For a write, the original call and its retries are one effect.
+- **History by reference.** Pass the model tool a chain of result fingerprints rather than the whole history, which makes stored bytes linear. This is an engine change.
+- **`subscriptions/listen`** would let the runtime expire catalog and resource answers when the server says they changed. It is the one reactive piece MCP could add, and it needs the runtime to hold connections. That is a change of topology.
+
+## Appendix: review findings and dispositions
+
+The four reviews ran independently against revision 1. Findings that more than one reviewer raised are merged. Severity is the highest any reviewer gave.
+
+| # | Finding | Sev. | Disposition |
+|---|---|---|---|
+| 1 | `ctx.maintain` inside a step raises `UsageError`, and the sketch's loop is in a step | blocker | Maintain/`Undo` removed from v1 |
+| 2 | Model-chosen business keys: same key with other args in one run → `UsageError` on every replay; across cases → `hold` conflict; after send → the model is told a different write succeeded | blocker | Keys are (scope, `tool_use_id`) plus bound args only |
+| 3 | A read after a write returns the answer recorded before the write, so the model retries the write | blocker | `tool_use_id` in the read key |
+| 4 | Parallel `tool_use` blocks unsupported. A missing `tool_result` gives a 400 and a failed step. | blocker | `catalog.run` over all blocks via `ctx.all` |
+| 5 | Retrying a write after timeout or stream loss repeats it. Disconnect is not cancellation, and cancellation is best-effort. | blocker | In doubt → unknown, never re-sent; `reconcile=` |
+| 6 | Model-chosen args reach any target through one service token (exfiltration) | blocker | `bind`, `authorize`, approval by default, token per trust zone |
+| 7 | Read keys omit principal, credential and server origin | blocker | Principal in the key; pool keyed per principal |
+| 8 | The generic `call` tool lets `/tool` run a write ungated | blocker | One declaration per tool; `/tool` checks `reads` |
+| 9 | "Description changes don't invalidate" is the rug-pull vector | blocker | Lockfile; pinned descriptions only |
+| 10 | The catalog is a memoized answer, not a seal. It is scoped per step instance, so it re-lists and re-keys every turn. | major | Listed at body level and passed in |
+| 11 | Catalog `expire_after` re-asks the model after writes before the seal, and is inert after it | major | Removed; refresh by re-lock and rollout |
+| 12 | Expanding declarations from a live `tools/list` makes the manifest depend on the network, and replicas diverge | major | Offline expansion from the declaration and lockfile |
+| 13 | `-32602` / tool removed → `PermanentError` → case fails every `error_retry`, indefinitely | major | `tool_changed` result to the model |
+| 14 | Bad model args raise `UsageError` in `_effect_args` and `decode_args` | major | Validated in `catalog.run` → `invalid_args` |
+| 15 | `isError` on a write would be recorded `confirmed` and the key held. Other effect errors not mapped. | major | `isError` → failed; every `EffectError` → tagged result |
+| 16 | `redact=` sends `"<redacted>"` to the server, leaks through history, and its hash is brute-forceable | major | Removed; secret references resolved at send |
+| 17 | Answers are memoized forever, so a poisoned or transient-`isError` answer is permanent | major | Default expiries; `is_transient` hook; `mz-agents forget` |
+| 18 | 256 KiB cap: quadratic storage, close to the 16 MiB invocation limit, overflows the model context | major | 32 KiB streaming cap; sizing documented |
+| 19 | No latency or fit statement | major | [Fit](#fit) |
+| 20 | Implicit read/write dispatch hides which call is gated | major | Explicit `on_write`; tagged result type |
+| 21 | Long calls hit the 48 s batch deadline and are re-billed; inline answering holds pool connections | major | Per-tool `timeout=` honoured by the runtime; separate `EndpointClient` for model and MCP tools (open question) |
+| 22 | No rate-limit, outage or auth classification | major | [Errors](#errors) table; `RetryAfterError`; `max_concurrency` |
+| 23 | Spec revision outdated: sessions gone, MRTR replaces server requests, sampling deprecated | major | [Protocol revisions](#protocol-revisions-and-transports); support both |
+| 24 | `readOnlyHint` check fails nearly everywhere because the default is `false` | major | Flag only explicit contradictions, at `check` time |
+| 25 | Reclassifying a tool in a rollout repeats a write; removing a write orphans its effects | major | `rollout plan` warning; tombstone actions |
+| 26 | Testing absent | major | `FakeServer`, cassettes, `mcp check` |
+| 27 | View joins raw `results` (duplicates), omits `error`, wrong prefix, readable by anyone | major | Rewritten; separate schema and grants |
+| 28 | Static env Bearer misses refresh, audience binding, delegated access | major | Provider interface; delegated deferred |
+| 29 | stdio missing; stdio in a replicated endpoint answers from local disk | major | Refused in v1 |
+| 30 | SSRF via `resource_link`, OAuth discovery, redirects | major | Never followed; origin-pinned auth |
+| 31 | Server-to-client requests must be rejected, not just not advertised | major | Endpoint rejects all |
+| 32 | Stateful servers can't be detected under 2026-07-28; recorded handles expire | major | Flag dropped; documented; short expiry |
+| 33 | Malicious server resource exhaustion | major | Caps listed under [Security model](#security-model) |
+| 34 | `_meta` key should be reverse-DNS and is inert unless the server reads it | minor | Never basis for `Idempotent` |
+| 35 | Tool names allow `.`/`-`; `/` breaks parsing | minor | Escaped; `/` rejected |
+| 36 | `catalog.for_model()` tied to the Anthropic format; names collide across servers | minor | Neutral `ToolSpec`, adapters, server-prefixed |
+| 37 | `notifications/cancelled` on timeout has no mechanism | minor | Claim dropped |
+| 38 | `structuredContent` not validated; may be any JSON value in 2026-07-28 | minor | Validated against the pinned `outputSchema` |
+| 39 | `x-mcp-header` mirrors args into HTTP headers | minor | Covered by secret references; drop rule applied at catalog time |
+| 40 | `commit_only=True` redundant | minor | Gone with maintain |
+
+**Kept against a reviewer suggestion.** One reviewer proposed keying writes on (case, call ordinal). This revision uses `tool_use_id`: it is equally deterministic under replay, and it survives a model turn that issues several writes in a different order on a re-ask.
 
 ## Open questions
 
-1. One generic `mcp.<server>/call` tool for reads, or one `@tool` per MCP tool? Generic is simpler and survives catalog changes; per-tool gives per-tool `retry`/`expire_after` and nicer `why` output. Leaning generic, with per-tool overrides in `reads={name: mcp.Read(expire_after=...)}`.
-2. Should the catalog the model sees be filtered by `reads ∪ writes` before the model turn? Yes by default; it also keeps the prompt (and so the memo key) stable when the server adds tools.
-3. Does `ctx.mcp` belong in the core SDK or a separate `mz_agents.mcp` extra (it pulls in the `mcp` package)? Extra.
-4. Should the runtime, not the endpoint, own MCP connections, so that `list_changed` and resource subscriptions can expire answers? That is the only part that changes the topology, and it can wait.
+1. Where do model and MCP tool calls run? On the existing `EndpointClient` with per-tool timeouts, or on a separate client with `eager_calls=0`, so that 16 agent cases can't starve other workflows' invocations?
+2. Is `bind` enough for multi-tenant writes, or should `authorize` be mandatory for every write without approval?
+3. Should `share_across_stays=False` be the default for MCP reads? It costs re-asking on a row that returns, and it closes the row-key-reuse leak.
+4. Should the core SDK or a separate `mz_agents.mcp` extra own this? Leaning towards an extra, since it pulls in `mcp` 2.x.
+5. Do MCP tasks belong in v1, given they remove most of the "unknown" window for long-running writes, or does the extension's maturity argue for waiting?
