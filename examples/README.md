@@ -94,6 +94,28 @@ open until the user says goodbye.
 - An iteration is fixed once it ends, so each message costs only its own model
   turns and each reply is sent once.
 
+## langchain_invoices
+
+An accounts payable agent built with LangChain's `create_agent`. It checks each
+open invoice against its purchase order and the goods received, holds payment
+of an invoice that bills for more than arrived, and asks the vendor for a credit
+note. Needs the `langchain` extra (`uv sync --extra langchain`).
+
+### What it shows
+
+- `mz_agents.integrations.langchain`: each model turn recorded per case by its
+  transcript, an existing LangChain tool recorded by its arguments, and actions
+  the model calls as tools, with the case's own key pinned by the body.
+- A re-run replays the agent from the top and asks the model only from the first
+  turn whose input changed: a clerk assigned to the invoice costs no model call,
+  and the missing goods arriving cost one.
+- The agent stops calling `hold_payment`, so the maintained hold is released by
+  its `undo=`. The committed email stays sent.
+- LangChain's `HumanInTheLoopMiddleware` interrupt answered from an approval
+  queue, with a checkpointer that lives for one run.
+- The same agent inside one `@tool`, for contrast: any change re-asks every
+  turn, and the hold it placed itself is never released.
+
 ## late_orders
 
 A carrier delay puts an order past its promised date. The model tracks the
