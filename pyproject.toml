@@ -14,6 +14,8 @@ dependencies = [
 [project.optional-dependencies]
 # Spans named invoke, admit, act and seal, sent to the tracer provider the application configures.
 otel = ["opentelemetry-api>=1.27"]
+# mz_agents.integrations.mcp: MCP server tools as tools and actions. Written against the 2.x SDK.
+mcp = ["mcp>=2.3"]
 
 [project.scripts]
 mz-agents = "mz_agents.cli:main"
@@ -21,6 +23,7 @@ mz-agents = "mz_agents.cli:main"
 [dependency-groups]
 dev = [
     "hypothesis>=6.100",
+    "mcp>=2.3",
     "opentelemetry-sdk>=1.27",
     "pytest>=8",
 ]

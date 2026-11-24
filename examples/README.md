@@ -243,6 +243,26 @@ closes when the check passes. No model is involved.
   `undo=`, driven entirely by a cases view.
 - A check that fails again after passing opens a new ticket.
 
+## mcp_helpdesk
+
+A late order gets a helpdesk ticket and a message to the customer. The model
+works the order with tools served by the helpdesk's MCP server, written with
+the official MCP Python SDK (`server.py`). Needs `mz-agents[mcp]`.
+
+### What it shows
+
+- MCP read-only tools declared as `@tool`s from the server's tool listing with
+  `McpServer.read_tools` (`mz_agents.integrations.mcp`), versioned by a digest
+  of their schemas.
+- A body that classifies what the model asks for: MCP reads go through
+  `ctx.tool`, and effects are intents the body turns into actions, supplying
+  the business key and the idempotency key itself.
+- A maintained ticket created, escalated (`update=`) and closed (`undo=`)
+  through MCP tools, with a lost answer retried under the same idempotency key.
+- A committed message through an MCP tool that takes no idempotency key.
+- A restart, then a change that asks the model again: the MCP server hears
+  nothing.
+
 ## Testing without the engine
 
 `run_step` and `check_stable` (from `mz_agents.testing`) run workflow code in

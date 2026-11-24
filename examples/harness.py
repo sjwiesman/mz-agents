@@ -46,6 +46,13 @@ class Demo:
     client: Client
     quiet: bool = False
     apps: dict[str, Endpoint] = field(default_factory=dict)  # By code version.
+    _restart: Callable[[], Awaitable[None]] | None = None
+
+    async def restart(self) -> None:
+        """Stops the runtime and starts a new one on the same database, as after a crash or a deploy.
+        Work in flight is abandoned and the new runtime recovers it."""
+        assert self._restart is not None
+        await self._restart()
 
     def endpoint(self, code_version: str) -> EndpointClient:
         """A client of the endpoint serving `code_version`, for `Client.rollout`."""
@@ -115,25 +122,39 @@ async def running_demo(
         with scaled(factor):
             deploy(conn, EngineSchema.from_manifests([e.manifest() for e in endpoints]))
         conn.execute("SET search_path = agents, public")
-        runtime = Runtime(
-            RuntimeConfig(
-                url=url,
-                endpoints=[
-                    EndpointClient(f"http://{name}-{i}", transport=httpx.ASGITransport(app=e.app()))
-                    for i, e in enumerate(endpoints)
-                ],
-                maintenance_every=None,
+        tasks: list[asyncio.Task] = []
+
+        async def start() -> None:
+            runtime = Runtime(
+                RuntimeConfig(
+                    url=url,
+                    endpoints=[
+                        EndpointClient(f"http://{name}-{i}", transport=httpx.ASGITransport(app=e.app()))
+                        for i, e in enumerate(endpoints)
+                    ],
+                    maintenance_every=None,
+                )
             )
-        )
-        with scaled(factor):  # The runtime's tasks, and the endpoint calls they make, inherit the scale.
-            task = asyncio.create_task(runtime.run())
-        try:
+            with scaled(factor):  # The runtime's tasks, and the endpoint calls they make, inherit the scale.
+                tasks.append(asyncio.create_task(runtime.run()))
             await asyncio.wait_for(asyncio.shield(runtime.started.wait()), 30)
+
+        async def stop() -> None:
+            while tasks:
+                task = tasks.pop()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        async def restart() -> None:
+            await stop()
+            await start()
+
+        try:
+            await start()
             with Client(url) as client:
-                yield Demo(conn, client, quiet, {e.code_version: e for e in endpoints})
+                yield Demo(conn, client, quiet, {e.code_version: e for e in endpoints}, restart)
         finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            await stop()
     finally:
         conn.close()
         if not keep:
