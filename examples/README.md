@@ -103,18 +103,17 @@ note. Needs the `langchain` extra (`uv sync --extra langchain`).
 
 ### What it shows
 
-- `mz_agents.integrations.langchain`: each model turn recorded per case by its
-  transcript, an existing LangChain tool recorded by its arguments, and actions
-  the model calls as tools, with the case's own key pinned by the body.
-- A re-run replays the agent from the top and asks the model only from the first
-  turn whose input changed: a clerk assigned to the invoice costs no model call,
-  and the missing goods arriving cost one.
+- Every model turn as a recorded tool call (`model_tool`): a re-run replays
+  the agent and asks the model only from the first turn whose transcript
+  changed. A clerk assigned to the invoice costs no model call, and the
+  missing goods arriving cost one.
+- LangChain tools written in the body that read views (`ctx.read`), call a
+  recorded outside service (`ctx.tool`), or declare effects (`ctx.maintain`,
+  `ctx.commit`), and return that a declared effect is requested, not done.
 - The agent stops calling `hold_payment`, so the maintained hold is released by
   its `undo=`. The committed email stays sent.
-- LangChain's `HumanInTheLoopMiddleware` interrupt answered from an approval
-  queue, with a checkpointer that lives for one run.
-- The same agent inside one `@tool`, for contrast: any change re-asks every
-  turn, and the hold it placed itself is never released.
+- `HumanInTheLoopMiddleware` asked as `ctx.approval`, with a checkpointer that
+  lives for one run.
 
 ## late_orders
 
@@ -303,8 +302,8 @@ each open invoice. Install the extra with `uv sync --extra openai-agents`.
 - A receipt posted under a held invoice: the model is asked again from the
   turn that read it, the hold is released by `undo=`, and the vendor email
   stays sent once.
-- A tool with `needs_approval` asked as `ctx.approval`: approving re-runs the
-  body, which asks the model nothing it already answered.
+- `needs_approval` asked as `ctx.approval`: approving re-runs the body, which
+  asks the model nothing it already answered.
 - A handoff to a fraud desk, taken back when treasury verifies the vendor's
   bank details.
 

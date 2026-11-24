@@ -81,9 +81,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
         (req,) = await demo.until(lambda: demo.client.approvals("ap-approvals"), "the approval request", WAIT)
         assert req.show["tool"] == "schedule_payment" and req.show["arguments"] == {"amount_cents": 5000000}
         assert calls("INV-3") == 2 and not sent("ap.schedule_payment", "INV-3")
-        demo.say(
-            f"   {req.show['agent']} asked to run {req.show['tool']}({req.show['arguments']}); 2 model turns so far"
-        )
+        demo.say(f"   the clerk asked to run {req.show['tool']}({req.show['arguments']}); 2 model turns so far")
         demo.client.respond(req, "approved", approver="maria", shown=req.show)
         await demo.until(lambda: sent("ap.schedule_payment", "INV-3"), "INV-3's payment", WAIT)
         await outcome(demo, "INV-3", "pay")

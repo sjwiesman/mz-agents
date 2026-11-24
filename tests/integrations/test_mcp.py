@@ -81,6 +81,5 @@ def test_calls_return_structured_content_and_raise_on_error_results() -> None:
         assert await server.call("reserve", {"sku": "a-1"}) == {"result": "reserved a-1"}
         with pytest.raises(McpToolError, match="no such sku"):
             await get_stock({"sku": "missing"})
-        await server.aclose()
 
     asyncio.run(go())

@@ -1,28 +1,24 @@
-"""Run OpenAI Agents SDK agents inside a materialized agent's body.
+"""Run an OpenAI Agents SDK agent inside a materialized agent's body. Needs `mz-agents[openai-agents]`.
 
-Install the extra (`mz-agents[openai-agents]`). Declare the model as an mz-agents tool, register
-it on the endpoint, and run the agent from the body:
+Declare the model as a tool, register it on the endpoint, and run the agent from the body:
 
-    from agents import Agent, OpenAIProvider
-    from mz_agents.integrations.openai_agents import model_tool, run_agent
-
-    model = model_tool("llm.clerk", version="gpt-5.1-1", provider=OpenAIProvider())
+    LLM = model_tool("llm.clerk", OpenAIProvider(), version="gpt-5.1-1")
     clerk = Agent(name="clerk", instructions="...", tools=[...], model="gpt-5.1")
 
     @wf.run
-    async def handle(ctx: Ctx, invoice: Invoice) -> str:
-        result = await run_agent(ctx, model, clerk, prompt_for(invoice), context=Desk(ctx, invoice))
+    async def handle(ctx: Ctx, inv: Invoice) -> str:
+        result = await run_agent(ctx, LLM, clerk, brief(inv), context=Desk(ctx, inv), approval_queue="ap")
         return result.final_output
 
-    ENDPOINT = Endpoint([wf], tools=[model], ...)
+    ENDPOINT = Endpoint([wf], tools=[LLM], ...)
 
-Every model turn is a call of `model`, recorded per case by its request: the instructions, the
-transcript, the tool and handoff schemas, the output schema and the settings. A re-run of the body
-replays the agent from recorded answers up to the first turn whose request changed, and asks the
-model only from there. Bump the tool's `version` when the model behind the provider changes.
+Every model turn is a call of the model tool, recorded per case by its request: the instructions,
+the transcript, the tool and handoff schemas, the output schema and the settings. A re-run of the
+body replays the agent from recorded answers up to the first turn whose request changed, and asks
+the model only from there. Bump the tool's `version` when the model behind the provider changes.
 
-Function tools run in the body, so they reach the case through the run context the application
-passes (`context=`). What a tool's body calls on the ctx says what kind of tool it is:
+Function tools run in the body and reach the case through the run context (`context=`). What a
+tool's body calls on the ctx says what kind of tool it is:
 
 - `ctx.read` reads a view. A change to the row re-runs the body, the tool returns the new row, and
   the model is asked again from the turn that saw it.
@@ -32,25 +28,20 @@ passes (`context=`). What a tool's body calls on the ctx says what kind of tool 
   while the agent keeps calling the tool, and is undone when a later run stops calling it.
 
 A function tool with `needs_approval` is asked as `ctx.approval` in `approval_queue`, named after
-the tool and its call ID. Approved, the call runs. Rejected or timed out, the model is told so.
-The SDK has no approval with edits, so an edit is told to the model as a rejection that carries the
-reviewer's arguments.
+the tool and its call ID. Approved, the call runs. Anything else, the model is told the call was
+not made.
 
-The run cannot use what would differ between runs of the body or live outside the case: tracing
-is off, the run's group is the case, `previous_response_id`, `conversation_id` and sessions are
-refused, and streaming is not supported. Every agent must name its model by string, so the
-provider routes it through `model`.
+Only function tools and handoffs are supported, and every agent names its model by string, so the
+provider routes it through the model tool. Streaming, sessions, `previous_response_id` and
+`conversation_id` live outside the case and cannot be replayed.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import json
-from collections.abc import AsyncIterator, Coroutine
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any
 
 from agents import (
     Agent,
@@ -63,180 +54,131 @@ from agents import (
     ModelSettings,
     ModelTracing,
     RunConfig,
-    RunContextWrapper,
     Runner,
     RunResult,
-    ToolApprovalItem,
     Usage,
 )
 from agents.items import TResponseOutputItem
 from pydantic import TypeAdapter
 
-from mz_agents.sdk import Ctx, Decision, Retry, Tool, UsageError, tool
+from mz_agents.sdk import Ctx, Tool, tool
 
-T = TypeVar("T")
+__all__ = ["model_tool", "run_agent"]
 
 _OUTPUT: TypeAdapter[list[TResponseOutputItem]] = TypeAdapter(list[TResponseOutputItem])
 _SETTINGS: TypeAdapter[ModelSettings] = TypeAdapter(ModelSettings)
 
 
-def model_tool(
-    name: str, *, version: str, provider: ModelProvider, retry: Retry | None = None
-) -> Tool[[dict[str, Any]], dict[str, Any]]:
-    """An mz-agents tool that asks `provider`'s model for one turn. Pass it to `run_agent` and to
-    `Endpoint(tools=[...])`. Its body runs in the endpoint only for a request the case has not
-    recorded, with the agent's tools and handoffs rebuilt from their schemas. A failed request is
-    retried per `retry`."""
+def model_tool(name: str, provider: ModelProvider, *, version: str) -> Tool[[dict[str, Any]], list[dict[str, Any]]]:
+    """A tool that asks `provider`'s model for one turn. Register it with `Endpoint(tools=...)`
+    and pass it to `run_agent`. Its body runs in the endpoint only for a request the case has not
+    recorded, with the agent's tools and handoffs rebuilt from their schemas."""
 
-    async def ask(request: dict[str, Any]) -> dict[str, Any]:
+    async def ask(request: dict[str, Any]) -> list[dict[str, Any]]:
+        out = request["output"]
         response = await provider.get_model(request["model"]).get_response(
             system_instructions=request["instructions"],
             input=request["input"],
             model_settings=_SETTINGS.validate_python(request["settings"]),
-            tools=[_function_tool(t) for t in request["tools"]],
-            output_schema=None if request["output"] is None else _OutputSchema(**request["output"]),
-            handoffs=[_handoff(h) for h in request["handoffs"]],
+            tools=[FunctionTool(on_invoke_tool=_never, **t) for t in request["tools"]],
+            output_schema=None if out is None else _OutputSchema(**out),
+            handoffs=[Handoff(on_invoke_handoff=_never, **h) for h in request["handoffs"]],
             tracing=ModelTracing.DISABLED,
             previous_response_id=None,
             conversation_id=None,
             prompt=None,
         )
-        u = response.usage
-        return {
-            "output": [item.model_dump(mode="json", exclude_unset=True) for item in response.output],
-            "usage": {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens, "total_tokens": u.total_tokens},
-        }
+        return [item.model_dump(mode="json", exclude_unset=True) for item in response.output]
 
-    return tool(name, version=version, retry=retry)(ask)
+    return tool(name, version=version)(ask)
 
 
 async def run_agent(
     ctx: Ctx,
-    model: Tool[[dict[str, Any]], dict[str, Any]],
+    llm: Tool[[dict[str, Any]], list[dict[str, Any]]],
     agent: Agent[Any],
     input: str | list[Any],
     *,
     context: Any = None,
-    max_turns: int = 10,
     approval_queue: str = "default",
 ) -> RunResult:
-    """Runs `agent` on `input` with `Runner.run`, asking every model turn through `model`, and
-    returns the run's result. `context` is the run context function tools receive. Tool calls that
-    need approval are asked with `ctx.approval` in `approval_queue`, and the run resumes with the
-    answers.
+    """Runs `agent` on `input` with `Runner.run`, asking every model turn through `llm`, a
+    `model_tool`, and returns the run's result. `context` is the run context function tools
+    receive. Each tool call that needs approval is asked with `ctx.approval` in `approval_queue`,
+    and the run resumes with the answers.
 
-    The run finishes within this call, on an event loop of its own: awaiting it never yields to the
-    body's caller. A turn or approval the case has no answer for yet ends this run of the body,
-    which runs again from the top when the answer is recorded."""
-    _check_models(agent)
-    config = RunConfig(
-        model_provider=_Provider(ctx, model),
-        tracing_disabled=True,
-        trace_include_sensitive_data=False,
-        workflow_name=ctx.workflow.name,
-        group_id=ctx.case_id,
-    )
-    return _complete(_run(ctx, agent, input, context, max_turns, config, approval_queue))
+    The run finishes within this call, on an event loop of its own: a body may not yield.
+    A turn or approval the case has no answer for yet ends this run of the body, which runs again
+    from the top when the answer is recorded."""
+    config = RunConfig(model_provider=_Provider(ctx, llm), tracing_disabled=True)
 
+    async def run() -> RunResult:
+        result = await Runner.run(agent, input, context=context, run_config=config)
+        while result.interruptions:
+            state = result.to_state()
+            asks = [
+                ctx.approval(
+                    f"{i.tool_name}:{i.call_id}",
+                    show={"tool": i.tool_name, "arguments": json.loads(i.arguments or "{}")},
+                    queue=approval_queue,
+                )
+                for i in result.interruptions
+            ]
+            decisions = await ctx.all(*asks)
+            for i, d in zip(result.interruptions, decisions, strict=True):
+                if d.outcome == "approved":
+                    state.approve(i)
+                else:
+                    state.reject(i, rejection_message=f"The call was not made: a reviewer answered {d.outcome}.")
+            result = await Runner.run(result.last_agent, state, run_config=config)
+        return result
 
-async def _run(
-    ctx: Ctx, agent: Agent[Any], input: Any, context: Any, max_turns: int, config: RunConfig, queue: str
-) -> RunResult:
-    result = await Runner.run(agent, input, context=context, max_turns=max_turns, run_config=config)
-    while result.interruptions:
-        state = result.to_state()
-        asks = [ctx.approval(_approval_name(i), show=_show(i), queue=queue) for i in result.interruptions]
-        decisions: tuple[Decision, ...] = await ctx.all(*asks)
-        for item, decision in zip(result.interruptions, decisions, strict=True):
-            if decision.outcome == "approved":
-                state.approve(item)
-            else:
-                state.reject(item, rejection_message=_rejection(decision))
-        result = await Runner.run(result.last_agent, state, max_turns=max_turns, run_config=config)
-    return result
-
-
-def _complete(coro: Coroutine[Any, Any, T]) -> T:
-    """Runs `coro` to completion on a new event loop, in a worker thread if this thread runs one.
-    An interrupt of the body (a wait or a missing key) propagates out unchanged."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="mz-agents-openai-agents") as pool:
-        return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
-
-
-def _check_models(agent: Agent[Any]) -> None:
-    seen: set[int] = set()
-    todo = [agent]
-    while todo:
-        a = todo.pop()
-        if id(a) in seen:
-            continue
-        seen.add(id(a))
-        if isinstance(a.model, Model):
-            raise UsageError(f"agent {a.name!r} has a Model object: name its model by string so its turns are recorded")
-        todo.extend(h for h in a.handoffs if isinstance(h, Agent))
-
-
-def _approval_name(item: ToolApprovalItem) -> str:
-    return f"{item.tool_name}:{item.call_id}"
-
-
-def _show(item: ToolApprovalItem) -> dict[str, Any]:
-    return {"agent": item.agent.name, "tool": item.tool_name, "arguments": json.loads(item.arguments or "{}")}
-
-
-def _rejection(decision: Decision) -> str:
-    if decision.outcome == "timed_out":
-        return "No reviewer answered in time, so the call was not made."
-    if decision.outcome == "edited":
-        return (
-            f"A reviewer did not approve this call as asked and proposed these arguments: {json.dumps(decision.edited)}"
-        )
-    return f"A reviewer rejected this call{': ' + decision.note if decision.note else '.'}"
+    return asyncio.run(run())
 
 
 class _Provider(ModelProvider):
-    def __init__(self, ctx: Ctx, model: Tool[[dict[str, Any]], dict[str, Any]]) -> None:
-        self._ctx, self._model = ctx, model
+    def __init__(self, ctx: Ctx, llm: Tool[..., Any]) -> None:
+        self.ctx, self.llm = ctx, llm
 
     def get_model(self, model_name: str | None) -> Model:
-        return _RecordedModel(self._ctx, self._model, model_name)
+        return _Recorded(self.ctx, self.llm, model_name)
 
 
-class _RecordedModel(Model):
-    """A model whose every turn is a recorded call of an mz-agents tool."""
+class _Recorded(Model):
+    """A model whose every turn is a call of a model tool."""
 
-    def __init__(self, ctx: Ctx, model: Tool[[dict[str, Any]], dict[str, Any]], name: str | None) -> None:
-        self._ctx, self._model, self.model = ctx, model, name
+    def __init__(self, ctx: Ctx, llm: Tool[..., Any], name: str | None) -> None:
+        self.ctx, self.llm, self.name = ctx, llm, name
 
     async def get_response(
         self,
         system_instructions: str | None,
         input: Any,
         model_settings: ModelSettings,
-        tools: list[Any],
+        tools: list[FunctionTool],
         output_schema: AgentOutputSchemaBase | None,
         handoffs: list[Handoff],
         tracing: ModelTracing,
-        *,
-        previous_response_id: str | None,
-        conversation_id: str | None,
-        prompt: Any,
+        **_: Any,
     ) -> ModelResponse:
-        if previous_response_id or conversation_id or prompt:
-            raise UsageError("server-side conversations and stored prompts cannot be replayed; leave them unset")
         settings = model_settings.to_json_dict()
-        if isinstance(settings.get("extra_args"), dict):
-            settings["extra_args"].pop("prompt_cache_key", None)  # Generated per Runner.run, so it differs every run.
+        # The SDK generates a prompt_cache_key per Runner.run, so it differs on every run of the body.
+        (settings.get("extra_args") or {}).pop("prompt_cache_key", None)
+        plain = output_schema is None or output_schema.is_plain_text()
         request = {
-            "model": self.model,
+            "model": self.name,
             "instructions": system_instructions,
             "input": input,
             "settings": settings,
-            "tools": [_tool_schema(t) for t in tools],
+            "tools": [
+                {
+                    "name": t.name,
+                    "description": t.description,
+                    "params_json_schema": t.params_json_schema,
+                    "strict_json_schema": t.strict_json_schema,
+                }
+                for t in tools
+            ],
             "handoffs": [
                 {
                     "tool_name": h.tool_name,
@@ -248,45 +190,22 @@ class _RecordedModel(Model):
                 for h in handoffs
             ],
             "output": None
-            if output_schema is None or output_schema.is_plain_text()
+            if plain
             else {
                 "type_name": output_schema.name(),
                 "schema": output_schema.json_schema(),
                 "strict": output_schema.is_strict_json_schema(),
             },
         }
-        answer = await self._ctx.tool(self._model, request)
-        return ModelResponse(
-            output=_OUTPUT.validate_python(answer["output"]),
-            usage=Usage(requests=1, **answer["usage"]),
-            response_id=None,
-        )
+        output = await self.ctx.tool(self.llm, request)
+        return ModelResponse(output=_OUTPUT.validate_python(output), usage=Usage(requests=1), response_id=None)
 
-    def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
-        raise UsageError("streamed runs are not supported: each model turn is one recorded answer")
+    def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError("each model turn is one recorded answer: run the agent with run_agent")
 
 
-def _tool_schema(t: Any) -> dict[str, Any]:
-    if not isinstance(t, FunctionTool):
-        raise UsageError(f"{type(t).__name__} {getattr(t, 'name', '')!r} is not supported; use function tools")
-    return {
-        "name": t.name,
-        "description": t.description,
-        "params_json_schema": t.params_json_schema,
-        "strict_json_schema": t.strict_json_schema,
-    }
-
-
-async def _never(_ctx: RunContextWrapper[Any], _input: str) -> Any:
+async def _never(*_: Any) -> Any:
     raise RuntimeError("tools and handoffs run in the body, not in the model tool")
-
-
-def _function_tool(t: dict[str, Any]) -> FunctionTool:
-    return FunctionTool(on_invoke_tool=_never, **t)
-
-
-def _handoff(h: dict[str, Any]) -> Handoff[Any, Any]:
-    return Handoff(on_invoke_handoff=_never, **h)
 
 
 @dataclass

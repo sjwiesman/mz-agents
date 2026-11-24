@@ -5,36 +5,36 @@
           |                     email_vendor (committed)
           +-- handoff: fraud_desk (Agent) --effects-> request_callback (committed), hold_payment (maintained)
 
-Each open invoice row is a case. The body runs the clerk with `Runner.run` through
-`mz_agents.integrations.openai_agents.run_agent`. Every model turn is a recorded call of the
-`llm.payables` tool, so a re-run of the body replays the agent from recorded answers and asks the
-model only from the first turn whose transcript changed.
+Each open invoice is a case. The body runs the clerk through
+`mz_agents.integrations.openai_agents`:
 
-The function tools are the agent's reads and effects, and what each calls on the ctx says which:
+- Each model turn is a recorded call of the `llm.payables` tool. A run replays the agent from the
+  top and asks the model only from the first turn whose transcript changed.
+- The function tools reach the case through the run context, `Desk`, and say what they are by
+  what they call on the ctx. `get_purchase_order`, `get_receipts` and `check_vendor` read views,
+  so a receipt posted or a bank change verified re-runs the body. `check_vendor` also asks the
+  vendor registry through `ctx.tool`, recorded like the model.
+- `hold_payment`, `schedule_payment`, `email_vendor` and `request_callback` declare effects on the
+  case's own invoice and return that the effect is requested.
+- A payment over the policy limit needs approval (`needs_approval`). Its approval request is in
+  the `ap-approvals` queue, and the answer resumes the agent.
 
-- `get_purchase_order`, `get_receipts` and `check_vendor` read views with `ctx.read`. When the
-  warehouse posts a receipt or treasury verifies a bank change, the body re-runs, the tool returns
-  the new row, and the model decides again from that turn.
-- `check_vendor` also asks an outside registry through `ctx.tool`, recorded like the model.
-- `hold_payment` and `schedule_payment` are maintained: if the reason goes away, they should be
-  taken back. A hold lifts when the agent stops asking for it, and a scheduled payment is
-  cancelled if the agent later holds the invoice instead.
-- `email_vendor` and `request_callback` are committed: a sent email and a phone call stay done.
+For each effect, ask: if the reason for this goes away, should it be taken back?
 
-An effect tool returns that the effect is requested, since the gate sends it after its settle
-window. Effect tools act on the case's own invoice, never on an ID the model names.
+- The hold and the scheduled payment: yes. A hold lifts when the agent stops asking for it, and a
+  scheduled payment is cancelled if the agent later holds the invoice instead. Maintained, with
+  `undo=`.
+- The vendor email and the treasury callback: no. Committed, once.
 
-A payment over the policy limit needs approval (`needs_approval`), which `run_agent` asks as
-`ctx.approval` in the `ap-approvals` queue.
+The model is a deterministic stand-in, `StandInModel`. For a real one, pass `OpenAIProvider()` to
+`model_tool` instead and name a model on each agent.
 
-Serve it with `mz-agents serve examples.payables.app:ENDPOINT`. The model is a deterministic
-stand-in. Set `PAYABLES_MODEL` (for example `gpt-5.1`) and `OPENAI_API_KEY` to ask OpenAI instead.
+Settle windows are a second so the demo runs quickly.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 from dataclasses import dataclass
 from datetime import timedelta
@@ -47,12 +47,10 @@ from agents import (
     ModelResponse,
     ModelSettings,
     ModelTracing,
-    OpenAIProvider,
     RunContextWrapper,
     Usage,
     function_tool,
     handoff,
-    set_tracing_disabled,
 )
 from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessage, ResponseOutputText
 from pydantic import BaseModel
@@ -60,9 +58,7 @@ from pydantic import BaseModel
 from mz_agents.integrations.openai_agents import model_tool, run_agent
 from mz_agents.sdk import Ctx, Endpoint, Idempotent, NotIdempotent, Workflow, action, tool, view
 
-set_tracing_disabled(True)  # A trace per run of the body would repeat every replayed turn.
-
-SETTLE = timedelta(seconds=1)  # Production values would be minutes.
+SETTLE = timedelta(seconds=1)
 ONCE = Idempotent(ttl=timedelta(hours=24))
 
 
@@ -179,7 +175,6 @@ class Desk:
     """The run context every function tool receives: the case's ctx and its invoice."""
 
     ctx: Ctx
-    invoice_id: str
     invoice: Invoice
 
 
@@ -210,8 +205,8 @@ async def check_vendor(w: RunContextWrapper[Desk], vendor_id: str) -> str:
 @function_tool
 async def hold_payment(w: RunContextWrapper[Desk], reason: str) -> str:
     """Hold this invoice out of payment runs. The hold lasts while this decision stands."""
-    w.context.ctx.maintain(hold, Hold(invoice_id=w.context.invoice_id, reason=reason))
-    return "Hold requested. It takes effect after a short review window."
+    w.context.ctx.maintain(hold, Hold(invoice_id=w.context.ctx.key, reason=reason))
+    return "Hold requested."
 
 
 async def over_limit(w: RunContextWrapper[Desk], params: dict[str, Any], call_id: str) -> bool:
@@ -221,32 +216,28 @@ async def over_limit(w: RunContextWrapper[Desk], params: dict[str, Any], call_id
 @function_tool(needs_approval=over_limit)
 async def schedule_payment(w: RunContextWrapper[Desk], amount_cents: int) -> str:
     """Schedule this invoice for the next payment run. Payments over the policy limit need approval."""
-    inv = w.context.invoice
+    ctx, inv = w.context.ctx, w.context.invoice
     if amount_cents != inv.amount_cents:
         return f"Refused: the payment must be the invoiced amount, {inv.amount_cents} cents."
-    w.context.ctx.maintain(
-        pay, Payment(invoice_id=w.context.invoice_id, vendor_id=inv.vendor_id, amount_cents=amount_cents)
-    )
-    return "Payment requested for the next payment run. It is sent after a short review window."
+    ctx.maintain(pay, Payment(invoice_id=ctx.key, vendor_id=inv.vendor_id, amount_cents=amount_cents))
+    return "Payment requested."
 
 
 @function_tool
 async def email_vendor(w: RunContextWrapper[Desk], body: str) -> str:
     """Email the vendor about this invoice. Sent once: later decisions do not unsend it."""
-    w.context.ctx.commit(
-        send_email, Email(invoice_id=w.context.invoice_id, vendor_id=w.context.invoice.vendor_id, body=body)
-    )
-    return "Email queued. It is sent once, after a short review window."
+    ctx = w.context.ctx
+    ctx.commit(send_email, Email(invoice_id=ctx.key, vendor_id=w.context.invoice.vendor_id, body=body))
+    return "Email requested."
 
 
 @function_tool
 async def request_callback(w: RunContextWrapper[Desk]) -> str:
     """Ask treasury to phone the vendor at the number on file to confirm its new bank details."""
-    w.context.ctx.commit(callback, Callback(invoice_id=w.context.invoice_id, vendor_id=w.context.invoice.vendor_id))
-    return "Callback requested from treasury."
+    ctx = w.context.ctx
+    ctx.commit(callback, Callback(invoice_id=ctx.key, vendor_id=w.context.invoice.vendor_id))
+    return "Callback requested."
 
-
-MODEL = os.environ.get("PAYABLES_MODEL", "stand-in")
 
 fraud_desk = Agent[Desk](
     name="fraud_desk",
@@ -256,7 +247,6 @@ fraud_desk = Agent[Desk](
     ),
     tools=[request_callback, hold_payment],
     output_type=Resolution,
-    model=MODEL,
 )
 
 clerk = Agent[Desk](
@@ -270,7 +260,6 @@ clerk = Agent[Desk](
     tools=[get_purchase_order, get_receipts, check_vendor, hold_payment, schedule_payment, email_vendor],
     handoffs=[handoff(fraud_desk)],
     output_type=Resolution,
-    model=MODEL,
 )
 
 
@@ -361,14 +350,10 @@ class StandInProvider(ModelProvider):
 
 # The model, called through a tool: each turn's answer is recorded per case by its request.
 # Bump `version` when the model or its settings change, so recorded answers are asked again.
-llm = model_tool(
-    "llm.payables",
-    version="stand-in-1" if MODEL == "stand-in" else f"{MODEL}-1",
-    provider=StandInProvider() if MODEL == "stand-in" else OpenAIProvider(),
-)
+LLM = model_tool("llm.payables", StandInProvider(), version="stand-in-1")
 
 
-def prompt_for(invoice_id: str, inv: Invoice) -> str:
+def brief(invoice_id: str, inv: Invoice) -> str:
     return (
         f"Invoice {invoice_id} from vendor {inv.vendor_id} against purchase order {inv.po_id} "
         f"bills {inv.qty} units for {inv.amount_cents} cents."
@@ -377,10 +362,8 @@ def prompt_for(invoice_id: str, inv: Invoice) -> str:
 
 @wf.run
 async def handle(ctx: Ctx, inv: Invoice) -> Outcome:
-    desk = Desk(ctx=ctx, invoice_id=ctx.key, invoice=inv)
-    result = await run_agent(
-        ctx, llm, clerk, prompt_for(ctx.key, inv), context=desk, max_turns=8, approval_queue="ap-approvals"
-    )
+    desk = Desk(ctx=ctx, invoice=inv)
+    result = await run_agent(ctx, LLM, clerk, brief(ctx.key, inv), context=desk, approval_queue="ap-approvals")
     out: Resolution = result.final_output
     return Outcome(decision=out.decision, reason=out.reason, agent=result.last_agent.name)
 
@@ -388,7 +371,7 @@ async def handle(ctx: Ctx, inv: Invoice) -> Outcome:
 ENDPOINT = Endpoint(
     [wf],
     actions=[hold, release_hold, pay, cancel_payment, send_email, callback],
-    tools=[llm, registry_status],
+    tools=[LLM, registry_status],
     views=[invoices, purchase_orders, receipts, vendors, policy],
     code_version="payables-1",
 )

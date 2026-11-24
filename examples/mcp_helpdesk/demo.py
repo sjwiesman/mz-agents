@@ -46,10 +46,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
     DESK.reset()
     app.PROMPTS.clear()
     async with running_demo("mcp_helpdesk", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
-        try:
-            await stories(demo, app, time_scale)
-        finally:
-            await app.helpdesk.aclose()
+        await stories(demo, app, time_scale)
 
 
 async def stories(demo: Demo, app: ModuleType, time_scale: float) -> None:
@@ -89,11 +86,11 @@ async def stories(demo: Demo, app: ModuleType, time_scale: float) -> None:
     demo.say("\n4. A restart, then a change: nothing reaches the helpdesk twice")
     demo.sql("INSERT INTO logistics.shipments VALUES ('o-2', 'cust-2', 1, false)")
     await demo.until(lambda: len(DESK.messages) == 3 and DESK.ticket_for("o-2"), "o-2's ticket and message")
+    await demo.until(lambda: not demo.query("SELECT 1 FROM effect_state WHERE state = 'attempting'"), "the outcomes")
     before = list(DESK.calls)
     prompts = len(app.PROMPTS)
-    await app.helpdesk.aclose()  # The endpoint's MCP client goes with it, as in a new process.
     await demo.restart()
-    demo.say(f"   restarted the runtime and the endpoint's MCP client; helpdesk calls so far: {len(before)}")
+    demo.say(f"   restarted the runtime; helpdesk calls so far: {len(before)}")
     demo.sql("UPDATE logistics.shipments SET days_late = 2 WHERE order_id = 'o-2'")
 
     def decided() -> str | None:

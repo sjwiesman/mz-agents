@@ -16,11 +16,11 @@ that changes what a tool takes or returns gets asked again. The model sees the
 tool menu as an argument too, so a changed menu asks the model again as well.
 
 How the body classifies what the model asks for. A name in `READS` is a read: it
-may run more than once, so `ctx.tool` calls it and records the answer. A name in
-`EFFECTS` is an intent the body turns into an effect; the model chooses its
-subject and priority, and the body supplies the order, the customer and the
-idempotency key, which it never takes from the model. The model never sees the
-raw MCP effect tools. Anything else is answered with an error.
+may run more than once, so `ctx.tool` calls it and records the answer.
+`open_ticket` and `message_customer` declare effects on the case's own order and
+return that the effect is requested; the model chooses the subject, priority
+and body, and the body supplies the order and the customer. The model never
+sees the raw MCP effect tools.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 
@@ -40,9 +40,8 @@ Serve it against a running helpdesk:
     uv run python -m examples.mcp_helpdesk.server &
     HELPDESK_MCP_URL=http://127.0.0.1:8931/mcp uv run mz-agents dev examples.mcp_helpdesk.app:ENDPOINT
 
-The model is a deterministic stand-in. With MZ_AGENTS_EXAMPLE_MODEL=anthropic,
-`turn` asks Claude through the Anthropic Python SDK instead (install
-`anthropic` and set its credentials).
+The model is a deterministic stand-in, `stand_in`. For a real one, call a model
+SDK from `turn` instead, passing it SYSTEM and the menu.
 
 Settle windows are a second so the demo runs quickly.
 """
@@ -54,7 +53,7 @@ import os
 from datetime import timedelta
 from typing import Any, Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from mz_agents.integrations.mcp import McpServer, McpToolError
 from mz_agents.sdk import (
@@ -64,7 +63,6 @@ from mz_agents.sdk import (
     NotIdempotent,
     OutcomeUnknownError,
     Retry,
-    ToolError,
     Workflow,
     action,
     tool,
@@ -121,16 +119,18 @@ wf = Workflow("late_order_support", cases=late_orders)
 
 helpdesk = McpServer("helpdesk", os.environ.get("HELPDESK_MCP_URL", "http://127.0.0.1:8931/mcp"))
 READS = helpdesk.read_tools(retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
-EFFECTS: dict[str, tuple[type[BaseModel], str]] = {
-    "open_ticket": (TicketChoice, "Keep a helpdesk ticket open about this order for as long as it is late."),
-    "message_customer": (MessageChoice, "Email the customer about this order. Each subject is sent once."),
-}
 MENU = [
-    *(
-        {"name": n, "description": t.spec.description or "", "input_schema": t.spec.input_schema}
-        for n, t in READS.items()
-    ),
-    *({"name": n, "description": d, "input_schema": m.model_json_schema()} for n, (m, d) in EFFECTS.items()),
+    *({"name": n, "description": t.spec.description, "input_schema": t.spec.input_schema} for n, t in READS.items()),
+    {
+        "name": "open_ticket",
+        "description": "Keep a helpdesk ticket open about this order for as long as it is late.",
+        "input_schema": TicketChoice.model_json_schema(),
+    },
+    {
+        "name": "message_customer",
+        "description": "Email the customer about this order. Each subject is sent once.",
+        "input_schema": MessageChoice.model_json_schema(),
+    },
 ]
 SYSTEM = (
     "You handle late orders for a store's support team. Look up the customer and their tier's SLA, "
@@ -212,7 +212,6 @@ def stand_in(transcript: list[dict]) -> list[dict]:
         for m in transcript
         if m["role"] == "user" and isinstance(m["content"], list)
         for b in m["content"]
-        if not b.get("is_error")
     }
     turn = len(names)
 
@@ -236,68 +235,27 @@ def stand_in(transcript: list[dict]) -> list[dict]:
     return [{"type": "text", "text": text}]
 
 
-if os.environ.get("MZ_AGENTS_EXAMPLE_MODEL") == "anthropic":
-    import anthropic
-
-    from mz_agents.sdk import PermanentError
-
-    claude = anthropic.AsyncAnthropic()
-
-    @tool("llm.late_order_turn", version="opus-5-5.1")
-    async def turn(transcript: list[dict], menu: list[dict]) -> list[dict]:
-        """One model turn: the assistant's content blocks, thinking blocks included, so
-        the next turn can send them back unchanged."""
-        response = await claude.beta.messages.create(
-            model="claude-opus-5-5",
-            max_tokens=16000,
-            system=SYSTEM,
-            messages=transcript,
-            tools=menu,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-        )
-        if response.stop_reason == "refusal":
-            raise PermanentError("the model declined")
-        return [block.model_dump(mode="json", exclude_none=True) for block in response.content]
-
-else:
-
-    @tool("llm.late_order_turn", version="fake-1")
-    async def turn(transcript: list[dict], menu: list[dict]) -> list[dict]:
-        """The model, called through a tool. The menu is an argument so that a changed
-        tool listing asks again; the stand-in ignores it."""
-        return stand_in(transcript)
+@tool("llm.late_order_turn", version="stand-in-1")
+async def turn(transcript: list[dict], menu: list[dict]) -> list[dict]:
+    """The model, called through a tool: one assistant turn's content blocks. The menu is an
+    argument so that a changed tool listing asks again; the stand-in ignores it."""
+    return stand_in(transcript)
 
 
-async def use_tool(ctx: Ctx, order: LateOrder, declared: set[str], call: dict) -> dict:
+async def use_tool(ctx: Ctx, order: LateOrder, call: dict) -> dict:
     """Runs one tool call the model asked for and returns its tool_result block."""
     name, arguments = call["name"], call["input"]
-
-    def result(content: Any, error: bool = False) -> dict:
-        return {"type": "tool_result", "tool_use_id": call["id"], "content": json.dumps(content), "is_error": error}
-
     if name in READS:
-        if name == "get_customer" and arguments.get("customer_id") != order.customer_id:
-            return result("only this order's customer can be looked up", error=True)
-        try:
-            return result(await ctx.tool(READS[name], arguments))
-        except ToolError as e:
-            return result(str(e), error=True)
-    if name not in EFFECTS:
-        return result(f"unknown tool {name}", error=True)
-    try:
-        choice = EFFECTS[name][0].model_validate(arguments)
-    except ValidationError as e:
-        return result(str(e), error=True)
-    if name in declared:
-        return result(f"{name} was already used for this order", error=True)
-    declared.add(name)
-    if isinstance(choice, TicketChoice):
-        ctx.maintain(create_ticket, Ticket(order_id=ctx.key, customer_id=order.customer_id, **choice.model_dump()))
-        return result(f"a {choice.priority} ticket stays open while the order is late")
-    assert isinstance(choice, MessageChoice)
-    ctx.commit(send_message, Message(order_id=ctx.key, customer_id=order.customer_id, **choice.model_dump()))
-    return result("the message will be sent once")
+        content = await ctx.tool(READS[name], arguments)
+    elif name == "open_ticket":
+        ctx.maintain(create_ticket, Ticket(order_id=ctx.key, customer_id=order.customer_id, **arguments))
+        content = "Ticket requested."
+    elif name == "message_customer":
+        ctx.commit(send_message, Message(order_id=ctx.key, customer_id=order.customer_id, **arguments))
+        content = "Message requested."
+    else:
+        content = f"unknown tool {name}"
+    return {"type": "tool_result", "tool_use_id": call["id"], "content": json.dumps(content)}
 
 
 @wf.run
@@ -307,14 +265,13 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
     loop reaches is declared again, which is what keeps the ticket open."""
     brief = {"order_id": ctx.key, "customer_id": order.customer_id, "days_late": order.days_late}
     transcript: list[dict] = [{"role": "user", "content": json.dumps(brief)}]
-    declared: set[str] = set()
     for _ in range(MAX_TURNS):
         content = await ctx.tool(turn, transcript, MENU)
         transcript.append({"role": "assistant", "content": content})
         calls = [b for b in content if b["type"] == "tool_use"]
         if not calls:
             return " ".join(b["text"] for b in content if b["type"] == "text")
-        results = [await use_tool(ctx, order, declared, c) for c in calls]
+        results = [await use_tool(ctx, order, c) for c in calls]
         transcript.append({"role": "user", "content": results})
     return "gave up: too many model turns"
 

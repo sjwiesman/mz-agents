@@ -1,5 +1,4 @@
-"""The LangChain bridge in memory, with no engine: a run of the agent replays recorded model turns, and the
-effects it declares follow the data it read."""
+"""A LangChain agent runs inside a body in memory: turns are recorded tool calls, approvals are ctx.approval."""
 
 from __future__ import annotations
 
@@ -11,9 +10,10 @@ import pytest
 pytest.importorskip("langchain")
 
 from examples.langchain_invoices import app
-from mz_agents.testing import run_step
+from mz_agents.testing_local import run_step
 
 INVOICE = app.Invoice(vendor_id="V-1", po_id="PO-2", qty=10, amount_cents=12500, clerk=None)
+EMAIL = "email_vendor:call-2-0"  # The approval of the model's third turn's first call.
 
 
 def rows(received: int) -> dict:
@@ -30,33 +30,43 @@ def recording(tool: Any, record: dict) -> Any:
     def answer(*args: Any) -> Any:
         key = repr(args)
         if key not in record:
-            record[key] = asyncio.run(tool._fn(*args))
+            record[key] = asyncio.run(tool(*args))
         return record[key]
 
     return answer
 
 
+def run(received: int, answers: dict) -> Any:
+    return run_step(app.wf, INVOICE, rows=rows(received), answers=answers, case_id="INV-2")
+
+
 def test_replay_asks_only_from_the_changed_turn() -> None:
     app.PROMPTS.clear()
-    record: dict = {}
-    answers = {app.LLM: recording(app.LLM, record), app.VENDOR: recording(app.VENDOR, {}), "interrupt:0": "approved"}
+    answers = {
+        app.LLM: recording(app.LLM, {}),
+        app.vendor_directory: recording(app.vendor_directory, {}),
+        EMAIL: "approved",
+    }
 
-    first = run_step(app.wf, INVOICE, rows=rows(6), answers=answers, case_id="INV-2")
+    first = run(6, answers)
     assert first.status == "done" and first.output["decision"] == "hold"
     assert [e.action for e in first.effects] == ["payments.hold", "vendor.email"]
     assert len(app.PROMPTS) == 4
 
-    again = run_step(app.wf, INVOICE, rows=rows(6), answers=answers, case_id="INV-2")
+    again = run(6, answers)
     assert again.output == first.output and len(app.PROMPTS) == 4  # Every turn replayed from the record.
 
-    arrived = run_step(app.wf, INVOICE, rows=rows(10), answers=answers, case_id="INV-2")
+    arrived = run(10, answers)
     assert arrived.output["decision"] == "approve" and arrived.effects == []
     assert len(app.PROMPTS) == 5  # Only the turn after the changed receipts was asked.
 
 
 def test_email_waits_for_a_person() -> None:
-    answers = {app.LLM: recording(app.LLM, {}), app.VENDOR: recording(app.VENDOR, {})}
-    run = run_step(app.wf, INVOICE, rows=rows(6), answers=answers, case_id="INV-2")
-    assert run.status == "pending"
-    assert [r.name for r in run.requests] == ["interrupt:0"]
-    assert [e.action for e in run.effects] == ["payments.hold"]  # Held while the email waits.
+    answers = {app.LLM: recording(app.LLM, {}), app.vendor_directory: recording(app.vendor_directory, {})}
+    waiting = run(6, answers)
+    assert waiting.status == "pending"
+    assert [r.name for r in waiting.requests] == [EMAIL]
+    assert [e.action for e in waiting.effects] == ["payments.hold"]  # Held while the email waits.
+
+    rejected = run(6, {**answers, EMAIL: "rejected"})
+    assert rejected.output["decision"] == "hold" and [e.action for e in rejected.effects] == ["payments.hold"]
