@@ -12,18 +12,18 @@ Start Materialize, then run a demo from the repository root:
 ```
 docker run -d --name mz-agents-dev -p 16875:6875 materialize/materialized:v26.47.0
 uv run python -m examples.refunds.demo
-uv run python -m examples.rebooking.demo
-uv run python -m examples.assistant.demo --keep   # keep the database to inspect it
+uv run python -m examples.dunning.demo --keep   # keep the database to inspect it
 ```
 
 Set `MZ_URL` to use another Materialize. The default is
 `postgresql://materialize@localhost:16875/materialize`.
 
-| Example | Shows |
-|---|---|
-| `refunds` | The support agent from the design: one body with two steps (`triage`, `choose`), a carrier tool called in parallel with a model tool, an approval withdrawn by a chargeback, a fraud-review child shared by one customer's tickets with best-of-three votes told apart by an extra tool argument, reships. |
-| `rebooking` | A long-running decision under a moving world: a slipped sailing, space taken mid-approval, re-deciding with fewer options, rebooking, and a recovered ETA that withdraws everything. |
-| `assistant` | An agent loop: a chat assistant whose user messages are events, one `ctx.each` iteration per message. An iteration is fixed once it ends, so each message costs only its own model turns, and each reply is sent once. The conversation stays live until the user says goodbye. |
+Every example answers the same question for each effect: if the reason for it
+goes away, should it be taken back? An effect that should is maintained
+(`ctx.maintain`), and the engine undoes or edits it as the data changes. One
+that should not is committed (`ctx.commit`), and is sent once. Each app's
+docstring walks through that question for its own effects, and the sections
+below list what each example shows.
 
 To run an example as real processes instead (the endpoint and the runtime as two
 processes talking HTTP), create its tables, serve it, and run the runtime:
@@ -57,6 +57,191 @@ through the Anthropic Python SDK, bump the tool's `version`, and set the model's
 credentials, such as `ANTHROPIC_API_KEY`, where the endpoint runs. The examples'
 prompts were written for the stand-ins, so expect different decisions. See
 [Tools](../docs/guide/programming/tools.md#call-a-model).
+
+## refunds
+
+A support agent for order problems. It classifies each ticket, checks the
+carrier and the payment, and refunds, reships or replies. A refund over the
+automatic limit waits for a person to approve it.
+
+### What it shows
+
+- Two steps in one body (`triage`, `choose`).
+- A carrier tool called in parallel with a model tool.
+- An approval request withdrawn when a chargeback arrives.
+- A fraud-review child case shared by one customer's tickets, with
+  best-of-three model votes told apart by an extra tool argument.
+
+## rebooking
+
+A container whose sailing slips past its delivery date is rebooked onto a
+sailing that still arrives in time.
+
+### What it shows
+
+- A long-running decision under a moving world: space on the chosen sailing is
+  taken while an approval waits, and the body decides again with fewer options.
+- A recovered ETA that withdraws everything the case did.
+
+## assistant
+
+A chat assistant. Each user message gets one reply, and the conversation stays
+open until the user says goodbye.
+
+### What it shows
+
+- An agent loop over events with `ctx.each`, one iteration per message.
+- An iteration is fixed once it ends, so each message costs only its own model
+  turns and each reply is sent once.
+
+## late_orders
+
+A carrier delay puts an order past its promised date. The model tracks the
+parcel, finds stock and quotes shipping, then the case reserves a unit, books a
+replacement shipment, emails the customer and notes the plan on the order page.
+
+### What it shows
+
+- A model choosing tools in a loop inside a step keyed by its arguments: a
+  parcel reclassified from a weather delay to damaged is a new investigation,
+  and the old one stays sealed.
+- `fields=` on a read, so the carrier's constant ETA revisions wake nothing.
+- Maintained effects with `undo=` (release the unit, cancel the booking) and
+  `update=` (edit the note in place), next to a committed email that is never
+  sent twice.
+- `ctx.end` on dispatch, which commits the reservation and booking so they stay.
+- A parcel that recovers on its own, which undoes the whole reship.
+
+## account_health
+
+An account's weekly usage drops. The model reads usage by feature, recent
+tickets and the week's release notes, explains the drop, and the case opens a
+task for the account manager, links the bug behind the drop and drafts outreach
+to the customer.
+
+### What it shows
+
+- Three tools asked at once inside a step keyed by account and week.
+- Usage ticking in during the week re-runs the body but not the model, and
+  edits nothing.
+- Every effect maintained: when usage recovers, the task closes, the bug link
+  goes and the draft is withdrawn.
+- A drop in a later week, with no bug behind it, as a new investigation with
+  no bug link.
+
+## incident_triage
+
+An incident opens. The model queries the telemetry until it names the cause,
+the owning team and the severity. The case posts a status update and pages the
+owning team's on-call, and ends when the incident is resolved.
+
+### What it shows
+
+- `ctx.loop` as sealed checkpoints: once the conclusion is sealed, an on-call
+  handoff re-routes the page without asking the model or querying again.
+- A read-only query tool whose answers are recorded, so new telemetry wakes
+  nothing.
+- A committed status update next to a maintained page, and a resolution that
+  ends the case and resolves the page.
+
+## product_copy
+
+A model writes each listed product's headline and copy in the brand's voice,
+and the case publishes it to the storefront.
+
+### What it shows
+
+- A model's answer recorded per (tool, version, prompt): a spec change edits the
+  copy in place, and a spec changed back reuses the earlier answer.
+- `fields=` on a read, so a price change re-runs nothing and costs nothing.
+- `undo=` and `update=` on one action: discontinuing a product unpublishes it.
+- How to move to a new model by bumping the tool's `version` and rolling cases
+  over with `Client.rollout`.
+
+## cloud_environments
+
+A cloud environment from trial to paid or wiped: limits set by its plan, a
+warning before the trial ends, a suspension after it, and a wipe of a trial that
+lapses. No model is involved.
+
+### What it shows
+
+- Deadlines computed by temporal filters in the cases view, so the body never
+  waits and a moved trial end moves every deadline.
+- Limits maintained and changed in place with `update=` when sales upgrades a
+  trial or the customer pays.
+- A suspension lifted by `undo=` when the trial is extended.
+- Committed emails, and `ctx.end` on a wipe, which cannot be taken back.
+
+## dunning
+
+An unpaid invoice gets reminders on days 1, 3 and 7 after it is due and a
+suspension on day 14, until it is paid. No model is involved.
+
+### What it shows
+
+- `ctx.sleep_until` over a schedule held in a policy table finance can edit.
+- Committed reminders that stay sent when the invoice is paid.
+- Paying ends the case: the suspension is lifted by `undo=`, and reminders not
+  yet sent are withdrawn.
+- When sleeping suits a body, compared with `cloud_environments`, which never
+  waits.
+
+## entitlements
+
+Two workflows in one endpoint. `subscription` keeps a customer's access in step
+with their subscription through plan changes, pauses and resumes.
+`recall_hold` holds the open orders of a recalled SKU in the warehouse until
+the recall is lifted. No model is involved.
+
+### What it shows
+
+- A grant revoked by `undo=` on a pause, granted again on a resume, and changed
+  in place by `update=` on a plan change.
+- A welcome email committed once per subscription, however often the body runs.
+- A one-line body: the cases view says when the reason for a hold is gone, and
+  the engine releases it.
+
+## reorder
+
+A SKU that dips below its reorder point gets a purchase order sized from the
+last 28 days of sales. A buyer reviews large orders. No model is involved.
+
+### What it shows
+
+- Why a purchase order is committed, not maintained: placing it is what ends
+  the dip.
+- The settle window: stock that wobbles across the reorder point orders nothing.
+- A sealed planning step, so later sales do not change an order being placed.
+- A buyer request that leaves the queue when stock recovers before the answer.
+- A supplier cancellation as plain data, which starts a new case.
+
+## trip_booking
+
+A trip's flight, hotel and car are booked in order, and the itinerary is
+mailed. No model is involved.
+
+### What it shows
+
+- A saga: each booking maintained, with its cancellation built from the
+  confirmation number by `undo_args=`. Cancelling the trip cancels every booking,
+  newest first.
+- A hotel change books the new hotel and cancels the old one, leaving the
+  flight and car alone.
+- A temporal view that ends the case at departure, so the bookings are
+  committed from then on.
+- A sold-out car (a `permanent=` error) unwinding the rest with `ctx.undo()`.
+
+## data_quality
+
+Each failing SQL check gets a ticket that shows how many rows fail now, and
+closes when the check passes. No model is involved.
+
+### What it shows
+
+- The smallest maintained effect: one `ctx.maintain` with `update=` and
+  `undo=`, driven entirely by a cases view.
+- A check that fails again after passing opens a new ticket.
 
 ## Testing without the engine
 
