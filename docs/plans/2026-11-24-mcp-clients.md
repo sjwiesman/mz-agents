@@ -32,7 +32,84 @@ The engine's pass costs, as measured on the emulator (comparisons/COMPARISON.md;
 
 **When it fits.** Use MCP from mz-agents when the agent's **writes need the gate or a person**, or when the loop is **one step inside a long case**. For chat, or a read-only research agent, run a plain agent loop outside the engine. This matches [the agent-loop pattern](../guide/patterns/agent-loop.md#is-this-a-good-fit).
 
-## Shape of the API
+## Wrapping a URL
+
+The common case needs one line:
+
+```python
+from mz_agents import mcp
+
+github = mcp.wrap("https://api.githubcopilot.com/mcp/")
+
+endpoint = Endpoint([triage_wf], mcp=[github], ...)
+```
+
+and, in a step, one call:
+
+```python
+@wf.step
+async def investigate(ctx: Ctx, issue: IssueRef) -> Finding:
+    return await ctx.mcp.agent(github, task=f"Triage {issue.url}", bind=issue,
+                               model=claude_turn, output=Finding)
+```
+
+Nothing else is declared. Every decision the explicit form below asks for has a default. The defaults come from the server, are pinned on first use, and are reviewed as a diff afterwards rather than written by hand first.
+
+### What `wrap` infers
+
+| Decision | Default | Where it comes from |
+|---|---|---|
+| Name | `github` | the URL host, minus `api.`/`mcp.` and the TLD; the `name=` argument overrides it |
+| Tools | every tool the server lists | `tools/list` |
+| Read or write | read if the tool says `readOnlyHint: true`, otherwise write | annotations, **pinned in the lockfile** |
+| Write policy | `"approve"`: every write waits for a person in queue `mcp.<name>` | `writes="commit"` or `writes="refuse"` override it for the whole server |
+| `bind` | a tool argument whose name matches a field of the `bind=` object passed at the call (`owner`, `repo`, `customer_id`) is bound and hidden from the model | the field names of the binding object |
+| Write key | (scope, `tool_use_id`) | always, as in [Writes](#writes) |
+| Read expiry | 1 day for open-world tools (`openWorldHint` absent or true), none otherwise | annotations |
+| Auth | see below | the server's 401 response |
+| Caps, concurrency, retry | 32 KiB results, 8 in flight, 3 attempts with `Retry-After` | built in |
+
+### The lockfile writes itself
+
+The lockfile from [The catalog and the lockfile](#the-catalog-and-the-lockfile) stays. Nobody runs `mz-agents mcp lock` by hand:
+
+- **In `mz-agents dev`**, a wrapped server with no lock is listed once, and its lock is written to `mcp/<name>.lock.json` before the endpoint builds its manifest. The command prints a summary such as "github: 41 tools, 17 read, 24 write (approve), 3 bound args", plus the lock path, to commit with the code.
+- **In `mz-agents run` and in deploys**, a missing lock is an error. The manifest is still built offline from the lock, so replicas agree and startup never depends on the server.
+- **When the live server drifts from the lock**, the drifted tools are withheld and an operator notice is recorded. `mz-agents mcp lock --update` shows the diff (new tools, changed descriptions, flipped annotations) and accepts it. That makes it a `code_version` change like any other.
+
+Trust-on-first-use is the price of being automatic. It moves the review from "declare 41 tools" to "read the diff when the server changes". The first listing is trusted as written, so wrap only servers you would give the token to anyway.
+
+### Auth without configuration
+
+`wrap` tries the call without credentials. On a 401 it reads the server's protected-resource metadata, then does the following:
+
+- **An env var named `MCP_<NAME>_TOKEN` exists:** it is sent as a bearer token. The principal recorded in memo keys is a hash of the token's subject if the server exposes one, else the env var name.
+- **The authorization server supports client credentials and `MCP_<NAME>_CLIENT_ID`/`_SECRET` exist:** the client-credentials flow runs, and the issuer is pinned in the lock.
+- **Neither:** `mz-agents dev` stops with the exact variable names to set.
+
+Discovery follows https URLs only. It refuses private and link-local addresses, and it never sends credentials to an origin other than the server's or its pinned issuer. This addresses the SSRF finding without forbidding discovery.
+
+### What stays manual, and why
+
+Being automatic is safe only where a wrong guess is cheap. Two guesses are not:
+
+- **A server that lies with `readOnlyHint: true`** gets an ungated write. The lock pins the claim, so a server can't flip a tool to read-only later without a reviewed diff, but the first claim is trusted. `reads=`/`writes=` overrides are there for servers you don't trust that far.
+- **Writes are never auto-committed.** `"approve"` is the default because the model picks write arguments after reading untrusted text. `writes="commit"` is one flag, and it means you accept that risk, in practice only when every write's targeting arguments are bound.
+
+### `ctx.mcp.agent`
+
+`ctx.mcp.agent(server, *servers, task=, bind=, model=, output=, max_turns=12)` is the loop under [Using it from a body](#using-it-from-a-body), packaged:
+
+- It lists each server's catalog at body level.
+- It calls `model`, a `@tool` that takes `(history, tool_specs)` and returns a turn.
+- It routes `tool_use` blocks through `catalog.run`.
+- It stops when the model returns an `output`-shaped answer, or at `max_turns` with `McpAgentGaveUp`.
+
+Several servers are merged into one catalog with server-prefixed names. It must run in a step, and it raises `UsageError` at body level. A step makes the answer a decision that seals.
+
+The rest of this document is the explicit form that `wrap` expands into. Use it to override one tool, bind an argument whose name doesn't match, or classify a server you don't trust.
+
+## Shape of the API (explicit)
 
 ```python
 from mz_agents import mcp
@@ -325,6 +402,7 @@ Changes to the lockfile, the refusal text or `tool_specs()` rendering change mem
 
 ## v1 scope
 
+0. `mcp.wrap(url)` and `ctx.mcp.agent(...)`, with the inferred defaults, a lockfile written by `mz-agents dev`, and auth discovered from the 401.
 1. Streamable HTTP servers. `Bearer` or `ClientCredentials` auth. Lockfile required.
 2. One `@tool` per read and one `@action` per write, expanded offline. `tools-list` is memoized at body level.
 3. Reads keyed with `tool_use_id`, definition hash and principal. 32 KiB streaming cap. Default expiry for user-authored content.
@@ -403,6 +481,7 @@ The four reviews ran independently against revision 1. Findings that more than o
 
 ## Open questions
 
+0. Is binding by argument-name match too clever? It is what makes `wrap` safe to use with `writes="commit"`, but a server whose `owner` means something else than the case's `owner` gets a silently wrong argument. The alternative is to bind only names the developer lists, which costs one line per server.
 1. Where do model and MCP tool calls run? On the existing `EndpointClient` with per-tool timeouts, or on a separate client with `eager_calls=0`, so that 16 agent cases can't starve other workflows' invocations?
 2. Is `bind` enough for multi-tenant writes, or should `authorize` be mandatory for every write without approval?
 3. Should `share_across_stays=False` be the default for MCP reads? It costs re-asking on a row that returns, and it closes the row-key-reuse leak.
