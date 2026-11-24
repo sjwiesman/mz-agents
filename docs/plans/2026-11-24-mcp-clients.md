@@ -479,6 +479,125 @@ So reclassification must be a `rollout plan` warning. A write removed from `writ
 
 Changes to the lockfile, the refusal text or `tool_specs()` rendering change memo keys of in-flight model turns. They need a `code_version` bump. `rollout plan` can't predict an agent's writes once a replay diverges.
 
+## Integrating the OpenAI Agents SDK
+
+Temporal ships a GA integration with the OpenAI Agents SDK. It lives in `temporalio/ai-integrations` as `temporalio.openai_agents`, with durable MCP in `temporalio.mcp`. An agent written with `Agent`, `Runner.run`, `@function_tool` and `MCPServer*` runs inside a workflow nearly unchanged. Model calls become activities, and the agent loop becomes replayed workflow code. We can offer the same thing, and most of the pieces are the ones above. This section maps Temporal's design onto ours and marks where the two engines differ.
+
+> Read from the source of `temporalio/ai-integrations` (2026-11-20) and `openai-agents-python` 0.26.0, not from the docs. Re-check before building.
+
+### How Temporal does it
+
+**One plugin.** `OpenAIAgentsPlugin(model_params=ModelActivityParameters(...), mcp_servers={...})` is passed to `Client.connect`.
+
+**A custom runner.** The plugin installs `TemporalOpenAIRunner` through `agents.run.set_default_agent_runner`, an experimental hook. Outside a workflow it passes through. Inside one, it does three things:
+
+- **Rejects what can't be made durable:**
+  - `Model` objects instead of model names;
+  - a per-run `model_provider`;
+  - bare callables as tools;
+  - `SQLiteSession`;
+  - `LocalShellTool` and `ComputerTool`;
+  - tracing API keys.
+- **Swaps in `_TemporalModelProvider`.**
+- **Runs sync `@function_tool`s inline,** since the workflow has no threads.
+
+**A model stub.** `_TemporalModelStub.get_response(...)` serializes every argument into an `ActivityModelInput`: instructions, input, settings, tools reduced to schemas, handoffs, output schema and `previous_response_id`. It runs that input as one activity. The worker rebuilds the tools with no-op invokers, calls the real provider, and returns the `ModelResponse`. Only model calls are activities. Turns, tool dispatch, handoffs and guardrails run in the workflow and replay from history.
+
+**Tools.**
+
+- `activity_as_tool(fn, ...)` and `nexus_operation_as_tool(...)` build a `FunctionTool` whose `on_invoke_tool` runs a durable activity or Nexus operation.
+- A plain `@function_tool` runs in the workflow. It must be deterministic, and it runs again on every replay.
+- `needs_approval=True` works through `RunState` interruptions.
+
+**MCP.** `temporal_mcp_server(name)` returns an `MCPServer` proxy whose `list_tools`, `call_tool` and prompt and resource methods are each one activity. `list_tools` is cached in workflow state. Stateful servers are pinned to the worker holding the session, through a per-run task queue. If that worker is lost, the run gets `DedicatedWorkerFailure`.
+
+**Retries.** The OpenAI client runs with `max_retries=0`.
+
+- 408, 409, 429 and 5xx are retryable, honoring `retry-after`.
+- Other 4xx errors are non-retryable.
+
+**The rest:**
+
+- Sessions are `WorkflowSession`, workflow state.
+- Tracing uses deterministic IDs, and spans are suppressed during replay.
+- Streaming is experimental: events are published through workflow streams, and the workflow itself sees them only once the activity ends.
+- Hosted tools such as `WebSearchTool` and `HostedMCPTool` are only as durable as the model activity they run in.
+
+### The same shape on mz-agents
+
+```python
+from agents import Agent, Runner, function_tool
+from mz_agents.openai_agents import OpenAIAgents, tool_as_tool, action_as_tool, mcp_server
+
+oa = OpenAIAgents(provider=MultiProvider(), retry=Retry(max_attempts=5))   # endpoint side
+endpoint = Endpoint([triage_wf], openai_agents=oa, mcp=[github], tools=[track], actions=[refund])
+
+triager = Agent(
+    name="triage",
+    model="gpt-5.5",
+    instructions="...",
+    tools=[tool_as_tool(track), action_as_tool(refund, approval=mcp.Approve(queue="refunds"))],
+    mcp_servers=[mcp_server(github)],
+    output_type=Finding,
+)
+
+@wf.step
+async def investigate(ctx: Ctx, ticket: Ticket) -> Finding:
+    result = await Runner.run(triager, ticket.body)       # unchanged Agents SDK code
+    return result.final_output
+```
+
+| Temporal | mz-agents | Note |
+|---|---|---|
+| `OpenAIAgentsPlugin` on the client and worker | `OpenAIAgents(...)` on the `Endpoint` | The endpoint is where the model runs. The runtime still never calls OpenAI. |
+| `TemporalOpenAIRunner`, active when `workflow.in_workflow()` | `MzRunner`, active when a `Ctx` is current (a new contextvar the SDK sets around each invocation; none exists today) | The same rejections, plus `conversation_id`, explained below |
+| model stub → activity | model stub → `ctx.tool(openai.model, ModelInput)` | The memo key is the serialized input, as with any model `@tool`. Changing the model name, instructions or tools asks again. |
+| `ModelActivityParameters` (timeouts, retry, task queue) | `OpenAIAgents(retry=, timeout=, client=)` | Status mapping copied from Temporal. `AsyncOpenAI(max_retries=0)`. |
+| `activity_as_tool(fn)` | `tool_as_tool(t)`: a read, memoized | Arguments go through the tool's own validation. Bad arguments go back to the model through the SDK's `failure_error_function`. |
+| *(no equivalent; an activity tool is just an activity)* | `action_as_tool(a, approval=, bind=)`: a gated commit | Writes get everything in [Writes](#writes): keyed on (scope, `tool_use_id`), outcomes as tagged results, unknown never re-sent. Temporal leaves exactly-once side effects to the activity author. |
+| `needs_approval=True` → `RunState` interruption → resume | `needs_approval=True` → `ctx.approval` inside the tool's invoker | The runner strips `needs_approval` before the SDK sees it, so the run never interrupts. The wait is an ordinary suspended run. No `RunState` serialization. |
+| `temporal_mcp_server(name)` | `mcp_server(wrapped)`: an `agents.mcp.MCPServer` over a server from `mcp.wrap(...)` | Reads, writes, lockfile and `bind` as above. `list_tools` returns the case's recorded catalog. |
+| stateful MCP pinned to a worker | refused | No worker affinity. See [stateful tools](#protocol-revisions-and-transports). |
+| `WorkflowSession` | `CaseSession`: items held as `ctx.each` loop state | One iteration per user message, as in the agent-loop pattern |
+| replay-safe trace provider | spans exported from the endpoint's model and tool calls, where the real call happens once. Body-side tracing off. | A body re-runs many times, so body spans would duplicate. |
+| streaming via workflow streams | not in v1 | An answer is recorded whole |
+
+### Where our engine differs from Temporal
+
+A Temporal workflow suspends by awaiting a future, and the event loop just parks. An mz-agents run suspends by **raising** `Suspend`, a `BaseException`. The run ends, and the body runs again from the top once the answer is recorded. The Agents SDK was written for the first model. Three consequences follow.
+
+**1. The SDK must let `Suspend` through.** `Suspend` subclasses `BaseException`, so it gets past the SDK's `except Exception` handlers and its default `failure_error_function`, which would otherwise turn it into a string for the model. Some SDK paths do catch `BaseException`. In 0.26.0, `_record_completed_function_tool_tasks` (`run_internal/tool_execution.py:350`) collects a tool task's exception and re-raises it after draining siblings, which is fine. Every such path must re-raise, and a test suite pinned to the SDK version must assert that a `Suspend` from the model stub, a tool, a guardrail and an MCP call each reaches the body. The integration pins a compatible SDK range, as Temporal's README does.
+
+**2. Parallel tool calls lose their parallelism.** The SDK runs each function tool call as an `asyncio` task (`tool_execution.py:1681`). When one fails, it cancels the siblings that are still pending (`_drain_pending_tasks_for_sibling_category_failure`). The first tool to raise `Suspend` cancels the others before they record their requests, so *k* parallel reads cost *k* passes. The fix belongs in the model stub, not the tools:
+
+- When `get_response` returns a `ModelResponse` with function calls, it first looks up every read among them with `ctx.all`, and raises `Suspend` only after all of them are recorded.
+- By the time the SDK dispatches the tools, their answers exist and no tool suspends.
+- Writes aren't prefetched. They wait at the gate, and approvals are per call.
+
+Temporal doesn't need this, because its activities are scheduled before anything awaits.
+
+**3. Each pass replays the whole run.** Temporal replays from an event history. Our body re-executes `Runner.run` from the top on every pass, re-serializing every earlier model input to compute its memo key. A run with *n* turns costs O(n²) serialization per pass, plus the storage growth in [Fit](#fit). Temporal pays the same payload size per model activity, but not the re-hashing. History by reference ([Later](#later)) fixes both.
+
+### What `MzRunner` refuses
+
+| Input | Reason |
+|---|---|
+| everything Temporal refuses | the same reasons |
+| `conversation_id` (Responses API server-side conversations) | The conversation lives on OpenAI's side and advances on every call. A model answer recorded and then asked again after a lost response would append twice, and the memo key can't see the server's state. `previous_response_id` is allowed: it names a fixed response. |
+| `HostedMCPTool` with `require_approval="never"` on a server that isn't read-only | Its calls happen inside the model answer and never pass the gate ([MCP inside the model call](#not-covered-mcp-inside-the-model-call)). Allowed for reads, with a warning. |
+| a plain `@function_tool` that awaits I/O | It would run on every pass. Wrap it with `tool_as_tool` or `action_as_tool`. Detected only at runtime, by a guard that patches `socket` and `httpx` while a body runs, so this is a lint, not a guarantee. |
+| `Runner.run` at body level | Use a step, so the agent's answer seals. Allowed with a warning for agents with no writes, whose answer may legitimately track the data. |
+| `Runner.run_streamed` | not in v1 |
+
+### Why this is worth doing
+
+On Temporal, the integration makes OpenAI agents durable: crashes resume, and model calls aren't repeated. On mz-agents the integration also gets the two things Temporal leaves to the user:
+
+- **Writes through the gate.** `action_as_tool` gives an agent's side effects business keys, settle windows, budgets, approvals and an unknown state that is never re-sent. On Temporal, an activity tool is at-least-once, and dedupe is the author's job.
+- **Reaction to data.** An agent run in a step stays live until it returns. A chargeback that opens mid-run re-runs it, and any approval it was waiting on leaves the queue. On Temporal, that takes a signal handler the agent author writes.
+
+The price is the pass cost in [Fit](#fit). It is the same trade the rest of this document makes.
+
 ## v1 scope
 
 0. `mcp.wrap(url)` and `ctx.mcp.agent(...)`, with the inferred defaults, a lockfile written by `mz-agents dev`, and auth discovered from the 401.
@@ -561,6 +680,7 @@ The four reviews ran independently against revision 1. Findings that more than o
 
 ## Open questions
 
+0. Should the OpenAI Agents integration ship before or after MCP wrapping? It reuses everything here (the model `@tool`, gated writes, `mcp.wrap`), so after is cheaper. But it is the more recognizable entry point, and it is what Temporal users will compare against. It depends on `set_default_agent_runner`, which the SDK marks experimental. Temporal accepts that risk too.
 0. Drop-in sessions key on call ordinal. Is detecting a shifted ordinal (the `NondeterministicMcpCall` check, which compares the recorded tool name and args at each ordinal) enough? The alternative is to make `ctx.mcp.session` usable only from code that also routes its model through `ctx.mcp.model`.
 0. Is binding by argument-name match too clever? It is what makes `wrap` safe to use with `writes="commit"`, but a server whose `owner` means something else than the case's `owner` gets a silently wrong argument. The alternative is to bind only names the developer lists, which costs one line per server.
 1. Where do model and MCP tool calls run? On the existing `EndpointClient` with per-tool timeouts, or on a separate client with `eager_calls=0`, so that 16 agent cases can't starve other workflows' invocations?
