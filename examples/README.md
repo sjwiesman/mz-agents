@@ -243,6 +243,29 @@ closes when the check passes. No model is involved.
   `undo=`, driven entirely by a cases view.
 - A check that fails again after passing opens a new ticket.
 
+## payables
+
+An accounts payable clerk built with the OpenAI Agents SDK (`Agent`,
+`Runner`, `@function_tool`, a handoff and `needs_approval`) runs in the body
+through `mz_agents.integrations.openai_agents`. It pays, holds or escalates
+each open invoice. Install the extra with `uv sync --extra openai-agents`.
+
+### What it shows
+
+- Every model turn as a recorded tool call (`model_tool`): a re-run replays
+  the agent and asks the model only from the first turn whose transcript
+  changed.
+- Function tools that read views (`ctx.read`), call a recorded outside
+  service (`ctx.tool`), or declare effects (`ctx.maintain`, `ctx.commit`), and
+  return that a declared effect is requested, not done.
+- A receipt posted under a held invoice: the model is asked again from the
+  turn that read it, the hold is released by `undo=`, and the vendor email
+  stays sent once.
+- A tool with `needs_approval` asked as `ctx.approval`: approving re-runs the
+  body, which asks the model nothing it already answered.
+- A handoff to a fraud desk, taken back when treasury verifies the vendor's
+  bank details.
+
 ## Testing without the engine
 
 `run_step` and `check_stable` (from `mz_agents.testing`) run workflow code in

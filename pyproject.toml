@@ -14,6 +14,9 @@ dependencies = [
 [project.optional-dependencies]
 # Spans named invoke, admit, act and seal, sent to the tracer provider the application configures.
 otel = ["opentelemetry-api>=1.27"]
+openai-agents = [
+    "openai-agents>=0.26",
+]
 
 [project.scripts]
 mz-agents = "mz_agents.cli:main"
@@ -21,6 +24,7 @@ mz-agents = "mz_agents.cli:main"
 [dependency-groups]
 dev = [
     "hypothesis>=6.100",
+    "openai-agents>=0.26",
     "opentelemetry-sdk>=1.27",
     "pytest>=8",
 ]
