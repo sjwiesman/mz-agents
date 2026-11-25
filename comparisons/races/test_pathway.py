@@ -25,8 +25,13 @@ pw = pytest.importorskip("pathway")
 
 from comparisons.common import services  # noqa: E402
 from comparisons.common.services import Order, PaymentState, Remedy, Ticket  # noqa: E402
-from comparisons.pathway import app, s2c_chargeback as s2c, s3c_delivery as s3c, s9_recall_hold as s9  # noqa: E402
-from comparisons.pathway import s10_gold_perk as s10  # noqa: E402
+from comparisons.pathway import (  # noqa: E402
+    app,
+    s2c_chargeback as s2c,
+    s3c_delivery as s3c,
+    s9_recall_hold as s9,
+    s10_gold_perk as s10,
+)
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 NOW = [T0]
@@ -251,8 +256,11 @@ def reversals(t: Ticket) -> list[int]:
 
 
 def mails(t: Ticket) -> list[str]:
-    return [body.split(" ")[0] if not body.startswith("A charge") else "Chargeback" for c, body in MAILS
-            if c == t.customer_id]
+    return [
+        body.split(" ")[0] if not body.startswith("A charge") else "Chargeback"
+        for c, body in MAILS
+        if c == t.customer_id
+    ]
 
 
 def test_i1_open_before_the_decision() -> None:
@@ -390,8 +398,9 @@ def test_f1_f2_f5_f7_join_leave_and_return() -> None:
 
 
 def test_f3_leaves_in_the_batch_that_recalls() -> None:
-    FEEDS["recalled_orders"].batch(("put", {"order_id": "f3", "customer_id": "k"}),
-                                   ("drop", {"order_id": "f3", "customer_id": "k"}))
+    FEEDS["recalled_orders"].batch(
+        ("put", {"order_id": "f3", "customer_id": "k"}), ("drop", {"order_id": "f3", "customer_id": "k"})
+    )
     recall("f3-marker")
     until(lambda: calls("f3-marker") == ["hold"])
     settle()
@@ -401,7 +410,7 @@ def test_f3_leaves_in_the_batch_that_recalls() -> None:
 def test_f3_leaves_before_the_hold_is_sent() -> None:
     recall("f3b")
     lift("f3b")
-    until(lambda: calls("f3b") == ["hold", "release"], seconds=5) if calls("f3b") else settle(2)
+    settle(2)
     print("f3b", calls("f3b"))
     assert calls("f3b") in ([], ["hold", "release"])
 
@@ -415,8 +424,9 @@ def test_f4_leaves_during_the_hold_call() -> None:
 def test_f6_deleted_and_inserted_in_one_batch() -> None:
     recall("f6")
     until(lambda: calls("f6") == ["hold"])
-    FEEDS["recalled_orders"].batch(("drop", {"order_id": "f6", "customer_id": "k"}),
-                                   ("put", {"order_id": "f6", "customer_id": "k"}))
+    FEEDS["recalled_orders"].batch(
+        ("drop", {"order_id": "f6", "customer_id": "k"}), ("put", {"order_id": "f6", "customer_id": "k"})
+    )
     settle(2)
     assert calls("f6") == ["hold"]
 
@@ -475,12 +485,13 @@ START: dict[str, int] = {}
 
 def reship(n: str) -> None:
     START[n] = len(MAILS)
-    FEEDS["reships"].q.put({"ticket_id": f"r-{n}", "order_id": f"o-{n}", "customer_id": f"c-{n}",
-                            "requested_at": NOW[0]})
+    FEEDS["reships"].q.put(
+        {"ticket_id": f"r-{n}", "order_id": f"o-{n}", "customer_id": f"c-{n}", "requested_at": NOW[0]}
+    )
 
 
 def followups(n: str) -> list[str]:
-    return [s for c, s in MAILS[START[n]:] if c == f"c-{n}"]
+    return [s for c, s in MAILS[START[n] :] if c == f"c-{n}"]
 
 
 def status(n: str, *values: str) -> None:

@@ -72,7 +72,7 @@ ignore = [
 combine-as-imports = true
 known-first-party = ["mz_agents", "comparisons", "examples", "scripts", "tests"]
 # comparisons/{temporal,restate,dbos} share a name with the SDK each one imports.
-known-third-party = ["dbos", "restate", "temporalio"]
+known-third-party = ["dbos", "pathway", "restate", "temporalio"]
 
 [tool.ruff.lint.per-file-ignores]
 # __all__ is grouped by purpose under comments, not sorted.

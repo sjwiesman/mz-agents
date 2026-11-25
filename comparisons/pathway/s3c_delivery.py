@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pathway as pw
+
 from comparisons.common.services import carrier, mail
 from comparisons.pathway.app import Ledger, Sources, once
 

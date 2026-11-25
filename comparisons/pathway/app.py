@@ -35,6 +35,7 @@ from datetime import timedelta
 from typing import Any
 
 import pathway as pw
+
 from comparisons.common.services import PermanentFailure
 
 log = logging.getLogger("comparisons.pathway")
