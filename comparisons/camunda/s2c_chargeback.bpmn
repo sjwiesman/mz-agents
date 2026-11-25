@@ -1,0 +1,236 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S2c. S2 with change data capture allowed. Hand-written without BPMNDI, as s1_refund.bpmn.
+     The flag reaches the process as the variable chargeback_open, set by the Kafka-fed event subprocess at the bottom.
+     Conditional events react to the variable: an interrupting boundary withdraws the approval, a conditional catch
+     ends the hold, and another starts the reversal after the refund. Only the feed differs from s2_chargeback.bpmn. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="s2c_defs" targetNamespace="comparisons.camunda">
+  <bpmn:message id="payment_state_changed" name="payment_state_changed">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=ticket.order_id"/></bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:error id="chargeback_error" name="Chargeback open" errorCode="CHARGEBACK_OPEN"/>
+  <bpmn:process id="s2c_chargeback" name="Refund that reacts to a chargeback, by change data capture" isExecutable="true">
+    <bpmn:startEvent id="start" name="Ticket received"/>
+    <bpmn:sequenceFlow id="f_start" sourceRef="start" targetRef="load"/>
+    <bpmn:serviceTask id="load" name="Load order and payment">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="load-order" retries="5"/>
+        <zeebe:ioMapping>
+          <zeebe:output source="=order" target="order"/>
+          <zeebe:output source="=payment" target="payment"/>
+          <zeebe:output source="=payment.open_chargeback" target="chargeback_open"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_load" sourceRef="load" targetRef="open_at_start"/>
+    <bpmn:exclusiveGateway id="open_at_start" name="Chargeback open?" default="f_go"/>
+    <bpmn:sequenceFlow id="f_open_at_start" sourceRef="open_at_start" targetRef="hold">
+      <bpmn:conditionExpression>=chargeback_open = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_go" sourceRef="open_at_start" targetRef="decide"/>
+    <bpmn:serviceTask id="decide" name="Ask the model for a remedy">
+      <bpmn:extensionElements><zeebe:taskDefinition type="decide-remedy" retries="3"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_decide" sourceRef="decide" targetRef="is_refund"/>
+    <bpmn:exclusiveGateway id="is_refund" name="Refund?" default="f_reply"/>
+    <bpmn:sequenceFlow id="f_refund" sourceRef="is_refund" targetRef="limit">
+      <bpmn:conditionExpression>=remedy.kind = "refund"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_reply" sourceRef="is_refund" targetRef="mail_reply"/>
+    <bpmn:serviceTask id="limit" name="Load auto-approve limit">
+      <bpmn:extensionElements><zeebe:taskDefinition type="load-auto-limit" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_limit" sourceRef="limit" targetRef="to_approval"/>
+    <bpmn:exclusiveGateway id="to_approval"/>
+    <bpmn:sequenceFlow id="f_to_approval" sourceRef="to_approval" targetRef="approval"/>
+    <!-- The approval is a subprocess so that one interrupting boundary withdraws whatever is pending in it. -->
+    <bpmn:subProcess id="approval" name="Approval">
+      <bpmn:startEvent id="approval_start"/>
+      <bpmn:sequenceFlow id="f_approval_start" sourceRef="approval_start" targetRef="needs_approval"/>
+      <bpmn:exclusiveGateway id="needs_approval" name="Needs a person?" default="f_no_approval"/>
+      <bpmn:sequenceFlow id="f_ask" sourceRef="needs_approval" targetRef="approve">
+        <bpmn:conditionExpression>=remedy.amount_cents &gt; auto_limit_cents and not(approved = true)</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="f_no_approval" sourceRef="needs_approval" targetRef="approval_end"/>
+      <bpmn:userTask id="approve" name="Approve refund">
+        <bpmn:extensionElements>
+          <zeebe:userTask/>
+          <zeebe:assignmentDefinition candidateGroups="refund-reviewers"/>
+          <zeebe:taskSchedule dueDate='=now() + duration("PT4H")'/>
+        </bpmn:extensionElements>
+      </bpmn:userTask>
+      <bpmn:boundaryEvent id="deadline" name="4 hours" attachedToRef="approve">
+        <bpmn:timerEventDefinition id="deadline_def"><bpmn:timeDuration>PT4H</bpmn:timeDuration></bpmn:timerEventDefinition>
+      </bpmn:boundaryEvent>
+      <bpmn:sequenceFlow id="f_answered" sourceRef="approve" targetRef="approval_end"/>
+      <bpmn:sequenceFlow id="f_timeout" sourceRef="deadline" targetRef="approval_end"/>
+      <bpmn:endEvent id="approval_end"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="opened_during_approval" name="Chargeback opened" attachedToRef="approval">
+      <bpmn:conditionalEventDefinition id="opened_during_approval_def">
+        <bpmn:condition xsi:type="bpmn:tFormalExpression">=chargeback_open = true</bpmn:condition>
+      </bpmn:conditionalEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f_opened_during_approval" sourceRef="opened_during_approval" targetRef="hold"/>
+    <bpmn:sequenceFlow id="f_approval" sourceRef="approval" targetRef="approved"/>
+    <bpmn:exclusiveGateway id="approved" name="Refund now?" default="f_declined"/>
+    <bpmn:sequenceFlow id="f_approved" sourceRef="approved" targetRef="refund">
+      <bpmn:conditionExpression>=approved = true or remedy.amount_cents &lt;= auto_limit_cents</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_declined" sourceRef="approved" targetRef="mail_declined"/>
+    <!-- Outside the approval subprocess on purpose: an interrupting boundary on a running refund job would cancel the
+         job but not the provider call, and the refund would be issued with the process believing it was not. -->
+    <bpmn:serviceTask id="refund" name="Issue refund unless a chargeback is open">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="refund-unless-chargeback" retries="5"/>
+        <zeebe:ioMapping><zeebe:input source='="refund:" + ticket.ticket_id' target="refund_key"/></zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:boundaryEvent id="open_at_refund" name="Chargeback open" attachedToRef="refund">
+      <bpmn:errorEventDefinition id="open_at_refund_def" errorRef="chargeback_error"/>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f_open_at_refund" sourceRef="open_at_refund" targetRef="hold"/>
+    <bpmn:sequenceFlow id="f_refunded" sourceRef="refund" targetRef="mail_refunded"/>
+    <bpmn:serviceTask id="mail_refunded" name="Email: refunded">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="Your refund for order " + ticket.order_id' target="subject"/>
+          <zeebe:input source='="We refunded " + string(remedy.amount_cents / 100) + "."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_mail_refunded" sourceRef="mail_refunded" targetRef="watch"/>
+    <!-- After the refund: a chargeback in the next 60 days reverses it. The catch is evaluated when it is entered,
+         so a chargeback that opened during the refund call is seen here. -->
+    <bpmn:subProcess id="watch" name="Watch for a chargeback">
+      <bpmn:startEvent id="watch_start"/>
+      <bpmn:sequenceFlow id="f_watch_start" sourceRef="watch_start" targetRef="opened_after_refund"/>
+      <bpmn:intermediateCatchEvent id="opened_after_refund" name="Chargeback opened">
+        <bpmn:conditionalEventDefinition id="opened_after_refund_def">
+          <bpmn:condition xsi:type="bpmn:tFormalExpression">=chargeback_open = true</bpmn:condition>
+        </bpmn:conditionalEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:sequenceFlow id="f_opened_after_refund" sourceRef="opened_after_refund" targetRef="watch_end"/>
+      <bpmn:endEvent id="watch_end"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="watch_window" name="60 days" attachedToRef="watch">
+      <bpmn:timerEventDefinition id="watch_window_def"><bpmn:timeDuration>P60D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f_watch_window" sourceRef="watch_window" targetRef="end"/>
+    <bpmn:sequenceFlow id="f_watch" sourceRef="watch" targetRef="reverse"/>
+    <bpmn:serviceTask id="reverse" name="Reverse refund">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="reverse-refund" retries="5"/>
+        <zeebe:ioMapping><zeebe:input source='="reverse:" + ticket.ticket_id' target="reverse_key"/></zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_reverse" sourceRef="reverse" targetRef="mail_reversed"/>
+    <bpmn:serviceTask id="mail_reversed" name="Email: reversed">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="About order " + ticket.order_id' target="subject"/>
+          <zeebe:input source='="A chargeback was opened, so we reversed our refund."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_mail_reversed" sourceRef="mail_reversed" targetRef="end"/>
+    <!-- Hold while a chargeback is open: notify once, wait for it to clear (at most 7 days), then carry on. -->
+    <bpmn:exclusiveGateway id="hold" name="Notified?" default="f_notify"/>
+    <bpmn:sequenceFlow id="f_notified" sourceRef="hold" targetRef="held">
+      <bpmn:conditionExpression>=notified_chargeback = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_notify" sourceRef="hold" targetRef="mail_chargeback"/>
+    <bpmn:serviceTask id="mail_chargeback" name="Email: chargeback in progress">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="About order " + ticket.order_id' target="subject"/>
+          <zeebe:input source='="A chargeback is in progress, so we cannot refund this order right now."' target="body"/>
+          <zeebe:output source="=true" target="notified_chargeback"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_mail_chargeback" sourceRef="mail_chargeback" targetRef="held"/>
+    <bpmn:subProcess id="held" name="Held for chargeback">
+      <bpmn:startEvent id="held_start"/>
+      <bpmn:sequenceFlow id="f_held_start" sourceRef="held_start" targetRef="cleared"/>
+      <bpmn:intermediateCatchEvent id="cleared" name="Chargeback cleared">
+        <bpmn:conditionalEventDefinition id="cleared_def">
+          <bpmn:condition xsi:type="bpmn:tFormalExpression">=chargeback_open = false</bpmn:condition>
+        </bpmn:conditionalEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:sequenceFlow id="f_cleared" sourceRef="cleared" targetRef="held_end"/>
+      <bpmn:endEvent id="held_end"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="hold_limit" name="7 days" attachedToRef="held">
+      <bpmn:timerEventDefinition id="hold_limit_def"><bpmn:timeDuration>P7D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f_hold_limit" sourceRef="hold_limit" targetRef="end"/>
+    <bpmn:sequenceFlow id="f_held" sourceRef="held" targetRef="resume"/>
+    <bpmn:exclusiveGateway id="resume" name="Decided yet?" default="f_resume_approval"/>
+    <bpmn:sequenceFlow id="f_resume_decide" sourceRef="resume" targetRef="decide">
+      <bpmn:conditionExpression>=remedy = null</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_resume_approval" sourceRef="resume" targetRef="to_approval"/>
+    <bpmn:serviceTask id="mail_declined" name="Email: declined">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="About order " + ticket.order_id' target="subject"/>
+          <zeebe:input source='="We could not approve a refund for this order."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_mail_declined" sourceRef="mail_declined" targetRef="end"/>
+    <bpmn:serviceTask id="mail_reply" name="Email: reply">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="About order " + ticket.order_id' target="subject"/>
+          <zeebe:input source='="Thanks for reaching out. Here is what we found."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_mail_reply" sourceRef="mail_reply" targetRef="end"/>
+    <bpmn:endEvent id="end" name="Done"/>
+    <!-- FEED START: the route by which payment_state.open_chargeback becomes the variable chargeback_open. -->
+    <!-- Change data capture: Debezium writes each change of payment_state to Kafka, and the Kafka inbound connector
+         (element template io.camunda.connectors.inbound.KafkaMessageStart.v1, which a Modeler user picks from a list)
+         consumes the topic and correlates each change to the cases of that order. No Python routing code.
+         Missing guarantee: a message is correlated once per BPMN process ID, so with two open tickets on one order only
+         one of them hears the change (https://docs.camunda.io/docs/components/concepts/messages/#message-cardinality).
+         TTL 0: the subscription opens when the case starts, before `load` reads the flag, so nothing needs buffering,
+         and an old change of the order cannot leak into a new case. -->
+    <bpmn:subProcess id="feed" name="Payment state changed" triggeredByEvent="true">
+      <bpmn:startEvent id="feed_start" name="Payment state changed" isInterrupting="false" zeebe:modelerTemplate="io.camunda.connectors.inbound.KafkaMessageStart.v1" zeebe:modelerTemplateVersion="8">
+        <bpmn:extensionElements>
+          <zeebe:properties>
+            <zeebe:property name="inbound.type" value="io.camunda:connector-kafka-inbound:1"/>
+            <zeebe:property name="authenticationType" value="credentials"/>
+            <zeebe:property name="topic.bootstrapServers" value="{{secrets.KAFKA_BOOTSTRAP}}"/>
+            <zeebe:property name="topic.topicName" value="pg.public.payment_state"/>
+            <zeebe:property name="groupId" value="camunda-s2c-payment-state"/>
+            <zeebe:property name="autoOffsetReset" value="latest"/>
+            <zeebe:property name="schemaStrategy.type" value="noSchema"/>
+            <zeebe:property name="activationCondition" value="=value.payload.after != null"/>
+            <zeebe:property name="consumeUnmatchedEvents" value="true"/>
+            <zeebe:property name="correlationRequired" value="required"/>
+            <zeebe:property name="correlationKeyExpression" value="=value.payload.after.order_id"/>
+            <zeebe:property name="messageTtl" value="PT0S"/>
+            <zeebe:property name="deduplicationModeManualFlag" value="false"/>
+            <zeebe:property name="resultExpression" value="={chargeback_open: value.payload.after.open_chargeback}"/>
+          </zeebe:properties>
+        </bpmn:extensionElements>
+        <bpmn:messageEventDefinition id="feed_start_def" messageRef="payment_state_changed"/>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="f_feed_start" sourceRef="feed_start" targetRef="feed_end"/>
+      <bpmn:endEvent id="feed_end"/>
+    </bpmn:subProcess>
+  </bpmn:process>
+</bpmn:definitions>

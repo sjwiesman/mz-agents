@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S5. An agent loop with tools, one long-lived instance per conversation. Hand-written without BPMNDI.
+     A user message published with the conversation as correlation key starts the instance; while it is active the
+     start event takes no other message with that key, so later messages go to the catch event at the bottom of the
+     loop. A message that arrives while the instance is busy waits in the message buffer (TTL one day) and the catch
+     takes it, first published first, when it opens. Zeebe keeps only the current state, so the loop never needs a
+     continue-as-new; the history variable itself is the state that grows. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" id="s5_defs" targetNamespace="comparisons.camunda">
+  <bpmn:message id="first_message" name="user_message"/>
+  <bpmn:message id="next_message" name="user_message">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=conversation_id"/></bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:process id="s5_conversation" name="Chat assistant" isExecutable="true">
+    <bpmn:startEvent id="start" name="User message">
+      <bpmn:messageEventDefinition id="start_def" messageRef="first_message"/>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f_start" sourceRef="start" targetRef="add_user"/>
+    <bpmn:scriptTask id="add_user" name="Append the user message">
+      <bpmn:extensionElements>
+        <zeebe:script expression='=append(if history = null then [] else history, {role: "user", content: text})' resultVariable="with_user"/>
+        <zeebe:ioMapping>
+          <zeebe:output source="=with_user" target="history"/>
+          <zeebe:output source="=0" target="turns"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:scriptTask>
+    <bpmn:sequenceFlow id="f_add_user" sourceRef="add_user" targetRef="next_turn"/>
+    <bpmn:exclusiveGateway id="next_turn"/>
+    <bpmn:sequenceFlow id="f_next_turn" sourceRef="next_turn" targetRef="chat"/>
+    <bpmn:serviceTask id="chat" name="Ask the model">
+      <bpmn:extensionElements><zeebe:taskDefinition type="chat" retries="3"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_chat" sourceRef="chat" targetRef="wants_tool"/>
+    <bpmn:exclusiveGateway id="wants_tool" name="Tool call?" default="f_answer"/>
+    <bpmn:sequenceFlow id="f_tool" sourceRef="wants_tool" targetRef="run_tool">
+      <bpmn:conditionExpression>=turn.answer = null and turns &lt; 7</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_answer" sourceRef="wants_tool" targetRef="compose"/>
+    <bpmn:serviceTask id="run_tool" name="Run the tool">
+      <bpmn:extensionElements><zeebe:taskDefinition type="run-tool" retries="3"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_run_tool" sourceRef="run_tool" targetRef="next_turn"/>
+    <bpmn:scriptTask id="compose" name="Choose the reply">
+      <bpmn:extensionElements>
+        <zeebe:script expression='=if turn.answer != null then turn.answer else "Sorry, I could not work that out. A person will follow up."' resultVariable="reply"/>
+      </bpmn:extensionElements>
+    </bpmn:scriptTask>
+    <bpmn:sequenceFlow id="f_compose" sourceRef="compose" targetRef="mail_reply"/>
+    <bpmn:serviceTask id="mail_reply" name="Email the reply">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=customer_id" target="to"/>
+          <zeebe:input source='="Re: your question"' target="subject"/>
+          <zeebe:input source="=reply" target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_mail_reply" sourceRef="mail_reply" targetRef="add_reply"/>
+    <bpmn:scriptTask id="add_reply" name="Append the reply">
+      <bpmn:extensionElements>
+        <zeebe:script expression='=append(history, {role: "assistant", content: reply})' resultVariable="history"/>
+      </bpmn:extensionElements>
+    </bpmn:scriptTask>
+    <bpmn:sequenceFlow id="f_add_reply" sourceRef="add_reply" targetRef="await_next"/>
+    <bpmn:eventBasedGateway id="await_next"><bpmn:outgoing>f_await_message</bpmn:outgoing><bpmn:outgoing>f_await_idle</bpmn:outgoing></bpmn:eventBasedGateway>
+    <bpmn:sequenceFlow id="f_await_message" sourceRef="await_next" targetRef="next_message_event"/>
+    <bpmn:sequenceFlow id="f_await_idle" sourceRef="await_next" targetRef="idle"/>
+    <bpmn:intermediateCatchEvent id="next_message_event" name="User message">
+      <bpmn:messageEventDefinition id="next_message_def" messageRef="next_message"/>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="f_next_message" sourceRef="next_message_event" targetRef="add_user"/>
+    <bpmn:intermediateCatchEvent id="idle" name="7 days idle">
+      <bpmn:timerEventDefinition id="idle_def"><bpmn:timeDuration>P7D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="f_idle" sourceRef="idle" targetRef="end"/>
+    <bpmn:endEvent id="end"/>
+  </bpmn:process>
+</bpmn:definitions>

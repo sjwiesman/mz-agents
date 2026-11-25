@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S3. Reship, then wait for delivery or apologize after 7 days. Hand-written without BPMNDI, as s1_refund.bpmn.
+     The carrier integration cannot call Zeebe, so the wait is a poll modelled in BPMN: read, then a 15-minute timer,
+     inside a subprocess whose 7-day timer boundary is the deadline. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" id="s3_defs" targetNamespace="comparisons.camunda">
+  <bpmn:process id="s3_delivery_wait" name="Reship and follow up" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:sequenceFlow id="f_start" sourceRef="start" targetRef="reship"/>
+    <bpmn:serviceTask id="reship" name="Reship">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="reship" retries="5"/>
+        <zeebe:ioMapping><zeebe:input source='="reship:" + ticket_id' target="reship_key"/></zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_reship" sourceRef="reship" targetRef="await"/>
+    <bpmn:subProcess id="await" name="Wait for delivery">
+      <bpmn:startEvent id="await_start"/>
+      <bpmn:sequenceFlow id="f_await_start" sourceRef="await_start" targetRef="poll"/>
+      <bpmn:exclusiveGateway id="poll"/>
+      <bpmn:sequenceFlow id="f_poll" sourceRef="poll" targetRef="check"/>
+      <bpmn:serviceTask id="check" name="Read shipment status">
+        <bpmn:extensionElements><zeebe:taskDefinition type="check-delivered" retries="3"/></bpmn:extensionElements>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="f_check" sourceRef="check" targetRef="is_delivered"/>
+      <bpmn:exclusiveGateway id="is_delivered" name="Delivered?" default="f_not_yet"/>
+      <bpmn:sequenceFlow id="f_delivered" sourceRef="is_delivered" targetRef="await_end">
+        <bpmn:conditionExpression>=delivered = true</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="f_not_yet" sourceRef="is_delivered" targetRef="interval"/>
+      <bpmn:intermediateCatchEvent id="interval" name="15 minutes">
+        <bpmn:timerEventDefinition id="interval_def"><bpmn:timeDuration>PT15M</bpmn:timeDuration></bpmn:timerEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:sequenceFlow id="f_interval" sourceRef="interval" targetRef="poll"/>
+      <bpmn:endEvent id="await_end"/>
+    </bpmn:subProcess>
+    <bpmn:boundaryEvent id="deadline" name="7 days" attachedToRef="await">
+      <bpmn:timerEventDefinition id="deadline_def"><bpmn:timeDuration>P7D</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f_await" sourceRef="await" targetRef="mail_survey"/>
+    <bpmn:sequenceFlow id="f_deadline" sourceRef="deadline" targetRef="mail_apology"/>
+    <bpmn:serviceTask id="mail_survey" name="Email: survey">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=customer_id" target="to"/>
+          <zeebe:input source='="How did we do?"' target="subject"/>
+          <zeebe:input source='="Your replacement (" + tracking_no + ") arrived. Tell us how it went."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="mail_apology" name="Email: apology">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=customer_id" target="to"/>
+          <zeebe:input source='="Sorry for the delay"' target="subject"/>
+          <zeebe:input source='="Your replacement (" + tracking_no + ") is late. We are on it."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_survey" sourceRef="mail_survey" targetRef="end"/>
+    <bpmn:sequenceFlow id="f_apology" sourceRef="mail_apology" targetRef="end"/>
+    <bpmn:endEvent id="end"/>
+  </bpmn:process>
+</bpmn:definitions>

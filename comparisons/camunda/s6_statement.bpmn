@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S6. Paginated accumulation. Hand-written without BPMNDI. One job per page; the job returns the next cursor and the
+     running totals, so a crash on page 150 resumes with page 150's job and pages 1 to 149 are not fetched again. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" id="s6_defs" targetNamespace="comparisons.camunda">
+  <bpmn:process id="s6_statement" name="Monthly statement" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:sequenceFlow id="f_start" sourceRef="start" targetRef="next_page"/>
+    <bpmn:exclusiveGateway id="next_page"/>
+    <bpmn:sequenceFlow id="f_next_page" sourceRef="next_page" targetRef="fetch"/>
+    <bpmn:serviceTask id="fetch" name="Fetch a page and add it up">
+      <bpmn:extensionElements><zeebe:taskDefinition type="fetch-invoice-page" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_fetch" sourceRef="fetch" targetRef="more"/>
+    <bpmn:exclusiveGateway id="more" name="More pages?" default="f_done"/>
+    <bpmn:sequenceFlow id="f_more" sourceRef="more" targetRef="next_page">
+      <bpmn:conditionExpression>=cursor != null</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_done" sourceRef="more" targetRef="mail_statement"/>
+    <bpmn:serviceTask id="mail_statement" name="Email the statement">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=customer_id" target="to"/>
+          <zeebe:input source='="Your statement for " + month' target="subject"/>
+          <zeebe:input source='=string join(for c in get entries(totals) return c.key + ": " + string(c.value / 100), ", ")' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_mail" sourceRef="mail_statement" targetRef="end"/>
+    <bpmn:endEvent id="end"/>
+  </bpmn:process>
+</bpmn:definitions>

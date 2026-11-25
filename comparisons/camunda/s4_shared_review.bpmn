@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S4. Shared fraud review per customer, and one refund per (order, amount). Hand-written without BPMNDI.
+     Two processes. A ticket asks for a review by publishing `fraud_review_requested` with the customer as correlation
+     key. The review process starts on that message; while an instance started by a message with that key is active,
+     the start event does not take another one (https://docs.camunda.io/docs/components/concepts/messages/), and the
+     request goes to the running review's event subprocess instead. Each requester gets the verdict as its own message,
+     keyed by its ticket, because a message is correlated once per BPMN process ID and a verdict keyed by customer would
+     reach only one ticket. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="s4_defs" targetNamespace="comparisons.camunda">
+  <bpmn:message id="review_requested" name="fraud_review_requested"/>
+  <bpmn:message id="review_requested_again" name="fraud_review_requested">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=customer_id"/></bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="verdict_for_ticket" name="fraud_verdict">
+    <bpmn:extensionElements><zeebe:subscription correlationKey="=ticket.ticket_id"/></bpmn:extensionElements>
+  </bpmn:message>
+
+  <bpmn:process id="s4_ticket" name="Refund with a shared fraud review" isExecutable="true">
+    <bpmn:startEvent id="start" name="Ticket received"/>
+    <bpmn:sequenceFlow id="f_start" sourceRef="start" targetRef="load"/>
+    <bpmn:serviceTask id="load" name="Load order and payment">
+      <bpmn:extensionElements><zeebe:taskDefinition type="load-order" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_load" sourceRef="load" targetRef="decide"/>
+    <bpmn:serviceTask id="decide" name="Ask the model for a remedy">
+      <bpmn:extensionElements><zeebe:taskDefinition type="decide-remedy" retries="3"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_decide" sourceRef="decide" targetRef="is_refund"/>
+    <bpmn:exclusiveGateway id="is_refund" name="Refund?" default="f_reply"/>
+    <bpmn:sequenceFlow id="f_refund" sourceRef="is_refund" targetRef="needs_review">
+      <bpmn:conditionExpression>=remedy.kind = "refund"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_reply" sourceRef="is_refund" targetRef="mail_reply"/>
+    <bpmn:exclusiveGateway id="needs_review" name="Over $200?" default="f_no_review"/>
+    <bpmn:sequenceFlow id="f_review" sourceRef="needs_review" targetRef="request_review">
+      <bpmn:conditionExpression>=remedy.amount_cents &gt; 20000</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_no_review" sourceRef="needs_review" targetRef="limit"/>
+    <bpmn:intermediateThrowEvent id="request_review" name="Request fraud review">
+      <bpmn:extensionElements><zeebe:taskDefinition type="request-fraud-review" retries="5"/></bpmn:extensionElements>
+      <bpmn:messageEventDefinition id="request_review_def"/>
+    </bpmn:intermediateThrowEvent>
+    <bpmn:sequenceFlow id="f_request_review" sourceRef="request_review" targetRef="await_verdict"/>
+    <bpmn:eventBasedGateway id="await_verdict"><bpmn:outgoing>f_await_verdict</bpmn:outgoing><bpmn:outgoing>f_await_timeout</bpmn:outgoing></bpmn:eventBasedGateway>
+    <bpmn:sequenceFlow id="f_await_verdict" sourceRef="await_verdict" targetRef="verdict"/>
+    <bpmn:sequenceFlow id="f_await_timeout" sourceRef="await_verdict" targetRef="verdict_timeout"/>
+    <bpmn:intermediateCatchEvent id="verdict" name="Verdict">
+      <bpmn:messageEventDefinition id="verdict_def" messageRef="verdict_for_ticket"/>
+    </bpmn:intermediateCatchEvent>
+    <!-- No verdict in an hour fails closed. -->
+    <bpmn:intermediateCatchEvent id="verdict_timeout" name="1 hour">
+      <bpmn:timerEventDefinition id="verdict_timeout_def"><bpmn:timeDuration>PT1H</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="f_verdict" sourceRef="verdict" targetRef="is_low"/>
+    <bpmn:sequenceFlow id="f_verdict_timeout" sourceRef="verdict_timeout" targetRef="mail_manual"/>
+    <bpmn:exclusiveGateway id="is_low" name="Low risk?" default="f_high"/>
+    <bpmn:sequenceFlow id="f_low" sourceRef="is_low" targetRef="limit">
+      <bpmn:conditionExpression>=fraud_verdict = "low"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_high" sourceRef="is_low" targetRef="mail_manual"/>
+    <bpmn:serviceTask id="limit" name="Load auto-approve limit">
+      <bpmn:extensionElements><zeebe:taskDefinition type="load-auto-limit" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_limit" sourceRef="limit" targetRef="over_limit"/>
+    <bpmn:exclusiveGateway id="over_limit" name="Over the limit?" default="f_auto"/>
+    <bpmn:sequenceFlow id="f_ask" sourceRef="over_limit" targetRef="approve">
+      <bpmn:conditionExpression>=remedy.amount_cents &gt; auto_limit_cents</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_auto" sourceRef="over_limit" targetRef="refund"/>
+    <bpmn:userTask id="approve" name="Approve refund">
+      <bpmn:extensionElements>
+        <zeebe:userTask/>
+        <zeebe:assignmentDefinition candidateGroups="refund-reviewers"/>
+        <zeebe:taskSchedule dueDate='=now() + duration("PT4H")'/>
+      </bpmn:extensionElements>
+    </bpmn:userTask>
+    <bpmn:boundaryEvent id="deadline" name="4 hours" attachedToRef="approve">
+      <bpmn:timerEventDefinition id="deadline_def"><bpmn:timeDuration>PT4H</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f_answered" sourceRef="approve" targetRef="approved"/>
+    <bpmn:sequenceFlow id="f_timeout" sourceRef="deadline" targetRef="approved"/>
+    <bpmn:exclusiveGateway id="approved" name="Approved?" default="f_declined"/>
+    <bpmn:sequenceFlow id="f_approved" sourceRef="approved" targetRef="refund">
+      <bpmn:conditionExpression>=approved = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_declined" sourceRef="approved" targetRef="mail_declined"/>
+    <!-- Missing guarantee: Zeebe deduplicates no effect across process instances. Two tickets that decide the same refund
+         present the same key to the provider, whose 24-hour idempotency window is the only guard. -->
+    <bpmn:serviceTask id="refund" name="Issue refund">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="issue-refund" retries="5"/>
+        <zeebe:ioMapping>
+          <zeebe:input source='="refund:" + ticket.order_id + ":" + string(remedy.amount_cents)' target="refund_key"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_refunded" sourceRef="refund" targetRef="mail_refunded"/>
+    <bpmn:serviceTask id="mail_refunded" name="Email: refunded">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="Ticket " + ticket.ticket_id' target="subject"/>
+          <zeebe:input source='="We refunded " + string(remedy.amount_cents / 100) + "."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="mail_declined" name="Email: declined">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="Ticket " + ticket.ticket_id' target="subject"/>
+          <zeebe:input source='="We could not approve a refund for this order."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="mail_manual" name="Email: manual review">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="Ticket " + ticket.ticket_id' target="subject"/>
+          <zeebe:input source='="Your request needs a manual review. An agent will contact you."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="mail_reply" name="Email: reply">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="Ticket " + ticket.ticket_id' target="subject"/>
+          <zeebe:input source='="We looked into your order and have replied to your ticket."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_end1" sourceRef="mail_refunded" targetRef="end"/>
+    <bpmn:sequenceFlow id="f_end2" sourceRef="mail_declined" targetRef="end"/>
+    <bpmn:sequenceFlow id="f_end3" sourceRef="mail_manual" targetRef="end"/>
+    <bpmn:sequenceFlow id="f_end4" sourceRef="mail_reply" targetRef="end"/>
+    <bpmn:endEvent id="end"/>
+  </bpmn:process>
+
+  <bpmn:process id="s4_fraud_review" name="Fraud review per customer" isExecutable="true">
+    <bpmn:startEvent id="review_start" name="Review requested">
+      <bpmn:messageEventDefinition id="review_start_def" messageRef="review_requested"/>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f_review_start" sourceRef="review_start" targetRef="review"/>
+    <bpmn:serviceTask id="review" name="Ask the model for a fraud verdict">
+      <bpmn:extensionElements><zeebe:taskDefinition type="fraud-review" retries="3"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_reviewed" sourceRef="review" targetRef="answer_first"/>
+    <bpmn:intermediateThrowEvent id="answer_first" name="Send verdict to the first ticket">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="publish-verdict" retries="5"/>
+        <zeebe:ioMapping><zeebe:input source="=requester" target="to_ticket"/></zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:messageEventDefinition id="answer_first_def"/>
+    </bpmn:intermediateThrowEvent>
+    <bpmn:sequenceFlow id="f_answer_first" sourceRef="answer_first" targetRef="retain"/>
+    <!-- Zeebe knows nothing of "the customer's open tickets". The review stays active for a day so that tickets opened
+         in that time share its verdict; a later ticket starts a fresh review. -->
+    <bpmn:intermediateCatchEvent id="retain" name="24 hours">
+      <bpmn:timerEventDefinition id="retain_def"><bpmn:timeDuration>PT24H</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="f_retain" sourceRef="retain" targetRef="review_end"/>
+    <bpmn:endEvent id="review_end"/>
+    <bpmn:subProcess id="join" name="Another ticket asks" triggeredByEvent="true">
+      <bpmn:startEvent id="join_start" isInterrupting="false">
+        <bpmn:extensionElements>
+          <zeebe:ioMapping><zeebe:output source="=requester" target="joiner"/></zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:messageEventDefinition id="join_start_def" messageRef="review_requested_again"/>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="f_join_start" sourceRef="join_start" targetRef="verdict_known"/>
+      <!-- Entered at once when the verdict is already known, otherwise when the review sets it. -->
+      <bpmn:intermediateCatchEvent id="verdict_known" name="Verdict known">
+        <bpmn:conditionalEventDefinition id="verdict_known_def">
+          <bpmn:condition xsi:type="bpmn:tFormalExpression">=fraud_verdict != null</bpmn:condition>
+        </bpmn:conditionalEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:sequenceFlow id="f_verdict_known" sourceRef="verdict_known" targetRef="answer_joiner"/>
+      <bpmn:intermediateThrowEvent id="answer_joiner" name="Send verdict to this ticket">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="publish-verdict" retries="5"/>
+          <zeebe:ioMapping><zeebe:input source="=joiner" target="to_ticket"/></zeebe:ioMapping>
+        </bpmn:extensionElements>
+        <bpmn:messageEventDefinition id="answer_joiner_def"/>
+      </bpmn:intermediateThrowEvent>
+      <bpmn:sequenceFlow id="f_answer_joiner" sourceRef="answer_joiner" targetRef="join_end"/>
+      <bpmn:endEvent id="join_end"/>
+    </bpmn:subProcess>
+  </bpmn:process>
+</bpmn:definitions>

@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S7. Saga across three bookings. Hand-written without BPMNDI. Each booking has a compensation boundary event and a
+     cancel task as its handler. A booking refused for good throws the BPMN error BOOKING_FAILED, which the error event
+     subprocess catches. A plain compensation throw runs every handler "at once without any specific order"
+     (https://docs.camunda.io/docs/components/modeler/bpmn/compensation-events/), so the subprocess throws three, one
+     per booking, newest first. A throw for a booking that never completed does nothing. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" id="s7_defs" targetNamespace="comparisons.camunda">
+  <bpmn:error id="booking_failed" name="Booking failed" errorCode="BOOKING_FAILED"/>
+  <bpmn:process id="s7_trip" name="Book a trip" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:sequenceFlow id="f_start" sourceRef="start" targetRef="book_flight"/>
+    <bpmn:serviceTask id="book_flight" name="Book flight">
+      <bpmn:extensionElements><zeebe:taskDefinition type="book-flight" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:boundaryEvent id="undo_flight" attachedToRef="book_flight">
+      <bpmn:compensateEventDefinition id="undo_flight_def"/>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="cancel_flight" name="Cancel flight" isForCompensation="true">
+      <bpmn:extensionElements><zeebe:taskDefinition type="cancel-flight" retries="50"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_flight" sourceRef="book_flight" targetRef="book_hotel"/>
+    <bpmn:serviceTask id="book_hotel" name="Book hotel">
+      <bpmn:extensionElements><zeebe:taskDefinition type="book-hotel" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:boundaryEvent id="undo_hotel" attachedToRef="book_hotel">
+      <bpmn:compensateEventDefinition id="undo_hotel_def"/>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="cancel_hotel" name="Cancel hotel" isForCompensation="true">
+      <bpmn:extensionElements><zeebe:taskDefinition type="cancel-hotel" retries="50"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_hotel" sourceRef="book_hotel" targetRef="book_car"/>
+    <bpmn:serviceTask id="book_car" name="Book car">
+      <bpmn:extensionElements><zeebe:taskDefinition type="book-car" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:boundaryEvent id="undo_car" attachedToRef="book_car">
+      <bpmn:compensateEventDefinition id="undo_car_def"/>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="cancel_car" name="Cancel car" isForCompensation="true">
+      <bpmn:extensionElements><zeebe:taskDefinition type="cancel-car" retries="50"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_car" sourceRef="book_car" targetRef="mail_itinerary"/>
+    <bpmn:serviceTask id="mail_itinerary" name="Email: itinerary">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=traveller_id" target="to"/>
+          <zeebe:input source='="Your trip " + trip_id' target="subject"/>
+          <zeebe:input source='="Flight " + flight_ref + ", hotel " + hotel_ref + ", car " + car_ref + "."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_itinerary" sourceRef="mail_itinerary" targetRef="end"/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:subProcess id="unwind" name="A booking failed" triggeredByEvent="true">
+      <bpmn:startEvent id="unwind_start" isInterrupting="true">
+        <bpmn:errorEventDefinition id="unwind_start_def" errorRef="booking_failed"/>
+      </bpmn:startEvent>
+      <bpmn:sequenceFlow id="f_unwind_start" sourceRef="unwind_start" targetRef="compensate_car"/>
+      <bpmn:intermediateThrowEvent id="compensate_car">
+        <bpmn:compensateEventDefinition id="compensate_car_def" activityRef="book_car"/>
+      </bpmn:intermediateThrowEvent>
+      <bpmn:sequenceFlow id="f_compensate_car" sourceRef="compensate_car" targetRef="compensate_hotel"/>
+      <bpmn:intermediateThrowEvent id="compensate_hotel">
+        <bpmn:compensateEventDefinition id="compensate_hotel_def" activityRef="book_hotel"/>
+      </bpmn:intermediateThrowEvent>
+      <bpmn:sequenceFlow id="f_compensate_hotel" sourceRef="compensate_hotel" targetRef="compensate_flight"/>
+      <bpmn:intermediateThrowEvent id="compensate_flight">
+        <bpmn:compensateEventDefinition id="compensate_flight_def" activityRef="book_flight"/>
+      </bpmn:intermediateThrowEvent>
+      <bpmn:sequenceFlow id="f_compensate_flight" sourceRef="compensate_flight" targetRef="mail_failed"/>
+      <bpmn:serviceTask id="mail_failed" name="Email: could not book">
+        <bpmn:extensionElements>
+          <zeebe:taskDefinition type="send-email" retries="3"/>
+          <zeebe:ioMapping>
+            <zeebe:input source="=traveller_id" target="to"/>
+            <zeebe:input source='="Your trip " + trip_id' target="subject"/>
+            <zeebe:input source='="We could not book your trip. Nothing was charged."' target="body"/>
+          </zeebe:ioMapping>
+        </bpmn:extensionElements>
+      </bpmn:serviceTask>
+      <bpmn:sequenceFlow id="f_mail_failed" sourceRef="mail_failed" targetRef="unwind_end"/>
+      <bpmn:endEvent id="unwind_end"/>
+    </bpmn:subProcess>
+    <bpmn:association id="a_flight" associationDirection="One" sourceRef="undo_flight" targetRef="cancel_flight"/>
+    <bpmn:association id="a_hotel" associationDirection="One" sourceRef="undo_hotel" targetRef="cancel_hotel"/>
+    <bpmn:association id="a_car" associationDirection="One" sourceRef="undo_car" targetRef="cancel_car"/>
+  </bpmn:process>
+</bpmn:definitions>
