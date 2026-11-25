@@ -1,6 +1,6 @@
-# Durable execution, four ways
+# Durable execution, and reacting to data, compared
 
-The same scenarios written in Temporal, Restate, DBOS and mz-agents, and the reactive ones in Inngest, to compare what each makes easy and what each makes hard. Every implementation is in Python and uses the shared service stubs in `common/services.py`, so differences come from the framework, not the business logic.
+The same scenarios written in Temporal, Restate, DBOS, Camunda 8 and mz-agents, and the reactive ones in Inngest, Convex, Pathway and Flink Agents, to compare what each makes easy and what each makes hard. Every implementation uses the shared service stubs in `common/services.py`, so differences come from the framework, not the business logic. Every implementation is in Python except two. Convex functions can only be TypeScript, and Camunda processes are BPMN with Python job workers.
 
 ```
 comparisons/
@@ -10,7 +10,11 @@ comparisons/
   dbos/      ...
   mz_agents/ ...
   inngest/   s2c, s3c only
-  races/                   interleaving tests for Temporal and DBOS
+  camunda/   s1 ... s8, s2c, s3c: a .bpmn and a .py each
+  convex/    s2c, s3c, s9, s10, in TypeScript
+  pathway/   s2c, s3c, s9, s10
+  flink_agents/  s2c, s9, s10
+  races/                   interleaving tests for Temporal, DBOS, Camunda, Pathway and Flink Agents
   COMPARISON.md            the side-by-side write-up
   REACTIVITY.md            which workloads reacting to data simplifies, and by how much
 ```
@@ -95,6 +99,10 @@ S2 and S3 again, with one rule changed: every framework may use its best documen
 | Restate | Debezium and Kafka, then a Kafka subscription to a Virtual Object | `restate/s2c_chargeback_kafka.py`, `s3c_delivery_kafka.py` |
 | DBOS | a trigger on the source table that calls `dbos.send_message` | `dbos/s2c_chargeback_trigger.py`, `s3c_delivery_trigger.py` |
 | Inngest | the Neon integration, `cancel=` and `wait_for_event` | `inngest/s2c_chargeback.py`, `s3c_delivery.py` |
+| Camunda 8 | Debezium and Kafka, then the Kafka inbound connector correlating messages | `camunda/s2c_chargeback.bpmn`, `s3c_delivery_wait.bpmn` |
+| Convex | Debezium and Kafka, then a bridge calling a mutation, with triggers | `convex/cdc_bridge.py`, `convex/convex/*.ts` |
+| Pathway | `pw.io.postgres.read` on a replication slot | `pathway/app.py`, `s2c_chargeback.py`, `s3c_delivery.py` |
+| Flink Agents | Flink CDC's Postgres connector, converted to messages | `flink_agents/app.py`, `s2c_chargeback.py` |
 | mz-agents | a Materialize Postgres source | `mz_agents/s2_chargeback.py`, `s3_delivery_wait.py`, unchanged |
 
 ### S9. Fan-out whose membership changes
@@ -117,6 +125,10 @@ S2 and S3 again, with one rule changed: every framework may use its best documen
 | mz-agents | `tests/examples/test_reactivity*.py`, one Simulation per file | `uv run pytest tests/examples/test_reactivity.py` and likewise for `_windows` and `_membership`, with a local Materialize |
 | Temporal | `races/test_temporal.py` | `uv run --with temporalio --with pytest pytest comparisons/races/test_temporal.py` |
 | DBOS | `races/test_dbos.py` | the same with `--with dbos`, and Postgres at `DBOS_TEST_URL` |
+| Camunda 8 | `races/test_camunda.py`, also S1 to S8 | a `camunda/camunda:8.10.11` container as its docstring shows, then `uv run --with camunda-orchestration-sdk==10.2.2 --with pytest pytest comparisons/races/test_camunda.py` |
+| Convex | `convex/races.test.ts`, on convex-test | `npm ci && npx vitest run` in `comparisons/convex` |
+| Pathway | `races/test_pathway.py` | `uv run --with pathway --with pytest pytest comparisons/races/test_pathway.py` |
+| Flink Agents | `races/test_flink_agents.py` | `uv run --no-project --python 3.12 --with flink-agents==0.4.0 --with apache-flink==2.2.0 --with pytest pytest comparisons/races/test_flink_agents.py` |
 | Restate, Inngest | none | import-checked, reasoned from the documentation |
 
 ## NOTES.md, per framework

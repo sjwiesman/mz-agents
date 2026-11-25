@@ -38,4 +38,4 @@ The examples' models are deterministic stand-ins, so no credentials are needed.
 ## Learn more
 
 - [The user guide](docs/guide/index.md): what a materialized agent is, when to use one, and how to write one.
-- [`comparisons/`](comparisons/README.md): the same scenarios in Temporal, Restate, DBOS and mz-agents.
+- [`comparisons/`](comparisons/README.md): the same scenarios in Temporal, Restate, DBOS, Camunda 8 and mz-agents, and the reactive ones in Inngest, Convex, Pathway and Flink Agents.
