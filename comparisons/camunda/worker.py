@@ -38,10 +38,12 @@ async def deploy(client: CamundaAsyncClient) -> None:
     await client.deploy_resources_from_files(BPMN)
 
 
-def start_workers(client: CamundaAsyncClient) -> None:
+def start_workers(client: CamundaAsyncClient, long_poll_ms: int = 10_000) -> None:
     for job_type, (handler, timeout_ms) in HANDLERS.items():
         client.create_job_worker(
-            WorkerConfig(job_type=job_type, job_timeout_milliseconds=timeout_ms, request_timeout_milliseconds=10_000),
+            WorkerConfig(
+                job_type=job_type, job_timeout_milliseconds=timeout_ms, request_timeout_milliseconds=long_poll_ms
+            ),
             handler,
             execution_strategy="async",
         )

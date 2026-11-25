@@ -39,6 +39,6 @@ async def refund_unless_chargeback(job: ConnectedJobContext) -> dict[str, Any]:
     order_id = v["ticket"]["order_id"]
     state = await db.payment_state(order_id)
     if state is not None and state.open_chargeback:
-        raise JobError("CHARGEBACK_OPEN", "chargeback open", variables={"chargeback_open": True})
+        raise JobError("CHARGEBACK_OPEN", "chargeback open")
     await payments.refund(order_id, v["remedy"]["amount_cents"], v["refund_key"])
     return {"refunded": True}

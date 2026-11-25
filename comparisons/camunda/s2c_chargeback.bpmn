@@ -85,7 +85,13 @@
         <zeebe:ioMapping><zeebe:input source='="refund:" + ticket.ticket_id' target="refund_key"/></zeebe:ioMapping>
       </bpmn:extensionElements>
     </bpmn:serviceTask>
+    <!-- The output mapping is what records the flag. Without it the variables of the BPMN error stay local to this
+         event, the hold below sees chargeback_open = false, and the case loops refund, hold, resume at engine speed
+         while the feed lags (found by test_i3). -->
     <bpmn:boundaryEvent id="open_at_refund" name="Chargeback open" attachedToRef="refund">
+      <bpmn:extensionElements>
+        <zeebe:ioMapping><zeebe:output source="=true" target="chargeback_open"/></zeebe:ioMapping>
+      </bpmn:extensionElements>
       <bpmn:errorEventDefinition id="open_at_refund_def" errorRef="chargeback_error"/>
     </bpmn:boundaryEvent>
     <bpmn:sequenceFlow id="f_open_at_refund" sourceRef="open_at_refund" targetRef="hold"/>

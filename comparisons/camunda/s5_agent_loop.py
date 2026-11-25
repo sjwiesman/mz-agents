@@ -15,6 +15,7 @@ from camunda_orchestration_sdk import (
     MessagePublicationRequest,
     MessagePublicationRequestVariables as Variables,
 )
+from camunda_orchestration_sdk.errors import UnexpectedStatus
 
 from comparisons.camunda.jobs import job
 from comparisons.common.services import ChatMessage, carrier, db, llm
@@ -41,15 +42,19 @@ async def run_tool(job: ConnectedJobContext) -> dict[str, Any]:
 async def on_user_message(
     client: CamundaAsyncClient, conversation_id: str, message_id: str, customer_id: str, text: str
 ) -> None:
-    """The event handler. The message ID makes a redelivery a no-op while the
-    first copy is buffered (one day)."""
+    """The event handler. While the first copy is buffered (one day), Zeebe
+    rejects a redelivery with the same message ID as ALREADY_EXISTS."""
     variables = {"conversation_id": conversation_id, "customer_id": customer_id, "text": text}
-    await client.publish_message(
-        data=MessagePublicationRequest(
-            name="user_message",
-            correlation_key=conversation_id,
-            message_id=message_id,
-            time_to_live=DAY_MS,
-            variables=Variables.from_dict(variables),
+    try:
+        await client.publish_message(
+            data=MessagePublicationRequest(
+                name="user_message",
+                correlation_key=conversation_id,
+                message_id=message_id,
+                time_to_live=DAY_MS,
+                variables=Variables.from_dict(variables),
+            )
         )
-    )
+    except UnexpectedStatus as err:
+        if err.status_code != 409:
+            raise

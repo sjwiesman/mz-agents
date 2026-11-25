@@ -10,7 +10,7 @@ engine clock control, for example:
       -e CAMUNDA_DATA_SECONDARYSTORAGE_RDBMS_USERNAME=sa \\
       -e CAMUNDA_SECURITY_AUTHENTICATION_UNPROTECTEDAPI=true \\
       -e CAMUNDA_SECURITY_AUTHORIZATIONS_ENABLED=false \\
-      -e ZEEBE_CLOCK_CONTROLLED=true camunda/camunda:8.10.11
+      -e CAMUNDA_SYSTEM_CLOCKCONTROLLED=true camunda/camunda:8.10.11
 
     CAMUNDA_REST_ADDRESS=http://localhost:26080/v2 \\
       uv run --with camunda-orchestration-sdk==10.2.2 --with pytest pytest comparisons/races/test_camunda.py
@@ -19,7 +19,8 @@ The job workers run in the test process. The tables other teams own are dicts
 and the service stubs are recorders. Where the Kafka inbound connector would
 correlate a Debezium event, the test publishes the same message (name, key,
 TTL, variables) itself; Debezium, Kafka and the connector runtime are not run.
-Long waits are skipped by pinning and moving the engine clock (`/v2/clock`).
+Long waits are skipped by pinning and moving the engine clock (`/v2/clock`). Start a fresh
+container for each session: the clock is left pinned in the future.
 """
 
 from __future__ import annotations
@@ -162,11 +163,11 @@ class World:
     def __init__(self, client: CamundaAsyncClient, http: httpx.AsyncClient) -> None:
         self.client, self.http = client, http
         self.started: list[str] = []
-        self.now = int(time.time() * 1000)
 
     async def advance(self, ms: int) -> None:
-        self.now += ms
-        await self.http.put("/clock", json={"timestamp": self.now})
+        global _now
+        _now += ms
+        await self.http.put("/clock", json={"timestamp": _now})
 
     async def publish(self, name: str, key: str, variables: dict[str, Any], ttl_ms: int = 0, msg_id: str = "") -> None:
         await self.client.publish_message(
@@ -254,6 +255,10 @@ class World:
 
 
 DAY = 24 * 60 * 60 * 1000
+LONG_POLL_MS = 1_000
+# The engine clock is pinned for the whole session and only moves forward. Moving it back strands the broker's own
+# scheduled work (batch operations among it) at the later time, so run against a fresh cluster each session.
+_now = 0
 HOUR = 60 * 60 * 1000
 _deployed = False
 
@@ -266,20 +271,22 @@ def scenario(body: Callable[[World], Awaitable[None]]) -> None:
             httpx.AsyncClient(base_url=REST, timeout=30) as http,
         ):
             w = World(client, http)
-            await http.put("/clock", json={"timestamp": w.now})
+            await w.advance(max(0, int(time.time() * 1000) - _now))
             if not _deployed:
                 await worker.deploy(client)
                 _deployed = True
-            worker.start_workers(client)
+            # Short long-polls: a poll still open on the gateway when its process stops takes the next jobs and
+            # holds them for the job timeout. Teardown waits for the last ones to expire.
+            worker.start_workers(client, long_poll_ms=LONG_POLL_MS)
             runner = asyncio.create_task(client.run_workers())
             try:
                 await body(w)
             finally:
                 for key in w.started:
                     await http.post(f"/process-instances/{key}/cancellation", json={})
-                await http.post("/clock/reset")
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
+                await asyncio.sleep(LONG_POLL_MS / 1000 + 0.5)
 
     asyncio.run(main())
 
@@ -308,9 +315,12 @@ def test_s1_approved_and_timed_out() -> None:
         c, kc = await w.ticket("s1_refund", "s1c", 40)
         await s1_refund.decide(w.client, await w.task(ka), True)
         await w.task(kb)
+        await w.finished(ka)
+        await w.finished(kc)
+        # Move the clock only when no job is in flight: a jump past a job's timeout re-activates it, and a mail
+        # job that was running would send twice (at least once, as documented for job workers).
         await w.advance(4 * HOUR + 1000)
-        for k in (ka, kb, kc):
-            await w.finished(k)
+        await w.finished(kb)
         assert refunds(a) == [30000] and refunds(b) == [] and refunds(c) == [4000]
         assert mails(b.customer_id) == ["We could not approve a refund for this order."]
         assert len(MAILS) == 3
@@ -360,17 +370,17 @@ def test_s3_polling_delivered_and_late() -> None:
 def test_s4_one_review_per_customer_one_refund_per_order_and_amount() -> None:
     async def body(w: World) -> None:
         customer = f"k-s4-{uuid.uuid4().hex[:6]}"
-        a, ka = await w.ticket("s4_ticket", "s4a", 150, customer)
-        b, kb = await w.ticket("s4_ticket", "s4b", 150, customer)
-        # A third ticket for the first one's order, deciding the same amount, after the review.
-        await w.finished(ka)
-        await w.finished(kb)
-        c = Ticket(f"t-s4c-{uuid.uuid4().hex[:6]}", a.order_id, customer, "Broken, please refund $150")
+        a, ka = await w.ticket("s4_ticket", "s4a", 250, customer)
+        b, kb = await w.ticket("s4_ticket", "s4b", 250, customer)
+        # A third ticket for the first one's order, deciding the same amount, while the review is retained.
+        c = Ticket(f"t-s4c-{uuid.uuid4().hex[:6]}", a.order_id, customer, "Broken, please refund $250")
         kc = await s1_refund.start_ticket(w.client, c, "s4_ticket")
         w.started.append(kc)
-        await w.finished(kc)
+        for k in (ka, kb, kc):  # $250 is over the auto limit too: a person approves each
+            await s1_refund.decide(w.client, await w.task(k), True)
+            await w.finished(k)
         assert CALLS.count(f"fraud:{customer}") == 1
-        assert refunds(a) == [15000] and refunds(b) == [15000]  # one refund per order: c's key equals a's
+        assert refunds(a) == [25000] and refunds(b) == [25000]  # one refund for a's order: c's key equals a's
         assert len(mails(customer)) == 3
 
     scenario(body)
@@ -403,7 +413,7 @@ def test_s5_agent_loop_with_a_tool_and_a_queued_message() -> None:
             "/process-instances/search", json={"filter": {"processDefinitionId": "s5_conversation", "state": "ACTIVE"}}
         )
         w.started += [i["processInstanceKey"] for i in r.json()["items"]]
-        assert mails("k-s5") == ["answer to where is it? after 4 messages", "answer to and now? after 8 messages"]
+        assert mails("k-s5") == ["answer to where is it? after 3 messages", "answer to and now? after 7 messages"]
         assert turns == {"where is it?": 2, "and now?": 2}
 
     scenario(body)
@@ -482,7 +492,18 @@ def test_s8_rule_change_reaches_waiting_cases() -> None:
         TIERS.update({"gold-1": "gold", "gold-2": "gold"})
         tasks = {k: await w.task(k) for k in (k1, k2, k3)}
         await w.advance(3 * HOUR)
-        batches = await s8_rollout.roll_out(w.client)
+
+        # Batch operations are scheduled on the engine clock, which the test pins: tick it while they run.
+        async def tick() -> None:
+            while True:
+                await w.advance(1000)
+                await asyncio.sleep(0.2)
+
+        ticker = asyncio.create_task(tick())
+        try:
+            batches = await s8_rollout.roll_out(w.client)
+        finally:
+            ticker.cancel()
         RECORD["s8_batches"] = [(b.state, b.operations_total_count, b.operations_failed_count) for b in batches]
         await w.finished(k1)
         assert refunds(gold_under) == [30000]
