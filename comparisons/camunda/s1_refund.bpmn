@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- S1. Refund with approval. Hand-written without diagram interchange (BPMNDI): a Modeler user draws this and the
+     Modeler writes the XML. Deployable as is, but Operate and the Modeler show no diagram without BPMNDI. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" id="s1_defs" targetNamespace="comparisons.camunda">
+  <bpmn:process id="s1_refund" name="Refund with approval" isExecutable="true">
+    <bpmn:startEvent id="start" name="Ticket received"/>
+    <bpmn:sequenceFlow id="f_start" sourceRef="start" targetRef="load"/>
+    <bpmn:serviceTask id="load" name="Load order and payment">
+      <bpmn:extensionElements><zeebe:taskDefinition type="load-order" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_load" sourceRef="load" targetRef="decide"/>
+    <bpmn:serviceTask id="decide" name="Ask the model for a remedy">
+      <bpmn:extensionElements><zeebe:taskDefinition type="decide-remedy" retries="3"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_decide" sourceRef="decide" targetRef="is_refund"/>
+    <bpmn:exclusiveGateway id="is_refund" name="Refund?" default="f_reply"/>
+    <bpmn:sequenceFlow id="f_refund" sourceRef="is_refund" targetRef="limit">
+      <bpmn:conditionExpression>=remedy.kind = "refund"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_reply" sourceRef="is_refund" targetRef="mail_reply"/>
+    <bpmn:serviceTask id="limit" name="Load auto-approve limit">
+      <bpmn:extensionElements><zeebe:taskDefinition type="load-auto-limit" retries="5"/></bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_limit" sourceRef="limit" targetRef="over_limit"/>
+    <bpmn:exclusiveGateway id="over_limit" name="Over the limit?" default="f_auto"/>
+    <bpmn:sequenceFlow id="f_ask" sourceRef="over_limit" targetRef="approve">
+      <bpmn:conditionExpression>=remedy.amount_cents &gt; auto_limit_cents</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_auto" sourceRef="over_limit" targetRef="refund"/>
+    <bpmn:userTask id="approve" name="Approve refund">
+      <bpmn:extensionElements>
+        <zeebe:userTask/>
+        <zeebe:assignmentDefinition candidateGroups="refund-reviewers"/>
+        <zeebe:taskSchedule dueDate='=now() + duration("PT4H")'/>
+      </bpmn:extensionElements>
+    </bpmn:userTask>
+    <!-- The due date is shown to the reviewer. The timer enforces it: no answer in four hours is a decline. -->
+    <bpmn:boundaryEvent id="deadline" name="4 hours" attachedToRef="approve">
+      <bpmn:timerEventDefinition id="deadline_def"><bpmn:timeDuration>PT4H</bpmn:timeDuration></bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f_answered" sourceRef="approve" targetRef="approved"/>
+    <bpmn:sequenceFlow id="f_timeout" sourceRef="deadline" targetRef="approved"/>
+    <bpmn:exclusiveGateway id="approved" name="Approved?" default="f_declined"/>
+    <bpmn:sequenceFlow id="f_approved" sourceRef="approved" targetRef="refund">
+      <bpmn:conditionExpression>=approved = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_declined" sourceRef="approved" targetRef="mail_declined"/>
+    <bpmn:serviceTask id="refund" name="Issue refund">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="issue-refund" retries="5"/>
+        <zeebe:ioMapping><zeebe:input source='="refund:" + ticket.ticket_id' target="refund_key"/></zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_refunded" sourceRef="refund" targetRef="mail_refunded"/>
+    <bpmn:serviceTask id="mail_refunded" name="Email: refunded">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="Your refund for order " + ticket.order_id' target="subject"/>
+          <zeebe:input source='="We refunded " + string(remedy.amount_cents / 100) + "."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="mail_declined" name="Email: declined">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="About order " + ticket.order_id' target="subject"/>
+          <zeebe:input source='="We could not approve a refund for this order."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="mail_reply" name="Email: reply">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="send-email" retries="3"/>
+        <zeebe:ioMapping>
+          <zeebe:input source="=ticket.customer_id" target="to"/>
+          <zeebe:input source='="About order " + ticket.order_id' target="subject"/>
+          <zeebe:input source='="Thanks for reaching out. Here is what we found."' target="body"/>
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="f_end1" sourceRef="mail_refunded" targetRef="end"/>
+    <bpmn:sequenceFlow id="f_end2" sourceRef="mail_declined" targetRef="end"/>
+    <bpmn:sequenceFlow id="f_end3" sourceRef="mail_reply" targetRef="end"/>
+    <bpmn:endEvent id="end" name="Done"/>
+  </bpmn:process>
+</bpmn:definitions>
