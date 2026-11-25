@@ -38,7 +38,7 @@ pytest.importorskip("pyflink")
 
 ROOT = Path(__file__).resolve().parents[2]
 
-SITE = '''
+SITE = """
 import asyncio, re, sqlite3, time
 DB = {db!r}
 
@@ -77,7 +77,7 @@ if s is not None:
     s.mail.send = recorder("mail")
     s.warehouse.hold, s.warehouse.release = recorder("hold"), recorder("release")
     s.perks.grant, s.perks.revoke = recorder("grant"), recorder("revoke")
-'''
+"""
 
 
 @pytest.fixture(scope="module")
@@ -113,12 +113,10 @@ def mails(db: Path, customer: str) -> list[str]:
 
 
 def environment() -> tuple[Any, Any, Any]:
+    from flink_agents.api.execution_environment import AgentsExecutionEnvironment
+    from pyflink.common import Configuration
     from pyflink.datastream import StreamExecutionEnvironment
     from pyflink.table import StreamTableEnvironment
-
-    from flink_agents.api.execution_environment import AgentsExecutionEnvironment
-
-    from pyflink.common import Configuration
 
     # One record per Python bundle and no fused Python operators, so a pause in
     # the source does not hold back the records before it.
@@ -140,7 +138,14 @@ def collect(stream: Any) -> list[Any]:
 
 
 def ticket(order: str, body: str) -> dict:
-    return {"kind": "ticket", "op": "+I", "ticket_id": f"t-{order}", "order_id": order, "customer_id": f"c-{order}", "body": body}
+    return {
+        "kind": "ticket",
+        "op": "+I",
+        "ticket_id": f"t-{order}",
+        "order_id": order,
+        "customer_id": f"c-{order}",
+        "body": body,
+    }
 
 
 def flag(order: str, open_: bool, op: str = "+U") -> dict:
@@ -159,7 +164,13 @@ S2C = {
     # I1. Opens before the decision.
     "i1": [flag("i1", True, "+I"), ticket("i1", "refund $50")],
     # I2. Opens while a person is asked, then clears, then the person approves.
-    "i2": [flag("i2", False, "+I"), ticket("i2", "refund $500"), flag("i2", True), flag("i2", False), decision("i2", True)],
+    "i2": [
+        flag("i2", False, "+I"),
+        ticket("i2", "refund $500"),
+        flag("i2", True),
+        flag("i2", False),
+        decision("i2", True),
+    ],
     # I3. Commits after the decision, before the refund: the hook on the model call writes it.
     "i3": [flag("i3", False, "+I"), ticket("i3", "refund $50"), flag("i3", True)],
     # I4. Commits during the provider call: the hook on the refund writes it.
@@ -187,10 +198,12 @@ def s2c(db: Path) -> list[dict]:
     from comparisons.flink_agents import s2c_chargeback
 
     with sqlite3.connect(db) as c:
-        c.executemany("INSERT INTO payment_state VALUES (?, 0, ?)", [(o, int(m[0]["open_chargeback"])) for o, m in S2C.items()])
+        c.executemany(
+            "INSERT INTO payment_state VALUES (?, 0, ?)", [(o, int(m[0]["open_chargeback"])) for o, m in S2C.items()]
+        )
         c.executemany("INSERT INTO hooks VALUES (?, ?)", HOOKS.items())
     env, _, agents = environment()
-    rows = [m for ms in zip(*[iter_pad(v) for v in S2C.values()]) for m in ms if m] + [pause(8)]
+    rows = [m for ms in zip(*[iter_pad(v) for v in S2C.values()], strict=True) for m in ms if m] + [pause(8)]
 
     # A pause keeps the source open, so the deadline timers fire before the job ends.
     # A lambda, because cloudpickle ships it by value: this module is not importable in the workers.

@@ -56,7 +56,9 @@ class Deadlines(KeyedProcessFunction):
 
     def process_element(self, msg: dict, ctx: KeyedProcessFunction.Context) -> None:
         self.order.update(msg["order_id"])
-        ctx.timer_service().register_processing_time_timer(ctx.timer_service().current_processing_time() + self.timeout_ms)
+        ctx.timer_service().register_processing_time_timer(
+            ctx.timer_service().current_processing_time() + self.timeout_ms
+        )
 
     def on_timer(self, timestamp: int, ctx: KeyedProcessFunction.OnTimerContext):
         yield {"kind": "deadline", "order_id": self.order.value(), "ticket_id": ctx.get_current_key()}
@@ -93,7 +95,12 @@ class ChargebackAgent(Agent):
             memory.set("open", [*(memory.get("open") or []), ticket["ticket_id"]])
         else:
             case = memory.get(f"case_{msg['ticket_id']}")
-            if case is None or case["stage"] not in ("asked", "held") or case["approved"] or not case.get("needs_approval"):
+            if (
+                case is None
+                or case["stage"] not in ("asked", "held")
+                or case["approved"]
+                or not case.get("needs_approval")
+            ):
                 return  # A late answer or deadline: no request is open.
             if msg["kind"] == "decision" and msg["approved"]:
                 case["approved"] = True
@@ -148,7 +155,16 @@ async def advance(ctx: RunnerContext, case: dict) -> None:
 def request(ctx: RunnerContext, case: dict, open: bool) -> None:
     """The reviewer queue is an upsert sink keyed by ticket. `open=False` withdraws."""
     t = case["ticket"]
-    ctx.send_event(OutputEvent(output={"ticket_id": t["ticket_id"], "order_id": t["order_id"], "amount_cents": case["amount_cents"], "open": open}))
+    ctx.send_event(
+        OutputEvent(
+            output={
+                "ticket_id": t["ticket_id"],
+                "order_id": t["order_id"],
+                "amount_cents": case["amount_cents"],
+                "open": open,
+            }
+        )
+    )
 
 
 async def send(ctx: RunnerContext, case: dict, subject: str, body: str) -> None:
@@ -165,8 +181,14 @@ def build(agents: Any, messages: DataStream, timeout_ms: int = APPROVAL_TIMEOUT_
         .process(Deadlines(timeout_ms), output_type=Types.PICKLED_BYTE_ARRAY())
     )
     agents.get_config().set(AgentExecutionOptions.SHORT_TERM_MEMORY_STATE_TTL_MS, MEMORY_TTL_MS)
-    agents.get_config().set(AgentExecutionOptions.SHORT_TERM_MEMORY_STATE_TTL_UPDATE_TYPE, ShortTermMemoryTtlUpdate.ON_CREATE_AND_WRITE)
-    return agents.from_datastream(messages.union(deadlines), key_selector=lambda m: m["order_id"]).apply(ChargebackAgent()).to_datastream()
+    agents.get_config().set(
+        AgentExecutionOptions.SHORT_TERM_MEMORY_STATE_TTL_UPDATE_TYPE, ShortTermMemoryTtlUpdate.ON_CREATE_AND_WRITE
+    )
+    return (
+        agents.from_datastream(messages.union(deadlines), key_selector=lambda m: m["order_id"])
+        .apply(ChargebackAgent())
+        .to_datastream()
+    )
 
 
 def main(pg: dict[str, str], kafka: str) -> None:
@@ -174,11 +196,20 @@ def main(pg: dict[str, str], kafka: str) -> None:
     cdc_table(t_env, "payment_state", "order_id STRING, refunded_cents INT, open_chargeback BOOLEAN", "order_id", pg)
     kafka_table(t_env, "tickets", "ticket_id STRING, order_id STRING, customer_id STRING, body STRING", kafka)
     kafka_table(t_env, "decisions", "order_id STRING, ticket_id STRING, approved BOOLEAN", kafka)
-    kafka_table(t_env, "approval_requests", "ticket_id STRING, order_id STRING, amount_cents INT, `open` BOOLEAN", kafka, key="ticket_id")
+    kafka_table(
+        t_env,
+        "approval_requests",
+        "ticket_id STRING, order_id STRING, amount_cents INT, `open` BOOLEAN",
+        kafka,
+        key="ticket_id",
+    )
     messages = changes(t_env, "tickets", "ticket").union(
         changes(t_env, "decisions", "decision"), changes(t_env, "payment_state", "payment_state")
     )
-    row = Types.ROW_NAMED(["ticket_id", "order_id", "amount_cents", "open"], [Types.STRING(), Types.STRING(), Types.INT(), Types.BOOLEAN()])
+    row = Types.ROW_NAMED(
+        ["ticket_id", "order_id", "amount_cents", "open"],
+        [Types.STRING(), Types.STRING(), Types.INT(), Types.BOOLEAN()],
+    )
     requests = build(agents, messages).map(lambda r: Row(**r), output_type=row)
     statements = t_env.create_statement_set()
     statements.add_insert("approval_requests", t_env.from_data_stream(requests))

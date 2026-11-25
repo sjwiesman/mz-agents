@@ -31,7 +31,8 @@ class PerkAgent(Agent):
     @staticmethod
     async def on_change(event: Event, ctx: RunnerContext) -> None:
         change, memory = event.input, ctx.short_term_memory
-        gold, granted, n = change["op"] != "-D" and change["tier"] == "gold", bool(memory.get("granted")), memory.get("n") or 0
+        gold = change["op"] != "-D" and change["tier"] == "gold"
+        granted, n = bool(memory.get("granted")), memory.get("n") or 0
         if gold == granted:
             return
         n += 1

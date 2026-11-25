@@ -34,7 +34,9 @@ from flink_agents.api.execution_environment import AgentsExecutionEnvironment
 OPS = {"INSERT": "+I", "UPDATE_AFTER": "+U", "DELETE": "-D"}
 
 
-def environment(kafka: str | None = None) -> tuple[StreamExecutionEnvironment, StreamTableEnvironment, AgentsExecutionEnvironment]:
+def environment(
+    kafka: str | None = None,
+) -> tuple[StreamExecutionEnvironment, StreamTableEnvironment, AgentsExecutionEnvironment]:
     """A streaming job with exactly-once checkpoints and, in production, the
     Kafka action state store, without which a recovered action calls its
     durable functions again (`operations/consistency/`)."""
@@ -68,7 +70,8 @@ def kafka_table(t_env: StreamTableEnvironment, name: str, columns: str, kafka: s
     if key:
         t_env.execute_sql(
             f"CREATE TABLE {name} ({columns}, PRIMARY KEY ({key}) NOT ENFORCED) WITH ('connector' = 'upsert-kafka', "
-            f"'topic' = '{name}', 'properties.bootstrap.servers' = '{kafka}', 'key.format' = 'json', 'value.format' = 'json')"
+            f"'topic' = '{name}', 'properties.bootstrap.servers' = '{kafka}', "
+            f"'key.format' = 'json', 'value.format' = 'json')"
         )
         return
     t_env.execute_sql(
