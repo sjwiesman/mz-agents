@@ -1,0 +1,21 @@
+{
+  "name": "mz-agents-comparison-convex",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p convex",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@convex-dev/workflow": "0.5.0",
+    "@convex-dev/workpool": "^0.4.16",
+    "convex": "1.51.0",
+    "convex-helpers": "0.1.136"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "^5.0.0",
+    "convex-test": "0.0.75",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}
