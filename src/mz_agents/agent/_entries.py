@@ -60,6 +60,12 @@ def model_name(declared: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", declared)
 
 
+def _function_name(decl: Any) -> str:
+    """The name of the function a `@tool` or `@action` decorates: the name its author reads in the
+    tool list. The declared name, such as `payments.hold`, names it to the engine."""
+    return getattr(inspect.unwrap(decl), "__name__", decl.name)
+
+
 def _errors(e: ValidationError) -> str:
     return "; ".join(f"{'.'.join(str(p) for p in err['loc']) or 'arguments'}: {err['msg']}" for err in e.errors())
 
@@ -119,6 +125,8 @@ class Read(Entry):
     result       `(row) -> value`: shapes what the model is told. With `fields`, the row holds
                  only those and the `where` fields.
     key_type     the type of the key the model supplies. A view's key is not in its row model.
+    name         the tool's name to the model. Default: the relation's last part, `orders` for
+                 `support.orders`.
     description  what a row is. Default: the view's `description=`.
     """
 
@@ -139,7 +147,7 @@ class Read(Entry):
             raise UsageError(f"Read takes a view, not {view!r}")
         what = f"Read({view.relation})"
         self.view, self.where, self.missing, self.result = view, dict(where or {}), missing, result
-        self._named(name, view.relation, description or view.description, what)
+        self._named(name, view.relation.rsplit(".", 1)[-1], description or view.description, what)
         columns = view.columns
         self.fields = columns if fields is None else tuple(fields)
         unknown = [f for f in (*self.fields, *self.where) if f not in columns]
@@ -194,6 +202,7 @@ class Call(Entry):
     expire_after  and `timeout`: as for `ctx.tool`.
     show_errors   tell the model the tool's own error text. By default it is told only that the
                   call failed, and the text is logged: an error may hold what a model should not see.
+    name          the tool's name to the model. Default: the name of the function `@tool` decorates.
     description   what the tool looks up. Default: the tool's `description=`.
 
     A tool from `McpServer.read_tools()` takes the server's arguments object, and its schema and
@@ -218,7 +227,7 @@ class Call(Entry):
         self.expire_after, self.timeout, self.show_errors = expire_after, timeout, show_errors
         # An MCP tool carries the server's listing: its schema is the server's, not a signature's.
         self._mcp = getattr(tool, "spec", None)
-        default = tool.name if self._mcp is None else self._mcp.name
+        default = _function_name(tool) if self._mcp is None else self._mcp.name
         self._named(name, default, description or tool.description, what)
         if self._mcp is not None:
             # The server's arguments object, less the properties the case binds.
@@ -339,7 +348,7 @@ class _Effect(Entry):
                 f"action must declare a budget="
             )
         base = description or action.description
-        self._named(name, action.name, base, what)
+        self._named(name, _function_name(action), base, what)
         self.description = f"{self.description} {self.sentence}"
         self._model = _args_model(
             f"{self.name}_args", {f: (fields[f].annotation, copy.copy(fields[f])) for f in self.chosen}
@@ -449,6 +458,8 @@ class Maintain(_Effect):
                        model asked again that words an argument differently makes another version
                        of the effect, and the engine undoes the old one before it sends the new.
     commit_after       and `commit_at`: as for `ctx.maintain`.
+    name               the tool's name to the model. Default: the name of the function `@action`
+                       decorates.
     description        what the effect does. Default: the action's `description=`.
 
     The request is recorded, not declared: `Toolbox.declare` (which `run_agent` calls when the loop

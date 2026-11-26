@@ -198,9 +198,9 @@ def play(moves: Any, *, received: int | None = 6, answers: dict | None = None, l
 
 def clerk(turn: Turn) -> Any:
     """Looks up, holds on a short delivery and emails the vendor, else approves."""
-    if "ap_receipts" not in turn.seen:
-        return [("ap_purchase_orders", {"po_id": "PO-2"}), ("ap_receipts", {"po_id": "PO-2"})]
-    ordered, got = turn.seen["ap_purchase_orders"]["qty"], turn.seen["ap_receipts"]["received_qty"]
+    if "receipts" not in turn.seen:
+        return [("purchase_orders", {"po_id": "PO-2"}), ("receipts", {"po_id": "PO-2"})]
+    ordered, got = turn.seen["purchase_orders"]["qty"], turn.seen["receipts"]["received_qty"]
     if got >= ordered:
         return "approve"
     if "hold_payment" not in turn.seen:
@@ -223,19 +223,19 @@ def test_specs_hide_what_the_case_binds() -> None:
     )
     specs = {s["name"]: s for s in kit.specs()}
     assert list(specs) == [
-        "ap_purchase_orders", "ap_receipts", "vendor_directory", "eu_directory", "payments_hold", "notes_add",
+        "purchase_orders", "receipts", "directory", "eu_directory", "hold", "note",
     ]  # fmt: skip
-    assert specs["ap_purchase_orders"]["input_schema"]["required"] == ["po_id"]
-    assert specs["ap_receipts"]["input_schema"]["properties"] == {}
-    assert set(specs["vendor_directory"]["input_schema"]["properties"]) == {"vendor_id", "region"}
-    assert specs["vendor_directory"]["input_schema"]["required"] == ["vendor_id"]
+    assert specs["purchase_orders"]["input_schema"]["required"] == ["po_id"]
+    assert specs["receipts"]["input_schema"]["properties"] == {}
+    assert set(specs["directory"]["input_schema"]["properties"]) == {"vendor_id", "region"}
+    assert specs["directory"]["input_schema"]["required"] == ["vendor_id"]
     assert set(specs["eu_directory"]["input_schema"]["properties"]) == {"vendor_id"}
-    held = specs["payments_hold"]
+    held = specs["hold"]
     assert set(held["input_schema"]["properties"]) == {"reason"}
     assert held["input_schema"]["properties"]["reason"]["description"] == "Why payment is held."
     assert held["description"].startswith("Hold payment of this invoice. Call once.")
-    assert "not taken back" in specs["notes_add"]["description"]
-    assert set(specs["notes_add"]["input_schema"]["properties"]) == {"topic", "text"}
+    assert "not taken back" in specs["note"]["description"]
+    assert set(specs["note"]["input_schema"]["properties"]) == {"topic", "text"}
     assert kit.specs() == kit.specs()
 
 
@@ -371,12 +371,12 @@ def test_what_the_model_cannot_do_is_an_error_result() -> None:
                 ("hold_payment", {"reason": "mine", "invoice_id": "INV-9"}),  # A bound field.
                 ("hold_payment", {}),  # A missing argument.
                 ("wire_money", {"amount": 1}),  # No such tool.
-                ("ap_purchase_orders", {"po_id": ""}),  # Not a key.
-                ("ap_purchase_orders", {"po_id": None}),
-                ("ap_purchase_orders", {"id": "PO-2"}),
-                ("ap_purchase_orders", {"po_id": "PO-404"}),  # No such row: not an error.
-                ("vendor_directory", {"vendor_id": "V-bad"}),  # The tool's body raises.
-                ("vendor_directory", {"vendor_id": 3}),
+                ("purchase_orders", {"po_id": ""}),  # Not a key.
+                ("purchase_orders", {"po_id": None}),
+                ("purchase_orders", {"id": "PO-2"}),
+                ("purchase_orders", {"po_id": "PO-404"}),  # No such row: not an error.
+                ("directory", {"vendor_id": "V-bad"}),  # The tool's body raises.
+                ("directory", {"vendor_id": 3}),
             ]
         told.update(results=turn.request["messages"][-1]["content"])
         return "done"
@@ -397,12 +397,12 @@ def test_show_errors_tells_the_model_the_tools_text() -> None:
 
     def asks(turn: Turn) -> Any:
         if turn.number == 0:
-            return [("vendor_directory", {"vendor_id": "V-bad"})]
+            return [("directory", {"vendor_id": "V-bad"})]
         seen.update(turn.seen)
         return "done"
 
     play(asks)
-    assert "secret-internal-host" in seen["vendor_directory"]
+    assert "secret-internal-host" in seen["directory"]
 
 
 def test_read_where_missing_and_fields() -> None:
@@ -416,7 +416,7 @@ def test_read_where_missing_and_fields() -> None:
 
     def reads(turn: Turn) -> Any:
         if turn.number == 0:
-            return [("mine", {"po_id": "PO-2"}), ("theirs", {"po_id": "PO-2"}), ("ap_receipts", {}), ("ordered", {})]
+            return [("mine", {"po_id": "PO-2"}), ("theirs", {"po_id": "PO-2"}), ("receipts", {}), ("ordered", {})]
         seen.update(turn.seen)
         return "done"
 
@@ -424,7 +424,7 @@ def test_read_where_missing_and_fields() -> None:
     assert seen == {
         "mine": {"qty": 10, "rush": False},  # A field at its default is told too.
         "theirs": "no such row",  # Refused reads as absent.
-        "ap_receipts": {"received_qty": 0},
+        "receipts": {"received_qty": 0},
         "ordered": "ordered=10",
     }
     read = {k.rsplit("/", 1)[-1] for k in run.reads if k.startswith("row:ap.purchase_orders")}
@@ -481,7 +481,7 @@ def test_a_plain_output_type_is_wrapped() -> None:
 
 def test_a_large_integer_from_the_model_does_not_break_the_next_request() -> None:
     def big(turn: Turn) -> Any:
-        return [("vendor_directory", {"vendor_id": "V-1", "region": 2**70})] if turn.number == 0 else "done"
+        return [("directory", {"vendor_id": "V-1", "region": 2**70})] if turn.number == 0 else "done"
 
     run = play(big)
     assert run.status == "done", run.error
@@ -494,7 +494,7 @@ def test_maintain_is_refused_in_a_step_and_commit_is_not() -> None:
     assert held.status == "failed" and "inside a step" in held.error
 
     ENTRIES[0] = lambda ctx, inv: [Commit(note, bind={"invoice_id": ctx.key}, model_chooses_key=("topic",))]
-    noted = play(lambda turn: [("notes_add", {"topic": "qty", "text": "short"})] if turn.number == 0 else "done")
+    noted = play(lambda turn: [("note", {"topic": "qty", "text": "short"})] if turn.number == 0 else "done")
     assert noted.status == "done" and [e.action for e in noted.effects] == ["notes.add"]
 
 
@@ -519,7 +519,7 @@ def test_function_entries_and_checks_refuse() -> None:
             return [("check_vendor", {"vendor_id": "V-9"}), ("check_vendor", {"vendor_id": "V-1"})]
         if turn.number == 1:
             seen.append(turn.request["messages"][-1]["content"])
-            return [("payments_hold", {"reason": "x"})]
+            return [("hold", {"reason": "x"})]
         seen.append(turn.request["messages"][-1]["content"])
         return "done"
 
@@ -544,15 +544,15 @@ def test_approval_only_when_asked_for() -> None:
             approval=Approval("ap", when=lambda a: "refund" in a.body),
         )
     ]
-    quiet = play(lambda t: [("vendor_email", {"to": "a@x.example", "body": "hello"})] if t.number == 0 else "done")
+    quiet = play(lambda t: [("email", {"to": "a@x.example", "body": "hello"})] if t.number == 0 else "done")
     assert quiet.status == "done" and len(quiet.effects) == 1
-    loud = play(lambda t: [("vendor_email", {"to": "a@x.example", "body": "refund"})] if t.number == 0 else "done")
-    assert loud.status == "pending" and [r.name for r in loud.requests] == ["vendor_email:INV-2:1"]
+    loud = play(lambda t: [("email", {"to": "a@x.example", "body": "refund"})] if t.number == 0 else "done")
+    assert loud.status == "pending" and [r.name for r in loud.requests] == ["email:INV-2:1"]
 
 
 def test_a_hand_written_loop_uses_specs_call_and_declare() -> None:
     kit = Toolbox([Maintain(hold, bind={"invoice_id": "INV-2"})])
-    assert [s["name"] for s in kit.specs()] == ["payments_hold"]
+    assert [s["name"] for s in kit.specs()] == ["hold"]
     assert kit.requests == []
 
 
