@@ -197,7 +197,7 @@ class Call(Entry):
     description   what the tool looks up. Default: the tool's `description=`.
 
     A tool from `McpServer.read_tools()` takes the server's arguments object, and its schema and
-    description come from the server's listing. It cannot be bound.
+    description come from the server's listing. `bind` fixes top-level arguments of that object.
     """
 
     def __init__(
@@ -221,8 +221,17 @@ class Call(Entry):
         default = tool.name if self._mcp is None else self._mcp.name
         self._named(name, default, description or tool.description, what)
         if self._mcp is not None:
-            if self.bind:
-                raise UsageError(f"{what}: an MCP tool takes the server's arguments object and cannot be bound")
+            # The server's arguments object, less the properties the case binds.
+            schema = copy.deepcopy(dict(self._mcp.input_schema))
+            properties = schema.get("properties") or {}
+            unknown = [b for b in self.bind if b not in properties]
+            if unknown:
+                raise UsageError(f"{what}: {unknown} are not arguments of the MCP tool {list(properties)}")
+            for b in self.bind:
+                del properties[b]
+            if "required" in schema:
+                schema["required"] = [r for r in schema["required"] if r not in self.bind]
+            self._schema = schema
             return
         # `with_body` swaps the body for a test script: the parameters are the declared body's.
         params = list(inspect.signature(inspect.unwrap(tool)).parameters.values())
@@ -242,14 +251,17 @@ class Call(Entry):
 
     def input_schema(self) -> dict[str, Any]:
         if self._mcp is not None:
-            return dict(self._mcp.input_schema)
+            return self._schema
         return _object_schema(self._model)
 
     async def run(self, kit: Toolbox, ctx: Ctx, arguments: Any) -> Any:
         if self._mcp is not None:
             if not isinstance(arguments, dict):
                 raise ModelError("arguments must be an object")
-            args: list[Any] = [arguments]
+            fixed = [b for b in self.bind if b in arguments]
+            if fixed:
+                raise ModelError(f"{fixed} are not arguments of this tool")
+            args: list[Any] = [{**arguments, **self.bind}]
         else:
             try:
                 chosen = self._model.model_validate(arguments)

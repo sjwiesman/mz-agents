@@ -31,6 +31,7 @@ class Turn:
     number   how many turns the model has taken before this one.
     seen     the latest result of each tool the model has called, by tool name: parsed JSON where
              the result is JSON, else its text.
+    ok       like `seen`, but the latest result of each tool that was not an error.
     errors   the names of the tools whose latest result was an error.
     calls    every call made so far, `(name, input)` each, in order.
     """
@@ -39,6 +40,7 @@ class Turn:
     brief: Any = None
     number: int = 0
     seen: dict[str, Any] = field(default_factory=dict)
+    ok: dict[str, Any] = field(default_factory=dict)
     errors: set[str] = field(default_factory=set)
     calls: list[tuple[str, Any]] = field(default_factory=list)
 
@@ -70,9 +72,11 @@ def _turn(request: dict[str, Any]) -> Turn:
                 if b.get("type") == "tool_result":
                     name = names[b["tool_use_id"]]
                     turn.seen[name] = _parsed(b["content"])
-                    turn.errors.discard(name)
                     if b.get("is_error"):
                         turn.errors.add(name)
+                    else:
+                        turn.errors.discard(name)
+                        turn.ok[name] = turn.seen[name]
     return turn
 
 
