@@ -14,8 +14,11 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
+from mz_agents.protocol.identity import commit_effect_id, effect_key
+from mz_agents.protocol.keys import outcome_key
+from mz_agents.sdk._round import ABSENT
 from mz_agents.sdk.declarations import Action, Tool, View
-from mz_agents.sdk.errors import ToolError, UsageError
+from mz_agents.sdk.errors import Suspend, ToolError, UsageError
 from mz_agents.sdk.jsonable import json_schema, to_json
 
 if TYPE_CHECKING:
@@ -276,6 +279,7 @@ class Request:
 class _Effect(Entry):
     mode: str
     sentence: str
+    told: str
 
     def __init__(
         self,
@@ -356,7 +360,9 @@ class _Effect(Entry):
         if ask is not None and (ask.when is None or ask.when(args)):
             args, used = await self._approved(kit, ctx, ask, args, dumped, key)
         replaced = kit._record(Request(self, args, key))
-        told = {"status": "queued", "note": "Not confirmed: it is sent after this conversation ends."}
+        # What the model is told never depends on whether the effect has happened: a result that
+        # changed when it did would ask the model again for every turn after this one.
+        told = {"status": "queued", "note": self.told}
         if replaced:
             told["replaced"] = "This replaces your earlier request for the same thing."
         if used is not None:
@@ -371,13 +377,25 @@ class _Effect(Entry):
         # run may not ask one name with different material. It is the same on every replay.
         n = kit._ask(self.name, key)
         label = "/".join(str(dumped[k]) for k in self.action.key)
-        decision = await ctx.approval(
-            f"{self.name}:{label}:{n}",
+        name = f"{self.name}:{label}:{n}"
+        settled = self._settled(ctx, args)
+        request = ctx.approval(
+            name,
             show={"tool": self.name, "args": dumped, "chosen_by_model": sorted(self.chosen)},
             material=("tool", "args"),
             queue=ask.queue,
             timeout=ask.timeout,
         )
+        try:
+            decision = await request
+        except Suspend:
+            if not settled:
+                raise
+            # The effect already happened for this case, so the engine sends nothing for other args.
+            # An answer already given is read as always. A new question would ask a person to
+            # approve something that will never be sent, so it is not asked.
+            ctx._round.approvals.pop((ctx._round.scope, name), None)
+            return args, None
         if decision.outcome == "approved":
             return args, None
         note = f" The reviewer wrote: {decision.note}" if decision.note else ""
@@ -398,6 +416,10 @@ class _Effect(Entry):
 
     def declare(self, ctx: Ctx, args: Any) -> Any:
         raise NotImplementedError
+
+    def _settled(self, ctx: Ctx, args: Any) -> bool:
+        """Whether the effect these args ask for can no longer be sent for this case."""
+        return False
 
 
 class Maintain(_Effect):
@@ -423,6 +445,7 @@ class Maintain(_Effect):
 
     mode = "maintain"
     sentence = MAINTAINED
+    told = "Not confirmed: it is sent after this conversation ends."
 
     def __init__(
         self,
@@ -472,6 +495,7 @@ class Commit(_Effect):
 
     mode = "commit"
     sentence = COMMITTED
+    told = "Not confirmed: it is sent once, after this conversation ends. If one was already sent, nothing changes."
 
     def __init__(
         self,
@@ -496,6 +520,14 @@ class Commit(_Effect):
 
     def declare(self, ctx: Ctx, args: Any) -> Any:
         return ctx.commit(self.action, args)
+
+    def _settled(self, ctx: Ctx, args: Any) -> bool:
+        # A committed effect has one ID per case and business key, whatever its args, and once it has
+        # an outcome it is never sent again. Reading the outcome re-runs the body when the effect
+        # confirms: a replay that asks the model nothing.
+        _, args_json = ctx._effect_args(self.action, args)
+        eid = commit_effect_id(self.action.name, effect_key(self.action.key, args_json), ctx.workflow.name, ctx.case_id)
+        return ctx._round.probe([outcome_key(eid)])[0] is not ABSENT
 
 
 class Function(Entry):

@@ -1,0 +1,234 @@
+"""Invoice exceptions with `mz_agents.agent`: a model holds what does not match, with no framework.
+
+    model (run_agent)  --reads-->   purchase order, receipts (views, their keys bound to the invoice)
+                       --effects->  hold_payment (maintained), email_vendor (approval, then committed)
+
+The same clerk as `langchain_invoices`, written on `mz_agents.agent`. Each open
+invoice is a case. The body offers the model four entries and runs it:
+
+- `Read(purchase_orders, key=inv.po_id)` and `Read(receipts, key=inv.po_id)`.
+  The case binds the key, so the model can read this invoice's purchase order
+  and no other. A receipt arriving re-runs the body, and the model is asked
+  again from the turn that saw it.
+- `Maintain(hold, bind={"invoice_id": ctx.key})`. The model writes only the
+  reason. It cannot hold another invoice: `invoice_id` is not in the schema it
+  sees, and an `invoice_id` it sends anyway is refused.
+- `Commit(email, bind={...}, approval="ap")`. The body reads the vendor's
+  contact and binds it as the recipient, so the model writes the body of the
+  email and nothing else. A person approves each email before it is requested.
+
+What the entries do that the hand-written tools of `langchain_invoices` do not:
+
+- Nothing is declared while the model is deciding. Its hold and email requests
+  are recorded, and declared when it gives its verdict. So the hold is not
+  placed while the email waits for a person, where `langchain_invoices` places
+  it at once. See "Decide before you maintain" in the guide.
+- A rejected email goes back to the model with the reviewer's note. Its revised
+  email is a new request, `email_vendor:<invoice>:2`.
+- When more goods arrive but still not all, the model is asked again and words
+  its reason differently. That is another version of the same hold, and the
+  action's `update=` edits the hold in place. Without `update=` the engine
+  would release the hold and place it again, and `Maintain` refuses to be built
+  that way unless told `replace=True`.
+- The email it writes on that later run is not sent: a committed effect happens
+  once for the case. Nobody is asked to approve it, and the engine records a
+  notice.
+
+For each effect, ask: if the reason for this goes away, should it be taken back?
+
+- The payment hold: yes. Maintained, with `undo=` releasing it.
+- The email to the vendor: no. Once read, it is a fact. Committed, once.
+
+The model is a deterministic stand-in, `clerk_moves`. For a real one, pass
+`mz_agents.agent.anthropic.anthropic("claude-opus-5-5")` to `model_tool`.
+
+Settle windows are a second so the demo runs quickly.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from mz_agents.agent import Commit, Maintain, Read, model_tool, run_agent
+from mz_agents.agent.testing import Turn, scripted
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
+
+SYSTEM = (
+    "You are an accounts payable clerk. Check the invoice against its purchase order and the goods "
+    "received. If it bills for more than was received, hold payment and email the vendor for a credit "
+    "note. Then give your verdict."
+)
+
+
+class Invoice(BaseModel):
+    vendor_id: str
+    po_id: str
+    qty: int
+    amount_cents: int
+    clerk: str | None  # Who works the invoice. The model never sees it.
+
+
+class PurchaseOrder(BaseModel):
+    qty: int
+    unit_price_cents: int
+
+
+class Receipt(BaseModel):
+    received_qty: int
+
+
+class Verdict(BaseModel):
+    """The clerk's decision on the invoice."""
+
+    decision: Literal["approve", "hold"]
+    reason: str
+
+
+class Hold(BaseModel):
+    invoice_id: str
+    reason: str = Field(description="Why payment is held, in a few words.")
+
+
+class VendorEmail(BaseModel):
+    invoice_id: str
+    vendor_id: str
+    to: str
+    body: str = Field(description="The text of the email.")
+
+
+invoices = view("ap.open_invoices", key="invoice_id", row=Invoice)
+purchase_orders = view("ap.purchase_orders", key="po_id", row=PurchaseOrder)
+receipts = view("ap.receipts", key="po_id", row=Receipt)
+
+wf = Workflow("invoice_review", cases=invoices)
+
+# Stand-ins for the outside world, so the demo can steer and inspect them.
+VENDORS = {"V-1": "ar@acme.example"}
+HOLDS: dict[str, str] = {}  # invoice_id -> reason, as the payments system sees it
+LOG: list[str] = []  # Every action body that ran, in order.
+EMAILS: list[dict] = []
+PROMPTS: list[dict] = []  # Every request the model was asked, so the demo can count what was paid for.
+
+
+def clerk_moves(turn: Turn) -> list[tuple[str, Any]] | str:
+    """A stand-in model: looks up the facts, then holds and emails, or approves. A rejected email
+    is written again, more politely."""
+    facts = dict(re.findall(r"(\w+)=(\S+)", turn.brief))
+    if "get_receipts" not in turn.seen:
+        return [("get_purchase_order", {}), ("get_receipts", {})]
+    billed, received = int(facts["billed_qty"]), turn.seen["get_receipts"]["received_qty"]
+    if billed <= received and billed <= turn.seen["get_purchase_order"]["qty"]:
+        return [("final_result", {"decision": "approve", "reason": f"all {billed} billed units received"})]
+    why = f"billed {billed} units, received {received}"
+    if "hold_payment" not in turn.seen:
+        return [("hold_payment", {"reason": why})]
+    mails = [args for name, args in turn.calls if name == "email_vendor"]
+    ask = f"Please send a credit note for {billed - received} units on invoice {facts['invoice']}."
+    if not mails:
+        return [("email_vendor", {"body": f"You overbilled us. {ask}"})]
+    if "email_vendor" in turn.errors and len(mails) == 1:
+        return [("email_vendor", {"body": f"We received {received} of the {billed} units billed. {ask}"})]
+    return [("final_result", {"decision": "hold", "reason": why})]
+
+
+# The model, called through a tool: each turn's answer is recorded per case by its request.
+LLM = model_tool("llm.clerk", scripted(clerk_moves, asked=PROMPTS), version="clerk-stand-in-1")
+
+
+@tool("vendor.directory", version="1")
+async def vendor_directory(vendor_id: str) -> str:
+    return VENDORS[vendor_id]
+
+
+SETTLE = timedelta(seconds=1)
+ONCE = Idempotent(ttl=timedelta(hours=24))
+
+
+@action("payments.release", key=("invoice_id",), idempotency=ONCE)
+async def release(args: Hold, idempotency_key: str) -> None:
+    LOG.append(f"release {args.invoice_id}")
+    HOLDS.pop(args.invoice_id, None)
+
+
+@action("payments.revise_hold", key=("invoice_id",), idempotency=ONCE)
+async def revise(args: Hold, idempotency_key: str) -> None:
+    LOG.append(f"revise {args.invoice_id}")
+    HOLDS[args.invoice_id] = args.reason
+
+
+@action(
+    "payments.hold",
+    key=("invoice_id",),
+    settle=SETTLE,
+    idempotency=ONCE,
+    undo=release,
+    update=revise,
+    description="Hold payment of this invoice.",
+)
+async def hold(args: Hold, idempotency_key: str) -> None:
+    LOG.append(f"hold {args.invoice_id}")
+    HOLDS[args.invoice_id] = args.reason
+
+
+@action(
+    "vendor.email",
+    key=("invoice_id",),
+    settle=SETTLE,
+    idempotency=ONCE,
+    description="Email the vendor's accounts receivable contact about this invoice.",
+)
+async def email(args: VendorEmail, idempotency_key: str) -> None:
+    EMAILS.append(args.model_dump())
+
+
+def brief(invoice_id: str, inv: Invoice) -> str:
+    """What the model is asked. Only what the decision depends on: the clerk is left out."""
+    return f"Review invoice={invoice_id} billed_qty={inv.qty}"
+
+
+@wf.run
+async def review(ctx: Ctx, inv: Invoice) -> Verdict:
+    contact = await ctx.tool(vendor_directory, inv.vendor_id)
+    result = await run_agent(
+        ctx,
+        LLM,
+        brief(ctx.key, inv),
+        instructions=SYSTEM,
+        output=Verdict,
+        tools=[
+            Read(
+                purchase_orders,
+                key=inv.po_id,
+                name="get_purchase_order",
+                description="This invoice's purchase order: quantity ordered and unit price.",
+            ),
+            Read(
+                receipts,
+                key=inv.po_id,
+                missing={"received_qty": 0},
+                name="get_receipts",
+                description="The goods received so far against this invoice's purchase order.",
+            ),
+            Maintain(hold, bind={"invoice_id": ctx.key}, name="hold_payment"),
+            Commit(
+                email,
+                bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id, "to": contact},
+                approval="ap",
+                name="email_vendor",
+            ),
+        ],
+    )
+    return result.output
+
+
+ENDPOINT = Endpoint(
+    [wf],
+    actions=[hold, release, revise, email],
+    tools=[LLM, vendor_directory],
+    views=[invoices, purchase_orders, receipts],
+    code_version="agent-invoices-1",
+)
