@@ -2,14 +2,17 @@
 -- that block an admission (`blocked_admissions`), and what is admissible now. `held`
 -- explains why anything wanted is not admitted.
 
--- The effect gate. Each distinct (effect_id, action, key, args) wanted by a valid
--- run is a version of its (action, key). Several emitters of one version share it.
+-- The effect gate. Each distinct effect wanted by a valid run is a version of
+-- its (action, key). Several emitters of one version share it. An effect's ID
+-- leaves its action's detail fields out, so emitters of one version may carry
+-- different detail: the version takes the args of the emitter whose settle
+-- window ends first, the least by text among equals.
 -- A compensated or ended effect is no version: it never runs again under its ID.
 CREATE VIEW versions AS
 SELECT i.ref AS effect_id,
        i.val ->> 'action' AS action,
        i.val ->> 'key' AS key,
-       i.val -> 'args' AS args,
+       jsonb_agg(i.val -> 'args' ORDER BY i.ready_at, (i.val -> 'args')::text) -> 0 AS args,
        min(i.ready_at) AS ready_at,
        min(i.workflow) AS workflow,
        count(*) AS emitters,
@@ -18,7 +21,7 @@ FROM valid_intents i
 WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state = 'compensated')
   AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = i.ref)
-GROUP BY i.ref, i.val ->> 'action', i.val ->> 'key', i.val -> 'args';
+GROUP BY i.ref, i.val ->> 'action', i.val ->> 'key';
 
 -- The versions that may take their key, before any gate predicate: the version
 -- an operator chose most recently, when the key has a resolution. Otherwise,

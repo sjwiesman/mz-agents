@@ -1,6 +1,7 @@
 """Invoice exceptions on `mz_agents.agent`, narrated and checked: a matched invoice, a short delivery
 whose email a person rejects and then approves, a replay that asks the model nothing, a partial
-delivery that edits the hold in place, and the last goods arriving and releasing it.
+delivery that changes the model's wording and nothing else, and the last goods arriving, with a
+person agreeing to release the hold.
 
 python -m examples.agent_invoices.demo [--keep]
 """
@@ -121,21 +122,18 @@ async def partial(demo: Demo, time_scale: float) -> None:
     demo.say("\n4. Two more units arrive: 8 of 10")
     prompts = len(app.PROMPTS)
     demo.sql("UPDATE ap.receipts SET received_qty = 8 WHERE po_id = 'PO-2'")
-    await demo.until(
-        lambda: app.HOLDS.get("INV-2") == "billed 10 units, received 8", "the hold's new reason", timeout=WAIT
+    v = await demo.until(
+        lambda: (o := verdict(demo, "INV-2")) and "received 8" in o["reason"] and o, "the new verdict", timeout=WAIT
     )
-    await asyncio.sleep(3 / time_scale)  # Three settle windows: anything else declared would be sent by now.
-    assert app.LOG.count("release INV-2") == 0 and app.LOG.count("hold INV-2") == 1
-    assert app.LOG.count("revise INV-2") == 1
-    assert len(emails("INV-2")) == 1 and not demo.client.approvals("ap")
-    notices = demo.query("SELECT action FROM notices WHERE case_id = 'INV-2'")
+    await asyncio.sleep(3 / time_scale)  # Three settle windows: anything newly declared would be sent by now.
     assert len(app.PROMPTS) - prompts == 3  # The lookups replayed. Hold, email and verdict were asked again.
-    demo.say("   the model was asked again from the turn that saw the receipts, and worded its reason anew.")
-    demo.say(f"   That is another version of the same hold: update= edited it in place ({app.HOLDS['INV-2']!r}),")
-    demo.say("   with no release in between")
-    demo.say("   it wrote a new email too. An email is committed, once per case: nothing was sent,")
-    assert notices == [("vendor.email",)], notices
-    demo.say("   nobody was asked to approve it, and the engine recorded a notice for vendor.email")
+    assert app.LOG == ["hold INV-2"] and app.HOLDS["INV-2"] == "billed 10 units, received 6"
+    assert len(emails("INV-2")) == 1 and not demo.client.approvals("ap")
+    assert not demo.query("SELECT 1 FROM notices WHERE case_id = 'INV-2'")
+    demo.say(f"   the model was asked again from the turn that saw the receipts: {v['reason']!r}")
+    demo.say("   it asked for the hold again with that new reason, and wrote the email anew. Both are the")
+    demo.say("   effects that already happened: the reason and the body are detail=, not identity.")
+    demo.say("   Nothing reached the payments system or the vendor, nobody was asked, no notice was recorded")
 
 
 async def arrived(demo: Demo, time_scale: float) -> None:

@@ -146,6 +146,7 @@ async def update_ticket(args: Ticket, idempotency_key: str) -> Opened:
     undo=close_ticket,
     undo_args=lambda t, opened: Close(ticket_id=opened.ticket_id),
     update=update_ticket,
+    detail=("subject",),  # A ticket with another subject line is the same ticket. Its priority is not detail.
     description="Keep a helpdesk ticket open about this order for as long as it is late.",
 )
 async def create_ticket(args: Ticket, idempotency_key: str) -> Opened:
@@ -172,6 +173,7 @@ async def create_ticket(args: Ticket, idempotency_key: str) -> Opened:
     idempotency=NotIdempotent(),
     # The model writes the subject, so it decides how many messages there are. This is the limit on that.
     budget=Budget(per=("customer_id",), rate=Rate(2, per=timedelta(hours=1)), on_exceed="fail"),
+    detail=("body",),
     description="Email the customer about this order.",
 )
 async def send_message(args: Message, idempotency_key: str) -> None:

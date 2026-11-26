@@ -34,3 +34,7 @@ CREATE VIEW undo_actions AS
 -- Actions that declare an update, and the update action (generated): (action, update).
 CREATE VIEW update_actions AS
 /*@UPDATE_ACTIONS@*/;
+
+-- The args fields of each action that are no part of an effect's identity (generated): (action, field).
+CREATE VIEW detail_fields AS
+/*@DETAIL_FIELDS@*/;

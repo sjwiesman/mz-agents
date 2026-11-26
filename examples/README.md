@@ -109,8 +109,11 @@ maintained hold and a committed email.
   the hold is not placed while the email waits for a person.
 - A rejected email told to the model, and its revised email asked as a second
   approval request.
-- A model asked again that words its reason differently: the action's
-  `update=` edits the hold in place, and the reworded email is not sent.
+- A model asked again that words its reason and its email differently. Both
+  fields are `detail=` on their actions, so these are the effects that already
+  happened: nothing is sent, and nobody is asked.
+- `retract="ap"` on the hold: when the model stops asking for it, a person
+  agrees before it is released, and it stands while they decide.
 
 ## agent_helpdesk
 
@@ -128,6 +131,8 @@ dispatch replaced by a `Toolbox`. The body keeps its own model loop. Needs
   the action limits how many messages a customer gets.
 - A customer profile that carries an instruction, and a stand-in model that
   follows it. What the bindings and the budget stop, and what they do not.
+- A model that never finishes. The body returns `ctx.keep().output`: the
+  ticket an earlier run opened stays open, and the case's outcome is unchanged.
 
 ## agent_late_orders
 

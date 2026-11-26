@@ -38,6 +38,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 | [Asking people](approvals.md) | Request an approval, bind it to material fields, time it out, serve a reviewers' queue |
 | [Choosing maintain or commit](maintain-or-commit.md) | Decide whether each effect is maintained or committed, and choose the cases view |
 | [Declaring effects](actions.md) | Write an action, choose its business key, settle window, idempotency class and retry policy, classify failures, declare `undo=` and `update=` |
+| [Keeping and retracting a decision](standing.md) | Read what the case last decided with `ctx.standing`, decide nothing with `ctx.keep`, and guard taking an effect back with `ctx.retracting` |
 | [Handling effect outcomes](effect-outcomes.md) | Await an effect, handle `failed` and `unknown`, reissue, use `on_unknown=` |
 | [Steps](steps.md) | Fix a decision once it is made, key a step, time it out |
 | [Loops](loops.md) | Iterate with `ctx.each` and `ctx.loop`, and choose between them |

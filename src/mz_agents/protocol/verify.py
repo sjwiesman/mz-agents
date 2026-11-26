@@ -75,7 +75,8 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         key = effect_key(action.key, e.args, e.compensates)
         if key != e.key:
             problems.append(f"effect {e.effect_id}: key {e.key!r} != recomputed {key!r}")
-        ids = {effect_id(e.action, key, e.args, e.issue)}
+        # The ID leaves out the action's detail fields: they are carried, and are no part of what the effect is.
+        ids = {effect_id(e.action, key, {k: v for k, v in e.args.items() if k not in action.detail}, e.issue)}
         if e.mode == "commit" and e.compensates is None:
             # A commit of an effect the case maintains keeps the maintained effect's ID.
             ids.add(commit_effect_id(e.action, key, request.workflow, request.case_id))

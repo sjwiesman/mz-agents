@@ -24,7 +24,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
             Read(purchase_orders, key=inv.po_id, description="This invoice's purchase order."),
             Read(receipts, key=inv.po_id, missing={"received_qty": 0},
                  description="The goods received so far against it."),
-            Maintain(hold, bind={"invoice_id": ctx.key}),
+            Maintain(hold, bind={"invoice_id": ctx.key}, retract="ap"),
             Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id, "to": contact},
                    approval="ap"),
         ],
@@ -32,7 +32,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
     return result.output
 
 
-ENDPOINT = Endpoint([wf], tools=[clerk, vendor_directory], actions=[hold, release, revise, email], ...)
+ENDPOINT = Endpoint([wf], tools=[clerk, vendor_directory], actions=[hold, release, email], ...)
 ```
 
 `run_agent(tools=...)` registers nothing. The views, `@tool`s and actions its entries use are registered on the endpoint as always.
@@ -90,18 +90,41 @@ A `Maintain` or `Commit` call is recorded. `run_agent` declares the recorded req
 
 - **Nothing is sent while the model is deciding.** A run that waits for a model turn or for an approval has declared nothing, so what earlier runs declared is held as it is. See [Decide before you maintain](../concepts/reacting-to-change.md#decide-before-you-maintain).
 - **The last request for a business key wins.** A model that opens a ticket as normal and raises it to urgent three turns later asked for one ticket. The helpdesk sees one.
-- **A loop that does not finish declares nothing.** See [When the model does not finish](#when-the-model-does-not-finish).
+- **A loop that does not finish asks for nothing new.** By default what the case last decided stands. See [When the model does not finish](#when-the-model-does-not-finish).
 - **The model is not told an outcome.** It is told the effect is queued. A body that needs the outcome awaits the handle in `result.effects`, or declares the effect itself after `run_agent`.
 
 What keeps a maintained effect standing is the replay. The body runs from the top on every run, the recorded model turns ask for the same effects, and `run_agent` declares them again. When something the model read changes and the model, asked again, no longer asks for the hold, that run does not declare it and the engine undoes it.
 
 ### A model that words things differently
 
-An effect's identity is its action and all of its args. A model asked again after a small change may word a free-text field differently, and that is another version of the same effect.
+A model asked again after a small change words free text differently. Say which fields are wording with `detail=` on the action:
 
-- For `Maintain`, give the action an `update=`. The engine then edits the effect in place. Without one it undoes the old version and sends the new, and for a payment hold that is a gap. `Maintain` raises `UsageError` when the model supplies a field and the action has no `update=`, unless you pass `replace=True`.
-- For `Commit`, nothing is sent for other args once the effect has happened: a committed effect is once per case and business key. The engine records a notice. Nobody is asked to approve the reworded effect.
-- Prefer fields a model cannot reword: an enum, an amount, an ID.
+```python
+@action("payments.hold", key=("invoice_id",), undo=release, detail=("reason",))
+```
+
+A detail field is carried with the effect and is no part of what the effect is. A hold with another reason is the same hold: nothing is sent, undone or updated, and the reason it was placed with stands. The same goes for the body of a committed email.
+
+A field that is not detail is part of the effect's identity. A model that sets it differently asks for another version of the effect:
+
+- With `update=` on the action, the engine edits the effect in place. A ticket's priority is such a field.
+- Without `update=`, the engine undoes the old version and sends the new. For a payment hold that is a gap, so `Maintain` raises `UsageError` for a model-supplied identity field with no `update=`, unless you pass `replace=True`.
+- For `Commit`, nothing is sent for other args once the effect has happened, and the engine records a notice.
+
+### Guard taking an effect back
+
+When a model stops asking for a maintained effect, the engine undoes it. `retract=` on the entry puts a guard in front of that:
+
+```python
+Maintain(hold, bind={"invoice_id": ctx.key}, retract="ap")                       # ask a person
+Maintain(hold, bind={"invoice_id": ctx.key}, retract=lambda held: held.reason != "fraud")   # a rule
+```
+
+- An `Approval`, or a queue name, asks a person. The effect stands while they decide, and unless they approve.
+- A function decides by rule: True lets the effect go, False keeps it.
+- Only an effect that happened is guarded. One that was never sent is withdrawn without asking.
+
+Releasing a hold lets money move, and a model can be talked out of a hold by what it reads. An approval on the entry guards asking for the effect. `retract=` guards no longer asking for it. See [Keeping and retracting a decision](standing.md) for the same guard in a body with no model.
 
 ## Approvals
 
@@ -183,16 +206,15 @@ Where it may be called:
 
 A model can loop. At `max_turns`, `on_limit` decides:
 
-- **`on_limit=FAIL`**, the default, raises `AgentTurnLimitError`. Left uncaught, the run fails. A failed run freezes the case's effects: nothing new is sent and nothing is undone, until something the run read changes. It shows as failed in `mz-agents why`.
-- **`on_limit=value`** returns `value` as the output, with `completed` False. The run declares nothing, so every effect an earlier run maintained is withdrawn and undone.
+- **`on_limit=KEEP`**, the default, decides nothing. What the case last decided stands: its effects are declared again as they were, and `result.output` is its last output, or `None` for a case that had none. `result.completed` is False, and a warning is logged. The case stays live.
+- **`on_limit=value`** returns `value` as the output, with `completed` False. The run declares nothing, so what an earlier run maintained is taken back, subject to the entries' `retract=` guards.
+- **`on_limit=FAIL`** raises `AgentTurnLimitError`. Left uncaught, the run fails, which freezes the case's effects and marks the case failed until something the run read changes.
 
-Choose by what "no decision" should mean. For a payment hold, freezing is the safe reading. For a chat reply or a plan made in a step, a fallback value is.
+A step or an iteration has nothing standing, so `KEEP` raises `AgentTurnLimitError` there. Pass a value: a fallback plan, or a reply to send.
 
 ## Take a decision away from the model
 
-Approvals and budgets act when an effect is declared. Nothing asks anyone when a model stops asking for a maintained effect: the engine undoes it. A model talked out of `hold` by text it read releases the hold.
-
-Where taking an effect back should not be up to a model, give it no `Maintain` entry. Run it in a step with `output=Plan`, and declare the effects from the plan in the body, by rule:
+`approval=` guards a model asking for an effect, and `retract=` guards it no longer asking. Where an effect should not be the model's to place or to release at all, give it no `Maintain` entry. Run it in a step with `output=Plan`, and declare the effects from the plan in the body, by rule:
 
 ```python
 @wf.run
@@ -216,7 +238,7 @@ for _ in range(MAX_TURNS):
     content = (await ctx.tool(LLM, {"instructions": SYSTEM, "messages": messages, "tools": kit.specs(), "output": None}))["content"]
     calls = [b for b in content if b["type"] == "tool_use"]
     if not calls:
-        kit.declare(ctx)
+        await kit.declare(ctx)
         return text_of(content)
     results = await kit.call_all(ctx, [(c["name"], c["input"]) for c in calls])
     ...
@@ -224,14 +246,14 @@ for _ in range(MAX_TURNS):
 
 - `specs()` is the tool list to show the model.
 - `call_all(ctx, calls)` runs one turn's calls. The reads, `@tool` calls and approvals of a turn are asked for together, in one pass through the engine.
-- `declare(ctx)` declares what the model asked for. Call it once the model is done, and not at all when it did not finish.
+- `await declare(ctx)` declares what the model asked for, then applies the entries' `retract=` guards. When the model did not finish, `return ctx.keep().output` instead.
 
 Build a `Toolbox` in the body, once per run. It holds that run's requests.
 
 ## Examples
 
-- [`agent_invoices`](../../../examples/agent_invoices/app.py): the example on this page, with a rejected email and a reworded hold.
-- [`agent_helpdesk`](../../../examples/agent_helpdesk/app.py): MCP reads as entries, a hand-written loop, and a customer profile that tries to steer the model.
+- [`agent_invoices`](../../../examples/agent_invoices/app.py): the example on this page, with a rejected email, a reworded hold, and a person agreeing to release it.
+- [`agent_helpdesk`](../../../examples/agent_helpdesk/app.py): MCP reads as entries, a hand-written loop, a customer profile that tries to steer the model, and a model that never finishes.
 - [`agent_late_orders`](../../../examples/agent_late_orders/app.py): the model in a step, returning a plan the body acts on, and an investigation that never finishes.
 - [`agent_assistant`](../../../examples/agent_assistant/app.py): a conversation, one `run_agent` call per message.
 

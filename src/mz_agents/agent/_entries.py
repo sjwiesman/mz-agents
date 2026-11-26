@@ -459,9 +459,11 @@ class Maintain(_Effect):
                        asks a person first: the effect stands while they decide, and unless they
                        approve. A function `(args) -> bool` decides by rule: True lets it go, False
                        keeps it.
-    replace            needed when the model supplies a field and the action has no `update=`: a
-                       model asked again that words an argument differently makes another version
-                       of the effect, and the engine undoes the old one before it sends the new.
+    replace            needed when the model supplies a field that is part of the effect's identity
+                       and the action has no `update=`: a model asked again that sets it
+                       differently makes another version of the effect, and the engine undoes the
+                       old one before it sends the new. Wording, such as a reason, belongs in the
+                       action's `detail=`, and then needs none of this.
     commit_after       and `commit_at`: as for `ctx.maintain`.
     name               the tool's name to the model. Default: the name of the function `@action`
                        decorates.
@@ -504,12 +506,14 @@ class Maintain(_Effect):
         what = f"Maintain({action.name})"
         if action.undo is None:
             raise UsageError(f"{what}: the action declares no undo=; use Commit")
-        if self.chosen and action.update is None and not replace:
+        free = [f for f in self.chosen if f not in action.detail]
+        if free and action.update is None and not replace:
             raise UsageError(
-                f"{what}: the model supplies {self.chosen} and the action has no update=. An effect's identity "
-                f"is its action and all of its args, so a model that words an argument differently when asked "
-                f"again makes the engine undo the effect and send it again. Give the action an update=, bind "
-                f"the fields, or pass replace=True to accept the undo and redo"
+                f"{what}: the model supplies {free}, which are part of the effect's identity, and the action "
+                f"has no update=. A model that words such an argument differently when asked again makes the "
+                f"engine undo the effect and send it again. List wording such as a reason in the action's "
+                f"detail=, give the action an update=, bind the fields, or pass replace=True to accept the "
+                f"undo and redo"
             )
 
     def declare(self, ctx: Ctx, args: Any) -> Any:

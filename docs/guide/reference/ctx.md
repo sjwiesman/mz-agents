@@ -17,6 +17,9 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.commit(action, args, *, timeout)`](#ctxcommit) | `EffectHandle[R]` | declares a committed effect |
 | [`ctx.end(value)`](#ctxend) | `End` | ends the case |
 | [`ctx.undo()`](#ctxundo) | `Pending[None]` | declares undos |
+| [`ctx.standing()`](#ctxstanding) | `Standing` | read |
+| [`ctx.retracting()`](#ctxretracting) | `tuple[StandingEffect, ...]` | read |
+| [`ctx.keep(effects=None)`](#ctxkeep) | `Standing` | declares effects |
 | [`ctx.step(step, *args, key, timeout)`](#ctxstep) | `Pending[T]` | sealed scope |
 | [`ctx.child(workflow, key, input, *, output, timeout, retain)`](#ctxchild) | `Pending[T]` | declares a child |
 | [`ctx.each(name, items, *, init)`](#ctxeach) | `Each[T, S]` | sealed iterations |
@@ -200,7 +203,7 @@ When a later run of the case stops declaring it, or the case ends because its ro
 | `commit_at` | Commits the effect at this aware datetime, as `commit_after` does |
 | `reissue` | The `EffectFailedError` of a failed effect of this action and args, or the `EffectUndoneError` of one the case undid with `ctx.undo`. Declares the effect under its next issue: a new effect ID, which runs again |
 
-The effect's identity is (action, args): two cases declaring equal args under one key share one effect. Declaring the same effect on a later run is a no-op. A failed effect, or one `ctx.undo` undid, never runs again under its ID. To declare it again, pass the error as `reissue=`, which bumps the effect's issue. An effect the engine undid because a run stopped declaring it is declared under its next issue when a run declares it again, so it happens again.
+The effect's identity is (action, args), leaving out the action's `detail=` fields: two cases declaring equal args under one key share one effect. Declaring the same effect on a later run is a no-op. A failed effect, or one `ctx.undo` undid, never runs again under its ID. To declare it again, pass the error as `reissue=`, which bumps the effect's issue. An effect the engine undid because a run stopped declaring it is declared under its next issue when a run declares it again, so it happens again.
 
 **Awaiting the handle:**
 
@@ -302,6 +305,36 @@ except EffectFailedError:   # also an undone booking, on a later run
     await ctx.undo()
     return ctx.end("unwound")
 ```
+
+### `ctx.standing`
+
+```python
+ctx.standing() -> Standing
+```
+
+What the case last decided: `output`, what its newest done run returned, as JSON, and `effects`, what that run declared in the body. `Standing.of(action)` gives the effects of one action. A case with no done run has `output` None and no effects. Effects declared in a step or an iteration are not listed.
+
+Each `StandingEffect` has `action`, `key`, `args`, `mode`, `state` and `effect_id`. `state` is None until the effect has a final state, and `happened` is true once it is confirmed. Once it has a state, `args` are the args it was sent with.
+
+It is a read: the body re-runs when the decision or an effect's state changes. See [Keeping and retracting a decision](../programming/standing.md).
+
+### `ctx.retracting`
+
+```python
+ctx.retracting() -> tuple[StandingEffect, ...]
+```
+
+The standing maintained effects whose action and business key this run has not declared so far: what the engine undoes if the run returns as it is. Call it after declaring what the run wants.
+
+### `ctx.keep`
+
+```python
+ctx.keep(effects=None) -> Standing
+```
+
+Declares standing effects again, exactly as they were declared, and returns what stands. With no argument it keeps every standing effect, so `return ctx.keep().output` decides nothing. An effect whose action and business key the run already declared is left to the run's declaration.
+
+Raises `UsageError` inside a step or an iteration.
 
 ## Scopes
 

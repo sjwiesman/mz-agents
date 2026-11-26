@@ -29,7 +29,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
             Read(receipts, description="Goods received so far against a purchase order.",
                  missing={"received_qty": 0}),
             vendor_directory,
-            Maintain(hold, bind={"invoice_id": ctx.key}),
+            Maintain(hold, bind={"invoice_id": ctx.key}, retract="ap"),
             Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap"),
         ],
     )
@@ -156,17 +156,16 @@ Consequences:
 - The model is never told an effect's outcome. `wait=True` from the first draft is cut. The model is told `{"status": "queued", "note": "not confirmed"}`. A body that needs the outcome declares the effect itself, after `run_agent`, and awaits the handle.
 - `result.effects` lists what was declared, with handles, so the body can await or log them.
 
-### Model-chosen text is effect identity
+### Model-chosen text and effect identity
 
-An effect's identity is its action and all of its args. A model asked again after a small change may reword a free-text field. With `reason` unbound on `hold`, `"billed 10, received 8"` becoming `"billed 10, received 9"` is a different version of the same key. Without `update=` on the action, the engine undoes the old hold and sends the new one, and between the two the invoice is payable. The decision never changed.
+A model asked again after a small change words free text differently. With `reason` unbound on `hold`, `"billed 10, received 8"` in place of `"billed 10, received 6"` used to be another version of the same key: the engine undid the old hold and sent the new one, and between the two the invoice was payable.
 
-This cannot be fully fixed without an engine change. What the toolbox does:
+This is now settled in the engine. An action names its wording fields with `detail=("reason",)`. They are carried with the effect and are no part of its ID, so a reworded reason is the same effect: nothing is sent, undone or updated, and the value the effect was sent with stands.
 
-- `Maintain` on an action with no `update=`, with any unbound field, is a `UsageError` unless the entry says `replace=True`. The author then knows a changed argument is an undo followed by a redo.
-- For `Commit`, the appended description tells the model that a later call with other content changes nothing once sent. The engine records a notice when that happens. `Simulation.settle()` fails on notices, so tests with a real model must expect them.
-- The guide should say: give the model enumerated and typed fields where possible, and keep prose out of maintained effects.
+What remains for fields that are identity:
 
-The proper fix is an action field that is carried but not part of the identity. See [Open questions](#open-questions).
+- `Maintain` on an action with no `update=`, with an unbound field that is not detail, is a `UsageError` unless the entry says `replace=True`.
+- For `Commit`, another value of an identity field after the effect was sent changes nothing, and the engine records a notice.
 
 ### Approvals
 
@@ -188,7 +187,7 @@ Commit(pay, bind={...}, approval=Approval("ap", timeout=timedelta(hours=4), when
 kit = Toolbox(entries)
 kit.specs()                          # [{"name", "description", "input_schema"}, ...], deterministic
 await kit.call(ctx, name, arguments) # -> {"content": ..., "is_error": bool}
-kit.declare(ctx)                     # declares the recorded effect requests, returns their handles
+await kit.declare(ctx)               # declares the recorded effect requests, then applies retract= guards
 ```
 
 - `call` returns an error result for everything a model can cause: an unknown name, invalid arguments, an invalid key, a `ToolError`, a rejected approval. It raises `UsageError` for author mistakes only.
@@ -212,7 +211,7 @@ A model is a `@tool` whose body asks for one turn. `model_tool(name, ask, *, ver
 
 ```python
 result = await run_agent(ctx, model, input, *, tools, instructions=None, output=None,
-                         max_turns=8, on_limit=FAIL)
+                         max_turns=8, on_limit=KEEP)
 result.output     # the validated `output` instance, or the final text
 result.messages   # the transcript
 result.effects    # handles of what was declared
@@ -234,12 +233,11 @@ Moving a `run_agent` call into or out of a step changes the scope its model turn
 
 ### The turn limit
 
-Raising fails the run. A failed run freezes the case: nothing new is admitted, nothing is undone, and because model turns are recorded, the case fails the same way on every re-run until something it read changes. Returning a fallback is accepted as a decision: with nothing declared, every effect an earlier run maintained is withdrawn and undone.
+Three things a body can do when the model does not finish:
 
-Neither is safe as a silent default, so the author chooses:
-
-- `on_limit=FAIL` (the default) raises `AgentTurnLimitError`. The case shows as failed in `mz-agents why`. It is the conservative choice: a model that loops, perhaps because of hostile input, changes nothing in the world.
-- `on_limit=value` returns `value` as `result.output` with `result.completed` false. Nothing the model asked for is declared. Use it where "no decision" should mean "take everything back".
+- **Keep.** `on_limit=KEEP`, the default. `ctx.keep()` declares what the case last decided again, and its last output is the output. Nothing in the world changes, and the case is live, not failed. In a step or an iteration nothing stands, so `KEEP` raises there.
+- **Return a fallback.** `on_limit=value`. The run declares nothing, so what an earlier run maintained is taken back, subject to the entries' `retract=` guards. Right for a chat reply or a plan made in a step.
+- **Fail.** `on_limit=FAIL` raises `AgentTurnLimitError`. A failed run freezes the case and marks it failed until something it read changes.
 
 No requests the unfinished loop recorded are ever declared.
 
@@ -271,7 +269,7 @@ What the toolbox guarantees, whatever the model emits:
 
 What it does not guarantee:
 
-- **Un-choosing is not gated.** A model that is talked out of calling `hold_payment` releases a confirmed hold when the run is accepted, with no reviewer. Approvals and budgets act on declaring, not on dropping. For an effect whose release moves money, do not give the model a `Maintain` entry: have the agent return a verdict and derive the hold by rule in the body, or use `commit_after=`.
+- **Un-choosing is not gated unless you gate it.** A model that is talked out of calling `hold_payment` releases a confirmed hold when the run is accepted. `Maintain(retract=...)` puts a person or a rule in front of that. Where the effect should not be the model's at all, have the agent return a verdict and derive the hold by rule in the body.
 - **Text is untrusted.** A row, a `@tool` answer or an MCP result can carry instructions. A model that reads a hostile `notes` column can be talked into any call its entries allow, with any free-text argument. In the invoice example the email's `to` and `body` are the model's. Bind recipients from a row the body reads.
 - **A `@tool` is trusted to be a read.** `read_tools(only=[...])` declares any named MCP tool as a read whatever the server's hints say, and `readOnlyHint` is the server's own claim. A `@tool` that changes something skips the gate. MCP descriptions go to the model as the server wrote them.
 - **A bare-key `Read` reads any row.** `Read(purchase_orders)` lets the model read every purchase order into an email body. Use `where=` or `key=` for anything that is not shared reference data.
@@ -310,6 +308,7 @@ Small, and none touches the engine or protocol:
 
 ## Open questions
 
+0. **Settled since:** question 2 is `detail=`, and the turn-limit and retraction questions are `KEEP` and `retract=`. See [Engine changes for the user experience](#engine-changes-for-the-user-experience).
 1. **Should every effect entry need a guard?** The safety review's position: an effect entry must carry `approval=`, or its action a budget, or an explicit `unguarded=True`. This doc requires a budget only for model-chosen keys. Requiring it everywhere adds a word to most entries and makes "a model can do this with no limit and no person" visible.
 2. **A non-identity field on actions.** Something like `@action(..., notes=("reason",))`, carried to the body but left out of the effect's identity, would remove the reworded-text problem at its source. It is an engine and protocol change.
 3. **Telling the model a commit was already sent.** The toolbox cannot see that a key was committed earlier in the case. A public read of that would let it answer "already sent, not changed" instead of "queued".
@@ -364,6 +363,53 @@ What they did not settle:
 - No example ran a real model. The Anthropic adapter is tested against a stand-in client and the installed SDK's signature, not against the API.
 - The rollout questions under [Cost and rollout](#cost-and-rollout) are as open as before.
 - `mcp_helpdesk` and `late_orders` were not ported in place. The new examples sit beside them, so the two styles can be compared.
+
+## Engine changes for the user experience
+
+The first implementation kept to "no engine change". Three places then made the API awkward for reasons that were the engine's: `replace=True` and the `update=` rule, the choice at the turn limit between freezing a case and undoing its effects, and the guide's advice not to give a model a `Maintain` entry for anything that matters. With engine changes allowed, they were rebuilt on three primitives:
+
+| Primitive | What it answers | How |
+|---|---|---|
+| **Identity** | When are two decisions the same decision? | `@action(detail=...)`: fields an effect carries that are no part of its ID |
+| **Standing** | What did this case last decide? | A `standing:` key: the output and effects of the case's newest done run |
+| **Hold** | How does a run keep what stood while it waits? | Unchanged: a pending run already holds what earlier runs declared |
+
+What is built from them:
+
+| You want | Composition |
+|---|---|
+| A reworded reason changes nothing | `detail=("reason",)` |
+| A model that does not finish changes nothing | `on_limit=KEEP`, the default: `ctx.keep()` |
+| A person agrees before a hold is released | `Maintain(retract="ap")`: `ctx.retracting()`, an approval, `ctx.keep(dropped)` |
+| A rule decides whether a hold is released | `Maintain(retract=lambda held: ...)` |
+| The same in a body with no model | `ctx.standing()`, `ctx.retracting()`, `ctx.keep()` |
+
+Nothing requires an approval to undo a maintained effect. A guard is something a body or an entry adds, and any wait before a run returns is one.
+
+What changed in the engine and protocol:
+
+- `ActionDecl.detail` in the manifest. The SDK and the runtime's verifier compute an effect's ID from its args without those fields.
+- The gate's `versions` view has one row for an effect, with the args of the emitter whose settle window ends first. Before, emitters of one effect always had equal args.
+- The `notices` view ignores a difference in detail fields alone.
+- A `standing:<wf>/<case>` key in `current`, in the key grammar and in the conformance vectors.
+
+What building them found:
+
+- **A standing effect must report final states only.** The first version reported `admitted`. A run that read it was rolled back by its own effect's admission, which released the admission, and the case ran 45 times without settling.
+- **The runtime verifies effect IDs independently of the SDK.** It rejected the first effect with a detail field as a protocol violation. Both sides now leave detail fields out.
+- **A standing effect's args are the args it was sent with.** With `detail=`, a later run declares the same effect with other wording, and a reviewer asked to release a hold should see the reason the hold has, not the latest wording.
+
+Decisions taken, with the alternatives:
+
+- A changed detail field is ignored: the value sent stands. Calling `update=` for it would bring back the churn a rewording model causes.
+- `KEEP` is the default at the turn limit. `FAIL` was, and it marked the case failed.
+- In a step or an iteration nothing stands, so `KEEP` raises there and the author passes a fallback.
+
+Not done:
+
+- **The formal models** (`formal/tla`, `formal/lean`) do not have `detail`, the changed `versions` view or the `standing:` key.
+- **The ddir engine** serves neither. `docs/guide/operations/ddir.md` says so.
+- **Cost.** Reading `standing:` re-runs a case once after each new decision and once when an effect confirms. Those runs replay recorded answers. It is paid only by bodies that call `standing`, `retracting` or `keep`, and by entries with `retract=`.
 
 ## Review record
 

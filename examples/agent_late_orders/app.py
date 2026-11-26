@@ -204,6 +204,7 @@ async def book(args: Booking, idempotency_key: str) -> None:
     key=("order_id",),
     settle=SETTLE,
     idempotency=ONCE,
+    detail=("text",),
     description="Email the customer about this order's delay.",
 )
 async def send_email(args: Email, idempotency_key: str) -> None:

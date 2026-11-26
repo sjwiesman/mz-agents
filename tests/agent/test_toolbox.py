@@ -730,3 +730,15 @@ def test_scripted_latest_covers_the_newest_user_message() -> None:
     assert seen[-1].brief == "second" and seen[-1].seen == {} and seen[-1].number == 0
     scripted(lambda turn: seen.append(turn) or "ok")({"messages": earlier})
     assert seen[-1].brief == "first" and seen[-1].ok == {"directory": "a@x"} and seen[-1].number == 2
+
+
+def test_a_model_may_word_a_detail_field_freely() -> None:
+    @action("payments.unmark", key=("invoice_id",), idempotency=ONCE)
+    async def unmark(args: Hold, idempotency_key: str) -> None: ...
+
+    @action("payments.mark", key=("invoice_id",), undo=unmark, detail=("reason",), description="Mark the invoice.")
+    async def mark(args: Hold, idempotency_key: str) -> None: ...
+
+    assert Maintain(mark, bind={"invoice_id": "i"}).chosen == ["reason"]  # No update=, no replace=True.
+    with pytest.raises(UsageError, match="part of the effect's identity"):
+        Maintain(flag, bind={"invoice_id": "i"})

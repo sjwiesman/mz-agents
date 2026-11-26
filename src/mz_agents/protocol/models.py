@@ -191,6 +191,9 @@ class ActionDecl(_Model):
     update: Name | None = Field(
         default=None, description="The action that changes a confirmed effect of this one to new args in place"
     )
+    detail: list[Name] = Field(
+        default=[], description="Args fields an effect carries that are no part of its identity: its ID leaves them out"
+    )
 
     @model_validator(mode="before")
     @classmethod

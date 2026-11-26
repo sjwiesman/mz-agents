@@ -26,13 +26,14 @@ What the entries do that the hand-written tools of `langchain_invoices` do not:
 - A rejected email goes back to the model with the reviewer's note. Its revised
   email is a new request, `email_vendor:<invoice>:2`.
 - When more goods arrive but still not all, the model is asked again and words
-  its reason differently. That is another version of the same hold, and the
-  action's `update=` edits the hold in place. Without `update=` the engine
-  would release the hold and place it again, and `Maintain` refuses to be built
-  that way unless told `replace=True`.
-- The email it writes on that later run is not sent: a committed effect happens
-  once for the case. Nobody is asked to approve it, and the engine records a
-  notice.
+  its reason differently. The hold's `reason` is `detail=`: it is carried with
+  the hold and is no part of what the hold is. So this is the same hold, and
+  nothing reaches the payments system. Without `detail=` a reworded reason
+  would be another version of the hold, which the engine would release and
+  place again.
+- The email it writes on that later run is worded differently too. Its `body`
+  is detail as well, and an email is committed: it was sent once, and nothing
+  is sent again. Nobody is asked to approve it.
 - `retract="ap"` on the hold. When the model stops asking for the hold, the
   hold is not released at once: a person is asked first, and it stands while
   they decide. Releasing a hold lets money move, and a model can be talked out
@@ -159,19 +160,13 @@ async def release(args: Hold, idempotency_key: str) -> None:
     HOLDS.pop(args.invoice_id, None)
 
 
-@action("payments.revise_hold", key=("invoice_id",), idempotency=ONCE)
-async def revise(args: Hold, idempotency_key: str) -> None:
-    LOG.append(f"revise {args.invoice_id}")
-    HOLDS[args.invoice_id] = args.reason
-
-
 @action(
     "payments.hold",
     key=("invoice_id",),
     settle=SETTLE,
     idempotency=ONCE,
     undo=release,
-    update=revise,
+    detail=("reason",),  # Wording: a hold with another reason is the same hold.
     description="Hold payment of this invoice.",
 )
 async def hold(args: Hold, idempotency_key: str) -> None:
@@ -184,6 +179,7 @@ async def hold(args: Hold, idempotency_key: str) -> None:
     key=("invoice_id",),
     settle=SETTLE,
     idempotency=ONCE,
+    detail=("body",),
     description="Email the vendor's accounts receivable contact about this invoice.",
 )
 async def email(args: VendorEmail, idempotency_key: str) -> None:
@@ -232,7 +228,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
 
 ENDPOINT = Endpoint(
     [wf],
-    actions=[hold, release, revise, email],
+    actions=[hold, release, email],
     tools=[LLM, vendor_directory],
     views=[invoices, purchase_orders, receipts],
     code_version="agent-invoices-1",

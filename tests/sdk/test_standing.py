@@ -118,3 +118,62 @@ def test_keep_declares_what_stood_and_returns_its_output() -> None:
 def test_keep_is_refused_in_a_step() -> None:
     failed = run(Account(risky=False, note="step"))
     assert failed.status == "failed" and UsageError.__name__ in failed.error and "ctx.keep" in failed.error
+
+
+# detail=: args fields an effect carries that are no part of its identity.
+
+
+class Hold(BaseModel):
+    account_id: str
+    tier: str
+    reason: str
+
+
+@action("bank.unhold", key=("account_id",))
+async def unhold(args: Hold, idempotency_key: str) -> None: ...
+
+
+@action("bank.hold", key=("account_id",), undo=unhold, detail=("reason",))
+async def hold(args: Hold, idempotency_key: str) -> None: ...
+
+
+held = Workflow("held", cases=accounts)
+
+
+@held.run
+async def hold_it(ctx: Ctx, account: Account) -> None:
+    ctx.maintain(hold, Hold(account_id=ctx.key, tier="gold" if account.risky else "basic", reason=account.note))
+
+
+HELD = Endpoint([held], actions=[hold, unhold], views=[accounts], code_version="t")
+
+
+def declared(account: Account):
+    run = run_step(held, account, rows={accounts: {"a-1": account}}, case_id="a-1", endpoint=HELD)
+    (effect,) = run.effects
+    return effect
+
+
+def test_detail_fields_are_carried_and_are_no_part_of_the_id() -> None:
+    first, reworded = declared(Account(risky=True, note="late twice")), declared(Account(risky=True, note="two late"))
+    assert first.effect_id == reworded.effect_id and first.key == reworded.key
+    assert (first.args.reason, reworded.args.reason) == ("late twice", "two late")
+    assert declared(Account(risky=False, note="late twice")).effect_id != first.effect_id  # `tier` is identity.
+
+
+def test_the_manifest_carries_detail_and_a_key_field_cannot_be_detail() -> None:
+    import pytest
+
+    assert hold.decl().detail == ["reason"] and unhold.decl().detail == []
+    with pytest.raises(UsageError, match="key fields and cannot be detail"):
+        action("bank.bad", key=("account_id",), detail=("account_id",))(lambda args, key: None)
+    with pytest.raises(UsageError, match="takes a tuple"):
+        action("bank.bad", key=("account_id",), detail="reason")(lambda args, key: None)
+
+
+def test_the_runtime_verifies_an_id_without_its_detail_fields() -> None:
+    from mz_agents.protocol.identity import effect_id, effect_key
+
+    effect = declared(Account(risky=True, note="late twice"))
+    args = {"account_id": "a-1", "tier": "gold"}
+    assert effect.effect_id == effect_id("bank.hold", effect_key(["account_id"], args), args)

@@ -12,7 +12,7 @@ import copy
 import functools
 import inspect
 import typing
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, Protocol, TypeVar, overload
@@ -298,6 +298,7 @@ class Action(Generic[A, R]):
         update: Action[Any, Any] | None = None,
         changes: Sequence[Changes] = (),
         description: str | None = None,
+        detail: Sequence[str] = (),
     ) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
@@ -305,6 +306,12 @@ class Action(Generic[A, R]):
         self.name = name
         self.description = description
         self.key = tuple(key)
+        if isinstance(detail, str):
+            raise UsageError(f"action {name}: detail= takes a tuple of args fields, not the string {detail!r}")
+        self.detail = tuple(detail)
+        in_key = [f for f in self.detail if f in self.key]
+        if in_key:
+            raise UsageError(f"action {name}: {in_key} are key fields and cannot be detail=: the key is the identity")
         self.settle = settle
         self.idempotency = idempotency
         self.retry = retry
@@ -395,7 +402,12 @@ class Action(Generic[A, R]):
             on_conflict=self.on_conflict,
             undo=None if self.undo is None else self.undo.name,
             update=None if self.update is None else self.update.name,
+            detail=list(self.detail),
         )
+
+    def identity(self, args_json: Mapping[str, Any]) -> dict[str, Any]:
+        """The part of an effect's JSON args that says which effect it is: all but the `detail=` fields."""
+        return {k: v for k, v in args_json.items() if k not in self.detail}
 
     def __repr__(self) -> str:
         return f"<action {self.name}>"
@@ -426,6 +438,7 @@ def action(
     update: Action[Any, Any] | None = None,
     changes: Sequence[Changes] = (),
     description: str | None = None,
+    detail: Sequence[str] = (),
 ) -> _ActionDecorator:
     """Declares an action: a side effect a body asks for with `ctx.maintain` or
     `ctx.commit`.
@@ -473,6 +486,12 @@ def action(
                  an effect changing it for the same row, fails with UsageError.
     description  what the effect does, for a model that is offered the action
                  (`mz_agents.agent.Maintain`, `Commit`).
+    detail       args fields the effect carries that are no part of what it is: a
+                 reason, a note, the wording of a message. Two declarations that
+                 differ only in detail fields are one effect. The value it is
+                 sent with stands: a later run that words a detail field
+                 differently sends nothing, undoes nothing and updates nothing.
+                 A key field cannot be detail.
 
         @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
                 idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
@@ -500,6 +519,7 @@ def action(
             update=update,
             changes=changes,
             description=description,
+            detail=detail,
         )
 
     return wrap  # type: ignore[return-value]

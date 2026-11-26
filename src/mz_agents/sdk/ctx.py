@@ -895,13 +895,14 @@ class Ctx:
         In a step or iteration, issues are skipped only up to its generation: a scope run afresh after an
         automatic undo redoes what was undone."""
         issue = 0
+        ident = action.identity(args_json)  # The ID leaves the action's detail= fields out.
         if reissue is not None:
-            if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):
+            if reissue.effect_id != effect_id(action.name, key, ident, reissue.issue):
                 raise UsageError(
                     f"{action.name}: reissue= is the error of effect {reissue.effect_id}, not of this action and args"
                 )
             issue = reissue.issue + 1
-        eid = effect_id(action.name, key, args_json, issue)
+        eid = effect_id(action.name, key, ident, issue)
         if reissue is None and compensates is None:
             in_body = self._round.scope is None
             while in_body or issue < self._round.generation:
@@ -914,7 +915,7 @@ class Ctx:
                 if in_body and not outcome.get("auto"):
                     break
                 issue += 1
-                eid = effect_id(action.name, key, args_json, issue)
+                eid = effect_id(action.name, key, ident, issue)
         return eid, issue
 
     @staticmethod

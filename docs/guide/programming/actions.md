@@ -11,6 +11,13 @@ An **action** is the declaration of a kind of write. An **effect** is one declar
 
 ## Write an action
 
+The example below is a refund. Two parameters it does not use are worth knowing first:
+
+- `detail=("reason",)` names args fields the effect carries that are no part of what it is: a reason, a note, the wording of a message. Two declarations that differ only in detail fields are one effect, and the value it was sent with stands. Use it for any free text, above all text a model writes. See [Giving a model tools](agents.md#a-model-that-words-things-differently).
+- `description=` says what the effect does, for a model that is offered the action.
+
+
+
 ```python
 from datetime import timedelta
 from pydantic import BaseModel

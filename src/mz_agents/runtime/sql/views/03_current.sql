@@ -281,6 +281,8 @@ UNION ALL SELECT 'undoable:' || ESC(x.workflow) || '/' || ESC(x.case_id),
 -- What a live case last decided (`ctx.standing()`): the output of its newest
 -- done run, and the effects that run declared in the body, each as the run
 -- declared it with the final state it has reached, NULL until it has one.
+-- Once it has one, its args are the args it was sent with: a run may since
+-- have declared it with other detail fields, which changed nothing.
 -- A state on the way there (`admitted`, `attempting`) is not reported: the run
 -- that reads this key would be rolled back by its own effect's admission,
 -- which releases the admission, and the case would never settle.
@@ -290,7 +292,8 @@ UNION ALL SELECT 'standing:' || ESC(d.workflow) || '/' || ESC(d.case_id),
                  jsonb_build_object(
                      'output', d.output,
                      'effects', coalesce((
-                         SELECT jsonb_agg(i.val || jsonb_build_object('effect_id', i.ref, 'state', s.state)
+                         SELECT jsonb_agg(i.val || jsonb_build_object('effect_id', i.ref, 'state', s.state,
+                                                                      'args', coalesce(s.args, i.val -> 'args'))
                                           ORDER BY i.val ->> 'action', i.val ->> 'key', i.ref)
                          FROM intents i
                          LEFT JOIN effect_state s ON s.effect_id = i.ref

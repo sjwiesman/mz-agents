@@ -143,6 +143,7 @@ async def send(args: Message, idempotency_key: str) -> None:
     key=("conversation", "turn"),
     settle=timedelta(milliseconds=500),
     idempotency=ONCE,
+    detail=("reason",),
     description="Hand this conversation to a person on the support team.",
 )
 async def escalate(args: Escalation, idempotency_key: str) -> None:
