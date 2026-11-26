@@ -609,3 +609,44 @@ def test_anthropic_adapter_maps_the_request() -> None:
     assert sent["output_config"] == {"effort": "low"}
     assert sent["betas"] == [FALLBACK_BETA] and sent["fallbacks"] == "default"
     assert "tool_choice" not in sent and "thinking" not in sent
+
+
+def test_entries_are_named_after_their_functions() -> None:
+    names = [s["name"] for s in Toolbox([Read(orders), directory, Maintain(hold, bind={"invoice_id": "i"})]).specs()]
+    assert names == ["purchase_orders", "directory", "hold"]
+    with pytest.raises(UsageError, match="not a tool name"):
+        Read(orders, name="purchase orders")
+
+
+def test_an_unsent_commit_with_other_args_asks_again() -> None:
+    """Until an email is sent, a model asked again that words it differently waits for a person
+    again. Once it is sent nobody is asked: examples/agent_invoices checks that against the engine,
+    which this in-memory run cannot stand in for."""
+    wording = ["first wording"]
+
+    def mails(turn: Turn) -> Any:
+        if "email_vendor" not in turn.seen:
+            return [("email_vendor", {"to": "ar@acme.example", "body": wording[0]})]
+        return "sent"
+
+    first = play(mails, answers={"email_vendor:INV-2:1": "approved"})
+    assert first.status == "done" and [e.args.body for e in first.effects] == ["first wording"]
+    wording[0] = "second wording"
+    unsent = play(mails)
+    assert unsent.status == "pending" and [r.name for r in unsent.requests] == ["email_vendor:INV-2:1"]
+    assert unsent.requests[0].detail["args"]["body"] == "second wording"
+
+
+def test_scripted_latest_covers_the_newest_user_message() -> None:
+    seen: list[Turn] = []
+    ask = scripted(lambda turn: seen.append(turn) or "ok", latest=True)
+    earlier = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "call-0-0", "name": "directory", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-0-0", "content": '"a@x"'}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
+    ]
+    ask({"messages": [*earlier, {"role": "user", "content": "second"}]})
+    assert seen[-1].brief == "second" and seen[-1].seen == {} and seen[-1].number == 0
+    scripted(lambda turn: seen.append(turn) or "ok")({"messages": earlier})
+    assert seen[-1].brief == "first" and seen[-1].ok == {"directory": "a@x"} and seen[-1].number == 2

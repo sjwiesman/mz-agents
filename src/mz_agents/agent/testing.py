@@ -54,10 +54,14 @@ def _parsed(text: Any) -> Any:
         return text
 
 
-def _turn(request: dict[str, Any]) -> Turn:
+def _turn(request: dict[str, Any], latest: bool = False) -> Turn:
     turn = Turn(request)
     names: dict[str, str] = {}
-    for i, m in enumerate(request["messages"]):
+    messages = request["messages"]
+    if latest:  # From the newest message a person wrote: a conversation's earlier turns are left out.
+        said = [i for i, m in enumerate(messages) if m["role"] == "user" and isinstance(m["content"], str)]
+        messages = messages[said[-1] :] if said else messages
+    for i, m in enumerate(messages):
         content = m["content"]
         if i == 0:
             turn.brief = content
@@ -81,22 +85,28 @@ def _turn(request: dict[str, Any]) -> Turn:
 
 
 def scripted(
-    moves: Callable[[Turn], list[tuple[str, Any]] | str], *, asked: list[dict[str, Any]] | None = None
+    moves: Callable[[Turn], list[tuple[str, Any]] | str],
+    *,
+    asked: list[dict[str, Any]] | None = None,
+    latest: bool = False,
 ) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
     """An `ask` for `model_tool` that plays `moves`: given the Turn, it returns the tool calls to
     make, `(name, input)` each, or the final text. Tool-call IDs are `call-<turn>-<index>`, so they
     are the same on every run. Every request asked is appended to `asked`, to count what a real
-    model would have been paid for."""
+    model would have been paid for.
+
+    With `latest`, the Turn covers the conversation from the newest message a person wrote: its
+    `brief` is that message, and `seen`, `calls` and `number` what the model did since."""
 
     def ask(request: dict[str, Any]) -> list[dict[str, Any]]:
         if asked is not None:
             asked.append(request)
-        turn = _turn(request)
-        out = moves(turn)
+        out = moves(_turn(request, latest))
         if isinstance(out, str):
             return [{"type": "text", "text": out}]
+        n = sum(1 for m in request["messages"] if m["role"] == "assistant")
         return [
-            {"type": "tool_use", "id": f"call-{turn.number}-{i}", "name": name, "input": args}
+            {"type": "tool_use", "id": f"call-{n}-{i}", "name": name, "input": args}
             for i, (name, args) in enumerate(out)
         ]
 
