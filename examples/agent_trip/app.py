@@ -308,10 +308,12 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
             ),
         ],
     )
-    for booking in result.effects:
-        await booking  # Both confirmed before the traveller is told.
     itinerary = result.output
-    if itinerary is not None:
+    # The traveller is told once both bookings are confirmed. The body does not wait for them: a
+    # run that waits holds what earlier runs booked, and a hotel that replaces another would then
+    # never be booked, because the one it replaces would never be cancelled. It returns, and
+    # runs again when the bookings confirm.
+    if itinerary is not None and result.effects and ctx.standing().confirmed(result.effects):
         ctx.commit(send_itinerary, Mail(trip_id=ctx.key, traveller=t.traveller, itinerary=itinerary.summary))
     return itinerary
 

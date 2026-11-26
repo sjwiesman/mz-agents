@@ -95,7 +95,9 @@ async def story(rt: Any) -> None:
 
         print("\n4. T-2's parcel turns up, delivered intact", flush=True)
         mark, had = len(app.PROMPTS), app.WALLET.get("T-2")
-        demo.sql("UPDATE care.parcels SET carrier_status = 'delivered' WHERE order_id = 'ORD-2'")
+        # Unmistakable for any model: plain "delivered" does not refute "it arrived in pieces".
+        intact = "delivered intact: the customer wrote back that the box was fine and withdrew the complaint"
+        demo.sql("UPDATE care.parcels SET carrier_status = %s WHERE order_id = 'ORD-2'", [intact])
         await rt.drive(demo, lambda: len(app.PROMPTS) > mark, what="T-2's model to be asked again")
         await rt.quiet(lambda: len(app.PROMPTS) + len(app.LOG))
         rt.said(app.PROMPTS, mark)
@@ -109,7 +111,8 @@ async def story(rt: Any) -> None:
 
         print("\n5. T-1's parcel turns up too. A person refuses to revoke a large credit", flush=True)
         mark, had = len(app.PROMPTS), app.WALLET.get("T-1")
-        demo.sql("UPDATE care.parcels SET carrier_status = 'delivered' WHERE order_id = 'ORD-1'")
+        found = "delivered intact: the carrier found the parcel and the customer signed for it today"
+        demo.sql("UPDATE care.parcels SET carrier_status = %s WHERE order_id = 'ORD-1'", [found])
         await rt.drive(demo, lambda: len(app.PROMPTS) > mark, what="T-1's model to be asked again")
         if had is not None and had >= app.ASK_A_PERSON_CENTS:
 
