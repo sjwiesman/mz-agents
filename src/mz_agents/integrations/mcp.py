@@ -107,7 +107,13 @@ class McpTool(Tool[..., Any]):
 
         schemas = json.dumps([spec.input_schema, spec.output_schema], sort_keys=True)
         digest = hashlib.sha256(schemas.encode()).hexdigest()[:12]
-        super().__init__(call, f"mcp.{server.name}.{spec.name}", version=f"{version}+{digest}", retry=retry)
+        super().__init__(
+            call,
+            f"mcp.{server.name}.{spec.name}",
+            version=f"{version}+{digest}",
+            retry=retry,
+            description=spec.description,
+        )
         self.spec = spec
 
     def decl(self) -> ToolDecl:

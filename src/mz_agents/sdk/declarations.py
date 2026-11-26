@@ -13,7 +13,7 @@ import functools
 import inspect
 import typing
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, Protocol, TypeVar, overload
 
@@ -218,6 +218,7 @@ class View(Generic[T]):
     relation: str
     key: str | None
     row: type[T]
+    description: str | None = field(default=None, compare=False)
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -227,7 +228,7 @@ class View(Generic[T]):
         return ViewDecl(relation=self.relation, key=self.key, columns=list(self.columns))
 
 
-def view(relation: str, *, key: str | None, row: type[T]) -> View[T]:
+def view(relation: str, *, key: str | None, row: type[T], description: str | None = None) -> View[T]:
     """Declares a relation that workflows read with `ctx.read` and `ctx.get`, keyed
     by the column `key`, or with `key=None` a relation of one row. `row` is a
     pydantic model whose field names are the columns read. Declare views once, at
@@ -239,12 +240,15 @@ def view(relation: str, *, key: str | None, row: type[T]) -> View[T]:
 
         orders = view("support.orders", key="order_id", row=Order)
 
+    `description` says what a row is, for a model that is offered the view
+    (`mz_agents.agent.Read`).
+
     Several views may read one relation with different models, but a relation
     has one key. Raises UsageError if `row` is not a pydantic model with at
     least one field."""
     if not (isinstance(row, type) and issubclass(row, BaseModel) and row.model_fields):
         raise UsageError(f"view {relation}: row= must be a pydantic model with at least one field, not {row!r}")
-    return View(relation, key, row)
+    return View(relation, key, row, description)
 
 
 @dataclass(frozen=True)
@@ -293,11 +297,13 @@ class Action(Generic[A, R]):
         undo_args: Callable[[A, R], Any] | None = None,
         update: Action[Any, Any] | None = None,
         changes: Sequence[Changes] = (),
+        description: str | None = None,
     ) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self._args = args
         self.name = name
+        self.description = description
         self.key = tuple(key)
         self.settle = settle
         self.idempotency = idempotency
@@ -419,6 +425,7 @@ def action(
     undo_args: Callable[[Any, Any], Any] | None = None,
     update: Action[Any, Any] | None = None,
     changes: Sequence[Changes] = (),
+    description: str | None = None,
 ) -> _ActionDecorator:
     """Declares an action: a side effect a body asks for with `ctx.maintain` or
     `ctx.commit`.
@@ -464,6 +471,8 @@ def action(
                  Metadata only, nothing is predicted: a workflow body that reads
                  one of them outside a step or iteration, in a run that declares
                  an effect changing it for the same row, fails with UsageError.
+    description  what the effect does, for a model that is offered the action
+                 (`mz_agents.agent.Maintain`, `Commit`).
 
         @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
                 idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
@@ -490,6 +499,7 @@ def action(
             undo_args=undo_args,
             update=update,
             changes=changes,
+            description=description,
         )
 
     return wrap  # type: ignore[return-value]
@@ -502,12 +512,15 @@ class Tool(Generic[P, R]):
     body runs in the endpoint only when the case has no recorded answer for the
     call. Calling the tool runs its body directly, for tests."""
 
-    def __init__(self, fn: Callable[P, Any], name: str, *, version: str, retry: Retry) -> None:
+    def __init__(
+        self, fn: Callable[P, Any], name: str, *, version: str, retry: Retry, description: str | None = None
+    ) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self.name = name
         self.version = version
         self.retry = retry
+        self.description = description
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Any:
         return self._fn(*args, **kwargs)
@@ -550,7 +563,9 @@ class _ToolDecorator(Protocol):
     def __call__(self, fn: Callable[P, R], /) -> Tool[P, R]: ...
 
 
-def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolDecorator:
+def tool(
+    name: str, *, version: str = "1", retry: Retry | None = None, description: str | None = None
+) -> _ToolDecorator:
     """Declares a tool: an external read a step makes with `ctx.tool`.
 
     The body is sync or async. Its parameters and return annotation define the
@@ -558,7 +573,8 @@ def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolD
     the body is retried on any exception except PermanentError, which records
     the error at once. Bump `version` when the body's behavior changes, so
     answers recorded by the old version stop being reused. `retry` defaults to
-    Retry(), a single attempt.
+    Retry(), a single attempt. `description` says what the tool looks up, for a
+    model that is offered it (`mz_agents.agent`).
 
         @tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
         async def track(tracking_no: str) -> Tracking:
@@ -566,7 +582,7 @@ def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolD
     """
 
     def wrap(fn: Callable[..., Any]) -> Tool[Any, Any]:
-        return Tool(fn, name, version=version, retry=Retry() if retry is None else retry)
+        return Tool(fn, name, version=version, retry=Retry() if retry is None else retry, description=description)
 
     return wrap  # type: ignore[return-value]
 
