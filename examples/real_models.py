@@ -410,6 +410,8 @@ async def main() -> int:
         STORY[0] = name
         print(f"\n=== {name} ===", flush=True)
         try:
+            if name not in stories:
+                raise KeyError(f"no story named {name!r}: there are {sorted(stories)}")
             await stories[name]()
         except Exception:  # noqa: BLE001 - one story's failure must not hide the others
             traceback.print_exc()

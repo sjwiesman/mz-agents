@@ -41,24 +41,30 @@ def results(alert: str, turn: int) -> dict[str, dict]:
     return {names[b["tool_use_id"]]: b for b in request["messages"][2 * turn]["content"]}
 
 
-async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
-    for record in (app.ERROR_RATE, app.DEPLOYS, app.STATUS, app.PAGES):
+def reset() -> None:
+    """The world before the first alert: clears every record and sets up the services."""
+    for record in (app.ERROR_RATE, app.DEPLOYS, app.STATUS, app.PAGES, app.LEGACY, app.SLOW, app.FLAKY, app.RAN):
         record.clear()
-    for record in (app.LEGACY, app.SLOW):
-        record.clear()
-    for record in (app.FLAKY, app.RAN):
-        record.clear()
-    app.LOG.clear()
-    app.PROMPTS.clear()
+    for log in (app.LOG, app.SENT, app.PROMPTS):
+        log.clear()
     app.VENDOR = asyncio.Event()
     app.ERROR_RATE.update({"checkout": 6.0, "payments": 9.0})
-    app.LEGACY.add("checkout")
+    app.LEGACY.add("checkout")  # The deploy tracker fails for good.
     app.DEPLOYS["payments"] = {"version": "v42", "minutes_ago": 12}
-    app.FLAKY["payments"] = 1
-    app.SLOW.add("eu-west-1")
+    app.FLAKY["payments"] = 1  # The deploy tracker drops the first connection.
+    app.SLOW.add("eu-west-1")  # The status page hangs until VENDOR is set.
     app.STATUS["eu-west-1"] = "degraded networking in eu-west-1"
+
+
+CHANGE = "INSERT INTO ops.changes VALUES ('checkout', 'feature flag new-cart turned on', '2026-11-26T09:40')"
+CHECKOUT = "INSERT INTO ops.alerts VALUES ('A-1', 'checkout', 'eu-west-1', 'error_rate', 'payments-oncall')"
+PAYMENTS = "INSERT INTO ops.alerts VALUES ('A-2', 'payments', 'us-east-1', 'error_rate', 'payments-oncall')"
+
+
+async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
+    reset()
     async with running_demo("agent_oncall", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
-        demo.sql("INSERT INTO ops.changes VALUES ('checkout', 'feature flag new-cart turned on', '2026-11-26T09:40')")
+        demo.sql(CHANGE)
         try:
             await fan_out(demo)
             await refreshed(demo)
@@ -66,6 +72,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
             await recovered(demo)
             await flaky(demo)
         finally:
+            assert app.VENDOR is not None
             app.VENDOR.set()  # Let a hanging status page return, so the runtime stops cleanly.
         demo.say(f"\nmodel turns paid for: {len(app.PROMPTS)}; tool bodies run: {dict(app.RAN)}")
         demo.say(f"paging calls, in order: {app.LOG}")
@@ -74,7 +81,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
 async def fan_out(demo: Demo) -> None:
     demo.say("\n1. A-1 fires: checkout in eu-west-1 is failing 6% of requests")
     started = time.monotonic()
-    demo.sql("INSERT INTO ops.alerts VALUES ('A-1', 'checkout', 'eu-west-1', 'error_rate', 'payments-oncall')")
+    demo.sql(CHECKOUT)
     await demo.until(lambda: app.PAGES.get("A-1") == "sev2", "the sev2 page", timeout=WAIT)
     a = await demo.until(lambda: assessment(demo, "A-1"), "A-1's assessment", timeout=WAIT)
     took = time.monotonic() - started
@@ -89,7 +96,11 @@ async def fan_out(demo: Demo) -> None:
         "page_oncall",
         "final_result",
     }
-    assert all(s["input_schema"]["properties"] == {} for s in first["tools"] if s["name"] not in ("page_oncall", "final_result"))
+    assert all(
+        s["input_schema"]["properties"] == {}
+        for s in first["tools"]
+        if s["name"] not in ("page_oncall", "final_result")
+    )
     shown = results("A-1", 1)
     assert not shown["error_rate"].get("is_error") and '"errors_pct": 6.0' in shown["error_rate"]["content"]
     assert shown["recent_deploys"]["is_error"] and "legacy pipeline" in shown["recent_deploys"]["content"]
@@ -97,9 +108,14 @@ async def fan_out(demo: Demo) -> None:
     assert app.RAN["recent_deploys"] == 1 and app.RAN["cloud_status"] == 1
     assert "feature flag new-cart" in a["summary"] and "cloud status unknown" in a["summary"]
     assert app.LOG == ["page A-1 sev2"]
+    assert (app.SENT[0]["alert_id"], app.SENT[0]["team"]) == ("A-1", "payments-oncall")
     demo.say("   in its first turn the model asked for the error rate, the last deploy and the cloud status at once.")
-    demo.say(f"   the deploy tracker failed for good, and the model was told why: {shown['recent_deploys']['content']!r}")
-    demo.say(f"   the status page hung past its {app.VENDOR_TIMEOUT.seconds}s timeout: {shown['cloud_status']['content']!r}")
+    demo.say(
+        f"   the deploy tracker failed for good, and the model was told why: {shown['recent_deploys']['content']!r}"
+    )
+    demo.say(
+        f"   the status page hung past its {app.VENDOR_TIMEOUT.seconds}s timeout: {shown['cloud_status']['content']!r}"
+    )
     demo.say("   the model read the change calendar instead, then paged sev2:")
     demo.say(f"   {a['summary']!r} ({took:.1f}s from the alert to the assessment)")
 
@@ -119,7 +135,9 @@ async def refreshed(demo: Demo) -> None:
     assert len(app.PROMPTS) == prompts, "an unchanged answer asked the model"
     assert app.LOG == ["page A-1 sev2"] and app.RAN["cloud_status"] == 1
     assert "cloud status unknown" in assessment(demo, "A-1")["summary"]
-    demo.say(f"   the error rate was fetched {app.RAN['error_rate'] - ran} more times and was still 6%: no model asked,")
+    demo.say(
+        f"   the error rate was fetched {app.RAN['error_rate'] - ran} more times and was still 6%: no model asked,"
+    )
     demo.say("   nothing sent. The status page's late answer was recorded and never shown: the timeout stands")
 
 
@@ -128,7 +146,7 @@ async def climbing(demo: Demo) -> None:
     prompts = len(app.PROMPTS)
     app.ERROR_RATE["checkout"] = 30.0
     await demo.until(lambda: app.PAGES.get("A-1") == "sev1", "the page to go to sev1", timeout=WAIT)
-    a = await demo.until(
+    await demo.until(
         lambda: (o := assessment(demo, "A-1")) and o["severity"] == "sev1" and o, "the new assessment", timeout=WAIT
     )
     assert len(app.PROMPTS) - prompts == 2  # The first turn replayed; the two after it saw another error rate.
@@ -157,7 +175,7 @@ async def recovered(demo: Demo) -> None:
 async def flaky(demo: Demo) -> None:
     demo.say("\n5. A-2 fires: payments in us-east-1. The deploy tracker drops the first connection")
     prompts, ran = len(app.PROMPTS), app.RAN["recent_deploys"]
-    demo.sql("INSERT INTO ops.alerts VALUES ('A-2', 'payments', 'us-east-1', 'error_rate', 'payments-oncall')")
+    demo.sql(PAYMENTS)
     await demo.until(lambda: app.PAGES.get("A-2") == "sev2", "A-2's page", timeout=WAIT)
     a = await demo.until(lambda: assessment(demo, "A-2"), "A-2's assessment", timeout=WAIT)
     assert len(app.PROMPTS) - prompts == 3  # Ask all three; check the status page again; page and assess.

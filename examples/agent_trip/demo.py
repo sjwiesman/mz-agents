@@ -12,7 +12,7 @@ import asyncio
 from examples.agent_trip import app
 from examples.harness import Demo, main, running_demo
 
-WAIT = 120  # Seconds. Generous: a shared, busy Materialize can take a while to admit or undo effects.
+WAIT = 240  # Seconds. Generous: a shared, busy Materialize can take a while to admit or undo effects.
 
 SETUP = """
 CREATE SCHEMA travel;

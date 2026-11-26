@@ -119,6 +119,7 @@ VENDOR: asyncio.Event | None = None  # Set by the demo: a hanging status page an
 RAN: Counter[str] = Counter()  # How often each tool body ran.
 PAGES: dict[str, str] = {}  # alert_id -> severity, as the paging system sees it
 LOG: list[str] = []  # Every paging call, in order.
+SENT: list[dict] = []  # The args of every page and repage, as the paging system got them.
 PROMPTS: list[dict] = []  # Every request the model was asked, so the demo can count what was paid for.
 
 
@@ -173,6 +174,7 @@ async def resolve(args: Page, idempotency_key: str) -> None:
 @action("oncall.repage", key=("alert_id",), idempotency=ONCE)
 async def repage(args: Page, idempotency_key: str) -> None:
     LOG.append(f"repage {args.alert_id} {args.severity}")
+    SENT.append(args.model_dump())
     PAGES[args.alert_id] = args.severity
 
 
@@ -188,6 +190,7 @@ async def repage(args: Page, idempotency_key: str) -> None:
 )
 async def page(args: Page, idempotency_key: str) -> None:
     LOG.append(f"page {args.alert_id} {args.severity}")
+    SENT.append(args.model_dump())
     PAGES[args.alert_id] = args.severity
 
 
@@ -207,7 +210,9 @@ def moves(turn: Turn) -> list[tuple[str, Any]] | str:
     severity = "sev1" if pct >= SEV1_PCT else "sev2" if pct >= SEV2_PCT else "none"
     known = [f"{pct}% of requests failing"]
     if "recent_deploys" in turn.ok:
-        known.append(f"deployed {turn.ok['recent_deploys']['version']} {turn.ok['recent_deploys']['minutes_ago']} min ago")
+        known.append(
+            f"deployed {turn.ok['recent_deploys']['version']} {turn.ok['recent_deploys']['minutes_ago']} min ago"
+        )
     elif isinstance(turn.seen.get("last_change"), dict):
         known.append(f"last change: {turn.seen['last_change']['summary']}")
     known.append("cloud status unknown" if "cloud_status" in turn.errors else f"cloud: {turn.ok['cloud_status']}")
