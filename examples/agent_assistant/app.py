@@ -25,8 +25,10 @@ The reply is the model's final text, and the body commits it. The model has no
 entry for sending: it can read, search and escalate, and whatever it ends with
 is sent once for the turn.
 
-`on_limit=` gives a turn that does not finish a reply to send. Failing the run
-there would leave the customer without an answer and the conversation stuck.
+`on_limit=SORRY` gives a turn that does not finish a reply to send. An
+iteration has no earlier decision to keep, so the default, `KEEP`, raises
+there, and a failed run would leave the customer without an answer and the
+conversation stuck.
 
 Cases are started from code: `client.start("support_chat", conversation_id, {...})`,
 then `client.send("support_chat", conversation_id, "message", {"text": ...})`.

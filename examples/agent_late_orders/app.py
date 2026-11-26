@@ -12,9 +12,10 @@ investigation, with another plan.
 
 The model has no `Maintain` entry. It returns a `Plan`, and the body reserves
 stock and books the shipment from the plan, by rule. That is the shape to use
-when taking an effect back should not be up to a model: a model talked out of
-its plan cannot release a reservation, because it never held one. `Maintain`
-would be refused here anyway: a step decides once.
+when an effect should not be a model's to place or to release: a model talked
+out of its plan cannot release a reservation, because it never held one.
+`agent_invoices` shows the other shape, a `Maintain` entry with `retract=`.
+`Maintain` would be refused here anyway: a step decides once.
 
 What the step's entries show:
 
@@ -26,11 +27,14 @@ What the step's entries show:
   looks it up, as a real one might. It is told "no such row".
 - `quote`, a function over `ctx`: the escape hatch. It reads the order's zip,
   calls the quoting tool, and refuses a warehouse that is not one of ours.
-- `Commit(send_email, ...)`. Allowed in a step. The model writes the text.
-- `on_limit=`. One SKU makes the stand-in model quote warehouse after
+- `Commit(send_email, ...)`. Allowed in a step. The model writes the text,
+  which is `detail=` on the action: when a second investigation words the
+  email differently, it is the email that was already sent.
+- `on_limit=GAVE_UP`. One SKU makes the stand-in model quote warehouse after
   warehouse without ever planning. At `max_turns` the step returns a fallback
-  plan, "wait", and declares nothing. The default, `FAIL`, would fail the run
-  and freeze the case instead.
+  plan, "wait", and declares nothing. In a body the default, `KEEP`, would
+  keep what the case last decided. A step has no earlier decision to keep, so
+  there `KEEP` raises, and a step that runs a model names its fallback.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 

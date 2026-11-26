@@ -19,7 +19,9 @@ The entries:
   It may open the ticket early and raise its priority later in the same
   conversation: the toolbox keeps the last request, so the helpdesk sees one
   ticket. Declared mid-loop, the two calls would be two versions of one
-  ticket in one run.
+  ticket in one run. The priority is part of what the ticket is, and a change
+  to it goes through the action's `update=`. The subject line is `detail=`:
+  a model that words it differently on a later run changes nothing.
 - `Commit(send_message, ..., model_chooses_key=("subject",))`. A message is
   sent once per (order, subject), and the model writes the subject, so the
   model decides how many messages there are. `Commit` accepts that only
