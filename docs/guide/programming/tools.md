@@ -222,6 +222,8 @@ async def agent(ctx: Ctx, customer_id: str, history: list[dict]) -> str:
     return FALLBACK
 ```
 
+`mz_agents.agent` writes this loop and its tool list for you, from the views, tools and actions you already declared. See [Giving a model tools](agents.md).
+
 Each awaited call is at least one pass through the engine, so a long chain of dependent calls takes many passes. The system is built for processes that run for minutes to days, and a fast interactive agent loop is a poor fit. Run each user turn as one iteration of [`ctx.each`](loops.md) so a long conversation does not replay its history on every message. See [An agent loop with tools](../patterns/agent-loop.md).
 
 ## Related

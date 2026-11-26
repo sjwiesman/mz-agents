@@ -1,6 +1,6 @@
 # A toolbox: offering views, tools and actions to a model
 
-Status: draft, revised after three adversarial reviews (engine semantics, API design, safety). Nothing here is implemented. [Review record](#review-record) lists what the reviews changed and what is still unverified.
+Status: implemented as `mz_agents.agent`, with four examples that run against the engine. The design was revised after three adversarial reviews (engine semantics, API design, safety), and again by what the examples found. [What the implementation found](#what-the-implementation-found) lists those changes, and [Review record](#review-record) what the reviews changed and what is still unverified. The user guide is [Giving a model tools](../guide/programming/agents.md).
 
 ## Summary
 
@@ -90,7 +90,7 @@ A bare `@tool` is an entry. A bare `View` or `Action` is a `UsageError`: "any ro
 
 ### Names and descriptions
 
-- The model-facing name defaults to the declared name with dots as underscores (`payments.hold` is `payments_hold`). `name="hold_payment"` overrides it. Two entries with one name, or one named like the output tool, is a `UsageError`.
+- The model-facing name defaults to the name of the function the `@tool` or `@action` decorates (`hold`, `track_parcel`), and for a `Read` to the last part of its relation (`orders`). `name="hold_payment"` overrides it. Two entries with one name, or one named like the output tool, is a `UsageError`.
 - The description is `description=` on the entry, or else `description=` on the declaration (an [SDK addition](#sdk-additions)). It is never the docstring of an action or `@tool` body: those are implementer notes, such as `close_ticket`'s "Closing is idempotent on the helpdesk's side, so the key is not passed." A missing description is a `UsageError`.
 - `Maintain` appends: "Call once. It is undone automatically if the facts change and you would no longer choose it." `Commit` appends: "Happens once and is not taken back. A later call with other content changes nothing once it is sent."
 - The descriptions are part of every model request. See [Cost](#cost-and-rollout).
@@ -139,7 +139,7 @@ A row that `where` refuses is still read. Its changes re-run the body, which rep
 
 ### `Call`
 
-A bare `@tool` is `Call(tool)`. `Call` adds `bind=`, `expire_after=`, `timeout=`, `name=` and `description=`. An MCP read from `McpServer.read_tools()` is a `@tool` that takes one arguments object: it is an entry as it is, its spec comes from the server, and it cannot be bound in the first version.
+A bare `@tool` is `Call(tool)`. `Call` adds `bind=`, `expire_after=`, `timeout=`, `show_errors=`, `name=` and `description=`. An MCP read from `McpServer.read_tools()` is a `@tool` that takes one arguments object: it is an entry as it is, its spec comes from the server, and `bind=` fixes top-level arguments of that object.
 
 ### Effects are declared when the loop ends
 
@@ -194,7 +194,7 @@ kit.declare(ctx)                     # declares the recorded effect requests, re
 - `call` returns an error result for everything a model can cause: an unknown name, invalid arguments, an invalid key, a `ToolError`, a rejected approval. It raises `UsageError` for author mistakes only.
 - Error text shown to the model is the toolbox's own wording. Raw `ToolError` text is logged with `ctx.log`, not sent to the model.
 - A hand-written loop calls `specs()`, `call()` per tool call, and `declare()` when it is done.
-- Reads in one turn run one after another. `ctx.read` is synchronous, and batching several key reads into one round would need the SDK's private `Pending`. `@tool` calls in one turn are issued together with `ctx.all`, each awaited again alone afterwards so that one `ToolError` does not hide the others.
+- `call_all(ctx, calls)` runs one turn's calls and looks every one up even after one waits, as `ctx.all` does. The reads, `@tool` calls and approvals of a turn are asked for together, in one pass through the engine, and each call keeps its own error.
 - Rows and results are dumped with the full `to_json` before they enter the transcript. `to_identity_json` drops fields equal to their default, which would hide `open_chargeback=False` from the model. Integers beyond 2^53 are dumped as strings, because the canonical form cannot hash them and the run would fail on every replay.
 
 ### `model_tool`
@@ -221,7 +221,7 @@ result.usage      # summed from the recorded turns
 
 - `input` is a string, a JSON-able value, or a list of messages for a conversation continuing from `result.messages`.
 - With `output=Verdict`, the specs gain a final tool, `final_result`, with `Verdict`'s schema. An answer that does not validate is an error result and the model tries again within `max_turns`.
-- It is a free function, like the adapters' `run_agent`, and uses only public `Ctx` API. `Ctx` gains no agent vocabulary: in this repo the workflow is the agent.
+- It is a free function, like the adapters' `run_agent`. `Ctx` gains no agent vocabulary: in this repo the workflow is the agent. The package lives in the tree and uses a few SDK internals: the round's scope (to refuse `Maintain` in a step), the interrupts (to batch a turn's calls), and a committed effect's outcome key.
 
 Where it may be called:
 
@@ -289,7 +289,8 @@ What it does not guarantee:
 Small, and none touches the engine or protocol:
 
 - `description=` on `view(...)`, `@tool(...)` and `@action(...)`.
-- A new package, `mz_agents.agent`: `Read`, `Call`, `Maintain`, `Commit`, `Approval`, `Toolbox`, `model_tool`, `run_agent`, `AgentTurnLimitError`. `mz_agents.agent.anthropic` is an optional extra.
+- A new package, `mz_agents.agent`: `Read`, `Call`, `Maintain`, `Commit`, `Approval`, `Refused`, `Toolbox`, `model_tool`, `run_agent`, `AgentResult`, `AgentTurnLimitError`.
+- `mz_agents.agent.anthropic`, behind the `anthropic` extra, and `mz_agents.agent.testing`, with `scripted` stand-in models for tests and demos.
 
 ## Testing
 
@@ -319,10 +320,50 @@ Small, and none touches the engine or protocol:
 
 ## Rollout
 
-1. `description=` on declarations. Entries and `Toolbox`. Port `mcp_helpdesk`'s `MENU` and `use_tool` onto `specs`, `call` and `declare`, keeping its hand-written loop.
-2. `model_tool`, `run_agent`, the `anthropic` adapter. Port `late_orders` and `mcp_helpdesk`'s loop.
-3. Guide: a "Give a model tools" page under `docs/guide/programming/`, and `patterns/agent-loop.md` rewritten.
-4. Later, if wanted: exporters to the two frameworks, and open questions 2 to 4.
+Done:
+
+1. `description=` on declarations. Entries and `Toolbox`.
+2. `model_tool`, `run_agent`, the `anthropic` adapter.
+3. Four examples, and the guide page [Giving a model tools](../guide/programming/agents.md).
+
+Not done:
+
+4. `patterns/agent-loop.md` still shows the hand-written loop.
+5. Exporters to the two frameworks, and open questions 2 to 4.
+
+## What the implementation found
+
+Four examples were written to stress the design, each with a demo that runs against the engine and asserts what happens: `agent_invoices` (`run_agent` in a body), `agent_helpdesk` (a hand-written loop on a `Toolbox`, MCP reads, a hostile customer profile), `agent_late_orders` (the model in a step, the body acting on its plan) and `agent_assistant` (a conversation in `ctx.each`).
+
+What they changed:
+
+| Found | Change |
+|---|---|
+| The default name of an entry was the dotted declared name, `carrier_track_parcel`. Writing the third example, the author's own script called `track_parcel`. | Entries are named after the decorated function, a `Read` after its relation's last part. |
+| A committed email is sent. Goods arrive, the model is asked again and words the email differently. The engine sends nothing, as designed, but the reviewer was asked to approve an email that would never go out. | Once a committed effect has an outcome for the case, no new approval question is asked about it. An answer already given is still read. |
+| Telling the model "already sent" would change the tool result when the effect confirms, and so ask the model again for every later turn of every case. | What a model is told about an effect never depends on the effect's outcome. The wording covers both cases. |
+| A customer profile told the model to read another customer's record. `get_customer` is an MCP tool, which could not be bound. | `Call(mcp_tool, bind=...)` fixes top-level arguments of an MCP tool. |
+| An ownership rule (`payables`, `tools.md`) and a refusal before declaring were common enough to want without a function entry. | `where=` on `Read`, `check=` on effect entries. |
+| A stand-in model that reads "the latest result of a tool" breaks when that result is an error. A real model has the same hazard in a different form. | Nothing in the library. `scripted` gives scripts `turn.ok` beside `turn.seen`. |
+
+What they confirmed against the engine:
+
+- **Deferred declaration.** With an email waiting for approval, the hold the model asked for is not placed. The same scenario in `langchain_invoices`, which declares mid-loop, places it at once.
+- **A revised call after a rejection** is a second request, `email_vendor:INV-2:2`, and the model is shown the reviewer's note.
+- **The last request wins.** A model that opens a ticket as normal and raises it to urgent in one conversation produces one `update_ticket` call.
+- **A reworded maintained effect with `update=`** is edited in place: `hold`, `revise`, and no `release` between them.
+- **A reworded committed effect** sends nothing and the engine records a notice.
+- **`model_chooses_key` with a budget.** An injected model asked for four messages. Two were sent and two failed.
+- **`where=`** answers another customer's order with "no such row", and nothing of that row reaches a prompt.
+- **`on_limit=` in a step** returns the fallback, declares nothing, and leaves the case live. The step is sealed, so the model is not asked again.
+- **A conversation** costs each message only its own model turns. By the fourth message the request carries seventeen messages: transcripts grow, and each turn stores its whole request.
+
+What they did not settle:
+
+- The two messages the injected model did send say what it wrote. No binding or budget reads text. The example says so, and the answer is `approval=`.
+- No example ran a real model. The Anthropic adapter is tested against a stand-in client and the installed SDK's signature, not against the API.
+- The rollout questions under [Cost and rollout](#cost-and-rollout) are as open as before.
+- `mcp_helpdesk` and `late_orders` were not ported in place. The new examples sit beside them, so the two styles can be compared.
 
 ## Review record
 

@@ -94,6 +94,71 @@ open until the user says goodbye.
 - An iteration is fixed once it ends, so each message costs only its own model
   turns and each reply is sent once.
 
+## agent_invoices
+
+The accounts payable clerk of `langchain_invoices`, on `mz_agents.agent`: no
+framework, and no hand-written tools. The body offers the model two reads, a
+maintained hold and a committed email.
+
+### What it shows
+
+- `Read`, `Maintain` and `Commit` entries built from the declared views and
+  actions, with the invoice, the vendor and the recipient bound by the case.
+  The model is shown `hold_payment(reason)` and `email_vendor(body)`.
+- Effects declared when the model gives its verdict, not as it asks for them:
+  the hold is not placed while the email waits for a person.
+- A rejected email told to the model, and its revised email asked as a second
+  approval request.
+- A model asked again that words its reason differently: the action's
+  `update=` edits the hold in place, and the reworded email is not sent.
+
+## agent_helpdesk
+
+The late-order support agent of `mcp_helpdesk`, with its tool menu and its
+dispatch replaced by a `Toolbox`. The body keeps its own model loop. Needs
+`mz-agents[mcp]`.
+
+### What it shows
+
+- MCP read tools as entries, with an argument bound: the model can look up the
+  order's customer and no other.
+- A model that opens a ticket and raises its priority in one conversation. The
+  toolbox keeps its last request, so the helpdesk gets one update.
+- `model_chooses_key`: the model writes each message's subject, so a budget on
+  the action limits how many messages a customer gets.
+- A customer profile that carries an instruction, and a stand-in model that
+  follows it. What the bindings and the budget stop, and what they do not.
+
+## agent_late_orders
+
+A late-order rescue with the model in a step. It investigates and returns a
+plan, and the body reserves stock and books the shipment from the plan.
+
+### What it shows
+
+- `run_agent(..., output=Plan)` in a step: a finished investigation is fixed,
+  and another delay is another investigation.
+- Maintained effects declared by the body from the plan, so no model decision
+  can take them back.
+- `Read(orders, where={...})`: the model asks for another customer's order and
+  is told there is no such row.
+- A function over `ctx` as an entry, refusing a warehouse the model made up.
+- `on_limit=`: an investigation that never finishes returns a fallback plan
+  and declares nothing.
+
+## agent_assistant
+
+The chat assistant, on `mz_agents.agent`: one `run_agent` call per message,
+with the conversation carried from turn to turn.
+
+### What it shows
+
+- `run_agent` in an iteration of `ctx.each`, continuing from the messages the
+  previous turn returned.
+- A `Commit` entry in an iteration, with the turn bound: a hand-off to a
+  person, once per turn.
+- A per-customer `where=` on a read the model keys itself.
+
 ## langchain_invoices
 
 An accounts payable agent built with LangChain's `create_agent`. It checks each

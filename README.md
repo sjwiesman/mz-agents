@@ -4,7 +4,7 @@ Materialized agents on Materialize.
 
 A materialized agent is an ordinary async Python function that reads live, consistent data from Materialize and declares the actions its decision calls for. When the data it read changes, it decides again, and the runtime brings its actions in line with the new decision: it places them, updates them, and undoes the ones whose reason went away.
 
-It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized agent keeps its actions current as its context changes. The decision can call a model, ask a person, or be a few lines of business logic. Agents built with LangChain, the OpenAI Agents SDK and MCP tools run on it too.
+It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized agent keeps its actions current as its context changes. The decision can call a model, ask a person, or be a few lines of business logic. `mz_agents.agent` offers your views, tools and actions to a model as its tools. Agents built with LangChain, the OpenAI Agents SDK and MCP tools run on it too.
 
 ## Examples
 
@@ -14,6 +14,7 @@ The best way in is [`examples/`](examples/README.md). Each example is an agent a
 |---|---|
 | [`refunds`](examples/refunds/app.py) | A support agent whose refund approval is withdrawn when a chargeback opens |
 | [`late_orders`](examples/late_orders/app.py) | A model investigates a carrier delay, then reserves stock and books a replacement shipment, undone if the parcel recovers |
+| [`agent_invoices`](examples/agent_invoices/app.py) | A model offered views and actions as tools holds payment on an under-delivered invoice, and a rejected email comes back revised |
 | [`langchain_invoices`](examples/langchain_invoices/app.py) | A LangChain agent holds payment on an under-delivered invoice, and releases it when the goods arrive |
 | [`payables`](examples/payables/app.py) | An OpenAI Agents SDK clerk pays, holds or escalates invoices as receipts and bank details change |
 | [`mcp_helpdesk`](examples/mcp_helpdesk/app.py) | A late order gets a helpdesk ticket through an MCP server's tools |
