@@ -177,3 +177,17 @@ def test_the_runtime_verifies_an_id_without_its_detail_fields() -> None:
     effect = declared(Account(risky=True, note="late twice"))
     args = {"account_id": "a-1", "tier": "gold"}
     assert effect.effect_id == effect_id("bank.hold", effect_key(["account_id"], args), args)
+
+
+def test_confirmed_says_whether_handles_stand_and_happened() -> None:
+    from mz_agents.sdk import Standing, StandingEffect
+
+    def effect(effect_id: str, state: str | None) -> StandingEffect:
+        return StandingEffect("bank.freeze", '["a-1"]', {}, "maintain", state, effect_id)
+
+    standing = Standing(None, (effect("e1", "confirmed"), effect("e2", None), effect("e3", "failed")))
+    assert standing.confirmed([effect("e1", None)])  # A handle is matched by its effect ID.
+    assert not standing.confirmed([effect("e1", None), effect("e2", None)])  # Not sent yet.
+    assert not standing.confirmed([effect("e3", None)]) and not standing.confirmed([effect("e9", None)])
+    assert standing.confirmed([])
+    assert not Standing().confirmed([effect("e1", None)])  # Nothing stands before a done run.

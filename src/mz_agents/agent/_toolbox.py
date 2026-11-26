@@ -97,8 +97,10 @@ class Toolbox:
 
     async def declare(self, ctx: Ctx, *, nothing: bool = False) -> list[EffectHandle[Any]]:
         """Declares the effects the model asked for, with `ctx.maintain` or `ctx.commit`, and returns
-        their handles. Await it once the model is done. A body that needs an effect's outcome awaits
-        its handle.
+        their handles. Await it once the model is done. A body that acts on an effect's outcome
+        passes the handles to `ctx.standing().confirmed(...)` and returns. Awaiting a handle keeps
+        the run pending, which holds what earlier runs declared: an effect that replaces another
+        would then never be sent.
 
         Then it guards what the model no longer asks for. A `Maintain(retract=...)` entry whose
         effect happened and is not among the requests is kept unless its guard lets it go: a rule

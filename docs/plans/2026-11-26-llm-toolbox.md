@@ -153,8 +153,8 @@ Why:
 
 Consequences:
 
-- The model is never told an effect's outcome. `wait=True` from the first draft is cut. The model is told `{"status": "queued", "note": "not confirmed"}`. A body that needs the outcome declares the effect itself, after `run_agent`, and awaits the handle.
-- `result.effects` lists what was declared, with handles, so the body can await or log them.
+- The model is never told an effect's outcome. `wait=True` from the first draft is cut. The model is told `{"status": "queued", "note": "not confirmed"}`.
+- `result.effects` lists the handles of what was declared. A body that acts on outcomes passes them to `ctx.standing().confirmed(...)` and returns. It must not await them: a run that waits holds what earlier runs declared, so an effect that replaces another is never sent. The first version of this doc and of the guide recommended awaiting, and a real model deadlocked `agent_trip` that way.
 
 ### Model-chosen text and effect identity
 

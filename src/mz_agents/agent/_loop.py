@@ -61,7 +61,9 @@ class AgentResult(Generic[T]):
                `max_turns`: the case's last output with `on_limit=KEEP` (None if it has none),
                else `on_limit`'s value.
     messages   the transcript. Pass it back as `input` to continue the conversation.
-    effects    the handles of the effects declared, in the order the model asked for them.
+    effects    the handles of the effects declared, in the order the model asked for them. To act
+               on their outcomes, pass them to `ctx.standing().confirmed(...)` and return: do not
+               await them, or an effect that replaces another is never sent.
     usage      token counts summed over the turns, as the model tool reported them.
     turns      how many model turns the loop took.
     completed  False when the loop reached `max_turns`.

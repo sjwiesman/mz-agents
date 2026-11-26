@@ -316,6 +316,8 @@ What the case last decided: `output`, what its newest done run returned, as JSON
 
 Each `StandingEffect` has `action`, `key`, `args`, `mode`, `state` and `effect_id`. `state` is None until the effect has a final state, and `happened` is true once it is confirmed. Once it has a state, `args` are the args it was sent with.
 
+`Standing.confirmed(effects)` says whether every one of `effects`, given as handles or standing effects, stands and has happened. Use it to act on an outcome without awaiting the handle: a run that awaits holds what earlier runs declared, so an effect that replaces another is never sent.
+
 It is a read: the body re-runs when the decision or an effect's state changes. See [Keeping and retracting a decision](../programming/standing.md).
 
 ### `ctx.retracting`

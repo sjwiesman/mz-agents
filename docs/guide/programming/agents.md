@@ -91,9 +91,36 @@ A `Maintain` or `Commit` call is recorded. `run_agent` declares the recorded req
 - **Nothing is sent while the model is deciding.** A run that waits for a model turn or for an approval has declared nothing, so what earlier runs declared is held as it is. See [Decide before you maintain](../concepts/reacting-to-change.md#decide-before-you-maintain).
 - **The last request for a business key wins.** A model that opens a ticket as normal and raises it to urgent three turns later asked for one ticket. The helpdesk sees one.
 - **A loop that does not finish asks for nothing new.** By default what the case last decided stands. See [When the model does not finish](#when-the-model-does-not-finish).
-- **The model is not told an outcome.** It is told the effect is queued. A body that needs the outcome awaits the handle in `result.effects`, or declares the effect itself after `run_agent`.
+- **The model is not told an outcome.** It is told the effect is queued. A body that acts on outcomes reads what stands. See [Act on an effect's outcome](#act-on-an-effects-outcome).
 
 What keeps a maintained effect standing is the replay. The body runs from the top on every run, the recorded model turns ask for the same effects, and `run_agent` declares them again. When something the model read changes and the model, asked again, no longer asks for the hold, that run does not declare it and the engine undoes it.
+
+### Act on an effect's outcome
+
+`result.effects` holds the handles of what was declared. Do not await them to find out what happened. Read what stands, and return:
+
+```python
+result = await run_agent(ctx, planner, brief, output=Itinerary, tools=[
+    Maintain(book_flight, bind={"trip_id": ctx.key}, replace=True),
+    Maintain(book_hotel, bind={"trip_id": ctx.key}, replace=True),
+])
+if result.effects and ctx.standing().confirmed(result.effects):
+    ctx.commit(send_itinerary, Mail(trip_id=ctx.key, itinerary=result.output.summary))
+return result.output
+```
+
+The run finishes without the mail. When the bookings confirm, what stands changes, the body runs again from recorded answers, and this time it sends the mail.
+
+Awaiting a handle is wrong here because a run that waits is pending, and a pending run holds what earlier runs declared. That is harmless for an effect that is new. It deadlocks for one that takes another's place:
+
+1. An earlier run booked a hotel. It sells out, and the model, asked again, books another.
+2. The new booking has the same business key, so it cannot be sent until the old one is undone.
+3. The old one is undone only when a finished run no longer declares it.
+4. The body is waiting for the new booking, so the run never finishes.
+
+Nothing is sent and nothing is cancelled. A real model produced exactly this in [`agent_trip`](../../../examples/agent_trip/app.py) before the body was changed to read what stands.
+
+Awaiting a handle is still right when the effect cannot be replacing another: the first time a body runs, or a committed effect the body must have the result of. When in doubt, read what stands. See [Keeping and retracting a decision](standing.md).
 
 ### A model that words things differently
 
@@ -224,7 +251,7 @@ result = await run_agent(ctx, model, input, tools=[...], instructions=None, outp
 |---|---|
 | `result.output` | the validated `output=` instance, or the model's final text |
 | `result.messages` | the transcript. Pass it back as `input`, with a new message, to continue |
-| `result.effects` | the handles of the effects declared |
+| `result.effects` | the handles of the effects declared. Pass them to `ctx.standing().confirmed(...)`: [do not await them](#act-on-an-effects-outcome) |
 | `result.usage` | token counts summed over the turns |
 | `result.completed` | False when the loop reached `max_turns` |
 
@@ -291,6 +318,7 @@ Build a `Toolbox` in the body, once per run. It holds that run's requests.
 - [`agent_late_orders`](../../../examples/agent_late_orders/app.py): the model in a step, returning a plan the body acts on, and an investigation that never finishes.
 - [`agent_assistant`](../../../examples/agent_assistant/app.py): a conversation, one `run_agent` call per message.
 - [`agent_hr`](../../../examples/agent_hr/app.py): a security policy as a recursive view, enforced on what the model reads and asks for, and followed live.
+- [`agent_trip`](../../../examples/agent_trip/app.py): a saga driven by a model. Bookings are maintained effects, compensated leg by leg as the model re-plans, with the itinerary mailed once what stands is confirmed.
 
 ## Related
 
