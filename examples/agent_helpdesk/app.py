@@ -33,6 +33,12 @@ the third and fourth message. The first two are sent: their text is the
 model's, and no binding limits what a model writes. An approval on the entry
 would. See "Safety" in docs/plans/2026-11-26-llm-toolbox.md.
 
+One more thing a model can do is not finish. At 99 days late the stand-in
+checks the SLA over and over. The body's loop gives up after `MAX_TURNS` and
+returns `ctx.keep().output`: the case decides nothing, the ticket an earlier
+run opened stays open, and the outcome stays what it was. `run_agent` does the
+same by default (`on_limit=KEEP`).
+
 For each effect, ask: if the reason for this goes away, should it be taken back?
 
 - The ticket: yes. Maintained, closed by `undo=` when the order is delivered,
@@ -197,6 +203,8 @@ def moves(turn: Turn) -> list[tuple[str, Any]] | str:
     if "get_sla" not in turn.seen:
         opened = ("open_ticket", {"subject": f"Order {order} is late", "priority": "normal"})
         return [("get_sla", {"tier": customer["tier"]}), opened]
+    if late >= 99:
+        return [("get_sla", {"tier": customer["tier"]})]  # Lost: it checks the SLA again and again.
     urgent = late >= turn.seen["get_sla"]["escalate_after_days"]
     priority = "urgent" if urgent else "normal"
     if "message_customer" not in turn.seen:
@@ -242,13 +250,15 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
         messages = [*messages, {"role": "assistant", "content": content}]
         calls = [b for b in content if b["type"] == "tool_use"]
         if not calls:
-            kit.declare(ctx)
+            await kit.declare(ctx)
             return " ".join(b["text"] for b in content if b["type"] == "text")
         results = await kit.call_all(ctx, [(c["name"], c["input"]) for c in calls])
         blocks = [result_block(c, r) for c, r in zip(calls, results, strict=True)]
         messages = [*messages, {"role": "user", "content": blocks}]
-    # Nothing was declared: a model that never finishes takes back what earlier runs maintained.
-    return "gave up: too many model turns"
+    # The model did not finish. Returning here would declare nothing and close the ticket an earlier
+    # run opened. `ctx.keep()` decides nothing instead: what the case last decided stands.
+    ctx.log("the model did not finish", level="warning", turns=MAX_TURNS)
+    return ctx.keep().output or "no decision yet"
 
 
 ENDPOINT = Endpoint(

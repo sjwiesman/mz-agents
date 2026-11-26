@@ -58,7 +58,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
         await short(demo, time_scale)
         await replay(demo)
         await partial(demo, time_scale)
-        await arrived(demo)
+        await arrived(demo, time_scale)
         demo.say(f"\nmodel turns paid for: {len(app.PROMPTS)}; holds left: {sorted(app.HOLDS)}")
         demo.say(f"payments calls, in order: {app.LOG}")
 
@@ -138,10 +138,18 @@ async def partial(demo: Demo, time_scale: float) -> None:
     demo.say("   nobody was asked to approve it, and the engine recorded a notice for vendor.email")
 
 
-async def arrived(demo: Demo) -> None:
+async def arrived(demo: Demo, time_scale: float) -> None:
     demo.say("\n5. The last 2 units arrive")
     prompts = len(app.PROMPTS)
     demo.sql("UPDATE ap.receipts SET received_qty = 10 WHERE po_id = 'PO-2'")
+    (release,) = await demo.until(lambda: demo.client.approvals("ap"), "the release to wait for a person", timeout=WAIT)
+    assert release.name == "hold_payment:release:INV-2", release.name
+    assert release.show == {"tool": "hold_payment", "release": {"invoice_id": "INV-2", "reason": app.HOLDS["INV-2"]}}
+    await asyncio.sleep(3 / time_scale)  # Three settle windows: an unguarded release would have happened by now.
+    assert "INV-2" in app.HOLDS and app.LOG.count("release INV-2") == 0
+    demo.say("   the model now approves the invoice and no longer asks for the hold. The hold has retract='ap':")
+    demo.say("   it stands until a person agrees to release it")
+    demo.client.respond(release, "approved", approver="maria", shown=release.show)
     await demo.until(lambda: "INV-2" not in app.HOLDS, "the hold to be released", timeout=WAIT)
     v = await demo.until(
         lambda: (o := verdict(demo, "INV-2")) and o["decision"] == "approve" and o,
@@ -151,7 +159,7 @@ async def arrived(demo: Demo) -> None:
     assert len(app.PROMPTS) - prompts == 1  # The lookups replayed; only the turn after them was asked.
     assert len(emails("INV-2")) == 1
     demo.say(f"   asked once, the model approves: {v['reason']}")
-    demo.say("   it no longer asks for the hold, so the engine released it. The email stays sent")
+    demo.say("   maria approved, so the engine released the hold. The email stays sent")
 
 
 if __name__ == "__main__":

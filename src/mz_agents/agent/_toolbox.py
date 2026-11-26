@@ -6,7 +6,7 @@ import json
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from mz_agents.agent._entries import Entry, Maintain, ModelError, Request, entry_of
+from mz_agents.agent._entries import Approval, Entry, Maintain, ModelError, Request, entry_of
 from mz_agents.sdk._pending import EffectHandle
 from mz_agents.sdk.errors import NeedKeys, Suspend, UsageError
 
@@ -20,7 +20,7 @@ class Toolbox:
         kit = Toolbox([Read(orders, key=ctx.key), track, Maintain(hold, bind={"order_id": ctx.key})])
         kit.specs()                               # what to show the model
         result = await kit.call(ctx, name, args)  # one tool call the model made
-        kit.declare(ctx)                          # once the model is done
+        await kit.declare(ctx)                    # once the model is done
 
     Build one per run of the body. It holds the effects the model asked for in this run: `Maintain`
     and `Commit` calls are recorded, and `declare` declares them, the last request for each
@@ -90,11 +90,42 @@ class Toolbox:
             raise Suspend(waiting)
         return results
 
-    def declare(self, ctx: Ctx) -> list[EffectHandle[Any]]:
+    async def declare(self, ctx: Ctx, *, nothing: bool = False) -> list[EffectHandle[Any]]:
         """Declares the effects the model asked for, with `ctx.maintain` or `ctx.commit`, and returns
-        their handles. Call it once the model is done. A body that needs an effect's outcome awaits
-        its handle."""
-        return [r.entry.declare(ctx, r.args) for r in self._requests.values()]
+        their handles. Await it once the model is done. A body that needs an effect's outcome awaits
+        its handle.
+
+        Then it guards what the model no longer asks for. A `Maintain(retract=...)` entry whose
+        effect happened and is not among the requests is kept unless its guard lets it go: a rule
+        decides at once, and an approval is asked and holds the run while a person decides.
+
+        With `nothing=True` it declares none of the requests, for a model that did not finish, and
+        still guards what that takes back."""
+        handles = [] if nothing else [r.entry.declare(ctx, r.args) for r in self._requests.values()]
+        guards = [e for e in self.entries.values() if isinstance(e, Maintain) and e.retract is not None]
+        if not guards:
+            return handles
+        asked: list[tuple[Any, Any]] = []
+        keep: list[Any] = []
+        for dropped in ctx.retracting():
+            entry = next((g for g in guards if g.owns(dropped)), None)
+            if entry is None or not dropped.happened:
+                continue  # Not sent yet: withdrawing it takes nothing back.
+            guard = entry.retract
+            if not isinstance(guard, Approval):
+                if not guard(dropped.args):
+                    keep.append(dropped)
+            elif guard.when is None or guard.when(dropped.args):
+                shown = {"tool": entry.name, "release": dropped._declared["args"]}
+                label = "/".join(str(shown["release"][k]) for k in entry.action.key)
+                name = f"{entry.name}:release:{label}"
+                asked.append((dropped, ctx.approval(name, show=shown, queue=guard.queue, timeout=guard.timeout)))
+        if asked:
+            decisions = await ctx.all(*(request for _, request in asked))
+            keep += [d for (d, _), answer in zip(asked, decisions, strict=True) if answer.outcome != "approved"]
+        if keep:
+            ctx.keep(keep)
+        return handles
 
     def _record(self, request: Request) -> bool:
         """Records a request, in place of an earlier one for the same business key. Returns whether

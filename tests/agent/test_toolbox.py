@@ -9,6 +9,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from mz_agents.agent import (
+    FAIL,
     Approval,
     Call,
     Commit,
@@ -442,18 +443,97 @@ def test_replay_asks_only_from_the_turn_that_saw_the_change() -> None:
     assert len(ASKED) == 5  # The lookups replayed. Only the turn after them was asked.
 
 
-def test_turn_limit_fails_or_returns_the_fallback() -> None:
-    def loops(turn: Turn) -> Any:
-        return [("hold_payment", {"reason": f"again {turn.number}"})]
+def holds(turn: Turn) -> Any:
+    return [("hold_payment", {"reason": "short"})] if turn.number == 0 else "held"
+
+
+def loops(turn: Turn) -> Any:
+    return [("hold_payment", {"reason": f"again {turn.number}"})]
+
+
+def play_after(first: Any, moves: Any, **kwargs: Any) -> Any:
+    """A later run of the case `first` ran: what `first` returned and declared stands."""
+    MOVES[0] = moves
+    rows: dict = {invoices: {"INV-2": INVOICE}, orders: {"PO-2": PurchaseOrder(qty=10)}, receipts: {}}
+    given = {LLM: recorded(LLM), directory: recorded(directory), **kwargs.pop("answers", {})}
+    return run_step(wf, INVOICE, rows=rows, answers=given, case_id="INV-2", endpoint=ENDPOINT, standing=first)
+
+
+def test_a_model_that_does_not_finish_keeps_what_stood() -> None:
+    first = play(holds)
+    assert first.output["output"] == "held" and [e.args.reason for e in first.effects] == ["short"]
 
     OPTIONS.update(max_turns=3)
-    failed = play(loops)
+    kept = play_after(first, loops)
+    assert kept.status == "done"
+    assert [(e.effect_id, e.args.reason) for e in kept.effects] == [(first.effects[0].effect_id, "short")]
+    assert kept.output == {"output": first.output, "completed": False, "turns": 3, "usage": {}}
+    assert any("kept what the case last decided" in log.msg for log in kept.logs)
+
+    nothing_stood = play(loops)  # A first run: there is no earlier decision to keep.
+    assert nothing_stood.status == "done" and nothing_stood.effects == []
+    assert nothing_stood.output["output"] is None and not nothing_stood.output["completed"]
+
+
+def test_turn_limit_fails_or_returns_a_fallback_when_told_to() -> None:
+    first = play(holds)
+    OPTIONS.update(max_turns=3, on_limit=FAIL)
+    failed = play_after(first, loops)
     assert failed.status == "failed" and "AgentTurnLimitError" in failed.error and failed.effects == []
 
     OPTIONS.update(on_limit="no decision")
-    gave_up = play(loops)
-    assert gave_up.status == "done" and gave_up.effects == []
+    gave_up = play_after(first, loops)
+    assert gave_up.status == "done" and gave_up.effects == []  # Nothing declared: the hold is taken back.
     assert gave_up.output == {"output": "no decision", "completed": False, "turns": 3, "usage": {}}
+
+
+def test_keep_raises_in_a_step() -> None:
+    OPTIONS.update(in_step=True, max_turns=2)
+    ENTRIES[0] = lambda ctx, inv: [directory]
+    run = play(lambda turn: [("directory", {"vendor_id": "V-1"})])
+    assert run.status == "failed" and "a step or an iteration keeps nothing" in run.error
+
+
+def guarded(retract: Any) -> None:
+    ENTRIES[0] = lambda ctx, inv: [Maintain(hold, bind={"invoice_id": ctx.key}, name="hold_payment", retract=retract)]
+
+
+def test_a_rule_decides_whether_a_hold_is_let_go() -> None:
+    guarded(lambda args: args.reason != "short")
+    first = play(holds, answers={hold: None})  # The hold happened.
+    assert first.stands["effects"][0]["state"] == "confirmed"
+    kept = play_after(first, lambda turn: "approve")
+    assert kept.output["output"] == "approve" and [e.args.reason for e in kept.effects] == ["short"]
+
+    guarded(lambda args: True)
+    released = play_after(first, lambda turn: "approve")
+    assert released.effects == []
+
+    guarded(lambda args: False)
+    unsent = play_after(play(holds), lambda turn: "approve")  # Never sent: nothing to take back.
+    assert unsent.effects == []
+
+
+def test_a_person_decides_whether_a_hold_is_let_go() -> None:
+    guarded("ap")
+    first = play(holds, answers={hold: None})
+    waiting = play_after(first, lambda turn: "approve")
+    assert waiting.status == "pending"
+    (request,) = waiting.requests
+    assert request.name == "hold_payment:release:INV-2"
+    assert request.detail == {"tool": "hold_payment", "release": {"invoice_id": "INV-2", "reason": "short"}}
+
+    released = play_after(first, lambda turn: "approve", answers={request.name: "approved"})
+    assert released.status == "done" and released.effects == []
+    kept = play_after(first, lambda turn: "approve", answers={request.name: "rejected"})
+    assert kept.output["output"] == "approve" and [e.args.reason for e in kept.effects] == ["short"]
+
+    again = play_after(first, holds)  # The model still asks for the hold: nobody is asked anything.
+    assert again.status == "done" and again.requests == [] and len(again.effects) == 1
+
+    OPTIONS.update(max_turns=2, on_limit="no decision")
+    limit = play_after(first, loops)  # A fallback declares nothing, which would take the hold back.
+    assert limit.status == "pending" and [r.name for r in limit.requests] == ["hold_payment:release:INV-2"]
 
 
 def test_output_is_validated_and_a_bad_answer_is_told() -> None:

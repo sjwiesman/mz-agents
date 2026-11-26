@@ -33,6 +33,11 @@ What the entries do that the hand-written tools of `langchain_invoices` do not:
 - The email it writes on that later run is not sent: a committed effect happens
   once for the case. Nobody is asked to approve it, and the engine records a
   notice.
+- `retract="ap"` on the hold. When the model stops asking for the hold, the
+  hold is not released at once: a person is asked first, and it stands while
+  they decide. Releasing a hold lets money move, and a model can be talked out
+  of one by what it reads. Without `retract=` the engine releases it as soon as
+  the model's verdict is accepted.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 
@@ -213,7 +218,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
                 name="get_receipts",
                 description="The goods received so far against this invoice's purchase order.",
             ),
-            Maintain(hold, bind={"invoice_id": ctx.key}, name="hold_payment"),
+            Maintain(hold, bind={"invoice_id": ctx.key}, name="hold_payment", retract="ap"),
             Commit(
                 email,
                 bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id, "to": contact},

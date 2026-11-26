@@ -189,6 +189,7 @@ class StepRun:
     reads: list[str] = field(default_factory=list)
     logs: list[LogEntry] = field(default_factory=list)
     finished: bool = False
+    stands: Any = field(default=None, repr=False)  # What the run leaves standing, for `run_step(standing=)`.
 
     def effects_of(self, action: Action[Any, Any] | str) -> list[Any]:
         """The args of the declared effects of `action`."""
@@ -293,6 +294,7 @@ class _Memory:
         self.ran: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case this pass.
         self.last: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case in any pass.
         self.read_values: dict[tuple[str, str], dict[str, Any]] = {}
+        self.standing: dict[tuple[str, str], Any] = {}  # standing: values, from each case's last done run.
 
     def new_pass(self) -> None:
         self.ran, self.read_values, self.failed = {}, {}, {}
@@ -333,6 +335,8 @@ class _Memory:
             return self.checkpoint(c[0], c[1], c[2])
         if p.prefix == "undoable:":
             return self.undoable(c[0], c[1])
+        if p.prefix == "standing:":
+            return self.standing.get((c[0], c[1]), _ABSENT)
         if p.prefix == "sealed:":
             return self.seals.get((c[0], c[1], c[2]), _ABSENT)
         return _ABSENT
@@ -415,7 +419,27 @@ class _Memory:
         self.ran[case] = res
         self.last[case] = res
         self.read_values[case] = {r.key: self.value(r.key) for r in res.reads}
+        if res.status == "done":
+            # Set once the case has settled: a run does not see itself standing.
+            self.standing[case] = self.stands(res)
         return res
+
+    def stands(self, res: InvokeResponse) -> dict[str, Any]:
+        """What a done run leaves standing, as the `standing:` key holds it."""
+        effects = [
+            {
+                **e.model_dump(mode="json", include={"action", "key", "args", "issue", "mode"}),
+                "spend": [s.model_dump(mode="json", exclude_none=True) for s in e.spend],
+                "compensates": None,
+                "commit_after_ms": e.commit_after_ms,
+                "commit_at_ms": e.commit_at_ms,
+                "effect_id": e.effect_id,
+                "state": self.outcomes.get(e.effect_id, {}).get("state"),
+            }
+            for e in res.effects
+            if e.scope is None and e.compensates is None
+        ]
+        return {"output": res.output, "effects": sorted(effects, key=lambda e: (e["action"], e["key"], e["effect_id"]))}
 
     def answer(self, case: tuple[str, str], res: InvokeResponse, depth: int) -> bool:
         """Answers what `res` waits on that `answers` or an in-memory run covers. Returns whether anything
@@ -599,6 +623,7 @@ class _Memory:
             reads=[r.key for r in res.reads],
             logs=list(res.logs),
             finished=res.finished,
+            stands=self.stands(res) if res.status == "done" else None,
         )
 
 
@@ -614,6 +639,7 @@ def _setup(
     case_id: str,
     apply_keys: Sequence[Any] = (),
     effects_answered: bool,
+    standing: StepRun | None = None,
 ) -> tuple[_Memory, tuple[str, str]]:
     if isinstance(fn, Workflow):
         wf = fn
@@ -629,6 +655,8 @@ def _setup(
     t = ms_of(now if now is not None else datetime.now(UTC))
     case = (wf.name, case_id)
     mem = _Memory(endpoint, world, answers, events, t, case, effects_answered)
+    if standing is not None:
+        mem.standing[case] = standing.stands
     if isinstance(fn, StepFn):
         mem.stand_ins[case] = _stand_in(fn, args)
         mem.inputs[case] = None
@@ -662,6 +690,7 @@ def run_step(
     events: Mapping[str, Sequence[Any]] = {},
     endpoint: Endpoint | None = None,
     case_id: str = ROOT_CASE,
+    standing: StepRun | None = None,
 ) -> StepRun:
     """Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in memory.
 
@@ -688,6 +717,9 @@ def run_step(
     `ctx.events` and `ctx.signal`. `now` is `ctx.now` (default: the wall clock). Timers and timeouts fire
     only when their deadline is at or before `now`.
 
+    `standing` is an earlier done run of the case, as `run_step` returned it: what it returned and
+    declared is what `ctx.standing()` reads. Without it nothing stands.
+
     `endpoint` serves the code as in production: its views, its actions' `changes=` lint and `undo=`, and
     its workflows for `ctx.child`. By default it is the Endpoint defined at module level in the body's
     module that serves the workflow. Without one, the run serves the workflow with the views, actions,
@@ -706,6 +738,7 @@ def run_step(
         endpoint=endpoint,
         case_id=case_id,
         effects_answered=True,
+        standing=standing,
     )
     mem.run(*case)
     return mem.step_run(case)

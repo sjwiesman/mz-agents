@@ -26,6 +26,7 @@ PREFIXES = (
     "events_since:",
     "version:",
     "undoable:",
+    "standing:",
     "sealed:",
     "checkpoint:",
 )
@@ -43,6 +44,7 @@ _ARITY = {
     "events_since:": 4,
     "version:": 2,
     "undoable:": 2,
+    "standing:": 2,
     "sealed:": 3,
     "checkpoint:": 3,
 }
@@ -155,6 +157,11 @@ def version_key(workflow: str, case_id: str) -> str:
 def undoable_key(workflow: str, case_id: str) -> str:
     """The key `ctx.undo()` reads: the case's confirmed effects that declare an undo."""
     return _build("undoable:", workflow, case_id)
+
+
+def standing_key(workflow: str, case_id: str) -> str:
+    """The key `ctx.standing()` reads: what the case's newest done run returned and declared."""
+    return _build("standing:", workflow, case_id)
 
 
 def sealed_key(workflow: str, case_id: str, scope: str) -> str:

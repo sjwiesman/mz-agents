@@ -454,6 +454,11 @@ class Maintain(_Effect):
     model_chooses_key  key fields the model supplies. The action must declare a `budget=`.
     approval           an Approval, or a queue name: ask a person before the request is recorded.
     check              `(args) -> str | None`: a message refuses the call, and the model is told it.
+    retract            guards taking the effect back. Without it, an effect that happened is undone
+                       as soon as a run's model no longer asks for it. An Approval, or a queue name,
+                       asks a person first: the effect stands while they decide, and unless they
+                       approve. A function `(args) -> bool` decides by rule: True lets it go, False
+                       keeps it.
     replace            needed when the model supplies a field and the action has no `update=`: a
                        model asked again that words an argument differently makes another version
                        of the effect, and the engine undoes the old one before it sends the new.
@@ -478,6 +483,7 @@ class Maintain(_Effect):
         model_chooses_key: Sequence[str] = (),
         approval: Approval | str | None = None,
         check: Callable[[Any], str | None] | None = None,
+        retract: Approval | str | Callable[[Any], bool] | None = None,
         replace: bool = False,
         commit_after: timedelta | None = None,
         commit_at: datetime | None = None,
@@ -494,6 +500,7 @@ class Maintain(_Effect):
             description=description,
         )
         self.commit_after, self.commit_at = commit_after, commit_at
+        self.retract = Approval(retract) if isinstance(retract, str) else retract
         what = f"Maintain({action.name})"
         if action.undo is None:
             raise UsageError(f"{what}: the action declares no undo=; use Commit")
@@ -507,6 +514,13 @@ class Maintain(_Effect):
 
     def declare(self, ctx: Ctx, args: Any) -> Any:
         return ctx.maintain(self.action, args, commit_after=self.commit_after, commit_at=self.commit_at)
+
+    def owns(self, standing: Any) -> bool:
+        """Whether a standing effect is one this entry asked for: its action, with the entry's bound values."""
+        if standing.action != self.action.name:
+            return False
+        was = standing._declared.get("args") or {}
+        return all(was.get(f) == v for f, v in to_json(self.bind).items())
 
 
 class Commit(_Effect):

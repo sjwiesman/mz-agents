@@ -31,16 +31,17 @@ conflict with itself, and a loop that does not finish declares nothing.
 
 `run_agent(tools=...)` registers nothing: the views, `@tool`s and actions its entries use are
 registered on the endpoint as always. A hand-written loop uses a `Toolbox` directly: `specs()`,
-`call()` for each tool call, and `declare()` when the model is done.
+`call()` for each tool call, and `await declare()` when the model is done.
 """
 
 from mz_agents.agent._entries import Approval, Call, Commit, Entry, Function, Maintain, Read, Refused, Request
-from mz_agents.agent._loop import FAIL, FINAL, AgentResult, AgentTurnLimitError, model_tool, run_agent
+from mz_agents.agent._loop import FAIL, FINAL, KEEP, AgentResult, AgentTurnLimitError, model_tool, run_agent
 from mz_agents.agent._toolbox import Toolbox
 
 __all__ = [
     "FAIL",
     "FINAL",
+    "KEEP",
     "AgentResult",
     "AgentTurnLimitError",
     "Approval",

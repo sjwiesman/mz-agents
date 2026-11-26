@@ -116,7 +116,23 @@ async def stories(demo: Demo, app: ModuleType, time_scale: float) -> None:
     demo.say("   The 2 that were sent say what the model wrote. A binding limits who and what an effect acts")
     demo.say("   on, and a budget how often. Neither reads the text: for that, put approval= on the entry")
 
-    demo.say("\n4. Order o-1 is delivered: the ticket closes through the MCP undo")
+    demo.say("\n4. Order o-2 is a day late, then its record says 99 days and the model loses its way")
+    demo.sql("INSERT INTO logistics.shipments VALUES ('o-2', 'cust-2', 1, false)")
+    await demo.until(lambda: DESK.ticket_for("o-2") and sent_to("cust-2"), "o-2's ticket and message", timeout=WAIT)
+    before = await demo.until(lambda: demo.client.outcome("late_order_support", "o-2"), "o-2's outcome", timeout=WAIT)
+    calls, prompts = len(DESK.calls), len(app.PROMPTS)
+    demo.sql("UPDATE logistics.shipments SET days_late = 99 WHERE order_id = 'o-2'")
+    await demo.until(lambda: len(app.PROMPTS) - prompts >= app.MAX_TURNS, "the model to use up its turns", timeout=WAIT)
+    await asyncio.sleep(4 / time_scale)  # Four settle windows: a closed ticket or a new message would show by now.
+    o2 = DESK.ticket_for("o-2")
+    assert o2 is not None and o2.status == "open" and o2.history == ["opened normal"], o2
+    assert len(DESK.calls) == calls and len(sent_to("cust-2")) == 1
+    assert demo.client.outcome("late_order_support", "o-2") == before
+    assert demo.client.describe("late_order_support", "o-2").status == "live"
+    demo.say(f"   the model checked the SLA {app.MAX_TURNS} times and never answered. The body kept what stood:")
+    demo.say(f"   {o2.ticket_id} is still open, nothing was sent, and the case's outcome is unchanged: {before!r}")
+
+    demo.say("\n5. Order o-1 is delivered: the ticket closes through the MCP undo")
     demo.sql("UPDATE logistics.shipments SET delivered = true WHERE order_id = 'o-1'")
     await demo.until(lambda: ticket.status == "closed", "the ticket to close", timeout=WAIT)
     assert DESK.count("close_ticket") == 1 and len(sent_to("cust-1")) == 2
