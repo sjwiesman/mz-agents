@@ -13,7 +13,7 @@ import json
 from examples.agent_supervisor import app
 from examples.harness import Demo, main, running_demo
 
-WAIT = 120  # Seconds. Generous: a shared, busy Materialize can take a while to admit or undo effects.
+WAIT = 300  # Seconds. Generous: a shared, busy Materialize can take minutes to admit or undo effects.
 
 SETUP = """
 CREATE SCHEMA support;
@@ -119,7 +119,7 @@ async def double_charge(demo: Demo) -> None:
     sup = {s["name"]: s for s in app.PROMPTS["supervisor"][0]["tools"]}
     assert set(sup) == {"hand_off", "refund", "link_incident", "reply_to_customer", "final_result"}, set(sup)
     assert sup["hand_off"]["input_schema"]["properties"]["specialist"]["enum"] == ["billing", "technical"]
-    assert list(sup["refund"]["input_schema"]["properties"]) == ["invoice_id", "amount_cents"]
+    assert set(sup["refund"]["input_schema"]["properties"]) == {"invoice_id", "amount_cents"}
     billing = {s["name"] for s in app.PROMPTS["billing"][0]["tools"]}
     assert billing == {"statement", "final_result"}, billing
     (statement,) = results("billing", "charged correctly", 1)

@@ -83,7 +83,7 @@ class Trip(BaseModel):
 
 
 class Options(BaseModel):
-    options: list[dict[str, Any]]
+    listed: list[dict[str, Any]]
 
 
 class Itinerary(BaseModel):
@@ -256,10 +256,10 @@ def brief(trip_id: str, t: Trip) -> str:
 @wf.run
 async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
     # The fares as listed, to hold the model to them. The model's own read of the row is the same read.
-    listed = ctx.read(trip_flights, ctx.key)
-    fares = {o["flight_no"]: o["fare_cents"] for o in (listed.options if listed else [])}
+    offered = ctx.read(trip_flights, ctx.key)
+    fares = {o["flight_no"]: o["fare_cents"] for o in (offered.listed if offered else [])}
     rooms = ctx.read(trip_hotels, ctx.key)
-    hotels = {o["hotel_id"] for o in (rooms.options if rooms else [])}
+    hotels = {o["hotel_id"] for o in (rooms.listed if rooms else [])}
 
     def fare_listed(b: FlightBooking) -> str | None:
         if b.flight_no not in fares:
@@ -284,14 +284,14 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
                 key=ctx.key,
                 name="flights",
                 missing="no fares with seats left",
-                result=lambda row: sorted(row.options, key=lambda o: o["flight_no"]),
+                result=lambda row: sorted(row.listed, key=lambda o: o["flight_no"]),
             ),
             Read(
                 trip_hotels,
                 key=ctx.key,
                 name="hotels",
                 missing="no hotels with rooms left",
-                result=lambda row: sorted(row.options, key=lambda o: o["hotel_id"]),
+                result=lambda row: sorted(row.listed, key=lambda o: o["hotel_id"]),
             ),
             Maintain(
                 book_flight,

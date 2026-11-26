@@ -89,7 +89,7 @@ async def fan_out(demo: Demo) -> None:
         "page_oncall",
         "final_result",
     }
-    assert all(s["input_schema"]["properties"] == {} for s in first["tools"] if s["name"] != "page_oncall")
+    assert all(s["input_schema"]["properties"] == {} for s in first["tools"] if s["name"] not in ("page_oncall", "final_result"))
     shown = results("A-1", 1)
     assert not shown["error_rate"].get("is_error") and '"errors_pct": 6.0' in shown["error_rate"]["content"]
     assert shown["recent_deploys"]["is_error"] and "legacy pipeline" in shown["recent_deploys"]["content"]

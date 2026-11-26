@@ -27,7 +27,7 @@ CREATE VIEW travel.open_trips AS
 CREATE VIEW travel.trip_flights AS
     SELECT t.trip_id,
            jsonb_agg(jsonb_build_object('flight_no', f.flight_no, 'fare_cents', f.fare_cents) ORDER BY f.flight_no)
-               AS options
+               AS listed
     FROM travel.open_trips t
     JOIN travel.fares f ON f.origin = t.origin AND f.dest = t.city AND f.out_on = t.depart_on
                        AND f.back_on = t.return_on AND f.seats > 0
@@ -35,7 +35,7 @@ CREATE VIEW travel.trip_flights AS
 CREATE VIEW travel.trip_hotels AS
     SELECT t.trip_id,
            jsonb_agg(jsonb_build_object('hotel_id', h.hotel_id, 'total_cents', h.nightly_cents * t.nights)
-                     ORDER BY h.hotel_id) AS options
+                     ORDER BY h.hotel_id) AS listed
     FROM travel.open_trips t JOIN travel.hotels h ON h.city = t.city AND h.rooms > 0
     GROUP BY t.trip_id;
 INSERT INTO travel.fares VALUES
