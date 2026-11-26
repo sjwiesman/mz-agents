@@ -65,7 +65,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Call, Commit, Maintain, Toolbox
+from mz_agents.agent import Call, Commit, Maintain, Toolbox, tool_result
 from mz_agents.agent.testing import Turn
 from mz_agents.integrations.mcp import McpServer, McpToolError
 from mz_agents.sdk import (
@@ -224,11 +224,6 @@ def moves(turn: Turn) -> list[tuple[str, Any]] | str:
 LLM = model("llm.late_order_turn", moves, version="stand-in-1", asked=PROMPTS)
 
 
-def result_block(call: dict, result: dict) -> dict:
-    block = {"type": "tool_result", "tool_use_id": call["id"], "content": json.dumps(result["content"])}
-    return {**block, "is_error": True} if result["is_error"] else block
-
-
 @wf.run
 async def handle(ctx: Ctx, order: LateOrder) -> str:
     """Runs the model loop from the top on every run. Model turns and MCP reads whose arguments are
@@ -258,7 +253,7 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
             await kit.declare(ctx)
             return " ".join(b["text"] for b in content if b["type"] == "text")
         results = await kit.call_all(ctx, [(c["name"], c["input"]) for c in calls])
-        blocks = [result_block(c, r) for c, r in zip(calls, results, strict=True)]
+        blocks = [tool_result(c["id"], r) for c, r in zip(calls, results, strict=True)]
         messages = [*messages, {"role": "user", "content": blocks}]
     # The model did not finish. Returning here would declare nothing and close the ticket an earlier
     # run opened. `ctx.keep()` decides nothing instead: what the case last decided stands.

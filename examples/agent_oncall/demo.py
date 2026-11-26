@@ -9,6 +9,7 @@ python -m examples.agent_oncall.demo [--keep]
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 
 from examples.agent_oncall import app
@@ -102,7 +103,8 @@ async def fan_out(demo: Demo) -> None:
         if s["name"] not in ("page_oncall", "final_result")
     )
     shown = results("A-1", 1)
-    assert not shown["error_rate"].get("is_error") and '"errors_pct": 6.0' in shown["error_rate"]["content"]
+    assert not shown["error_rate"].get("is_error")
+    assert json.loads(shown["error_rate"]["content"])["errors_pct"] == 6  # The record holds 6.0 as 6.
     assert shown["recent_deploys"]["is_error"] and "legacy pipeline" in shown["recent_deploys"]["content"]
     assert shown["cloud_status"]["is_error"] and "no answer" in shown["cloud_status"]["content"]
     assert app.RAN["recent_deploys"] == 1 and app.RAN["cloud_status"] == 1

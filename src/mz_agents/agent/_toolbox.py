@@ -8,11 +8,38 @@ from typing import TYPE_CHECKING, Any
 
 from mz_agents.agent._entries import Approval, Entry, Maintain, ModelError, Request, entry_of
 from mz_agents.agent._policy import Guarded
+from mz_agents.protocol import wire
 from mz_agents.sdk._pending import EffectHandle
 from mz_agents.sdk.errors import NeedKeys, Suspend, UsageError
 
 if TYPE_CHECKING:
     from mz_agents.sdk.ctx import Ctx
+
+
+def _sorted(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _sorted(value[k]) for k in sorted(value)}
+    if isinstance(value, (list, tuple)):
+        return [_sorted(v) for v in value]
+    return value
+
+
+def as_text(content: Any) -> str:
+    """What a tool told the model, as the text of a tool result: text as it is, anything else as
+    JSON with sorted keys. A number the engine holds exactly, such as 0.4 read from a `numeric`
+    column or recorded in a tool's answer, is written as that number, not as a string."""
+    return content if isinstance(content, str) else wire.dumps(_sorted(content))
+
+
+def tool_result(tool_use_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """The `tool_result` block for one call, from what `Toolbox.call` returned for it. It carries
+    the grant the content was read under, if any, so a later turn can withdraw it."""
+    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": as_text(result["content"])}
+    if result.get("is_error"):
+        block["is_error"] = True
+    if "permit" in result:
+        block["permit"] = result["permit"]
+    return block
 
 
 class Toolbox:

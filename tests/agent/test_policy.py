@@ -100,7 +100,7 @@ def reads_pay(turn: Turn) -> Any:
 def test_a_read_needs_its_grant_and_a_denied_row_is_not_read() -> None:
     run = play(reads_pay, granted=["maria|View|w-ana"])
     ana, bo = run.output["messages"][2]["content"]
-    assert ana["content"] == '{"salary": 98000}' and ana["permit"] == {"view": "t.grants", "key": "maria|View|w-ana"}
+    assert ana["content"] == '{"salary":98000}' and ana["permit"] == {"view": "t.grants", "key": "maria|View|w-ana"}
     assert bo["content"] == "no such row" and "permit" not in bo
     assert any(k.startswith("row:t.pay/w-ana/") for k in run.reads)
     assert not any(k.startswith("row:t.pay/w-bo/") for k in run.reads)  # Not a dependency of the run.

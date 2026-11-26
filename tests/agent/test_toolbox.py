@@ -842,3 +842,17 @@ def test_openai_adapter_maps_the_request_and_the_answer() -> None:
     assert sent["messages"][2]["tool_calls"][0]["function"] == {"name": "receipts", "arguments": "{}"}
     assert sent["messages"][4] == {"role": "tool", "tool_call_id": "call_2", "content": "Error: no such tool"}
     assert sent["tools"][0]["function"]["parameters"] == spec["input_schema"] and sent["tool_choice"] == "required"
+
+
+def test_an_exact_number_in_a_tool_result_stays_a_number() -> None:
+    """The engine holds 0.4 exactly, as a Decimal. The model must be shown 0.4, not "0.4"."""
+    from decimal import Decimal
+
+    from mz_agents.agent import tool_result
+
+    block = tool_result("c1", {"content": {"service": "checkout", "errors_pct": Decimal("0.4")}, "is_error": False})
+    assert block == {"type": "tool_result", "tool_use_id": "c1", "content": '{"errors_pct":0.4,"service":"checkout"}'}
+    refused = tool_result("c2", {"content": "no such row", "is_error": True, "permit": {"view": "v", "key": "k"}})
+    assert (
+        refused["content"] == "no such row" and refused["is_error"] and refused["permit"] == {"view": "v", "key": "k"}
+    )

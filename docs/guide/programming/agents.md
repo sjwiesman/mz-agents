@@ -308,7 +308,7 @@ for _ in range(MAX_TURNS):
 ```
 
 - `specs()` is the tool list to show the model.
-- `call_all(ctx, calls)` runs one turn's calls. The reads, `@tool` calls and approvals of a turn are asked for together, in one pass through the engine.
+- `call_all(ctx, calls)` runs one turn's calls, and `tool_result(call_id, result)` makes the block to show the model for each. The reads, `@tool` calls and approvals of a turn are asked for together, in one pass through the engine.
 - `await declare(ctx)` declares what the model asked for, then applies the entries' `retract=` guards. When the model did not finish, `return ctx.keep().output` instead.
 
 Build a `Toolbox` in the body, once per run. It holds that run's requests.

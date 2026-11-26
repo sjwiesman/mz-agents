@@ -12,7 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from mz_agents.agent._entries import NESTED, _errors
 from mz_agents.agent._policy import withdraw
-from mz_agents.agent._toolbox import Toolbox
+from mz_agents.agent._toolbox import Toolbox, as_text, tool_result
 from mz_agents.sdk._pending import EffectHandle
 from mz_agents.sdk.declarations import Retry, Tool, tool
 from mz_agents.sdk.errors import MzAgentsError, PermanentError, UsageError
@@ -140,14 +140,10 @@ def _safe(value: Any) -> Any:
     return value
 
 
-def _text(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
-
-
 def _messages(input: Any) -> list[dict[str, Any]]:
     if isinstance(input, list) and input and all(isinstance(m, dict) and "role" in m for m in input):
         return list(input)
-    return [{"role": "user", "content": _text(to_json(input))}]
+    return [{"role": "user", "content": as_text(to_json(input))}]
 
 
 def _final_spec(output: Any) -> tuple[dict[str, Any], bool]:
@@ -264,11 +260,7 @@ async def run_agent(
                     out = {"content": f"The answer is not valid: {_errors(e)}", "is_error": True}
             else:
                 out = next(ran)
-            block = {"type": "tool_result", "tool_use_id": c.get("id"), "content": _text(out["content"])}
-            if "permit" in out:
-                block["permit"] = out["permit"]
-            if out["is_error"]:
-                block["is_error"] = True
+            block = tool_result(c.get("id"), out)
             results.append(block)
         messages = [*messages, {"role": "user", "content": results}]
         if value is not FAIL:
