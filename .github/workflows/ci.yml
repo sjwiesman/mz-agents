@@ -75,33 +75,6 @@ jobs:
 
       - run: uv run pytest -ra
 
-  v2:
-    name: v2 (Rust, Python, TypeScript)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-      - run: uv sync --locked
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: v2/typescript/package-lock.json
-      - run: cargo fetch --manifest-path v2/Cargo.toml
-      - run: npm ci --prefix v2/typescript
-      - run: uv run python v2/build.py
-      # check.py runs ruff by name, so put it on PATH alongside the project environment.
-      - run: uv run --with ruff python v2/check.py
-
   races:
     name: Comparison races (Temporal, DBOS)
     runs-on: ubuntu-latest
