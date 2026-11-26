@@ -101,8 +101,8 @@ What keeps a maintained effect standing is the replay. The body runs from the to
 
 ```python
 result = await run_agent(ctx, planner, brief, output=Itinerary, tools=[
-    Maintain(book_flight, bind={"trip_id": ctx.key}, replace=True),
-    Maintain(book_hotel, bind={"trip_id": ctx.key}, replace=True),
+    Maintain(book_flight, bind={"trip_id": ctx.key}, redo_on_change=True),
+    Maintain(book_hotel, bind={"trip_id": ctx.key}, redo_on_change=True),
 ])
 if result.effects and all(booking.confirmed for booking in result.effects):
     ctx.commit(send_itinerary, Mail(trip_id=ctx.key, itinerary=result.output.summary))
@@ -137,7 +137,7 @@ A detail field is carried with the effect and is no part of what the effect is. 
 A field that is not detail is part of the effect's identity. A model that sets it differently asks for another version of the effect:
 
 - With `update=` on the action, the engine edits the effect in place. A ticket's priority is such a field.
-- Without `update=`, the engine undoes the old version and sends the new. For a payment hold that is a gap, so `Maintain` raises `UsageError` for a model-supplied identity field with no `update=`, unless you pass `replace=True`.
+- Without `update=`, the engine undoes the old version and sends the new. For a payment hold that is a gap, so `Maintain` raises `UsageError` for a model-supplied identity field with no `update=`, unless you pass `redo_on_change=True`.
 - For `Commit`, nothing is sent for other args once the effect has happened, and the engine records a notice.
 
 ### Guard taking an effect back

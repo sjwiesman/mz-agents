@@ -480,7 +480,7 @@ class Maintain(_Effect):
                        asks a person first: the effect stands while they decide, and unless they
                        approve. A function `(args) -> bool` decides by rule: True lets it go, False
                        keeps it.
-    replace            needed when the model supplies a field that is part of the effect's identity
+    redo_on_change     needed when the model supplies a field that is part of the effect's identity
                        and the action has no `update=`: a model asked again that sets it
                        differently makes another version of the effect, and the engine undoes the
                        old one before it sends the new. Wording, such as a reason, belongs in the
@@ -508,7 +508,7 @@ class Maintain(_Effect):
         check: Callable[[Any], str | None] | None = None,
         permit: Callable[[Any], Permit] | None = None,
         retract: Approval | str | Callable[[Any], bool] | None = None,
-        replace: bool = False,
+        redo_on_change: bool = False,
         commit_after: timedelta | None = None,
         commit_at: datetime | None = None,
         name: str | None = None,
@@ -530,12 +530,12 @@ class Maintain(_Effect):
         if action.undo is None:
             raise UsageError(f"{what}: the action declares no undo=; use Commit")
         free = [f for f in self.chosen if f not in action.detail]
-        if free and action.update is None and not replace:
+        if free and action.update is None and not redo_on_change:
             raise UsageError(
                 f"{what}: the model supplies {free}, which are part of the effect's identity, and the action "
                 f"has no update=. A model that words such an argument differently when asked again makes the "
                 f"engine undo the effect and send it again. List wording such as a reason in the action's "
-                f"detail=, give the action an update=, bind the fields, or pass replace=True to accept the "
+                f"detail=, give the action an update=, bind the fields, or pass redo_on_change=True to accept the "
                 f"undo and redo"
             )
 
@@ -552,7 +552,7 @@ class Maintain(_Effect):
 
 class Commit(_Effect):
     """Offers an action to a model as a committed effect: it happens once for the case and is never
-    taken back. Arguments as for `Maintain`, without `replace` and the commit times.
+    taken back. Arguments as for `Maintain`, without `redo_on_change` and the commit times.
 
         Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap")
     """

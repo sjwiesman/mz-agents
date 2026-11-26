@@ -45,7 +45,7 @@ a credit of $50 or more is not revoked without a person agreeing
 (`Approval("care", when=...)`); a smaller one goes back at once.
 
 The model writes `amount_cents`, which is part of what the credit is: a credit
-of $40 is not a credit of $60. The action has no `update=`, so `replace=True`
+of $40 is not a credit of $60. The action has no `update=`, so `redo_on_change=True`
 accepts that a model asked again that picks another amount makes the engine
 revoke the old credit and grant the new one. The `reason` is `detail=`: a model
 that words it differently changes nothing. `check=` refuses a credit above the
@@ -238,7 +238,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Outcome:
                 bind={"ticket_id": ctx.key, "customer_id": t.customer_id},
                 check=over_total(order.total_cents),
                 retract=Approval("care", when=lambda c: c.amount_cents >= ASK_A_PERSON_CENTS),
-                replace=True,
+                redo_on_change=True,
             ),
         ],
     )

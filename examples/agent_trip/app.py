@@ -30,7 +30,7 @@ Each open trip is a case. The model is offered:
 - `Maintain(book_hotel, bind={"trip_id", "check_in", "check_out"})`. The model
   chooses the hotel. The nights are the trip's, not the model's.
 
-Both bookings pass `replace=True`. The fare and the hotel are what a booking
+Both bookings pass `redo_on_change=True`. The fare and the hotel are what a booking
 is, and the providers cannot amend one: another fare is another booking, and
 the engine cancels the old one and books the new. That is the saga's
 compensation, and it is per leg: a hotel that sells out rebooks the hotel and
@@ -300,13 +300,13 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
                 bind={"trip_id": ctx.key},
                 check=fare_listed,
                 approval=Approval("travel-desk", when=lambda b: b.fare_cents > t.fare_cap_cents),
-                replace=True,
+                redo_on_change=True,
             ),
             Maintain(
                 book_hotel,
                 bind={"trip_id": ctx.key, "check_in": t.depart_on, "check_out": t.return_on},
                 check=hotel_listed,
-                replace=True,
+                redo_on_change=True,
             ),
         ],
     )

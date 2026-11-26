@@ -264,7 +264,7 @@ def test_author_mistakes_are_usage_errors(build: Any, match: str) -> None:
 
 
 def test_maintain_with_a_free_field_needs_update_or_replace() -> None:
-    assert Maintain(flag, bind={"invoice_id": "i"}, replace=True).chosen == ["reason"]
+    assert Maintain(flag, bind={"invoice_id": "i"}, redo_on_change=True).chosen == ["reason"]
     assert Maintain(flag, bind={"invoice_id": "i", "reason": "fixed"}).chosen == []
 
 
@@ -793,7 +793,7 @@ def test_a_model_may_word_a_detail_field_freely() -> None:
     @action("payments.mark", key=("invoice_id",), undo=unmark, detail=("reason",), description="Mark the invoice.")
     async def mark(args: Hold, idempotency_key: str) -> None: ...
 
-    assert Maintain(mark, bind={"invoice_id": "i"}).chosen == ["reason"]  # No update=, no replace=True.
+    assert Maintain(mark, bind={"invoice_id": "i"}).chosen == ["reason"]  # No update=, no redo_on_change=True.
     with pytest.raises(UsageError, match="part of the effect's identity"):
         Maintain(flag, bind={"invoice_id": "i"})
 
