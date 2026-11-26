@@ -164,7 +164,7 @@ This is now settled in the engine. An action names its wording fields with `deta
 
 What remains for fields that are identity:
 
-- `Maintain` on an action with no `update=`, with an unbound field that is not detail, is a `UsageError` unless the entry says `redo_on_change=True`.
+- `Maintain` on an action with no `update=`, with an unbound field that is not detail, behaves as `ctx.maintain` does: another value is another version, and the engine undoes the old one and sends the new. An earlier draft made this a `UsageError` unless the entry passed a flag. The flag changed nothing at runtime and was removed.
 - For `Commit`, another value of an identity field after the effect was sent changes nothing, and the engine records a notice.
 
 ### Approvals
@@ -366,7 +366,7 @@ What they did not settle:
 
 ## Engine changes for the user experience
 
-The first implementation kept to "no engine change". Three places then made the API awkward for reasons that were the engine's: `redo_on_change=True` and the `update=` rule, the choice at the turn limit between freezing a case and undoing its effects, and the guide's advice not to give a model a `Maintain` entry for anything that matters. With engine changes allowed, they were rebuilt on three primitives:
+The first implementation kept to "no engine change". Three places then made the API awkward for reasons that were the engine's: a flag `Maintain` required when an action had no `update=`, the choice at the turn limit between freezing a case and undoing its effects, and the guide's advice not to give a model a `Maintain` entry for anything that matters. With engine changes allowed, they were rebuilt on three primitives:
 
 | Primitive | What it answers | How |
 |---|---|---|
@@ -469,7 +469,7 @@ Three reviewers read the first draft against the code: engine semantics, API des
 | A raised turn limit freezes the case. A caught one undoes everything. | `on_limit`, with both behaviors documented. |
 | Mid-loop declaration broke "decide before you maintain". | Deferred declaration. |
 | An `edited` decision could change bound and key fields. | Edits to bound fields are refused. |
-| Reworded free text is a new effect version. | `redo_on_change=True` required without `update=`. Stated as a limit. Open question 2. |
+| Reworded free text is a new effect version. | Settled by `detail=`. |
 | No function tool. Four of seven ports did not fit. | Function entries. `missing=` and `result=` on `Read`. |
 | `allow=` lambda with `fields=` raised `AttributeError`. | `where=` equality. |
 | `wait=True` could not work for failed effects, and suspended indefinitely. | Cut. |

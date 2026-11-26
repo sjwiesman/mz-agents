@@ -25,10 +25,10 @@ This is LangChain's "subagents as tools" shape of a supervisor
 - `Commit(refund, check=...)`. The supervisor chooses the invoice and amount,
   and the check refuses any refund a billing finding of this run did not name.
   A supervisor cannot be talked into a refund its specialist did not find.
-- `Maintain(link_incident, redo_on_change=True)`. A ticket stays linked to an incident
-  while the technical finding names one. The model chooses the incident, which
-  is part of what the link is, so `redo_on_change=True` accepts unlink-and-relink if
-  it ever names another.
+- `Maintain(link_incident)`. A ticket stays linked to an incident while the
+  technical finding names one. The model chooses the incident, which is part
+  of what the link is, so if it ever names another the engine unlinks the old
+  one and links the new.
 
 Why the specialists run in the body, not in steps or child cases: every model
 turn is a recorded tool call, so a run replays all three loops from the record
@@ -390,7 +390,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Resolution:
         tools=[
             hand_off,
             Commit(refund, bind={"ticket_id": ctx.key, "customer_id": t.customer_id}, check=only_found),
-            Maintain(link_incident, bind={"ticket_id": ctx.key}, redo_on_change=True),
+            Maintain(link_incident, bind={"ticket_id": ctx.key}),
             Commit(reply, bind={"ticket_id": ctx.key, "customer_id": t.customer_id}, name="reply_to_customer"),
         ],
     )

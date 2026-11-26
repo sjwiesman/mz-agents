@@ -250,7 +250,6 @@ def test_specs_hide_what_the_case_binds() -> None:
         (lambda: Maintain(hold), "key fields \\['invoice_id'\\] are not bound"),
         (lambda: Maintain(hold, bind={"invoice": 1}), "not fields of Hold"),
         (lambda: Maintain(email, bind={"invoice_id": "i"}), "declares no undo="),
-        (lambda: Maintain(flag, bind={"invoice_id": "i"}), "has no update="),
         (lambda: Commit(plain_note, bind={"invoice_id": "i"}, model_chooses_key=("topic",)), "must declare a budget="),
         (lambda: Commit(note, bind={"invoice_id": "i"}), "key fields \\['topic'\\] are not bound"),
         (lambda: Toolbox([directory, Call(directory)]), "two entries are named"),
@@ -263,8 +262,8 @@ def test_author_mistakes_are_usage_errors(build: Any, match: str) -> None:
         build()
 
 
-def test_maintain_with_a_free_field_needs_update_or_replace() -> None:
-    assert Maintain(flag, bind={"invoice_id": "i"}, redo_on_change=True).chosen == ["reason"]
+def test_maintain_lets_a_model_choose_an_identity_field() -> None:
+    assert Maintain(flag, bind={"invoice_id": "i"}).chosen == ["reason"]
     assert Maintain(flag, bind={"invoice_id": "i", "reason": "fixed"}).chosen == []
 
 
@@ -793,9 +792,7 @@ def test_a_model_may_word_a_detail_field_freely() -> None:
     @action("payments.mark", key=("invoice_id",), undo=unmark, detail=("reason",), description="Mark the invoice.")
     async def mark(args: Hold, idempotency_key: str) -> None: ...
 
-    assert Maintain(mark, bind={"invoice_id": "i"}).chosen == ["reason"]  # No update=, no redo_on_change=True.
-    with pytest.raises(UsageError, match="part of the effect's identity"):
-        Maintain(flag, bind={"invoice_id": "i"})
+    assert Maintain(mark, bind={"invoice_id": "i"}).chosen == ["reason"]
 
 
 def test_openai_adapter_maps_the_request_and_the_answer() -> None:
