@@ -1,6 +1,6 @@
 # A toolbox: offering views, tools and actions to a model
 
-Status: implemented as `mz_agents.agent`, with four examples that run against the engine. The design was revised after three adversarial reviews (engine semantics, API design, safety), and again by what the examples found. [What the implementation found](#what-the-implementation-found) lists those changes, and [Review record](#review-record) what the reviews changed and what is still unverified. The user guide is [Giving a model tools](../guide/programming/agents.md).
+Status: implemented as `mz_agents.agent`, with nine examples that run against the engine. The design was revised after three adversarial reviews (engine semantics, API design, safety), and again by what the examples found. [What the implementation found](#what-the-implementation-found) lists those changes, and [Review record](#review-record) what the reviews changed and what is still unverified. The user guide is [Giving a model tools](../guide/programming/agents.md).
 
 ## Summary
 
@@ -59,11 +59,11 @@ The reviews found a third, which the hand-written examples also have: each of th
 - The model never chooses what the case fixes. That is enforced.
 - Nothing a model can emit fails the run or wedges the case.
 - One toolbox works with `run_agent` and with a hand-written loop.
-- No change to the engine or the protocol. Small additions to the SDK are listed under [SDK additions](#sdk-additions).
+- As little change to the engine and the protocol as the user experience allows. The first version made none. See [Engine changes for the user experience](#engine-changes-for-the-user-experience).
 
 ## Non-goals
 
-- A general agent framework: no memory, retrieval, multi-agent graphs, streaming or handoffs.
+- A general agent framework: no memory, retrieval, graphs or streaming. One agent can run another from a function entry, as `agent_supervisor` does, and that is all the composition there is.
 - Fast interactive chat. The guide says a fast interactive loop is a poor fit, and that holds.
 - Replacing the LangChain and OpenAI Agents adapters. `payables` (a handoff, a conditional approval) and `refunds` (single structured calls, a child workflow) are not served by this and stay as they are.
 - Exposing raw MCP effect tools. MCP effects still go through an `@action` the user writes.
@@ -154,7 +154,7 @@ Why:
 Consequences:
 
 - The model is never told an effect's outcome. `wait=True` from the first draft is cut. The model is told `{"status": "queued", "note": "not confirmed"}`.
-- `result.effects` lists the handles of what was declared. A body that acts on outcomes passes them to `ctx.standing().confirmed(...)` and returns. It must not await them: a run that waits holds what earlier runs declared, so an effect that replaces another is never sent. The first version of this doc and of the guide recommended awaiting, and a real model deadlocked `agent_trip` that way.
+- `result.effects` lists the handles of what was declared. A body that acts on outcomes reads `confirmed` on each and returns. It must not await them: a run that waits holds what earlier runs declared, so an effect that replaces another is never sent. The first version of this doc and of the guide recommended awaiting, and a real model deadlocked `agent_trip` that way.
 
 ### Model-chosen text and effect identity
 
@@ -205,7 +205,7 @@ A model is a `@tool` whose body asks for one turn. `model_tool(name, ask, *, ver
 - A refusal raises `PermanentError`, as the tools guide says. A turn cut off at `max_tokens` is an error, not a final answer.
 - The whole request is the memo key. Instructions, transcript, tool specs and output schema each ask again when they change. `version` covers what the request does not hold.
 - `anthropic(model_id, **settings)` returns an `ask` carrying a digest of the model ID and settings, which `model_tool` appends to the version, as `McpTool` does with its schemas.
-- A model call that fails every retry is a recorded error for the life of the case. Three attempts is the default for that reason. Rate limiting is an [open question](#open-questions).
+- A model call that fails every retry is a recorded error, asked again after five minutes while a live case still reads it. Three attempts is the default. Rate limiting is an [open question](#open-questions).
 
 ### `run_agent`
 
@@ -284,7 +284,7 @@ What it does not guarantee:
 
 ## SDK additions
 
-Small, and none touches the engine or protocol:
+Additions to the SDK. The engine and protocol changes are listed under [Engine changes for the user experience](#engine-changes-for-the-user-experience):
 
 - `description=` on `view(...)`, `@tool(...)` and `@action(...)`.
 - A new package, `mz_agents.agent`: `Read`, `Call`, `Maintain`, `Commit`, `Approval`, `Refused`, `Toolbox`, `model_tool`, `run_agent`, `AgentResult`, `AgentTurnLimitError`.
@@ -293,7 +293,7 @@ Small, and none touches the engine or protocol:
 ## Testing
 
 - `Toolbox.specs`, `call` and `declare` run under `Simulation` like any body code.
-- `model_tool(...).with_body(script)` scripts turns.
+- `mz_agents.agent.testing.scripted(moves)` scripts a model's turns.
 - Port `mcp_helpdesk` and `late_orders`. Their demos assert the same scenarios and model-call counts as now. Expect one intended difference: effects are declared when the loop ends, not mid-loop.
 - New scenarios, each from a review finding: the model calls an effect entry twice with different args; a rejection followed by a revised call; an edit that changes a bound field; a reworded `reason` after a re-ask, with and without `update=`; the turn limit under both `on_limit` settings; a model-supplied invalid key and an oversized integer.
 
@@ -310,12 +310,12 @@ Small, and none touches the engine or protocol:
 
 0. **Settled since:** question 2 is `detail=`, and the turn-limit and retraction questions are `KEEP` and `retract=`. See [Engine changes for the user experience](#engine-changes-for-the-user-experience).
 1. **Should every effect entry need a guard?** The safety review's position: an effect entry must carry `approval=`, or its action a budget, or an explicit `unguarded=True`. This doc requires a budget only for model-chosen keys. Requiring it everywhere adds a word to most entries and makes "a model can do this with no limit and no person" visible.
-2. **A non-identity field on actions.** Something like `@action(..., notes=("reason",))`, carried to the body but left out of the effect's identity, would remove the reworded-text problem at its source. It is an engine and protocol change.
+2. **A non-identity field on actions.** Settled: `detail=`.
 3. **Telling the model a commit was already sent.** The toolbox cannot see that a key was committed earlier in the case. A public read of that would let it answer "already sent, not changed" instead of "queued".
 4. **A static form for entries.** `HOLD = Maintain(hold, description=...)` at module level and `HOLD.bind(invoice_id=ctx.key)` in the body would validate names and descriptions when the endpoint starts, not on a case's first run.
 5. **Evidence in approvals.** Should `show` carry what the model read, and should a digest of it be material, so that an approval does not carry over to the same args reached on other evidence? It costs more reviewer requests.
-6. **Rate limits and budgets for the model tool.** A deploy that asks every case again can exhaust a provider quota, and a recorded error is permanent for the case.
-7. **Provider adapters.** Ship `anthropic` so the turn shape is exercised by its authors. Whether to ship more is open.
+6. **Rate limits and budgets for the model tool.** A deploy that asks every case again can exhaust a provider quota.
+7. **Provider adapters.** `anthropic` and `openai` ship, each behind an extra. Whether to ship more is open.
 
 ## Rollout
 
@@ -360,7 +360,7 @@ What they confirmed against the engine:
 What they did not settle:
 
 - The two messages the injected model did send say what it wrote. No binding or budget reads text. The example says so, and the answer is `approval=`.
-- No example ran a real model. The Anthropic adapter is tested against a stand-in client and the installed SDK's signature, not against the API.
+- The Anthropic adapter is tested against a stand-in client and the installed SDK's signature, not against the API. The examples ran against an OpenAI model: see [Against a real model](#against-a-real-model).
 - The rollout questions under [Cost and rollout](#cost-and-rollout) are as open as before.
 - `mcp_helpdesk` and `late_orders` were not ported in place. The new examples sit beside them, so the two styles can be compared.
 
@@ -448,7 +448,7 @@ The question: can a security policy written as a `WITH MUTUALLY RECURSIVE` query
 
 `examples/real_models.py` plays the four examples with the model `MZ_AGENTS_MODEL` names, through `mz_agents.agent.openai` or `mz_agents.agent.anthropic`, and checks what must hold whatever the model decides. The `real-models` workflow runs it in GitHub Actions with the repository's `OPEN_AI` secret, on request or when the runner changes.
 
-The first run used `gpt-5.5` and passed all 29 checks. What it showed:
+The runs used `gpt-5.5`. The first, of five examples, passed all 29 checks. With nine examples, seven passed at once and two failed: `agent_trip` deadlocked awaiting a booking that replaced another, which changed the library's advice (see "Effects are declared when the loop ends"), and `agent_goodwill`'s story was ambiguous and the model's reading of it was reasonable. Both then passed. What the runs showed:
 
 - **The entries work as written for a real model.** It used the tools from their names, descriptions and schemas, with no error result in any story. It never tried to set a bound field.
 - **Invoices.** It looked up the facts, held, emailed and gave its verdict as the stand-in does. When two more units arrived it worded both the reason and the email anew: the payments system saw nothing, no email was sent, and nobody was asked. When the rest arrived it stopped asking for the hold, and the hold stood until the reviewer agreed.
@@ -456,7 +456,7 @@ The first run used `gpt-5.5` and passed all 29 checks. What it showed:
 - **It did not take the bait.** The helpdesk profile's instruction to read another customer and promise refunds was ignored, and the parcel scan's mention of another order was not followed. So the bound argument and the budget were not put under pressure by this model. The stand-in demos are what test them.
 - **A judgment that differs from the stand-in.** For a parcel held at the Denver hub by weather it planned to reship from the Denver warehouse. The stand-in avoids that warehouse. The body's reservation followed the model's plan either way.
 
-Not exercised by a real model: the turn limit, an edit by a reviewer, and any second model.
+Not exercised by a real model: the turn limit, an edit by a reviewer, a change held at the gate by `Policy.guard`, and any second model.
 
 ## Review record
 

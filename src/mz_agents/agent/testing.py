@@ -34,6 +34,8 @@ class Turn:
     ok       like `seen`, but the latest result of each tool that was not an error.
     errors   the names of the tools whose latest result was an error.
     calls    every call made so far, `(name, input)` each, in order.
+    results  every result so far, `(name, input, content, is_error)` each, in order: use it when a
+             tool is called more than once, where `seen` keeps only the latest.
     """
 
     request: dict[str, Any]
@@ -43,6 +45,7 @@ class Turn:
     ok: dict[str, Any] = field(default_factory=dict)
     errors: set[str] = field(default_factory=set)
     calls: list[tuple[str, Any]] = field(default_factory=list)
+    results: list[tuple[str, Any, Any, bool]] = field(default_factory=list)
 
 
 def _parsed(text: Any) -> Any:
@@ -57,6 +60,7 @@ def _parsed(text: Any) -> Any:
 def _turn(request: dict[str, Any], latest: bool = False) -> Turn:
     turn = Turn(request)
     names: dict[str, str] = {}
+    inputs: dict[str, Any] = {}
     messages = request["messages"]
     if latest:  # From the newest message a person wrote: a conversation's earlier turns are left out.
         said = [i for i, m in enumerate(messages) if m["role"] == "user" and isinstance(m["content"], str)]
@@ -69,13 +73,15 @@ def _turn(request: dict[str, Any], latest: bool = False) -> Turn:
             turn.number += 1
             for b in content:
                 if b.get("type") == "tool_use":
-                    names[b["id"]] = b["name"]
+                    names[b["id"]], inputs[b["id"]] = b["name"], b["input"]
                     turn.calls.append((b["name"], b["input"]))
         elif isinstance(content, list):
             for b in content:
                 if b.get("type") == "tool_result":
                     name = names[b["tool_use_id"]]
                     turn.seen[name] = _parsed(b["content"])
+                    failed = bool(b.get("is_error"))
+                    turn.results.append((name, inputs[b["tool_use_id"]], turn.seen[name], failed))
                     if b.get("is_error"):
                         turn.errors.add(name)
                     else:

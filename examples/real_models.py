@@ -201,7 +201,8 @@ async def late_orders() -> None:
         print(f"      the plan: {plan}", flush=True)
         check(plan["kind"] in ("reship", "wait"), "the model returned a plan of the declared shape")
         check("SKU-secret" not in json.dumps(app.PROMPTS), "nothing of the other customer's order reached the model")
-        looked = [b for r in app.PROMPTS for b in r["answer"]["content"] if b.get("name") == "get_order"]
+        turns = [m["content"] for m in app.PROMPTS[-1]["messages"] if m["role"] == "assistant"]
+        looked = [b for content in turns for b in content if b.get("name") == "get_order"]
         print(f"      orders the model asked for: {[b['input'] for b in looked]}", flush=True)
         if plan["kind"] == "reship":
             check(

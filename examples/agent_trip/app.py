@@ -3,7 +3,7 @@
     cases: travel.open_trips (a trip the traveller is still planning)
     body:  run_agent  ->  flights, hotels (reads of this trip's options)
                       ->  book_flight, book_hotel (maintained, undo= cancels by confirmation number)
-           await the bookings  ->  mail the itinerary (committed, once per itinerary)
+           both confirmed?    ->  mail the itinerary (committed, once per itinerary)
 
 The use case is Temporal's: its durable travel agent picks flights and a hotel
 with an LLM, books them as activities, waits on a signal for a person to
@@ -37,9 +37,11 @@ compensation, and it is per leg: a hotel that sells out rebooks the hotel and
 leaves the flight alone.
 
 The model never learns whether a booking went through: it is told the request
-is queued. The body awaits the handles in `result.effects` and mails the
-itinerary only once both are confirmed. The mail is committed, keyed by the
-itinerary's text, so each itinerary the traveller holds is mailed once.
+is queued. The body reads the handles in `result.effects` and mails the
+itinerary only once both are confirmed. It does not wait for them: a run that
+waits holds what earlier runs booked, so a hotel that takes a sold-out one's
+place would never be booked. The mail is committed, keyed by the itinerary's
+text, so each itinerary the traveller holds is mailed once.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 
@@ -313,7 +315,7 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
     # run that waits holds what earlier runs booked, and a hotel that replaces another would then
     # never be booked, because the one it replaces would never be cancelled. It returns, and
     # runs again when the bookings confirm.
-    if itinerary is not None and result.effects and ctx.standing().confirmed(result.effects):
+    if itinerary is not None and result.effects and all(booking.confirmed for booking in result.effects):
         ctx.commit(send_itinerary, Mail(trip_id=ctx.key, traveller=t.traveller, itinerary=itinerary.summary))
     return itinerary
 

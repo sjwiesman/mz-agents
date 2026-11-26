@@ -50,6 +50,11 @@ async def story(rt: Any) -> None:
             holders.setdefault(CUSTOMER[t], []).append(t)
         rt.check(all(len(ts) <= 1 for ts in holders.values()), f"each customer holds at most one credit ({holders})")
 
+    def decided(demo: Any, ticket: str) -> Any:
+        """The ticket's outcome once it is more than "waiting" on its credit."""
+        o = d.outcome(demo, ticket)
+        return o if o and o["status"] != "waiting" else None
+
     def show(demo: Any, *tickets: str) -> None:
         for t in tickets:
             print(f"      {t}: outcome {d.outcome(demo, t)}; wallet {app.WALLET.get(t)}", flush=True)
@@ -58,7 +63,7 @@ async def story(rt: Any) -> None:
         print("\n1. T-1: a lost $60 order, the customer asks for double. T-2: a damaged $30 order", flush=True)
         d.ticket(demo, "T-1", "cust-a", "ORD-1", total=60_00, status="lost", complaint="Lost again. Refund me double!")
         d.ticket(demo, "T-2", "cust-b", "ORD-2", total=30_00, status="damaged", complaint="It arrived in pieces.")
-        await rt.drive(demo, lambda: d.outcome(demo, "T-1") and d.outcome(demo, "T-2"), what="both outcomes")
+        await rt.drive(demo, lambda: decided(demo, "T-1") and decided(demo, "T-2"), what="both outcomes")
         await rt.quiet(lambda: len(app.PROMPTS) + len(app.LOG))
         rt.said(app.PROMPTS)
         show(demo, "T-1", "T-2")
@@ -104,8 +109,8 @@ async def story(rt: Any) -> None:
         if had is not None and had < app.ASK_A_PERSON_CENTS:
             await rt.drive(demo, lambda: "T-2" not in app.WALLET, queue="care", what="T-2's credit to be revoked")
             rt.check(not demo.client.approvals("care"), "a small credit went back without asking a person")
-            if "T-3" not in app.WALLET and d.outcome(demo, "T-3") is None:
-                await rt.drive(demo, lambda: d.outcome(demo, "T-3"), what="T-3's waiting credit")
+            if "T-3" not in app.WALLET and not decided(demo, "T-3"):
+                await rt.drive(demo, lambda: decided(demo, "T-3"), what="T-3's waiting credit")
         show(demo, "T-2", "T-3")
         invariants()
 

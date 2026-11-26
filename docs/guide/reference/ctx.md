@@ -316,8 +316,6 @@ What the case last decided: `output`, what its newest done run returned, as JSON
 
 Each `StandingEffect` has `action`, `key`, `args`, `mode`, `state` and `effect_id`. `state` is None until the effect has a final state, and `happened` is true once it is confirmed. Once it has a state, `args` are the args it was sent with.
 
-`Standing.confirmed(effects)` says whether every one of `effects`, given as handles or standing effects, stands and has happened. Use it to act on an outcome without awaiting the handle: a run that awaits holds what earlier runs declared, so an effect that replaces another is never sent.
-
 It is a read: the body re-runs when the decision or an effect's state changes. See [Keeping and retracting a decision](../programming/standing.md).
 
 ### `ctx.retracting`
@@ -556,9 +554,14 @@ class EffectHandle(Pending[R]):
     effect_id: str
     action: str
     issue: int
+    state: str | None      # read
+    confirmed: bool        # read
+    settled: bool          # read
 ```
 
 One declared effect, as `ctx.maintain` and `ctx.commit` return it. `effect_id`, `action` and `issue` name it. Await it for the result, or leave it unawaited to fire and forget. `effect_id` is also the idempotency key the action body receives.
+
+`state` is the effect's final state, such as `"confirmed"` or `"failed"`, or None while it has none. `confirmed` is whether it happened, and `settled` whether it has any final state. Reading them does not wait: the body goes on, and runs again when the effect settles. Prefer them to awaiting when the effect may take another's place under its business key. See [Keeping and retracting a decision](../programming/standing.md#act-on-outcomes-without-waiting).
 
 ### `Decision`
 

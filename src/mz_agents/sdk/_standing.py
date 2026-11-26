@@ -47,20 +47,6 @@ class Standing:
     output: Any = None
     effects: tuple[StandingEffect, ...] = ()
 
-    def confirmed(self, effects: Any) -> bool:
-        """Whether every one of `effects` stands and has happened. `effects` are handles, as
-        `ctx.maintain` and `run_agent(...).effects` give them, or standing effects.
-
-            if ctx.standing().confirmed(result.effects):
-                ctx.commit(send_itinerary, ...)
-
-        This is how a body acts on outcomes without waiting for them. Awaiting a handle keeps the
-        run pending, and a pending run holds what earlier runs declared: an effect that replaces
-        another is then never sent, because the one it replaces is never undone. Reading what
-        stands lets the run finish. It runs again when its effects confirm."""
-        happened = {e.effect_id for e in self.effects if e.happened}
-        return all(e.effect_id in happened for e in effects)
-
     def of(self, action: Action[Any, Any] | str) -> tuple[StandingEffect, ...]:
         """The standing effects of `action`."""
         name = action if isinstance(action, str) else action.name

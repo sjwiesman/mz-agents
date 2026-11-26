@@ -707,9 +707,11 @@ class Ctx:
         spend = self._budget_spend(action, args_obj, args_json)
         maintained = [e for e in self._round.effects.values() if e.action == action.name and e.key == key]
         for e in maintained:
-            if e.mode == "maintain" and e.args != args_json:
+            # Args that differ only in the action's detail= fields are the same effect.
+            same = action.identity(e.args) == action.identity(args_json)
+            if e.mode == "maintain" and not same:
                 raise UsageError(f"ctx.commit({action.name}): this run maintains the same key with other args")
-            if e.mode == "commit" and e.args != args_json:
+            if e.mode == "commit" and not same:
                 raise UsageError(f"ctx.commit({action.name}): committed twice in one run with different args")
         # Only an action with an undo can be maintained, so only its commit can convert one.
         eid, issue = self._effect_issue(action, key, args_json, None, None) if action.undo else ("", 0)
@@ -779,20 +781,23 @@ class Ctx:
         return tuple(e for e in standing if e.mode == "maintain" and (e.action, e.key) not in declared)
 
     def keep(self, effects: Sequence[StandingEffect] | None = None) -> Standing:
-        """Declares standing effects again, exactly as the newest done run declared them, and returns
-        what stands. With no argument it keeps every standing effect: the run makes no new decision.
+        """Declares standing effects again, as they stand, and returns what stands. With no argument
+        it keeps every standing effect: the run makes no new decision.
 
             return ctx.keep().output      # decide nothing: what stood stands, and so does the outcome
 
-        An effect whose action and business key this run already declared is left to the run's own
-        declaration. Raises UsageError inside a step or an iteration: what stands is the body's."""
+        An effect is declared with the args it was sent with, or as the newest done run declared it
+        if it has not been sent. One whose action and business key this run already declared is
+        left to the run's own declaration. One that failed or was undone is not kept: it never runs
+        again under its ID, and declaring it again would only hide that. Raises UsageError inside a
+        step or an iteration: what stands is the body's."""
         self._no_check("declare an effect")
         if self._round.scope is not None:
             raise UsageError("ctx.keep runs only in a workflow body: a step or an iteration has nothing standing")
         standing = self.standing()
         declared = {(e.action, e.key) for e in self._round.effects.values() if e.compensates is None}
         for e in standing.effects if effects is None else effects:
-            if (e.action, e.key) in declared:
+            if (e.action, e.key) in declared or e.state in ("failed", "compensated"):
                 continue
             d = e._declared
             self._round.effects[e.effect_id] = Effect(

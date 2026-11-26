@@ -102,10 +102,11 @@ async def waiting(demo: Demo, time_scale: float) -> None:
         timeout=WAIT,
     )
     await asyncio.sleep(3 / time_scale)  # Three settle windows: an admitted credit would be granted by now.
-    assert "T-3" not in app.WALLET and outcome(demo, "T-3") is None, (app.WALLET, outcome(demo, "T-3"))
+    waiting = await demo.until(lambda: status(demo, "T-3", "waiting"), "T-3 to say it is waiting", timeout=WAIT)
+    assert "T-3" not in app.WALLET and waiting["amount_cents"] == 40_00, (app.WALLET, waiting)
     assert pool_used(demo) == 90_00
     demo.say(f"   the model granted $40, and the credit waits at the gate: held, {why[0]!r}")
-    demo.say("   the body awaits the credit's handle, so T-3 has no outcome yet. The model was never shown")
+    demo.say("   the body reads the credit's handle and reports 'waiting'. The model was never shown")
     demo.say("   the pool: twenty tickets reading '$10 left' would each decide from the same snapshot")
 
 

@@ -26,8 +26,9 @@ An entry is one item of a model's tool list, named after what a call does on the
 - A function over `ctx` is the escape hatch: `async def check_vendor(ctx, *, vendor_id: str) -> str`.
 
 The model's effect requests are recorded and declared when the loop ends, the last request for each
-business key. So nothing is sent while the model is still deciding, a model that asks twice does not
-conflict with itself, and a loop that does not finish declares nothing.
+business key. So nothing is sent while the model is still deciding, and a model that asks twice does
+not conflict with itself. A loop that does not finish asks for nothing new: by default what the case
+last decided stands.
 
 `run_agent(tools=...)` registers nothing: the views, `@tool`s and actions its entries use are
 registered on the endpoint as always. A hand-written loop uses a `Toolbox` directly: `specs()`,

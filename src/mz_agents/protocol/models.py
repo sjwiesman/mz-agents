@@ -195,6 +195,13 @@ class ActionDecl(_Model):
         default=[], description="Args fields an effect carries that are no part of its identity: its ID leaves them out"
     )
 
+    @model_validator(mode="after")
+    def _detail_is_no_identity(self) -> ActionDecl:
+        in_key = [f for f in self.detail if f in self.key]
+        if in_key:
+            raise ValueError(f"action {self.name}: detail fields {in_key} are key fields")
+        return self
+
     @model_validator(mode="before")
     @classmethod
     def _one_budget(cls, data: object) -> object:

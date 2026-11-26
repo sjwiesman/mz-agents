@@ -25,11 +25,13 @@ credits one at a time against the budget, in the order their settle windows
 ended, so the pool cannot be overspent however many cases decide at once.
 
 The model is never told an effect's outcome either: it is told the credit is
-queued. So the model gives its decision, and the body awaits the credit's
+queued. So the model gives its decision, and the body reads the credit's
 handle in `result.effects` and reports what happened, not what was decided:
 
-- `credited` once the credit is confirmed. A credit waiting on the pool keeps
-  the body waiting, and the case has no new outcome until the pool frees up.
+- `waiting` while the credit is not sent: settling, or held because the pool
+  is spent. The body does not wait with it. It returns, and runs again when
+  the credit has an outcome.
+- `credited` once the credit is confirmed.
 - `refused`, with the budget's name, when the gate raises BudgetExceededError.
 - `declined` when the model grants nothing, and `credit_kept` when it grants
   nothing but an earlier credit stands because a person would not take it back.
@@ -121,7 +123,7 @@ class Decision(BaseModel):
 class Outcome(BaseModel):
     """What happened to the ticket: the model's decision, as the gate let it through."""
 
-    status: Literal["credited", "refused", "declined", "credit_kept"]
+    status: Literal["credited", "waiting", "refused", "declined", "credit_kept"]
     amount_cents: int = 0
     reason: str
     budget: str | None = None  # The budget that refused the credit.
@@ -243,8 +245,13 @@ async def handle(ctx: Ctx, t: Ticket) -> Outcome:
     decision: Decision = result.output
     if result.effects:
         (credit,) = result.effects
+        if not credit.settled:
+            # Not sent yet: settling, or waiting at the gate while the pool is spent. The body does not
+            # wait with it. A run that waits holds what earlier runs declared, so a credit for another
+            # amount could never take this one's place. It says so and runs again when the credit settles.
+            return Outcome(status="waiting", amount_cents=decision.amount_cents, reason=decision.reason)
         try:
-            await credit  # While the pool is spent, the credit waits at the gate and so does this run.
+            await credit  # Settled, so this returns or raises at once.
         except BudgetExceededError as e:
             return Outcome(
                 status="refused", amount_cents=decision.amount_cents, reason=decision.reason, budget=e.budget

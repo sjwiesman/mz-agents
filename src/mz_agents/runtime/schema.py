@@ -34,7 +34,7 @@ from typing import Any
 
 from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
 from mz_agents.protocol.models import Manifest, WorkflowDecl
-from mz_agents.runtime.sqltext import esc, ident, lit, relation
+from mz_agents.runtime.sqltext import column, esc, ident, lit, relation
 
 DEFAULT_RETENTION = timedelta(days=7)
 
@@ -235,7 +235,7 @@ class EngineSchema:
         prefix = lit(f"row:{escape(name)}/")
         return [
             f"          SELECT {prefix} || {row_id} || {lit(f'/{escape(col)}')} AS key,\n"
-            f"                 coalesce(to_jsonb({ident(col)}), 'null'::jsonb) AS val\n"
+            f"                 coalesce(to_jsonb({column(col)}), 'null'::jsonb) AS val\n"
             f"          FROM {source}"
             for col in rel.columns
         ]

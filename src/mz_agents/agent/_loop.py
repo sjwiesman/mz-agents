@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from pydantic import TypeAdapter, ValidationError
 
-from mz_agents.agent._entries import _errors
+from mz_agents.agent._entries import NESTED, _errors
 from mz_agents.agent._policy import withdraw
 from mz_agents.agent._toolbox import Toolbox
 from mz_agents.sdk._pending import EffectHandle
@@ -62,8 +62,8 @@ class AgentResult(Generic[T]):
                else `on_limit`'s value.
     messages   the transcript. Pass it back as `input` to continue the conversation.
     effects    the handles of the effects declared, in the order the model asked for them. To act
-               on their outcomes, pass them to `ctx.standing().confirmed(...)` and return: do not
-               await them, or an effect that replaces another is never sent.
+               on their outcomes, read `confirmed` on them and return: do not await them, or
+               an effect that replaces another is never sent.
     usage      token counts summed over the turns, as the model tool reported them.
     turns      how many model turns the loop took.
     completed  False when the loop reached `max_turns`.
@@ -101,8 +101,8 @@ def model_tool(
     returns, has it appended to the version.
 
     An answer cut off at `max_tokens`, or a refusal, is an error answer: `run_agent` raises
-    ToolError. `retry` defaults to three attempts, because an error answer is kept for the life
-    of the case."""
+    ToolError. `retry` defaults to three attempts. An error answer is asked again after five
+    minutes while a live case still reads it."""
     digest = getattr(ask, "digest", None)
 
     async def turn(request: dict[str, Any]) -> dict[str, Any]:
@@ -162,7 +162,7 @@ def _final_spec(output: Any) -> tuple[dict[str, Any], bool]:
             schema["$defs"] = defs
     spec = {"name": FINAL, "description": "Give your final answer. Call this once, when you are done.",
             "input_schema": schema}  # fmt: skip
-    return json.loads(json.dumps(spec, sort_keys=True)), wrapped
+    return json.loads(json.dumps(spec)), wrapped
 
 
 async def run_agent(
@@ -200,8 +200,9 @@ async def run_agent(
     max_turns     model turns, at most.
     on_limit      what reaching `max_turns` does. KEEP (the default) decides nothing: what the
                   case last decided stands (`ctx.keep`), its last output is the output, and
-                  `completed` is False. In a step or an iteration nothing stands to keep, and
-                  KEEP raises AgentTurnLimitError there. FAIL always raises it, which fails the
+                  `completed` is False. In a step, an iteration, or an agent run from another
+                  agent's function entry, nothing stands to keep, and KEEP raises
+                  AgentTurnLimitError there. FAIL always raises it, which fails the
                   run and freezes the case's effects. Any other value is returned as the output:
                   the run then declares nothing, so what an earlier run maintained is taken
                   back, subject to the entries' `retract=` guards.
@@ -272,10 +273,16 @@ async def run_agent(
         messages = [*messages, {"role": "user", "content": results}]
         if value is not FAIL:
             return await done(value, turn)
-    if on_limit is FAIL or (on_limit is KEEP and ctx._round.scope is not None):
+    # What stands is the case's last decision. A step, an iteration, or an agent run from inside
+    # another agent's function entry has no decision of its own to keep.
+    if on_limit is FAIL or (on_limit is KEEP and (ctx._round.scope is not None or NESTED.get())):
         raise AgentTurnLimitError(
             f"the model did not finish in {max_turns} turns"
-            + ("" if on_limit is FAIL else ". Pass on_limit= a value to return: a step or an iteration keeps nothing")
+            + (
+                ""
+                if on_limit is FAIL
+                else ". Pass on_limit= a value to return: a step, an iteration or an agent inside another keeps nothing"
+            )
         )
     if on_limit is not KEEP:
         await kit.declare(ctx, nothing=True)

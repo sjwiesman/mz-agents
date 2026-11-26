@@ -97,19 +97,19 @@ What keeps a maintained effect standing is the replay. The body runs from the to
 
 ### Act on an effect's outcome
 
-`result.effects` holds the handles of what was declared. Do not await them to find out what happened. Read what stands, and return:
+`result.effects` holds the handles of what was declared. Do not await them to find out what happened. Read `confirmed` on each, and return:
 
 ```python
 result = await run_agent(ctx, planner, brief, output=Itinerary, tools=[
     Maintain(book_flight, bind={"trip_id": ctx.key}, replace=True),
     Maintain(book_hotel, bind={"trip_id": ctx.key}, replace=True),
 ])
-if result.effects and ctx.standing().confirmed(result.effects):
+if result.effects and all(booking.confirmed for booking in result.effects):
     ctx.commit(send_itinerary, Mail(trip_id=ctx.key, itinerary=result.output.summary))
 return result.output
 ```
 
-The run finishes without the mail. When the bookings confirm, what stands changes, the body runs again from recorded answers, and this time it sends the mail.
+The run finishes without the mail. `confirmed` is a read: when a booking confirms, the body runs again from recorded answers, and this time it sends the mail. `settled` says whether the effect has any final state, and `state` which one.
 
 Awaiting a handle is wrong here because a run that waits is pending, and a pending run holds what earlier runs declared. That is harmless for an effect that is new. It deadlocks for one that takes another's place:
 
@@ -120,7 +120,9 @@ Awaiting a handle is wrong here because a run that waits is pending, and a pendi
 
 Nothing is sent and nothing is cancelled. A real model produced exactly this in [`agent_trip`](../../../examples/agent_trip/app.py) before the body was changed to read what stands.
 
-Awaiting a handle is still right when the effect cannot be replacing another: the first time a body runs, or a committed effect the body must have the result of. When in doubt, read what stands. See [Keeping and retracting a decision](standing.md).
+Awaiting a handle is still right for what it returns, once `settled` is true: then it returns the action's result, or raises, at once. Awaiting one that is not settled is safe only when the effect cannot be taking another's place.
+
+An agent run from another agent's function entry declares its effects when its own loop ends, while the outer model is still deciding. Give such an inner agent reads only, and let the outer one ask for effects.
 
 ### A model that words things differently
 
@@ -244,14 +246,14 @@ clerk = model_tool("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
 ```python
 result = await run_agent(ctx, model, input, tools=[...], instructions=None, output=None,
-                         max_turns=8, on_limit=FAIL)
+                         max_turns=8, on_limit=KEEP)
 ```
 
 | Field | Is |
 |---|---|
 | `result.output` | the validated `output=` instance, or the model's final text |
 | `result.messages` | the transcript. Pass it back as `input`, with a new message, to continue |
-| `result.effects` | the handles of the effects declared. Pass them to `ctx.standing().confirmed(...)`: [do not await them](#act-on-an-effects-outcome) |
+| `result.effects` | the handles of the effects declared. Read `confirmed` on them: [do not await them](#act-on-an-effects-outcome) |
 | `result.usage` | token counts summed over the turns |
 | `result.completed` | False when the loop reached `max_turns` |
 
@@ -271,7 +273,7 @@ A model can loop. At `max_turns`, `on_limit` decides:
 - **`on_limit=value`** returns `value` as the output, with `completed` False. The run declares nothing, so what an earlier run maintained is taken back, subject to the entries' `retract=` guards.
 - **`on_limit=FAIL`** raises `AgentTurnLimitError`. Left uncaught, the run fails, which freezes the case's effects and marks the case failed until something the run read changes.
 
-A step or an iteration has nothing standing, so `KEEP` raises `AgentTurnLimitError` there. Pass a value: a fallback plan, or a reply to send.
+A step or an iteration has nothing standing, and neither has an agent run from another agent's function entry, so `KEEP` raises `AgentTurnLimitError` there. Pass a value: a fallback plan, or a reply to send.
 
 ## Take a decision away from the model
 

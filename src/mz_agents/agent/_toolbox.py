@@ -42,9 +42,10 @@ class Toolbox:
         self._asked: dict[tuple[str, str], int] = {}
 
     def specs(self) -> list[dict[str, Any]]:
-        """The tool specs, `{"name", "description", "input_schema"}` each, in entry order. The same
-        entries give the same specs on every run: they are part of each model turn's request."""
-        return json.loads(json.dumps([e.spec() for e in self.entries.values()], sort_keys=True))
+        """The tool specs, `{"name", "description", "input_schema"}` each, in entry order, with each
+        tool's arguments in the order they were declared. The same entries give the same specs on
+        every run: they are part of each model turn's request."""
+        return json.loads(json.dumps([e.spec() for e in self.entries.values()]))
 
     @property
     def requests(self) -> list[Request]:
@@ -98,7 +99,7 @@ class Toolbox:
     async def declare(self, ctx: Ctx, *, nothing: bool = False) -> list[EffectHandle[Any]]:
         """Declares the effects the model asked for, with `ctx.maintain` or `ctx.commit`, and returns
         their handles. Await it once the model is done. A body that acts on an effect's outcome
-        passes the handles to `ctx.standing().confirmed(...)` and returns. Awaiting a handle keeps
+        reads `confirmed` on its handle and returns. Awaiting a handle keeps
         the run pending, which holds what earlier runs declared: an effect that replaces another
         would then never be sent.
 

@@ -8,6 +8,7 @@ import json
 import re
 import typing
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from mz_agents.sdk.ctx import Ctx
 
 _UNSET: Any = object()
+NESTED: ContextVar[bool] = ContextVar("mz_agents_nested_agent", default=False)
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 MAINTAINED = "Call once. It is undone automatically if the facts change and you would no longer choose it."
@@ -628,6 +630,7 @@ class Function(Entry):
             chosen = self._model.model_validate(arguments)
         except ValidationError as e:
             raise ModelError(_errors(e)) from e
+        nested = NESTED.set(True)  # A run_agent the function calls is one agent inside another.
         try:
             out = self.fn(ctx, **{f: getattr(chosen, f) for f in self._chosen})
             if inspect.isawaitable(out):
@@ -637,6 +640,8 @@ class Function(Entry):
         except ToolError as e:
             ctx.log(f"{self.name} failed", level="warning", error=str(e))
             raise ModelError("the call failed") from e
+        finally:
+            NESTED.reset(nested)
         return to_json(out, allow_sets=True)
 
 

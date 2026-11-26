@@ -217,6 +217,32 @@ class EffectHandle(Pending[R]):
         self.result_type, self.timeout = result_type, timeout
         self._type = result_type
 
+    @property
+    def state(self) -> str | None:
+        """The effect's final state, such as "confirmed" or "failed", or None while it has none.
+        Reading it does not wait: the body goes on, and runs again when the effect gets a state."""
+        val = self._round.probe([outcome_key(self.effect_id)])[0]
+        return None if val is ABSENT else val.get("state")
+
+    @property
+    def confirmed(self) -> bool:
+        """Whether the effect happened. Use it to act on an outcome without waiting for it:
+
+            booking = ctx.maintain(book_hotel, Hotel(trip_id=ctx.key, hotel_id=choice))
+            if booking.confirmed:
+                ctx.commit(send_confirmation, ...)
+            return choice
+
+        `await booking` keeps the run pending, and a pending run holds what earlier runs declared.
+        An effect that takes another's place under the same business key is then never sent,
+        because the one it replaces is never undone. Reading `confirmed` lets the run finish."""
+        return self.state == "confirmed"
+
+    @property
+    def settled(self) -> bool:
+        """Whether the effect has a final state, so that awaiting it returns or raises at once."""
+        return self.state is not None
+
     def _resolve(self) -> R:
         rnd = self._round
         eid = self.effect_id

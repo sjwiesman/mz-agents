@@ -172,6 +172,8 @@ def test_the_manifest_carries_detail_and_a_key_field_cannot_be_detail() -> None:
 
 
 def test_the_runtime_verifies_an_id_without_its_detail_fields() -> None:
+    """`run_step` checks every response as the runtime does (`verify_invoke`), so `declared` above
+    already ran the verifier on an effect with a detail field. This pins the ID itself."""
     from mz_agents.protocol.identity import effect_id, effect_key
 
     effect = declared(Account(risky=True, note="late twice"))
@@ -179,15 +181,73 @@ def test_the_runtime_verifies_an_id_without_its_detail_fields() -> None:
     assert effect.effect_id == effect_id("bank.hold", effect_key(["account_id"], args), args)
 
 
-def test_confirmed_says_whether_handles_stand_and_happened() -> None:
-    from mz_agents.sdk import Standing, StandingEffect
+peek = Workflow("peek", cases=accounts)
 
-    def effect(effect_id: str, state: str | None) -> StandingEffect:
-        return StandingEffect("bank.freeze", '["a-1"]', {}, "maintain", state, effect_id)
 
-    standing = Standing(None, (effect("e1", "confirmed"), effect("e2", None), effect("e3", "failed")))
-    assert standing.confirmed([effect("e1", None)])  # A handle is matched by its effect ID.
-    assert not standing.confirmed([effect("e1", None), effect("e2", None)])  # Not sent yet.
-    assert not standing.confirmed([effect("e3", None)]) and not standing.confirmed([effect("e9", None)])
-    assert standing.confirmed([])
-    assert not Standing().confirmed([effect("e1", None)])  # Nothing stands before a done run.
+@peek.run
+async def peek_at(ctx: Ctx, account: Account) -> dict:
+    handle = ctx.maintain(freeze, Freeze(account_id=ctx.key, why="risky"))
+    return {"state": handle.state, "confirmed": handle.confirmed, "settled": handle.settled}
+
+
+PEEK = Endpoint([peek], actions=[freeze, thaw], views=[accounts], code_version="t")
+
+
+def test_a_handle_says_what_happened_without_waiting() -> None:
+    def run_peek(**kwargs):
+        account = Account(risky=True)
+        return run_step(peek, account, rows={accounts: {"a-1": account}}, case_id="a-1", endpoint=PEEK, **kwargs)
+
+    unsent = run_peek()
+    assert unsent.status == "done"  # Reading the state does not wait.
+    assert unsent.output == {"state": None, "confirmed": False, "settled": False}
+    assert run_peek(answers={freeze: None}).output == {"state": "confirmed", "confirmed": True, "settled": True}
+    failed = run_peek(answers={freeze: RuntimeError("declined")}).output
+    assert failed == {"state": "failed", "confirmed": False, "settled": True}
+
+
+def test_keep_leaves_out_what_failed_or_was_undone() -> None:
+    frozen = run(Account(risky=True), answers={freeze: None})
+    for dead in ("failed", "compensated"):
+        frozen.stands["effects"][0]["state"] = dead
+        kept = run(Account(risky=False, note="keep"), standing=frozen)
+        assert [e.action for e in kept.effects] == ["bank.notify"], dead
+
+
+def test_a_reworded_detail_field_is_the_same_effect_within_one_run() -> None:
+    both = Workflow("both", cases=accounts)
+
+    @both.run
+    async def hold_then_commit(ctx: Ctx, account: Account) -> None:
+        ctx.maintain(hold, Hold(account_id=ctx.key, tier="gold", reason="first wording"))
+        ctx.commit(hold, Hold(account_id=ctx.key, tier="gold", reason="second wording"))
+        if account.note == "other tier":
+            ctx.commit(hold, Hold(account_id=ctx.key, tier="basic", reason="second wording"))
+
+    endpoint = Endpoint([both], actions=[hold, unhold], views=[accounts], code_version="t")
+
+    def go(note: str):
+        account = Account(risky=True, note=note)
+        return run_step(both, account, rows={accounts: {"a-1": account}}, case_id="a-1", endpoint=endpoint)
+
+    assert go("").status == "done"
+    other = go("other tier")
+    assert other.status == "failed" and "committed twice in one run with different args" in other.error
+
+
+def test_detail_must_name_args_fields_and_no_budget_partition() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from mz_agents.sdk import Budget, Rate
+
+    with pytest.raises(UsageError, match="not fields of its args"):
+        action("bank.bad", key=("account_id",), detail=("nope",))(hold._fn).decl()
+    with pytest.raises(UsageError, match="partition a budget"):
+        action(
+            "bank.bad",
+            key=("account_id",),
+            detail=("tier",),
+            budget=Budget(per=("tier",), rate=Rate(1, per=timedelta(hours=1))),
+        )(hold._fn)

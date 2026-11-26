@@ -56,16 +56,18 @@ For a model's effects, `Maintain(action, ..., retract=Approval("ap"))` does this
 
 ## Act on outcomes without waiting
 
-`ctx.standing().confirmed(effects)` says whether every one of `effects` stands and has happened. It takes the handles `ctx.maintain` and `run_agent` return.
+The handle `ctx.maintain` and `ctx.commit` return says whether its effect happened, without waiting for it:
 
 ```python
 booking = ctx.maintain(book_hotel, Hotel(trip_id=ctx.key, hotel_id=choice))
-if ctx.standing().confirmed([booking]):
+if booking.confirmed:
     ctx.commit(send_confirmation, ...)
 return choice
 ```
 
-Prefer this to `await booking` whenever the effect may take another's place. A run that awaits is pending, and a pending run holds what earlier runs declared. A booking that replaces an earlier one under the same business key then waits for the earlier one to be undone, which waits for the run to finish, which waits for the booking. Reading what stands lets the run finish: the engine undoes the old booking, sends the new one, and the body runs again when it confirms.
+`confirmed` is true once the effect is confirmed, `settled` once it has any final state, and `state` names it. Each is a read, so the body runs again when the effect settles.
+
+Prefer this to `await booking` whenever the effect may take another's place. A run that awaits is pending, and a pending run holds what earlier runs declared. A booking that replaces an earlier one under the same business key then waits for the earlier one to be undone, which waits for the run to finish, which waits for the booking. Reading `confirmed` lets the run finish: the engine undoes the old booking, sends the new one, and the body runs again when it confirms.
 
 ## What reading it costs
 

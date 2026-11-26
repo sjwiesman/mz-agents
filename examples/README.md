@@ -52,7 +52,14 @@ INSERT INTO support.open_tickets VALUES ('case-9', 'o-9', 'cust-1', 'email', 'Cr
 SELECT * FROM agents.case_results;
 ```
 
-To ask a real model, replace a model tool's body with a call to it, for example
+The `agent_*` examples take a real model from the environment:
+`MZ_AGENTS_MODEL=openai:<model>` or `anthropic:<model>`, with the provider's API
+key. Their demos assert what the stand-ins do, so use
+`uv run python -m examples.real_models [story ...]`, which plays the same stories
+and checks what must hold whatever the model decides. `MZ_AGENTS_MODEL=stand-in`
+plays them with the scripted models.
+
+For the other examples, to ask a real model, replace a model tool's body with a call to it, for example
 through the Anthropic Python SDK, bump the tool's `version`, and set the model's
 credentials, such as `ANTHROPIC_API_KEY`, where the endpoint runs. The examples'
 prompts were written for the stand-ins, so expect different decisions. See
@@ -183,6 +190,60 @@ role assignments, security groups and domain policies.
 - A request waiting for approval is withdrawn when its grant goes.
 - `Policy.guard`: a change approved and waiting at the gate is held when its
   grant goes, and sent when the grant returns.
+
+## agent_trip
+
+A trip planner as a saga driven by a model: it books a fare and a hotel, and
+the engine cancels the legs it drops when it plans again.
+
+### What it shows
+
+- Bookings as `Maintain` entries with `undo=`: a hotel that sells out is
+  cancelled and another booked, and the flight is left alone.
+- `handle.confirmed`: the itinerary is mailed once both bookings happened,
+  without the body waiting for them.
+- An over-cap fare waits for the travel desk, `Approval(when=...)`, and the
+  earlier bookings stand while the desk decides.
+- `check=` refusing a fare the model made up.
+
+## agent_supervisor
+
+A supervisor that hands a support ticket to a billing or a technical
+specialist, each an agent of its own with a narrower tool list.
+
+### What it shows
+
+- One agent run from another's function entry, returning a structured finding.
+- Only the agent whose data changed is asked again.
+- A hand-off to a specialist that does not exist, and a finding that does not
+  validate, both told to the model that made them.
+
+## agent_oncall
+
+On-call triage over slow and flaky services.
+
+### What it shows
+
+- Several `@tool` calls in one model turn.
+- `Call(expire_after=...)`: a refreshed answer that is unchanged asks no model.
+- `Call(timeout=...)` and a tool that fails for good, both told to the model,
+  which works around them.
+- A page raised in place by `update=` and resolved by `undo=`, driven by
+  refreshed tool answers alone.
+
+## agent_goodwill
+
+Support tickets drawing store credit from one daily pool.
+
+### What it shows
+
+- A value `Budget` across cases that makes a credit wait, and a rate budget
+  per customer that refuses one.
+- A credit taken back in one case freeing the pool for a case that waits.
+- `handle.settled`: the body reports "waiting", "credited" or "refused"
+  without waiting on the credit.
+- `retract=Approval(when=...)`: a person agrees before a large credit is
+  revoked.
 
 ## langchain_invoices
 

@@ -125,7 +125,7 @@ def decide_prompt(ev: Evidence) -> str:
     return f"Pick a remedy for {ev.model_dump_json()}"
 ```
 
-Without `expire_after=`, an answer is kept for the life of the case, so reading it never causes a re-run. Changing the arguments or the version asks again.
+Without `expire_after=`, an answer is kept for the life of the case, so reading it never causes a re-run. Changing the arguments or the version asks again. An error answer is the exception: it is asked again after five minutes while a live case still reads it, also when the body raised `PermanentError`.
 
 ### Ask the same thing several times
 

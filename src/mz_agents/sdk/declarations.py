@@ -207,6 +207,24 @@ def _budgets(action: str, budget: Budget | Sequence[Budget] | None) -> tuple[tup
     return named
 
 
+def _detail(
+    action: str, detail: Sequence[str], key: Sequence[str], budgets: Sequence[tuple[str, Budget]]
+) -> tuple[str, ...]:
+    """An action's detail= fields, checked: none is part of the effect's identity some other way."""
+    if isinstance(detail, str):
+        raise UsageError(f"action {action}: detail= takes a tuple of args fields, not the string {detail!r}")
+    in_key = [f for f in detail if f in key]
+    if in_key:
+        raise UsageError(f"action {action}: {in_key} are key fields and cannot be detail=: the key is the identity")
+    spent = [f for f in detail for _, b in budgets if f in b.per]
+    if spent:
+        raise UsageError(
+            f"action {action}: {spent} partition a budget (per=) and cannot be detail=: one effect would "
+            f"spend in two partitions"
+        )
+    return tuple(detail)
+
+
 @dataclass(frozen=True)
 class View(Generic[T]):
     """A table or view a workflow reads by key.
@@ -306,16 +324,11 @@ class Action(Generic[A, R]):
         self.name = name
         self.description = description
         self.key = tuple(key)
-        if isinstance(detail, str):
-            raise UsageError(f"action {name}: detail= takes a tuple of args fields, not the string {detail!r}")
-        self.detail = tuple(detail)
-        in_key = [f for f in self.detail if f in self.key]
-        if in_key:
-            raise UsageError(f"action {name}: {in_key} are key fields and cannot be detail=: the key is the identity")
         self.settle = settle
         self.idempotency = idempotency
         self.retry = retry
         self.budgets = _budgets(name, budget)  # ((name, Budget), ...)
+        self.detail = _detail(name, detail, self.key, self.budgets)
         self.permanent = tuple(permanent)
         if on_conflict not in ("hold", "first"):
             raise UsageError(f"action {name}: on_conflict must be 'hold' or 'first', not {on_conflict!r}")
@@ -391,6 +404,10 @@ class Action(Generic[A, R]):
         return fn
 
     def decl(self) -> ActionDecl:
+        fields = getattr(self.args_type, "model_fields", None)
+        unknown = [] if fields is None else [f for f in self.detail if f not in fields]
+        if unknown:
+            raise UsageError(f"action {self.name}: detail= names {unknown}, which are not fields of its args")
         return ActionDecl(
             name=self.name,
             key=list(self.key),
@@ -491,7 +508,10 @@ def action(
                  differ only in detail fields are one effect. The value it is
                  sent with stands: a later run that words a detail field
                  differently sends nothing, undoes nothing and updates nothing.
-                 A key field cannot be detail.
+                 A key field cannot be detail, nor a budget's `per` field.
+                 Adding or removing a detail field changes the ID of every
+                 effect of the action, so the engine undoes and redoes the
+                 ones live cases maintain: roll it out like a code change.
 
         @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
                 idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),

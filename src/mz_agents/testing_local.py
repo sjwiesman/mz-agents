@@ -44,6 +44,7 @@ from mz_agents.protocol.keys import (
 )
 from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeResponse, LogEntry
 from mz_agents.protocol.rounds import invoke_rounds, run_sync
+from mz_agents.protocol.verify import verify_invoke
 from mz_agents.sdk._pending import Decision
 from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
 from mz_agents.sdk.endpoint import Endpoint
@@ -389,7 +390,7 @@ class _Memory:
             known = self.fetch(warm)
             _, res = run_sync(
                 invoke_rounds(
-                    lambda req: handle_invoke(self.endpoint, req, self.stand_ins.get(case)),
+                    lambda req: self.invoke(req, case),
                     self.fetch,
                     workflow=workflow,
                     case_id=case_id,
@@ -440,6 +441,18 @@ class _Memory:
             if e.scope is None and e.compensates is None
         ]
         return {"output": res.output, "effects": sorted(effects, key=lambda e: (e["action"], e["key"], e["effect_id"]))}
+
+    def invoke(self, req: Any, case: tuple[str, str]) -> InvokeResponse:
+        """Invokes the body, and checks the response as the runtime does before it records one: every
+        fingerprint, effect key and effect ID recomputed from the manifest. A step run alone runs
+        under a stand-in workflow the manifest does not hold, so it is not checked."""
+        stand_in = self.stand_ins.get(case)
+        res = handle_invoke(self.endpoint, req, stand_in)
+        if stand_in is None:
+            problems = verify_invoke(self.endpoint.manifest(), req, res)
+            if problems:
+                raise AssertionError(f"{case[0]}/{case[1]}: the runtime would refuse this response: {problems}")
+        return res
 
     def answer(self, case: tuple[str, str], res: InvokeResponse, depth: int) -> bool:
         """Answers what `res` waits on that `answers` or an in-memory run covers. Returns whether anything

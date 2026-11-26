@@ -491,7 +491,7 @@ def test_keep_raises_in_a_step() -> None:
     OPTIONS.update(in_step=True, max_turns=2)
     ENTRIES[0] = lambda ctx, inv: [directory]
     run = play(lambda turn: [("directory", {"vendor_id": "V-1"})])
-    assert run.status == "failed" and "a step or an iteration keeps nothing" in run.error
+    assert run.status == "failed" and "keeps nothing" in run.error
 
 
 def guarded(retract: Any) -> None:
@@ -630,10 +630,64 @@ def test_approval_only_when_asked_for() -> None:
     assert loud.status == "pending" and [r.name for r in loud.requests] == ["email:INV-2:1"]
 
 
-def test_a_hand_written_loop_uses_specs_call_and_declare() -> None:
-    kit = Toolbox([Maintain(hold, bind={"invoice_id": "INV-2"})])
-    assert [s["name"] for s in kit.specs()] == ["hold"]
-    assert kit.requests == []
+by_hand = Workflow("by_hand", cases=invoices)
+
+
+@by_hand.run
+async def hand_loop(ctx: Ctx, inv: Invoice) -> dict:
+    """What a hand-written loop does with a toolbox, without the model."""
+    kit = Toolbox(default_entries(ctx, inv))
+    one = await kit.call(ctx, "hold_payment", {"reason": "short"})
+    turn = await kit.call_all(ctx, [("receipts", {"po_id": "PO-2"}), ("nope", {}), ("hold_payment", {})])
+    handles = await kit.declare(ctx)
+    return {"one": one, "turn": turn, "declared": [h.action for h in handles], "specs": len(kit.specs())}
+
+
+def test_a_hand_written_loop_uses_specs_call_all_and_declare() -> None:
+    endpoint = Endpoint(
+        [by_hand],
+        actions=[hold, release, retitle, email],
+        tools=[directory],
+        views=[invoices, orders, receipts],
+        code_version="t",
+    )
+    rows: dict = {invoices: {"INV-2": INVOICE}, receipts: {"PO-2": Receipt(received_qty=6)}}
+    run = run_step(by_hand, INVOICE, rows=rows, case_id="INV-2", endpoint=endpoint)
+    assert run.status == "done", run.error
+    assert run.output["one"] == {
+        "content": {"status": "queued", "note": run.output["one"]["content"]["note"]},
+        "is_error": False,
+    }
+    received, unknown, invalid = run.output["turn"]
+    assert received == {"content": {"received_qty": 6}, "is_error": False}
+    assert unknown["is_error"] and "no tool named" in unknown["content"] and invalid["is_error"]
+    assert run.output["declared"] == ["payments.hold"] and run.output["specs"] == 5
+    assert [e.args.reason for e in run.effects] == ["short"]
+
+
+def test_an_agent_inside_another_keeps_nothing() -> None:
+    """KEEP is the case's last decision. An agent run from another's function entry has none of its
+    own, so its turn limit raises unless it names a fallback."""
+
+    async def specialist(ctx: Ctx, *, question: str) -> str:
+        """Ask the specialist."""
+        inner = await run_agent(ctx, LLM, f"specialist: {question}", tools=[directory], max_turns=1, **INNER)
+        return str(inner.output)
+
+    def both(turn: Turn) -> Any:
+        if str(turn.brief).startswith("specialist"):
+            return [("directory", {"vendor_id": "V-1"})]  # Never answers.
+        return [("specialist", {"question": "why?"})] if turn.number == 0 else f"told: {turn.seen['specialist']}"
+
+    ENTRIES[0] = lambda ctx, inv: [specialist]
+    INNER.clear()
+    failed = play(both)
+    assert failed.status == "failed" and "an agent inside another keeps nothing" in failed.error
+    INNER.update(on_limit="no finding")
+    assert play(both).output["output"] == "told: no finding"
+
+
+INNER: dict[str, Any] = {}
 
 
 def test_model_tool_versions_and_error_answers() -> None:
