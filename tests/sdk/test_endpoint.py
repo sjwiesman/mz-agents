@@ -26,7 +26,7 @@ from mz_agents.sdk import (
     RetryableError,
     Workflow,
     action,
-    tool,
+    observation,
     view,
 )
 from mz_agents.sdk.timescale import scaled
@@ -114,7 +114,7 @@ def test_malformed_batches_are_refused_whole(client: TestClient) -> None:
     assert r.status_code == 413 and r.json()["error"]["type"] == "too_large"
 
 
-def test_tool(client: TestClient) -> None:
+def test_observation(client: TestClient) -> None:
     fx = fixture("10-tool-track-ok.json")
     assert one(client, "/tool", fx["request"]) == fx["response"]
     (item,) = batch(client, "/tool", {**fx["request"], "version": "1"})
@@ -141,13 +141,13 @@ def _failing_endpoint(exc: Exception) -> TestClient:
     def once(args: dict, idempotency_key: str) -> None:
         raise exc
 
-    @tool("t.flaky")
+    @observation("t.flaky")
     def flaky(x: str) -> str:
         raise exc
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    return TestClient(Endpoint([wf], actions=[idem, once], tools=[flaky], code_version="v").app())
+    return TestClient(Endpoint([wf], actions=[idem, once], observations=[flaky], code_version="v").app())
 
 
 def _act(c: TestClient, name: str) -> str:
@@ -208,14 +208,14 @@ def _classifying_endpoint(calls: list) -> TestClient:
         calls.append(args)
         return object()  # No JSON form.
 
-    @tool("t.add")
+    @observation("t.add")
     def add(a: int, b: int) -> int:
         calls.append((a, b))
         return a + b
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    return TestClient(Endpoint([wf], actions=[once], tools=[add], code_version="v").app())
+    return TestClient(Endpoint([wf], actions=[once], observations=[add], code_version="v").app())
 
 
 def test_undecodable_action_args_are_permanent_and_never_run() -> None:
@@ -251,7 +251,7 @@ def test_an_action_that_ran_is_ok_even_if_its_result_has_no_json_form() -> None:
 
 
 @pytest.mark.parametrize("args", [[1], [1, 2, 3], [1, "x"]])
-def test_bad_tool_arguments_are_permanent_and_never_run(args: list) -> None:
+def test_bad_observation_arguments_are_permanent_and_never_run(args: list) -> None:
     calls: list = []
     c = _classifying_endpoint(calls)
     body = {
@@ -268,22 +268,22 @@ def test_bad_tool_arguments_are_permanent_and_never_run(args: list) -> None:
 
 
 def test_sync_bodies_do_not_block_the_event_loop() -> None:
-    """A sync tool sleeping in one request must not delay another request."""
+    """A sync observation sleeping in one request must not delay another request."""
     started, release = threading.Event(), threading.Event()
 
-    @tool("t.block")
+    @observation("t.block")
     def block(x: str) -> str:
         started.set()
         release.wait(5)
         return x
 
-    @tool("t.quick")
+    @observation("t.quick")
     async def quick(x: str) -> str:
         return x
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    app = Endpoint([wf], tools=[block, quick], code_version="v").app()
+    app = Endpoint([wf], observations=[block, quick], code_version="v").app()
 
     async def scenario() -> None:
         transport = httpx.ASGITransport(app=app)
@@ -385,23 +385,23 @@ def _tool_request(name: str, arg: str, n: int = 0) -> dict:
 
 
 def _sleepy_endpoint(seconds: float) -> TestClient:
-    @tool("t.sleep")
+    @observation("t.sleep")
     def sleep(x: str) -> str:
         time.sleep(seconds)
         return x
 
-    @tool("t.nap")
+    @observation("t.nap")
     async def nap(x: str) -> str:
         await asyncio.sleep(seconds)
         return x
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    return TestClient(Endpoint([wf], tools=[sleep, nap], code_version="v").app())
+    return TestClient(Endpoint([wf], observations=[sleep, nap], code_version="v").app())
 
 
-def test_tools_of_a_batch_run_concurrently() -> None:
-    """Ten sync tools sleeping 0.2 s answer in about 0.2 s, not 2 s."""
+def test_observations_of_a_batch_run_concurrently() -> None:
+    """Ten sync observations sleeping 0.2 s answer in about 0.2 s, not 2 s."""
     c = _sleepy_endpoint(0.2)
     started = time.monotonic()
     results = batch(c, "/tool", *(_tool_request("t.sleep", str(i), i) for i in range(10)))
@@ -409,7 +409,7 @@ def test_tools_of_a_batch_run_concurrently() -> None:
     assert [r["response"]["result"] for r in results] == [str(i) for i in range(10)]
 
 
-def test_a_tool_past_the_deadline_is_answered_deadline() -> None:
+def test_an_observation_past_the_deadline_is_answered_deadline() -> None:
     c = _sleepy_endpoint(5)
     started = time.monotonic()
     (item,) = batch(c, "/tool", _tool_request("t.nap", "x"), deadline_ms=100)

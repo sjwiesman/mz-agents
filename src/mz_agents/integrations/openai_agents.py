@@ -1,8 +1,8 @@
 """Run an OpenAI Agents SDK agent inside a materialized agent's body. Needs `mz-agents[openai-agents]`.
 
-Declare the model as a tool, register it on the endpoint, and run the agent from the body:
+Declare the model as an observation, register it on the endpoint, and run the agent from the body:
 
-    LLM = model_tool("llm.clerk", OpenAIProvider(), version="gpt-5.1-1")
+    LLM = model_observation("llm.clerk", OpenAIProvider(), version="gpt-5.1-1")
     clerk = Agent(name="clerk", instructions="...", tools=[...], model="gpt-5.1")
 
     @wf.run
@@ -10,19 +10,19 @@ Declare the model as a tool, register it on the endpoint, and run the agent from
         result = await run_agent(ctx, LLM, clerk, brief(inv), context=Desk(ctx, inv), approval_queue="ap")
         return result.final_output
 
-    ENDPOINT = Endpoint([wf], tools=[LLM], ...)
+    ENDPOINT = Endpoint([wf], observations=[LLM], ...)
 
-Every model turn is a call of the model tool, recorded per case by its request: the instructions,
+Every model turn is an observation of the model, recorded per case by its request: the instructions,
 the transcript, the tool and handoff schemas, the output schema and the settings. A re-run of the
 body replays the agent from recorded answers up to the first turn whose request changed, and asks
-the model only from there. Bump the tool's `version` when the model behind the provider changes.
+the model only from there. Bump the observation's `version` when the model behind the provider changes.
 
 Function tools run in the body and reach the case through the run context (`context=`). What a
 tool's body calls on the ctx says what kind of tool it is:
 
 - `ctx.read` reads a view. A change to the row re-runs the body, the tool returns the new row, and
   the model is asked again from the turn that saw it.
-- `await ctx.tool(...)` calls an outside service, recorded like the model.
+- `await ctx.observe(...)` reads an outside service, recorded like the model.
 - `ctx.maintain` or `ctx.commit` declares an effect. The gate sends it after its settle window, so
   the tool returns that it is requested, not that it is done. A maintained effect stays in effect
   while the agent keeps calling the tool, and is undone when a later run stops calling it.
@@ -32,7 +32,7 @@ the tool and its call ID. Approved, the call runs. Anything else, the model is t
 not made.
 
 Only function tools and handoffs are supported, and every agent names its model by string, so the
-provider routes it through the model tool. Streaming, sessions, `previous_response_id` and
+provider routes it through the model observation. Streaming, sessions, `previous_response_id` and
 `conversation_id` live outside the case and cannot be replayed.
 """
 
@@ -61,16 +61,19 @@ from agents import (
 from agents.items import TResponseOutputItem
 from pydantic import TypeAdapter
 
-from mz_agents.sdk import Ctx, Tool, tool
+from mz_agents.sdk import Ctx, Observation, observation
 
-__all__ = ["model_tool", "run_agent"]
+__all__ = ["model_observation", "run_agent"]
 
 _OUTPUT: TypeAdapter[list[TResponseOutputItem]] = TypeAdapter(list[TResponseOutputItem])
 _SETTINGS: TypeAdapter[ModelSettings] = TypeAdapter(ModelSettings)
 
 
-def model_tool(name: str, provider: ModelProvider, *, version: str) -> Tool[[dict[str, Any]], list[dict[str, Any]]]:
-    """A tool that asks `provider`'s model for one turn. Register it with `Endpoint(tools=...)`
+def model_observation(
+    name: str, provider: ModelProvider, *, version: str
+) -> Observation[[dict[str, Any]], list[dict[str, Any]]]:
+    """An observation that asks `provider`'s model for one turn. Register it with
+    `Endpoint(observations=...)`
     and pass it to `run_agent`. Its body runs in the endpoint only for a request the case has not
     recorded, with the agent's tools and handoffs rebuilt from their schemas."""
 
@@ -90,12 +93,12 @@ def model_tool(name: str, provider: ModelProvider, *, version: str) -> Tool[[dic
         )
         return [item.model_dump(mode="json", exclude_unset=True) for item in response.output]
 
-    return tool(name, version=version)(ask)
+    return observation(name, version=version)(ask)
 
 
 async def run_agent(
     ctx: Ctx,
-    llm: Tool[[dict[str, Any]], list[dict[str, Any]]],
+    llm: Observation[[dict[str, Any]], list[dict[str, Any]]],
     agent: Agent[Any],
     input: str | list[Any],
     *,
@@ -103,7 +106,7 @@ async def run_agent(
     approval_queue: str = "default",
 ) -> RunResult:
     """Runs `agent` on `input` with `Runner.run`, asking every model turn through `llm`, a
-    `model_tool`, and returns the run's result. `context` is the run context function tools
+    `model_observation`, and returns the run's result. `context` is the run context function tools
     receive. Each tool call that needs approval is asked with `ctx.approval` in `approval_queue`,
     and the run resumes with the answers.
 
@@ -137,7 +140,7 @@ async def run_agent(
 
 
 class _Provider(ModelProvider):
-    def __init__(self, ctx: Ctx, llm: Tool[..., Any]) -> None:
+    def __init__(self, ctx: Ctx, llm: Observation[..., Any]) -> None:
         self.ctx, self.llm = ctx, llm
 
     def get_model(self, model_name: str | None) -> Model:
@@ -145,9 +148,9 @@ class _Provider(ModelProvider):
 
 
 class _Recorded(Model):
-    """A model whose every turn is a call of a model tool."""
+    """A model whose every turn is an observation of the model."""
 
-    def __init__(self, ctx: Ctx, llm: Tool[..., Any], name: str | None) -> None:
+    def __init__(self, ctx: Ctx, llm: Observation[..., Any], name: str | None) -> None:
         self.ctx, self.llm, self.name = ctx, llm, name
 
     async def get_response(
@@ -197,7 +200,7 @@ class _Recorded(Model):
                 "strict": output_schema.is_strict_json_schema(),
             },
         }
-        output = await self.ctx.tool(self.llm, request)
+        output = await self.ctx.observe(self.llm, request)
         return ModelResponse(output=_OUTPUT.validate_python(output), usage=Usage(requests=1), response_id=None)
 
     def stream_response(self, *args: Any, **kwargs: Any) -> Any:
@@ -205,7 +208,7 @@ class _Recorded(Model):
 
 
 async def _never(*_: Any) -> Any:
-    raise RuntimeError("tools and handoffs run in the body, not in the model tool")
+    raise RuntimeError("tools and handoffs run in the body, not in the model observation")
 
 
 @dataclass

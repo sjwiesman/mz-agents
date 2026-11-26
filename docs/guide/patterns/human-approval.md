@@ -53,7 +53,7 @@ def approved_amount(d: Decision, proposal: Proposal, total_cents: int) -> int | 
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order = ctx.get(orders, t.order_id)
-    remedy = await ctx.tool(
+    remedy = await ctx.observe(
         decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
@@ -94,7 +94,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
-    tools=[decide],
+    observations=[decide],
     views=[tickets, orders, payments, policy],
     code_version="refunds-1",
 )
@@ -144,7 +144,7 @@ async def review(ctx: Ctx, a: Account) -> str:
     if ruling is not None and ruling.fraud:
         await ctx.commit(flag, ref)                      # The maintained flag, committed without a second send.
         return ctx.end("confirmed")
-    if await ctx.tool(score, a.activity) == "high":
+    if await ctx.observe(score, a.activity) == "high":
         ctx.maintain(flag, ref)                          # Undone if the score drops or the account leaves the view.
         return "high"
     return "low"

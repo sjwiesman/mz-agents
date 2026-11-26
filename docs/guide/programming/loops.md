@@ -56,7 +56,7 @@ statement = Workflow("statement")
 async def build(ctx: Ctx, req: StatementRequest) -> int:
     pages = ctx.loop("pages", init=Running())
     async for it in pages:
-        page = await ctx.tool(list_page, req.customer_id, it.state.cursor)
+        page = await ctx.observe(list_page, req.customer_id, it.state.cursor)
         it.state = Running(cursor=page.next_cursor, total_cents=it.state.total_cents + page.sum_cents)
         if page.next_cursor is None:
             it.stop()

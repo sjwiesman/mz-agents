@@ -3,7 +3,7 @@
     body:  investigate (step, keyed by account and week)  ->  CSM task, bug link, outreach draft (maintain)
 
 Each row of `cs.usage_drops` is a case: an account whose sessions this week
-fell more than 30% below last week's. `investigate` asks three tools at once
+fell more than 30% below last week's. `investigate` makes three observations at once
 (usage by feature, the account's recent tickets, the week's release notes), and
 the model reads all three and explains the drop. The step's arguments are the
 account and the week, not the size of the drop: usage ticks in during the week,
@@ -35,7 +35,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observation, view
 
 
 class Drop(BaseModel):
@@ -83,23 +83,23 @@ RELEASES: dict[int, list[dict]] = {}  # week -> [{version, feature, known_issue}
 TASKS: dict[str, str] = {}  # account -> task text
 BUGS: set[tuple[str, str]] = set()  # (account, bug_id)
 DRAFTS: dict[str, str] = {}  # account -> draft text
-LOG: list[str] = []  # Every action and tool body that ran, in order.
+LOG: list[str] = []  # Every action and observation body that ran, in order.
 PROMPTS: list[str] = []  # Every prompt the model was asked, so the demo can count what was paid for.
 
 
-@tool("analytics.usage_by_feature", version="1")
+@observation("analytics.usage_by_feature", version="1")
 async def usage_by_feature(account_id: str, week: int) -> dict[str, list[int]]:
     LOG.append("usage_by_feature")
     return FEATURES.get((account_id, week), {})
 
 
-@tool("support.recent_tickets", version="1")
+@observation("support.recent_tickets", version="1")
 async def recent_tickets(account_id: str, week: int) -> list[dict]:
     LOG.append("recent_tickets")
     return [t for t in TICKETS.get(account_id, []) if week - 1 <= t["week"] <= week]
 
 
-@tool("eng.release_notes", version="1")
+@observation("eng.release_notes", version="1")
 async def release_notes(week: int) -> list[dict]:
     LOG.append("release_notes")
     return RELEASES.get(week, [])
@@ -129,7 +129,7 @@ def claude(prompt: str) -> Any:
     }
 
 
-@tool("llm.diagnose", version="fake-1")
+@observation("llm.diagnose", version="fake-1")
 async def diagnose(prompt: str) -> Findings:
     return claude(prompt)
 
@@ -200,11 +200,11 @@ async def save_draft(args: Draft, idempotency_key: str) -> None:
 async def investigate(ctx: Ctx, account_id: str, week: int) -> Findings:
     """Sealed once it returns: this week's explanation is never re-derived, however usage ticks."""
     usage, tickets, releases = await ctx.all(  # Independent lookups, asked in one round.
-        ctx.tool(usage_by_feature, account_id, week),
-        ctx.tool(recent_tickets, account_id, week),
-        ctx.tool(release_notes, week),
+        ctx.observe(usage_by_feature, account_id, week),
+        ctx.observe(recent_tickets, account_id, week),
+        ctx.observe(release_notes, week),
     )
-    return await ctx.tool(diagnose, diagnose_prompt(account_id, week, usage, tickets, releases))
+    return await ctx.observe(diagnose, diagnose_prompt(account_id, week, usage, tickets, releases))
 
 
 @wf.run
@@ -221,7 +221,7 @@ async def watch(ctx: Ctx, drop: Drop) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[open_task, edit_task, close_task, link_bug, unlink_bug, save_draft, edit_draft, discard_draft],
-    tools=[usage_by_feature, recent_tickets, release_notes, diagnose],
+    observations=[usage_by_feature, recent_tickets, release_notes, diagnose],
     views=[usage_drops, accounts],
     code_version="account-health-1",
 )

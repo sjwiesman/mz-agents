@@ -3,10 +3,10 @@
     uv run python scripts/baseline.py --out baseline.json
 
 Every measurement runs the `comparisons/mz_agents` workflows in a `Simulation`
-(real engine and runtime, scripted tools and actions), each in its own
+(real engine and runtime, scripted observations and actions), each in its own
 scratch database:
 
-seconds_per_hop         the mean time from a tool call's `requests` row to the next
+seconds_per_hop         the mean time from an observation's `requests` row to the next
                         run of its case, over the first 50 page calls of S6.
 s6_200_pages_seconds    S6 over 200 pages of 20 invoices: from the case's first
                         run to the run that finished it.
@@ -57,8 +57,8 @@ def page(cursor: str | None, pages: int) -> InvoicePage:
 
 def statement(pages: int) -> dict:
     """S6 over `pages` pages: its duration, intent rows and per-hop latency."""
-    with Simulation(s6.wf, actions=[s1.send_mail], tools=[s6.list_page]) as sim:
-        sim.tool(s6.list_page).returns(lambda customer_id, cursor: page(cursor, pages))
+    with Simulation(s6.wf, actions=[s1.send_mail], observations=[s6.list_page]) as sim:
+        sim.observation(s6.list_page).returns(lambda customer_id, cursor: page(cursor, pages))
         sim.start(s6.wf, "cust-1:2026-10", {"customer_id": "cust-1", "month": "2026-10"})
         sim.settle(timedelta(hours=1))
         result = sim.result(s6.wf, "cust-1:2026-10")
@@ -153,11 +153,11 @@ def waiting(cases: int, storage_wait: timedelta) -> dict:
     with Simulation(
         s1.wf,
         actions=[s1.refund, s1.reverse_refund, s1.send_mail],
-        tools=[s1.choose_remedy],
+        observations=[s1.choose_remedy],
         views=[s1.orders, s1.payment_state, s1.policy],
         time_scale=1,
     ) as sim:
-        sim.tool(s1.choose_remedy).returns(Remedy(kind="refund", amount_cents=50_000))
+        sim.observation(s1.choose_remedy).returns(Remedy(kind="refund", amount_cents=50_000))
         sim.table(s1.policy).insert({"auto_limit_cents": 10_000})
         with sim._lock, sim.conn.transaction():
             for i in range(cases):

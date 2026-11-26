@@ -113,7 +113,7 @@ Then read the first line's status and follow the table.
 | `waiting`, `waits on approval ...` | A person must answer. | Check your reviewers' queue, or `SELECT * FROM agents.approvals`. |
 | `waiting`, `waits on step` or a child | Look at the indented lines for the step or child, which say what *they* wait on. | Follow the innermost wait. |
 | `waiting`, `waits on a decision for effect ...` | An `unknown` effect needs an operator, at a `ctx.maintain` or `ctx.commit` or at a saga's `ctx.undo()`. | [Unknown effects](unknown-effects.md). In a saga, `ctx.undo()` leaves the effect in place whatever you decide: after `done`, reverse the write at the target by hand if the saga is unwinding. See [unknown effects in a saga](unknown-effects.md#unknown-effects-in-a-saga). |
-| `waiting`, `waits on result:...` | A tool call has no answer. | `SELECT * FROM agents.open_calls`. If the call stays open, the tool, or the model behind it, is failing. Check the runtime log for its errors. |
+| `waiting`, `waits on result:...` | An observation has no answer. | `SELECT * FROM agents.open_calls`. If the call stays open, the observation's body, or the model behind it, is failing. Check the runtime log for its errors. |
 | `waiting`, `waits on after:...` | A timer. | It fires on its own at the time shown. |
 | `waiting`, `waits on events:...` | An event the application has not sent. | Check the application. |
 | `waiting`, `effect ...: <why>` | An effect waits at the gate. A saga's `ctx.undo()` also waits here, for the effects its run declared, before it undoes anything. | See [effects waiting at the gate](#effects-waiting-at-the-gate). |

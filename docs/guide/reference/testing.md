@@ -1,12 +1,12 @@
 # Testing
 
-This page is the reference for the testing tools in `mz_agents.testing`: `run_step` and `check_stable`, which run workflow code in memory, and `Simulation`, which runs the real engine and runtime on a compressed clock. For worked examples, see [Testing workflows](../programming/testing.md).
+This page is the reference for the testing helpers in `mz_agents.testing`: `run_step` and `check_stable`, which run workflow code in memory, and `Simulation`, which runs the real engine and runtime on a compressed clock. For worked examples, see [Testing workflows](../programming/testing.md).
 
 ```python
 from mz_agents.testing import Simulation, check_stable, run_step
 ```
 
-`mz_agents.testing` exports `Simulation`, `Table`, `ToolScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` and `DEFAULT_URL`.
+`mz_agents.testing` exports `Simulation`, `Table`, `ObservationScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` and `DEFAULT_URL`.
 
 ## In memory
 
@@ -44,12 +44,12 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 
 | Waits on | Key | Value |
 |---|---|---|
-| A tool call | The `Tool` or its name | The result, or a callable taking the args |
+| An observation | The `Observation` or its name | The result, or a callable taking the args |
 | An approval | Its name | A `Decision`, or `"approved"`, `"rejected"` or `"edited"` |
 | An awaited effect | The `Action` or its name | The action's result |
 | A child | The `Workflow` or its name | The child's output. Without an answer, a child the endpoint serves runs in memory |
 
-An answer that is an exception is an error result: the tool call raises, or the effect fails. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
+An answer that is an exception is an error result: the observation raises, or the effect fails. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
 
 **Raises** `TypeError` for something other than a `Workflow` or a step, and `RuntimeError` when the code reads more than 64 rounds of keys or nests children deeper than 16.
 
@@ -80,7 +80,7 @@ Checks that the effects a body declares do not change its mind once they happen.
 
 `apply` functions must be sync. An effect whose answer in `answers` is an exception fails instead of happening.
 
-**Raises** `AssertionError` naming the first declaration (an effect, an approval, an awaited tool call, a step or a child) that a run stops making after effects happened, with the reads that changed. Also when the body fails, and when the body still declares new effects after 32 passes. Raises `TypeError` if an `apply` function returns an awaitable.
+**Raises** `AssertionError` naming the first declaration (an effect, an approval, an awaited observation, a step or a child) that a run stops making after effects happened, with the reads that changed. Also when the body fails, and when the body still declares new effects after 32 passes. Raises `TypeError` if an `apply` function returns an awaitable.
 
 ```python
 check_stable(wf, ticket, world={orders: {...}, payments: {...}}, answers={...},
@@ -129,14 +129,14 @@ An effect a run declared. `args` are decoded into the action's args type when th
 ```python
 @dataclass(frozen=True)
 class LocalRequest:
-    kind: Literal["person", "tool"]
+    kind: Literal["person", "observation"]
     name: str
     workflow: str
     case_id: str
     detail: Any = None
 ```
 
-Something a run waits on that `answers` did not answer. `kind` is `"person"` for an approval and `"tool"` for a tool call. `name` is the approval's or the tool's name. `detail` is what the approval shows, or the tool's args.
+Something a run waits on that `answers` did not answer. `kind` is `"person"` for an approval and `"observation"` for an observation. `name` is the approval's or the observation's name. `detail` is what the approval shows, or the observation's args.
 
 ### `LocalWorld`
 
@@ -179,7 +179,7 @@ class Simulation:
         self,
         *workflows: Workflow,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observations: Sequence[Observation] = (),
         views: Sequence[View] = (),
         url: str | None = None,
         time_scale: float = 600.0,
@@ -191,11 +191,11 @@ class Simulation:
     ) -> None
 ```
 
-Runs workflows on the real engine and runtime, for tests. It creates a scratch database on the Materialize at `url` (default `$MZ_URL`, else `DEFAULT_URL`, a local one), creates a table for every relation the views and case relations declare (the key column as text, every other column as jsonb), deploys the engine, serves the workflows in-process, and starts the runtime. Action and tool bodies are replaced by scripts. Use it as a context manager. `close()` stops the runtime and drops the database.
+Runs workflows on the real engine and runtime, for tests. It creates a scratch database on the Materialize at `url` (default `$MZ_URL`, else `DEFAULT_URL`, a local one), creates a table for every relation the views and case relations declare (the key column as text, every other column as jsonb), deploys the engine, serves the workflows in-process, and starts the runtime. Action and observation bodies are replaced by scripts. Use it as a context manager. `close()` stops the runtime and drops the database.
 
 | Parameter | Meaning |
 |---|---|
-| `workflows`, `actions`, `tools`, `views` | What to serve, as for `Endpoint`. The first code version is `"sim"` |
+| `workflows`, `actions`, `observations`, `views` | What to serve, as for `Endpoint`. The first code version is `"sim"` |
 | `url` | The Materialize to use |
 | `time_scale` | How many times faster than real time durations pass. At 600, ten minutes take one second |
 | `maintenance_every` | Runs maintenance on this real-time schedule. Default: never. `maintain()` runs it once |
@@ -225,7 +225,7 @@ Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Ca
 
 | Method | Returns |
 |---|---|
-| `tool(tool) -> ToolScript` | The [script](#toolscript) of a served tool |
+| `observation(observation) -> ObservationScript` | The [script](#observationscript) of a served observation |
 | `action(action) -> ActionScript` | The [script](#actionscript) of a served action |
 
 #### Running
@@ -235,7 +235,7 @@ Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Ca
 | `settle(timeout=timedelta(seconds=30))` | Waits until the runtime has nothing left to do: no case due, no call open, no effect eligible or in flight, no case waiting to be sealed. Effects still in their settle window and timers not yet due wait for `advance`. Raises `TimeoutError` after `timeout` of real time, and re-raises the runtime's error if it crashed. Raises `AssertionError` when the engine has notices (`notices()`): a commit declared again with other args, which usually means a cases view whose rows never leave |
 | `advance(by)` | Lets `by` pass, scaled by `time_scale`, then settles |
 | `restart()` | Stops the runtime and starts a new one on the same database, as after a crash or a deploy. Work in flight is abandoned and recovered by the ordinary loops |
-| `fail_requests(path, *, status=503, timeout=False, after_running=False, times=1)` | Makes the next `times` runtime requests to `path` (`"/invoke"`, `"/tool"`, `"/act"`) fail with HTTP `status`, or with a timeout when `timeout` is set. With `after_running`, the endpoint handles the request first and only the response is lost, so an action body runs and the runtime cannot tell |
+| `fail_requests(path, *, status=503, timeout=False, after_running=False, times=1)` | Makes the next `times` runtime requests to `path` (`"/invoke"`, `"/tool"` (observations), `"/act"`) fail with HTTP `status`, or with a timeout when `timeout` is set. With `after_running`, the endpoint handles the request first and only the response is lost, so an action body runs and the runtime cannot tell |
 | `maintain()` | Runs the engine's maintenance once, with the simulation's `retention` |
 
 #### Inspecting
@@ -257,7 +257,7 @@ Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Ca
 
 | Method | Meaning |
 |---|---|
-| `deploy(*workflows, code_version, actions=(), tools=(), views=(), replace=False)` | Serves `workflows` at `code_version` beside the code already served, redeploys the engine and restarts the runtime. Actions and tools share the scripts of those served under the same name. A workflow served by one version stays pinned to it until a rollout moves it. With `replace`, the new code replaces every served version, and every open case re-runs on it. Raises `ValueError` for a version already served |
+| `deploy(*workflows, code_version, actions=(), observations=(), views=(), replace=False)` | Serves `workflows` at `code_version` beside the code already served, redeploys the engine and restarts the runtime. Actions and observations share the scripts of those served under the same name. A workflow served by one version stays pinned to it until a rollout moves it. With `replace`, the new code replaces every served version, and every open case re-runs on it. Raises `ValueError` for a version already served |
 | `rollout(workflow, to, *, plan=False, canary_percent=0, drain=False, force=False) -> RolloutPlan \| None` | As `Client.rollout`, against the endpoint this simulation serves at `to`. Raises `ValueError` if it serves no such version. Settle afterwards |
 
 ### `Table`
@@ -275,19 +275,19 @@ A world relation of a `Simulation`, from `sim.table(view)` or `sim.cases(wf)`. K
 - **`update(key, **fields)`** sets fields on the row with this key. For a single-row view the key is ignored.
 - **`delete(key)`** deletes the row. Deleting the row of a case relation ends its case after the workflow's `grace`, and its maintained effects are undone. A case that ended with `ctx.end` is not changed.
 
-### `ToolScript`
+### `ObservationScript`
 
 ```python
-class ToolScript:
-    def returns(self, value: Any) -> ToolScript
-    def raises(self, error: Exception) -> ToolScript
+class ObservationScript:
+    def returns(self, value: Any) -> ObservationScript
+    def raises(self, error: Exception) -> ObservationScript
     def calls(self) -> list[tuple]
 ```
 
-A tool's scripted body, from `sim.tool(tool)`, for a model behind a tool as for any other. Unscripted, it returns `None`.
+An observation's scripted body, from `sim.observation(observation)`, for a model behind an observation as for any other. Unscripted, it returns `None`.
 
 - **`returns(value)`**: each call returns `value`, or `value(*args)` if it is callable.
-- **`raises(error)`**: each call raises `error`. `PermanentError` is recorded at once. Anything else is retried per the tool's `Retry` first.
+- **`raises(error)`**: each call raises `error`. `PermanentError` is recorded at once. Anything else is retried per the observation's `Retry` first.
 - **`calls()`**: the positional args of every call that reached the body, retries included.
 
 ### `ActionScript`

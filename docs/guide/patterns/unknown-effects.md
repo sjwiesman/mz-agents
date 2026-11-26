@@ -38,7 +38,7 @@ wf = Workflow("refund_ticket", cases=tickets)
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order = ctx.get(orders, t.order_id)
-    remedy = await ctx.tool(
+    remedy = await ctx.observe(
         decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
     return Choice(kind=remedy.kind, amount_cents=remedy.amount_cents)
@@ -68,7 +68,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
-    tools=[decide],
+    observations=[decide],
     views=[tickets, orders, payments, policy, findings],
     code_version="refunds-1",
 )

@@ -25,7 +25,7 @@ from mz_agents.sdk import (
     Idempotent,
     Workflow,
     action,
-    tool,
+    observation,
     view,
 )
 from mz_agents.testing import Simulation
@@ -200,17 +200,17 @@ class Count(BaseModel):
 
 
 # A child whose result its parents keep for an hour, six seconds at the
-# module's time scale. Each run of its body asks a tool for a new count.
+# module's time scale. Each run of its body observes a new count.
 counter = Workflow("counter")
 
 
-@tool("counter.next")
+@observation("counter.next")
 async def next_count(what: str) -> Count: ...
 
 
 @counter.run
 async def count(ctx: Ctx, inp: None) -> int:
-    return ctx.end((await ctx.tool(next_count, "count")).n)
+    return ctx.end((await ctx.observe(next_count, "count")).n)
 
 
 RETAIN = timedelta(hours=1)
@@ -240,13 +240,13 @@ def sim() -> Iterator[Simulation]:
         counter,
         keeper,
         actions=[app.refund, app.reship, app.send_email, ship, recall, post],
-        tools=[app.track, app.classify, app.decide, app.risk_vote, app.write_reply, next_count],
+        observations=[app.track, app.classify, app.decide, app.risk_vote, app.write_reply, next_count],
         views=[app.orders, app.payments, app.policy, app.signals, decisions, flags, pool_wants, dispatch_flags],
         maintenance_every=timedelta(seconds=0.3),
     ) as sim:
         sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
-        sim.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
-        sim.tool(app.write_reply).returns("Thanks for writing in.")
+        sim.observation(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
+        sim.observation(app.write_reply).returns("Thanks for writing in.")
         yield sim
 
 
@@ -389,7 +389,7 @@ def test_stop_withdraws_a_commit_before_admission(sim: Simulation) -> None:
 
 
 def test_a_step_waiting_on_a_row_reruns_when_it_appears(sim: Simulation) -> None:
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+    sim.observation(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
     ticket(sim, "late-order", "o-late")  # The triage step gets the order row, which is not there yet.
     sim.settle()
     assert sim.result(app.wf, "late-order") is None
@@ -401,11 +401,11 @@ def test_a_step_waiting_on_a_row_reruns_when_it_appears(sim: Simulation) -> None
 
 
 def test_a_restart_loses_nothing_and_repeats_nothing(sim: Simulation) -> None:
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
+    sim.observation(app.decide).returns(app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
     order(sim, "o-restart")
     ticket(sim, "restart", "o-restart")
     sim.settle()
-    decided = len(sim.tool(app.decide).calls())
+    decided = len(sim.observation(app.decide).calls())
     (request,) = asked_by(sim, "restart", "refunds")
 
     sim.restart()
@@ -413,7 +413,7 @@ def test_a_restart_loses_nothing_and_repeats_nothing(sim: Simulation) -> None:
     sim.advance(timedelta(seconds=30))
     res = sim.result(app.wf, "restart")
     assert res.status == "done" and res.output["kind"] == "refund"
-    assert len(sim.tool(app.decide).calls()) == decided  # Answered calls stay answered.
+    assert len(sim.observation(app.decide).calls()) == decided  # Answered calls stay answered.
     assert [r.amount_cents for r in sim.action(app.refund).applied() if r.order_id == "o-restart"] == [30000]
 
 
@@ -497,7 +497,7 @@ def test_child_retain_expires(sim: Simulation) -> None:
     `result:case:` key disappears, maintenance archives it, and the next parent that declares it runs it
     again."""
     counts = itertools.count(1)
-    sim.tool(next_count).returns(lambda what: Count(n=next(counts)))
+    sim.observation(next_count).returns(lambda what: Count(n=next(counts)))
     assert sim.start(keeper, "k1").result(timedelta(seconds=30)).output == 1
     key = child_result_key("counter", "retained")
     assert sim._query("SELECT val ->> 'output' FROM current WHERE key = %s", [key]) == [("1",)]

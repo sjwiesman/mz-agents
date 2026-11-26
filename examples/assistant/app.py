@@ -1,4 +1,4 @@
-"""A support chat assistant: an agent loop with a tool, one case per conversation.
+"""A support chat assistant: an agent loop with a tool the model can call, one case per conversation.
 
 Each user message is an event on the case, and each message is one iteration of
 `ctx.each`: an agent loop that searches the knowledge base and replies. An
@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observation
 
 MAX_HOPS = 4  # Model decisions per user message, at most.
 
@@ -71,7 +71,7 @@ def llm(messages: list[dict]) -> Any:
 wf = Workflow("assistant")
 
 
-@tool("kb.search", version="1")
+@observation("kb.search", version="1")
 async def search(query: str) -> list[Hit]:
     """A toy search: an article matches when a query word of four or more letters
     starts one of its words ("return" finds "returned")."""
@@ -84,9 +84,9 @@ async def search(query: str) -> list[Hit]:
     return hits[:2]
 
 
-@tool("llm.decide", version="fake-1")
+@observation("llm.decide", version="fake-1")
 async def decide(messages: list[dict]) -> Decision:
-    """The model, called through a tool: its answer is recorded per case and reused while the transcript
+    """The model, asked through an observation: its answer is recorded per case and reused while the transcript
     is unchanged. Bump `version` when the model or its settings change, so recorded answers are asked again."""
     return llm(messages)
 
@@ -115,9 +115,9 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
     async for turn in turns:
         transcript = [*turn.state, {"role": "user", "content": turn.item["text"]}]
         for _ in range(MAX_HOPS):
-            decision = await ctx.tool(decide, transcript)
+            decision = await ctx.observe(decide, transcript)
             if decision.kind == "search":
-                hits = await ctx.tool(search, decision.query)
+                hits = await ctx.observe(search, decision.query)
                 transcript.append({"role": "tool", "content": "; ".join(h.text for h in hits) or "no results"})
                 continue
             if decision.text is None:
@@ -133,4 +133,4 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
     return ctx.end({"turns": len(said)})
 
 
-ENDPOINT = Endpoint([wf], actions=[send], tools=[search, decide], code_version="assistant-1")
+ENDPOINT = Endpoint([wf], actions=[send], observations=[search, decide], code_version="assistant-1")

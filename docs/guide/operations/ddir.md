@@ -4,7 +4,7 @@ mz-agents can also run on **ddir**, the interpreted dataflow language and server
 
 ## What it covers
 
-The ddir engine decides cases from a case relation and from code, child cases, runs and their reads, steps, loops (`ctx.each`, `ctx.loop`), events and signals, `ctx.first`, approvals with or without a deadline, tool calls with `expire_after` and failures, sleeps and other timers, the stays of rows of a cases view with `grace`, `ctx.maintain` and `ctx.commit` with their commit times, updates through `update=`, redo after undo, `ctx.end`, notices, effects with settle windows, shared effects, conflicting versions and their resolution by an operator, `on_conflict="first"`, pauses, rate and value budgets (several per action, partitioned with `per=`, refusing with `on_exceed="fail"`), `hold_while` checks, undo of orphaned effects and `ctx.undo()`, `stop`, and case, step and iteration seals.
+The ddir engine decides cases from a case relation and from code, child cases, runs and their reads, steps, loops (`ctx.each`, `ctx.loop`), events and signals, `ctx.first`, approvals with or without a deadline, observations with `expire_after` and failures, sleeps and other timers, the stays of rows of a cases view with `grace`, `ctx.maintain` and `ctx.commit` with their commit times, updates through `update=`, redo after undo, `ctx.end`, notices, effects with settle windows, shared effects, conflicting versions and their resolution by an operator, `on_conflict="first"`, pauses, rate and value budgets (several per action, partitioned with `per=`, refusing with `on_exceed="fail"`), `hold_while` checks, undo of orphaned effects and `ctx.undo()`, `stop`, and case, step and iteration seals.
 
 It does not cover rollouts, retained child results, maintenance or audit export. A workflow that uses one of them does not run on it.
 
@@ -40,7 +40,7 @@ The script pins the revision of `master-next` the engine program and runtime are
 ```python
 from mz_agents.ddir.testing import DdirSimulation
 
-with DdirSimulation(wf, fraud_review, actions=[refund, send_email], tools=[classify, decide], views=[orders]) as sim:
+with DdirSimulation(wf, fraud_review, actions=[refund, send_email], observations=[classify, decide], views=[orders]) as sim:
     sim.table(orders).insert({"order_id": "o-1", "total_cents": 4000, "tracking_no": None})
     ...
 ```

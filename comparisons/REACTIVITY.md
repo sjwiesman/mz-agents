@@ -184,7 +184,7 @@ Findings:
 
 ## 7. What depends on the model in `formal/MODEL.md`
 
-Every mz-agents result is a test on the engine. None was checked rule by rule against `formal/MODEL.md`. That file lists as not modelled: cancellation, approvals and tool calls (a model's among them), and loops. Its checks model one kind of effect and finishing on request. The rules for `ctx.maintain`, `ctx.commit`, `ctx.end` and stays are stated there as superseding the checked ones and are not checked yet. So these results rest on engine behaviour the checks do not cover:
+Every mz-agents result is a test on the engine. None was checked rule by rule against `formal/MODEL.md`. That file lists as not modelled: cancellation, approvals and observations (a model's among them), and loops. Its checks model one kind of effect and finishing on request. The rules for `ctx.maintain`, `ctx.commit`, `ctx.end` and stays are stated there as superseding the checked ones and are not checked yet. So these results rest on engine behaviour the checks do not cover:
 
 - I2: an approval request that leaves the queue and returns with its answer.
 - F2, F3, F4, F6 and F7: a case that is one stay of a row in the case relation, ends when the row leaves, and is followed by a new case when the row returns.

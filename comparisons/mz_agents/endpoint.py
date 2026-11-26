@@ -47,7 +47,7 @@ ENDPOINT = Endpoint(
         s10_gold_perk.grant,
         s10_gold_perk.revoke,
     ],
-    tools=[
+    observations=[
         s1_refund.choose_remedy,
         s4_shared_work.review_risk,
         s5_agent_loop.chat_turn,

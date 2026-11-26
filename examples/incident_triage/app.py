@@ -13,7 +13,7 @@ conclusion: the cause, the owning team and the severity. Each iteration is a
 sealed checkpoint. Once the conclusion's iteration is sealed, every later run
 skips the loop: an on-call handoff re-runs the body and re-routes the page
 without asking the model, or querying the telemetry, again. Telemetry keeps
-arriving, but the body never reads it with `ctx` (only the query tool does, and
+arriving, but the body never reads it with `ctx` (only the query observation does, and
 its answers are recorded), so it wakes nothing.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
@@ -37,7 +37,7 @@ from typing import Any, Literal
 import psycopg
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, PermanentError, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, PermanentError, Workflow, action, observation, view
 
 MAX_STEPS = 8  # Model moves per investigation, at most.
 
@@ -104,7 +104,7 @@ LOG: list[str] = []
 PROMPTS: list[str] = []  # Every prompt the model was asked, so the demo can count what was paid for.
 
 
-@tool("telemetry.run_query", version="1")
+@observation("telemetry.run_query", version="1")
 async def run_query(sql: str) -> list[list[Any]]:
     """Runs one SELECT in a read-only transaction. Values come back as JSON: ints and floats stay, the rest are text."""
     if not re.match(r"\s*select\b", sql, re.IGNORECASE) or ";" in sql:
@@ -138,7 +138,7 @@ def claude(prompt: str) -> Any:
     return {"kind": "conclude", "conclusion": {"cause": cause, "team": team, "severity": severity}}
 
 
-@tool("llm.next_query", version="fake-1")
+@observation("llm.next_query", version="fake-1")
 async def next_query(prompt: str) -> Move:
     return claude(prompt)
 
@@ -174,12 +174,12 @@ async def page(args: Page, idempotency_key: str) -> None:
 async def triage(ctx: Ctx, inc: Incident) -> str:
     investigation = ctx.loop("investigate", init=Notebook())
     async for it in investigation:
-        move = await ctx.tool(next_query, prompt_for(inc, it.state))
+        move = await ctx.observe(next_query, prompt_for(inc, it.state))
         if move.kind == "conclude" or move.sql is None or len(it.state.queries) >= MAX_STEPS:
             it.state = Notebook(queries=it.state.queries, conclusion=move.conclusion)
             it.stop()
             continue
-        rows = await ctx.tool(run_query, move.sql)
+        rows = await ctx.observe(run_query, move.sql)
         it.state = Notebook(queries=[*it.state.queries, {"sql": move.sql, "rows": rows}])
     found = investigation.state.conclusion
     if found is None:
@@ -202,7 +202,7 @@ async def triage(ctx: Ctx, inc: Incident) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[post_status, page, resolve_page],
-    tools=[run_query, next_query],
+    observations=[run_query, next_query],
     views=[incidents, oncall, resolutions],
     code_version="incident-triage-1",
 )

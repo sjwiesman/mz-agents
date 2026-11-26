@@ -1,12 +1,12 @@
 """Call the tools an MCP server serves from a materialized agent. Needs `mz-agents[mcp]`.
 
-An MCP server's read-only tools become `@tool`s, called with `ctx.tool` and
+An MCP server's read-only tools become observations, made with `ctx.observe` and
 recorded per case by their arguments. Its side-effecting tools are called from
 the bodies of `@action`s you write, so each effect goes through the gate with a
 business key, a settle window and an idempotency key.
 
     helpdesk = McpServer("helpdesk", "http://127.0.0.1:8931/mcp")
-    READS = helpdesk.read_tools()  # Lists the server's tools now, at import.
+    READS = helpdesk.observations()  # Lists the server's tools now, at import.
 
     @action("helpdesk.create_ticket", key=("order_id",), idempotency=Idempotent(ttl=timedelta(days=1)), ...)
     async def create_ticket(args: Ticket, idempotency_key: str) -> dict:
@@ -14,10 +14,10 @@ business key, a settle window and an idempotency key.
 
     @wf.run
     async def body(ctx: Ctx, order: Order) -> str:
-        customer = await ctx.tool(READS["get_customer"], {"customer_id": order.customer_id})
+        customer = await ctx.observe(READS["get_customer"], {"customer_id": order.customer_id})
         ctx.maintain(create_ticket, Ticket(order_id=ctx.key, ...))
 
-    ENDPOINT = Endpoint([wf], actions=[create_ticket], tools=[*READS.values()], ...)
+    ENDPOINT = Endpoint([wf], actions=[create_ticket], observations=[*READS.values()], ...)
 
 Each call opens a client of its own, so nothing is held between calls. A stdio
 server is started as a subprocess for each call.
@@ -36,15 +36,15 @@ from mcp import types
 from mcp.server.mcpserver import MCPServer
 
 from mz_agents.protocol.models import ToolDecl
-from mz_agents.sdk import Retry, Tool, UsageError
+from mz_agents.sdk import Observation, Retry, UsageError
 
-__all__ = ["McpServer", "McpTool", "McpToolError"]
+__all__ = ["McpObservation", "McpServer", "McpToolError"]
 
 
 class McpToolError(Exception):
     """The server answered a tool call with an error result (`isError`).
 
-    MCP does not say whether a failed call changed anything. A tool body that lets
+    MCP does not say whether a failed call changed anything. An observation body that lets
     this propagate is retried under its `retry=`. An action body decides for itself:
     raise OutcomeUnknownError for a call that may have taken effect, PermanentError
     for one that cannot have."""
@@ -52,7 +52,7 @@ class McpToolError(Exception):
 
 class McpServer:
     """One MCP server, by Streamable HTTP URL, by `mcp.StdioServerParameters`, or, in tests,
-    an in-process `MCPServer`. `name` prefixes the names of the tools `read_tools` declares,
+    an in-process `MCPServer`. `name` prefixes the names of the observations `observations` declares,
     `mcp.<name>.<tool>`."""
 
     def __init__(self, name: str, server: str | mcp.StdioServerParameters | MCPServer) -> None:
@@ -69,10 +69,10 @@ class McpServer:
             raise McpToolError(f"{self.name}.{tool}: {text}")
         return result.structured_content if result.structured_content is not None else text
 
-    def read_tools(
+    def observations(
         self, *, only: list[str] | None = None, version: str = "1", retry: Retry | None = None
-    ) -> dict[str, McpTool]:
-        """Declares a `@tool` for each read-only tool of the server, by MCP tool name.
+    ) -> dict[str, McpObservation]:
+        """Declares an observation for each read-only tool of the server, by MCP tool name.
         Blocks while it lists them, so call it at import, not from a request.
 
         A tool is read-only when the server marks it `readOnlyHint`, or when it is
@@ -80,7 +80,7 @@ class McpServer:
         argument, the MCP arguments object, and returns what `call` returns. Its
         version is `version` plus a digest of the tool's input and output schemas, so
         recorded answers stop being reused when the server changes what a tool takes
-        or gives. Pass every tool to `Endpoint(tools=...)`."""
+        or gives. Pass every one to `Endpoint(observations=...)`."""
 
         async def listing() -> list[types.Tool]:
             async with mcp.Client(self.server) as client:
@@ -94,12 +94,12 @@ class McpServer:
             chosen = [served[n] for n in only]
         else:
             chosen = [t for t in served.values() if t.annotations and t.annotations.read_only_hint]
-        return {t.name: McpTool(self, t, version=version, retry=retry or Retry()) for t in chosen}
+        return {t.name: McpObservation(self, t, version=version, retry=retry or Retry()) for t in chosen}
 
 
-class McpTool(Tool[..., Any]):
-    """A `@tool` that calls one read-only tool of an MCP server, as `McpServer.read_tools`
-    declares it. `spec` is the tool as the server listed it."""
+class McpObservation(Observation[..., Any]):
+    """An observation that calls one read-only tool of an MCP server, as
+    `McpServer.observations` declares it. `spec` is the tool as the server listed it."""
 
     def __init__(self, server: McpServer, spec: types.Tool, *, version: str, retry: Retry) -> None:
         async def call(arguments: dict[str, Any]) -> Any:

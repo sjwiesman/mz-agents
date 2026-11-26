@@ -1,9 +1,9 @@
-"""Declarations of workflows, views, actions and tools.
+"""Declarations of workflows, views, actions and observations.
 
-Everything here is declarative: building a Workflow, decorating an action or a
-tool, and declaring views runs no workflow code. An `Endpoint` collects the
+Everything here is declarative: building a Workflow, decorating an action or an
+observation, and declaring views runs no workflow code. An `Endpoint` collects the
 declarations into the manifest the runtime deploys from. Calling an Action or
-Tool object runs its body directly, which is how unit tests exercise them.
+Observation object runs its body directly, which is how unit tests exercise them.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ def _param_types(fn: Callable) -> list[Any]:
 class Retry:
     """How to retry a failed call.
 
-    How a tool call or an action attempt is retried: at most `max_attempts`
+    How an observation or an action attempt is retried: at most `max_attempts`
     attempts in all (1 means no retry), waiting `backoff` before the second and
     twice as long before each later one. An action reuses its idempotency key on
     every retry."""
@@ -495,12 +495,13 @@ def action(
     return wrap  # type: ignore[return-value]
 
 
-class Tool(Generic[P, R]):
-    """A read from an outside service such as a model or an API.
+class Observation(Generic[P, R]):
+    """A recorded read from an outside service such as a model or an API.
 
-    An external read, declared with `@tool(...)` and called with `ctx.tool`. The
-    body runs in the endpoint only when the case has no recorded answer for the
-    call. Calling the tool runs its body directly, for tests."""
+    An external read, declared with `@observation(...)` and made with `ctx.observe`.
+    The body runs in the endpoint only when the case has no recorded answer for
+    the call, and the answer is reused until it expires. Calling the observation
+    runs its body directly, for tests."""
 
     def __init__(self, fn: Callable[P, Any], name: str, *, version: str, retry: Retry) -> None:
         functools.update_wrapper(self, fn)
@@ -520,9 +521,9 @@ class Tool(Generic[P, R]):
     def result_type(self) -> Any:
         return _hints(self._fn).get("return", _UNTYPED)
 
-    def with_body(self, fn: Callable[P, Any]) -> Tool[P, R]:
-        """A copy of this tool whose body is `fn`, for scripting it in tests. The copy
-        keeps this tool's parameter and result types, whatever `fn` is annotated with."""
+    def with_body(self, fn: Callable[P, Any]) -> Observation[P, R]:
+        """A copy of this observation whose body is `fn`, for scripting it in tests. The copy
+        keeps this observation's parameter and result types, whatever `fn` is annotated with."""
         _ = self.param_types, self.result_type  # Resolve from the original body before the copy swaps it.
         c = copy.copy(self)
         c._fn = fn
@@ -538,35 +539,37 @@ class Tool(Generic[P, R]):
         )
 
     def __repr__(self) -> str:
-        return f"<tool {self.name}@{self.version}>"
+        return f"<observation {self.name}@{self.version}>"
 
 
-class _ToolDecorator(Protocol):
-    """What `@tool(...)` gives back. It turns a function into a Tool."""
+class _ObservationDecorator(Protocol):
+    """What `@observation(...)` gives back. It turns a function into an Observation."""
 
     @overload
-    def __call__(self, fn: Callable[P, Awaitable[R]], /) -> Tool[P, R]: ...
+    def __call__(self, fn: Callable[P, Awaitable[R]], /) -> Observation[P, R]: ...
     @overload
-    def __call__(self, fn: Callable[P, R], /) -> Tool[P, R]: ...
+    def __call__(self, fn: Callable[P, R], /) -> Observation[P, R]: ...
 
 
-def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolDecorator:
-    """Declares a tool: an external read a step makes with `ctx.tool`.
+def observation(name: str, *, version: str = "1", retry: Retry | None = None) -> _ObservationDecorator:
+    """Declares an observation: an external read a step makes with `ctx.observe`,
+    whose answer the case records and reuses.
 
+    An observation must not change anything. A change belongs in an `@action`.
     The body is sync or async. Its parameters and return annotation define the
-    arguments and result, which must be JSON-able. Tools must be safe to repeat:
+    arguments and result, which must be JSON-able. Observations must be safe to repeat:
     the body is retried on any exception except PermanentError, which records
     the error at once. Bump `version` when the body's behavior changes, so
     answers recorded by the old version stop being reused. `retry` defaults to
     Retry(), a single attempt.
 
-        @tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
+        @observation("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
         async def track(tracking_no: str) -> Tracking:
             return Tracking(status=await carrier.status(tracking_no))
     """
 
-    def wrap(fn: Callable[..., Any]) -> Tool[Any, Any]:
-        return Tool(fn, name, version=version, retry=Retry() if retry is None else retry)
+    def wrap(fn: Callable[..., Any]) -> Observation[Any, Any]:
+        return Observation(fn, name, version=version, retry=Retry() if retry is None else retry)
 
     return wrap  # type: ignore[return-value]
 
@@ -705,7 +708,7 @@ class Workflow:
 
             @wf.step
             async def choose(ctx: Ctx, t: Ticket) -> Remedy:
-                return await ctx.tool(decide, t)
+                return await ctx.observe(decide, t)
 
         Raises UsageError if a step of this name is already declared."""
         if fn.__name__ in self.steps:
@@ -724,12 +727,16 @@ class Workflow:
         return [w.name for w in served if w is not self]
 
     def decl(
-        self, *, actions: Sequence[Action[Any, Any]], tools: Sequence[Tool[..., Any]], children: Sequence[str]
+        self,
+        *,
+        actions: Sequence[Action[Any, Any]],
+        observations: Sequence[Observation[..., Any]],
+        children: Sequence[str],
     ) -> WorkflowDecl:
         _ = self.body
         cv = self.cases
         if self.is_check:
-            actions, tools, children = (), (), ()
+            actions, observations, children = (), (), ()
         return WorkflowDecl(
             name=self.name,
             cases=None if cv is None else CasesDecl(relation=cv.relation, key=cv.key, columns=list(cv.columns)),
@@ -738,7 +745,7 @@ class Workflow:
             undo=self._undo_of,
             uses=WorkflowUses(
                 actions=[a.name for a in actions],
-                tools=[t.name for t in tools],
+                tools=[o.name for o in observations],
                 children=list(children),
             ),
         )

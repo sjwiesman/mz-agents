@@ -1,9 +1,11 @@
 """Simulation: test workflows with real engine semantics. `run_step` and
 `check_stable` (from mz_agents.testing_local) run workflow code in memory instead.
 
-    with Simulation(wf, fraud_review, actions=[refund, send_email], tools=[track, decide], views=[orders]) as sim:
+    with Simulation(
+        wf, fraud_review, actions=[refund, send_email], observations=[track, decide], views=[orders]
+    ) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 40000, "tracking_no": "T-1"})
-        sim.tool(decide).returns(Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
+        sim.observation(decide).returns(Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
         sim.cases(wf).insert({"case_id": "case-1", ...})
         sim.settle()
         (request,) = sim.approvals("refunds")
@@ -16,7 +18,7 @@ return the same types.
 
 A Simulation runs the real engine on Materialize (a scratch database per
 Simulation) and the real runtime, with the workflows served in-process and
-tools and actions scripted. Unlike an in-memory model of the engine, it
+observations and actions scripted. Unlike an in-memory model of the engine, it
 cannot drift from production semantics.
 
 Time is compressed instead of faked: Materialize's clock cannot be stopped, so
@@ -75,11 +77,11 @@ from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import (
     Action,
     Endpoint,
+    Observation,
     OutcomeUnknownError,
     PermanentError,
     RetryableError,
     StepFn,
-    Tool,
     View,
     Workflow,
 )
@@ -95,10 +97,10 @@ __all__ = [
     "LocalRequest",
     "LocalTable",
     "LocalWorld",
+    "ObservationScript",
     "Simulation",
     "StepRun",
     "Table",
-    "ToolScript",
     "check_stable",
     "run_step",
 ]
@@ -150,24 +152,24 @@ class Table:
             )
 
 
-class ToolScript:
-    """A tool's scripted body, from `sim.tool(tool)`: what it returns or raises,
-    and what it was called with. Unscripted, it returns None."""
+class ObservationScript:
+    """An observation's scripted body, from `sim.observation(observation)`: what it
+    returns or raises, and what it was called with. Unscripted, it returns None."""
 
-    def __init__(self, tool: Tool) -> None:
-        self.tool = tool
+    def __init__(self, observation: Observation) -> None:
+        self.observation = observation
         self._result: Any = None
         self._error: Exception | None = None
         self.log: list[tuple] = []
 
-    def returns(self, value: Any) -> ToolScript:
+    def returns(self, value: Any) -> ObservationScript:
         """Each call returns `value`, or `value(*args)` if it is callable, awaited if that is awaitable."""
         self._result, self._error = value, None
         return self
 
-    def raises(self, error: Exception) -> ToolScript:
+    def raises(self, error: Exception) -> ObservationScript:
         """Each call raises `error`. PermanentError is recorded at once, and anything
-        else is retried per the tool's Retry policy first."""
+        else is retried per the observation's Retry policy first."""
         self._error = error
         return self
 
@@ -316,8 +318,9 @@ class Simulation:
     """Runs workflows on the real engine and runtime, for tests. See the module
     docstring for an example.
 
-    Serves `workflows` with `actions`, `tools` and `views`, as an Endpoint does.
-    Action and tool bodies are replaced by scripts (`sim.action`, `sim.tool`).
+    Serves `workflows` with `actions`, `observations` and `views`, as an Endpoint
+    does. Action and observation bodies are replaced by scripts (`sim.action`,
+    `sim.observation`).
     `url` is the Materialize to use (default: $MZ_URL, else a local one). The
     Simulation creates a scratch database there with the world relations and the
     engine, and drops it on `close`. Use it as a context manager.
@@ -353,7 +356,7 @@ class Simulation:
         self,
         *workflows: Workflow,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observations: Sequence[Observation] = (),
         views: Sequence[View] = (),
         url: str | None = None,
         time_scale: float = 600.0,
@@ -379,11 +382,11 @@ class Simulation:
         self._batch = {"invoke_batch": invoke_batch, "tool_batch": tool_batch}
         self._runtime_count = runtimes
         self._lock = threading.Lock()
-        self._tools: dict[str, ToolScript] = {}
+        self._observations: dict[str, ObservationScript] = {}
         self._actions: dict[str, ActionScript] = {}
         self._transport = _FaultTransport()
         self._endpoints: dict[str, Endpoint] = {}  # By host.
-        self.endpoint = self._serve(workflows, actions, tools, views, "sim")
+        self.endpoint = self._serve(workflows, actions, observations, views, "sim")
         with scaled(self._factor):
             manifest = self.endpoint.manifest()
 
@@ -440,22 +443,26 @@ class Simulation:
         self,
         workflows: Sequence[Workflow],
         actions: Sequence[Action],
-        tools: Sequence[Tool],
+        observations: Sequence[Observation],
         views: Sequence[View],
         code_version: str,
     ) -> Endpoint:
         """An endpoint of `workflows` at `code_version`, routed by the transport.
-        Its tools and actions are copies whose bodies are the scripts, which
+        Its observations and actions are copies whose bodies are the scripts, which
         every code version shares by name."""
-        for t in tools:
-            self._tools.setdefault(t.name, ToolScript(t))
+        for o in observations:
+            self._observations.setdefault(o.name, ObservationScript(o))
         for a in actions:
             self._actions.setdefault(a.name, ActionScript(self, a))
-        tool_copies = [t.with_body(self._tools[t.name]._run) for t in tools]
+        observation_copies = [o.with_body(self._observations[o.name]._run) for o in observations]
         action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
         with scaled(self._factor):
             endpoint = Endpoint(
-                list(workflows), actions=action_copies, tools=tool_copies, views=views, code_version=code_version
+                list(workflows),
+                actions=action_copies,
+                observations=observation_copies,
+                views=views,
+                code_version=code_version,
             )
         host = "sim" if not self._endpoints else f"sim-{code_version}"
         self._endpoints[host] = endpoint
@@ -467,13 +474,13 @@ class Simulation:
         *workflows: Workflow,
         code_version: str,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observations: Sequence[Observation] = (),
         views: Sequence[View] = (),
         replace: bool = False,
     ) -> None:
         """Serves `workflows` at `code_version` beside the code already served, as
         a second endpoint process would, then redeploys the engine and restarts
-        the runtime. Its actions and tools share the scripts of those already
+        the runtime. Its actions and observations share the scripts of those already
         served under the same name. The first code version is "sim".
 
         While two versions serve a workflow, its cases run the version its
@@ -495,7 +502,7 @@ class Simulation:
         if replace:
             self._endpoints.clear()
             self._transport.inners.clear()
-        endpoint = self._serve(workflows, actions, tools, views, code_version)
+        endpoint = self._serve(workflows, actions, observations, views, code_version)
         if replace:
             self.endpoint = endpoint
         with scaled(self._factor):
@@ -731,9 +738,9 @@ class Simulation:
             [name_of(workflow), case_id, name, Jsonb(to_json(payload)), str(self._now())],
         )
 
-    def tool(self, tool: Tool) -> ToolScript:
-        """The script of a served tool."""
-        return self._tools[tool.name]
+    def observation(self, observation: Observation) -> ObservationScript:
+        """The script of a served observation."""
+        return self._observations[observation.name]
 
     def action(self, action: Action) -> ActionScript:
         """The script of a served action."""

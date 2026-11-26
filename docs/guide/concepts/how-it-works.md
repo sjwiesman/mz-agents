@@ -24,7 +24,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     pay = ctx.get(payments, ticket.order_id, fields=("open_chargeback",))
     if pay.open_chargeback:
         return ctx.end(Remedy(kind="reply_only", rationale="a chargeback is in progress"))
-    ev = await ctx.step(triage, ticket)          # asks a model and the carrier, through tools
+    ev = await ctx.step(triage, ticket)          # asks a model and the carrier, through observations
     remedy = await ctx.step(choose, ev)          # asks a model, and a person for large refunds
     if remedy.kind == "refund":
         await ctx.maintain(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
@@ -42,11 +42,11 @@ A **case** is one instance of a workflow, here one ticket. A **run** is one exec
 
 ### 2. Everything the body waits for is a read
 
-The body obtains everything from outside through `ctx`: a row of a table, a model's answer, a tool's result, a reviewer's approval, a timer, the outcome of its own payment, a child case's result. Each of these is a **read** of a named **key**. A key that has no value yet reads as absent.
+The body obtains everything from outside through `ctx`: a row of a table, a model's answer, an observation of an outside service, a reviewer's approval, a timer, the outcome of its own payment, a child case's result. Each of these is a **read** of a named **key**. A key that has no value yet reads as absent.
 
 When the body awaits an absent key, the run stops there and is recorded as `pending`. It does not sleep in memory. When the answer arrives, the key's value changes, and the engine runs the body again from the top. This time the answer is in the snapshot, so the body gets past that line and goes on to the next wait.
 
-Answers already recorded are read back by key. A re-run does not call the model again, does not call the tool again and does not ask the reviewer again.
+Answers already recorded are read back by key. A re-run does not call the model again, does not repeat an observation and does not ask the reviewer again.
 
 ### 3. The engine records what each run read, and re-runs when a read changes
 
@@ -85,8 +85,8 @@ sequenceDiagram
     participant B as Body (your code)
     D->>E: ticket row appears
     E->>B: run 1 against a snapshot
-    B-->>E: pending on the classify tool
-    D->>E: classify tool's answer recorded
+    B-->>E: pending on the classify observation
+    D->>E: classify observation's answer recorded
     E->>B: run 2, answer now in the snapshot
     B-->>E: pending on the reviewer
     D->>E: reviewer approves
@@ -127,7 +127,7 @@ mz-agents compares **what a run declared** with what exists, and never matches c
 | A finished step | a recorded event | a sealed step, read back by key |
 | Taking back a decision | a compensation branch you write | the run stops maintaining the effect, and the engine undoes it |
 
-In exchange, your body must be a **function of what it reads**. Use `ctx.now` instead of the wall clock, do all I/O through `ctx`, and use no randomness. Each awaited answer costs one more run, so mz-agents suits processes that run for minutes to days, such as back-office work that waits on people and data. It is a poor fit for a chat agent with many fast tool turns or for a tight loop, because every wait is a full re-run of the body.
+In exchange, your body must be a **function of what it reads**. Use `ctx.now` instead of the wall clock, do all I/O through `ctx`, and use no randomness. Each awaited answer costs one more run, so mz-agents suits processes that run for minutes to days, such as back-office work that waits on people and data. It is a poor fit for a chat agent whose model takes many fast tool turns or for a tight loop, because every wait is a full re-run of the body.
 
 ## Next
 

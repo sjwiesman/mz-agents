@@ -283,4 +283,4 @@ Calling an action runs its body directly, so a unit test can exercise it without
 - [Choosing maintain or commit](maintain-or-commit.md)
 - [Effects](../concepts/effects.md)
 - [Handling effect outcomes](effect-outcomes.md)
-- [Reference: `@action`](../reference/declarations.md#action-decorator), [`Idempotent`](../reference/declarations.md#idempotent), [`Retry`](../reference/declarations.md#retry), [errors an action raises](../reference/errors.md#errors-an-action-or-tool-body-raises)
+- [Reference: `@action`](../reference/declarations.md#action-decorator), [`Idempotent`](../reference/declarations.md#idempotent), [`Retry`](../reference/declarations.md#retry), [errors an action raises](../reference/errors.md#errors-an-action-or-observation-body-raises)

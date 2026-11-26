@@ -70,25 +70,25 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
         app.fraud_review,
         jobs,
         actions=[app.refund, app.reship, app.send_email, pay, mail],
-        tools=[app.track, app.classify, app.decide, app.risk_vote, app.write_reply],
+        observations=[app.track, app.classify, app.decide, app.risk_vote, app.write_reply],
         views=[app.orders, app.payments, app.policy, app.signals],
         time_scale=1800,
     ) as s:
         s.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
-        s.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
-        s.tool(app.write_reply).returns("Thanks for writing in.")
+        s.observation(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
+        s.observation(app.write_reply).returns("Thanks for writing in.")
         yield s
 
 
 def test_a_restart_loses_nothing_and_repeats_nothing(sim: Any) -> None:
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
+    sim.observation(app.decide).returns(app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
     sim.table(app.orders).insert({"order_id": "o-restart", "total_cents": 40000, "tracking_no": None})
     sim.table(app.payments).insert({"order_id": "o-restart", "refunded_cents": 0, "open_chargeback": False})
     sim.cases(app.wf).insert(
         {"case_id": "restart", "order_id": "o-restart", "customer_id": "c", "channel": "email", "body": "broken"}
     )
     sim.settle()
-    decided = len(sim.tool(app.decide).calls())
+    decided = len(sim.observation(app.decide).calls())
     (request,) = [a for a in sim.approvals("refunds") if a.case_id.startswith("restart/")]
 
     sim.restart()
@@ -96,7 +96,7 @@ def test_a_restart_loses_nothing_and_repeats_nothing(sim: Any) -> None:
     sim.advance(timedelta(seconds=30))
     res = sim.result(app.wf, "restart")
     assert res.status == "done" and res.output["kind"] == "refund"
-    assert len(sim.tool(app.decide).calls()) == decided  # Answered calls stay answered.
+    assert len(sim.observation(app.decide).calls()) == decided  # Answered calls stay answered.
     assert [r.amount_cents for r in sim.action(app.refund).applied() if r.order_id == "o-restart"] == [30000]
     sim.restart()
     sim.settle()

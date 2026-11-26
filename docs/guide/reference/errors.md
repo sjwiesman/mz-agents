@@ -1,6 +1,6 @@
 # Errors
 
-This page is the reference for every exception the SDK raises to your code and every exception your tool and action bodies raise to classify their own failures. All are importable from `mz_agents` and `mz_agents.sdk`.
+This page is the reference for every exception the SDK raises to your code and every exception your observation and action bodies raise to classify their own failures. All are importable from `mz_agents` and `mz_agents.sdk`.
 
 ## Hierarchy
 
@@ -8,8 +8,8 @@ This page is the reference for every exception the SDK raises to your code and e
 Exception
 └── MzAgentsError
     ├── UsageError
-    ├── ToolError
-    │   └── ToolTimeoutError              (also TimeoutError)
+    ├── ObservationError
+    │   └── ObservationTimeoutError              (also TimeoutError)
     ├── EffectError
     │   ├── EffectFailedError
     │   │   ├── EffectUndoneError
@@ -47,21 +47,21 @@ class UsageError(MzAgentsError)
 
 The SDK was used wrongly: an undeclared field, a view not registered on the endpoint, a `Pending` never awaited, a body that awaited something other than `ctx`, a naive datetime, an invalid declaration, `ctx.maintain` on an action without `undo=` or inside a step, `ctx.end` outside the body. Raised in a body, it fails the run. Raised by a declaration or by `Endpoint`, it fails at import or startup.
 
-## `ToolError`
+## `ObservationError`
 
 ```python
-class ToolError(MzAgentsError)
+class ObservationError(MzAgentsError)
 ```
 
-Raised by `await ctx.tool(...)` when the recorded answer is an error: the body raised `PermanentError`, failed on every retry, or returned something that does not validate into the tool's return annotation.
+Raised by `await ctx.observe(...)` when the recorded answer is an error: the body raised `PermanentError`, failed on every retry, or returned something that does not validate into the observation's return annotation.
 
-## `ToolTimeoutError`
+## `ObservationTimeoutError`
 
 ```python
-class ToolTimeoutError(ToolError, TimeoutError)
+class ObservationTimeoutError(ObservationError, TimeoutError)
 ```
 
-Raised by `await ctx.tool(..., timeout=)` when the deadline passed before the tool answered. An answer arriving after the deadline is ignored.
+Raised by `await ctx.observe(..., timeout=)` when the deadline passed before the observation was answered. An answer arriving after the deadline is ignored.
 
 ## Effect errors
 
@@ -183,9 +183,9 @@ class SignalTimeoutError(MzAgentsError, TimeoutError):
 
 Raised by `await ctx.signal(name, timeout=)` when the deadline passed before the first event of that name arrived. An event arriving after the deadline is ignored.
 
-## Errors an action or tool body raises
+## Errors an action or observation body raises
 
-Raise these from your own action and tool bodies to tell the engine what happened. See [Classify failures](../programming/actions.md#classify-failures).
+Raise these from your own action and observation bodies to tell the engine what happened. See [Classify failures](../programming/actions.md#classify-failures).
 
 ### `RetryableError`
 
@@ -193,7 +193,7 @@ Raise these from your own action and tool bodies to tell the engine what happene
 class RetryableError(MzAgentsError)
 ```
 
-This request did not write, and trying again may work. For an action, a clean `retryable` refusal: the effect is retried with the same idempotency key, counts toward `max_attempts`, and ends `failed` when attempts run out. For a tool, the call is retried up to its `max_attempts`.
+This request did not write, and trying again may work. For an action, a clean `retryable` refusal: the effect is retried with the same idempotency key, counts toward `max_attempts`, and ends `failed` when attempts run out. For an observation, it is retried up to its `max_attempts`.
 
 ### `PermanentError`
 
@@ -201,7 +201,7 @@ This request did not write, and trying again may work. For an action, a clean `r
 class PermanentError(MzAgentsError)
 ```
 
-This request did not write, and retrying cannot fix it. For an action, the effect becomes `failed` at once. For a tool, the call's answer becomes an error, and the body's await raises `ToolError`. Types listed in `@action(permanent=...)` are treated the same way. Raise it for a failure in your own code before the first request.
+This request did not write, and retrying cannot fix it. For an action, the effect becomes `failed` at once. For an observation, its answer becomes an error, and the body's await raises `ObservationError`. Types listed in `@action(permanent=...)` are treated the same way. Raise it for a failure in your own code before the first request.
 
 ### `OutcomeUnknownError`
 
@@ -209,4 +209,4 @@ This request did not write, and retrying cannot fix it. For an action, the effec
 class OutcomeUnknownError(MzAgentsError)
 ```
 
-This request may or may not have written, for example on a timeout waiting for the target. For an action, the answer `unknown`: an `Idempotent` action is sent again with the same idempotency key inside its idempotency window, up to `max_attempts`, then ends `unknown`. A `NotIdempotent` action ends `unknown` at once. Either way an `unknown` effect goes to an operator. Any other exception an action body raises, one that is not `RetryableError`, `PermanentError` or a type in `permanent=`, is treated like `RetryableError` for an `Idempotent` action and like this one otherwise. For a tool, it is retried like `RetryableError`.
+This request may or may not have written, for example on a timeout waiting for the target. For an action, the answer `unknown`: an `Idempotent` action is sent again with the same idempotency key inside its idempotency window, up to `max_attempts`, then ends `unknown`. A `NotIdempotent` action ends `unknown` at once. Either way an `unknown` effect goes to an operator. Any other exception an action body raises, one that is not `RetryableError`, `PermanentError` or a type in `permanent=`, is treated like `RetryableError` for an `Idempotent` action and like this one otherwise. For an observation, it is retried like `RetryableError`.

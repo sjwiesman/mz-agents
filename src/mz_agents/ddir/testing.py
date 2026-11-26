@@ -1,8 +1,8 @@
 """Running workflows on the ddir engine for tests, with the interface of `mz_agents.testing.Simulation`.
 
-    with DdirSimulation(wf, actions=[refund], tools=[decide], views=[orders]) as sim:
+    with DdirSimulation(wf, actions=[refund], observations=[decide], views=[orders]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 4000})
-        sim.tool(decide).returns(Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+        sim.observation(decide).returns(Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
         assert sim.start(wf, "c-1", ticket).result(timedelta(seconds=30)).output["kind"] == "refund"
 
 It starts a `ddir_server` (`$MZ_AGENTS_DDIR_SERVER`), installs the engine program and runs the ddir runtime
@@ -39,11 +39,11 @@ from mz_agents.ddir.server import DdirServer
 from mz_agents.protocol.keys import row_id_text, stay_case_id
 from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.sdk import Action, Endpoint, StepFn, Tool, View, Workflow
+from mz_agents.sdk import Action, Endpoint, Observation, StepFn, View, Workflow
 from mz_agents.sdk._scopes import step_scope
 from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.timescale import scaled
-from mz_agents.testing import ActionScript, ToolScript, _Fault, _FaultTransport
+from mz_agents.testing import ActionScript, ObservationScript, _Fault, _FaultTransport
 
 
 class DdirTable:
@@ -78,7 +78,7 @@ class DdirSimulation:
         self,
         *workflows: Workflow,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observations: Sequence[Observation] = (),
         views: Sequence[View] = (),
         time_scale: float = 600.0,
         epoch_ms: int = 1,
@@ -91,17 +91,17 @@ class DdirSimulation:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
         self.time_scale = time_scale
         self._factor = 1 / time_scale
-        self._tools: dict[str, ToolScript] = {}
+        self._observations: dict[str, ObservationScript] = {}
         self._actions: dict[str, ActionScript] = {}
-        for t in tools:
-            self._tools.setdefault(t.name, ToolScript(t))
+        for o in observations:
+            self._observations.setdefault(o.name, ObservationScript(o))
         for a in actions:
             self._actions.setdefault(a.name, ActionScript(self, a))  # type: ignore[arg-type]
         with scaled(self._factor):
             self.endpoint = Endpoint(
                 list(workflows),
                 actions=[a.with_body(self._actions[a.name]._run) for a in actions],
-                tools=[t.with_body(self._tools[t.name]._run) for t in tools],
+                observations=[o.with_body(self._observations[o.name]._run) for o in observations],
                 views=views,
                 code_version="sim",
             )
@@ -318,8 +318,8 @@ class DdirSimulation:
             out.append({"effect_id": eff, "args": args, "status": status})
         return out
 
-    def tool(self, tool: Tool) -> ToolScript:
-        return self._tools[tool.name]
+    def observation(self, observation: Observation) -> ObservationScript:
+        return self._observations[observation.name]
 
     def action(self, action: Action) -> ActionScript:
         return self._actions[action.name]

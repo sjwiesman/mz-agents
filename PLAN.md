@@ -15,7 +15,7 @@ Sources, in order of authority:
 | Workflow shape | Steps (`@wf.step(after=...)`) from v1. SQL changes this needs are recorded below. |
 | Topology | Split from day one: a **runtime** process that talks to Materialize, and a stateless **SDK endpoint** (user code) that it pushes to over HTTP. The endpoint never connects to Materialize. |
 | Testing | pytest against the Materialize emulator in Docker. Notion scenarios become tests. In-memory `Simulation` is deferred. |
-| Models | Not a runtime concept. A model is called from a `@tool` body in the endpoint, memoized like any tool call by (tool, version, args). The examples' model tools are deterministic stand-ins. |
+| Models | Not a runtime concept. A model is called from an `@observation` body in the endpoint, recorded like any observation by (observation, version, args). The examples' model observations are deterministic stand-ins. |
 | Runtimes | One runtime at a time. No admitter contention or fencing. |
 
 ## Architecture
@@ -40,8 +40,8 @@ Sources, in order of authority:
   transaction. When there are too many rounds, the invocation restarts at a fresh
   timestamp.
 - **The endpoint is a pure function** from an invocation to an emission, as in
-  agents-poc `handle_invoke`. Tools and actions run in the endpoint, and a model runs
-  inside a tool body.
+  agents-poc `handle_invoke`. Observations and actions run in the endpoint, and a model
+  runs inside an observation body.
 
 ### Wire protocol
 
@@ -52,7 +52,7 @@ Specified in `docs/protocol.md` (Phase 0).
 ```
 pyproject.toml              uv, Python 3.13, package mz_agents
 src/mz_agents/
-  sdk/        Workflow, view, cases, step, action, tool, Ctx, fingerprints, errors
+  sdk/        Workflow, view, cases, step, action, observation, Ctx, fingerprints, errors
   endpoint/   ASGI app serving /manifest /invoke /tool /act; serve()
   protocol.py the wire types shared by both sides
   runtime/
@@ -263,6 +263,9 @@ Maintenance moves a settled case sealed `RuntimeConfig.retention` ago to the `ar
 
 ### Phase 19: lint and format with ruff, done (2026-11-11)
 `pyproject.toml` pins ruff: line length 120, target py313, rules E, F, W, I, B, BLE, UP, SIM and RUF over `src/`, `tests/`, `examples/`, `comparisons/` and `scripts/`, with UP040, UP046, UP047 and SIM105 ignored. `ruff check .` and `ruff format --check .` pass. `action(idempotency=, retry=)`, `tool(retry=)`, `run_step(rows=)` and `LocalWorld(rows=)` default to None. Protocol artifacts unchanged, and the suite passes with 521 tests and 1 xfail.
+
+### Phase 20: tools renamed to observations (2026-11-26)
+The SDK's external reads are observations: `@observation` and `Observation` replace `@tool` and `Tool`, `ctx.observe` replaces `ctx.tool`, `Endpoint(observations=)`, `Simulation(observations=)` and `sim.observation` replace `tools=` and `sim.tool`, `ObservationError` and `ObservationTimeoutError` replace `ToolError` and `ToolTimeoutError`, and the integrations offer `model_observation` and `McpServer.observations`. "Tool" now means only what it means in MCP, LangChain and the OpenAI Agents SDK, where a tool may write. The wire protocol and storage keep "tool" (`/tool`, `ToolDecl`, `ToolRequest`, request kind `tool`, the manifest's `tools`, `tool_batch`), so protocol version 1, v2 and existing databases stay compatible. The phase entries above use the names of their time.
 
 ## SQL changes for steps (working list; finalize in docs/sql-deltas.md)
 

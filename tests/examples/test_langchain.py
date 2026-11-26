@@ -1,4 +1,4 @@
-"""A LangChain agent runs inside a body in memory: turns are recorded tool calls, approvals are ctx.approval."""
+"""A LangChain agent runs inside a body in memory: turns are recorded observations, approvals are ctx.approval."""
 
 from __future__ import annotations
 
@@ -24,13 +24,13 @@ def rows(received: int) -> dict:
     }
 
 
-def recording(tool: Any, record: dict) -> Any:
-    """An answer that runs the tool's body once per distinct args, as the engine records it."""
+def recording(observation: Any, record: dict) -> Any:
+    """An answer that runs the observation's body once per distinct args, as the engine records it."""
 
     def answer(*args: Any) -> Any:
         key = repr(args)
         if key not in record:
-            record[key] = asyncio.run(tool(*args))
+            record[key] = asyncio.run(observation(*args))
         return record[key]
 
     return answer

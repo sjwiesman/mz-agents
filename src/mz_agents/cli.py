@@ -361,7 +361,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--endpoint", action="append", required=True, help="SDK endpoint URL (repeatable)")
     p.add_argument("--deploy", action="store_true", help="deploy the engine from the endpoints' manifests first")
     p.add_argument("--invoke-concurrency", type=int, default=16, help="invocations in flight")
-    p.add_argument("--call-concurrency", type=int, default=128, help="tool calls in flight")
+    p.add_argument("--call-concurrency", type=int, default=128, help="observations in flight")
     p.add_argument("--effect-concurrency", type=int, default=32, help="effects in flight")
     p.add_argument("--seal-concurrency", type=int, default=16, help="seals in flight")
     p.add_argument("--log-level", default="info")

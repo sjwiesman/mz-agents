@@ -17,20 +17,20 @@ Any change to a key that a live read names. In practice:
 | Change | Example |
 |---|---|
 | A row field you read changes | a chargeback sets `payments.open_chargeback` to true |
-| An awaited answer arrives | a tool returns, such as the one that asks the model, or the reviewer approves |
+| An awaited answer arrives | an observation is answered, such as the one that asks the model, or the reviewer approves |
 | A timer fires | the approval's four-hour timeout passes |
 | Your effect reaches a final state | the refund is `confirmed`, `failed` or undone |
 | A child case ends or fails | the fraud review ends with a verdict |
 | An event is sent | `client.send(wf, case_id, "customer_reply", payload)` |
 | A failed run's input appears | the missing order row arrives |
 
-Waiting is the same mechanism as reacting. A run that awaits a tool records a read of the answer's key as absent. When the answer is written, that read stops matching, and the body runs again with the answer in its snapshot.
+Waiting is the same mechanism as reacting. A run that awaits an observation records a read of the answer's key as absent. When the answer is written, that read stops matching, and the body runs again with the answer in its snapshot.
 
 ## What does not trigger a re-run
 
 - **A field you did not read.** Each field of a row is its own key. `ctx.get(payments, order_id, fields=("open_chargeback",))` reads one field, so a change to `refunded_cents` does not re-run the body. Without `fields=`, every field of the row model is read.
 - **A read inside a sealed step.** Once `triage` is sealed, its reads stop counting. A later change to the order's tracking number does not re-run the case, and does not re-classify the ticket.
-- **A recorded tool answer**, such as a model's, unless you passed `expire_after=` and the new answer differs. The same tool, version and arguments are the same key.
+- **A recorded observation**, such as a model's answer, unless you passed `expire_after=` and the new answer differs. The same observation, version and arguments are the same key.
 - **Anything, once the case has ended.**
 
 ## What a re-run repeats and what it does not
@@ -40,7 +40,7 @@ A re-run executes your body code again from the first line. That is cheap compar
 | On a re-run | Repeated? |
 |---|---|
 | Your Python code | Yes, from the top |
-| A tool call with the same arguments, such as a model's prompt | No, unless `expire_after=` expired. The answer is read back by key |
+| An observation with the same arguments, such as a model's prompt | No, unless `expire_after=` expired. The answer is read back by key |
 | An approval with the same material fields | No. The reviewer's answer is read back |
 | A sealed step | No. Its result is read from its seal |
 | An effect with the same arguments | No. Same arguments, same effect, sent at most once |
@@ -121,7 +121,7 @@ An effect maintained before `await ctx.approval(...)` stays declared while the p
 
 ### A case that never ends reads forever
 
-A case whose body never returns `ctx.end`, and whose row never leaves, stays live: every change to what it reads runs it again, for as long as the row is there. That suits an entitlement maintained over all subscriptions, and it has a cost. Keep its reads narrow. A budget on the tool calls it makes is a good idea, so a churning input cannot run up model costs without bound.
+A case whose body never returns `ctx.end`, and whose row never leaves, stays live: every change to what it reads runs it again, for as long as the row is there. That suits an entitlement maintained over all subscriptions, and it has a cost. Keep its reads narrow. A budget on the observations it makes is a good idea, so a churning input cannot run up model costs without bound.
 
 ### Confine widely read keys
 

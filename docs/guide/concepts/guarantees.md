@@ -11,7 +11,7 @@ The guarantees hold when these are true. Some are yours to keep.
 | **One runtime at a time.** At most one runtime process runs against an engine schema, and a restarted runtime starts only after the old one has stopped. The runtime may crash at any point. | You, or whatever supervises the runtime. Nothing in the system enforces it. |
 | **Strictly serializable reads.** Every connection uses `transaction_isolation = 'strict serializable'`, and a read sees every key at one instant. | The runtime and `Client` set it, and the runtime refuses to start otherwise. |
 | **A body is a function of what it reads.** It reads no clock but `ctx.now`, does no I/O outside `ctx`, and uses no randomness. | You. The SDK enforces what it can. |
-| **Tools are safe to repeat.** A tool may be called more than once. | You. |
+| **Observations are safe to repeat.** An observation's body may run more than once. | You. |
 | **Action bodies classify honestly.** Returning means the write happened. `RetryableError`, `PermanentError` and the types in `permanent=` mean this request did not write. Anything else means it may have. An `Idempotent(ttl=)` target deduplicates by idempotency key and replays the first result for at least `ttl` plus one request timeout. | You. |
 | **No handler cycles.** An undo case does not declare an effect that can itself become an orphan, and child nesting has no cycle. | A cycle fails with an error. |
 | **A body never reissues an `unknown` effect.** | The SDK: `reissue=` takes only a failed or undone effect's error. |
@@ -101,7 +101,7 @@ These say exactly what is sent and undone. They promise nothing for an effect th
 - **Availability.** One runtime, no standby, no failover. While it is down nothing runs or is sent. No deadline or decision is lost. This is the main reason not to use mz-agents for a workload with an uptime target.
 - **Several runtimes.** Every guarantee assumes one.
 - **Voided steps and retained children** are outside the seal guarantees. A voided step runs afresh when a run reaches it again. A retained child's result expires.
-- **Memory across stays.** A row that comes back after its grace starts a new case with no approvals, sealed steps or timers of the last one. Only tool answers are shared across the stays of a row.
+- **Memory across stays.** A row that comes back after its grace starts a new case with no approvals, sealed steps or timers of the last one. Only observation answers are shared across the stays of a row.
 
 ## How we know
 

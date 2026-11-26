@@ -83,7 +83,7 @@ async def review(ctx: Ctx, acct: Account) -> str:
     if ruling is not None and ruling.verdict == "fraud":
         await ctx.commit(flag, Flag(account_id=acct.id))
         return ctx.end("confirmed")
-    if (await ctx.tool(score_risk, risk_prompt(acct))).risk == "high":
+    if (await ctx.observe(score_risk, risk_prompt(acct))).risk == "high":
         ctx.maintain(flag, Flag(account_id=acct.id))
         ctx.maintain(review_queue, Item(account_id=acct.id))
         return "flagged"

@@ -6,7 +6,7 @@ Every page is a worked how-to with complete code. The examples share one system:
 
 ## The shape of a workflow
 
-A workflow is an ordinary `async def` function, called the **body**. The engine runs the body for each **case**, one stay of a row in the workflow's cases view, from the top, against one consistent snapshot of the data. Each execution is a **run**. When anything the body read changes, the engine runs it again, and what it returns is the case's current outcome. The body never does I/O itself. It reads through `ctx`, asks models, tools and people through `ctx`, and declares external writes, called **effects**:
+A workflow is an ordinary `async def` function, called the **body**. The engine runs the body for each **case**, one stay of a row in the workflow's cases view, from the top, against one consistent snapshot of the data. Each execution is a **run**. When anything the body read changes, the engine runs it again, and what it returns is the case's current outcome. The body never does I/O itself. It reads through `ctx`, asks models, outside services and people through `ctx`, and declares external writes, called **effects**:
 
 - `ctx.maintain` declares an effect that holds while the case declares it. A run that stops declaring it, or the row leaving, undoes it.
 - `ctx.commit` declares an effect that happens once and stays.
@@ -33,7 +33,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 |---|---|
 | [Workflows and cases](workflows-and-cases.md) | Declare a workflow, start its cases from a table or from code, type the input, read the outcome, end a case, use stays and `grace` |
 | [Reading data](reading-data.md) | Declare views, read rows with `ctx.read` and `ctx.get`, read only the fields you need, read events |
-| [Tools](tools.md) | Call a tool, put a model behind one, run calls in parallel, control memoization with arguments, `version` and keyed steps |
+| [Observations](observations.md) | Make an observation, put a model behind one, make several in parallel, control memoization with arguments, `version` and keyed steps |
 | [Asking people](approvals.md) | Request an approval, bind it to material fields, time it out, serve a reviewers' queue |
 | [Choosing maintain or commit](maintain-or-commit.md) | Decide whether each effect is maintained or committed, and choose the cases view |
 | [Declaring effects](actions.md) | Write an action, choose its business key, settle window, idempotency class and retry policy, classify failures, declare `undo=` and `update=` |
@@ -52,12 +52,12 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 These follow from how the engine works. The [guarantees](../concepts/guarantees.md) page says what each one buys you.
 
 - **The body is a function of what it reads.** Use `ctx.now` for the time. Do no I/O, no randomness, and no reading of process state outside `ctx`. A body that awaits anything other than a `ctx` call fails with `UsageError`.
-- **Await every `Pending` you create.** A tool call, approval or child that you create and never await fails the run. The one exception is the handle `ctx.maintain` and `ctx.commit` return, which you may leave unawaited to fire and forget.
+- **Await every `Pending` you create.** An observation, approval or child that you create and never await fails the run. The one exception is the handle `ctx.maintain` and `ctx.commit` return, which you may leave unawaited to fire and forget.
 - **Ask for each effect: if the reason goes away, should it be taken back?** Yes: `ctx.maintain`. No: `ctx.commit`. See [Choosing maintain or commit](maintain-or-commit.md).
 - **Return `ctx.end(value)` when the work is done.** A plain return keeps the case live.
 - **Return when you change your mind.** A run that returns lets the engine withdraw what it omits. A run that waits holds everything earlier runs declared. See [ownership](../concepts/ownership.md).
 - **Decide inside a step when your own effect changes what you read.** See [Steps](steps.md) and the `changes=` lint in [Declaring effects](actions.md).
-- **Pass a tool only what the answer should depend on.** A tool's arguments, a model's prompt among them, are the memo key of its answer. See [Tools](tools.md).
+- **Pass an observation only what the answer should depend on.** An observation's arguments, a model's prompt among them, are the memo key of its answer. See [Observations](observations.md).
 
 ## Where to go next
 

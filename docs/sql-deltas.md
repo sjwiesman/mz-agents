@@ -251,7 +251,7 @@ Steps and `ctx.each` iterations are cases of workflows the SDK derives.
   firing rolls it back.
 - **Raced calls are asked.** `awaited_results` lists the `result:` keys live runs
   read directly or race through a timeout that has not resolved. `open_calls`
-  reads it, so `ctx.tool(timeout=)` makes its call.
+  reads it, so `ctx.observe(timeout=)` makes its call.
 - **Declared undo.** A generated `undo_actions (action, undo)` lists the actions
   that declare `undo=`. The `undoable:<wf>/<case>` arm of `current_base` lists,
   newest confirmed first, the confirmed effects of those actions that the case
@@ -498,7 +498,7 @@ the case again at once.
   off.
 - **Same records.** The `Caller` records an inline answer exactly as one from
   `open_calls`: the request row the run wrote, a result row stamped when it
-  lands, the tool's Retry policy, and an error result that expires after
+  lands, the observation's Retry policy, and an error result that expires after
   `error_retry`.
 - **Failures and crashes.** An answer still running when the time runs out
   records its result when it ends. One that raises, such as a model version

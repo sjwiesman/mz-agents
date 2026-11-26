@@ -1,7 +1,7 @@
 """Storefront copy: a model writes each listed product's copy, kept in step with its specs.
 
     cases: listed_products (a product leaves when it is discontinued)
-    body:  read name + specs + brand voice  ->  tool write_copy (the model)  ->  maintain publish
+    body:  read name + specs + brand voice  ->  observe write_copy (the model)  ->  maintain publish
 
 Each listed product is a case. The body asks a model (a stand-in "Claude"
 here) for a headline and a paragraph in the brand's voice, and publishes them.
@@ -23,11 +23,11 @@ and `edit` as its `update=`:
 What re-runs the body, and what asks the model, is decided by what the body
 reads. It reads only the product's `name` and `specs` and the brand's voice,
 with `fields=`, so a price change re-runs nothing and costs nothing. The
-model's answer is recorded per (tool, version, prompt), so a spec that changes
+model's answer is recorded per (observation, version, prompt), so a spec that changes
 back to what it was edits the copy back without asking the model again.
 
-The tool's `version` names the model and prompt template. To move to a new
-model, change the tool body and bump `version` (say to "fake-2"), and deploy
+The observation's `version` names the model and prompt template. To move to a new
+model, change the observation body and bump `version` (say to "fake-2"), and deploy
 the endpoint under a new `code_version`. Each live case re-runs on the new
 code, its recorded answer no longer matches, the model is asked again, and the
 copy is edited in place. With two code versions served side by side,
@@ -40,7 +40,7 @@ import re
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Workflow, action, observation, view
 
 
 class Listed(BaseModel):
@@ -92,7 +92,7 @@ def llm(prompt: str) -> Copy:
     return Copy(headline=name, body=f"{first.capitalize()}. {', '.join(rest).capitalize()}.")
 
 
-@tool("llm.write_copy", version="fake-1")
+@observation("llm.write_copy", version="fake-1")
 async def write_copy(prompt: str) -> Copy:
     return llm(prompt)
 
@@ -126,7 +126,7 @@ async def publish(args: Listing, idempotency_key: str) -> None:
 async def write(ctx: Ctx, item: Listed) -> str:
     p = ctx.get(products, ctx.key, fields=("name", "specs"))
     voice = ctx.get(voices, item.brand).voice
-    copy = await ctx.tool(write_copy, copy_prompt(p.name, p.specs, voice))
+    copy = await ctx.observe(write_copy, copy_prompt(p.name, p.specs, voice))
     ctx.maintain(publish, Listing(sku=ctx.key, headline=copy.headline, body=copy.body))
     return copy.headline
 
@@ -134,7 +134,7 @@ async def write(ctx: Ctx, item: Listed) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[publish, edit, unpublish],
-    tools=[write_copy],
+    observations=[write_copy],
     views=[listed, products, voices],
     code_version="product-copy-1",
 )

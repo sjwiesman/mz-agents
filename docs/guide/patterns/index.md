@@ -15,7 +15,7 @@ Every recipe has the same parts: the problem, the complete code, a table of what
 | Do something for every member of a set whose members come and go | [Fan out over a changing set](changing-membership.md) | A row starts a case and its removal ends it. What the case maintained is undone, and what it committed stays. |
 | Keep an entitlement in step with a policy for months | [Track a policy with an entitlement](tracked-entitlement.md) | The body maintains what should be true. The engine grants, updates in place, revokes and grants again. The page also covers the cost of cases that never end. |
 | A person must approve, and silence must not block forever | [Human approval with a timeout](human-approval.md) | The request is a read with a fixed deadline. It leaves the queue when the case stops asking. The page also shows why to decide before you maintain, and how to commit a tentative effect on confirmation. |
-| A chat assistant that calls tools | [An agent loop with tools](agent-loop.md) | Each user message is a sealed iteration, and each reply is committed, so it is sent once. This is a poor fit for fast loops, and the page says why. |
+| A chat assistant whose model calls tools | [An agent loop with tools](agent-loop.md) | Each user message is a sealed iteration, and each reply is committed, so it is sent once. This is a poor fit for fast loops, and the page says why. |
 | Fetch many pages, or fold a long sequence into a total | [Page through results with a loop](paging.md) | Each iteration is a checkpoint, so a restart repeats no page. |
 | Book several things, and unwind them if one fails | [A saga with explicit undo](saga.md) | `ctx.undo()` takes back what the case booked, newest first. The row leaving takes back all of it, and `ctx.end` at departure commits all of it. |
 | Tell the customer when the engine cannot tell whether a write happened | [Report an unknown effect](unknown-effects.md) | Awaiting an `unknown` effect raises `EffectUnknownError` at once, and the body reads the operator's finding as data. |
@@ -56,7 +56,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Changes, Idempotent, NotIdempotent, Retry, action, tool, view
+from mz_agents.sdk import Changes, Idempotent, NotIdempotent, Retry, action, observation, view
 from support.clients import CardClosed, MailRejected, llm, mail, provider
 
 DAY = timedelta(hours=24)
@@ -95,7 +95,7 @@ class Remedy(BaseModel):
     rationale: str = ""
 
 
-@tool("llm.decide", version="opus-5-5.1")
+@observation("llm.decide", version="opus-5-5.1")
 async def decide(prompt: str) -> Remedy:
     """Asks a model for a remedy. The answer is recorded per case and reused while
     the prompt is unchanged. Bump `version` when the model or its settings change."""
@@ -177,6 +177,6 @@ def outcome_mail(ticket_id: str, t: Ticket, outcome: str, amount_cents: int = 0)
     )
 ```
 
-Each recipe ends with the `Endpoint` that serves it. In a real service you register every workflow, action, tool and view on one endpoint. An action named as another's `undo=` must be registered too. See [Programming](../programming/index.md) for how endpoints, deployment and the runtime fit together.
+Each recipe ends with the `Endpoint` that serves it. In a real service you register every workflow, action, observation and view on one endpoint. An action named as another's `undo=` must be registered too. See [Programming](../programming/index.md) for how endpoints, deployment and the runtime fit together.
 
 The settle windows above are realistic production values. A settle window is how long an effect must stay declared before the gate sends it, so a decision that flips back and forth never reaches the target. Short windows make a demo snappy, and longer ones absorb more flapping. See [Effects](../concepts/effects.md).

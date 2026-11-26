@@ -50,7 +50,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
 
 
 async def stories(demo: Demo, app: ModuleType, time_scale: float) -> None:
-    demo.say(f"helpdesk MCP server at {app.helpdesk.server}; read tools: {sorted(app.READS)}")
+    demo.say(f"helpdesk MCP server at {app.helpdesk.server}; observed read tools: {sorted(app.READS)}")
 
     demo.say("\n1. Order o-1 is 2 days late: a ticket opens and the customer hears once")
     DESK.lose_response.add("create_ticket")  # The helpdesk opens the ticket, then its answer is lost.

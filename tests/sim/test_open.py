@@ -1,5 +1,5 @@
 """Live cases and waiting with deadlines through the real engine and runtime:
-a body that returns without `ctx.end`, `ctx.until`, `ctx.signal` and tool
+a body that returns without `ctx.end`, `ctx.until`, `ctx.signal` and observation
 timeouts.
 
 The module's Simulation compresses time 1800-fold, so one hour takes two
@@ -14,7 +14,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Retry, SignalTimeoutError, ToolTimeoutError, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, ObservationTimeoutError, Retry, SignalTimeoutError, Workflow, action, observation, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -60,7 +60,7 @@ async def unmark(args: Mark, idempotency_key: str) -> None: ...
 async def mark(args: Mark, idempotency_key: str) -> None: ...
 
 
-@tool("open.lookup", retry=Retry(max_attempts=2, backoff=timedelta(hours=3)))
+@observation("open.lookup", retry=Retry(max_attempts=2, backoff=timedelta(hours=3)))
 async def lookup(q: str) -> str: ...
 
 
@@ -132,8 +132,8 @@ asker = Workflow("asker")
 @asker.run
 async def asker_body(ctx: Ctx, inp: dict) -> str:
     try:
-        return ctx.end(await ctx.tool(lookup, inp["q"], timeout=HOUR))
-    except ToolTimeoutError:
+        return ctx.end(await ctx.observe(lookup, inp["q"], timeout=HOUR))
+    except ObservationTimeoutError:
         return ctx.end("timed out")
 
 
@@ -143,7 +143,11 @@ WORKFLOWS = [chargeback, watcher, raiser, waiter, listener, asker]
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(
-        *WORKFLOWS, actions=[refund, unrefund, mark, unmark], tools=[lookup], views=[pays, flags], time_scale=1800
+        *WORKFLOWS,
+        actions=[refund, unrefund, mark, unmark],
+        observations=[lookup],
+        views=[pays, flags],
+        time_scale=1800,
     ) as s:
         s.action(refund).runs(lambda args, key: f"RF-{args.order}")
         yield s
@@ -229,6 +233,6 @@ def test_signal_timeout(sim: Simulation) -> None:
     assert silent.result(WAIT).output == "timed out"
 
 
-def test_tool_answered_before_its_timeout(sim: Simulation) -> None:
-    sim.tool(lookup).returns(lambda q: f"found {q}")
+def test_observation_answered_before_its_timeout(sim: Simulation) -> None:
+    sim.observation(lookup).returns(lambda q: f"found {q}")
     assert sim.start(asker, "t1", {"q": "x"}).result(WAIT).output == "found x"

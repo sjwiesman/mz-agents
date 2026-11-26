@@ -106,7 +106,7 @@ The grant is fire and forget: the body does not await it. A body that wants to r
 A cases view over every customer has rows that never leave, so its cases never end. That is the point of this recipe, and it has a cost to plan for:
 
 - **The case reads forever.** Every change to a field the body read runs the body again, for as long as the row exists. Read only the fields the decision needs, with `fields=`, so unrelated changes run nothing.
-- **Each run can call tools.** A tool answer is recorded and reused while its arguments are unchanged, and answers are shared across the stays of one row. A tool whose arguments change with the data is called again on every such change, for months. A budget on tool calls is a good idea for a long-lived case. Tools take no `budget=`, so bound the calls in the body: call a model only on the fields that matter, and round or bucket its inputs so small changes reuse the recorded answer.
+- **Each run can make observations.** An observation's answer is recorded and reused while its arguments are unchanged, and answers are shared across the stays of one row. An observation whose arguments change with the data is asked again on every such change, for months. A budget on observations is a good idea for a long-lived case. Observations take no `budget=`, so bound them in the body: call a model only on the fields that matter, and round or bucket its inputs so small changes reuse the recorded answer.
 - **Nothing is archived.** Maintenance archives cases that ended. A case that never ends keeps its state in the engine.
 
 When the work has a natural end, say so in the body with `return ctx.end(...)`, or choose a cases view whose rows leave. See [Decisions that must not be revised](stop-reacting.md).

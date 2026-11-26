@@ -1,4 +1,4 @@
-"""The code that runs your workflows, tools and actions when the runtime asks.
+"""The code that runs your workflows, observations and actions when the runtime asks.
 
 `handle_invoke` is a pure function of (workflow code, invocation): the same
 request always produces the same response. `run_tool` and `run_act` run user
@@ -199,14 +199,14 @@ def _invoke_response(
     )
 
 
-# How many tool bodies of one batch run at once, and the threads sync tool and
-# action bodies run on: the default executor's min(32, CPUs + 4) would cap them lower.
+# How many observation bodies of one batch run at once, and the threads sync
+# observation and action bodies run on: the default executor's min(32, CPUs + 4) would cap them lower.
 BODY_CONCURRENCY = 64
 _BODIES = ThreadPoolExecutor(max_workers=BODY_CONCURRENCY, thread_name_prefix="mz-agents-body")
 
 
 async def _call(fn: Any, *args: Any) -> Any:
-    """Runs a tool or action body. A sync body runs in a worker thread, in the
+    """Runs an observation or action body. A sync body runs in a worker thread, in the
     caller's context (the time scale is a context variable), so a blocking call
     in it cannot stall the endpoint's other requests."""
     if inspect.iscoroutinefunction(fn):
@@ -220,22 +220,22 @@ async def _call(fn: Any, *args: Any) -> Any:
 
 
 async def run_tool(endpoint: Endpoint, request: ToolRequest) -> Ok | ToolFailure:
-    tool = endpoint.tool(request.tool)
-    if tool is None or tool.version != request.version:
-        raise NotFound(f"unknown tool {request.tool}@{request.version}")
+    obs = endpoint.observation(request.tool)
+    if obs is None or obs.version != request.version:
+        raise NotFound(f"unknown observation {request.tool}@{request.version}")
     args = request.args if isinstance(request.args, list) else [request.args]
     # Bad arguments are permanent: the same request would fail the same way.
     try:
-        if len(args) != len(tool.param_types):
-            raise UsageError(f"{tool.name} takes {len(tool.param_types)} arguments, not {len(args)}")
-        decoded = [from_json(t, a) for t, a in zip(tool.param_types, args, strict=True)]
+        if len(args) != len(obs.param_types):
+            raise UsageError(f"{obs.name} takes {len(obs.param_types)} arguments, not {len(args)}")
+        decoded = [from_json(t, a) for t, a in zip(obs.param_types, args, strict=True)]
     except Exception as e:  # noqa: BLE001
         return ToolFailure(status="error", error_class="permanent", error=_error(e))
     try:
-        result = await _call(tool._fn, *decoded)
+        result = await _call(obs._fn, *decoded)
     except PermanentError as e:
         return ToolFailure(status="error", error_class="permanent", error=_error(e))
-    except Exception as e:  # noqa: BLE001 - tools are repeatable, so anything else is retryable
+    except Exception as e:  # noqa: BLE001 - observations are repeatable, so anything else is retryable
         return ToolFailure(status="error", error_class="retryable", error=_error(e))
     try:
         return Ok(status="ok", result=to_json(result, allow_sets=True))
@@ -349,8 +349,8 @@ async def _concurrently(
 
 
 async def tool_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
-    """Runs the tool calls concurrently. A tool not done by the deadline is
-    cancelled: tools are repeatable, and the runtime takes `deadline` as no
+    """Runs the observations concurrently. One not done by the deadline is
+    cancelled: observations are repeatable, and the runtime takes `deadline` as no
     answer and tries again. A sync body already running in a thread finishes
     there, and its answer is dropped."""
 

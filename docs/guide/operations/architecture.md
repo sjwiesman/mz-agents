@@ -22,7 +22,8 @@ This page describes the processes of a deployment, the tables and views the engi
                  POST /invoke │ POST /tool│          │ POST /act
                           ┌───▼───────────▼──────────▼───────────────┐
                           │ endpoints (stateless HTTP, one per code  │
-                          │ version): workflow, tool and action code │
+                          │ version): workflow, observation and      │
+                          │ action code                              │
                           └──────────────────────────────────────────┘
 ```
 
@@ -30,11 +31,11 @@ This page describes the processes of a deployment, the tables and views the engi
 
 **The runtime** is a Python process, started with `mz-agents run`. It is the only process besides clients that connects to Materialize. It subscribes to five views, reads a few others at a point in time, and inserts rows. It decides nothing that a view does not decide first. Run exactly one runtime per engine schema (see [one runtime at a time](setup.md#one-runtime-at-a-time)).
 
-**Endpoints** host your code behind HTTP, started with `mz-agents serve`. An endpoint holds no state between requests and never connects to Materialize. Each serves one code version of a set of workflows, with their tools and actions. One runtime can talk to many endpoints, for example the current version and a new one during a rollout.
+**Endpoints** host your code behind HTTP, started with `mz-agents serve`. An endpoint holds no state between requests and never connects to Materialize. Each serves one code version of a set of workflows, with their observations and actions. One runtime can talk to many endpoints, for example the current version and a new one during a rollout.
 
 **Clients** are your applications and operators. They talk to Materialize with SQL, usually through `mz_agents.client.Client` or the CLI. Every client write is one inserted row, which the runtime sees as soon as Materialize ingests it.
 
-**Models** are called from tools, so they run in the endpoint, with the endpoint's credentials. The runtime calls the tool through `POST /tool` and records each answer, so a body that runs again reads the recorded answer instead of calling the model again.
+**Models** are asked from observations, so they run in the endpoint, with the endpoint's credentials. The runtime runs the observation through `POST /tool` (the wire name for an observation) and records each answer, so a body that runs again reads the recorded answer instead of calling the model again.
 
 For development, `mz-agents dev` runs one endpoint and the runtime in one process. They still talk HTTP.
 
@@ -44,9 +45,9 @@ The runtime calls endpoints over HTTP. You do not call these routes yourself, bu
 
 | Route | Purpose |
 |---|---|
-| `GET /manifest` | Returns the endpoint's declarations: workflows, the relations they read, actions, tools, and its code version. |
+| `GET /manifest` | Returns the endpoint's declarations: workflows, the relations they read, actions, observations (`tools` on the wire), and its code version. |
 | `POST /invoke` | Runs one round of one case's body against a snapshot of values. |
-| `POST /tool` | Runs a tool body. |
+| `POST /tool` | Runs observation bodies. |
 | `POST /act` | Runs an action body: the request that changes an external system. |
 | `GET /healthz` | Answers liveness. Use it for health checks. |
 
@@ -75,7 +76,7 @@ The words in this table are defined in the [glossary](../concepts/glossary.md). 
 
 | Table | Holds |
 |---|---|
-| `requests`, `results` | Tool and approval requests by fingerprint, and their answers, with `expires_at` for answers that expire. |
+| `requests`, `results` | Observation and approval requests by fingerprint, and their answers, with `expires_at` for answers that expire. |
 | `approval_responses` | Reviewers' answers. |
 | `pauses` | Active pauses at the gate, from `Client.pause`. |
 | `rollout` | Which code version each workflow runs, with an optional canary. |
@@ -141,7 +142,7 @@ The views are organized in layers. Each layer reads only the layers before it. Y
 | `notices` **ops** | Commits a live run declares again with other args than the ones sent. |
 | `stuck_effects` **ops** | Effects `admitted` or `attempting` for more than five minutes. |
 | `stuck_compensations` **ops** | Undos that ended `failed` or `unknown`. |
-| `open_calls`, `approvals` **ops** | Tool calls and approvals a live run waits for. |
+| `open_calls`, `approvals` **ops** | Observations and approvals a live run waits for. |
 | `stale_runs`, `retired_runs` | Runs maintenance may delete, and runs of ended cases whose reads it may delete. |
 
 ## The runtime loops
@@ -151,7 +152,7 @@ The runtime runs five subscription loops, an effect sweep and a maintenance time
 | Loop | Watches | Does |
 |---|---|---|
 | Invoker | `due` | Runs a due case's body on its endpoint and records the run. |
-| Caller | `open_calls` | Answers a tool call and records the result. |
+| Caller | `open_calls` | Answers an observation and records the result. |
 | Gate | `eligible` | Admits and sends an effect and records outbox rows. |
 | Sealer | `sealing` | Rechecks a run and writes the seal of its case, step or iteration. |
 | Stays | `stay_changes` | Writes each row's arrival, departure or return into `stays`. |
@@ -161,7 +162,7 @@ The runtime runs five subscription loops, an effect sweep and a maintenance time
 
 **Watching.** Each loop holds a `SUBSCRIBE` on its view and keeps the view's rows in memory. A work queue hands each row to a handler, at most one in flight per row key, with bounded concurrency per loop (`RuntimeConfig.invoke_concurrency`, `call_concurrency`, `effect_concurrency`, `seal_concurrency`) and backoff on failure. Requests to an endpoint's `/invoke` and `/tool` are coalesced into batches; see [batching](setup.md#batching). Every handler takes its decision from a fresh read of its own, so a stale row in memory never causes a wrong write.
 
-**Invoking.** For a due case, the Invoker opens a read transaction and fixes a logical time `read_at`. It sends the body a snapshot of the keys it expects the body to read. If the body touches a key not in the snapshot, the endpoint answers `needs`, and the Invoker reads the missing keys at the same `read_at` and invokes again. When the body returns, waits or fails, the Invoker records the run, its reads and its declarations in one write transaction. If the run waits only on tool calls it asked for the first time, the Invoker answers them at once and runs the case again, up to `RuntimeConfig.eager_calls` calls and `eager_time` per invocation.
+**Invoking.** For a due case, the Invoker opens a read transaction and fixes a logical time `read_at`. It sends the body a snapshot of the keys it expects the body to read. If the body touches a key not in the snapshot, the endpoint answers `needs`, and the Invoker reads the missing keys at the same `read_at` and invokes again. When the body returns, waits or fails, the Invoker records the run, its reads and its declarations in one write transaction. If the run waits only on observations it asked for the first time, the Invoker answers them at once and runs the case again, up to `RuntimeConfig.eager_calls` calls and `eager_time` per invocation.
 
 **The gate** has one handler per action and business key. It reserves the key with an `admitted` row and rechecks in one read: whether the effect is admissible, who holds its key, the effect it updates, the ended effects of its key, and whether a valid run commits it. If the recheck passes it records the commitment, then writes `attempting` with what it read, or `released` if it does not. Then it calls `POST /act` and writes the answer: `confirmed`, `failed` or `unknown`, or nothing for a lost response. An `attempting` effect that this process is not already sending is *uncertain*: a request may have reached the target. It is sent again if its [idempotency window](../concepts/effects.md) is still open, and marked `unknown` if the window has closed.
 

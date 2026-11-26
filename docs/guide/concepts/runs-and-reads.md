@@ -19,7 +19,7 @@ A case of a view is one **stay** of its row. It starts when the row enters the v
 - A row that leaves and comes back within the workflow's `grace=` resumes the same case, and nothing is undone.
 - A row that comes back later starts a new case, with no memory of the last one: no approvals, sealed steps or timers. Its case ID is `key~1`, then `key~2`, and so on. The first stay's case ID is the row key itself.
 
-In a body, `ctx.key` is the row key, `ctx.stay` is the stay number (0 for the first), and `ctx.case_id` is the case ID. `client.stays(wf, key)` lists the case IDs of a row's stays. Tool answers are shared by every stay of a row, so a new stay that sends the same prompt reuses the answer. Approvals belong to one stay.
+In a body, `ctx.key` is the row key, `ctx.stay` is the stay number (0 for the first), and `ctx.case_id` is the case ID. `client.stays(wf, key)` lists the case IDs of a row's stays. Observation answers are shared by every stay of a row, so a new stay that sends the same prompt reuses the answer. Approvals belong to one stay.
 
 A case that does not come from a parent is a **root**. The engine also starts some cases itself, such as the undo case that reverses an orphaned refund. See [Undo](undo.md).
 
@@ -50,7 +50,7 @@ A **key** names one value the body can read. A **read** is the body looking up o
 |---|---|---|
 | a row field | `ctx.read`, `ctx.get` | the source row changes. Each field is its own key, so a change to a field you did not read re-runs nothing |
 | the case input | the body's parameter | never, while the case exists |
-| a tool, including a model behind one | `ctx.tool` | never, unless `expire_after=` lets the answer expire and the new answer differs. Other arguments are a different key |
+| an observation, including a model behind one | `ctx.observe` | never, unless `expire_after=` lets the answer expire and the new answer differs. Other arguments are a different key |
 | a person | `ctx.approval` | when the reviewer answers |
 | a timer | `ctx.sleep`, `timeout=` | once, at its deadline |
 | its own effect | `await ctx.maintain`, `await ctx.commit` | when the effect reaches a final state, and once more if it is undone |
@@ -58,7 +58,7 @@ A **key** names one value the body can read. A **read** is the body looking up o
 | a sealed step or choice | `ctx.step`, `ctx.first` | once, when it is sealed |
 | events | `ctx.signal`, `ctx.events` | on each `send` |
 
-A key that has no value yet reads as **absent**. Absence is a value like any other. A tool answer that has not arrived is an absent key, and so is a timer that has not fired.
+A key that has no value yet reads as **absent**. Absence is a value like any other. An observation's answer that has not arrived is an absent key, and so is a timer that has not fired.
 
 ### What awaiting does
 
@@ -72,16 +72,18 @@ When the body awaits something, the SDK looks its key up in the snapshot:
 
 ```python
 category, tracking = await ctx.all(
-    ctx.tool(classify, classify_prompt(ticket)),
-    ctx.tool(track, order.tracking_no),
+    ctx.observe(classify, classify_prompt(ticket)),
+    ctx.observe(track, order.tracking_no),
 )
 ```
 
-### Tool answers are recorded once
+### Observations are recorded once
 
-A tool call's key is a fingerprint of the tool, its version, its arguments and the case. The first run that asks records a request. The runtime calls the tool once and records the answer under that key. Every later run reads the answer back. A model is called through a tool, so **a prompt is a memo key**: put in it only what the answer should depend on. A prompt that includes the current time or a counter is a new key on every run, and calls the model every run. Bump the tool's `version` when the model behind it changes, so the recorded answers are asked again.
+An observation is a read from outside the database: an API, a search index, a model. It changes nothing (changes are [effects](effects.md)), and unlike a row of a view it is not live: its answer is a fact the case observed once, recorded and reused until it expires.
 
-With `expire_after=timedelta(minutes=10)`, a recorded answer expires and the tool is called again while a run still reads it. A new answer equal to the old one re-runs nothing.
+An observation's key is a fingerprint of the observation, its version, its arguments and the case. The first run that asks records a request. The runtime runs the observation's body once and records the answer under that key. Every later run reads the answer back. A model is asked through an observation, so **a prompt is a memo key**: put in it only what the answer should depend on. A prompt that includes the current time or a counter is a new key on every run, and calls the model every run. Bump the observation's `version` when the model behind it changes, so the recorded answers are asked again.
+
+With `expire_after=timedelta(minutes=10)`, a recorded answer expires and the observation is made again while a run still reads it. A new answer equal to the old one re-runs nothing.
 
 An approval's key hashes the **material** fields of what the reviewer sees, named by `material=`. A re-run that rewords the request keeps the answer already given. A re-run that changes the amount opens a new request.
 
@@ -98,7 +100,7 @@ To **declare** is to state, during a run, something the case wants. Nothing happ
 | a **maintained effect** | `ctx.maintain(action, args)` | sends it through the [gate](effects.md), and undoes it when an accepted run stops declaring it |
 | a **committed effect** | `ctx.commit(action, args)` | sends it through the gate once. Once sent, it stays |
 | a **child** | `ctx.child(workflow, key, input)` | makes the child case exist. See [Parents and children](parents-and-children.md) |
-| a **request** | `ctx.tool`, `ctx.approval` | asks the tool or person, once |
+| a **request** | `ctx.observe`, `ctx.approval` | asks the outside service or person, once |
 
 A declaration from an earlier run is not withdrawn just because a later run omits it. What an omission means is the subject of [Ownership](ownership.md).
 

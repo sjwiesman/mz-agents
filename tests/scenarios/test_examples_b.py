@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectFailedError, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, EffectFailedError, Workflow, action, observation, view
 from tests.scenarios.conftest import simulate
 
 DAY = timedelta(days=1)
@@ -46,11 +46,11 @@ applicants = view("onboard.applicants", key="id", row=Applicant)
 sanctions = view("onboard.sanctions", key="name", row=Sanction)
 
 
-@tool("onboard.credit")
+@observation("onboard.credit")
 async def credit_report(name: str) -> int: ...
 
 
-@tool("onboard.assess")
+@observation("onboard.assess")
 async def assess(name: str, credit: int) -> str: ...
 
 
@@ -75,11 +75,11 @@ onboarding = Workflow("onboard.merchant", cases=applicants, children=[setup])
 
 @onboarding.step
 async def vet(ctx: Ctx, name: str) -> bool:
-    credit = await ctx.tool(credit_report, name)
+    credit = await ctx.observe(credit_report, name)
     listed = ctx.read(sanctions, name)
     if listed is not None and listed.listed:
         return False
-    verdict = await ctx.tool(assess, name, credit)
+    verdict = await ctx.observe(assess, name, credit)
     decision = await ctx.approval("onboard", show={"name": name, "verdict": verdict})
     return decision.outcome == "approved"
 
@@ -363,10 +363,10 @@ VIEWS = [applicants, sanctions, recalled, destroyed, failing_checks, over_thresh
 
 @pytest.fixture(scope="module")
 def sim(engine: str) -> Iterator[Any]:
-    tools = [credit_report, assess]
-    with simulate(engine, *WORKFLOWS, actions=ACTIONS, tools=tools, views=VIEWS, time_scale=86400) as s:
-        s.tool(credit_report).returns(720)
-        s.tool(assess).returns("low risk")
+    observations = [credit_report, assess]
+    with simulate(engine, *WORKFLOWS, actions=ACTIONS, observations=observations, views=VIEWS, time_scale=86400) as s:
+        s.observation(credit_report).returns(720)
+        s.observation(assess).returns("low risk")
         yield s
 
 

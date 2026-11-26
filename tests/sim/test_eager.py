@@ -1,4 +1,4 @@
-"""Tool calls answered inside the invoke loop: a run that waits only
+"""Observations answered inside the invoke loop: a run that waits only
 on calls it made for the first time has them answered inline and runs again at
 once. What is recorded matches what the `open_calls` loop records, failures
 and timeouts follow the same rules, and a crash mid-call recovers through the
@@ -18,7 +18,7 @@ import pytest
 from mz_agents.runtime import caller as caller_module
 from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.invoker import Invoker
-from mz_agents.sdk import Ctx, PermanentError, Retry, RetryableError, ToolError, Workflow, tool
+from mz_agents.sdk import Ctx, ObservationError, PermanentError, Retry, RetryableError, Workflow, observation
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -26,12 +26,12 @@ pytestmark = pytest.mark.usefixtures("mz")
 WAIT = timedelta(seconds=60)
 
 
-@tool("eager.lookup", version="1", retry=Retry(max_attempts=2, backoff=timedelta(seconds=1)))
+@observation("eager.lookup", version="1", retry=Retry(max_attempts=2, backoff=timedelta(seconds=1)))
 async def lookup(q: str) -> str:
     return q
 
 
-@tool("eager.say", version="1")
+@observation("eager.say", version="1")
 async def say(text: str) -> str:
     return text
 
@@ -41,12 +41,12 @@ chain = Workflow("eager_chain")
 
 @chain.run
 async def run_chain(ctx: Ctx, inp: dict) -> dict:
-    found = await ctx.tool(lookup, inp["q"])
+    found = await ctx.observe(lookup, inp["q"])
     try:
-        again = await ctx.tool(lookup, f"{found}!")
-    except ToolError as e:
+        again = await ctx.observe(lookup, f"{found}!")
+    except ObservationError as e:
         again = f"failed: {e}"
-    reply = await ctx.tool(say, f"say {again}")
+    reply = await ctx.observe(say, f"say {again}")
     return ctx.end({"found": found, "again": again, "reply": reply})
 
 
@@ -60,20 +60,20 @@ def answer(q: str) -> str:
 
 
 def scripted(sim: Simulation) -> Simulation:
-    sim.tool(lookup).returns(answer)
-    sim.tool(say).returns("said")
+    sim.observation(lookup).returns(answer)
+    sim.observation(say).returns("said")
     return sim
 
 
 @pytest.fixture(scope="module")
 def eager() -> Iterator[Simulation]:
-    with Simulation(chain, tools=[lookup, say], time_scale=60) as s:
+    with Simulation(chain, observations=[lookup, say], time_scale=60) as s:
         yield scripted(s)
 
 
 @pytest.fixture(scope="module")
 def plain() -> Iterator[Simulation]:
-    with Simulation(chain, tools=[lookup, say], time_scale=60, eager_calls=0) as s:
+    with Simulation(chain, observations=[lookup, say], time_scale=60, eager_calls=0) as s:
         yield scripted(s)
 
 
@@ -112,7 +112,7 @@ def ledger(sim: Simulation, case_id: str) -> tuple[list[tuple], list[tuple]]:
 def test_inline_calls_are_recorded_as_open_calls_records_them(
     eager: Simulation, plain: Simulation, answered: list[str]
 ) -> None:
-    """All three tool calls of a case are answered inline, and
+    """All three observations of a case are answered inline, and
     the requests, results and output match a runtime that answers every call
     through `open_calls`."""
     for sim in (eager, plain):
@@ -127,13 +127,13 @@ def test_inline_calls_are_recorded_as_open_calls_records_them(
     assert len(results) == 3
     inline = [name for name in answered if name.startswith("inline:")]
     assert sorted(inline) == sorted(f"inline:{fp}" for fp, _, _ in requests)
-    assert [c for (c,) in eager.tool(lookup).calls()].count("same") == 1
+    assert [c for (c,) in eager.observation(lookup).calls()].count("same") == 1
 
 
 def test_a_failed_inline_call_is_an_error_result(eager: Simulation, plain: Simulation) -> None:
-    """A tool that fails permanently is answered at once with an error that
+    """An observation that fails permanently is answered at once with an error that
     expires after `error_retry`. One that fails transiently is retried per its
-    Retry policy first. Either way the body sees ToolError, and the requests
+    Retry policy first. Either way the body sees ObservationError, and the requests
     and results match a runtime that answers through `open_calls`."""
     for q in ("permanent", "retryable"):
         for sim in (eager, plain):
@@ -143,13 +143,13 @@ def test_a_failed_inline_call_is_an_error_result(eager: Simulation, plain: Simul
         _, results = ledger(eager, q)
         failed = [(error, expires) for _, _, error, expires in results if error is not None]
         assert len(failed) == 1 and failed[0][1] == 5 * 60_000 // 60  # error_retry, at the 60-fold time scale
-    attempts = [c for (c,) in eager.tool(lookup).calls()]
+    attempts = [c for (c,) in eager.observation(lookup).calls()]
     assert attempts.count("<permanent>!") == 1
     assert attempts.count("<retryable>!") == 2  # max_attempts
 
 
 def test_a_timed_out_inline_call_is_retried(eager: Simulation, answered: list[str]) -> None:
-    """A tool request that times out is retried per the tool's Retry policy,
+    """An observation request that times out is retried per its Retry policy,
     inline as through `open_calls`, and its answer is recorded once."""
     eager.fail_requests("/tool", timeout=True)
     assert eager.start(chain, "slow", {"q": "slow"}).result(WAIT).output == {
@@ -157,7 +157,7 @@ def test_a_timed_out_inline_call_is_retried(eager: Simulation, answered: list[st
         "again": "<<slow>!>",
         "reply": "said",
     }
-    assert [c for (c,) in eager.tool(lookup).calls()].count("slow") == 1  # The timed-out attempt never arrived.
+    assert [c for (c,) in eager.observation(lookup).calls()].count("slow") == 1  # The timed-out attempt never arrived.
     _, results = ledger(eager, "slow")
     assert len(results) == 3 and all(error is None for _, _, error, _ in results)
     assert all(name.startswith("inline:") for name in answered)
@@ -188,7 +188,7 @@ def test_a_crash_mid_inline_call_recovers_through_open_calls(
     eager.restart()
     assert eager.result(chain, "crash") is None
     assert handle.result(WAIT).output == {"found": "<crash>", "again": "<<crash>!>", "reply": "said"}
-    assert [c for (c,) in eager.tool(lookup).calls()].count("crash") == 2  # Made again: its answer was lost.
+    assert [c for (c,) in eager.observation(lookup).calls()].count("crash") == 2  # Made again: its answer was lost.
     requests, results = ledger(eager, "crash")
     assert len(requests) == 3 and len(results) == 3
     assert stuck[0] in [fp for fp, _, _ in requests]
@@ -213,7 +213,7 @@ def test_a_call_listed_before_its_run_commits_returns_is_answered_once(
         "again": "<<late-ack>!>",
         "reply": "said",
     }
-    assert [c for (c,) in eager.tool(lookup).calls()].count("late-ack") == 1
-    assert [c for (c,) in eager.tool(lookup).calls()].count("<late-ack>!") == 1
+    assert [c for (c,) in eager.observation(lookup).calls()].count("late-ack") == 1
+    assert [c for (c,) in eager.observation(lookup).calls()].count("<late-ack>!") == 1
     requests, results = ledger(eager, "late-ack")
     assert len(requests) == 3 and len(results) == 3

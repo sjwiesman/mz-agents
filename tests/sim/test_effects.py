@@ -29,7 +29,7 @@ from mz_agents.sdk import (
     RetryableError,
     Workflow,
     action,
-    tool,
+    observation,
     view,
 )
 from mz_agents.testing import Simulation
@@ -106,7 +106,7 @@ def slow(args: Args, idempotency_key: str) -> None: ...
 def debit(args: Args, idempotency_key: str) -> None: ...
 
 
-@tool("t.lookup", retry=Retry(max_attempts=2))
+@observation("t.lookup", retry=Retry(max_attempts=2))
 def lookup(key: str) -> str: ...
 
 
@@ -146,8 +146,8 @@ SEEN: list[Decimal] = []
 
 @wf.run
 async def go(ctx: Ctx, job: Job) -> object:
-    if job.mode == "tool":
-        return await ctx.tool(lookup, ctx.key)
+    if job.mode == "observe":
+        return await ctx.observe(lookup, ctx.key)
     if job.mode == "slow":
         ctx.read(noise, "n")  # A premise the effect does not depend on.
     if job.mode == "debit":
@@ -183,12 +183,12 @@ def scripted(args: Args, idempotency_key: str) -> None:
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(
-        wf, reships, actions=[*ACTIONS.values(), reship], tools=[lookup], views=[health, noise, ledger]
+        wf, reships, actions=[*ACTIONS.values(), reship], observations=[lookup], views=[health, noise, ledger]
     ) as sim:
         for a in (idem, once, window):
             sim.action(a).runs(scripted)
         sim.action(reship).runs(lambda args, key: "TRK-1")
-        sim.tool(lookup).returns(lambda key: f"answer for {key}")
+        sim.observation(lookup).returns(lambda key: f"answer for {key}")
         yield sim
 
 
@@ -268,7 +268,7 @@ def test_result_survives_lost_act_response(sim: Simulation) -> None:
     assert len([a for a in sim.action(reship).calls() if a.order_id == "c2"]) == 2
 
 
-@pytest.mark.parametrize("path, mode", [("/invoke", "tool"), ("/tool", "tool"), ("/act", "idem")])
+@pytest.mark.parametrize("path, mode", [("/invoke", "observe"), ("/tool", "observe"), ("/act", "idem")])
 def test_endpoint_refusals_park_until_restart(sim: Simulation, path: str, mode: str) -> None:
     """A 4xx records nothing and is not retried until the runtime restarts."""
     case = f"refused-{path.strip('/')}"
@@ -337,34 +337,34 @@ def test_sweep_recovers_stuck_effects_without_a_restart(sim: Simulation) -> None
     assert calls(sim, once, "swept-once") == []
 
 
-def test_tool_transport_faults_are_retried(sim: Simulation) -> None:
+def test_observation_transport_faults_are_retried(sim: Simulation) -> None:
     sim.fail_requests("/tool", status=503)
     sim.fail_requests("/invoke", status=503)
-    start(sim, "tool-503", "tool")
+    start(sim, "observe-503", "observe")
     sim.settle()
-    assert output(sim, "tool-503") == "answer for tool-503"
+    assert output(sim, "observe-503") == "answer for observe-503"
 
 
-def test_tool_error_retries_after_expiry(sim: Simulation) -> None:
-    """A tool's error result expires after error_retry. The call opens again, and
+def test_observation_error_retries_after_expiry(sim: Simulation) -> None:
+    """An observation's error result expires after error_retry. The call opens again, and
     the body re-runs on the new answer."""
-    down = {"tool-expiry"}
+    down = {"observe-expiry"}
 
     def answer(key: str) -> str:
         if key in down:
             raise PermanentError("down")
         return f"answer for {key}"
 
-    sim.tool(lookup).returns(answer)
+    sim.observation(lookup).returns(answer)
     try:
-        start(sim, "tool-expiry", "tool")
+        start(sim, "observe-expiry", "observe")
         sim.settle()
-        assert sim.result(wf, "tool-expiry").status == "failed"
+        assert sim.result(wf, "observe-expiry").status == "failed"
         down.clear()
         sim.advance(timedelta(minutes=6))
-        assert output(sim, "tool-expiry") == "answer for tool-expiry"
+        assert output(sim, "observe-expiry") == "answer for observe-expiry"
     finally:
-        sim.tool(lookup).returns(lambda key: f"answer for {key}")
+        sim.observation(lookup).returns(lambda key: f"answer for {key}")
 
 
 def test_rate_and_value_budgets(sim: Simulation) -> None:

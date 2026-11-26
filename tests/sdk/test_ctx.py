@@ -57,7 +57,7 @@ from mz_agents.sdk import (
     UsageError,
     Workflow,
     action,
-    tool,
+    observation,
     view,
 )
 from mz_agents.sdk._scopes import step_scope
@@ -97,17 +97,17 @@ class Ref(BaseModel):
 async def done(args: Args, idempotency_key: str) -> Ref: ...
 
 
-@tool("t.look", version="3")
+@observation("t.look", version="3")
 async def look(q: str) -> int:
     return len(q)
 
 
-@tool("t.ask", version="1")
+@observation("t.ask", version="1")
 async def ask(prompt: str) -> Any: ...
 
 
 def asked(prompt: str) -> ToolCallRequest:
-    """The request `ctx.tool(ask, prompt)` makes."""
+    """The request `ctx.observe(ask, prompt)` makes."""
     return ToolCallRequest(kind="tool", tool="t.ask", version="1", args=[prompt])
 
 
@@ -123,7 +123,7 @@ def build(root: Any) -> Endpoint:
     async def only(ctx: Ctx, inp: Any) -> Any:
         return inp
 
-    return Endpoint([wf, kid], actions=[do, done], tools=[look, ask], views=[THINGS, FLAGS], code_version=CODE)
+    return Endpoint([wf, kid], actions=[do, done], observations=[look, ask], views=[THINGS, FLAGS], code_version=CODE)
 
 
 def invoke(
@@ -169,7 +169,7 @@ def keys(res: InvokeResponse) -> list[str]:
 
 def test_all_batches_unknown_keys_into_one_needs() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.all(ctx.tool(ask, "a"), ctx.tool(ask, "b"), None)
+        return await ctx.all(ctx.observe(ask, "a"), ctx.observe(ask, "b"), None)
 
     ep = build(root)
     res = invoke(ep)
@@ -182,7 +182,7 @@ def test_all_batches_unknown_keys_into_one_needs() -> None:
 
 def test_answered_calls_return_and_are_not_reemitted() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        a, b = await ctx.all(ctx.tool(ask, "a"), ctx.tool(ask, "b"))
+        a, b = await ctx.all(ctx.observe(ask, "a"), ctx.observe(ask, "b"))
         return [a, b]
 
     ep = build(root)
@@ -194,7 +194,7 @@ def test_answered_calls_return_and_are_not_reemitted() -> None:
 def test_except_exception_cannot_swallow_suspension() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         try:
-            return await ctx.tool(ask, "a")
+            return await ctx.observe(ask, "a")
         except Exception:  # noqa: BLE001 - the point of the test
             return "swallowed"
 
@@ -383,7 +383,7 @@ def test_suspended_on_names_what_the_body_waits_for() -> None:
 
     async def gathered(ctx: Ctx, inp: Any) -> Any:
         ctx.read(THINGS, "k1")
-        return await ctx.all(ctx.tool(look, "a"), ctx.approval("ok", show={"n": 1}, timeout=timedelta(hours=1)))
+        return await ctx.all(ctx.observe(look, "a"), ctx.approval("ok", show={"n": 1}, timeout=timedelta(hours=1)))
 
     ep = build(gathered)
     absent: list[str] = []
@@ -578,9 +578,9 @@ def test_undeclared_child_fails() -> None:
     assert invoke(ep).error.type == "UsageError"
 
 
-def test_tool_call_request() -> None:
+def test_observation_request() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.tool(look, "abc", expire_after=timedelta(minutes=10))
+        return await ctx.observe(look, "abc", expire_after=timedelta(minutes=10))
 
     ep = build(root)
     missing = invoke(ep).missing
@@ -588,16 +588,16 @@ def test_tool_call_request() -> None:
     call = res.calls[0].request
     assert (call.tool, call.version, call.args, call.expire_after_ms) == ("t.look", "3", ["abc"], 600_000)
     assert invoke(ep, values={missing[0]: {"result": 3, "error": None}}).output == 3
-    assert invoke(ep, values={missing[0]: {"result": None, "error": "down"}}).error.type == "ToolError"
+    assert invoke(ep, values={missing[0]: {"result": None, "error": "down"}}).error.type == "ObservationError"
 
 
 def test_sets_fail_the_run() -> None:
     """Sets serialize in hash order, which differs between processes, so an
     identity built from one would change on restart (review issue 1)."""
 
-    def tool_arg() -> Any:
+    def observation_arg() -> Any:
         async def root(ctx: Ctx, inp: Any) -> Any:
-            return await ctx.tool(look, {"a", "b"})
+            return await ctx.observe(look, {"a", "b"})
 
         return root
 
@@ -607,7 +607,7 @@ def test_sets_fail_the_run() -> None:
 
         return root
 
-    for make in (tool_arg, output):
+    for make in (observation_arg, output):
         res = invoke(build(make()))
         assert res.status == "failed" and res.error.type == "UsageError" and "sets are not allowed" in res.error.message
 
@@ -785,7 +785,7 @@ def test_a_pending_that_is_never_awaited_fails_the_run() -> None:
 
 def test_items_awaited_through_all_count_as_awaited() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        a, b = ctx.tool(ask, "a"), ctx.tool(ask, "b")
+        a, b = ctx.observe(ask, "a"), ctx.observe(ask, "b")
         return list(await ctx.all(a, b))
 
     fa = call_fingerprint("w", "c1", asked("a"))
@@ -888,20 +888,20 @@ def test_keyed_step_with_new_args_raises() -> None:
 
 
 def test_calls_and_approvals_in_a_step_are_its_own() -> None:
-    """A step's tool calls and approvals carry its scope in their identity, so
+    """A step's observations and approvals carry its scope in their identity, so
     two steps asking the same thing do not share an answer."""
     wf = Workflow("w")
 
     @wf.step
     async def check(ctx: Ctx, n: int) -> str:
         await ctx.approval("ok", show={"n": 0})
-        return await ctx.tool(ask, "same")
+        return await ctx.observe(ask, "same")
 
     @wf.run
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.all(ctx.step(check, 1), ctx.step(check, 2))
 
-    ep = Endpoint([wf], tools=[ask], code_version=CODE)
+    ep = Endpoint([wf], observations=[ask], code_version=CODE)
     scopes = [step_scope(check, (n,)) for n in (1, 2)]
     approvals = [approval_fingerprint("w", "c1", "ok", {"n": 0}, s) for s in scopes]
     res = invoke(ep, absent=[*(sealed_key("w", "c1", s) for s in scopes), *(result_key(fp) for fp in approvals)])
@@ -1304,9 +1304,9 @@ def test_signal_returns_the_first_payload_or_times_out() -> None:
     assert invoke(build(untimed), values={k: [3]}).output == 3
 
 
-def test_tool_timeout_races_its_answer() -> None:
+def test_observation_timeout_races_its_answer() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.tool(look, "abc", timeout=timedelta(minutes=5))
+        return await ctx.observe(look, "abc", timeout=timedelta(minutes=5))
 
     ep = build(root)
     req = ToolCallRequest(kind="tool", tool="t.look", version="3", args=["abc"])
@@ -1316,7 +1316,7 @@ def test_tool_timeout_races_its_answer() -> None:
     assert pending.status == "pending" and [c.fingerprint for c in pending.calls] == [fp]
     assert pending.reads[-1].ref == result_key(fp)
     assert invoke(ep, values={race: {"result": 3, "error": None}}).output == 3
-    assert invoke(ep, values={race: {"timed_out": True}}).error.type == "ToolTimeoutError"
+    assert invoke(ep, values={race: {"timed_out": True}}).error.type == "ObservationTimeoutError"
 
 
 def test_iteration_waiting_outside_the_loop_records_what_it_read() -> None:
@@ -1543,11 +1543,11 @@ def test_step_identity_ignores_defaults() -> None:
 
 def test_all_learns_unknown_keys_before_waiting_or_reporting_errors() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.all(ctx.tool(ask, "fails"), ctx.tool(ask, "waits"), ctx.tool(ask, "unknown"))
+        return await ctx.all(ctx.observe(ask, "fails"), ctx.observe(ask, "waits"), ctx.observe(ask, "unknown"))
 
     ep = build(root)
     failed, waiting, unknown = invoke(ep).missing
-    values = {failed: {"error": "tool failed", "result": None}}
+    values = {failed: {"error": "observation failed", "result": None}}
     res = invoke(ep, values=values, absent=[waiting])
     assert res.status == "needs" and res.missing == [unknown]
 
@@ -1557,13 +1557,13 @@ def test_all_learns_unknown_keys_before_waiting_or_reporting_errors() -> None:
 
     values.update({waiting: {"result": "ready"}, unknown: {"result": "ready"}})
     res = invoke(ep, values=values)
-    assert res.status == "failed" and res.error.type == "ToolError"
+    assert res.status == "failed" and res.error.type == "ObservationError"
     assert res.calls == []
 
 
 def test_first_learns_an_earlier_unknown_wait_before_accepting_a_later_answer() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return await ctx.first(ctx.tool(ask, "earlier"), ctx.tool(ask, "later"), name="pick")
+        return await ctx.first(ctx.observe(ask, "earlier"), ctx.observe(ask, "later"), name="pick")
 
     ep = build(root)
     seal = sealed_key("w", "c1", "first:pick")

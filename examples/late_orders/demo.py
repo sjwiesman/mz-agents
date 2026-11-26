@@ -116,7 +116,7 @@ async def damaged(demo: Demo) -> None:
     assert "release WH-SLC" in app.LOG and "cancel WH-SLC" in app.LOG
     assert "edit_note" in app.LOG and "remove_note" not in app.LOG
     assert len(emails("o-1")) == 1
-    demo.say("   a new delay is a new investigation, with its own tool calls; the old one stays sealed.")
+    demo.say("   a new delay is a new investigation, with its own observations; the old one stays sealed.")
     demo.say("   Nothing is stuck in the storm any more, so the model ships from the nearest warehouse:")
     demo.say("   released the WH-SLC unit, cancelled its booking, reserved and booked WH-DEN ground-1day")
     demo.say(f"   the note was edited in place: {app.NOTES['o-1']!r}; the email was not sent again")

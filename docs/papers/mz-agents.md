@@ -2,7 +2,7 @@
 
 ## Abstract
 
-Long-running business processes, including those that call language models for a decision, share a shape. They read data that keeps changing, wait for people, timers and external services, and perform side effects that cannot be rolled back. Replay-based durable-execution systems make such processes survive failures by replaying an event history. Replay puts an ordering rule on application code and makes reacting to changed inputs a separate mechanism. This paper presents mz-agents, a workflow engine with a different foundation. A workflow is one body. A run of the body is a transaction: it executes the body from its first line against one snapshot, the engine records every key the run read with the value seen, and the run declares what the case wants: questions for models, tools and people, child cases and external effects. Validation follows optimistic concurrency control with one change: it never stops. When a recorded read stops matching the key's current value, the body is executed again. Answers already recorded are read back by key, so a re-execution repeats no model call and asks no reviewer twice.
+Long-running business processes, including those that call language models for a decision, share a shape. They read data that keeps changing, wait for people, timers and external services, and perform side effects that cannot be rolled back. Replay-based durable-execution systems make such processes survive failures by replaying an event history. Replay puts an ordering rule on application code and makes reacting to changed inputs a separate mechanism. This paper presents mz-agents, a workflow engine with a different foundation. A workflow is one body. A run of the body is a transaction: it executes the body from its first line against one snapshot, the engine records every key the run read with the value seen, and the run declares what the case wants: questions for outside services (models among them) and people, child cases and external effects. Validation follows optimistic concurrency control with one change: it never stops. When a recorded read stops matching the key's current value, the body is executed again. Answers already recorded are read back by key, so a re-execution repeats no model call and asks no reviewer twice.
 
 Three mechanisms bound what re-execution may change. An *acceptance* is a stored row, written after a second check finds a run still valid. The acceptance of a run fixes what its case owns, the acceptance of a run that asked to end its case finishes the case for good, and the acceptance of a step, a loop iteration or a choice fixes that part's result. An *ownership* rule decides what an omission means: only an accepted run withdraws what it omits, and every other run leaves earlier declarations held, neither admitted nor undone. A *gate* admits each external effect once per business key, and a confirmed effect that no case owns is undone by the undo its author declared, after every case that asked for it has decided. The engine is a set of SQL views over insert-only tables, maintained incrementally by Materialize. The runtime makes no validity, ownership or admission decision. It reads the views and moves rows between the database and stateless HTTP endpoints that host user code. The system is a proof of concept: one runtime process at a time, with no failover. We state the execution model as eight rules, state the guarantees with their assumptions, and describe how one TLA+ specification, checked by TLC at small bounds, and Lean proofs of the static rules support them.
 
@@ -16,7 +16,7 @@ A support workflow handles order exceptions. A ticket arrives. The workflow clas
 
 Replay-based durable-execution systems such as Temporal [6] and Azure Durable Functions [7, 8] satisfy the first requirement by recording a history of commands and results and replaying code against it after a failure. The code must then issue the same commands in the same order given the same history prefix. That ordering rule is why a change to workflow code under running executions needs a patching API or a pin of each execution to the code it started on, and why reacting to the world after a step completed is a separate mechanism (signals, queries, updates).
 
-mz-agents rests on a different mechanism. A run of a workflow body is a transaction. The body is an ordinary function, and every run executes it from its first line. Everything the body obtains from outside, a row, a model answer, a tool result, a person's approval, a timer, the outcome of its own effect, is a read of a named key. A key that has no value yet is read as absent, and the run stops there. The engine records every key the run read with the value seen, and records what the run declared: the questions it wants answered, the child cases it wants to exist, and the external writes it wants made. The engine then validates the recorded read set the way optimistic concurrency control [1] does, with one change: validation never stops. When a recorded read stops matching the key's current value, because a row changed or an awaited answer arrived, the body is executed again from the top. Answers already recorded are read back by key, so a re-execution repeats no model call and asks no reviewer twice.
+mz-agents rests on a different mechanism. A run of a workflow body is a transaction. The body is an ordinary function, and every run executes it from its first line. Everything the body obtains from outside, a row, a model answer, another observation, a person's approval, a timer, the outcome of its own effect, is a read of a named key. A key that has no value yet is read as absent, and the run stops there. The engine records every key the run read with the value seen, and records what the run declared: the questions it wants answered, the child cases it wants to exist, and the external writes it wants made. The engine then validates the recorded read set the way optimistic concurrency control [1] does, with one change: validation never stops. When a recorded read stops matching the key's current value, because a row changed or an awaited answer arrived, the body is executed again from the top. Answers already recorded are read back by key, so a re-execution repeats no model call and asks no reviewer twice.
 
 Unbounded re-execution is not what an author expects. A model's chosen remedy should not be re-decided because the refund it chose changed the refund total. The engine therefore stores one decision beside validity: an *acceptance*. The engine accepts a run, or one part of a run, after a second check, made strictly after the run was recorded, finds it still valid. An accepted step, loop iteration or choice is *sealed*: its reads stop counting and its result is fixed. An accepted run that asked to end its case is the *case seal*: the case is finished and nothing re-runs.
 
@@ -65,14 +65,14 @@ This paper makes the following contributions.
 |---|---|---|
 | case | workflow execution | exists while a row, a start or a parent declares it |
 | run | workflow task | executes the body from the top against one snapshot |
-| tool | activity that only reads | its recorded answer may expire and be fetched again |
+| observation | activity that only reads | its recorded answer may expire and be fetched again |
 | action, effect | activity that writes | identified by its content and shared across cases |
 | step | none | a region of the body whose result is fixed once it is sealed |
 | event | signal | read like any other key |
 
 ## 3 Execution model
 
-Three kinds of process appear below. Materialize holds every table and view. Endpoints are stateless HTTP servers that host workflow code. The runtime is the one process that talks to both. It has four loops, each fed by one view. The **Invoker** runs the body of each case that is due and records the run. The **Caller** answers open model and tool calls. The **gate** sends admissible effects. The **Settler** writes acceptances. A view name in this section stands for the condition it computes, and Section 5.3 gives the views. The *execution model* is this section. The *engine* is the SQL that computes it, and the *runtime* is the process that drives it.
+Three kinds of process appear below. Materialize holds every table and view. Endpoints are stateless HTTP servers that host workflow code. The runtime is the one process that talks to both. It has four loops, each fed by one view. The **Invoker** runs the body of each case that is due and records the run. The **Caller** answers open observations, model calls among them. The **gate** sends admissible effects. The **Settler** writes acceptances. A view name in this section stands for the condition it computes, and Section 5.3 gives the views. The *execution model* is this section. The *engine* is the SQL that computes it, and the *runtime* is the process that drives it.
 
 **The model in one paragraph.** Everything a body obtains from outside is a read of a key, and a key with no value yet is read as absent. A run executes the body from the top against one snapshot, and the engine records what it read and what it declared. A run stays valid while its recorded reads match current values. When one stops matching, because data changed or an awaited answer arrived, the body runs again. A run, a step, an iteration and a choice are accepted once a later check finds them still valid. A sealed part's reads stop counting, and a case whose accepted run asked to end is finished. Only an accepted run withdraws what it omits. Any other run holds it, so nothing is admitted for a case that does not stand and nothing is undone while a case that asked for it is still deciding. Effects are admitted one at a time through a gate, once per business key, and a confirmed effect that no case owns is undone by its declared undo.
 
@@ -80,7 +80,7 @@ Three kinds of process appear below. Materialize holds every table and view. End
 
 - A **key** names one readable value.
 - A **case** is one instance of a workflow, and a **run** is one execution of its body.
-- A **declaration** is something a run states that its case wants: an *effect*, a write to an external system. A *child*, another case. A *request*, a question for a model, a tool or a person.
+- A **declaration** is something a run states that its case wants: an *effect*, a write to an external system. A *child*, another case. A *request*, a question for an outside service or a person.
 - A **scope** is a part of a case that can be fixed on its own: the body of a run, one step, one iteration of a loop, or one *choice*, the first to resolve of several waits.
 - An **acceptance** is the engine's record that a run's execution of a scope was found valid by a later check. The acceptance of a step, iteration or choice is its **seal**.
 - An **outbox row** records one transition of an effect at the gate.
@@ -124,7 +124,7 @@ The Invoker opens a read transaction in Materialize, takes `read_at = mz_now()`,
 
 **The run is a function of its read set.** Its inputs are the snapshot, `read_at` (exposed as `ctx.now`), the deadlines the case has fixed (Section 3.9), and the code. It does not depend on an event history or on an earlier run. The SDK takes the wall clock, I/O and randomness away from user code.
 
-**To declare is to state, during a run, something the case wants to exist.** A run declares three kinds of thing. An *effect* is an external write it wants made. A *child* is another case it wants to exist. A *request* is a question it wants answered by a model, a tool or a person. Nothing happens at the point of declaration. Each declaration is recorded with the run as a row, and views over those rows decide what is asked, started and admitted. Effects and children are subject to ownership (Section 3.5). A request needs no ownership rule: it is wanted exactly while the latest run of a case that stands reads its answer. The rows of requests and their answers are the *ledger*.
+**To declare is to state, during a run, something the case wants to exist.** A run declares three kinds of thing. An *effect* is an external write it wants made. A *child* is another case it wants to exist. A *request* is a question it wants answered by an outside service or a person. Nothing happens at the point of declaration. Each declaration is recorded with the run as a row, and views over those rows decide what is asked, started and admitted. Effects and children are subject to ownership (Section 3.5). A request needs no ownership rule: it is wanted exactly while the latest run of a case that stands reads its answer. The rows of requests and their answers are the *ledger*.
 
 Four contracts between the runtime and the endpoint follow. The endpoint's response depends only on its invocation request, so the runtime may retry any invocation. The endpoint reports which keys it read, and the runtime supplies and records their values. The endpoint reads no clock: the invocation request carries `read_at` and the deadlines. The endpoint computes the IDs of calls, effects and scopes, because only user code sees their full content, and the runtime recomputes each ID from the response and rejects a mismatch.
 
@@ -140,19 +140,19 @@ In the running example a chargeback appears on the order, the key `row:payments.
 
 **A late record is harmless.** Materialize does not let one transaction read and then write, so a run is recorded after its read transaction closes. If an input changed in between, the run is recorded rolled back and the case is due. Optimistic concurrency control needs a critical section between validation and write. Here the record binds nothing, and validation is a view over the recorded reads, so the record has no window to close. Every binding write has its own later check (Section 3.6). The same holds on the far side of a seal. A run that was in flight when its case finished is recorded and never read. A run that executed a step afresh while another run's execution of the step was sealed is rolled back by the rule above and re-runs once, also when the two executions agree on the output.
 
-**Waiting is reading.** A body that reaches `await ctx.tool(...)` and finds no answer does not enter a special state. It records a read of `result:<fingerprint>` as absent, and the run is recorded `pending`. The run is valid. It waits for exactly one invalidation: that key going from absent to present. When the runtime writes the answer, the recorded read stops matching, the run is rolled back, and the body runs again with the answer in its snapshot.
+**Waiting is reading.** A body that reaches `await ctx.observe(...)` and finds no answer does not enter a special state. It records a read of `result:<fingerprint>` as absent, and the run is recorded `pending`. The run is valid. It waits for exactly one invalidation: that key going from absent to present. When the runtime writes the answer, the recorded read stops matching, the run is rolled back, and the body runs again with the answer in its snapshot.
 
 **A failed run keeps its reads as the trigger to retry.** Its reads are live, and its case does not stand (Section 3.6). A ticket whose body raises because its order row is missing re-runs when the row appears.
 
 ### 3.4 Everything a body waits for is a read
 
-A **key** names one readable value. The view `current` gives each key its value and, for a key whose value arrives at an instant, a `since` time. Each kind of key changes on its own schedule, and that schedule decides when a run that read the key is rolled back. A tool answer without `expire_after` never changes, so reading it never causes a re-run. A row changes whenever its source does. *The world* is the set of relations the workflows read.
+A **key** names one readable value. The view `current` gives each key its value and, for a key whose value arrives at an instant, a `since` time. Each kind of key changes on its own schedule, and that schedule decides when a run that read the key is rolled back. An observation without `expire_after` never changes, so reading it never causes a re-run. A row changes whenever its source does. *The world* is the set of relations the workflows read.
 
 | The body waits for | Key | Who writes it | When it changes |
 |---|---|---|---|
 | a row | `row:<relation>/<id>/<field>` | the source system | whenever the row changes |
 | the case input | `input:<wf>/<case>` | the case's source | never while the case exists |
-| a tool, a model behind one included | `result:<fp>` | the Caller, once or when `expire_after` runs out | on expiry, when the new answer differs. Other arguments are a different key |
+| an observation, a model behind one included | `result:<fp>` | the Caller, once or when `expire_after` runs out | on expiry, when the new answer differs. Other arguments are a different key |
 | a person | `result:<fp>` | the reviewer | each time an approver answers |
 | a timer | `after:<wf>/<case>/<name>` | the clock | once, at its fixed deadline |
 | a deadline race | `race:<wf>/<case>/<name>` | the raced key, or the clock | once: the answer if it is stamped before the deadline, else `timed_out` |
@@ -167,9 +167,9 @@ A **key** names one readable value. The view `current` gives each key its value 
 | the issue of an effect it declares | `issue:<wf>/<case>/<effect_id>` | the gate | when the effect is compensated by an undo the case did not declare, unless its action sets `redo_after_undo=False` |
 | an operator's decision | `decision:<effect_id>` | an operator, once | once, when the operator decides on an `unknown` effect |
 
-**Tool calls** are reads of `result:<fp>`. The fingerprint hashes the request (tool name, tool version and arguments) and the case. A model is asked from a tool body, so a model call is a tool call whose arguments carry the prompt. An unanswered call is also a request: the Caller sees it in the `open_calls` view and writes the answer to `results`. An answered call is a plain read, so memoization is what a keyed read is. To fix an answer under a name, a body calls the tool from a step with `key=`, and a changed request under the same name raises `StepInputChangedError`. An error result expires after `RuntimeConfig.error_retry` (default 5 minutes), so a failed call opens again.
+**Observations** are reads of `result:<fp>`. The fingerprint hashes the request (observation name, version and arguments) and the case. A model is asked from an observation's body, so a model call is an observation whose arguments carry the prompt. An unanswered call is also a request: the Caller sees it in the `open_calls` view and writes the answer to `results`. An answered call is a plain read, so memoization is what a keyed read is. To fix an answer under a name, a body makes the observation from a step with `key=`, and a changed request under the same name raises `StepInputChangedError`. An error result expires after `RuntimeConfig.error_retry` (default 5 minutes), so a failed call opens again.
 
-**`expire_after`** is the one place a recorded observation expires on purpose. Without it, a tool answer is the case's memory of what it observed. With it, `open_calls` lists the call again once `expires_at` passes while a live read still names it. A new answer equal to the old changes nothing, so nothing re-runs.
+**`expire_after`** is the one place a recorded observation expires on purpose. Without it, an observation's answer is the case's memory of what it observed. With it, `open_calls` lists the call again once `expires_at` passes while a live read still names it. A new answer equal to the old changes nothing, so nothing re-runs.
 
 **Approvals** are a request posted to a queue and a read of the answer. Showing a request to a person is a binding write (Section 3.6): the request is in the `approvals` view only while its case stands, and it leaves the view the moment the case stops standing. The identity hashes the *material* fields of what the reviewer sees. A re-run that rewords the request keeps an answer already given. A re-run that changes the amount opens another request with no answer.
 
@@ -415,7 +415,7 @@ Every durable row carries a stamp `at`, read from `mz_now()` just before the row
 
 ## 4 Programming model
 
-The SDK is a Python library. Everything in it is declarative until a body runs: declaring views, workflows, actions and tools runs no user code. An `Endpoint` collects the declarations into a manifest and serves them over HTTP.
+The SDK is a Python library. Everything in it is declarative until a body runs: declaring views, workflows, actions and observations runs no user code. An `Endpoint` collects the declarations into a manifest and serves them over HTTP.
 
 ### 4.1 Declarations
 
@@ -435,10 +435,10 @@ fraud_review = Workflow("fraud_review")                                 # cases 
 
 A **view** binds a relation for point reads by its key column, with a pydantic model as its row. Only the model's fields can be read, and each field read is one key, so a change to an unread column of the row re-runs nothing. Views are declared once at module level and registered on the endpoint.
 
-A **tool** is an external read. Its body runs only when the case has no recorded answer for the call. Tools must be safe to repeat. A model is a tool whose body calls it: the return annotation is the structured output, and the tool's `version` names the model and prompt, so bumping it asks again.
+An **observation** is an external read. Its body runs only when the case has no recorded answer for the call. Observations must be safe to repeat, and must not change anything: a change is an action. A model is an observation whose body calls it: the return annotation is the structured output, and the observation's `version` names the model and prompt, so bumping it asks again.
 
 ```python
-@tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
+@observation("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
 async def track(tracking_no: str) -> Tracking:
     return Tracking(status=await carrier.status(tracking_no))
 ```
@@ -466,7 +466,7 @@ The action body classifies the outcome of each request. Returning is `ok`, and t
 
 ```python
 ENDPOINT = Endpoint([wf, fraud_review], actions=[refund, reverse, send_email],
-                    tools=[track, classify, decide, write_reply],
+                    observations=[track, classify, decide, write_reply],
                     views=[tickets, orders, payments, policy], code_version="v1")
 ```
 
@@ -479,8 +479,8 @@ ENDPOINT = Endpoint([wf, fraud_review], actions=[refund, reverse, send_email],
 async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
     order = ctx.get(orders, ticket.order_id)
     category, tracking = await ctx.all(          # one round: the model and the carrier in parallel
-        ctx.tool(classify, classify_prompt(ticket)),
-        ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
+        ctx.observe(classify, classify_prompt(ticket)),
+        ctx.observe(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
     )
     return Evidence(order_id=ticket.order_id, customer_id=ticket.customer_id, total_cents=order.total_cents,
                     category=category, tracking=tracking.status if tracking else None)
@@ -490,7 +490,7 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     paid = ctx.get(payments, ev.order_id, fields=("refunded_cents",))
     rules = ctx.get(policy)
-    remedy = guard(await ctx.tool(decide, decide_prompt(ev.category, ev.tracking)), ev, paid)
+    remedy = guard(await ctx.observe(decide, decide_prompt(ev.category, ev.tracking)), ev, paid)
     if remedy.kind == "refund" and remedy.amount_cents > rules.fraud_review_over_cents:
         try:
             verdict = await ctx.child(fraud_review, ev.customer_id, FraudInput(customer_id=ev.customer_id),
@@ -521,7 +521,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
             await ctx.act(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
         except EffectFailedError as e:
             remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
-    body = await ctx.tool(write_reply, f"Write a short reply. remedy={remedy.kind} why={remedy.rationale}")
+    body = await ctx.observe(write_reply, f"Write a short reply. remedy={remedy.kind} why={remedy.rationale}")
     await ctx.act(send_email, Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id,
                                     body=body))
     return remedy
@@ -529,7 +529,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 The code is straight-line Python with ordinary control flow. It may branch on anything it read and may change between code versions. Nothing says "when the chargeback flag changes, do this": the body read `open_chargeback`, so it re-runs when the flag changes, and the run that returns `reply_only` omits the refund, which the engine withdraws or undoes once that run is accepted. The same holds in the other direction: if the chargeback is withdrawn after the refund was reversed, the body declares the refund again, and that declaration is the refund's next issue, so the refund is paid again. The body says "refund unless a chargeback is open", and the engine keeps the world at what the body says. A body that must not pay twice reads the fact that says so and does not declare the refund. `choose` reads the policy, but once it is sealed, a later policy change does not re-ask the reviewer about a refund already made. `guard` applies invariants the model is not trusted with, such as a refund that exceeds what remains of the charge. A step is also the place to read a field the body's own effect changes. `refund` declares that it changes `refunded_cents`. `choose` reads that field inside the step, so the refund it chose does not re-decide it. A body that read the field outside a step would be rolled back by its own refund, and the `changes=` lint rejects it.
 
-Prompts are memo keys. A recorded model answer is read back only while the tool, its version and the prompt are unchanged, so each prompt holds only what the answer should depend on. `decide_prompt` takes the category and the tracking status, not the whole evidence object.
+Prompts are memo keys. A recorded model answer is read back only while the observation, its version and the prompt are unchanged, so each prompt holds only what the answer should depend on. `decide_prompt` takes the category and the tracking status, not the whole evidence object.
 
 ### 4.3 The context API
 
@@ -538,7 +538,7 @@ Prompts are memo keys. A recorded model answer is read back only while the tool,
 | `ctx.read(view, key, fields=)` | a typed row or `None`, at once | one `row:` key per field |
 | `ctx.get(view, key, fields=)` | a typed row, pending until it exists | the same |
 | `await ctx.until(view, key, predicate, timeout=)` | the row once the predicate holds, or `None` at the deadline | the row and an `after:` timer |
-| `await ctx.tool(tool, *args, expire_after=, timeout=)` | the tool's result | `result:<fp>`, and a request if unanswered, or a `race:` key with a timeout |
+| `await ctx.observe(observation, *args, expire_after=, timeout=)` | the observation's result | `result:<fp>`, and a request if unanswered, or a `race:` key with a timeout |
 | `await ctx.approval(name, show=, material=, queue=, timeout=)` | a `Decision` | `result:<fp>`, or a `race:` key with a timeout |
 | `await ctx.act(action, args, timeout=, reissue=, compensates=, on_unknown="wait")` | the action's result | `issue:` and `outcome:<id>`, and declares the effect. `decision:<id>` when the effect is `unknown`. Unawaited, fire and forget |
 | `await ctx.step(fn, *args, key=, timeout=)` | the step's result | `sealed:` once sealed, else the step's own reads |
@@ -556,7 +556,7 @@ Prompts are memo keys. A recorded model answer is read back only while the tool,
 
 Awaiting a `Pending` is what records its declaration and looks its key up. If the key is present, the value is returned. If absent, the round ends `pending`. If the snapshot does not hold the key, the round ends `needs`. `ctx.all` looks up every item before it stops, so independent reads and calls cost one round together. The exceptions that end a round are `BaseException` subclasses, so `except Exception` in user code cannot swallow them. A `Pending` that is created and never awaited fails the run, except an effect handle, which is fire and forget.
 
-Errors are typed. `EffectFailedError`, `EffectUndoneError(EffectFailedError)`, `EffectAbandonedError(EffectFailedError)`, `EffectUnknownError` and `EffectSupersededError` come from awaited effects. `ChildFailedError`, `ChildInputMismatchError` and `StepInputChangedError` come from identity checks. `ChildTimeoutError`, `ToolTimeoutError`, `SignalTimeoutError` and `EffectTimeoutError` come from deadlines, and a `ctx.step` timeout raises `ChildTimeoutError`.
+Errors are typed. `EffectFailedError`, `EffectUndoneError(EffectFailedError)`, `EffectAbandonedError(EffectFailedError)`, `EffectUnknownError` and `EffectSupersededError` come from awaited effects. `ChildFailedError`, `ChildInputMismatchError` and `StepInputChangedError` come from identity checks. `ChildTimeoutError`, `ObservationTimeoutError`, `SignalTimeoutError` and `EffectTimeoutError` come from deadlines, and a `ctx.step` timeout raises `ChildTimeoutError`.
 
 `reissue=` takes the error of the effect it reissues, an `EffectFailedError` of a `failed` effect or an `EffectUndoneError`. It takes the `EffectUndoneError` whatever `redo_after_undo` says: a body can always run an undone effect again by choice. The SDK raises `UsageError` for the two errors of an `unknown` effect, `EffectUnknownError` and `EffectAbandonedError`. An `unknown` effect is reissued by `ctx.act` itself, on the operator's decision and on nothing else.
 
@@ -638,7 +638,7 @@ Three test tools cover three grains. `run_step(fn, *args, rows=, answers=, now=)
                  POST /invoke │  POST /tool│          │ POST /act
                           ┌───▼───────────▼──────────▼───────────────┐
                           │ endpoints (stateless HTTP, one per code  │
-                          │ version): workflow, tool and action code │
+                          │ version): workflow, observation, action  │
                           └──────────────────────────────────────────┘
 ```
 
@@ -654,7 +654,7 @@ The engine's state is a small set of tables, all insert-only. Rows are never upd
 | `intents` | thing a run read or declared, with the scope it was made in: kind `read` (key, value seen or NULL, `fire_at`, race `ref`), `effect` (action, business key, args, issue, `reissue_of`, `ready_at`), `child` (workflow, case, input, retention), `scope` (output and arguments of a scope that ended in the run) |
 | `accepted` | acceptance: (run, scope, at). Scope `''` accepts the body, and any other scope is that scope's seal |
 | `declared` | (case, kind, ref): one for every effect and every child a recorded run of the case declared. Written with the run, deleted only when the case is archived |
-| `requests`, `results` | tool or person request by fingerprint, and each answer, with `expires_at` for `expire_after` and error results |
+| `requests`, `results` | observation (kind `tool`) or person request by fingerprint, and each answer, with `expires_at` for `expire_after` and error results |
 | `facts` | client write: `start` with the input, `event` with a payload, `cancel` |
 | `outbox` | effect transition: `attempting`, `retryable`, `confirmed`, `failed` or `unknown`, with `result`, `compensates` and `retired` |
 | `seals` | fixed deadline of a timed read (`timer:`, with `fire_at`), and the `expires_at` of a retained child's result |
@@ -766,7 +766,7 @@ The runtime runs four subscription loops, an effect sweep and a maintenance time
 
 ```
 due          -> Invoker  run a case's body, record the run
-open_calls   -> Caller   answer a tool call, record the result
+open_calls   -> Caller   answer an observation, record the result
 admissible   -> gate     attempt and send an effect, record outbox rows
 acceptable   -> Settler  recheck a run's scope, record the acceptance
 ```
@@ -790,9 +790,9 @@ runtime                                         endpoint
 
 Every response is verified before it is used: fingerprints, effect IDs and scopes are recomputed from the invocation request, and a violation records nothing. The `declared` rows are one `INSERT ... SELECT` over the run's effect and child intents, in the transaction that records the run. A transaction that runs out of rounds (`max_rounds`) or time (`max_hold`) restarts at a fresh `read_at` with every key learned so far, for as long as each transaction learns a new key, up to `max_keys`.
 
-**Calls answered inline.** When a run waits only on tool calls it asked for the first time, the Invoker records the run and its requests, has the Caller answer them exactly as it would from `open_calls`, and runs the case again at a fresh `read_at` without waiting for `due`. One invocation answers at most `RuntimeConfig.eager_calls` calls (default 4) in at most `eager_time` (default 30 s). `eager_calls=0` leaves every call to `open_calls`. A runtime that stops mid-call leaves a request with no result, which `open_calls` lists, and the call is made again.
+**Calls answered inline.** When a run waits only on observations it asked for the first time, the Invoker records the run and its requests, has the Caller answer them exactly as it would from `open_calls`, and runs the case again at a fresh `read_at` without waiting for `due`. One invocation answers at most `RuntimeConfig.eager_calls` calls (default 4) in at most `eager_time` (default 30 s). `eager_calls=0` leaves every call to `open_calls`. A runtime that stops mid-call leaves a request with no result, which `open_calls` lists, and the call is made again.
 
-**Calling.** The Caller answers tool calls on the endpoint that declares the tool, with the tool's retry policy. A model runs inside a tool body, in the endpoint, so the runtime holds no model credentials. A call stays in `open_calls` until a result lands.
+**Calling.** The Caller answers observations on the endpoint that declares them, with each one's retry policy. A model runs inside an observation's body, in the endpoint, so the runtime holds no model credentials. A call stays in `open_calls` until a result lands.
 
 **The gate** has one handler per (action, business key) and two steps, as in Section 3.7.
 
@@ -807,9 +807,9 @@ The subscription to `admissible` delivers the idle effects. A sweep, on start an
 
 ### 5.6 The endpoint protocol
 
-The endpoint serves five routes. `GET /manifest` returns the declarations. `POST /invoke` runs one round of one case. `POST /tool` and `POST /act` run a tool or action body. `GET /healthz` answers liveness. Every route but `/healthz` requires the protocol version header, and a shared bearer secret when one is set. The protocol version is 1, and it is the only one supported.
+The endpoint serves five routes. `GET /manifest` returns the declarations. `POST /invoke` runs one round of one case. `POST /tool` and `POST /act` run an observation or action body. `GET /healthz` answers liveness. Every route but `/healthz` requires the protocol version header, and a shared bearer secret when one is set. The protocol version is 1, and it is the only one supported.
 
-**Manifest.** The manifest lists workflows (case relation, steps, children, revisit handlers), views with their key columns and fields, actions (business key fields, args schema, settle window, idempotency window, retry, budget, conflict policy, undo, `redo_after_undo`), tools, and the derived check, handler and undo workflows. `mz-agents deploy` generates the engine's DDL from the union of the manifests of every served code version.
+**Manifest.** The manifest lists workflows (case relation, steps, children, revisit handlers), views with their key columns and fields, actions (business key fields, args schema, settle window, idempotency window, retry, budget, conflict policy, undo, `redo_after_undo`), observations (the wire's `tools`), and the derived check, handler and undo workflows. `mz-agents deploy` generates the engine's DDL from the union of the manifests of every served code version.
 
 **Invoke.** The invocation request carries the workflow, case, reason, `read_at`, the snapshot (`values` for present keys, `absent` for absent ones, and a key in neither is not in the snapshot), and the case's fixed deadlines. The response carries a status (`needs`, `pending`, `done`, `failed`), the reads (keys only, with `fire_at`, `ref` and scope), unanswered calls, approvals, effects with the effect each reissues, children, the scopes that ended in the round, the output, `finished`, `suspended_on`, an error, and log entries. The endpoint never sees `ready_at`, budgets, pauses or conflicts.
 
@@ -837,7 +837,7 @@ Because tables are insert-only, maintenance is a set of statements, each derived
 
 Each endpoint serves one code version. A `rollout` row per workflow names the served version, an optional canary and its percentage, and whether the rollout is draining. `assigned_version` assigns each case a code version, and every run records its `version:` key as a read, so changing the rollout re-runs the affected cases on the other code version. Derived cases run the code version of the workflow they act for. Every `/invoke` carries its code version, and an endpoint serving a different one refuses the request.
 
-The engine keeps no history to version. Another code version re-executes against the same keys and declares whatever its code declares. Tool calls whose tool, version and arguments did not change are read from the ledger, sealed steps answer from their seals, and approval requests whose material did not change keep their answers and deadlines. What the other code stops declaring is withdrawn once its run is accepted and, if confirmed, undone by the ordinary rule.
+The engine keeps no history to version. Another code version re-executes against the same keys and declares whatever its code declares. Observations whose name, version and arguments did not change are read from the ledger, sealed steps answer from their seals, and approval requests whose material did not change keep their answers and deadlines. What the other code stops declaring is withdrawn once its run is accepted and, if confirmed, undone by the ordinary rule.
 
 Because that last clause can reverse confirmed work, a rollout is previewed. `client.rollout(wf, to, plan=True)` and `mz-agents rollout plan` invoke the target version's endpoint for each case the rollout would move, with the reads its latest run recorded, through the same round loop, and write nothing. The plan reports, per case, what the target code withdraws, newly declares, asks again and would undo or revisit. `rollout apply` raises `RolloutRefused`, writing nothing, when the plan would undo or revisit a confirmed effect, unless forced. A runtime that serves a workflow at exactly one code version moves its rollout row to that version on start, so a single endpoint redeployed with changed code re-runs every unfinished case on it without a plan.
 
@@ -858,7 +858,7 @@ The guarantees below are properties of the execution model of Section 3, under t
 | H1 | Materialize is strictly serializable for the runtime's statements, and a read transaction reads every key at one timestamp. Every connection sets `transaction_isolation = 'strict serializable'`, and the runtime refuses to start otherwise. This rests on Materialize's documented behavior, which this work does not check. |
 | H2 | At most one runtime process runs against an engine schema. A restarted runtime starts after the one before it has stopped. Nothing in the system enforces this: whoever supervises the runtime must. |
 | H3 | A body is a function of its snapshot, `ctx.now` and the code version. It does no I/O outside `ctx`, reads no other clock and uses no randomness. The SDK enforces what it can and documents the rest. |
-| H4 | A tool may be called more than once. |
+| H4 | An observation may be made more than once. |
 | H5 | An action body classifies the outcome of a request honestly. `ok` means the write happened. `retryable` and `permanent` mean that this request did not write. `unknown` means either. An exception type listed in `retryable=` or `permanent=` is the author's promise that such an exception sent no request or wrote nothing. An exception the body does not classify and the author does not list is `unknown`. A lost response, where no answer reaches the runtime, also means either. A refusal says nothing about an earlier request for the same effect: a target, or a gateway in front of it, may refuse a request for an effect it already wrote. The target of an action with a window deduplicates by idempotency key, and replays the first result, for at least `ttl` plus one request timeout. |
 | H6 | Rows of one table that a view orders by `at` carry stamps in commit order. This holds because one runtime writes them and a write commits after every time already read. |
 | H7 | No handler case, undo case or descendant of one declares an effect that can be an orphan, and child nesting is acyclic. The SDK enforces the first for revisit handlers. The `cases` view fails with an error at a recursion limit otherwise. |
@@ -964,7 +964,7 @@ Every result is "holds". `max_attempts` is 2, except 1 in `Full`. Lost responses
 
 - The model checks are bounded. They cover two cases, one child, nesting depth one, one step, at most four runs per case and the bounds of the table. A violation that needs a larger instance is not excluded.
 - The spec has no clock. The settle window, timers, budgets, pauses, checks and the `first` policy are not in it. Each only removes admissions.
-- The spec does not model loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and tool calls (an answer is an input change), revisit handlers, a body that passes `compensates=` without `ctx.undo()`, the lists `retryable=` and `permanent=`, a second next issue, a change of `redo_after_undo` between code versions, a decision on any effect but one, or a child's result read by its parent. A parent that awaits its child is stood in for by a parent that stays pending on an effect of its own. No property of Section 6.2 is checked for these features.
+- The spec does not model loops and checkpoints, nested scopes, effects declared in a sealed scope, voiding, cancellation, retained children, approvals and observations (an answer is an input change), revisit handlers, a body that passes `compensates=` without `ctx.undo()`, the lists `retryable=` and `permanent=`, a second next issue, a change of `redo_after_undo` between code versions, a decision on any effect but one, or a child's result read by its parent. A parent that awaits its child is stood in for by a parent that stays pending on an effect of its own. No property of Section 6.2 is checked for these features.
 - One statement is one step. The spec builds the gate's one-handler rule into its steps and does not model a second task that acts on a stale row.
 - Two facts about reachable states are checked by TLC alone: an accepted run is done, and acceptances are written in run-number order. The retention of the run a scope seal names is also TLC's alone.
 - The spec and the Lean file are transcriptions by hand. Nothing ties either to the SQL views or to the Python runtime. The refinement map in `formal/MODEL.md` names, per rule, the tables, views and loops that implement it. Validating recorded traces of the insert-only tables against the spec [38] would narrow this gap and has not been done.
@@ -1007,7 +1007,7 @@ This paper reports no performance measurements. The costs below follow from the 
 
 **Availability.** One runtime per engine schema, with no standby, no failover and no fencing. While it is down nothing is invoked, attempted or accepted. Settle windows keep elapsing and timers keep firing during an outage, so a restart meets the work that queued behind it. A supervisor must guarantee that the old process is dead before it starts another. This is the main reason not to run the system for a workload with an uptime target.
 
-**Re-execution from the top.** A body re-runs whole whenever a live read changes or an awaited key appears. A body with k awaited keys that arrive one at a time runs at least k + 1 times. Tool answers, model answers among them, are read from the ledger, so re-execution costs endpoint compute and not external calls. Sealed steps and loop checkpoints bound what a run reads: a step answers from its seal, and a loop iteration reads one checkpoint.
+**Re-execution from the top.** A body re-runs whole whenever a live read changes or an awaited key appears. A body with k awaited keys that arrive one at a time runs at least k + 1 times. Observations, model answers among them, are read from the ledger, so re-execution costs endpoint compute and not external calls. Sealed steps and loop checkpoints bound what a run reads: a step answers from its seal, and a loop iteration reads one checkpoint.
 
 **Latency per hop.** Every awaited answer is at least one pass through the dataflow: a write, a subscription tick, a fresh read and a recorded run. Answering calls inside the invocation removes the subscription round trip for calls a run asked for the first time. Every other wake-up takes the subscription path: an approval answer, an event, an effect outcome, a child result, a timer and a change to a source row. Every effect also waits out its action's settle window before its first request, 30 s for the refund of the running example, and an undo waits out the settle window of the undo action. This design is for processes that run for minutes to days, not for tight loops or interactive chat.
 

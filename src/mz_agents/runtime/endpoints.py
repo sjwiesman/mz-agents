@@ -342,7 +342,7 @@ class Registry:
         for c in self.clients:
             if c.manifest and (t := c.manifest.tool(name)) is not None and t.version == version:
                 return t, c
-        raise LookupError(f"no endpoint serves tool {name}@{version}")
+        raise LookupError(f"no endpoint serves observation {name}@{version}")
 
     async def close(self) -> None:
         for c in self.clients:

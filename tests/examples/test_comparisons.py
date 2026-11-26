@@ -76,13 +76,13 @@ def sim() -> Iterator[Simulation]:
         s6.wf,
         s7.wf,
         actions=ACTIONS,
-        tools=[s1.choose_remedy, s4.review_risk, s5.chat_turn, s5.track_shipment, s6.list_page],
+        observations=[s1.choose_remedy, s4.review_risk, s5.chat_turn, s5.track_shipment, s6.list_page],
         views=VIEWS,
     ) as s:
         s.table(s1.policy).insert({"auto_limit_cents": LIMIT})
-        s.tool(s1.choose_remedy).returns(remedy)
-        s.tool(s4.review_risk).returns(s4.FraudVerdict(risk="low"))
-        s.tool(s5.chat_turn).returns(chat_turn)
+        s.observation(s1.choose_remedy).returns(remedy)
+        s.observation(s4.review_risk).returns(s4.FraudVerdict(risk="low"))
+        s.observation(s5.chat_turn).returns(chat_turn)
         s.action(s3.reship).runs(lambda r, key: f"TRK-{r.order_id}")
         for kind, book in s7.BOOK.items():
             s.action(book).runs(booked(kind, fails_for="t7-fail" if kind == "hotel" else ""))
@@ -161,7 +161,7 @@ def test_s2_chargeback_before_the_refund_withdraws_it(sim: Simulation) -> None:
     sim.start(s2.wf, "t2a", ticket("t2a", "o2a", "k2", "Broken blender, please refund $300"))
     sim.settle()
     (request,) = asked(sim, "t2a")
-    chosen = len(sim.tool(s1.choose_remedy).calls())
+    chosen = len(sim.observation(s1.choose_remedy).calls())
 
     sim.table(s1.payment_state).update("o2a", open_chargeback=True)
     sim.advance(SETTLE)
@@ -174,7 +174,7 @@ def test_s2_chargeback_before_the_refund_withdraws_it(sim: Simulation) -> None:
     sim.respond(request, "approved")
     sim.advance(SETTLE)
     assert deciding(sim, "s2_chargeback", "t2a") == "refunded" and refunds(sim, "o2a") == [30000]
-    assert len(sim.tool(s1.choose_remedy).calls()) == chosen  # The remedy was not asked again.
+    assert len(sim.observation(s1.choose_remedy).calls()) == chosen  # The remedy was not asked again.
     assert sim.result(s2.wf, "t2a") is None  # Watching for a chargeback for 120 days.
 
 
@@ -226,7 +226,7 @@ def test_s3_no_delivery_by_the_deadline_sends_an_apology(sim: Simulation, monkey
 
 def test_s4_one_review_and_one_refund_for_two_tickets(sim: Simulation) -> None:
     order(sim, "o4", "k4")
-    reviews = len(sim.tool(s4.review_risk).calls())
+    reviews = len(sim.observation(s4.review_risk).calls())
     a = sim.start(s4.wf, "t4a", ticket("t4a", "o4", "k4", "Speakers dead, please refund $300"))
     b = sim.start(s4.wf, "t4b", ticket("t4b", "o4", "k4", "Speakers dead, please refund $300"))
     sim.settle()
@@ -236,7 +236,7 @@ def test_s4_one_review_and_one_refund_for_two_tickets(sim: Simulation) -> None:
         sim.respond(r, "approved")
     assert (a.result(WAIT).output, b.result(WAIT).output) == ("refunded", "refunded")
     sim.advance(SETTLE)
-    assert len(sim.tool(s4.review_risk).calls()) - reviews == 1
+    assert len(sim.observation(s4.review_risk).calls()) - reviews == 1
     assert refunds(sim, "o4") == [30000]
 
 
@@ -246,7 +246,7 @@ def test_s5_each_message_answered_once_and_nothing_repeated(sim: Simulation) -> 
     sim.send(s5.chat, "c5", "message", {"text": "Where is order o5?"})
     sim.advance(SETTLE)
     assert mails(sim, "c5") == ["reply:0"]
-    first = len(sim.tool(s5.chat_turn).calls())
+    first = len(sim.observation(s5.chat_turn).calls())
     assert first == 2  # The lookup, then the answer.
 
     sim.restart()
@@ -254,7 +254,7 @@ def test_s5_each_message_answered_once_and_nothing_repeated(sim: Simulation) -> 
     sim.send(s5.chat, "c5", "message", {"text": "Thanks"})
     sim.advance(SETTLE)
     assert mails(sim, "c5") == ["reply:0", "reply:1"]
-    turns = sim.tool(s5.chat_turn).calls()
+    turns = sim.observation(s5.chat_turn).calls()
     assert len(turns) == 3 and len({str(t) for t in turns}) == 3
 
     sim.send(s5.chat, "c5", "closed")
@@ -275,16 +275,16 @@ def page(customer_id: str, cursor: str | None) -> InvoicePage:
 
 
 def test_s6_a_restart_refetches_no_page(sim: Simulation) -> None:
-    sim.tool(s6.list_page).returns(page)
+    sim.observation(s6.list_page).returns(page)
     h = sim.start(s6.wf, "k6:2026-10", s6.StatementRequest(customer_id="k6", month="2026-10"))
     deadline = time.monotonic() + 60
-    while len(sim.tool(s6.list_page).calls()) < PAGES // 2:
+    while len(sim.observation(s6.list_page).calls()) < PAGES // 2:
         assert time.monotonic() < deadline, "the statement never reached half its pages"
         time.sleep(0.05)
     sim.restart()
-    answered = [c for _, c in sim.tool(s6.list_page).calls()][:-1]  # The last may have been in flight.
+    answered = [c for _, c in sim.observation(s6.list_page).calls()][:-1]  # The last may have been in flight.
     assert h.result(WAIT).output == {"pages": PAGES, "totals_cents": {"EUR": 400, "USD": 400}}
-    cursors = [c for _, c in sim.tool(s6.list_page).calls()]
+    cursors = [c for _, c in sim.observation(s6.list_page).calls()]
     assert set(cursors) == {None, *map(str, range(1, PAGES))}
     assert all(cursors.count(c) == 1 for c in answered)  # No answered page is fetched again.
     sim.advance(SETTLE)
@@ -343,7 +343,7 @@ def waiting_cases(
     sim: Simulation, gold: int = GOLD, standard: int = STANDARD, done: int = DONE
 ) -> dict[str, list[str]]:
     sim.table(s1.policy).insert({"auto_limit_cents": LIMIT})
-    sim.tool(s1.choose_remedy).returns(remedy)
+    sim.observation(s1.choose_remedy).returns(remedy)
     cases: dict[str, list[str]] = {"gold": [], "standard": [], "done": []}
     for kind, n, amount in (("gold", gold, 300), ("standard", standard, 300), ("done", done, 40)):
         for i in range(n):
@@ -365,7 +365,7 @@ def waiting_cases(
 def rolled_out(sim: Simulation, cases: dict[str, list[str]]) -> None:
     """Rolls S1 out to S8's code and checks the scenario's outcome."""
     before = {c: asked(sim, c)[0].fingerprint for c in cases["standard"]}
-    asked_remedies = len(sim.tool(s1.choose_remedy).calls())
+    asked_remedies = len(sim.observation(s1.choose_remedy).calls())
     plan = sim.rollout(s1.wf, "v2", plan=True)
     assert (plan.open_cases, plan.unchanged, plan.requests_withdrawn) == (GOLD + STANDARD, STANDARD, GOLD)
     assert (plan.calls_reasked, plan.confirmed_effects_undone, plan.failed) == (0, 0, 0)
@@ -381,7 +381,7 @@ def rolled_out(sim: Simulation, cases: dict[str, list[str]]) -> None:
         assert [a.fingerprint for a in asked(sim, case)] == [before[case]] and refunds(sim, case) == []
     for case in cases["done"]:  # Finished work is not re-decided.
         assert refunds(sim, case) == [4000]
-    assert len(sim.tool(s1.choose_remedy).calls()) == asked_remedies  # No remedy asked again.
+    assert len(sim.observation(s1.choose_remedy).calls()) == asked_remedies  # No remedy asked again.
     assert sim.action(s1.reverse_refund).calls() == []
 
 
@@ -390,7 +390,7 @@ def s8_sim() -> Simulation:
     return Simulation(
         s1.wf,
         actions=[s1.refund, s1.reverse_refund, s1.send_mail],
-        tools=[s1.choose_remedy],
+        observations=[s1.choose_remedy],
         views=[s1.orders, s1.payment_state, s1.policy, s8.customers],
         time_scale=60,
     )
@@ -401,7 +401,7 @@ def deploy_v2(sim: Simulation) -> None:
         s8.wf,
         code_version="v2",
         actions=[s1.refund, s1.reverse_refund, s1.send_mail],
-        tools=[s1.choose_remedy],
+        observations=[s1.choose_remedy],
         views=[s1.orders, s1.payment_state, s1.policy, s8.customers],
     )
 

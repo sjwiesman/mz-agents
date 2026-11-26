@@ -65,15 +65,15 @@ from mz_agents.sdk._pending import (
 from mz_agents.sdk._round import ABSENT, Round
 from mz_agents.sdk.errors import (
     EffectFailedError,
+    ObservationError,
     Suspend,
-    ToolError,
     UsageError,
 )
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_identity_json, to_json
 from mz_agents.sdk.timescale import ms
 
 if TYPE_CHECKING:
-    from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
+    from mz_agents.sdk.declarations import Action, Observation, StepFn, View, Workflow
 
 A = TypeVar("A")
 R = TypeVar("R")
@@ -111,7 +111,7 @@ class End:
 
 
 class Ctx:
-    """The toolbox a workflow uses to read data, call tools, wait, and make changes.
+    """The toolbox a workflow uses to read data, observe, wait, and make changes.
 
     The runtime passes one to every body: `async def body(ctx, input)`.
 
@@ -221,34 +221,40 @@ class Ctx:
         of a short one."""
         return Events(self._round, name)
 
-    def tool(
-        self, tool: Tool[..., T], *args: Any, expire_after: timedelta | None = None, timeout: timedelta | None = None
+    def observe(
+        self,
+        observation: Observation[..., T],
+        *args: Any,
+        expire_after: timedelta | None = None,
+        timeout: timedelta | None = None,
     ) -> Pending[T]:
-        """Calls a declared tool with positional `args`. Await it for the result,
-        validated into the tool's return annotation.
+        """Makes a declared observation with positional `args`. Await it for the result,
+        validated into the observation's return annotation.
 
-        The call is memoized within the case by (tool, version, args): the body
+        The answer is recorded within the case by (observation, version, args): the body
         runs in the endpoint only when no answer is recorded, and replays get the
         recorded one. Without `expire_after` the answer is kept for the life of the
         case. With it, the answer expires once `expire_after` has passed and is
         fetched again, and a different answer re-runs the body:
 
-            tracking = await ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10))
+            tracking = await ctx.observe(track, order.tracking_no, expire_after=timedelta(minutes=10))
 
-        Awaiting raises ToolError if the recorded answer is an error (the body
+        Awaiting raises ObservationError if the recorded answer is an error (the body
         raised PermanentError, or failed on every retry). With `timeout`, it
-        raises ToolTimeoutError (a ToolError) if no answer is recorded by then.
+        raises ObservationTimeoutError (an ObservationError) if no answer is recorded by then.
         The deadline is fixed when the body first awaits the call, and an
         answer recorded after it is ignored."""
-        self._no_check("call a tool")
-        req = ToolCallRequest(
+        self._no_check("make an observation")
+        req = ToolCallRequest(  # On the wire, an observation is a call of kind "tool".
             kind="tool",
-            tool=tool.name,
-            version=tool.version,
+            tool=observation.name,
+            version=observation.version,
             args=[to_identity_json(a) for a in args],
             expire_after_ms=None if expire_after is None else ms(expire_after),
         )
-        return _Call(self, f"ctx.tool({tool.name})", req, tool.result_type, ToolError, timeout=timeout)
+        return _Call(
+            self, f"ctx.observe({observation.name})", req, observation.result_type, ObservationError, timeout=timeout
+        )
 
     def approval(
         self,
@@ -358,7 +364,7 @@ class Ctx:
 
             turns = ctx.each("turns", ctx.events("message"), init=Conversation())
             async for it in turns:
-                reply = await ctx.tool(respond, it.state, it.item)
+                reply = await ctx.observe(respond, it.state, it.item)
                 ctx.commit(send, Message(id=f"{ctx.key}/{it.index}", text=reply))
                 it.state = it.state.with_turn(it.item, reply)
             return turns.state
@@ -398,7 +404,7 @@ class Ctx:
 
             pages = ctx.loop("pages", init=Running())
             async for it in pages:
-                page = await ctx.tool(list_page, req.customer_id, it.state.cursor)
+                page = await ctx.observe(list_page, req.customer_id, it.state.cursor)
                 it.state = it.state.add(page)
                 if page.next_cursor is None:
                     it.stop()
@@ -480,8 +486,8 @@ class Ctx:
         in parallel:
 
             intent, tracking = await ctx.all(
-                ctx.tool(classify, ticket.body),
-                ctx.tool(track, order.tracking_no) if order.tracking_no else None,
+                ctx.observe(classify, ticket.body),
+                ctx.observe(track, order.tracking_no) if order.tracking_no else None,
             )
 
         Every item is looked up before anything is raised. If any item waits, the

@@ -1,9 +1,9 @@
 """Run a LangChain or LangGraph agent inside a materialized agent's body. Needs `mz-agents[langchain]`.
 
-Declare the model as a tool, register it on the endpoint, and build and run the
+Declare the model as an observation, register it on the endpoint, and build and run the
 agent in the body, on every run:
 
-    LLM = model_tool("llm.clerk", init_chat_model("anthropic:claude-opus-5-5"), version="opus-5-5.1")
+    LLM = model_observation("llm.clerk", init_chat_model("anthropic:claude-opus-5-5"), version="opus-5-5.1")
 
     @wf.run
     async def review(ctx: Ctx, inv: Invoice) -> Verdict:
@@ -16,20 +16,20 @@ agent in the body, on every run:
         state = await run_agent(ctx, agent, {"messages": messages}, approval_queue="ap")
         return state["structured_response"]
 
-    ENDPOINT = Endpoint([wf], tools=[LLM], ...)
+    ENDPOINT = Endpoint([wf], observations=[LLM], ...)
 
-Every model turn is a call of the model tool, recorded per case by its request:
+Every model turn is an observation of the model, recorded per case by its request:
 the transcript, the bound tool schemas and the binding options. A re-run of the
 body replays the agent from recorded answers up to the first turn whose request
-changed, and asks the model only from there. Bump the tool's `version` when the
-model, its settings or the system prompt change.
+changed, and asks the model only from there. Bump the observation's `version`
+when the model, its settings or the system prompt change.
 
 The agent's tools are LangChain tools written in the body, closing over `ctx`.
 What a tool's body calls on the ctx says what kind of tool it is:
 
 - `ctx.read` reads a view. A change to the row re-runs the body, the tool returns
   the new row, and the model is asked again from the turn that saw it.
-- `await ctx.tool(...)` calls an outside service, recorded like the model.
+- `await ctx.observe(...)` reads an outside service, recorded like the model.
 - `ctx.maintain` or `ctx.commit` declares an effect. The gate sends it after its
   settle window, so the tool returns that it is requested, not that it is done.
   A maintained effect stays in effect while the agent keeps calling the tool,
@@ -64,9 +64,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import ConfigDict, Field
 
-from mz_agents.sdk import Ctx, Tool, UsageError, tool
+from mz_agents.sdk import Ctx, Observation, UsageError, observation
 
-__all__ = ["chat_model", "model_tool", "run_agent"]
+__all__ = ["chat_model", "model_observation", "run_agent"]
 
 
 def _canonical(m: BaseMessage) -> dict[str, Any]:
@@ -92,8 +92,10 @@ def _message(d: dict[str, Any]) -> BaseMessage:
             return ToolMessage(d["content"], tool_call_id=d["tool_call_id"])
 
 
-def model_tool(name: str, model: BaseChatModel, *, version: str) -> Tool[[dict[str, Any]], dict[str, Any]]:
-    """A tool that asks `model` for one turn. Register it with `Endpoint(tools=...)`
+def model_observation(
+    name: str, model: BaseChatModel, *, version: str
+) -> Observation[[dict[str, Any]], dict[str, Any]]:
+    """An observation that asks `model` for one turn. Register it with `Endpoint(observations=...)`
     and hand it to the agent through `chat_model`. Its body runs in the endpoint
     only for a request the case has not recorded."""
 
@@ -101,11 +103,11 @@ def model_tool(name: str, model: BaseChatModel, *, version: str) -> Tool[[dict[s
         bound = model.bind_tools(request["tools"], **request["options"]) if request["tools"] else model
         return _canonical(await bound.ainvoke([_message(m) for m in request["messages"]]))
 
-    return tool(name, version=version)(ask)
+    return observation(name, version=version)(ask)
 
 
 class _Recorded(BaseChatModel):
-    """A chat model whose every turn is a call of a model tool."""
+    """A chat model whose every turn is an observation of the model."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -127,14 +129,15 @@ class _Recorded(BaseChatModel):
     async def ainvoke(self, input: Any, config: Any = None, **_: Any) -> AIMessage:  # type: ignore[override]
         messages = [_canonical(m) for m in self._convert_input(input).to_messages()]
         request = {"messages": messages, "tools": self.tools, "options": self.options}
-        return _message(await self.ctx.tool(self.llm, request))  # type: ignore[return-value]
+        return _message(await self.ctx.observe(self.llm, request))  # type: ignore[return-value]
 
     def _generate(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError("run the agent with run_agent, which calls the model with ainvoke")
 
 
-def chat_model(ctx: Ctx, llm: Tool[[dict[str, Any]], dict[str, Any]]) -> BaseChatModel:
-    """A chat model for an agent built in the body, whose every turn is a call of `llm`, a `model_tool`."""
+def chat_model(ctx: Ctx, llm: Observation[[dict[str, Any]], dict[str, Any]]) -> BaseChatModel:
+    """A chat model for an agent built in the body, whose every turn is an observation of `llm`, a
+    `model_observation`."""
     return _Recorded(ctx=ctx, llm=llm)
 
 

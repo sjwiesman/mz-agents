@@ -49,7 +49,7 @@ from mz_agents.protocol.keys import (
     result_key,
     row_key,
 )
-from mz_agents.sdk.declarations import Tool
+from mz_agents.sdk.declarations import Observation
 from tests.sdk import blender_app as app
 
 OUT = Path(__file__).parent / "blender"
@@ -65,9 +65,9 @@ PAYMENTS = "payments.payment_state"
 POLICY = "support.refund_policy"
 
 
-def _call(tool: Tool, *args: Any) -> ToolCallRequest:
-    """The request `ctx.tool(tool, *args)` makes."""
-    return ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=list(args))
+def _call(obs: Observation, *args: Any) -> ToolCallRequest:
+    """The request `ctx.observe(obs, *args)` makes."""
+    return ToolCallRequest(kind="tool", tool=obs.name, version=obs.version, args=list(args))
 
 
 def _iid(name: str) -> str:

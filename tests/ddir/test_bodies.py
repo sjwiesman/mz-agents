@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from examples.assistant import app as assistant
 from mz_agents.client import CaseResult
 from mz_agents.ddir.server import server_binary
-from mz_agents.sdk import Ctx, SignalTimeoutError, Workflow, action, tool
+from mz_agents.sdk import Ctx, SignalTimeoutError, Workflow, action, observation
 from tests.sim.test_body import (
     WORKFLOWS as BODY_WORKFLOWS,
     ask,
@@ -49,7 +49,7 @@ class Page(BaseModel):
     cursor: int | None
 
 
-@tool("pages.list")
+@observation("pages.list")
 async def list_page(cursor: int) -> Page: ...
 
 
@@ -69,7 +69,7 @@ pager = Workflow("pager")
 async def page_through(ctx: Ctx, inp: dict) -> int:
     pages = ctx.loop("pages", init={"cursor": 0, "items": 0})
     async for it in pages:
-        page = await ctx.tool(list_page, it.state["cursor"])
+        page = await ctx.observe(list_page, it.state["cursor"])
         it.state = {"cursor": page.cursor, "items": it.state["items"] + page.items}
         if page.cursor is None:
             it.stop()
@@ -83,7 +83,7 @@ def pages(cursor: int) -> Page:
 
 WORKFLOWS = [*BODY_WORKFLOWS, listener, pager, assistant.wf]
 ACTIONS = [mark, mail, report, assistant.send]
-TOOLS = [ask, list_page, assistant.search, assistant.decide]
+OBSERVATIONS = [ask, list_page, assistant.search, assistant.decide]
 VIEWS = [flags, gates, orders]
 
 
@@ -96,11 +96,11 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
     else:
         request.getfixturevalue("mz")
         from mz_agents.testing import Simulation as make
-    with make(*WORKFLOWS, actions=ACTIONS, tools=TOOLS, views=VIEWS, time_scale=1800) as s:
-        s.tool(ask).returns("verdict")
-        s.tool(list_page).returns(pages)
-        s.tool(assistant.search).returns(lambda q: [])
-        s.tool(assistant.decide).returns(assistant.llm)
+    with make(*WORKFLOWS, actions=ACTIONS, observations=OBSERVATIONS, views=VIEWS, time_scale=1800) as s:
+        s.observation(ask).returns("verdict")
+        s.observation(list_page).returns(pages)
+        s.observation(assistant.search).returns(lambda q: [])
+        s.observation(assistant.decide).returns(assistant.llm)
         yield s
 
 
@@ -117,10 +117,10 @@ def test_step_fixed_once_returned(sim: Any) -> None:
     sim.start(fixed, "x1", {"flag": "x1", "gate": "x1"})
     sim.settle()
     assert sim.output(fixed, "x1", assess, "x1") == "verdict"
-    asked = [p for (p,) in sim.tool(ask).calls() if p.startswith("assess")]
+    asked = [p for (p,) in sim.observation(ask).calls() if p.startswith("assess")]
     sim.table(flags).update("x1", n=2)  # A read inside the step changes after it returned.
     sim.settle()
-    assert [p for (p,) in sim.tool(ask).calls() if p.startswith("assess")] == asked
+    assert [p for (p,) in sim.observation(ask).calls() if p.startswith("assess")] == asked
     sim.table(gates).insert({"id": "x1", "open": True})
     assert sim.case(fixed, "x1").result(WAIT).output == "verdict"
 
@@ -151,7 +151,7 @@ def test_each_settles_iterations(sim: Any) -> None:
     sim.settle()
 
     def asked(text: str) -> int:
-        return len([p for (p,) in sim.tool(ask).calls() if p.startswith(f"answer {text}")])
+        return len([p for (p,) in sim.observation(ask).calls() if p.startswith(f"answer {text}")])
 
     assert asked("hi") == 1 and sim.output(chat, "e1", scope="each:turns:0") == 1
     sim.table(orders).update("e1", total=20)  # Read by turn 0, which is settled.
@@ -185,7 +185,7 @@ def test_a_case_started_without_input_runs_on_none(sim: Any) -> None:
 
 def test_a_loop_runs_to_its_stop_and_is_reused(sim: Any) -> None:
     assert sim.start(pager, "p1").result(WAIT).output == 40
-    assert [c for (c,) in sim.tool(list_page).calls()].count(0) == 1  # Each page asked once.
+    assert [c for (c,) in sim.observation(list_page).calls()].count(0) == 1  # Each page asked once.
     assert [t.items for t in sim.action(report).applied() if t.id == "p1"] == [40]
 
 

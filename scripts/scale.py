@@ -3,13 +3,13 @@
     uv run python scripts/scale.py --engine ddir --waves 1000,4000,5000,10000
     uv run python scripts/scale.py --engine materialize --waves 1000,4000
 
-Each case reads its order row, asks a tool, sends a notification, and then waits for a `go` signal: a
+Each case reads its order row, makes an observation, sends a notification, and then waits for a `go` signal: a
 case parked mid-flight, holding its reads, its call's answer and its effect. Every wave starts its cases
 in one write and waits until each has sent its notification and the runtime is idle. After each wave:
 
 park_seconds        from the wave's write until every case of it is parked and the runtime idle
 cases_per_second    the wave's cases over park_seconds
-probe_ms            the median, over five, of starting a case that asks a tool and returns, to its result
+probe_ms            the median, over five, of starting a case that makes an observation and returns, to its result
 memory_mb           resident memory: the ddir server, or the Materialize container, and this process,
                     which holds the runtime and the endpoint
 idle_ticks          ddir only: ticks per second while nothing is written, which deadlines alone cause
@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Workflow, action, observation, view
 
 
 class Order(BaseModel):
@@ -53,7 +53,7 @@ class Note(BaseModel):
 orders = view("scale.orders", key="id", row=Order)
 
 
-@tool("scale.price")
+@observation("scale.price")
 async def price(total: int) -> int: ...
 
 
@@ -67,7 +67,7 @@ parked = Workflow("scale_parked")
 @parked.run
 async def park(ctx: Ctx, inp: dict) -> str:
     order = ctx.get(orders, ctx.key)
-    cents = await ctx.tool(price, order.total)
+    cents = await ctx.observe(price, order.total)
     await ctx.act(notify, Note(id=ctx.key))
     reply = await ctx.signal("go")
     return f"{cents} {reply}"
@@ -88,7 +88,7 @@ probe = Workflow("scale_probe")
 
 @probe.run
 async def ping(ctx: Ctx, inp: dict) -> int:
-    return await ctx.tool(price, 1)
+    return await ctx.observe(price, 1)
 
 
 def rss_mb(pid: int) -> float:
@@ -110,7 +110,7 @@ class Ddir:
             noop,
             probe,
             actions=[notify],
-            tools=[price],
+            observations=[price],
             views=[orders],
             time_scale=1,
             concurrency=concurrency,
@@ -162,7 +162,7 @@ class Materialize:
     def __init__(self) -> None:
         from mz_agents.testing import Simulation
 
-        self.sim = Simulation(parked, noop, probe, actions=[notify], tools=[price], views=[orders], time_scale=1)
+        self.sim = Simulation(parked, noop, probe, actions=[notify], observations=[price], views=[orders], time_scale=1)
 
     def start(self, ids: list[str]) -> None:
         for chunk in range(0, len(ids), 1000):
@@ -261,7 +261,7 @@ def main() -> None:
             }
             print(json.dumps(result))
             return
-        run.sim.tool(price).returns(lambda total: total * 100)
+        run.sim.observation(price).returns(lambda total: total * 100)
         total = 0
         for size in [int(w) for w in args.waves.split(",")]:
             ids = [f"c{total + i}" for i in range(size)]

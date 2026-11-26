@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot
 from mz_agents.protocol.keys import input_key
-from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, tool
+from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, observation
 from mz_agents.sdk.invoke import handle_invoke
 
 
@@ -130,17 +130,17 @@ def test_a_check_may_only_read() -> None:
     @action("x.do", key=("id",))
     def do(args: dict, key: str) -> None: ...
 
-    @tool("x.judge", version="1")
+    @observation("x.judge", version="1")
     async def judge(question: str) -> bool: ...
 
     @do.hold_while
     async def sneaky(ctx: Ctx, args: dict) -> bool:
-        await ctx.tool(judge, "is it safe?")
+        await ctx.observe(judge, "is it safe?")
         return False
 
     w = Workflow("w")
     w.run(lambda ctx, inp: None)
-    ep = Endpoint([w], actions=[do], tools=[judge], code_version="v")
+    ep = Endpoint([w], actions=[do], observations=[judge], code_version="v")
     req = InvokeRequest(
         protocol=1,
         invocation_id=str(uuid.uuid4()),

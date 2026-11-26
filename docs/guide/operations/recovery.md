@@ -22,7 +22,7 @@ Restart it whenever you need to: after a crash, after a deploy, to add an endpoi
 | In flight when the runtime stopped | After the restart |
 |---|---|
 | A body being run | Nothing was recorded, so the case is still in `due`, and it runs again. |
-| A tool call | No result was recorded, so the call is still in `open_calls`, and it is made again. Tools may be called more than once, which is why a tool must tolerate repeats. |
+| An observation | No result was recorded, so the call is still in `open_calls`, and it is made again. An observation's body may run more than once, which is why it must tolerate repeats. |
 | A run that returned `ctx.end(value)` whose seal was not written | The start recovers reserved seals. The run is still in `sealing`, and the Sealer rechecks it again. |
 | An effect with an `admitted` row and no `attempting` row | The start recovers it: the gate rechecks it and either sends it or releases it. |
 | A row that left or came back in a cases view | Its stay event is still in `stay_changes`, and the runtime writes it once the loops start. `grace` counts from the time it is written. |

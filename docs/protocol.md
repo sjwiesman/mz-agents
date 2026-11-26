@@ -15,6 +15,12 @@ listed under [SQL changes this protocol implies](#sql-changes-this-protocol-impl
   app) hosts workflow code, tool bodies and action bodies. It is the HTTP **server**.
   It holds no state between requests and never connects to Materialize.
 
+The SDKs call a tool an **observation**: an external read whose answer the case
+records and reuses, declared with `@observation` and made with `ctx.observe`. The
+wire keeps the older name, so in this document and in storage it is a tool: the
+`/tool` route, `ToolDecl`, `ToolRequest`, a call of kind `"tool"` and the manifest's
+`tools`. A tool here may only read. A change to the world is an action.
+
 One runtime can talk to many endpoints. Each endpoint serves exactly one
 **code version** of a set of workflows. Two versions of the same workflow are two
 endpoints, and the runtime routes each case to the version it is assigned (§4.3).
@@ -602,12 +608,12 @@ live runs read with the inverse replacements.
 |---|---|---|---|
 | `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.get`; the body input of a case from a relation |
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave, JSON null when none was given | No such case at `read_at` | The body input of child and started cases |
-| `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.tool`, `ctx.approval` |
+| `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.observe`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed, or its retained result expired (§7.4) | `ctx.child` |
 | `sealed:<wf>/<case>/<scope>` | `{"status": "done" \| "voided", "output": <json>, "input": <json>}`: the output and input of the scope's seal (§5.5). `voided` once an automatic undo voided it | Scope not sealed | `ctx.step`, `ctx.each`, `ctx.first` |
 | `checkpoint:<wf>/<case>/<loop>` | `{"status": "done" \| "voided", "index": <int>, "output": <json>, "input": <json>}`: the seal of the newest sealed iteration of `<loop>`, an iteration's scope without its index (`loop:<name>`, `each:<name>`, generation suffix included). `voided` once an automatic undo voided any iteration of the loop | No iteration sealed | `ctx.loop`, `ctx.each` over `ctx.events` |
 | `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.until(timeout=)` |
-| `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.maintain(timeout=)`, `await ctx.commit(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
+| `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.maintain(timeout=)`, `await ctx.commit(timeout=)`, `await ctx.child(timeout=)`, `await ctx.observe(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.maintain`, `await ctx.commit`. Both also read it to pick the issue of a maintained effect's ID, and `ctx.commit` to find a confirmed maintained effect it converts (§7.3) |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `events_since:<wf>/<case>/<name>/<n>` | The payloads of `events:<wf>/<case>/<name>` after the first `n`, oldest first. `current` holds the keys live runs read, and the runtime slices any other from the `events:` key | Fewer than `n + 1` events | `ctx.each` over `ctx.events` |
@@ -647,7 +653,7 @@ the predicate does not hold, `after:<wf>/<case>/until:<n>`. `n` defaults to
 `<relation>:<id>`.
 
 `ctx.approval(..., timeout=)`, `await ctx.maintain(..., timeout=)`, `await
-ctx.commit(..., timeout=)`, `await ctx.child(..., timeout=)`, `await ctx.tool(..., timeout=)` and `await
+ctx.commit(..., timeout=)`, `await ctx.child(..., timeout=)`, `await ctx.observe(..., timeout=)` and `await
 ctx.signal(..., timeout=)` work the same way. They read **only**
 `race:<wf>/<case>/<name>`, with `ref` set to the awaited key, and take
 `fire_at` from `timers` or from `read_at + timeout`. They do not read the awaited
@@ -685,8 +691,8 @@ fingerprint = H("call", {"workflow": wf, "case": case_id, "scope": scope, "reque
 - Calls are scoped to a case, as in the Notion design, so cleanup can retire them
   with the case, and to the step or iteration that makes them (§5.5): two runs of
   one case making the same request in the same scope share one answer.
-- A model is called from a tool body, so a model call is a tool call: the tool's
-  `version` names the model and prompt it asks, and the arguments carry the prompt.
+- A model is called from an observation's body, so a model call is a tool call:
+  the observation's `version` names the model and prompt it asks, and the arguments carry the prompt.
 - `expire_after_ms` is outside the fingerprint and stored on the call. It is shown
   here for completeness: it only determines `results.expires_at`.
 - The runtime stores `{case: case_id, scope, ...request}` as `requests.request`
@@ -871,7 +877,7 @@ and its response is `{"status": "ok", "result": <json>}` or
 `{"status": "error", "class": "retryable"|"permanent", "error": {...}}`.
 The runtime retries `retryable` errors (and HTTP failures) up to
 `retry.max_attempts`, then records the error in `results.error`. The body sees a
-`ToolError` raised from `await ctx.tool(...)`. An error result expires after the
+`ObservationError` raised from `await ctx.observe(...)`. An error result expires after the
 runtime's `error_retry` (default 5 minutes): while a run still awaits it, the call
 is made again, and a new answer re-runs the body. A `version` that doesn't match the
 endpoint's declaration is the item error `not_found`. An item answered `internal`
@@ -901,7 +907,7 @@ appears.
 2. **Round 1** reads `row:support.orders/o-3/total_cents`, which is not in the
    snapshot. Response: `needs`.
 3. **Round 2** with those keys added. The body reaches
-   `ctx.tool(classify, classify_prompt(ticket))`, and `result:7c1e` is unknown, so the
+   `ctx.observe(classify, classify_prompt(ticket))`, and `result:7c1e` is unknown, so the
    response is `needs` again. Round 3 sends it as `absent`. Response: `pending`,
    with `calls = [{7c1e, tool, …}]` and a read of `result:7c1e`. The runtime
    records run v1.
@@ -912,7 +918,7 @@ appears.
    invocation stopped first, `open_calls` would have listed `7c1e`, and the runtime's
    call loop would have answered it the same way.
 5. **The body re-runs from the top.** The classify call is a ledger hit. It reads
-   payments and policy (two more rounds) and calls the `decide` tool for a remedy,
+   payments and policy (two more rounds) and makes the `decide` observation for a remedy,
    whose result is absent: `pending` with the decide call.
 6. **The remedy lands**: a $300 refund, over the $200 limit. The body reaches
    `ctx.approval("refund", timeout=4h)`. Response: `pending`, with
@@ -922,8 +928,8 @@ appears.
    with reason `read row:payments.payment_state/o-3/open_chargeback`. The request
    carries the earlier deadline in `timers`. `guard` turns the remedy into
    `reply_only`, the body no longer reaches `ctx.approval`, and the request leaves
-   the queue. Its decide call was a ledger hit. The body calls the tool that writes
-   the email text: `pending` with that call.
+   the queue. Its decide call was a ledger hit. The body makes the observation that
+   writes the email text: `pending` with that call.
 8. **The text lands.** The body calls
    `ctx.commit(send_email, {case_id: "case-3", purpose: "resolution", …})` and
    `await`s it. Response: `pending` with
