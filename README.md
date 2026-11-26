@@ -15,6 +15,7 @@ The best way in is [`examples/`](examples/README.md). Each example is an agent a
 | [`refunds`](examples/refunds/app.py) | A support agent whose refund approval is withdrawn when a chargeback opens |
 | [`late_orders`](examples/late_orders/app.py) | A model investigates a carrier delay, then reserves stock and books a replacement shipment, undone if the parcel recovers |
 | [`agent_invoices`](examples/agent_invoices/app.py) | A model offered views and actions as tools holds payment on an under-delivered invoice, and a rejected email comes back revised |
+| [`agent_hr`](examples/agent_hr/app.py) | A security policy written as a recursive view decides, live, what an HR assistant's model may read and change |
 | [`langchain_invoices`](examples/langchain_invoices/app.py) | A LangChain agent holds payment on an under-delivered invoice, and releases it when the goods arrive |
 | [`payables`](examples/payables/app.py) | An OpenAI Agents SDK clerk pays, holds or escalates invoices as receipts and bank details change |
 | [`mcp_helpdesk`](examples/mcp_helpdesk/app.py) | A late order gets a helpdesk ticket through an MCP server's tools |

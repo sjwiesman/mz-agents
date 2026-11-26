@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from mz_agents.agent._entries import Approval, Entry, Maintain, ModelError, Request, entry_of
+from mz_agents.agent._policy import Guarded
 from mz_agents.sdk._pending import EffectHandle
 from mz_agents.sdk.errors import NeedKeys, Suspend, UsageError
 
@@ -51,7 +52,8 @@ class Toolbox:
         return list(self._requests.values())
 
     async def call(self, ctx: Ctx, name: str, arguments: Any) -> dict[str, Any]:
-        """Runs one tool call a model made. Returns `{"content": ..., "is_error": bool}`.
+        """Runs one tool call a model made. Returns `{"content": ..., "is_error": bool}`, with
+        `"permit"` when the content was read under a `Policy` grant.
 
         Everything a model can cause is an error result it can read and correct: an unknown name,
         arguments that do not validate, a key that is not one, a failed `@tool` call, a call a
@@ -66,7 +68,10 @@ class Toolbox:
                 f"or return a plan from the step and maintain from the body"
             )
         try:
-            return {"content": await entry.run(self, ctx, arguments), "is_error": False}
+            told = await entry.run(self, ctx, arguments)
+            if isinstance(told, Guarded):  # Read under a grant: the result carries which, to withdraw it later.
+                return {"content": told.content, "is_error": False, "permit": told.permit.tag()}
+            return {"content": told, "is_error": False}
         except ModelError as e:
             return {"content": str(e), "is_error": True}
 

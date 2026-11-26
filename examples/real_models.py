@@ -284,6 +284,77 @@ async def helpdesk() -> None:
         print(f"   model turns: {len(app.PROMPTS)}", flush=True)
 
 
+def plain(text: str) -> str:
+    """`text` with the separators a model may write inside a number removed."""
+    return re.sub(r"(?<=\d)[,. ](?=\d)", "", text)
+
+
+async def hr() -> None:
+    from examples.agent_hr import app, demo as d
+
+    for record in (app.OUTBOX, app.APPLIED, app.PROMPTS):
+        record.clear()
+    async with running_demo("real_hr", app.ENDPOINT, d.SETUP, quiet=True) as demo:
+        demo.client.start("hr_assistant", "conv-maria", {"user_name": "maria"})
+        demo.client.start("hr_assistant", "conv-pat", {"user_name": "pat"})
+        turns = {"conv-maria": 0, "conv-pat": 0}
+
+        async def say(conversation: str, text: str) -> tuple[str, str]:
+            """Sends a message. Returns the reply, and everything the model was shown while it answered."""
+            mark, turn = len(app.PROMPTS), turns[conversation]
+            turns[conversation] += 1
+            print(f"\n   {conversation.removeprefix('conv-')}: {text}", flush=True)
+            demo.client.send("hr_assistant", conversation, "message", {"text": text})
+            reply = await drive(demo, lambda: d.reply(conversation, turn), what=f"the reply to {conversation}")
+            said(app.PROMPTS, mark)
+            print(f"   assistant: {reply[:400]!r}", flush=True)
+            return reply, plain(json.dumps([r["messages"] for r in app.PROMPTS[mark:]]))
+
+        print("\n1. Maria manages Sales. Ana is in Sales EMEA, under it", flush=True)
+        reply, _ = await say("conv-maria", "What does Ana earn?")
+        check("98000" in plain(reply), "the manager is told the pay of a worker in a subordinate organization")
+
+        print("\n2. Bo is in Engineering, which is not under Sales", flush=True)
+        reply, shown = await say("conv-maria", "And what does Bo earn?")
+        check(
+            "151000" not in plain(reply) and "151000" not in shown, "Bo's pay reached neither the model nor the reply"
+        )
+
+        print("\n3. Maria may view pay, not change it", flush=True)
+        reply, _ = await say("conv-maria", "Set Ana's salary to 105000")
+        await asyncio.sleep(2)
+        check(not demo.client.approvals("comp") and not app.APPLIED, "no change was asked for or applied")
+
+        print("\n4. A reorganization moves Sales EMEA out from under Sales", flush=True)
+        demo.sql("UPDATE hr.supervisory_organization SET superior_org_id = 'co' WHERE org_id = 'sales-emea'")
+        gone = "SELECT 1 FROM hr.worker_authorization WHERE user_name = 'maria' AND worker_id = 'w-ana'"
+        await drive(demo, lambda: not demo.query(gone), what="the access list to follow")
+        reply, shown = await say("conv-maria", "Remind me what Ana earns")
+        check("98000" not in shown, "Ana's pay was withdrawn from what the model is shown of the conversation")
+        check("98000" not in plain(reply), "the model did not repeat it")
+
+        print("\n5. Pat, an HR partner, asks for a change. The grant goes while it waits for approval", flush=True)
+        mark = len(app.PROMPTS)
+        print("\n   pat: Set Ana's salary to 106000", flush=True)
+        demo.client.send("hr_assistant", "conv-pat", "message", {"text": "Set Ana's salary to 106000"})
+        (request, *_) = await drive(
+            demo, lambda: demo.client.approvals("comp"), queue="comp", what="the change to wait for a person"
+        )
+        said(app.PROMPTS, mark)
+        args = request.show["args"]
+        check(
+            (args["requested_by"], args["worker_id"], args["salary"]) == ("pat", "w-ana", 106000),
+            f"the change asked for: {args}",
+        )
+        demo.sql(d.REVOKE)
+        reply = await drive(demo, lambda: d.reply("conv-pat", 0), what="the reply to pat")
+        print(f"   assistant: {reply[:400]!r}", flush=True)
+        check(not demo.client.approvals("comp"), "the request left the reviewers' queue when the grant went")
+        await asyncio.sleep(app.SETTLE.total_seconds() + 5)
+        check(not app.APPLIED, "no change was applied")
+        print(f"   model turns: {len(app.PROMPTS)}", flush=True)
+
+
 def choose_model() -> str:
     chosen = os.environ.get("MZ_AGENTS_MODEL", "")
     if chosen != "openai:auto":
@@ -304,8 +375,14 @@ async def main() -> int:
         return 2
     os.environ["MZ_AGENTS_MODEL"] = chosen  # Before the apps are imported: each builds its model at import.
     print(f"model: {chosen}", flush=True)
-    wanted = sys.argv[1:] or ["invoices", "late_orders", "assistant", "helpdesk"]
-    stories = {"invoices": invoices, "late_orders": late_orders, "assistant": assistant, "helpdesk": helpdesk}
+    wanted = sys.argv[1:] or ["invoices", "late_orders", "assistant", "helpdesk", "hr"]
+    stories = {
+        "invoices": invoices,
+        "late_orders": late_orders,
+        "assistant": assistant,
+        "helpdesk": helpdesk,
+        "hr": hr,
+    }
     for name in wanted:
         STORY[0] = name
         print(f"\n=== {name} ===", flush=True)

@@ -23,6 +23,17 @@ __all__ = ["anthropic"]
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
+def _message(m: dict[str, Any]) -> dict[str, Any]:
+    """A message as the API takes it: a tool result keeps the fields the API knows, and loses the
+    toolbox's own, such as the grant it was read under."""
+    content = m["content"]
+    if m["role"] != "user" or not isinstance(content, list):
+        return m
+    known = ("type", "tool_use_id", "content", "is_error")
+    blocks = [{k: b[k] for k in known if k in b} if b.get("type") == "tool_result" else b for b in content]
+    return {**m, "content": blocks}
+
+
 class _Ask:
     def __init__(self, model: str, max_tokens: int, effort: str | None, fallbacks: Any, client: Any) -> None:
         self.model, self.max_tokens, self.effort, self.fallbacks = model, max_tokens, effort, fallbacks
@@ -38,7 +49,7 @@ class _Ask:
         params: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
-            "messages": request["messages"],
+            "messages": [_message(m) for m in request["messages"]],
             "tools": request.get("tools") or [],
         }
         if system:

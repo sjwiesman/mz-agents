@@ -411,6 +411,39 @@ Not done:
 - **The ddir engine** serves neither. `docs/guide/operations/ddir.md` says so.
 - **Cost.** Reading `standing:` re-runs a case once after each new decision and once when an effect confirms. Those runs replay recorded answers. It is paid only by bodies that call `standing`, `retracting` or `keep`, and by entries with `retract=`.
 
+## Contextual security
+
+The question: can a security policy written as a `WITH MUTUALLY RECURSIVE` query be enforced on what a chat agent reads and does, and follow the policy as it changes?
+
+**What the term means here.** In Slack it is Workday's term, used as a synonym for fine-grained authorization: "the right side: hierarchies" (which workers are associated with this manager) and "the left side: access policies" (which data this manager may access). The reference is a demo that models it in Materialize: a recursive view over supervisory organizations, joined with role assignments, security groups and domain security policies into an access list, `worker_authorization(user_name, domain, worker_id)`, and enforced by a view filtered on `current_user`. Nothing in Slack ties the term to agents. Putting an agent that acts for a user in place of `current_user` is this design's extrapolation.
+
+**What was already possible.** Most of it, because a policy that is a view is data the agent reads:
+
+- The access list is a view like any other, and the recursive query behind it is Materialize's business. An agent reads one row of it by key.
+- That read is a dependency. A policy change re-runs the body.
+- An action's `hold_while` check may read views, fails closed, and is asked again when what it read changes. It is a gate check that follows the policy.
+
+**What was not possible, and what changed.**
+
+| Gap | Change |
+|---|---|
+| `where=` compares a row's own fields. It cannot consult another view. | `Policy(grants)` and `permit=` on `Read`, `Maintain` and `Commit`: the grant is read before the row is. |
+| Nothing connected an action's gate check to the policy. | `Policy.guard(action, ...)` registers the check. |
+| **A conversation outlived its grants.** Each turn carries the transcript, and a finished turn never runs again. After a manager lost access to a worker, the worker's pay was still in the transcript the model was shown, and the stand-in repeated it. | A tool result read under a grant carries the grant. `run_agent` checks each one in the messages it is given, and withdraws those whose grant has gone, with the answers given from them. |
+| The Anthropic adapter passed tool results through as they were, and the API rejects fields it does not know. | The adapter keeps the fields the API knows. |
+
+**What the example shows on the engine** (`examples/agent_hr`): a manager reads pay through two levels of the organization tree. A worker elsewhere reads as "no such row", and the row is never read. One `UPDATE` to the tree withdraws the pay from the conversation, and the model cannot repeat it. A request waiting for approval is withdrawn when its grant goes. A change approved in a finished turn is held at the gate when its grant goes, with `held by hold_while` as the reason, and is sent when the grant returns.
+
+**Which guard catches a revocation depends on when it lands.** Before the turn finishes, the body re-runs and the request is withdrawn. After, the turn is sealed and only the gate check stands between the effect and the world. Both are needed.
+
+**What is still not possible.**
+
+- **The record keeps what was read.** A sealed turn's state and the recorded model requests hold the transcript, pay included. Withdrawal governs what a model is shown, not what the engine stores. Closing this needs the engine to store a reference to a guarded read in place of its value, or to prune recorded calls when a grant goes.
+- **A reply that was sent stays sent.**
+- **Enforcement is in the agent, not the database.** This matches the position in Slack, that Materialize defines the policy and enforcement is external until it has row-level security. Anything with its own database access is not stopped.
+- **One key column per view.** The access list concatenates its key, and `Policy` refuses a part that contains the separator so a model cannot write another part. Composite view keys in the engine would remove the need.
+- **No error leak, by construction, for point reads:** a refused row and an absent row give the same answer. That does not extend to a query an agent might write itself, which the entries do not offer.
+
 ## Against a real model
 
 `examples/real_models.py` plays the four examples with the model `MZ_AGENTS_MODEL` names, through `mz_agents.agent.openai` or `mz_agents.agent.anthropic`, and checks what must hold whatever the model decides. The `real-models` workflow runs it in GitHub Actions with the repository's `OPEN_AI` secret, on request or when the runner changes.

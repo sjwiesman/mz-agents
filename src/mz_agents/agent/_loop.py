@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar
 from pydantic import TypeAdapter, ValidationError
 
 from mz_agents.agent._entries import _errors
+from mz_agents.agent._policy import withdraw
 from mz_agents.agent._toolbox import Toolbox
 from mz_agents.sdk._pending import EffectHandle
 from mz_agents.sdk.declarations import Retry, Tool, tool
@@ -217,7 +218,8 @@ async def run_agent(
         spec, wrapped = _final_spec(output)
         specs.append(spec)
         final = TypeAdapter(output)
-    messages = _messages(input)
+    # What earlier turns read under a grant that has gone is not shown to the model again.
+    messages = withdraw(ctx, _messages(input))
     usage: dict[str, int] = {}
 
     async def done(value: Any, turns: int) -> AgentResult[Any]:
@@ -260,6 +262,8 @@ async def run_agent(
             else:
                 out = next(ran)
             block = {"type": "tool_result", "tool_use_id": c.get("id"), "content": _text(out["content"])}
+            if "permit" in out:
+                block["permit"] = out["permit"]
             if out["is_error"]:
                 block["is_error"] = True
             results.append(block)

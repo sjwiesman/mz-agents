@@ -36,6 +36,7 @@ registered on the endpoint as always. A hand-written loop uses a `Toolbox` direc
 
 from mz_agents.agent._entries import Approval, Call, Commit, Entry, Function, Maintain, Read, Refused, Request
 from mz_agents.agent._loop import FAIL, FINAL, KEEP, AgentResult, AgentTurnLimitError, model_tool, run_agent
+from mz_agents.agent._policy import Permit, Policy, withdraw
 from mz_agents.agent._toolbox import Toolbox
 
 __all__ = [
@@ -50,10 +51,13 @@ __all__ = [
     "Entry",
     "Function",
     "Maintain",
+    "Permit",
+    "Policy",
     "Read",
     "Refused",
     "Request",
     "Toolbox",
     "model_tool",
     "run_agent",
+    "withdraw",
 ]

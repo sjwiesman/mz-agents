@@ -143,6 +143,40 @@ A request is named `<entry>:<business key>:<n>`. `n` counts the model's calls to
 
 An approval answers for the args, not for the reasons. The same args reached on a later run, for other reasons, read the answer already given.
 
+## Enforce a security policy
+
+A policy can live in SQL, as a view that lists its conclusions: one row for each thing someone may do. `Policy` turns that view into guards. It evaluates nothing. It reads whether a row is there.
+
+```python
+grants = view("hr.worker_authorization", key="grant_id", row=Grant)   # user|domain|permission|worker
+can = Policy(grants)
+
+Read(compensation, permit=lambda worker: can.permit(user, DOMAIN, "View", worker), description=...)
+Commit(set_salary, bind={"requested_by": user}, model_chooses_key=("worker_id",),
+       permit=lambda change: can.permit(user, DOMAIN, "Modify", change.worker_id))
+
+can.guard(set_salary, lambda change: can.permit(change.requested_by, DOMAIN, "Modify", change.worker_id))
+```
+
+The view can be as involved as SQL allows. In [`agent_hr`](../../../examples/agent_hr/demo.py) a `WITH MUTUALLY RECURSIVE` view closes an organization tree, and the access list joins it with role assignments, security groups and domain policies: a manager may view the pay of the workers in their organization and every organization under it.
+
+- **`permit=` on a `Read`** needs the grant before the row is read. Without it the model is told `missing`, as for a row that is not there, and the row is not a dependency of the run.
+- **`permit=` on `Maintain` and `Commit`** needs the grant when the model asks. Without it the model is told it is not permitted.
+- **`Policy.guard(action, ...)`** needs the grant again when the effect would be sent. It is the action's [`hold_while`](actions.md#hold-effects-while-a-check-fails) check, so it applies to every effect of the action, whoever declared it, and fails closed.
+
+A grant is read like any row, so the policy is live:
+
+- A body that read or asked under a grant runs again when the grant goes. A request waiting for approval leaves the reviewers' queue, and the model is told it is not permitted.
+- An effect that waits at the gate is held when its grant goes, and sent if the grant returns. This covers what a re-run cannot: a finished turn of a conversation does not run again.
+- **In a conversation, context does not outlive its grant.** `run_agent` checks, for the messages it is given, each tool result that was read under a grant. One whose grant has gone is withdrawn from what the model is shown, with the answers the model gave from it. Without this a model could repeat a salary from its own transcript after the manager lost access to it.
+
+What it cannot do:
+
+- A reply that was sent stays sent.
+- The engine's record still holds what was read: the transcript in a sealed turn's state and in the recorded model requests. Withdrawal governs what a model is shown, not what is stored.
+- It guards the agent. A person or program with their own access to the database is not stopped by it.
+- A view has one key column, so the access list builds its key from its parts. A part that contains the separator names no grant.
+
 ## A function as an entry
 
 ```python
@@ -256,6 +290,7 @@ Build a `Toolbox` in the body, once per run. It holds that run's requests.
 - [`agent_helpdesk`](../../../examples/agent_helpdesk/app.py): MCP reads as entries, a hand-written loop, a customer profile that tries to steer the model, and a model that never finishes.
 - [`agent_late_orders`](../../../examples/agent_late_orders/app.py): the model in a step, returning a plan the body acts on, and an investigation that never finishes.
 - [`agent_assistant`](../../../examples/agent_assistant/app.py): a conversation, one `run_agent` call per message.
+- [`agent_hr`](../../../examples/agent_hr/app.py): a security policy as a recursive view, enforced on what the model reads and asks for, and followed live.
 
 ## Related
 

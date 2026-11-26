@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
+from mz_agents.agent._policy import Guarded, Permit
 from mz_agents.protocol.identity import commit_effect_id, effect_key
 from mz_agents.protocol.keys import outcome_key
 from mz_agents.sdk._round import ABSENT
@@ -124,6 +125,10 @@ class Read(Entry):
     missing      what the model is told for an absent or refused row.
     result       `(row) -> value`: shapes what the model is told. With `fields`, the row holds
                  only those and the `where` fields.
+    permit       `(key) -> Permit`: the grant of a `Policy` that reading the row with this key
+                 needs. Without the grant the model is told `missing`, as for an absent row, and
+                 the row is not read. A policy change re-runs the body, and in a conversation
+                 what was read under a grant that has gone is withdrawn from later turns.
     key_type     the type of the key the model supplies. A view's key is not in its row model.
     name         the tool's name to the model. Default: the relation's last part, `orders` for
                  `support.orders`.
@@ -139,6 +144,7 @@ class Read(Entry):
         fields: Sequence[str] | None = None,
         missing: Any = "no such row",
         result: Callable[[Any], Any] | None = None,
+        permit: Callable[[Any], Permit] | None = None,
         key_type: Any = str,
         name: str | None = None,
         description: str | None = None,
@@ -160,6 +166,7 @@ class Read(Entry):
         self._bound = view.key is None or key is not _UNSET
         self._key_type: TypeAdapter[Any] = TypeAdapter(key_type)
         self._key_schema = json_schema(key_type)
+        self.permit = permit
 
     def input_schema(self) -> dict[str, Any]:
         if self._bound:
@@ -184,13 +191,18 @@ class Read(Entry):
                 raise ModelError(f"{column}: {_errors(e)}") from e
             if key is None or str(key) == "":
                 raise ModelError(f"{column} must not be empty")
+        permit = None if self.permit is None else self.permit(key)
+        if permit is not None and not permit.granted(ctx):
+            return self.missing  # Before the row is read: a row the model may not see is no dependency.
         row = ctx.read(self.view, key, fields=self._read)
         if row is None or any(getattr(row, f) != v for f, v in self.where.items()):
             return self.missing
         if self.result is not None:
-            return to_json(self.result(row), allow_sets=True)
-        # Every field, also one at its default: the model must see `open_chargeback: false`.
-        return to_json({f: getattr(row, f) for f in self.fields})
+            told = to_json(self.result(row), allow_sets=True)
+        else:
+            # Every field, also one at its default: the model must see `open_chargeback: false`.
+            told = to_json({f: getattr(row, f) for f in self.fields})
+        return told if permit is None else Guarded(told, permit)
 
 
 class Call(Entry):
@@ -310,9 +322,11 @@ class _Effect(Entry):
         model_chooses_key: Sequence[str],
         approval: Approval | str | None,
         check: Callable[[Any], str | None] | None,
+        permit: Callable[[Any], Permit] | None,
         name: str | None,
         description: str | None,
     ) -> None:
+        self.permit = permit
         kind = type(self).__name__
         if not isinstance(action, Action):
             raise UsageError(f"{kind} takes an action, not {action!r}")
@@ -374,6 +388,8 @@ class _Effect(Entry):
         args = self._full({f: getattr(chosen, f) for f in self.chosen})
         if self.check is not None and (refusal := self.check(args)):
             raise ModelError(refusal)
+        if self.permit is not None and not self.permit(args).granted(ctx):
+            raise ModelError("You are not permitted to do that.")
         dumped = to_json(args)
         key = json.dumps([dumped[k] for k in self.action.key], sort_keys=True, default=str)
         used: Any = None
@@ -454,6 +470,9 @@ class Maintain(_Effect):
     model_chooses_key  key fields the model supplies. The action must declare a `budget=`.
     approval           an Approval, or a queue name: ask a person before the request is recorded.
     check              `(args) -> str | None`: a message refuses the call, and the model is told it.
+    permit             `(args) -> Permit`: the grant of a `Policy` the request needs. Without it the
+                       model is told it is not permitted. This is asked when the model asks:
+                       `Policy.guard` on the action asks again when the effect would be sent.
     retract            guards taking the effect back. Without it, an effect that happened is undone
                        as soon as a run's model no longer asks for it. An Approval, or a queue name,
                        asks a person first: the effect stands while they decide, and unless they
@@ -485,6 +504,7 @@ class Maintain(_Effect):
         model_chooses_key: Sequence[str] = (),
         approval: Approval | str | None = None,
         check: Callable[[Any], str | None] | None = None,
+        permit: Callable[[Any], Permit] | None = None,
         retract: Approval | str | Callable[[Any], bool] | None = None,
         replace: bool = False,
         commit_after: timedelta | None = None,
@@ -498,6 +518,7 @@ class Maintain(_Effect):
             model_chooses_key=model_chooses_key,
             approval=approval,
             check=check,
+            permit=permit,
             name=name,
             description=description,
         )
@@ -546,6 +567,7 @@ class Commit(_Effect):
         model_chooses_key: Sequence[str] = (),
         approval: Approval | str | None = None,
         check: Callable[[Any], str | None] | None = None,
+        permit: Callable[[Any], Permit] | None = None,
         name: str | None = None,
         description: str | None = None,
     ) -> None:
@@ -555,6 +577,7 @@ class Commit(_Effect):
             model_chooses_key=model_chooses_key,
             approval=approval,
             check=check,
+            permit=permit,
             name=name,
             description=description,
         )

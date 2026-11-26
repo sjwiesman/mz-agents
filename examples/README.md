@@ -164,6 +164,26 @@ with the conversation carried from turn to turn.
   person, once per turn.
 - A per-customer `where=` on a read the model keys itself.
 
+## agent_hr
+
+An HR assistant under contextual security, in the shape Workday gives the
+term: what a person may see follows from where they sit in an organization and
+which roles they hold. The policy is SQL in `demo.py`: a `WITH MUTUALLY
+RECURSIVE` view closes the organization tree, and an access list joins it with
+role assignments, security groups and domain policies.
+
+### What it shows
+
+- `Policy(grants)`: the access list, read as a view, decides what the model may
+  read (`permit=` on a `Read`) and ask for (`permit=` on a `Commit`).
+- A manager is told the pay of a worker two organizations down, and "no such
+  row" for a worker elsewhere. The refused row is never read.
+- One `UPDATE` moves an organization. The pay the model read earlier in the
+  conversation is withdrawn from what it is shown, so it cannot repeat it.
+- A request waiting for approval is withdrawn when its grant goes.
+- `Policy.guard`: a change approved and waiting at the gate is held when its
+  grant goes, and sent when the grant returns.
+
 ## langchain_invoices
 
 An accounts payable agent built with LangChain's `create_agent`. It checks each
