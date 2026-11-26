@@ -1,280 +1,356 @@
 # A toolbox: offering views, tools and actions to a model
 
-Status: draft for review. Nothing here is implemented.
+Status: draft, revised after three adversarial reviews (engine semantics, API design, safety). Nothing here is implemented. [Review record](#review-record) lists what the reviews changed and what is still unverified.
 
 ## Summary
 
-A body that lets a model choose what to do has to build a tool menu, hand it to the model, and route each tool call back to `ctx.read`, `ctx.tool`, `ctx.maintain` or `ctx.commit`. Every example writes that bridge by hand. This proposes three things, each usable without the next:
+A body that lets a model choose what to do has to build a tool list, hand it to the model, and route each tool call back to `ctx.read`, `ctx.tool`, `ctx.maintain` or `ctx.commit`. Every example writes that bridge by hand. This proposes:
 
-1. **Exposures.** A view, a `@tool` and an `@action` can each be offered to a model directly. The schema, name and description come from the declaration. Arguments the case fixes are bound in the body and hidden from the model.
-2. **`Toolbox`.** A list of exposures. It produces the menu and dispatches a tool call. It replaces the hand-written wrappers in all three integrations.
-3. **`model()` and `ctx.agent`.** A standard model declaration and a small loop over a toolbox, so an agent needs no outside framework.
+1. **Entries.** `Read(view)`, a `@tool`, `Maintain(action)`, `Commit(action)`, or a plain function over `ctx`. Each is one item in a model's tool list. Arguments the case fixes are bound in the body and hidden from the model.
+2. **`Toolbox`.** A list of entries. It produces the tool specs and runs a tool call.
+3. **`model_tool` and `run_agent`.** A standard model declaration and a small loop over a toolbox, with the same names the LangChain and OpenAI Agents adapters already use.
 
-The invoice example's `tools_for` (35 lines) and its `create_agent` call become:
+The invoice example with it:
 
 ```python
-clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
+from mz_agents.agent import Commit, Maintain, Read, model_tool, run_agent
+from mz_agents.agent.anthropic import anthropic
+
+clerk = model_tool("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
 @wf.run
 async def review(ctx: Ctx, inv: Invoice) -> Verdict:
-    return await ctx.agent(
-        clerk,
-        brief(ctx.key, inv),
-        system=SYSTEM,
+    result = await run_agent(
+        ctx, clerk, brief(ctx.key, inv),
+        instructions=SYSTEM,
         output=Verdict,
         tools=[
-            purchase_orders,                      # a view: read by key
-            receipts,
-            vendor_directory,                     # a @tool: recorded call
-            hold.maintained(invoice_id=ctx.key),  # an action: stands while the model keeps choosing it
-            email.committed(invoice_id=ctx.key, vendor_id=inv.vendor_id, approve="ap"),
+            Read(purchase_orders, description="The purchase order: quantity ordered and unit price."),
+            Read(receipts, description="Goods received so far against a purchase order.",
+                 missing={"received_qty": 0}),
+            vendor_directory,
+            Maintain(hold, bind={"invoice_id": ctx.key}),
+            Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap"),
         ],
     )
+    return result.output
 ```
+
+The entry names are the `ctx` verbs. The list answers "what can this model touch, and which of it is taken back".
 
 ## Problem
 
-The declarations already hold what a model needs: a name, typed arguments, a typed result. What each one means is also fixed: a view read is a premise, a tool call is a recorded answer, an action is an effect behind the gate. But none of that reaches the model without code like this, written again in each example:
+The declarations already hold a name, typed arguments and a typed result. What each one means is fixed too: a view read re-runs the body when the row changes, a `@tool` call is a recorded answer, an action is an effect behind the gate. None of that reaches a model without code like this, written again in each example:
 
 | Where | What is hand-written |
 |---|---|
-| `examples/langchain_invoices/app.py`, `tools_for` | Five `@lc_tool` closures over `ctx`, each one line of real work and a docstring. Bound fields (`invoice_id=ctx.key`) assembled by hand. The string `"Hold requested."`. |
-| `examples/mcp_helpdesk/app.py`, `MENU` and `use_tool` | A menu of JSON schemas, an if/elif dispatch by tool name, and separate `TicketChoice` / `MessageChoice` models that exist only to describe "the action's args minus what the body supplies". |
+| `examples/langchain_invoices/app.py`, `tools_for` | Five `@lc_tool` closures over `ctx`. Bound fields (`invoice_id=ctx.key`) assembled by hand. The string `"Hold requested."`. |
+| `examples/mcp_helpdesk/app.py`, `MENU` and `use_tool` | JSON schemas, an if/elif dispatch by name, and `TicketChoice` / `MessageChoice` models that exist only to describe "the action's args minus what the body supplies". |
 | `examples/late_orders/app.py`, `TOOLS` and the loop | A name-to-tool dict, positional `args: list[str]`, and a model loop. |
 | `docs/guide/programming/tools.md`, "An agent loop" | The loop again, with an ownership check on a view read written inline. |
 
-Two things go wrong when this is written by hand. The boilerplate hides the one decision that matters, maintain or commit. And the safety properties are conventions: nothing stops a wrapper from letting the model supply `invoice_id`, or from reading any customer's order.
+Two things go wrong when this is hand-written. The boilerplate hides the one decision that matters, maintain or commit. And the safety properties are conventions: nothing stops a wrapper from letting the model supply `invoice_id`.
 
-The LangChain and OpenAI Agents adapters solve the model side (each turn is a recorded tool call) and the approval side. They leave the tool side to the user. `mz_agents.integrations.langchain` says "The agent's tools are LangChain tools written in the body, closing over `ctx`."
+The reviews found a third, which the hand-written examples also have: each of them declares effects in the middle of the loop, against the guide's own rule to [decide before you maintain](../guide/concepts/reacting-to-change.md). The stand-in models never expose it. A real model would.
 
 ## Goals
 
-- Offering a declared view, tool or action to a model is one expression.
-- The tool list reads as the answer to "what can this model touch, and which of it is taken back".
-- The model never chooses what the case fixes. That is enforced, not a convention.
-- One toolbox works with the native loop, a hand-written loop, LangChain and the OpenAI Agents SDK.
-- Nothing changes in the engine or the protocol. Everything is built on today's `Ctx`.
+- Offering a declared view, `@tool` or action to a model is one expression.
+- The model never chooses what the case fixes. That is enforced.
+- Nothing a model can emit fails the run or wedges the case.
+- One toolbox works with `run_agent` and with a hand-written loop.
+- No change to the engine or the protocol. Small additions to the SDK are listed under [SDK additions](#sdk-additions).
 
 ## Non-goals
 
 - A general agent framework: no memory, retrieval, multi-agent graphs, streaming or handoffs.
-- Fast interactive chat. The guide already says a fast interactive loop is a poor fit, and that holds.
-- Replacing the LangChain and OpenAI Agents adapters. They stay, and gain a way to take a toolbox.
-- Exposing raw MCP effect tools to a model. MCP effects still go through an `@action` the user writes.
+- Fast interactive chat. The guide says a fast interactive loop is a poor fit, and that holds.
+- Replacing the LangChain and OpenAI Agents adapters. `payables` (a handoff, a conditional approval) and `refunds` (single structured calls, a child workflow) are not served by this and stay as they are.
+- Exposing raw MCP effect tools. MCP effects still go through an `@action` the user writes.
+
+## Vocabulary
+
+The guide defines a tool as an external read, declared with `@tool`. A model's "tools" are a wider thing. This doc writes **`@tool`** for the repo's sense and **entry** for one item in a model's tool list. `Endpoint(tools=...)` registers `@tool`s. `run_agent(tools=...)` takes entries and registers nothing: a view an entry reads must still be in `Endpoint(views=...)`, and its action in `Endpoint(actions=...)`.
 
 ## Design
 
-### Exposures
-
-An exposure is one entry in a model's menu. There are three kinds, and the kind decides what a call does.
+### Entries
 
 | Entry | Model supplies | A call does | Model is told |
 |---|---|---|---|
-| a `View`, or `view.reader(...)` | the row's key | `ctx.read(view, key, fields=...)` | the row as JSON, or `"no such row"` |
-| a `Tool`, or `tool.reader(...)` | the tool's arguments | `await ctx.tool(tool, *args)` | the recorded answer |
-| `action.maintained(...)` | the unbound args | `ctx.maintain(action, args)` | `"requested"`, or the result with `wait=True` |
-| `action.committed(...)` | the unbound args | `ctx.commit(action, args)` | `"requested"`, or the result with `wait=True` |
+| `Read(view, ...)` | the row's key | `ctx.read`, at once | the row, or the `missing` value |
+| a `@tool`, or `Call(tool, ...)` | the `@tool`'s arguments | `await ctx.tool`, at once | the recorded answer |
+| `Maintain(action, ...)` | the unbound args | records the request. Declared when the loop ends | "queued, not confirmed" |
+| `Commit(action, ...)` | the unbound args | records the request. Declared when the loop ends | "queued, not confirmed" |
+| `async def f(ctx, *, ...)` | its keyword arguments | runs it, at once | what it returns |
 
-A bare `View` or `Tool` in the list is shorthand for its default exposure. A bare `Action` is a `UsageError`: an action has no default, because maintain or commit is the decision the author has to make.
+A bare `@tool` is an entry. A bare `View` or `Action` is a `UsageError`: "any row, every field" and "maintain or commit" are choices the author writes down.
+
+**Function entries** are the escape hatch, and the same idea as a LangChain or Pydantic AI function tool. Its name is the function's, its description the docstring, its schema the keyword parameters. Four of seven example ports need one: `payables`' `check_vendor` merges a view read with a `@tool` call, and its `schedule_payment` refuses on a business rule before declaring. A function entry gets the real `ctx`, so an effect it declares is declared at once, not when the loop ends. Deciding before maintaining is then the author's job.
 
 ### Names and descriptions
 
-- The model-facing name is the declared name with dots turned to underscores: `payments.hold` is `payments_hold`, `ap.purchase_orders` is `ap_purchase_orders`. `.named("hold_payment")` overrides it. Two entries with one name is a `UsageError`.
-- The description is the body's docstring for a tool or action, and the row model's docstring for a view. `describe="..."` overrides it. A missing description is a `UsageError` when the toolbox is built: a model cannot use a tool it has no description of.
-- Argument descriptions come from pydantic `Field(description=...)` on the args model, and from the parameter names of a tool.
-- A maintained exposure's description has a fixed sentence appended: "This stays in effect only while you keep choosing it." A committed one: "This happens once and is not taken back." The model needs to know which it is as much as the author does.
+- The model-facing name defaults to the declared name with dots as underscores (`payments.hold` is `payments_hold`). `name="hold_payment"` overrides it. Two entries with one name, or one named like the output tool, is a `UsageError`.
+- The description is `description=` on the entry, or else `description=` on the declaration (an [SDK addition](#sdk-additions)). It is never the docstring of an action or `@tool` body: those are implementer notes, such as `close_ticket`'s "Closing is idempotent on the helpdesk's side, so the key is not passed." A missing description is a `UsageError`.
+- `Maintain` appends: "Call once. It is undone automatically if the facts change and you would no longer choose it." `Commit` appends: "Happens once and is not taken back. A later call with other content changes nothing once it is sent."
+- The descriptions are part of every model request. See [Cost](#cost-and-rollout).
 
 ### Binding
 
-Keyword arguments to `.maintained(...)` and `.committed(...)` bind fields of the action's args model. A bound field is removed from the schema the model sees and merged in at dispatch.
+`bind={...}` fixes fields of an action's args model, or parameters of a `@tool` by name. A bound field is absent from the schema the model sees.
 
 ```python
-hold.maintained(invoice_id=ctx.key)
+Maintain(hold, bind={"invoice_id": ctx.key})
 # Model sees: {"reason": string}
-# Dispatch:   ctx.maintain(hold, Hold(invoice_id=ctx.key, reason=<model's>))
+# Declared:   ctx.maintain(hold, {"invoice_id": ctx.key, "reason": <model's>})
 ```
 
-This replaces the `TicketChoice` / `MessageChoice` pattern, where a second model is written to describe the first minus the bound fields.
+This replaces the `TicketChoice` / `MessageChoice` pattern. `bind` is a dict, separate from the entry's options, so an args field named `approval` or `name` can be bound.
+
+How it is enforced:
+
+1. The model's input is checked by key set first: any key outside the unbound fields is an error result. Pydantic ignores extra keys by default, so the toolbox checks this itself.
+2. Bound values are merged over the model's, by field name, and the whole is validated as the action's args type.
+3. A validation error located on a model-supplied field is an error result. One located on a bound field is a `UsageError`: the model cannot fix it.
 
 Rules:
 
-- Binding a name that is not a field of the args model is a `UsageError`.
-- The model's arguments are validated against the reduced schema. Extra keys are rejected, so a model that sends `invoice_id` anyway gets an error result and the bound value is used on no path.
-- **Every field in the action's `key=` must be bound.** The business key is the effect's identity, and the case should fix it. An action whose key the model legitimately completes, such as `helpdesk.send_message` with `key=("order_id", "subject")`, names those fields: `send_message.committed(order_id=ctx.key, customer_id=..., model_keys=("subject",))`. Without `model_keys`, an unbound key field is a `UsageError`. This makes "the model can create as many of these as it can invent subjects" something the author wrote down.
-- `tool.reader(carrier=shipment.carrier)` binds a tool's parameters the same way, by name.
+- **Every field in the action's `key=` must be bound.** The business key is the effect's identity, and the case fixes it. An action whose key the model completes, such as `helpdesk.send_message` with `key=("order_id", "subject")`, says so with `model_chooses_key=("subject",)`. That is only accepted when the action declares a `budget=`, because it lets the model create as many effects as it can invent subjects.
+- Only top-level fields of a flat pydantic args model bind. A union or `RootModel` args type, or a bound field with an alias, is a `UsageError` in the first version.
+- Entries are built in the body, per run, because the values come from `ctx.key` and the row.
 
-Binding happens in the body, per run, because the values come from `ctx.key` and the row. Exposures are cheap value objects, and building them is not a read.
-
-### Views
-
-`view.reader(...)` controls what the model can read and what it sees.
+### `Read`
 
 ```python
-orders.reader(
-    allow=lambda row: row.customer_id == ticket.customer_id,
-    fields=("status", "total_cents", "tracking_no"),
-)
-shipments.reader(key=ctx.key)   # the key is bound: a zero-argument tool
+Read(orders, where={"customer_id": ticket.customer_id}, fields=("status", "total_cents"),
+     description="One of this customer's orders.")
+Read(shipments, key=ctx.key, description="This order's shipment.")
 ```
 
-- `allow` is checked on the row before the model sees it. A row that fails is reported as `"no such row"`, the same as an absent row, so the model cannot probe for existence. The fields `allow` reads are read through `ctx.read` and are premises like any other.
-- `fields` is passed to `ctx.read`, so only those columns are premises and only those reach the transcript. This is the "arguments are memo keys" rule from the tools guide applied to the transcript: a volatile column the model sees re-asks the model every time it changes.
-- `key=` binds the key. Use it when the case decides which row is relevant.
-- A single-row view (`key=None`) is a zero-argument tool.
-- A bare `View` in the list reads every field of any key. That is right for reference data, such as `purchase_orders` in the summary, and wrong for per-customer data. A view is exposed bare only if the author means "the model may read any row of this".
+- `where` is an equality on named fields, checked before the model sees the row. A row that does not match gives the same result as an absent row. `where` replaces a free `allow=` lambda because a partial row raises `AttributeError` on fields not read, so the toolbox needs to know which fields the check reads.
+- `fields` plus the `where` fields are what is read, so only they re-run the body, and only `fields` reach the transcript. A volatile column the model sees asks the model again each time it changes.
+- `key=` binds the key, making a zero-argument entry. A single-row view is one too.
+- `missing=` is what the model is told for an absent or refused row. It defaults to `"no such row"`. `langchain_invoices` needs `{"received_qty": 0}`.
+- `result=lambda row: ...` shapes what the model is told.
+- A key the model sends that is empty, null or not a valid key is an error result, not the `UsageError` or `InvalidKey` that `ctx.read` raises.
+- A view's key column is not in its row model, so the key's schema is a string unless `key_type=` says otherwise.
 
-A view read through a toolbox is a premise of the run, exactly as `ctx.read` is. When the row changes, the body re-runs, the read returns the new row, and the model is asked again from the turn that saw it.
+A row that `where` refuses is still read. Its changes re-run the body, which replays without asking the model.
 
-### Effects
+### `Call`
 
-`.maintained(...)` and `.committed(...)` take the binding plus:
+A bare `@tool` is `Call(tool)`. `Call` adds `bind=`, `expire_after=`, `timeout=`, `name=` and `description=`. An MCP read from `McpServer.read_tools()` is a `@tool` that takes one arguments object: it is an entry as it is, its spec comes from the server, and it cannot be bound in the first version.
 
-- `approve="queue"`: ask a person before declaring. See Approvals.
-- `wait=True`: await the effect's handle and give the model what the action returned. The run suspends until the effect confirms. Without it the model is told `{"status": "requested"}`, which is true: the gate sends after the settle window, and the run that declared it does not see the outcome.
-- `.maintained` also takes `commit_after=` and `commit_at=`, passed through.
+### Effects are declared when the loop ends
 
-`.maintained` on an action with no `undo=` is a `UsageError` when the exposure is built, the same error `ctx.maintain` raises, moved earlier.
+`Maintain` and `Commit` calls are recorded by the toolbox during the loop. `run_agent` declares them after the model's final answer, in call order.
 
-What "the model keeps choosing it" means. The body runs from the top on every run. Recorded model turns replay, so the same tool calls are dispatched and the same effects are declared again. That is what keeps a maintained effect standing. If a premise changes and the model, asked again, does not call `hold_payment`, that run does not declare the hold and the engine undoes it. Nothing new is needed for this: it is `ctx.maintain` behaving as documented. The toolbox makes it the default instead of something each example explains in a docstring.
+Why:
 
-Effect failures. With `wait=True`, awaiting the handle can raise `EffectFailedError`, `EffectUnknownError` or `EffectSupersededError`. `EffectFailedError` is told to the model as an error result, since choosing another course is the model's job. The other two propagate out of `ctx.agent`: an unknown outcome is for an operator, not a model.
+- **Decide before you maintain.** A run that is waiting for a model turn is pending, and a pending run's effects may be admitted. Declared mid-loop, a hold could be sent while the model is still deciding. Deferred, a pending run declares nothing, so what earlier runs declared is held: not sent, not undone.
+- **One version per key.** The engine identifies an effect by action and business key. A model that calls `hold_payment` twice with different reasons would declare two versions of one key in one run. For `ctx.commit` that is a `UsageError`, and it would recur on every replay because model turns are recorded. The toolbox keeps one request per (action, key): **the last call wins**, and the model is told the earlier request was replaced.
+- **A loop that does not finish declares nothing.** See [The turn limit](#the-turn-limit).
+
+Consequences:
+
+- The model is never told an effect's outcome. `wait=True` from the first draft is cut. The model is told `{"status": "queued", "note": "not confirmed"}`. A body that needs the outcome declares the effect itself, after `run_agent`, and awaits the handle.
+- `result.effects` lists what was declared, with handles, so the body can await or log them.
+
+### Model-chosen text is effect identity
+
+An effect's identity is its action and all of its args. A model asked again after a small change may reword a free-text field. With `reason` unbound on `hold`, `"billed 10, received 8"` becoming `"billed 10, received 9"` is a different version of the same key. Without `update=` on the action, the engine undoes the old hold and sends the new one, and between the two the invoice is payable. The decision never changed.
+
+This cannot be fully fixed without an engine change. What the toolbox does:
+
+- `Maintain` on an action with no `update=`, with any unbound field, is a `UsageError` unless the entry says `replace=True`. The author then knows a changed argument is an undo followed by a redo.
+- For `Commit`, the appended description tells the model that a later call with other content changes nothing once sent. The engine records a notice when that happens. `Simulation.settle()` fails on notices, so tests with a real model must expect them.
+- The guide should say: give the model enumerated and typed fields where possible, and keep prose out of maintained effects.
+
+The proper fix is an action field that is carried but not part of the identity. See [Open questions](#open-questions).
 
 ### Approvals
 
-`approve="queue"` asks `ctx.approval` before the effect is declared.
+```python
+Commit(email, bind={...}, approval="ap")
+Commit(pay, bind={...}, approval=Approval("ap", timeout=timedelta(hours=4), when=lambda a: a.amount_cents > LIMIT))
+```
 
-- The request's name is the exposure's name plus the effect's business key, not the model's tool-call ID. `show` is the full args, bound and model-supplied, and all of it is material.
-- This differs from the two adapters today, which name the request `"{tool}:{call_id}"`. A call ID comes from the model's answer, so when an earlier turn is asked again, the same decision arrives under a new ID and the reviewer is asked twice. Naming by business key means a re-asked model that reaches the same args keeps the answer already given, and one that reaches other args opens a new request, which is what `material` already does.
-- `approved`: the effect is declared. `edited`: it is declared with the edited args, validated against the args model, and the model is told the args that were used. Anything else: nothing is declared and the model is told the call was not made and the outcome.
-- Several approval-gated calls in one turn are asked together with `ctx.all`.
+- The request is asked when the model calls the entry, during the loop. Nothing is declared yet, so asking then is "decide first".
+- **Name.** `"{entry}:{business key}:{n}"`, where n counts calls to that entry and key in this run. The two adapters name requests `"{tool}:{call_id}"`: when an earlier turn is asked again, the same decision arrives under a new call ID and the reviewer is asked twice. A name by key and ordinal is stable under replay. The ordinal is needed because `ctx.approval` raises `UsageError` when one run asks one name with different material, which is exactly what a model does after a rejection.
+- **Show.** `{"args": ..., "chosen_by_model": [field names]}`. `material` is the args.
+- **Outcomes.** `approved`: the request is recorded. `edited`: only unbound fields may differ. An edit that changes a bound or key field is refused and treated as a rejection, because `Decision.edited` replaces the whole of `show` and would otherwise let an edit move the effect to another business key. Anything else: nothing is recorded, and the model is told the call was not made, with the reviewer's note.
+- A rejection is sticky for identical args: the same name and material read the same answer. A model that changes an argument opens a new request.
+- An approval given for some args carries over to a later run that reaches the same args for other reasons. That is deliberate and should be documented: the reviewer approved the action, not the evidence.
 
 ### `Toolbox`
 
 ```python
-kit = Toolbox([purchase_orders, receipts, vendor_directory, hold.maintained(invoice_id=ctx.key)])
-
-kit.menu()                     # [{"name", "description", "input_schema"}, ...]
-await kit.call(ctx, name, arguments)    # -> a JSON-able result
-await kit.call_all(ctx, calls) # one turn's calls: reads issued together through ctx.all
+kit = Toolbox(entries)
+kit.specs()                          # [{"name", "description", "input_schema"}, ...], deterministic
+await kit.call(ctx, name, arguments) # -> {"content": ..., "is_error": bool}
+kit.declare(ctx)                     # declares the recorded effect requests, returns their handles
 ```
 
-- `menu()` is deterministic: entries in list order, schemas with sorted keys. The menu is part of each model turn's memo key, so an unstable menu would ask the model on every run.
-- `call` never raises for something the model did: an unknown name, arguments that fail validation, a row `allow` refuses, a `ToolError`, a rejected approval. Each is an error result the model can read and correct. It raises for what the model cannot fix: `UsageError`, and the unknown and superseded effect outcomes.
-- `call_all` collects the `Pending` of every read in the turn and awaits them with `ctx.all`, so a turn with three lookups is one pass through the engine, not three. Effects are declared in the order the model listed them.
-- A hand-written loop uses `menu()` and `call_all()` and nothing else. `mcp_helpdesk`'s `MENU` and `use_tool` reduce to those two calls.
+- `call` returns an error result for everything a model can cause: an unknown name, invalid arguments, an invalid key, a `ToolError`, a rejected approval. It raises `UsageError` for author mistakes only.
+- Error text shown to the model is the toolbox's own wording. Raw `ToolError` text is logged with `ctx.log`, not sent to the model.
+- A hand-written loop calls `specs()`, `call()` per tool call, and `declare()` when it is done.
+- Reads in one turn run one after another. `ctx.read` is synchronous, and batching several key reads into one round would need the SDK's private `Pending`. `@tool` calls in one turn are issued together with `ctx.all`, each awaited again alone afterwards so that one `ToolError` does not hide the others.
+- Rows and results are dumped with the full `to_json` before they enter the transcript. `to_identity_json` drops fields equal to their default, which would hide `open_chargeback=False` from the model. Integers beyond 2^53 are dumped as strings, because the canonical form cannot hash them and the run would fail on every replay.
 
-### `model()`
+### `model_tool`
 
-A model is already a tool whose body asks for one turn. `model()` is the standard way to write that tool.
+A model is a `@tool` whose body asks for one turn. `model_tool(name, ask, *, version, retry=Retry(max_attempts=3))` returns that `@tool`. Register it with `Endpoint(tools=[...])`.
+
+- `ask` is any `async (request: dict) -> dict`. A stand-in for tests is a plain function.
+- The request is `{"instructions", "messages", "tools", "output"}`. The answer is `{"content": [blocks], "stop_reason", "usage"}`. Blocks are `text` and `tool_use`, and unknown block types pass through unchanged so that thinking blocks survive the transcript.
+- A refusal raises `PermanentError`, as the tools guide says. A turn cut off at `max_tokens` is an error, not a final answer.
+- The whole request is the memo key. Instructions, transcript, tool specs and output schema each ask again when they change. `version` covers what the request does not hold.
+- `anthropic(model_id, **settings)` returns an `ask` carrying a digest of the model ID and settings, which `model_tool` appends to the version, as `McpTool` does with its schemas.
+- A model call that fails every retry is a recorded error for the life of the case. Three attempts is the default for that reason. Rate limiting is an [open question](#open-questions).
+
+### `run_agent`
 
 ```python
-clerk = model("llm.clerk", anthropic("claude-opus-5-5", max_tokens=2048), version="1")
-ENDPOINT = Endpoint([wf], tools=[clerk, vendor_directory], ...)
+result = await run_agent(ctx, model, input, *, tools, instructions=None, output=None,
+                         max_turns=8, on_limit=FAIL)
+result.output     # the validated `output` instance, or the final text
+result.messages   # the transcript
+result.effects    # handles of what was declared
+result.usage      # summed from the recorded turns
 ```
 
-- `model(name, ask, *, version, retry=None)` returns a `Tool`. `ask` is any `async (request: dict) -> dict`.
-- The request is `{"system": str | None, "messages": [...], "tools": [...menu...], "output": schema | None}`. The answer is one assistant turn: a list of `{"type": "text", ...}` and `{"type": "tool_use", "id", "name", "input"}` blocks. This is the shape `mcp_helpdesk` already uses.
-- The whole request is the memo key. So the system prompt, the transcript, the menu and the output schema each re-ask the model when they change, with no version bump. `version` covers what the request does not hold: the model and its settings.
-- `mz_agents.models.anthropic(model_id, **settings)` returns an `ask`. It carries a digest of the model ID and settings, which `model()` appends to the version, as `McpTool` does with its schemas. Changing the model then re-asks without anyone remembering to bump.
-- A stand-in for tests and demos is a plain function passed as `ask`.
-- The existing `integrations.langchain.model_tool` and `integrations.openai_agents.model_tool` stay as they are. They record a different request shape, because they carry those frameworks' messages.
-
-`mz-agents` ships one provider adapter, `anthropic`, as an optional extra. Others are a function the user writes or a LangChain model passed through a small `from_langchain(chat_model)` adapter.
-
-### `ctx.agent`
-
-```python
-result = await ctx.agent(model, input, *, tools, system=None, output=None, max_turns=8)
-```
-
-It is the loop in `mcp_helpdesk`, written once:
-
-```python
-messages = [{"role": "user", "content": input}]
-for _ in range(max_turns):
-    turn = await ctx.tool(model, {"system": system, "messages": messages, "tools": kit.menu(), "output": schema})
-    messages.append({"role": "assistant", "content": turn})
-    calls = [b for b in turn if b["type"] == "tool_use"]
-    if not calls:
-        return text_of(turn)
-    messages.append({"role": "user", "content": await kit.call_all(ctx, calls)})
-raise AgentTurnLimitError(...)
-```
-
-- `input` is a string or a JSON-able value. It should hold only what the decision depends on, as `brief()` does in the examples.
-- With `output=Verdict`, the menu gains a final tool, `respond`, whose schema is `Verdict`. The loop returns the validated instance when the model calls it. An answer that does not validate is an error result, and the model tries again within `max_turns`. Without `output`, the loop returns the text of the first turn that calls no tool.
-- `max_turns` exhausted raises `AgentTurnLimitError`. The body may catch it and return a fallback, as the examples do today with `"gave up"`.
-- `ctx.agent` is a method so that it reads like the rest of a body. It is implemented as a function over the public `Ctx` and `Toolbox`, and uses nothing private.
+- `input` is a string, a JSON-able value, or a list of messages for a conversation continuing from `result.messages`.
+- With `output=Verdict`, the specs gain a final tool, `final_result`, with `Verdict`'s schema. An answer that does not validate is an error result and the model tries again within `max_turns`.
+- It is a free function, like the adapters' `run_agent`, and uses only public `Ctx` API. `Ctx` gains no agent vocabulary: in this repo the workflow is the agent.
 
 Where it may be called:
 
-- In a workflow body: any exposure.
-- In a step: readers and `.committed` only. A `.maintained` exposure in a step raises `UsageError`, as `ctx.maintain` does: a step decides once. The `late_orders` shape, investigate in a keyed step with readers and return a plan that the body acts on, is `ctx.agent` with `output=Plan` inside the step.
-- In an iteration of `ctx.each`, for a conversation: one `ctx.agent` call per user turn, with the earlier turns passed as input.
+- **A workflow body:** any entry.
+- **A step:** `Read`, `Call`, `Commit` and function entries. `Maintain` raises `UsageError` when the entry is first called, as `ctx.maintain` does. The `late_orders` shape is `run_agent(..., output=Plan)` in the step, with the body acting on the plan.
+- **An iteration of `ctx.each`:** allowed, but a sealed iteration never runs again, so a `Maintain` there stands until the case ends and "undone if you would no longer choose it" is false. The entry's description must not promise it. The first version refuses `Maintain` inside an iteration.
+- **A check or an undo workflow:** not allowed.
 
-### Using a toolbox with the other frameworks
+Moving a `run_agent` call into or out of a step changes the scope its model turns are recorded under, so every turn is asked again. Model turns are recorded per row, not per stay: a new case of the same row replays the earlier stay's turns, while approvals are asked afresh.
 
-- `kit.langchain(ctx)` returns `list[BaseTool]`, replacing `tools_for`. Approval-gated entries are handled by the toolbox itself, so `HumanInTheLoopMiddleware` is not needed for them.
-- `kit.openai_agents(ctx)` returns `list[FunctionTool]`.
-- `McpServer.read_tools()` values are `Tool`s, so they are entries as they are. Their description and input schema come from the server's listing (`McpTool.spec`), not from a docstring.
+### The turn limit
 
-These are thin: each wraps `kit.call` in the framework's tool type.
+Raising fails the run. A failed run freezes the case: nothing new is admitted, nothing is undone, and because model turns are recorded, the case fails the same way on every re-run until something it read changes. Returning a fallback is accepted as a decision: with nothing declared, every effect an earlier run maintained is withdrawn and undone.
+
+Neither is safe as a silent default, so the author chooses:
+
+- `on_limit=FAIL` (the default) raises `AgentTurnLimitError`. The case shows as failed in `mz-agents why`. It is the conservative choice: a model that loops, perhaps because of hostile input, changes nothing in the world.
+- `on_limit=value` returns `value` as `result.output` with `result.completed` false. Nothing the model asked for is declared. Use it where "no decision" should mean "take everything back".
+
+No requests the unfinished loop recorded are ever declared.
 
 ## What happens on a re-run
 
-This is the behavior the design relies on, stated once. All of it is what the engine does today.
+1. Something the run read changes: a row a `Read` returned, or a `@tool` answer that expired.
+2. The body runs from the top. `run_agent` builds the same first request and reads the recorded first turn.
+3. Each recorded turn's calls run again. Reads see current data. Effect requests are recorded again.
+4. At the first turn whose request differs, there is no recorded answer. The run is pending. It has declared nothing, so the effects of earlier runs are held: not sent if unsent, not undone. The model is asked, and the body runs again.
+5. When the loop finishes, the run declares its requests and returns. Once the engine accepts the run, effects it no longer declares are withdrawn: a maintained effect that was sent is undone, a committed one that was sent stays.
 
-1. A premise changes: a row a reader returned, or an expired tool answer.
-2. The body runs from the top. `ctx.agent` builds the same first request and reads the recorded first turn.
-3. Each recorded turn's calls are dispatched again. Readers read current data. Effects are declared again.
-4. At the first turn whose request differs, because a reader returned something new, there is no recorded answer. The run suspends, the model is asked, and the body runs again.
-5. From there the model may choose differently. Effects it no longer chooses are not declared by that run. Maintained ones are undone. Committed ones already sent stay.
+Worth stating in the guide:
 
-Consequences worth stating in the guide:
+- A change to something no entry showed the model asks nothing.
+- A change seen at turn k asks turns k onward again.
+- A settle window absorbs a decision that flips back only before the effect is sent, and `settle` defaults to zero. After it is sent, a flip is an undo and a redo.
+- To fix an investigation, run it in a step with `output=Plan` and derive the maintained effects from the plan by rule in the body. A step cannot maintain, so "put the agent in a step" alone is not the answer.
 
-- A change to something no reader showed the model re-asks nothing.
-- The cost of a change is the turns after the one that saw it. Put the readers most likely to change last in the instructions where that is natural.
-- A model that is not deterministic may choose differently when asked again about a small change. Settle windows absorb a decision that flips back. An author who wants a decision fixed puts the agent in a keyed step.
-
-## Safety properties
+## Safety
 
 What the toolbox guarantees, whatever the model emits:
 
-1. A bound field always has the body's value.
-2. A key field is model-chosen only where the author listed it in `model_keys`.
-3. A reader returns only rows `allow` accepts and only the listed `fields`.
-4. Every effect goes through the gate: settle window, budgets, conflicts, checks, idempotency. The toolbox has no path to an action's body.
-5. An approval-gated effect is declared only on `approved` or `edited`.
-6. Raw MCP tools that change something are not exposable. Only `McpServer.read_tools()` yields entries.
+1. A bound field has the body's value, including after a reviewer's edit.
+2. A key field is model-chosen only where the author wrote `model_chooses_key`, and only on an action with a budget.
+3. A `Read` returns only rows matching `where` and only the listed `fields`.
+4. An entry built from an `Action` reaches its body only through the gate: settle window, budgets, conflicts, checks, idempotency.
+5. An approval-gated request is recorded only on `approved`, or on an `edited` that leaves bound fields alone.
+6. No model output raises out of `Toolbox.call` or leaves a case that fails on every replay.
 
-What it does not guarantee: that the model's free-text arguments are sensible. Text a reader returns is untrusted input to the model, and a model that reads a hostile `notes` column can be talked into any call its menu allows. The menu, the bindings, budgets and approvals are the limit on that, which is the reason to make them explicit.
+What it does not guarantee:
+
+- **Un-choosing is not gated.** A model that is talked out of calling `hold_payment` releases a confirmed hold when the run is accepted, with no reviewer. Approvals and budgets act on declaring, not on dropping. For an effect whose release moves money, do not give the model a `Maintain` entry: have the agent return a verdict and derive the hold by rule in the body, or use `commit_after=`.
+- **Text is untrusted.** A row, a `@tool` answer or an MCP result can carry instructions. A model that reads a hostile `notes` column can be talked into any call its entries allow, with any free-text argument. In the invoice example the email's `to` and `body` are the model's. Bind recipients from a row the body reads.
+- **A `@tool` is trusted to be a read.** `read_tools(only=[...])` declares any named MCP tool as a read whatever the server's hints say, and `readOnlyHint` is the server's own claim. A `@tool` that changes something skips the gate. MCP descriptions go to the model as the server wrote them.
+- **A bare-key `Read` reads any row.** `Read(purchase_orders)` lets the model read every purchase order into an email body. Use `where=` or `key=` for anything that is not shared reference data.
+
+## Cost and rollout
+
+- A change at turn k asks turns k to T again, each with the full transcript: order T calls and T² tokens for each case that read the row.
+- Each recorded turn stores its full request. Calls of live cases are not pruned, so transcripts, including any personal data in them, stay for the life of the case.
+- **Editing a description, the instructions, an entry list or an output model asks every turn of every live case again on deploy**, because all of them are in the request. A typo fix in a description is a model bill and a burst of load. The guide must say so beside "no version bump needed".
+- `@tool` calls have no budget today. A hot row read through a `Read` re-runs its cases at the row's rate.
+- Untested: how the rollout plan in `runtime/rollout.py` reports a changed tool list. If a dry run stops at the first unrecorded model turn, it may count every maintained effect as dropped. This must be tried before the guide recommends a procedure.
+
+## SDK additions
+
+Small, and none touches the engine or protocol:
+
+- `description=` on `view(...)`, `@tool(...)` and `@action(...)`.
+- A new package, `mz_agents.agent`: `Read`, `Call`, `Maintain`, `Commit`, `Approval`, `Toolbox`, `model_tool`, `run_agent`, `AgentTurnLimitError`. `mz_agents.agent.anthropic` is an optional extra.
 
 ## Testing
 
-- `Toolbox.menu()` and `Toolbox.call` are plain functions of a `Ctx`, tested in `Simulation` like any body.
-- `model(...).with_body(script)` scripts turns, as `Tool.with_body` does today.
-- Port `mcp_helpdesk` and `late_orders` to the native loop, and `langchain_invoices` to `kit.langchain(ctx)`. Their demos assert the same scenarios and the same model-call counts as now. That is the acceptance test for "no behavior changed".
+- `Toolbox.specs`, `call` and `declare` run under `Simulation` like any body code.
+- `model_tool(...).with_body(script)` scripts turns.
+- Port `mcp_helpdesk` and `late_orders`. Their demos assert the same scenarios and model-call counts as now. Expect one intended difference: effects are declared when the loop ends, not mid-loop.
+- New scenarios, each from a review finding: the model calls an effect entry twice with different args; a rejection followed by a revised call; an edit that changes a bound field; a reworded `reason` after a re-ask, with and without `update=`; the turn limit under both `on_limit` settings; a model-supplied invalid key and an oversized integer.
 
 ## Alternatives considered
 
-- **Infer maintain or commit from the action.** An action with `undo=` would default to maintained. Rejected: `ctx.commit` on an action with `undo=` is legitimate and common, and the choice is per use. A silent default hides the question the README teaches people to ask.
-- **A static, module-level toolbox with a context object for bindings**, as the OpenAI Agents SDK does with `context=`. Rejected: it needs a second mechanism to say which fields come from context, and the exposure would no longer show its bound values next to the action.
-- **Only ship exports to LangChain and OpenAI Agents, with no native loop.** Smaller, but it leaves `mcp_helpdesk` and `late_orders` hand-writing a loop, and makes a third-party framework a requirement for the simplest agent.
-- **Run the whole agent inside one `@tool`.** Already rejected in `langchain_invoices`: its effects skip the gate, nothing is undone, and any change re-asks every turn.
-- **Let the model see effect outcomes by default.** Rejected as the default because it suspends the run for a settle window per effect. It is `wait=True`.
+- **Infer maintain or commit from the action.** Rejected: `ctx.commit` on an action with `undo=` is legitimate, and a silent default hides the question the README teaches.
+- **Declare effects as the model calls them**, as every example does today. Rejected for the reasons under "Effects are declared when the loop ends". The cost is that the model cannot be told an outcome.
+- **Method-chained entries** (`hold.maintained(invoice_id=ctx.key)`), the first draft. Rejected: bound fields shared a namespace with options, and the past participles read as state.
+- **A static, module-level toolbox with a context object**, as the OpenAI Agents SDK does. It would let descriptions be validated at import. Rejected for now: a second mechanism is needed to say which fields come from context. See open question 4.
+- **Exporters to LangChain and OpenAI Agents** (`kit.langchain(ctx)`). Cut from the first version. Both frameworks invoke tools one at a time and own their approval flow, so deferred declaration and the approval naming would not carry over without work.
+- **Run the whole agent inside one `@tool`.** Already rejected in `langchain_invoices`.
 
 ## Open questions
 
-1. **`ctx.agent` or a free function?** A method adds agent vocabulary to `Ctx`. A function, `agents.run(ctx, ...)`, matches the adapters' `run_agent(ctx, ...)`. The doc proposes the method for readability.
-2. **Should `ctx.agent` return more than the output?** The transcript is useful for `ctx.log` and debugging. A result object with `.output` and `.messages` is the alternative to returning the output bare.
-3. **What should a turn limit do to effects?** Raising fails the run. Whether effects the earlier turns declared stay held on a failed run needs to be confirmed against the engine before `AgentTurnLimitError` is the default.
-4. **Is `model_keys` the right name and the right default?** It is strict by design. The cost is one more argument on actions like `send_message`.
-5. **Should a bare `View` be allowed at all?** Requiring `.reader()` always would make "any row, every field" a visible choice, at the cost of the shortest form.
-6. **Provider adapters.** Shipping `anthropic` means maintaining it. Shipping none means every user writes `ask`.
+1. **Should every effect entry need a guard?** The safety review's position: an effect entry must carry `approval=`, or its action a budget, or an explicit `unguarded=True`. This doc requires a budget only for model-chosen keys. Requiring it everywhere adds a word to most entries and makes "a model can do this with no limit and no person" visible.
+2. **A non-identity field on actions.** Something like `@action(..., notes=("reason",))`, carried to the body but left out of the effect's identity, would remove the reworded-text problem at its source. It is an engine and protocol change.
+3. **Telling the model a commit was already sent.** The toolbox cannot see that a key was committed earlier in the case. A public read of that would let it answer "already sent, not changed" instead of "queued".
+4. **A static form for entries.** `HOLD = Maintain(hold, description=...)` at module level and `HOLD.bind(invoice_id=ctx.key)` in the body would validate names and descriptions when the endpoint starts, not on a case's first run.
+5. **Evidence in approvals.** Should `show` carry what the model read, and should a digest of it be material, so that an approval does not carry over to the same args reached on other evidence? It costs more reviewer requests.
+6. **Rate limits and budgets for the model tool.** A deploy that asks every case again can exhaust a provider quota, and a recorded error is permanent for the case.
+7. **Provider adapters.** Ship `anthropic` so the turn shape is exercised by its authors. Whether to ship more is open.
 
 ## Rollout
 
-1. Exposures and `Toolbox` (`menu`, `call`, `call_all`). Port `mcp_helpdesk`'s `MENU` and `use_tool`.
-2. `model()` and `ctx.agent`. Port `late_orders` and the guide's agent loop.
-3. `kit.langchain` and `kit.openai_agents`. Port `langchain_invoices` and `payables`.
-4. Guide: a "Give a model tools" page under `docs/guide/programming/`, and the pattern page `agent-loop.md` rewritten on `ctx.agent`.
+1. `description=` on declarations. Entries and `Toolbox`. Port `mcp_helpdesk`'s `MENU` and `use_tool` onto `specs`, `call` and `declare`, keeping its hand-written loop.
+2. `model_tool`, `run_agent`, the `anthropic` adapter. Port `late_orders` and `mcp_helpdesk`'s loop.
+3. Guide: a "Give a model tools" page under `docs/guide/programming/`, and `patterns/agent-loop.md` rewritten.
+4. Later, if wanted: exporters to the two frameworks, and open questions 2 to 4.
+
+## Review record
+
+Three reviewers read the first draft against the code: engine semantics, API design, and safety. All three independently found the first two items.
+
+| Finding | Change |
+|---|---|
+| A model calling one effect entry twice with different args raised `UsageError` (commit) or self-conflicted (maintain), on every replay. | Effects deferred to the end of the loop, last call wins per key. |
+| Approval named by key raised `UsageError` on a retry after rejection. | Ordinal added to the name. |
+| A raised turn limit freezes the case. A caught one undoes everything. | `on_limit`, with both behaviors documented. |
+| Mid-loop declaration broke "decide before you maintain". | Deferred declaration. |
+| An `edited` decision could change bound and key fields. | Edits to bound fields are refused. |
+| Reworded free text is a new effect version. | `replace=True` required without `update=`. Stated as a limit. Open question 2. |
+| No function tool. Four of seven ports did not fit. | Function entries. `missing=` and `result=` on `Read`. |
+| `allow=` lambda with `fields=` raised `AttributeError`. | `where=` equality. |
+| `wait=True` could not work for failed effects, and suspended indefinitely. | Cut. |
+| Docstrings as descriptions leaked implementer notes, and the summary example had none. | Explicit `description=`. |
+| "Tool" meant three things. `.reader()`, `.maintained()`, `model_keys`, `ctx.agent` misread. | Vocabulary section. `Read` / `Call` / `Maintain` / `Commit`, `model_chooses_key`, `run_agent`. |
+| The model turn shape had no `stop_reason` or usage. | Added. |
+| `call_all` could not batch view reads through public API. | Dropped the claim. |
+| The safety section overstated: MCP `only=`, un-choosing, bare reads. | Rewritten, with a "does not guarantee" list. |
+| Description edits re-ask every live case. | Cost and rollout section. |
+| Framework exporters could not keep the toolbox's guarantees. | Cut from the first version. |
+
+Not verified by anyone, because nothing was run:
+
+- That two maintained versions of one key from one run conflict at the gate. Read from `runtime/sql/views/05_gate.sql` only. Deferred declaration makes it moot for entries, but not for function entries.
+- How a row whose selected columns are all NULL reads through `ctx.read`.
+- Whether a single request has a hard size limit. The endpoint answers 413 and the runtime halves batches, which does not split one large transcript.
+- How the rollout dry run treats a changed tool list.
+- `docs/guide/programming/effect-outcomes.md` describes `on_unknown=` and waiting for an operator. One reviewer could not find `on_unknown` in `src/`. That is a guide and code mismatch outside this design.
