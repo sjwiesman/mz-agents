@@ -127,8 +127,9 @@ async def stories(demo: Demo, app: ModuleType, time_scale: float) -> None:
     o2 = DESK.ticket_for("o-2")
     assert o2 is not None and o2.status == "open" and o2.history == ["opened normal"], o2
     assert len(DESK.calls) == calls and len(sent_to("cust-2")) == 1
+    # Keeping reads what stands, so the case may run once more before it settles: wait for it.
+    await demo.until(lambda: demo.client.describe("late_order_support", "o-2").status == "live", "o-2 to settle")
     assert demo.client.outcome("late_order_support", "o-2") == before
-    assert demo.client.describe("late_order_support", "o-2").status == "live"
     demo.say(f"   the model checked the SLA {app.MAX_TURNS} times and never answered. The body kept what stood:")
     demo.say(f"   {o2.ticket_id} is still open, nothing was sent, and the case's outcome is unchanged: {before!r}")
 

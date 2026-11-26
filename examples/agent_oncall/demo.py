@@ -15,6 +15,10 @@ import time
 from examples.agent_oncall import app
 from examples.harness import Demo, main, running_demo
 
+# The story races a 5s timeout and a 15s refresh against tool bodies. Ten times faster, half a
+# second is not enough for a tool body to start on a busy machine, so the tests run it at twice.
+TEST_TIME_SCALE = 2
+
 WAIT = 120  # Seconds. Generous: a shared, busy Materialize can take a while to run a case or admit effects.
 
 SETUP = """

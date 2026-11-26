@@ -1,4 +1,5 @@
-"""Every example's demo runs and its assertions hold, with time passing ten times faster."""
+"""Every example's demo runs and its assertions hold, with time passing ten times faster. A demo
+whose story is a race between short durations names a gentler `TEST_TIME_SCALE`."""
 
 import asyncio
 import importlib
@@ -17,4 +18,4 @@ EXAMPLES = sorted(p.parent.name for p in Path(examples.__file__).parent.glob("*/
 @pytest.mark.parametrize("example", EXAMPLES)
 def test_demo(example: str) -> None:
     demo = importlib.import_module(f"examples.{example}.demo")
-    asyncio.run(demo.run(quiet=True, time_scale=10))
+    asyncio.run(demo.run(quiet=True, time_scale=getattr(demo, "TEST_TIME_SCALE", 10)))
