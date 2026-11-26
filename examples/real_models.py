@@ -114,6 +114,23 @@ async def invoices() -> None:
         await asyncio.sleep(3)
         check("INV-2" not in app.HOLDS and not app.EMAILS, "nothing is sent while the email waits for a person")
         mark = len(app.PROMPTS)
+        note = "Too long. Two sentences at most, and no greeting."
+        print(f"      reviewer rejects it: {note!r}", flush=True)
+        demo.client.respond(request, "rejected", approver="reviewer", note=note, shown=request.show)
+
+        def revised() -> list:
+            return [r for r in demo.client.approvals("ap") if r.name == "email_vendor:INV-2:2"]
+
+        (second,) = await drive(demo, revised, what="the model's revised email")
+        said(app.PROMPTS, mark)
+        shorter = second.show["args"]["body"]
+        print(f"      the revised email: {shorter!r}", flush=True)
+        check(
+            len(shorter) < len(args["body"]),
+            f"the model was told why and wrote a shorter email ({len(args['body'])} -> {len(shorter)} characters)",
+        )
+        check("INV-2" not in app.HOLDS and not app.EMAILS, "still nothing is sent")
+        mark = len(app.PROMPTS)
         await drive(
             demo,
             lambda: d.emails("INV-2") and "INV-2" in app.HOLDS and d.verdict(demo, "INV-2"),

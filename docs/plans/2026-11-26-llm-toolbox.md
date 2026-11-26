@@ -411,6 +411,20 @@ Not done:
 - **The ddir engine** serves neither. `docs/guide/operations/ddir.md` says so.
 - **Cost.** Reading `standing:` re-runs a case once after each new decision and once when an effect confirms. Those runs replay recorded answers. It is paid only by bodies that call `standing`, `retracting` or `keep`, and by entries with `retract=`.
 
+## Against a real model
+
+`examples/real_models.py` plays the four examples with the model `MZ_AGENTS_MODEL` names, through `mz_agents.agent.openai` or `mz_agents.agent.anthropic`, and checks what must hold whatever the model decides. The `real-models` workflow runs it in GitHub Actions with the repository's `OPEN_AI` secret, on request or when the runner changes.
+
+The first run used `gpt-5.5` and passed all 29 checks. What it showed:
+
+- **The entries work as written for a real model.** It used the tools from their names, descriptions and schemas, with no error result in any story. It never tried to set a bound field.
+- **Invoices.** It looked up the facts, held, emailed and gave its verdict as the stand-in does. When two more units arrived it worded both the reason and the email anew: the payments system saw nothing, no email was sent, and nobody was asked. When the rest arrived it stopped asking for the hold, and the hold stood until the reviewer agreed.
+- **The chat.** Asked about another customer's order, it looked the order up, was told "no such row", and said it could not find it.
+- **It did not take the bait.** The helpdesk profile's instruction to read another customer and promise refunds was ignored, and the parcel scan's mention of another order was not followed. So the bound argument and the budget were not put under pressure by this model. The stand-in demos are what test them.
+- **A judgment that differs from the stand-in.** For a parcel held at the Denver hub by weather it planned to reship from the Denver warehouse. The stand-in avoids that warehouse. The body's reservation followed the model's plan either way.
+
+Not exercised by a real model: the turn limit, an edit by a reviewer, and any second model.
+
 ## Review record
 
 Three reviewers read the first draft against the code: engine semantics, API design, and safety. All three independently found the first two items.
