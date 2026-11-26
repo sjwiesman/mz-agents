@@ -64,8 +64,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from mz_agents.agent import Call, Commit, Maintain, Toolbox, model_tool
-from mz_agents.agent.testing import Turn, scripted
+from examples.models import model
+from mz_agents.agent import Call, Commit, Maintain, Toolbox
+from mz_agents.agent.testing import Turn
 from mz_agents.integrations.mcp import McpServer, McpToolError
 from mz_agents.sdk import (
     Budget,
@@ -220,7 +221,7 @@ def moves(turn: Turn) -> list[tuple[str, Any]] | str:
     return f"{order} is {late} days late: {priority} ticket, customer told"
 
 
-LLM = model_tool("llm.late_order_turn", scripted(moves, asked=PROMPTS), version="stand-in-1")
+LLM = model("llm.late_order_turn", moves, version="stand-in-1", asked=PROMPTS)
 
 
 def result_block(call: dict, result: dict) -> dict:

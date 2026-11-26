@@ -1,0 +1,49 @@
+# Plays the agent examples against a real model. It spends the OPEN_AI key, so it runs when asked
+# for (workflow_dispatch) or when the runner or this file changes, not on every push.
+name: real-models
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "The model, as MZ_AGENTS_MODEL takes it"
+        default: "openai:auto"
+      stories:
+        description: "The stories to play, separated by spaces. Empty plays all"
+        default: ""
+  push:
+    branches: ["claude/eloquent-mccarthy-70stgx"]
+    paths:
+      - "examples/real_models.py"
+      - ".github/workflows/real-models.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  real-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      materialize:
+        image: materialize/materialized:v26.47.0
+        ports:
+          - 16875:6875
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync
+      - name: Wait for Materialize
+        run: |
+          for i in $(seq 1 90); do
+            uv run python -c "import psycopg; psycopg.connect('postgresql://materialize@localhost:16875/materialize', connect_timeout=3).close()" 2>/dev/null && exit 0
+            sleep 2
+          done
+          echo "Materialize did not start" && exit 1
+      - name: Play the stories
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPEN_AI }}
+          MZ_AGENTS_MODEL: ${{ inputs.model || 'openai:auto' }}
+        run: uv run python -m examples.real_models ${{ inputs.stories }}

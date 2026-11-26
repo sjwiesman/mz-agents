@@ -742,3 +742,49 @@ def test_a_model_may_word_a_detail_field_freely() -> None:
     assert Maintain(mark, bind={"invoice_id": "i"}).chosen == ["reason"]  # No update=, no replace=True.
     with pytest.raises(UsageError, match="part of the effect's identity"):
         Maintain(flag, bind={"invoice_id": "i"})
+
+
+def test_openai_adapter_maps_the_request_and_the_answer() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from mz_agents.agent.openai import openai
+
+    sent: dict = {}
+
+    class Completions:
+        async def create(self, **params: Any) -> Any:
+            sent.update(params)
+            call = SimpleNamespace(id="call_9", function=SimpleNamespace(name="hold", arguments='{"reason": "short"}'))
+            message = SimpleNamespace(content="Holding.", tool_calls=[call], refusal=None)
+            usage = SimpleNamespace(prompt_tokens=20, completion_tokens=5)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="tool_calls")], usage=usage)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    spec = {"name": "hold", "description": "Hold it.", "input_schema": {"type": "object", "properties": {}}}
+    earlier = [
+        {"role": "user", "content": "invoice=INV-2"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "call_1", "name": "receipts", "input": {}}]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "call_1", "content": '{"received_qty": 6}'},
+                {"type": "tool_result", "tool_use_id": "call_2", "content": "no such tool", "is_error": True},
+            ],
+        },
+    ]
+    request = {"instructions": "Be a clerk.", "messages": earlier, "tools": [spec], "output": "final_result"}
+    answer = asyncio.run(openai("gpt-test", client=client)(request))
+    assert answer == {
+        "content": [
+            {"type": "text", "text": "Holding."},
+            {"type": "tool_use", "id": "call_9", "name": "hold", "input": {"reason": "short"}},
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 20, "output_tokens": 5},
+    }
+    roles = [m["role"] for m in sent["messages"]]
+    assert roles == ["system", "user", "assistant", "tool", "tool"] and "final_result" in sent["messages"][0]["content"]
+    assert sent["messages"][2]["tool_calls"][0]["function"] == {"name": "receipts", "arguments": "{}"}
+    assert sent["messages"][4] == {"role": "tool", "tool_call_id": "call_2", "content": "Error: no such tool"}
+    assert sent["tools"][0]["function"]["parameters"] == spec["input_schema"] and sent["tool_choice"] == "required"

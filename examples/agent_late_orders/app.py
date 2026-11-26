@@ -53,8 +53,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from mz_agents.agent import Call, Commit, Read, Refused, model_tool, run_agent
-from mz_agents.agent.testing import Turn, scripted
+from examples.models import model
+from mz_agents.agent import Call, Commit, Read, Refused, run_agent
+from mz_agents.agent.testing import Turn
 from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
 
 MAX_TURNS = 6
@@ -173,7 +174,7 @@ def planner_moves(turn: Turn) -> list[tuple[str, Any]] | str:
     return [("email_customer", {"text": text}), ("final_result", plan)]
 
 
-LLM = model_tool("llm.planner", scripted(planner_moves, asked=PROMPTS), version="planner-stand-in-1")
+LLM = model("llm.planner", planner_moves, version="planner-stand-in-1", asked=PROMPTS)
 
 SETTLE = timedelta(seconds=1)
 ONCE = Idempotent(ttl=timedelta(hours=24))

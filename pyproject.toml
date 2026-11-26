@@ -24,6 +24,8 @@ openai-agents = [
 ]
 # mz_agents.agent.anthropic: ask Claude for the model turns of mz_agents.agent.run_agent.
 anthropic = ["anthropic>=2.14"]
+# mz_agents.agent.openai: ask an OpenAI model for the model turns of mz_agents.agent.run_agent.
+openai = ["openai>=2"]
 
 [project.scripts]
 mz-agents = "mz_agents.cli:main"

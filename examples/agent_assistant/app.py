@@ -44,8 +44,9 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from mz_agents.agent import Commit, Read, model_tool, run_agent
-from mz_agents.agent.testing import Turn, scripted
+from examples.models import model
+from mz_agents.agent import Commit, Read, run_agent
+from mz_agents.agent.testing import Turn
 from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
 
 MAX_HOPS = 4  # Model turns per user message, at most.
@@ -115,7 +116,7 @@ def chat_moves(turn: Turn) -> list[tuple[str, Any]] | str:
     return "Glad to help. Goodbye!" if "bye" in text.lower() else "Noted."
 
 
-LLM = model_tool("llm.support", scripted(chat_moves, asked=PROMPTS, latest=True), version="support-stand-in-1")
+LLM = model("llm.support", chat_moves, version="support-stand-in-1", asked=PROMPTS, latest=True)
 
 wf = Workflow("support_chat")
 

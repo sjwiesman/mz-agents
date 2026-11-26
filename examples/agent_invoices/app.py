@@ -45,8 +45,9 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The payment hold: yes. Maintained, with `undo=` releasing it.
 - The email to the vendor: no. Once read, it is a fact. Committed, once.
 
-The model is a deterministic stand-in, `clerk_moves`. For a real one, pass
-`mz_agents.agent.anthropic.anthropic("claude-opus-5-5")` to `model_tool`.
+The model is a deterministic stand-in, `clerk_moves`. `examples.models.model`
+swaps in a real one when `MZ_AGENTS_MODEL` names it, and `examples.real_models`
+plays these scenarios against it.
 
 Settle windows are a second so the demo runs quickly.
 """
@@ -59,8 +60,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from mz_agents.agent import Commit, Maintain, Read, model_tool, run_agent
-from mz_agents.agent.testing import Turn, scripted
+from examples.models import model
+from mz_agents.agent import Commit, Maintain, Read, run_agent
+from mz_agents.agent.testing import Turn
 from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
 
 SYSTEM = (
@@ -142,7 +144,7 @@ def clerk_moves(turn: Turn) -> list[tuple[str, Any]] | str:
 
 
 # The model, called through a tool: each turn's answer is recorded per case by its request.
-LLM = model_tool("llm.clerk", scripted(clerk_moves, asked=PROMPTS), version="clerk-stand-in-1")
+LLM = model("llm.clerk", clerk_moves, version="clerk-stand-in-1", asked=PROMPTS)
 
 
 @tool("vendor.directory", version="1")
