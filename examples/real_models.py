@@ -8,7 +8,10 @@ bind, what waits for a person, what is sent once, what a model must not be able 
 what the model did in each story, and exits non-zero when a check fails.
 
 `MZ_AGENTS_MODEL=openai:auto` asks the API which models the key can use and takes the newest
-plain `gpt-<n>` one. Each run costs a few dozen model calls.
+plain `gpt-<n>` one. Each run costs a few dozen model calls. `MZ_AGENTS_MODEL=stand-in` plays the
+stories with the examples' scripted models, to check a story without a key.
+
+An example may bring its own story: `examples/agent_<name>/real.py` with `async def story(rt)`.
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ def check(ok: Any, what: str) -> None:
 def said(prompts: list[dict], since: int = 0) -> None:
     """Prints what the model did in each turn it was asked for since `since`."""
     for request in prompts[since:]:
-        for block in request["answer"]["content"]:
+        for block in request.get("answer", {}).get("content", []):  # A stand-in's requests carry no answer.
             if block.get("type") == "tool_use":
                 print(f"      model: {block['name']}({json.dumps(block['input'])[:300]})", flush=True)
             elif block.get("text"):
@@ -355,6 +358,20 @@ async def hr() -> None:
         print(f"   model turns: {len(app.PROMPTS)}", flush=True)
 
 
+def discovered() -> dict[str, Any]:
+    """The stories examples bring themselves: `examples/agent_<name>/real.py` with
+    `async def story(rt)`, where `rt` is this module (`check`, `said`, `drive`, `quiet`, `plain`)."""
+    import importlib
+    from pathlib import Path
+
+    found = {}
+    for path in sorted(Path(__file__).parent.glob("agent_*/real.py")):
+        name = path.parent.name.removeprefix("agent_")
+        module = importlib.import_module(f"examples.{path.parent.name}.real")
+        found[name] = lambda module=module: module.story(sys.modules[__name__])
+    return found
+
+
 def choose_model() -> str:
     chosen = os.environ.get("MZ_AGENTS_MODEL", "")
     if chosen != "openai:auto":
@@ -373,16 +390,22 @@ async def main() -> int:
     if not chosen:
         print("set MZ_AGENTS_MODEL, for example openai:auto, and the provider's API key", file=sys.stderr)
         return 2
-    os.environ["MZ_AGENTS_MODEL"] = chosen  # Before the apps are imported: each builds its model at import.
+    if chosen == "stand-in":
+        # The examples' own scripted models: checks a story's plumbing without a key. The checks are
+        # written for any model, so they should pass with the stand-in too.
+        del os.environ["MZ_AGENTS_MODEL"]
+    else:
+        os.environ["MZ_AGENTS_MODEL"] = chosen  # Before the apps are imported: each builds its model at import.
     print(f"model: {chosen}", flush=True)
-    wanted = sys.argv[1:] or ["invoices", "late_orders", "assistant", "helpdesk", "hr"]
     stories = {
         "invoices": invoices,
         "late_orders": late_orders,
         "assistant": assistant,
         "helpdesk": helpdesk,
         "hr": hr,
+        **discovered(),
     }
+    wanted = sys.argv[1:] or list(stories)
     for name in wanted:
         STORY[0] = name
         print(f"\n=== {name} ===", flush=True)
