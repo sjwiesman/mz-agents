@@ -103,31 +103,55 @@ class Guarded:
 
 def withdraw(ctx: Ctx, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`messages` as a model may be shown them now. A tool result read under a grant that no longer
-    holds is withdrawn, and so is every answer the model gave after it in that exchange, since the
-    answer may repeat it. Each grant checked is a read of the run."""
+    holds is withdrawn, and so is everything the model wrote or a tool told it after that message,
+    across later messages from a person too, since any of it may repeat what was withdrawn:
+
+    - the model's text becomes WITHDRAWN_ANSWER, and its thinking blocks are dropped;
+    - a `tool_use` block keeps its `id` and `name`, and its input becomes `{"withdrawn": true}`;
+    - a `tool_result` block keeps its `tool_use_id`, and its content becomes WITHDRAWN, whether or
+      not it was read under a grant: a function entry may return what it was called with.
+
+    A person's own messages stay. So every `tool_use` keeps its `tool_result`. What was already sent
+    or said before the grant went is not taken back. Each grant checked is a read of the run."""
     views = {v.relation: v for v in ctx.views}
     out: list[dict[str, Any]] = []
-    tainted = False
+    tainted = False  # A message before this one held a withdrawn result.
     for m in messages:
         content = m.get("content")
-        if m.get("role") == "user" and isinstance(content, str):
-            tainted = False  # A new message from a person: a new exchange.
-        elif m.get("role") == "user" and isinstance(content, list):
+        if m.get("role") == "user" and isinstance(content, list):
             blocks = []
-            for b in content:
-                tag = b.get("permit") if isinstance(b, dict) else None
+            withdrawn = False
+            for block in content:
+                b: Any = block
+                if isinstance(b, dict) and b.get("type") == "tool_result" and tainted:
+                    b = {**b, "content": WITHDRAWN, "withdrawn": True}
+                tag: Any = b.get("permit") if isinstance(b, dict) else None
                 if tag is not None and not b.get("withdrawn"):
                     view = views.get(tag["view"])
                     if view is None or not Permit(view, tag["key"]).granted(ctx):  # Unknown policy: closed.
                         b = {**b, "content": WITHDRAWN, "withdrawn": True}
-                tainted = tainted or bool(isinstance(b, dict) and b.get("withdrawn"))
+                withdrawn = withdrawn or bool(isinstance(b, dict) and b.get("withdrawn"))
                 blocks.append(b)
             m = {**m, "content": blocks}
+            tainted = tainted or withdrawn
         elif m.get("role") == "assistant" and tainted:
             if isinstance(content, str):
                 m = {**m, "content": WITHDRAWN_ANSWER}
             else:
-                said = [{**b, "text": WITHDRAWN_ANSWER} if b.get("type") == "text" else b for b in content or []]
-                m = {**m, "content": said}
+                m = {**m, "content": [w for b in content or [] if (w := _withdrawn_block(b)) is not None]}
         out.append(m)
     return out
+
+
+def _withdrawn_block(b: Any) -> Any:
+    """A block the model wrote after a withdrawn result, as it may be shown: None to drop it."""
+    if not isinstance(b, dict):
+        return b
+    kind = b.get("type")
+    if kind == "text":
+        return {**b, "text": WITHDRAWN_ANSWER}
+    if kind == "tool_use":
+        return {**b, "input": {"withdrawn": True}}
+    if kind in ("thinking", "redacted_thinking"):
+        return None
+    return b

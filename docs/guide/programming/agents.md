@@ -197,7 +197,8 @@ A grant is read like any row, so the policy is live:
 
 - A body that read or asked under a grant runs again when the grant goes. A request waiting for approval leaves the reviewers' queue, and the model is told it is not permitted.
 - An effect that waits at the gate is held when its grant goes, and sent if the grant returns. This covers what a re-run cannot: a finished turn of a conversation does not run again.
-- **In a conversation, context does not outlive its grant.** `run_agent` checks, for the messages it is given, each tool result that was read under a grant. One whose grant has gone is withdrawn from what the model is shown, with the answers the model gave from it. Without this a model could repeat a salary from its own transcript after the manager lost access to it.
+- **In a conversation, what was read under a grant is not shown once the grant goes.** `run_agent` checks, for the messages it is given, each tool result that was read under a grant. One whose grant has gone is withdrawn from what the model is shown, and so is everything after it that the model wrote or a tool told it, in later exchanges too: its text and the inputs of its tool calls become a marker, its thinking blocks are dropped, and every later tool result becomes a marker, read under a grant or not, since a function entry may return what it was called with. A person's own messages stay, and every tool call keeps its result. Without this a model could repeat a salary from its own transcript after the manager lost access to it.
+- The withdrawal is conservative: it also withdraws answers that did not use the read. And it changes only what the model is shown from now on. What the model already said to a person, and effects already sent, are not taken back.
 
 What it cannot do:
 

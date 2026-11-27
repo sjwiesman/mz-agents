@@ -186,7 +186,10 @@ role assignments, security groups and domain policies.
 - A manager is told the pay of a worker two organizations down, and "no such
   row" for a worker elsewhere. The refused row is never read.
 - One `UPDATE` moves an organization. The pay the model read earlier in the
-  conversation is withdrawn from what it is shown, so it cannot repeat it.
+  conversation is withdrawn from what it is shown, with everything the model
+  wrote and every tool result after it, so it cannot repeat it. A person's own
+  messages stay. What the model already said, and what was already sent, is
+  not taken back.
 - A request waiting for approval is withdrawn when its grant goes.
 - `Policy.guard`: a change approved and waiting at the gate is held when its
   grant goes, and sent when the grant returns.

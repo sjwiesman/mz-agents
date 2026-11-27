@@ -156,3 +156,103 @@ def test_guard_is_the_actions_gate_check_and_a_policy_takes_a_view() -> None:
     with pytest.raises(UsageError, match="Policy takes a view"):
         Policy("hr.worker_authorization")  # ty: ignore[invalid-argument-type]
     assert CAN.permit("maria", "View", "w-ana").key == "maria|View|w-ana"
+
+
+GONE = {"view": "x.revoked", "key": "maria|View|w-ana"}  # A grant withdraw cannot find: it reads as gone.
+
+
+def read_salary(call: str = "c-1") -> list[dict]:
+    return [
+        {"role": "user", "content": "what does ana earn?"},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": call, "name": "pay", "input": {"worker": "w-ana"}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": call, "content": '{"salary":98000}', "permit": GONE}],
+        },
+    ]
+
+
+def shown(messages: list[dict]) -> list[dict]:
+    out = withdraw(SimpleNamespace(views=()), messages)  # ty: ignore[invalid-argument-type]
+    assert "98000" not in str(out)
+    uses = {b["id"] for m in out if isinstance(m["content"], list) for b in m["content"] if b.get("type") == "tool_use"}
+    results = {
+        b["tool_use_id"]
+        for m in out
+        if isinstance(m["content"], list)
+        for b in m["content"]
+        if b.get("type") == "tool_result"
+    }
+    assert uses == results  # Every tool_use still has its tool_result.
+    return out
+
+
+def test_a_later_final_result_is_withdrawn() -> None:
+    final = {"type": "tool_use", "id": "c-2", "name": "final_result", "input": {"answer": "ana earns 98000"}}
+    out = shown(
+        [
+            *read_salary(),
+            {"role": "assistant", "content": [final]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c-2", "content": "ok"}]},
+        ]
+    )
+    assert out[3]["content"] == [
+        {"type": "tool_use", "id": "c-2", "name": "final_result", "input": {"withdrawn": True}}
+    ]
+    assert out[4]["content"][0]["content"] == WITHDRAWN
+
+
+def test_a_later_exchange_is_withdrawn_and_a_persons_message_stays() -> None:
+    out = shown(
+        [
+            *read_salary(),
+            {"role": "assistant", "content": [{"type": "text", "text": "98000"}]},
+            {"role": "user", "content": "say it again?"},
+            {"role": "assistant", "content": "as I said, 98000"},
+            {"role": "user", "content": [{"type": "text", "text": "thanks"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "it was 98000"}]},
+        ]
+    )
+    assert out[4]["content"] == "say it again?" and out[6]["content"] == [{"type": "text", "text": "thanks"}]
+    assert out[3]["content"][0]["text"] == WITHDRAWN_ANSWER and out[5]["content"] == WITHDRAWN_ANSWER
+    assert out[7]["content"][0]["text"] == WITHDRAWN_ANSWER
+
+
+def test_thinking_blocks_after_a_withdrawn_result_are_dropped() -> None:
+    out = shown(
+        [
+            *read_salary(),
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "ana earns 98000", "signature": "s"},
+                    {"type": "redacted_thinking", "data": "98000"},
+                    {"type": "text", "text": "done"},
+                ],
+            },
+        ]
+    )
+    assert out[3]["content"] == [{"type": "text", "text": WITHDRAWN_ANSWER}]
+
+
+def test_an_untagged_function_result_after_a_withdrawn_read_is_withdrawn() -> None:
+    lookup = {"type": "tool_use", "id": "c-2", "name": "compare", "input": {"salary": 98000}}
+    out = shown(
+        [
+            *read_salary(),
+            {"role": "assistant", "content": [lookup]},
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "c-2", "content": "98000 is above the band"}],
+            },
+        ]
+    )
+    assert out[4]["content"][0] == {
+        "type": "tool_result",
+        "tool_use_id": "c-2",
+        "content": WITHDRAWN,
+        "withdrawn": True,
+    }

@@ -77,6 +77,7 @@ class _Ask:
         usage = response.usage
         return {
             # Every block goes back as it came, thinking blocks included: the model reads them on the next turn.
+            # `withdraw` drops the thinking blocks that follow a result whose grant has gone.
             "content": [b.to_dict() for b in response.content],
             "stop_reason": response.stop_reason,
             "usage": {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens},
