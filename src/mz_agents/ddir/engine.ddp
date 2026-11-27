@@ -660,6 +660,16 @@ let confirmed_plain = (confirmed_all - (confirmed_all | join(committed, (e, v, (
                     | join(undo_actions, ((action), (e, at), _) -> ((e), (at)));
 output "undoable" = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((eff), (wf, case))) | distinct
                   | join(confirmed_plain, ((eff), (wf, case), (at)) -> ((wf, case, eff), (at)));
+-- undo_open: what `ctx.undo()` waits for, before the runtime drops the effects that compensate another: the
+-- effects a case owns with no outbox row (state 0), `attempting` (2) or `unknown` (5), as
+-- (workflow, case, effect) -> (state).
+let owned_effs = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((eff), (wf, case))) | distinct;
+let eff_states = effect_state | map(((e), (action, key, state, ok, ov, at, comp, auto)) -> ((e), (state)));
+let owned_unsent = owned_effs - (owned_effs | join(eff_states, (e, v, _) -> (e, v)));
+let owned_open = owned_effs | join(eff_states, ((eff), (wf, case), (state)) -> ((eff), (wf, case, state)))
+               | filter((_, (_, _, state)) -> ((state, 2) eq, (state, 5) eq) or);
+output "undo_open" = (owned_unsent | map(((eff), (wf, case)) -> ((wf, case, eff), (0))))
+                   + (owned_open | map(((eff), (wf, case, state)) -> ((wf, case, eff), (state))));
 
 -- Admission, decided and kept here: each eligible effect is granted in the epoch it becomes eligible, and
 -- holds its key from the next, which stops it being eligible. An action with a budget admits one effect per

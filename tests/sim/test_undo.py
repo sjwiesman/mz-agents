@@ -4,8 +4,12 @@ stop."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
 from collections.abc import Iterator
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -213,6 +217,48 @@ async def trip_body(ctx: Ctx, inp: dict) -> str:
     return ctx.end(f"{flight} {hotel}") if inp.get("end") else f"{flight} {hotel}"
 
 
+class Hold(BaseModel):
+    trip: str
+
+
+@action("undo.unhold", key=("trip",))
+async def unhold(args: Hold, idempotency_key: str) -> None: ...
+
+
+@action("undo.hold", key=("trip",), undo=unhold)
+async def hold(args: Hold, idempotency_key: str) -> None: ...
+
+
+@action("undo.charge", key=("trip",))
+async def charge(args: Hold, idempotency_key: str) -> None: ...
+
+
+HOLDING = threading.Event()  # Set to let a held `undo.hold` call return.
+HELD = threading.Event()  # Set once a held `undo.hold` call has started.
+
+
+async def slow_hold(args: Hold, idempotency_key: str) -> None:
+    HELD.set()
+    while not HOLDING.is_set():
+        await asyncio.sleep(0.02)
+
+
+# The reviewer's saga: the hold is not awaited, the charge fails, and `ctx.undo()` must not finish
+# while the hold is still on its way.
+unawaited = Workflow("unawaited")
+
+
+@unawaited.run
+async def unawaited_body(ctx: Ctx, inp: dict) -> str:
+    ctx.maintain(hold, Hold(trip=inp["trip"]))
+    try:
+        await ctx.commit(charge, Hold(trip=inp["trip"]))
+    except EffectFailedError:
+        await ctx.undo()
+        return ctx.end("unwound")
+    return ctx.end("charged")
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(
@@ -223,7 +269,22 @@ def sim() -> Iterator[Simulation]:
         seater,
         trip,
         asker,
-        actions=[book_flight, book_hotel, book_car, cancel_flight, cancel_hotel, ship, recall, notify, assign, release],
+        unawaited,
+        actions=[
+            book_flight,
+            book_hotel,
+            book_car,
+            cancel_flight,
+            cancel_hotel,
+            ship,
+            recall,
+            notify,
+            assign,
+            release,
+            hold,
+            unhold,
+            charge,
+        ],
         views=[flags, items],
         time_scale=1800,
     ) as s:
@@ -232,7 +293,57 @@ def sim() -> Iterator[Simulation]:
         s.action(book_car).fails()
         s.action(cancel_flight).runs(lambda c, key: cancelled.append(f"flight {c.ref}"))
         s.action(cancel_hotel).runs(lambda c, key: cancelled.append(f"hotel {c.ref}"))
+        s.action(charge).fails()
         yield s
+
+
+def wait_until(check: Any, what: str, timeout: float = 60) -> Any:
+    deadline = time.monotonic() + timeout
+    while not (value := check()):
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.05)
+    return value
+
+
+def test_undo_waits_for_an_effect_in_flight(sim: Simulation) -> None:
+    """The hold is `attempting` when the charge fails: `ctx.undo()` waits until it is confirmed, and
+    then undoes it."""
+    HOLDING.clear()
+    sim.action(hold).runs(slow_hold)
+    sim.start(unawaited, "u1", {"trip": "u1"})
+    try:
+        wait_until(lambda: HELD.is_set() and sim.action(charge).calls(), "the hold and the charge")
+        desc = wait_until(
+            lambda: (
+                (d := sim.describe(unawaited, "u1")).status == "waiting"
+                and any("ctx.undo" in n for n in d.notes.values())
+                and d
+            ),
+            "the saga to wait in ctx.undo()",
+        )
+        assert any("in flight" in n for n in desc.notes.values()), desc.notes
+        assert sim.result(unawaited, "u1") is None and sim.action(unhold).calls() == []
+    finally:
+        HOLDING.set()
+    assert sim.case(unawaited, "u1").result(WAIT).output == "unwound"
+    sim.settle()
+    assert [h.trip for h in sim.action(unhold).applied()] == ["u1"]
+    assert dict(sim._query("SELECT action, state FROM effect_state WHERE args ->> 'trip' = 'u1'")) == {
+        "undo.hold": "compensated",
+        "undo.unhold": "confirmed",
+        "undo.charge": "failed",
+    }
+
+
+def test_undo_waits_for_an_unknown_effect(sim: Simulation) -> None:
+    """The hold ends `unknown`: it may have been placed, so `ctx.undo()` does not report the saga
+    unwound. It waits, and undoes nothing."""
+    sim.action(hold).unknown()
+    sim.start(unawaited, "u2", {"trip": "u2"})
+    sim.settle()
+    desc = sim.describe(unawaited, "u2")
+    assert desc.status == "waiting" and any("unknown" in n for n in desc.notes.values()), desc.notes
+    assert sim.result(unawaited, "u2") is None and [h for h in sim.action(unhold).calls() if h.trip == "u2"] == []
 
 
 def test_saga_undo(sim: Simulation) -> None:

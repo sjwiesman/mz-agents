@@ -517,6 +517,7 @@ class DdirRuntime:
                 "orphans": lambda k, v: (text(k[0]), v[0]),
                 "voided": lambda k, v: (text(k[0]), text(k[1]), text(k[2])),
                 "undoable": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), v[0]),
+                "undo_open": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), v[0]),
                 "case_outputs": lambda k, v: (text(k[0]), text(k[1]), text(v[0])),
             },
             {"due": lambda r: r[:2]},
@@ -591,7 +592,7 @@ class DdirRuntime:
     def _workflows(self) -> list[str]:
         return sorted({w.name for m in self.registry.manifests for w in m.workflows})
 
-    _DERIVED_FROM = ("cases", "orphans", "voided", "undoable")
+    _DERIVED_FROM = ("cases", "orphans", "voided", "undoable", "undo_open")
 
     def _derived_versions(self) -> tuple[int, ...]:
         assert self.engine is not None
@@ -612,6 +613,7 @@ class DdirRuntime:
                 dict(m["orphans"].snapshot()),
                 set(m["voided"].snapshot()),
                 m["undoable"].snapshot(),
+                m["undo_open"].snapshot(),
             )
             if rows:
                 await self.engine.write(rows)

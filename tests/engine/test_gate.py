@@ -7,8 +7,10 @@ import json
 from typing import Any
 
 from mz_agents.client import Client
+from mz_agents.protocol.keys import undoable_key
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
+    ABSENT,
     WF,
     Engine,
     admissible,
@@ -180,3 +182,33 @@ def test_recovery_adopts_stuck_effects_in_parallel_each_once(engine: Engine, ns:
     assert sorted(acted) == sorted(ours)
     for eff in effects:
         assert outbox_states(engine, eff["effect_id"])[-1] == "confirmed"
+
+
+def test_a_saga_waits_in_undo_for_an_effect_the_gate_then_sends(engine: Engine, ns: str) -> None:
+    """A saga waits in `ctx.undo()` on an effect it declared that has no outbox row yet. The `undoable:`
+    key reports the reservation as `unsent`, as it reports no row, so the reservation's recheck finds
+    the run still valid: the effect is sent and confirmed, and nothing is released."""
+    case, order, eff = refund_case(engine, ns)
+    key = undoable_key(WF, case)
+    unsent = {"open": [{"effect_id": eff["effect_id"], "state": "unsent", "scopes": []}], "undoable": []}
+    decide(engine, case, order, eff, reads={key: unsent})
+    engine.wait_for(lambda: engine.current(key) == unsent)
+    engine.wait_for(lambda: admissible(engine, eff["effect_id"]))
+    assert len(admit(engine, eligible_row(engine, eff["effect_id"]))) == 1
+    assert outbox_states(engine, eff["effect_id"]) == ["admitted", "attempting", "confirmed"]
+    # Confirmed, so it leaves `open`. The test manifest's refund declares no undo, so it is not listed as
+    # undoable either: tests/sim/test_undo.py runs the undo that follows against a served undo action.
+    engine.wait_for(lambda: engine.current(key) is ABSENT)
+
+
+def test_undoable_reports_an_attempting_effect_in_flight(engine: Engine, ns: str) -> None:
+    case, order, eff = refund_case(engine, ns)
+    key = undoable_key(WF, case)
+    decide(engine, case, order, eff)
+    outbox(engine, eff, "admitted")
+    engine.wait_for(lambda: engine.current(key) is not ABSENT)
+    assert engine.current(key)["open"][0]["state"] == "unsent"  # A reservation changes nothing.
+    outbox(engine, eff, "attempting")
+    engine.wait_for(lambda: engine.current(key)["open"][0]["state"] == "in_flight")
+    outbox(engine, eff, "unknown")
+    engine.wait_for(lambda: engine.current(key)["open"][0]["state"] == "unknown")

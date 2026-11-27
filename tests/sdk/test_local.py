@@ -16,6 +16,7 @@ from mz_agents.sdk import (
     Endpoint,
     Idempotent,
     OutcomeUnknownError,
+    PermanentError,
     Workflow,
     action,
     observable,
@@ -309,3 +310,49 @@ def test_an_unknown_answer_leaves_the_effect_unknown() -> None:
     run = run_step(reshipper, Ticket(order_id="o-1"), answers={refund: OutcomeUnknownError("timed out")})
     assert run.output == "ask an operator"
     assert run_step(reshipper, Ticket(order_id="o-1"), answers={refund: RuntimeError("declined")}).output == "failed"
+
+
+class Seat(BaseModel):
+    trip_id: str
+
+
+@action("t.release", key=("trip_id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
+async def release_seat(args: Seat, idempotency_key: str) -> None: ...
+
+
+@action("t.reserve", key=("trip_id",), idempotency=Idempotent(ttl=timedelta(hours=1)), undo=release_seat)
+async def reserve_seat(args: Seat, idempotency_key: str) -> None: ...
+
+
+@action("t.charge", key=("trip_id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
+async def charge_card(args: Seat, idempotency_key: str) -> None: ...
+
+
+saga = Workflow("saga")
+
+
+@saga.run
+async def saga_body(ctx: Ctx, t: Ticket) -> str:
+    ctx.maintain(reserve_seat, Seat(trip_id=ctx.key))  # Not awaited.
+    try:
+        await ctx.commit(charge_card, Seat(trip_id=ctx.key))
+    except EffectFailedError:
+        await ctx.undo()
+        return "unwound"
+    return "booked"
+
+
+def test_undo_waits_for_an_unawaited_effect_then_undoes_it() -> None:
+    """The reservation has no outcome when the charge fails, so `ctx.undo()` waits for it, and then
+    undoes it: nothing is left behind."""
+    declined = PermanentError("declined")
+    waiting = run_step(saga, Ticket(order_id="o-1"), answers={charge_card: declined})
+    assert waiting.status == "pending" and waiting.effects_of(release_seat) == []
+    (reserved,) = [e for e in waiting.effects if e.action == "t.reserve"]
+    undoing = run_step(saga, Ticket(order_id="o-1"), answers={charge_card: declined, reserve_seat: None})
+    assert undoing.status == "pending"  # It waits for the undo it declared.
+    assert [(e.args, e.compensates) for e in undoing.effects if e.action == "t.release"] == [
+        (Seat(trip_id="case"), reserved.effect_id)
+    ]
+    answers = {charge_card: declined, reserve_seat: None, release_seat: None}
+    assert run_step(saga, Ticket(order_id="o-1"), answers=answers).output == "unwound"

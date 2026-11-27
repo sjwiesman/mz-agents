@@ -348,10 +348,18 @@ class _Memory:
         return {"status": "done", "index": top[0], "output": top[1]["output"], "input": top[1]["input"]}
 
     def undoable(self, workflow: str, case_id: str) -> Any:
-        """The confirmed effects with an undo that the case, or a step or iteration it reaches,
-        declares, newest confirmed first."""
+        """The `undoable:` value of a case: `open`, the effects its last run declares, in the run or a
+        step or iteration it reaches, that compensate nothing and have no outcome (`unsent`) or are
+        `unknown`, and `undoable`, the confirmed effects with an undo among them, newest confirmed
+        first."""
         res = self.last.get((workflow, case_id))
         mine = {} if res is None else {e.effect_id: e for e in self.parts((workflow, case_id), res).effects}
+        opened = []
+        for eid, e in sorted(mine.items()):
+            state = self.outcomes.get(eid, {}).get("state")
+            if e.compensates is None and state in (None, "unknown"):
+                scopes = [] if e.scope is None else [e.scope]
+                opened.append({"effect_id": eid, "state": state or "unsent", "scopes": scopes})
         out = []
         for eid in reversed(self.confirmed):
             e = mine.get(eid)
@@ -361,7 +369,7 @@ class _Memory:
             if self.outcomes[eid]["state"] != "confirmed":
                 continue
             out.append({"effect_id": eid, "action": e.action, "args": e.args, "result": self.outcomes[eid]["result"]})
-        return out or _ABSENT
+        return {"open": opened, "undoable": out} if opened or out else _ABSENT
 
     def fetch(self, keys: list[str]) -> dict[str, Any]:
         found = {}
@@ -403,6 +411,7 @@ class _Memory:
                 if r.ref is not None:
                     self.races[r.key] = r.ref
             self.warm[case] = [r.key for r in res.reads]
+            self.last[case] = res  # What the case owns now, for `undoable:` in the next invocation.
             for c in res.calls:
                 self.calls.setdefault(c.fingerprint, c)
             for d in res.scopes_done:  # Sealed at once: nothing changes in memory between runs.

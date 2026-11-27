@@ -548,9 +548,11 @@ class Store:
         orphans: dict[str, int],
         voided: set[tuple[str, str, str]],
         undoable: list[tuple[str, str, str, int]],
+        undo_open: list[tuple[str, str, str, int]],
     ) -> list[Row]:
         """The `values` rows the program's outputs imply: the inputs of hold and undo cases, each case's
-        `undoable:` key, and the checkpoints of loops whose voided iterations changed."""
+        `undoable:` key (`open` from `undo_open`, less the effects that compensate another, and `undoable`),
+        and the checkpoints of loops whose voided iterations changed."""
         wanted: dict[str, Any] = {}
         for wf, case in cases:
             if wf.startswith("hold:"):
@@ -568,15 +570,23 @@ class Store:
         per_case: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         for wf, case, eff, at in undoable:
             per_case[(wf, case)].append((at, eff))
-        for (wf, case), items in per_case.items():
+        opened: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for wf, case, eff, state in sorted(undo_open):
+            e = self.declared(eff)
+            if e is None or e.get("compensates"):
+                continue
+            scope = e.get("scope")
+            name = "in_flight" if state == STATE["attempting"] else "unknown" if state == STATE["unknown"] else "unsent"
+            opened[(wf, case)].append({"effect_id": eff, "state": name, "scopes": [] if scope is None else [scope]})
+        for wf, case in {*per_case, *opened}:
             listed = []
-            for _at, eff in sorted(items, key=lambda x: (-x[0], x[1])):
+            for _at, eff in sorted(per_case.get((wf, case), []), key=lambda x: (-x[0], x[1])):
                 e = self.declared(eff)
                 assert e is not None  # A confirmed effect was declared.
                 listed.append(
                     {"effect_id": eff, "action": e["action"], "args": e["args"], "result": self.confirmed_result(eff)}
                 )
-            wanted[undoable_key(wf, case)] = listed
+            wanted[undoable_key(wf, case)] = {"open": opened.get((wf, case), []), "undoable": listed}
         rows: list[Row] = []
         for key in [k for k in self._values if k.startswith(("input:", "undoable:")) and k not in wanted]:
             rows += self._set_value(key, 0, None)

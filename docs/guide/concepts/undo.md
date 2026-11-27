@@ -125,6 +125,7 @@ async def replace(ctx: Ctx, req: Replacement) -> str:
 1. waits for everything of its case that is still open:
    - every effect the case owns that is `attempting`, until it reaches a final state
    - every idle effect the calling run names, until the gate sends it and it reaches a final state, or a re-run stops naming it
+   - every effect the case owns that is `unknown`, until an operator decides it. See [Unknown effects](../operations/unknown-effects.md)
 2. undoes the confirmed effects the case maintains and has not committed, newest confirmed first, one at a time
 3. returns once every undo is confirmed, and raises `EffectFailedError` if one ends `failed`.
 

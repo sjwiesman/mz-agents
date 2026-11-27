@@ -21,7 +21,9 @@ from mz_agents.protocol.keys import (
     child_result_key,
     confirm_race_name,
     events_key,
+    loop_of,
     outcome_key,
+    parse_key,
     result_key,
     row_id_text,
     undoable_key,
@@ -367,8 +369,13 @@ class _Undo(Pending[None]):
 
     def _resolve(self) -> None:
         ctx, rnd = self._ctx, self._round
-        val = rnd.get(undoable_key(ctx.workflow.name, ctx.case_id))
-        for e in [] if val is ABSENT else val:  # Newest confirmed first.
+        key = undoable_key(ctx.workflow.name, ctx.case_id)
+        val = rnd.get(key)
+        val = {} if val is ABSENT else val
+        waits = self._in_flight(val.get("open") or [])
+        if waits is not None:
+            raise Suspend([key, *waits])
+        for e in val.get("undoable") or []:  # Newest confirmed first.
             action = ctx._actions.get(e["action"])
             if action is None or action.undo is None:
                 raise UsageError(
@@ -378,6 +385,62 @@ class _Undo(Pending[None]):
             handle = ctx._declare(action.undo, action.undo_of(e["args"], e["result"]), compensates=e["effect_id"])
             handle._awaited = True
             handle._resolve()  # One at a time: waits here until this undo confirms.
+
+    def _in_flight(self, open_effects: list[dict[str, Any]]) -> list[str] | None:
+        """What `ctx.undo()` waits for, or None when nothing: an effect the case owns that is `in_flight`,
+        or `unknown` with no decision; an `unsent` one this round declared or declared in a step or
+        iteration this round reached; and every effect this round declared that has no outcome yet.
+        Returns the `outcome:` keys among them that have no value, each a read of the run. An unsent
+        effect only an earlier run named is held and is not waited for: the gate never sends it."""
+        rnd = self._round
+        declared = {eid for eid, e in rnd.effects.items() if e.compensates is None}
+        reached, loops = self._reached()
+        undecided = False
+        watch = set(declared)
+        for e in open_effects:
+            if e["state"] == "unknown":
+                undecided = True  # Its decision changes `open`, which this round read.
+            elif e["state"] == "in_flight" or e["effect_id"] in declared or _reaches(e, reached, loops):
+                watch.add(e["effect_id"])
+        eids = sorted(watch)
+        waits = [
+            outcome_key(eid)
+            for eid, v in zip(eids, rnd.probe([outcome_key(e) for e in eids]), strict=True)
+            if v is ABSENT
+        ]
+        return waits if waits or undecided else None
+
+    def _reached(self) -> tuple[set[str], set[str]]:
+        """The sealed steps and iterations this round read the seal of, and the loops whose checkpoint it
+        read, which reach every sealed iteration of the loop."""
+        rnd = self._round
+        sealed: set[str] = set()
+        loops: set[str] = set()
+        for k in rnd.reads:
+            if k.startswith("sealed:"):
+                v = rnd.peek(k)
+                if isinstance(v, dict) and v.get("status") == "done":
+                    sealed.add(parse_key(k).components[2])
+            elif k.startswith("checkpoint:"):
+                loops.add(parse_key(k).components[2])
+        return sealed, loops
+
+
+def _reaches(effect: dict[str, Any], sealed: set[str], loops: set[str]) -> bool:
+    """Whether an effect of `open` was declared in a step or iteration this round reached."""
+    return any(_within(s, sealed, loops) for s in effect.get("scopes") or [])
+
+
+def _within(scope: str, sealed: set[str], loops: set[str]) -> bool:
+    """Whether `scope` is a sealed scope in `sealed`, an iteration of a loop in `loops`, or a scope
+    inside one of them."""
+    parts = scope.split("/")
+    for n in range(1, len(parts) + 1):
+        outer = "/".join(parts[:n])
+        it = loop_of(outer)
+        if outer in sealed or (it is not None and it[0] in loops):
+            return True
+    return False
 
 
 class _Child(Pending[Any]):

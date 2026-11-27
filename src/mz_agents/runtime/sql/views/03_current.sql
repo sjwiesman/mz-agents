@@ -264,20 +264,45 @@ UNION ALL SELECT 'sealed:' || ESC(s.workflow) || '/' || ESC(s.case_id) || '/' ||
           FROM seal_state s
           LEFT JOIN voided v ON v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope
           WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
--- What `ctx.undo()` may undo for a case: the confirmed effects whose action
+-- What `ctx.undo()` reads for a case. `open`: the effects the case owns that
+-- compensate nothing and have no final state, each with the scopes it was
+-- declared in and its state: `unsent` (no outbox row, or a reservation, which
+-- the gate may still release), `in_flight` (an `attempting` row, which no
+-- recheck releases), or `unknown`. A reservation does not change the key: the
+-- run that read it would be rolled back by its own effect's admission, which
+-- releases the reservation. `undoable`: the confirmed effects whose action
 -- declares an undo that the case owns and that are not committed, those of
 -- the steps and iterations it still reaches included, newest confirmed
--- first. Compensating effects are never listed.
-UNION ALL SELECT 'undoable:' || ESC(x.workflow) || '/' || ESC(x.case_id),
-                 jsonb_agg(jsonb_build_object('effect_id', s.effect_id, 'action', s.action, 'args', s.args,
-                                              'result', s.result) ORDER BY s.at DESC, s.effect_id),
-                 NULL::mz_timestamp
-          FROM (SELECT DISTINCT workflow, case_id, ref FROM owned WHERE kind = 'effect') x
-          JOIN effect_state s ON s.effect_id = x.ref
-          JOIN undo_actions u ON u.action = s.action
-          WHERE s.state = 'confirmed' AND s.compensates IS NULL
-            AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
-          GROUP BY x.workflow, x.case_id
+-- first. Compensating effects are never listed. Absent while both are empty.
+UNION ALL SELECT 'undoable:' || ESC(y.workflow) || '/' || ESC(y.case_id),
+                 jsonb_build_object('open', y.open, 'undoable', y.undoable), NULL::mz_timestamp
+          FROM (
+          SELECT coalesce(o.workflow, u.workflow) AS workflow, coalesce(o.case_id, u.case_id) AS case_id,
+                 coalesce(o.open, '[]'::jsonb) AS open, coalesce(u.undoable, '[]'::jsonb) AS undoable
+          FROM (SELECT x.workflow, x.case_id,
+                       jsonb_agg(jsonb_build_object('effect_id', x.ref, 'state', x.state, 'scopes', x.scopes)
+                                 ORDER BY x.ref) AS open
+                FROM (SELECT DISTINCT d.workflow, d.case_id, d.ref,
+                             CASE s.state WHEN 'attempting' THEN 'in_flight' WHEN 'unknown' THEN 'unknown'
+                                          ELSE 'unsent' END AS state,
+                             CASE WHEN i.scope IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(i.scope) END AS scopes
+                      FROM owned d
+                      JOIN intents i ON i.run_id = d.run_id AND i.kind = 'effect' AND i.ref = d.ref
+                      LEFT JOIN effect_state s ON s.effect_id = d.ref
+                      WHERE d.kind = 'effect' AND (d.val ->> 'compensates') IS NULL
+                        AND (s.state IS NULL OR s.state IN ('admitted', 'released', 'attempting', 'unknown'))) x
+                GROUP BY x.workflow, x.case_id) o
+          FULL OUTER JOIN
+               (SELECT x.workflow, x.case_id,
+                       jsonb_agg(jsonb_build_object('effect_id', s.effect_id, 'action', s.action, 'args', s.args,
+                                                    'result', s.result) ORDER BY s.at DESC, s.effect_id) AS undoable
+                FROM (SELECT DISTINCT workflow, case_id, ref FROM owned WHERE kind = 'effect') x
+                JOIN effect_state s ON s.effect_id = x.ref
+                JOIN undo_actions ua ON ua.action = s.action
+                WHERE s.state = 'confirmed' AND s.compensates IS NULL
+                  AND NOT EXISTS (SELECT FROM committed m WHERE m.effect_id = s.effect_id)
+                GROUP BY x.workflow, x.case_id) u
+            ON u.workflow = o.workflow AND u.case_id = o.case_id) y
 -- What a live case last decided (`ctx.standing()`): the output of its newest
 -- done run, and the effects that run declared in the body, each as the run
 -- declared it with the final state it has reached, NULL until it has one.

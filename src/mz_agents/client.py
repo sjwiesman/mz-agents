@@ -684,6 +684,12 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         | {k for _, _, waits in outputs.values() for k in waits}
     )
     present = {k for (k,) in rows("SELECT key FROM current WHERE key = ANY(%s::text[])", [probe])}
+    in_flight = {
+        k: (wire.loads(v) or {}).get("open") or []
+        for k, v in rows(
+            "SELECT key, val::text FROM current WHERE key = ANY(%s::text[]) AND key LIKE 'undoable:%%'", [probe]
+        )
+    }
 
     approvals: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
     for w, c, name, queue, fp in mine(
@@ -825,6 +831,13 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             state = states.get(eid)
             why = state if state not in (None, "released") else gate.get((action, ekey), "not yet admitted")
             return f"effect {action} {ekey}: {why}"
+        if key.startswith("undoable:"):
+            waits = [
+                f"{' '.join(declared.get(e['effect_id'], ('?', '?')))} {e['state'].replace('_', ' ')}"
+                for e in in_flight.get(key, [])
+                if e["state"] != "unsent"
+            ]
+            return f"ctx.undo(), until nothing the case owns is in flight{': ' + ', '.join(waits) if waits else ''}"
         if key.startswith("after:"):
             name = parse_key(key).components[-1]
             if (scope := in_run.get(key)) is not None and name.startswith(scope + "/"):
@@ -874,7 +887,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
                     if ref is not None and ref not in present and k not in present:
                         waiting.append(ref)
                         notes[ref] = f"{note(ref, None)}, until {_iso(f) if f else 'its timeout'}"
-                elif k.startswith("row:") or k not in present:  # A row a rows.until waits on may be present.
+                elif k.startswith(("row:", "undoable:")) or k not in present:  # Present, and still waited on.
                     waiting.append(k)
                     notes[k] = note(k, f)
         return CaseDescription(

@@ -1455,11 +1455,54 @@ def test_undo_declares_one_undo_at_a_time_newest_first() -> None:
     ]
     args = {"id": "b", "n": 7}
     eid = effect_id("act.cancel", effect_key(["id"], args, "a" * 32), args)
-    first = invoke(ep, values={k: entries}, absent=[outcome_key(eid)])
+    listed = {"open": [], "undoable": entries}
+    first = invoke(ep, values={k: listed}, absent=[outcome_key(eid)])
     assert first.status == "pending"
     assert [(e.args, e.compensates, e.effect_id) for e in first.effects] == [(args, "a" * 32, eid)]
-    failed = invoke(ep, values={k: entries, outcome_key(eid): outcome("failed", error="no")})
+    failed = invoke(ep, values={k: listed, outcome_key(eid): outcome("failed", error="no")})
     assert _error(failed).type == "EffectFailedError"
+
+
+def test_undo_waits_for_what_the_case_has_in_flight() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        await ctx.undo()
+        return "undone"
+
+    wf = Workflow("w")
+    wf.run(root)
+    ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
+    k = "undoable:w/c1"
+    x = "c" * 32
+
+    def with_open(state: str, scopes: list[str] | None = None) -> dict:
+        return {"open": [{"effect_id": x, "state": state, "scopes": scopes or []}], "undoable": []}
+
+    flying = invoke(ep, values={k: with_open("in_flight")}, absent=[outcome_key(x)])
+    assert flying.status == "pending" and set(flying.suspended_on) == {k, outcome_key(x)}
+    unknown = invoke(ep, values={k: with_open("unknown")})
+    assert unknown.status == "pending" and unknown.suspended_on == [k]  # Until an operator decides.
+    # Unsent and named only by an earlier run: held, so the gate never sends it. Not waited for.
+    assert invoke(ep, values={k: with_open("unsent")}).output == "undone"
+
+    # Unsent and declared in a step this round reached: waited for, since the run stands on it.
+    stepped = Workflow("w")
+
+    @stepped.step
+    async def reserve(ctx: Ctx, n: int) -> int:
+        return n
+
+    @stepped.run
+    async def saga(ctx: Ctx, inp: Any) -> Any:
+        await ctx.step(reserve, 1)
+        await ctx.undo()
+        return "undone"
+
+    scope = step_scope(reserve, (1,))
+    seal = {sealed_key("w", "c1", scope): {"status": "done", "output": 1, "input": {"args": [1]}}}
+    ep2 = Endpoint([stepped], actions=[book, cancel], code_version=CODE)
+    waits = invoke(ep2, values={**seal, k: with_open("unsent", [scope])}, absent=[outcome_key(x)])
+    assert waits.status == "pending" and outcome_key(x) in waits.suspended_on
+    assert invoke(ep2, values={**seal, k: with_open("unsent", ["step:other"])}).output == "undone"
 
 
 def test_undo_must_be_served() -> None:
