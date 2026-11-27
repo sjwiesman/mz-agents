@@ -13,10 +13,10 @@ The short answer is at the end, under "Summary".
 
 | Framework | Version | Reactive scenarios | Status |
 |---|---|---|---|
-| mz-agents | this repository | S2, S3, S9, S10 | Run: `tests/examples/test_reactivity*.py` and `test_comparisons.py`, on the engine and runtime against a local Materialize. Source rows are written with `INSERT` and `UPDATE` into Materialize tables. No Postgres source was created, so the change-data-capture hop itself is not run. |
-| Temporal | `temporalio` 1.36.0 | S2c, S3c, S9, S10 | Run: `races/test_temporal.py`, on the time-skipping test server. The test calls the consumer's function where Kafka would. Debezium and Kafka are not run. |
-| DBOS | `dbos` 3.5.0 | S2c, S3c, S9, S10 | Run: `races/test_dbos.py`, on Postgres 16 with the real triggers, `dbos.send_message` and `dbos.enqueue_workflow`. |
-| Restate | `restate-sdk` 1.5.1 | S2c, S3c | Reasoned. Import-checked, and the service set builds. No server or Kafka was run. |
+| mz-agents | this repository | S2, S3, S9, S10, S11 | Run: `tests/examples/test_reactivity*.py` and `test_comparisons.py`, on the engine and runtime against a local Materialize. Source rows are written with `INSERT` and `UPDATE` into Materialize tables. No Postgres source was created, so the change-data-capture hop itself is not run. |
+| Temporal | `temporalio` 1.36.1 | S2c, S3c, S9, S10, S11 | Run: `races/test_temporal.py`, on the time-skipping test server. The test calls the consumer's function where Kafka would. Debezium and Kafka are not run. |
+| DBOS | `dbos` 3.5.0 (S11: 3.7.0) | S2c, S3c, S9, S10, S11 | Run: `races/test_dbos.py`, on Postgres 16 (S11 on Postgres 18) with the real triggers, `dbos.send_message` and `dbos.enqueue_workflow`. |
+| Restate | `restate-sdk` 1.5.1 (S11: 1.5.5) | S2c, S3c, S11 | Reasoned. Import-checked, and the service set builds. S11's API was checked against the current Python SDK docs and `context.py`. No server or Kafka was run. |
 | Inngest | `inngest` 0.5.20 | S2c, S3c | Reasoned. Import-checked. No dev server was run, and the shape of the Neon event payload is assumed. |
 
 Service calls are stubs or recorders in every run. A crash of a worker or of the runtime is not part of any interleaving here.
@@ -30,6 +30,7 @@ Service calls are stubs or recorders in every run. A crash of a worker or of the
 | C. Shared work, deduplicated across cases | One fraud review per customer, one refund per order | Nothing reactive. This is identity, not reaction | Keyed state (Restate, DBOS) or a get-or-create activity (Temporal) | S4 |
 | D. Fan-out whose membership changes | Hold every order while it is on a recall list | The start of a case per member, the stop when a member leaves, and the undo of what the member did | A feed route that starts and signals one workflow per member, and a reconcile loop in it | S9 |
 | E. A long-lived entitlement that tracks a policy | A perk granted while a customer is gold | The feed route and the reconcile loop | An entity workflow that reconciles "granted" with "entitled" | S10 |
+| F. A schedule that data cancels | Dunning: reminders and a suspension until an invoice is paid | The feed routes, the race of each deadline against the cancelling change, the compensation when it comes, and the recomputation of deadlines when their inputs change | Two feed routes, a deadline race per step, a hand-written reinstatement, and deadlines frozen at the start | S11 |
 | F. An agent loop with fast tool turns | A chat assistant | Nothing. Reads of other teams' data are incidental | Nothing extra | S5 |
 | G. A pipeline with no external reads | Pagination, a saga | Nothing | Nothing extra | S6, S7 |
 | H. A decision that must not be revised | A quote honoured at the price first read | Nothing. Reaction is the hazard here | Nothing. A recorded step result is the default | discussed in section 6 |
@@ -110,7 +111,7 @@ Findings:
 
 | | Lines | Mechanisms |
 |---|---|---|
-| mz-agents | 34, of which the body is 11 | 1: `ctx.until` |
+| mz-agents | 34, of which the body is 11 | 1: `rows.until` |
 | Temporal | 25, plus the bridge | 3: the signal, `wait_condition` with a timeout, the subscription |
 | DBOS | 36, of which the trigger is 11 | 4: the trigger, a registration attribute, `recv` with a timeout, a read after registering and another at the deadline |
 | Restate | 31 | 4: the subscription, the feed object, an awakeable, `select` |
@@ -170,6 +171,41 @@ Findings:
 - **No run of S9 or S10 left a stale end state in mz-agents.** An order recalled, released and recalled again with identical row content is held again (F7), and a customer who returns to gold has the perk again (E3). The trigger race of I8 applies to the DBOS versions in principle and was not run for them.
 - mz-agents sends fewer calls under flapping (F3, F6, E4), because an effect waits out its settle window and a flap inside it cancels out.
 - **A cyclic effect needs no bookkeeping.** Every `ctx.maintain` reads which issue of the effect its case uses. After an undo the case did not ask for, that is the next issue, so a body that declares the effect whenever its data says so gets it whenever its data says so. S9 needs no field to tell the periods apart (its `since` is there for the mail), and S10's body is a tier check and one `ctx.maintain`. A case that asked for the undo with `ctx.undo()` keeps the undone issue, and its await raises `EffectUndoneError`. A write that must never repeat is declared with `ctx.commit`, which has no next issue.
+
+## 5b. Class F: a schedule that data cancels (S11)
+
+Dunning: reminders on days 1, 3 and 7 after an invoice's due date and a suspension on day 14, until the invoice is paid. Every framework reaches the outcome. The difference is what each version has to write, and what it cannot follow.
+
+### Size
+
+| | S11 lines | Mechanisms |
+|---|---|---|
+| mz-agents | 44 | `cases=` on the unpaid invoices, `ctx.sleep_until` from the due date, `ctx.commit` per reminder, `ctx.maintain` with `undo=` for the suspension |
+| Temporal | 53, plus the bridge | A workflow per invoice started by the consumer (`on_invoice`, with `USE_EXISTING` and `REJECT_DUPLICATE`), a `cdc_bridge` subscription to `invoice_payments`, `wait_condition` with a timeout per deadline, a hand-written reinstatement |
+| DBOS | 55 | Two triggers (`dbos.enqueue_workflow` on `invoices`, `dbos.send_message` on `invoice_payments`), `recv` with a timeout per deadline, a recorded clock, a hand-written reinstatement |
+| Restate | 59 | Two Kafka-subscribed feed services, a workflow per invoice, a durable promise raced against `ctx.sleep` computed from `ctx.time()`, a hand-written reinstatement |
+
+The sizes are close. The schedule is a loop in every version, and the hard part is what happens around it.
+
+### Interleavings
+
+| | mz-agents | Temporal | DBOS | Restate |
+|---|---|---|---|---|
+| G1. Paid before the first reminder | Nothing sent: the row leaves before the first deadline. Reasoned from G2 | Nothing sent. **Run** | Nothing sent. **Run** | Nothing sent. Reasoned |
+| G2. Paid between reminders | Reminders sent stay sent, no more go out. **Run** | The same. **Run** | The same. **Run** | The same. Reasoned |
+| G3. Suspended, then paid | Reinstated by the suspension's `undo=` when the invoice leaves the unpaid view. **Run** | Reinstated by a hand-written activity after `wait_condition`. **Run** | Reinstated by a hand-written step after `recv`. **Run** | Reinstated by a hand-written step after the promise. Reasoned |
+| G4. The payment's change arrives before the invoice's | Not applicable: unpaid is one view, so there is no ordering between two feeds. | Nothing sent: the bridge replays the payment when the workflow subscribes. **Run** | Not applicable: the trigger enqueues the workflow in the invoice's own transaction, before any later payment. A payment for an invoice with no workflow is accepted and sends nothing. **Run** | Not covered by the documentation: `mark_paid` reaches a workflow whose run has not started |
+| G5. Finance edits the schedule while invoices wait | Waiting invoices move to the new days: the body read the policy, so it re-runs. **Run** | Not followed: the policy is read once, at the start | Not followed | Not followed |
+| G6. Billing moves a due date | Followed, the same way. Reasoned from G5 | Not followed: the due date is copied in at the start | Not followed | Not followed |
+| G7. The payment bounces after the workflow ended | The invoice is unpaid again, so it re-enters the view and a new case starts. Reasoned from S9's F5 | Not followed: the workflow ID rejects a second run, and the bridge watches inserts only | Not followed: the workflow ID is taken, and the trigger fires on inserts only | Not followed: one run per workflow ID |
+
+Following G5 to G7 in the other three is possible: subscribe to the policy and invoice rows, recompute the deadline on every change, and key the workflow by the unpaid period instead of the invoice. Each is more routing and more state in the workflow.
+
+Findings:
+
+- **"Unpaid" is a view in mz-agents and a protocol elsewhere.** The other three rebuild it from two change streams, with a start route, a cancel route and an ordering assumption between them. Here the scenario's tables are plain OLTP tables. In practice "this account is overdue" or "this customer should be suspended" is usually derived: invoices joined with payments, credits, disputes and contract terms across several services. In mz-agents that derivation is the cases view, kept current by Materialize. In the others it has to run somewhere before the feed, and its changes have to be routed as events.
+- **Deadlines that come from data follow the data only in mz-agents.** Every other version freezes the schedule and the due date into the workflow at the start.
+- **The suspension's lifecycle is declared once.** Everywhere else the workflow stays alive after suspending only to reinstate by hand.
 
 ## 6. Where reacting does not help, or hurts
 

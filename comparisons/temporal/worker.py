@@ -24,6 +24,7 @@ from comparisons.temporal import (
     s7_trip_saga,
     s9_recall_hold,
     s10_gold_perk,
+    s11_dunning,
 )
 from comparisons.temporal.s1_refund import RefundWorkflow
 from comparisons.temporal.s2_chargeback import ChargebackAwareRefundWorkflow
@@ -52,6 +53,7 @@ WORKFLOWS = [
     ReshipSignalWorkflow,
     s9_recall_hold.RecallHoldWorkflow,
     s10_gold_perk.GoldPerkWorkflow,
+    s11_dunning.DunningWorkflow,
 ]
 
 
@@ -68,6 +70,7 @@ def build_worker(client: Client) -> Worker:
         *s2c_chargeback_signal.ACTIVITIES,
         *s9_recall_hold.ACTIVITIES,
         *s10_gold_perk.ACTIVITIES,
+        *s11_dunning.ACTIVITIES,
         cdc_bridge.Subscriptions(client).subscribe,
     ]
     return Worker(client, task_queue=shared.TASK_QUEUE, workflows=WORKFLOWS, activities=activities)

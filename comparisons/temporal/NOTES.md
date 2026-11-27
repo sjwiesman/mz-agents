@@ -91,3 +91,10 @@ Written for `REACTIVITY.md`, which has the interleaving tables. Lines are counte
 - **S10** (`s10_gold_perk.py`, 36 lines). One workflow per customer, reconciling "granted" with "gold" for a year, with continue-as-new.
 - **Verified.** `comparisons/races/test_temporal.py`, 12 tests on the time-skipping test server. The test calls `cdc_bridge.on_change` where the Kafka consumer would.
 - **Found.** Every interleaving ends in the state the scenario asks for. The workflow acts on each signal, so a flag that opens and clears at once reverses the refund, and a status that is `delivered` and then `lost` sends the survey. A new subscriber gets the watch's last value, which can be older than the value the workflow just read while the pipeline lags.
+
+## S11. Dunning: a schedule that a payment cancels
+
+- **Lines:** 53, plus the shared bridge (one more topic in `consume`).
+- **How it works:** `on_invoice`, called by the consumer for each insert into `invoices`, starts one workflow per invoice with `USE_EXISTING` (a redelivered event attaches) and `REJECT_DUPLICATE` (a late redelivery cannot dun a finished invoice again). The workflow subscribes to its row in `invoice_payments` through `cdc_bridge`, then races each deadline against the payment with `wait_condition(timeout=...)`. After suspending it waits for the payment and reinstates by hand.
+- **Gaps and workarounds:** The policy and the due date are read once, so an edited schedule or a moved due date does not reach waiting invoices. A bounced payment after the workflow ended starts nothing, because the ID rejects a second run and the bridge forwards inserts only. Following either needs more subscriptions and a recomputation loop.
+- **Verified:** `comparisons/races/test_temporal.py`, four tests on the time-skipping test server: paid after the first reminder, suspended then paid, paid before the workflow subscribes (the bridge replays it), and a late redelivery rejected.

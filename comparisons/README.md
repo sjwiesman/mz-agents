@@ -108,13 +108,22 @@ S2 and S3 again, with one rule changed: every framework may use its best documen
 
 `customers.tier` is written by the loyalty team. For one membership year, a customer has the expedited-shipping perk (`perks.grant`, `perks.revoke`) exactly while the tier is `gold`. The tier can change any number of times.
 
+### S11. Dunning: a schedule that a payment cancels
+
+`invoices(invoice_id, customer_id, amount_cents, due_at)` is written by billing, and `invoice_payments(invoice_id, paid_at)` by the payments system. Neither can call a workflow. The schedule is `dunning_policy(reminder_days, suspend_after_days)`, which finance can edit, and is 1, 3 and 7 days and 14 days.
+- An unpaid invoice gets a reminder email on each reminder day after its due date, each sent once.
+- On the suspension day, the customer's account is suspended (`accounts.suspend`).
+- When the payment arrives, no further reminders go out, and a suspension is lifted (`accounts.reinstate`). Reminders already sent stay sent.
+
+Say what happens to invoices already waiting when finance edits the schedule or billing moves a due date.
+
 ## The interleavings
 
-`REACTIVITY.md` places one change at each point of a case's life for S2c, S3c, S9 and S10 and records what each implementation does. The tests behind it:
+`REACTIVITY.md` places one change at each point of a case's life for S2c, S3c, S9, S10 and S11 and records what each implementation does. The tests behind it:
 
 | Framework | Tests | How to run |
 |---|---|---|
-| mz-agents | `tests/examples/test_reactivity*.py`, one Simulation per file | `uv run pytest tests/examples/test_reactivity.py` and likewise for `_windows` and `_membership`, with a local Materialize |
+| mz-agents | `tests/examples/test_reactivity*.py`, one Simulation per file | `uv run pytest tests/examples/test_reactivity.py` and likewise for `_windows`, `_membership` and `_dunning`, with a local Materialize |
 | Temporal | `races/test_temporal.py` | `uv run --with temporalio --with pytest pytest comparisons/races/test_temporal.py` |
 | DBOS | `races/test_dbos.py` | the same with `--with dbos`, and Postgres at `DBOS_TEST_URL` |
 | Restate, Inngest | none | import-checked, reasoned from the documentation |

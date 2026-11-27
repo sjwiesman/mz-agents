@@ -93,3 +93,14 @@ Written for `REACTIVITY.md`. Import-checked, and the service set builds. Not run
 - **S2c** (`s2c_chargeback_kafka.py`, 168 lines). A feed object per order holds the latest flag and the watching tickets, and forwards each change to the per-ticket watch object of S2, whose polling handler is gone. Longer than the polling S2 (155) by the feed object.
 - **S3c** (`s3c_delivery_kafka.py`, 31 lines). A feed object per tracking number resolves the awakeables of waiting workflows. Its handlers run one at a time per key (https://docs.restate.dev/foundations/services), so a delivery cannot fall between a check and a registration.
 - **S9 and S10** were not written. Their shape is the feed object with a reconcile handler.
+
+## S11. Dunning: a schedule that a payment cancels
+
+- **Lines:** 59.
+- **How it works:** Kafka subscriptions on the Debezium topics of `invoices` and `invoice_payments` invoke two feed services. An invoice insert sends to the `Dunning` workflow's `run`, keyed by invoice_id. A payment insert sends to its shared `mark_paid` handler, which resolves the durable promise `paid`. The workflow races each deadline against the promise with `restate.select`, sleeping a delta computed from `ctx.time()`, because `ctx.sleep` takes a duration and there is no sleep-until. After suspending it awaits the promise and reinstates by hand.
+- **Checked against the documentation:** `ctx.sleep(delta)`, `ctx.time()` (the SDK source: `time.time()`, durably recorded), `restate.select` with `case ["name", value]`, `ctx.promise(name).value()` and `.resolve()` from a shared handler, `ctx.workflow_send(handler, key=, arg=)`, and `restate subscriptions create kafka://... service://...`. Sources: [durable timers](https://docs.restate.dev/develop/python/durable-timers), [external events](https://docs.restate.dev/develop/python/external-events.md), [service communication](https://docs.restate.dev/develop/python/service-communication.md), [Kafka](https://docs.restate.dev/services/invocation/kafka), [`context.py`](https://github.com/restatedev/sdk-python/blob/main/python/restate/context.py).
+- **Gaps and workarounds:**
+  - Not covered by the documentation: what `mark_paid` does on a workflow whose run has not started, which happens if the payments topic is consumed before the invoices topic.
+  - The Kafka page marks this subscription mechanism as older support and points to a standalone Kafka ingress, which was not reviewed.
+  - The policy and the due date are read once. A bounced payment cannot start a second run under the same workflow ID.
+- **Verified:** import-checked with `restate-sdk` 1.5.5. Not run against a server.

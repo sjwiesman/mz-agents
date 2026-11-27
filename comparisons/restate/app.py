@@ -25,6 +25,7 @@ from comparisons.restate.s4_shared import fraud_review, order_refunds, shared_re
 from comparisons.restate.s5_agent import conversation
 from comparisons.restate.s6_statement import monthly_statement
 from comparisons.restate.s7_trip_saga import trip_booking
+from comparisons.restate.s11_dunning import dunning, invoice_feed, invoice_payment_feed
 
 app = restate.app(
     [
@@ -44,6 +45,9 @@ app = restate.app(
         chargeback_refund_fed,
         shipment_feed,
         delivery_followup_fed,
+        dunning,
+        invoice_feed,
+        invoice_payment_feed,
     ]
 )
 

@@ -27,6 +27,7 @@ from comparisons.dbos import (  # noqa: F401
     s7_trip_saga,
     s9_recall_hold,
     s10_gold_perk,
+    s11_dunning,
 )
 
 # How often the pollers in S2 and S3 read the tables other teams own.
@@ -53,6 +54,7 @@ def main() -> None:
     DBOS.register_queue("refunds", global_concurrency=50)
     DBOS.register_queue("chat", partition_concurrency=1)
     DBOS.register_queue(s9_recall_hold.QUEUE)
+    DBOS.register_queue(s11_dunning.QUEUE)
     DBOS.apply_schedules(
         [
             {

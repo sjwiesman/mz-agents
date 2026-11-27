@@ -15,6 +15,7 @@ import asyncio
 import re
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -391,3 +392,104 @@ def test_e_grant_revoke_regrant_and_flaps() -> None:
     scenario(body)
     print("e1 flap:", RECORD["e1"])
     assert RECORD["e1"] in ([], ["revoke", "grant"])
+
+
+# S11. Dunning, on the time-skipping server: `env.sleep` moves time past the policy's days.
+
+ACCOUNTS: list[tuple[str, str]] = []  # (call, invoice_id)
+
+
+@pytest.fixture(autouse=True)
+def dunning_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from comparisons.common.services import DunningPolicy
+
+    async def policy() -> DunningPolicy:
+        return DunningPolicy(reminder_days=[1, 3, 7], suspend_after_days=14)
+
+    def account(call: str) -> Any:
+        async def fn(customer_id: str, invoice_id: str, key: str) -> None:
+            if (call, invoice_id) not in ACCOUNTS:  # The service deduplicates by key.
+                ACCOUNTS.append((call, invoice_id))
+
+        return staticmethod(fn)
+
+    monkeypatch.setattr(services.db, "dunning_policy", staticmethod(policy))
+    monkeypatch.setattr(services.accounts, "suspend", account("suspend"))
+    monkeypatch.setattr(services.accounts, "reinstate", account("reinstate"))
+
+
+def dunning(body: Callable[[WorkflowEnvironment, Callable[[str], Any], Callable[[str], Any]], Any]) -> None:
+    from comparisons.temporal import s11_dunning as s11
+
+    async def main() -> None:
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            now = (await env.get_current_time()).timestamp()
+
+            async def invoice(invoice_id: str) -> Any:
+                inv = services.DueInvoice(invoice_id, f"k-{invoice_id}", 12_000, now)
+                await s11.on_invoice(env.client, inv)
+                return env.client.get_workflow_handle(f"dunning:{invoice_id}")
+
+            async def pay(invoice_id: str) -> None:
+                await cdc_bridge.on_change(env.client, "invoice_payments", invoice_id, "2026-11-24T00:00:00Z")
+
+            activities = [*shared.ALL, *s11.ACTIVITIES, cdc_bridge.Subscriptions(env.client).subscribe]
+            workflows = [s11.DunningWorkflow, cdc_bridge.RowWatch]
+            async with Worker(env.client, task_queue="support", workflows=workflows, activities=activities):
+                await body(env, invoice, pay)
+
+    asyncio.run(main())
+
+
+def reminders(invoice_id: str) -> int:
+    return len([1 for c, subject, _ in MAILS if c == f"k-{invoice_id}" and invoice_id in subject])
+
+
+def test_s11_paid_after_the_first_reminder() -> None:
+    async def body(env: WorkflowEnvironment, invoice: Callable, pay: Callable) -> None:
+        h = await invoice("d1")
+        await env.sleep(timedelta(days=2))
+        await quiet(lambda: reminders("d1"), 1)
+        await pay("d1")
+        assert await h.result() == "paid"
+        assert reminders("d1") == 1 and calls(ACCOUNTS, "d1") == []
+
+    dunning(body)
+
+
+def test_s11_suspended_then_paid_is_reinstated() -> None:
+    async def body(env: WorkflowEnvironment, invoice: Callable, pay: Callable) -> None:
+        h = await invoice("d2")
+        await env.sleep(timedelta(days=15))
+        await quiet(lambda: (reminders("d2"), calls(ACCOUNTS, "d2")), (3, ["suspend"]))
+        await pay("d2")
+        assert await h.result() == "reinstated"
+        assert reminders("d2") == 3 and calls(ACCOUNTS, "d2") == ["suspend", "reinstate"]
+
+    dunning(body)
+
+
+def test_s11_paid_before_the_workflow_subscribes() -> None:
+    """The payment's change event reaches the bridge before the invoice's: the
+    subscription replays it, so nothing is sent."""
+
+    async def body(env: WorkflowEnvironment, invoice: Callable, pay: Callable) -> None:
+        await pay("d3")
+        h = await invoice("d3")
+        assert await h.result() == "paid"
+        assert reminders("d3") == 0 and calls(ACCOUNTS, "d3") == []
+
+    dunning(body)
+
+
+def test_s11_a_late_redelivery_does_not_dun_again() -> None:
+    from temporalio.exceptions import WorkflowAlreadyStartedError
+
+    async def body(env: WorkflowEnvironment, invoice: Callable, pay: Callable) -> None:
+        await pay("d4")
+        h = await invoice("d4")
+        assert await h.result() == "paid"
+        with pytest.raises(WorkflowAlreadyStartedError):
+            await invoice("d4")
+
+    dunning(body)

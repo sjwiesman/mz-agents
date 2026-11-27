@@ -31,6 +31,7 @@ from comparisons.dbos import (  # noqa: E402
     s3c_delivery_trigger as s3c,
     s9_recall_hold as s9,
     s10_gold_perk as s10,
+    s11_dunning as s11,
 )
 
 URL = os.environ.get("DBOS_TEST_URL", "postgresql://postgres:pw@localhost:15432/postgres")
@@ -66,12 +67,17 @@ def app() -> Iterator[None]:
     except psycopg.Error:
         pytest.skip(f"Postgres not reachable at {URL}")
     sql("DROP SCHEMA IF EXISTS dbos CASCADE")
-    sql("DROP TABLE IF EXISTS payment_state, shipments, recalled_orders, customers CASCADE")
-    sql("DROP FUNCTION IF EXISTS notify_chargeback, notify_delivered, recall_changed, tier_changed CASCADE")
+    sql("DROP TABLE IF EXISTS payment_state, shipments, recalled_orders, customers, invoices, invoice_payments CASCADE")
+    sql(
+        "DROP FUNCTION IF EXISTS notify_chargeback, notify_delivered, recall_changed, tier_changed,"
+        " invoice_created, invoice_paid CASCADE"
+    )
     sql("CREATE TABLE recalled_orders (order_id text PRIMARY KEY, customer_id text)")
     sql("CREATE TABLE customers (customer_id text PRIMARY KEY, tier text)")
     sql("CREATE TABLE payment_state (order_id text PRIMARY KEY, refunded_cents int, open_chargeback bool)")
     sql("CREATE TABLE shipments (tracking_no text PRIMARY KEY, status text)")
+    sql("CREATE TABLE invoices (invoice_id text PRIMARY KEY, customer_id text, amount_cents int, due_at timestamptz)")
+    sql("CREATE TABLE invoice_payments (invoice_id text PRIMARY KEY, paid_at timestamptz)")
 
     async def payment_state(order_id: str) -> PaymentState | None:
         rows = sql("SELECT refunded_cents, open_chargeback FROM payment_state WHERE order_id = %s", order_id)
@@ -119,7 +125,20 @@ def app() -> Iterator[None]:
         rows = sql("SELECT tier FROM customers WHERE customer_id = %s", customer_id)
         return rows[0][0] if rows else None
 
+    async def policy() -> services.DunningPolicy:
+        return services.DunningPolicy(reminder_days=[1, 3, 7], suspend_after_days=14)
+
+    def account(what: str) -> Any:
+        async def call(customer_id: str, invoice_id: str, key: str) -> None:
+            if (what, invoice_id, key) not in CALLS:  # The service deduplicates by key.
+                CALLS.append((what, invoice_id, key))
+
+        return staticmethod(call)
+
     mp = pytest.MonkeyPatch()
+    mp.setattr(services.db, "dunning_policy", staticmethod(policy))
+    mp.setattr(services.accounts, "suspend", account("suspend"))
+    mp.setattr(services.accounts, "reinstate", account("reinstate"))
     mp.setattr(services.warehouse, "hold", record("hold"))
     mp.setattr(services.warehouse, "release", record("release"))
     mp.setattr(services.perks, "grant", record("grant"))
@@ -140,7 +159,8 @@ def app() -> Iterator[None]:
     DBOS(config={"name": "races", "system_database_url": URL, "application_version": uuid.uuid4().hex})
     DBOS.launch()
     DBOS.register_queue(s9.QUEUE)
-    for module in (s2c, s3c, s9, s10):
+    DBOS.register_queue(s11.QUEUE)
+    for module in (s2c, s3c, s9, s10, s11):
         sql(module.TRIGGER_SQL)
     yield
     DBOS.destroy()
@@ -357,3 +377,57 @@ def test_e_grant_revoke_regrant_and_flaps() -> None:
     HOOKS["grant:e3"] = lambda: set_tier("e3", "standard")
     run(s10.start("e3"))
     until(lambda: calls("e3") == ["grant", "revoke"])
+
+
+# S11. Dunning, in real time: due dates in the past put an invoice partway through its schedule.
+
+
+def invoice(invoice_id: str, due: str) -> None:
+    sql("INSERT INTO invoices VALUES (%s, %s, 12000, now() + %s::interval)", invoice_id, f"k-{invoice_id}", due)
+
+
+def pay(invoice_id: str) -> None:
+    sql("INSERT INTO invoice_payments VALUES (%s, now())", invoice_id)
+
+
+def reminders(invoice_id: str) -> int:
+    return len([1 for subject, _ in MAILS if subject == f"Invoice {invoice_id} is overdue"])
+
+
+def account_calls(invoice_id: str) -> list[str]:
+    return [what for what, subject, _ in CALLS if subject == invoice_id]
+
+
+def dunned(invoice_id: str) -> str | None:
+    rows = sql("SELECT status FROM dbos.workflow_status WHERE workflow_uuid = %s", f"s11-{invoice_id}")
+    return rows[0][0] if rows else None
+
+
+def test_s11_paid_before_the_first_reminder() -> None:
+    invoice("d1", "1 day")
+    pay("d1")
+    until(lambda: dunned("d1") == "SUCCESS")
+    assert reminders("d1") == 0 and account_calls("d1") == []
+
+
+def test_s11_paid_between_reminders() -> None:
+    invoice("d2", "-4 days")  # Days 1 and 3 have passed, day 7 has not.
+    until(lambda: reminders("d2") == 2)
+    pay("d2")
+    until(lambda: dunned("d2") == "SUCCESS")
+    assert reminders("d2") == 2 and account_calls("d2") == []
+
+
+def test_s11_suspended_then_paid_is_reinstated() -> None:
+    invoice("d3", "-15 days")
+    until(lambda: account_calls("d3") == ["suspend"])
+    assert reminders("d3") == 3
+    pay("d3")
+    until(lambda: dunned("d3") == "SUCCESS")
+    assert account_calls("d3") == ["suspend", "reinstate"]
+
+
+def test_s11_a_payment_for_an_invoice_not_being_dunned_is_accepted() -> None:
+    """The payments team's write must not fail because no workflow waits for it."""
+    pay("d9")
+    assert sql("SELECT 1 FROM invoice_payments WHERE invoice_id = 'd9'") == [(1,)]

@@ -55,6 +55,22 @@ class InvoicePage:
 
 
 @dataclass
+class DueInvoice:
+    """A row of `invoices`, which S11 chases until it is paid."""
+
+    invoice_id: str
+    customer_id: str
+    amount_cents: int
+    due_at: float  # Epoch seconds.
+
+
+@dataclass
+class DunningPolicy:
+    reminder_days: list[int]  # Days after the due date: 1, 3 and 7.
+    suspend_after_days: int  # 14.
+
+
+@dataclass
 class ChatMessage:
     role: Literal["user", "assistant", "tool"]
     content: str
@@ -96,6 +112,10 @@ class db:
     @staticmethod
     async def recalled(order_id: str) -> bool:
         """Whether `recalled_orders` has a row for the order (S9)."""
+
+    @staticmethod
+    async def dunning_policy() -> DunningPolicy:
+        """The `dunning_policy` row finance edits (S11)."""
 
 
 class llm:
@@ -183,3 +203,14 @@ class perks:
 
     @staticmethod
     async def revoke(customer_id: str, idempotency_key: str) -> None: ...
+
+
+class accounts:
+    """Customer accounts, which S11 suspends while an invoice stays unpaid."""
+
+    @staticmethod
+    async def suspend(customer_id: str, invoice_id: str, idempotency_key: str) -> None:
+        """One hold per invoice. The account is suspended while any of its holds stands."""
+
+    @staticmethod
+    async def reinstate(customer_id: str, invoice_id: str, idempotency_key: str) -> None: ...

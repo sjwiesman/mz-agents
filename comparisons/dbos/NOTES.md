@@ -110,3 +110,10 @@ Written for `REACTIVITY.md`, which has the interleaving tables. Lines are counte
 - **S10** (`s10_gold_perk.py`, 40 lines). One workflow per customer that applies each tier change in order.
 - **Verified.** `comparisons/races/test_dbos.py`, 13 tests on Postgres 16 with the real triggers.
 - **Found.** A trigger sees the workflows that exist when it fires, and a workflow sees the rows committed when it reads. A transaction that writes before the workflow starts and commits after its last read is seen by neither. In S2c the refund then stands with a chargeback open (`test_i8_change_commits_around_the_workflow_start`). In S3c the delivery is found only by the read at the deadline (`test_w3_delivery_commits_around_the_registration`).
+
+## S11. Dunning: a schedule that a payment cancels
+
+- **Lines:** 55, the trigger SQL included.
+- **How it works:** a trigger on `invoices` enqueues one workflow per invoice with `dbos.enqueue_workflow`, in billing's transaction. A trigger on `invoice_payments` sends it `paid` with `dbos.send_message`, selecting only a pending workflow so that a payment for an invoice that is not being dunned does not fail the payments team's write. The workflow races each deadline against `recv` with a timeout computed from a recorded clock, then waits for the payment after suspending and reinstates by hand.
+- **Gaps and workarounds:** The policy and the due date are read once, so an edited schedule or a moved due date does not reach waiting invoices. A bounced payment starts nothing: the workflow ID is taken and the triggers fire on inserts. Two more triggers in other teams' tables.
+- **Verified:** `comparisons/races/test_dbos.py`, four tests with `dbos` 3.7.0 on Postgres 18: paid before the first reminder, paid between reminders, suspended then paid, and a payment with no waiting workflow accepted.

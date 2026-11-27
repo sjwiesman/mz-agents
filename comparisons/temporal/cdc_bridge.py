@@ -115,6 +115,7 @@ async def consume(client: Client, bootstrap: str) -> None:
     columns = {
         "pg.public.payment_state": ("order_id", "open_chargeback"),
         "pg.public.shipments": ("tracking_no", "status"),
+        "pg.public.invoice_payments": ("invoice_id", "paid_at"),
     }
     consumer = AIOKafkaConsumer(
         *columns, bootstrap_servers=bootstrap, group_id="temporal-bridge", enable_auto_commit=False
