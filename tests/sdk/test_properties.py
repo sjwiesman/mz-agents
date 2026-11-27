@@ -185,6 +185,9 @@ def value_for(key: str, data: st.DataObject) -> Any:
         "result:": st.sampled_from(ANSWERS),
         "race:": st.sampled_from([{"timed_out": True}, *ANSWERS, *OUTCOMES]),
         "outcome:": st.sampled_from(OUTCOMES),
+        "decision:": st.sampled_from(
+            [{"choice": c, "result": None, "decided_by": "ops", "note": None} for c in ("done", "reissue", "abandon")]
+        ),
         "after:": st.just({"fired_at": 1}),
         "events:": st.lists(st.integers(0, 3), max_size=3),
         "result:case:": st.just({"status": "done", "output": {"verdict": "ok"}, "error": None, "input": {"q": 1}}),
