@@ -2,7 +2,7 @@
 
 This page shows how to wait for whichever of several things happens first with `ctx.first`, and for several things at once with `ctx.all`. It is for anyone whose workflow races an approval against a deadline, a reply against an expiry, or issues independent calls together.
 
-Both take **waits**: the `Pending` values that `ctx.tool`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.signal`, `rows.until`, `ctx.step`, `ctx.maintain` and `ctx.commit` return. Pass them unawaited. `ctx.first` and `ctx.all` await them for you.
+Both take **waits**: the `Pending` values that `ctx.observe`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.signal`, `rows.until`, `ctx.step`, `ctx.maintain` and `ctx.commit` return. Pass them unawaited. `ctx.first` and `ctx.all` await them for you.
 
 ## Take the first of several waits
 
@@ -27,7 +27,7 @@ A wait that raises while no earlier one has resolved makes the await raise that 
 
 ### A deadline race versus `ctx.first`
 
-Many calls take `timeout=` directly: `ctx.approval` returns a `"timed_out"` decision, `ctx.tool` raises `ToolTimeoutError`, `ctx.signal` raises `SignalTimeoutError`, `ctx.child` raises `ChildTimeoutError`. Prefer `timeout=` when the alternative is only a deadline. Use `ctx.first` when the alternatives are two real events, or when you want the choice fixed as a sealed scope.
+Many calls take `timeout=` directly: `ctx.approval` returns a `"timed_out"` decision, `ctx.observe` raises `ObservableTimeoutError`, `ctx.signal` raises `SignalTimeoutError`, `ctx.child` raises `ChildTimeoutError`. Prefer `timeout=` when the alternative is only a deadline. Use `ctx.first` when the alternatives are two real events, or when you want the choice fixed as a sealed scope.
 
 ## Wait for several at once
 
@@ -35,8 +35,8 @@ Many calls take `timeout=` directly: `ctx.approval` returns a `"timed_out"` deci
 
 ```python
 intent, tracking, verdict = await ctx.all(
-    ctx.tool(classify, classify_prompt(ticket)),
-    ctx.tool(track, order.tracking_no) if order.tracking_no else None,
+    ctx.observe(classify, classify_prompt(ticket)),
+    ctx.observe(track, order.tracking_no) if order.tracking_no else None,
     ctx.child(fraud_review, ticket.customer_id, FraudInput(customer_id=ticket.customer_id), output=FraudVerdict),
 )
 ```

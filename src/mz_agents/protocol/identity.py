@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from mz_agents.protocol.canonical import canonical, identity_hash
-from mz_agents.protocol.models import ToolCallRequest
+from mz_agents.protocol.models import ObserveCall
 
 
 def _where(workflow: str, case_id: str, scope: str | None) -> dict[str, Any]:
@@ -22,8 +22,8 @@ def _where(workflow: str, case_id: str, scope: str | None) -> dict[str, Any]:
     return doc
 
 
-def call_fingerprint(workflow: str, case_id: str, request: ToolCallRequest, scope: str | None = None) -> str:
-    """Fingerprint of a tool call, which is also its `result:` key component.
+def call_fingerprint(workflow: str, case_id: str, request: ObserveCall, scope: str | None = None) -> str:
+    """Fingerprint of an observation, which is also its `result:` key component.
 
     Hashes the request with every field present (defaults included), minus `expire_after_ms`, which only sets
     the answer's expiry. Calls are scoped to a case, and to the step or iteration `scope` that makes them:

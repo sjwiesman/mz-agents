@@ -3,7 +3,7 @@
 python -m examples.mcp_helpdesk.demo [--keep]
 
 The demo serves the helpdesk's MCP server from this process before it imports
-the app, which lists the server's tools at import.
+the app, which lists the server's observables at import.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ def load_app() -> ModuleType:
     return app
 
 
-def mcp_calls(tool: str) -> int:
-    return DESK.count(tool)
+def mcp_calls(observable: str) -> int:
+    return DESK.count(observable)
 
 
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
@@ -50,7 +50,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
 
 
 async def stories(demo: Demo, app: ModuleType, time_scale: float) -> None:
-    demo.say(f"helpdesk MCP server at {app.helpdesk.server}; read tools: {sorted(app.READS)}")
+    demo.say(f"helpdesk MCP server at {app.helpdesk.server}; read observables: {sorted(app.READS)}")
 
     demo.say("\n1. Order o-1 is 2 days late: a ticket opens and the customer hears once")
     DESK.lose_response.add("create_ticket")  # The helpdesk opens the ticket, then its answer is lost.

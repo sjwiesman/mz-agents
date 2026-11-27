@@ -321,7 +321,7 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
 ENDPOINT = Endpoint(
     [wf],
     actions=[book_flight, cancel_flight, book_hotel, cancel_hotel, send_itinerary],
-    tools=[LLM],
+    observables=[LLM],
     views=[trips, trip_flights, trip_hotels],
     code_version="agent-trip-1",
 )

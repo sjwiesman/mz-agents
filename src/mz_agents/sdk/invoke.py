@@ -1,11 +1,11 @@
-"""The code that runs your workflows, tools and actions when the runtime asks.
+"""The code that runs your workflows, observables and actions when the runtime asks.
 
 `handle_invoke` is a pure function of (workflow code, invocation): the same
 request always produces the same response. `run_tool` and `run_act` run user
 bodies and classify their failures as retryable, permanent or unknown, which
 decides whether the runtime retries. `run_act` returns the body's return value
 as `Ok.result`, which the runtime records with the confirmed effect.
-`invoke_batch` and `tool_batch` answer the batches `/invoke` and `/tool` carry,
+`invoke_batch` and `observe_batch` answer the batches `/invoke` and `/observe` carry,
 one item at a time.
 """
 
@@ -32,9 +32,9 @@ from mz_agents.protocol.models import (
     ErrorInfo,
     InvokeRequest,
     InvokeResponse,
+    ObserveFailure,
+    ObserveRequest,
     Ok,
-    ToolFailure,
-    ToolRequest,
 )
 from mz_agents.sdk._pending import drive
 from mz_agents.sdk._round import ABSENT
@@ -60,7 +60,7 @@ log = logging.getLogger(__name__)
 class NotFound(LookupError):
     """The request asked for something this endpoint does not have.
 
-    Unknown workflow, tool or action: HTTP 404."""
+    Unknown workflow, observable or action: HTTP 404."""
 
 
 class VersionMismatch(Exception):
@@ -232,14 +232,14 @@ def _invoke_response(
     )
 
 
-# How many tool bodies of one batch run at once, and the threads sync tool and
+# How many observable bodies of one batch run at once, and the threads sync observable and
 # action bodies run on: the default executor's min(32, CPUs + 4) would cap them lower.
 BODY_CONCURRENCY = 64
 _BODIES = ThreadPoolExecutor(max_workers=BODY_CONCURRENCY, thread_name_prefix="mz-agents-body")
 
 
 async def _call(fn: Any, *args: Any) -> Any:
-    """Runs a tool or action body. A sync body runs in a worker thread, in the
+    """Runs an observable or action body. A sync body runs in a worker thread, in the
     caller's context (the time scale is a context variable), so a blocking call
     in it cannot stall the endpoint's other requests."""
     if inspect.iscoroutinefunction(fn):
@@ -252,28 +252,28 @@ async def _call(fn: Any, *args: Any) -> Any:
     return result
 
 
-async def run_tool(endpoint: Endpoint, request: ToolRequest) -> Ok | ToolFailure:
-    tool = endpoint.tool(request.tool)
-    if tool is None or tool.version != request.version:
-        raise NotFound(f"unknown tool {request.tool}@{request.version}")
+async def run_tool(endpoint: Endpoint, request: ObserveRequest) -> Ok | ObserveFailure:
+    observable = endpoint.observable(request.observable)
+    if observable is None or observable.version != request.version:
+        raise NotFound(f"unknown observable {request.observable}@{request.version}")
     args = request.args if isinstance(request.args, list) else [request.args]
     # Bad arguments are permanent: the same request would fail the same way.
     try:
-        if len(args) != len(tool.param_types):
-            raise UsageError(f"{tool.name} takes {len(tool.param_types)} arguments, not {len(args)}")
-        decoded = [from_json(t, a) for t, a in zip(tool.param_types, args, strict=True)]
+        if len(args) != len(observable.param_types):
+            raise UsageError(f"{observable.name} takes {len(observable.param_types)} arguments, not {len(args)}")
+        decoded = [from_json(t, a) for t, a in zip(observable.param_types, args, strict=True)]
     except Exception as e:  # noqa: BLE001
-        return ToolFailure(status="error", error_class="permanent", error=_error(e))
+        return ObserveFailure(status="error", error_class="permanent", error=_error(e))
     try:
-        result = await _call(tool._fn, *decoded)
+        result = await _call(observable._fn, *decoded)
     except PermanentError as e:
-        return ToolFailure(status="error", error_class="permanent", error=_error(e))
-    except Exception as e:  # noqa: BLE001 - tools are repeatable, so anything else is retryable
-        return ToolFailure(status="error", error_class="retryable", error=_error(e))
+        return ObserveFailure(status="error", error_class="permanent", error=_error(e))
+    except Exception as e:  # noqa: BLE001 - observables are repeatable, so anything else is retryable
+        return ObserveFailure(status="error", error_class="retryable", error=_error(e))
     try:
         return Ok(status="ok", result=to_json(result, allow_sets=True))
     except Exception as e:  # noqa: BLE001 - the same body returns the same unserializable value
-        return ToolFailure(status="error", error_class="permanent", error=_error(e))
+        return ObserveFailure(status="error", error_class="permanent", error=_error(e))
 
 
 async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
@@ -381,13 +381,13 @@ async def _concurrently(
     return out
 
 
-async def tool_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
-    """Runs the tool calls concurrently. A tool not done by the deadline is
-    cancelled: tools are repeatable, and the runtime takes `deadline` as no
+async def observe_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
+    """Runs the observations concurrently. An observable not done by the deadline is
+    cancelled: observables are repeatable, and the runtime takes `deadline` as no
     answer and tries again. A sync body already running in a thread finishes
     there, and its answer is dropped."""
 
     async def run(raw: Any) -> dict[str, Any]:
-        return _answer(await run_tool(endpoint, ToolRequest.model_validate(raw)))
+        return _answer(await run_tool(endpoint, ObserveRequest.model_validate(raw)))
 
     return await _concurrently(items, run, deadline)

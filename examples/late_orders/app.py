@@ -6,7 +6,7 @@
 Each row of `shipping.late_orders` is a case: an order whose shipment's ETA is
 past its promised date. In `investigate` the model picks tools in a loop (track
 the parcel, find stock, quote shipping) until it returns a plan. Each call is a
-`ctx.tool`, recorded and replayed rather than paid for twice. The step is named
+`ctx.observe`, recorded and replayed rather than paid for twice. The step is named
 by its arguments, `(order_id, delay)`: a parcel reclassified from a weather
 delay to damaged is a new investigation, and the old one stays sealed.
 
@@ -36,7 +36,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 
 MAX_MOVES = 6  # Model turns per investigation, at most.
 
@@ -113,23 +113,23 @@ RESERVED: set[tuple[str, str]] = set()  # (order_id, warehouse)
 BOOKED: set[tuple[str, str, str]] = set()  # (order_id, warehouse, service)
 NOTES: dict[str, str] = {}  # order_id -> note text
 EMAILS: list[dict] = []
-LOG: list[str] = []  # Every action and tool body that ran, in order.
+LOG: list[str] = []  # Every action and observable body that ran, in order.
 PROMPTS: list[list[dict]] = []  # Every transcript the model was asked, so the demo can count what was paid for.
 
 
-@tool("carrier.track_parcel", version="1")
+@observable("carrier.track_parcel", version="1")
 async def track_parcel(carrier: str, tracking_no: str) -> str:
     LOG.append(f"track_parcel {tracking_no}")
     return PARCELS.get(tracking_no, "no scans")
 
 
-@tool("inventory.stock_near", version="1")
+@observable("inventory.stock_near", version="1")
 async def stock_near(sku: str, zip_code: str) -> list[dict]:
     LOG.append(f"stock_near {sku}")
     return sorted(STOCK.get(sku, []), key=lambda s: s["miles"])
 
 
-@tool("shipping.quote", version="1")
+@observable("shipping.quote", version="1")
 async def quote_shipping(warehouse: str, zip_code: str) -> dict:
     LOG.append(f"quote_shipping {warehouse}")
     return {"service": "ground-1day" if warehouse == "WH-DEN" else "air-2day"}
@@ -163,8 +163,9 @@ def claude(messages: list[dict]) -> Any:
     return {"kind": "plan", "plan": plan}
 
 
-# The model is called through a tool: each turn is recorded per case and replayed while the transcript is unchanged.
-@tool("llm.next_move", version="fake-1")
+# The model is called through an observable: each turn is recorded per case and replayed while the
+# transcript is unchanged.
+@observable("llm.next_move", version="fake-1")
 async def next_move(messages: list[dict]) -> Move:
     return claude(messages)
 
@@ -233,11 +234,11 @@ async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
     )
     messages: list[dict] = [{"role": "user", "content": brief}]
     for _ in range(MAX_MOVES):
-        move = await ctx.tool(next_move, messages)
+        move = await ctx.observe(next_move, messages)
         if move.kind == "plan" and move.plan is not None:
             return move.plan
         fn = TOOLS.get(move.tool or "")
-        result = await ctx.tool(fn, *move.args) if fn else "error: no such tool"
+        result = await ctx.observe(fn, *move.args) if fn else "error: no such tool"
         messages.append({"role": "tool", "tool": move.tool, "content": result})
     return Plan(kind="wait", summary=f"No plan after {MAX_MOVES} moves.")
 
@@ -263,7 +264,7 @@ async def rescue(ctx: Ctx, late: LateOrder) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[reserve, release, book, cancel, note, edit_note, remove_note, send_email],
-    tools=[track_parcel, stock_near, quote_shipping, next_move],
+    observables=[track_parcel, stock_near, quote_shipping, next_move],
     views=[late_orders, orders, shipments, dispatches],
     code_version="late-orders-1",
 )

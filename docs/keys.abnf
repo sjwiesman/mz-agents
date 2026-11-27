@@ -22,7 +22,7 @@ row-key          = %s"row:" relation "/" row-id "/" field
 ; The input of a case started from code or by a parent.
 input-key        = %s"input:" workflow "/" case-id
 
-; The answer to a tool call or approval (protocol §7).
+; The answer to an observation or approval (protocol §7).
 result-key       = %s"result:" fingerprint
 
 ; A child case's result. Distinguished from result-key because a fingerprint is

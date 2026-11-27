@@ -3,7 +3,7 @@
 Start one case per (customer, month):
 `client.start("s6_statement", "cust-1:2026-10", {"customer_id": "cust-1", "month": "2026-10"})`.
 
-Each page is one iteration of `ctx.loop`: a tool call, folded into the running
+Each page is one iteration of `ctx.loop`: an observation, folded into the running
 totals the iteration leaves as its state. A sealed iteration is a checkpoint,
 so a run for page 150 starts from the totals of page 149 instead of replaying
 the pages before it, and a crash on page 150 fetches no earlier page again.
@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from comparisons.common.services import InvoicePage, invoices
 from comparisons.mz_agents.s1_refund import Email, send_mail
-from mz_agents.sdk import Ctx, Retry, Workflow, tool
+from mz_agents.sdk import Ctx, Retry, Workflow, observable
 
 
 class StatementRequest(BaseModel):
@@ -45,7 +45,7 @@ class Running(BaseModel):
         return Running(cursor=page.next_cursor, pages=self.pages + 1, totals_cents=totals)
 
 
-@tool("invoices.list_page", version="1", retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)))
+@observable("invoices.list_page", version="1", retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)))
 async def list_page(customer_id: str, cursor: str | None) -> InvoicePage:
     return await invoices.list_page(customer_id, cursor)
 
@@ -63,7 +63,7 @@ async def build(ctx: Ctx, req: StatementRequest) -> Statement:
     await ctx.sleep_until(month_end(req.month), name="month-closed")
     pages = ctx.loop("pages", init=Running())
     async for it in pages:
-        page = await ctx.tool(list_page, req.customer_id, it.state.cursor)
+        page = await ctx.observe(list_page, req.customer_id, it.state.cursor)
         it.state = it.state.add(page)
         if page.next_cursor is None:
             it.stop()

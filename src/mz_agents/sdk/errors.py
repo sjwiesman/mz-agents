@@ -3,16 +3,16 @@
 Every exception workflow code can see derives from `MzAgentsError`:
 
 - `UsageError`: the SDK was used wrongly (an undeclared column, a set in a value).
-- `ToolError`: a tool call's recorded answer is an error.
+- `ObservableError`: an observation's recorded answer is an error.
 - `EffectError` and its subclasses: awaiting an effect did not end in
   `confirmed`.
 - `ChildFailedError`, `ChildInputMismatchError`, `ChildTimeoutError`: `await
   ctx.child(...)` did not return the child's output, or `await ctx.step(...,
   timeout=)` waited past its deadline.
-- `SignalTimeoutError`, `ToolTimeoutError`: a wait's `timeout=` passed first.
+- `SignalTimeoutError`, `ObservableTimeoutError`: a wait's `timeout=` passed first.
 - `StepInputChangedError`: a keyed step or loop was reached again with other
   input.
-- `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* tool
+- `RetryableError`, `PermanentError`, `OutcomeUnknownError`: raised *by* observable
   and action bodies to classify their own failures.
 
 `Interrupt` and its subclasses are how a round ends early. They derive from
@@ -33,13 +33,13 @@ class UsageError(MzAgentsError):
     Raised in a step, it fails the run like any other uncaught exception."""
 
 
-class ToolError(MzAgentsError):
-    """Raised by `await ctx.tool(...)` when the recorded answer is an error: the
+class ObservableError(MzAgentsError):
+    """Raised by `await ctx.observe(...)` when the recorded answer is an error: the
     body raised PermanentError, or failed on every retry."""
 
 
-class ToolTimeoutError(ToolError, TimeoutError):
-    """`await ctx.tool(..., timeout=)` passed its deadline before the tool
+class ObservableTimeoutError(ObservableError, TimeoutError):
+    """`await ctx.observe(..., timeout=)` passed its deadline before the observable
     answered. An answer arriving after the deadline is ignored."""
 
 
@@ -165,15 +165,15 @@ class NoDecision(MzAgentsError):
 
 
 class RetryableError(MzAgentsError):
-    """Raised by a tool or action body for a transient failure. The runtime retries
+    """Raised by an observable or action body for a transient failure. The runtime retries
     up to the Retry policy's `max_attempts`, an action with the same idempotency
     key."""
 
 
 class PermanentError(MzAgentsError):
-    """Raised by a tool or action body for a failure retrying cannot fix. An
+    """Raised by an observable or action body for a failure retrying cannot fix. An
     action may also list its own exception types in `@action(permanent=...)`.
-    The runtime records it at once: a tool call's answer becomes a ToolError, and an
+    The runtime records it at once: an observation's answer becomes an ObservableError, and an
     effect becomes `failed`."""
 
 
@@ -181,7 +181,7 @@ class OutcomeUnknownError(MzAgentsError):
     """Raised by an action body when the request may or may not have taken effect,
     for example on a timeout. An Idempotent action is retried with the same key
     within its `ttl`. Otherwise the effect becomes `unknown` and goes to an
-    operator. A tool body raising it is retried like RetryableError."""
+    operator. An observable body raising it is retried like RetryableError."""
 
 
 class Interrupt(BaseException):

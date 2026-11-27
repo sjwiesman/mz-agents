@@ -19,7 +19,7 @@ out of its plan cannot release a reservation, because it never held one.
 
 What the step's entries show:
 
-- `Call(track_parcel, bind={...})`. The carrier and tracking number are the
+- `Observe(track_parcel, bind={...})`. The carrier and tracking number are the
   shipment's. The model calls it with no arguments.
 - `Read(orders, where={"customer_id": ...}, fields=("sku", "ship_zip"))`. The
   model supplies an order ID, and may read this customer's orders only. The
@@ -54,9 +54,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Call, Commit, Read, Refused, run_agent
+from mz_agents.agent import Commit, Observe, Read, Refused, run_agent
 from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 
 MAX_TURNS = 6
 WAREHOUSES = ("WH-DEN", "WH-SLC")
@@ -126,17 +126,17 @@ PROMPTS: list[dict] = []  # Every request the model was asked, so the demo can c
 GAVE_UP = Plan(kind="wait", summary="The investigation did not finish. Waiting on the carrier.")
 
 
-@tool("carrier.track_parcel", version="1", description="The parcel's last scan.")
+@observable("carrier.track_parcel", version="1", description="The parcel's last scan.")
 async def track_parcel(carrier: str, tracking_no: str) -> str:
     return PARCELS.get(tracking_no, "no scans")
 
 
-@tool("inventory.stock_near", version="1", description="Warehouses holding a SKU, nearest to a zip code first.")
+@observable("inventory.stock_near", version="1", description="Warehouses holding a SKU, nearest to a zip code first.")
 async def stock_near(sku: str, zip_code: str) -> list[dict]:
     return sorted(STOCK.get(sku, []), key=lambda s: s["miles"])
 
 
-@tool("shipping.quote", version="1")
+@observable("shipping.quote", version="1")
 async def quote_shipping(warehouse: str, zip_code: str) -> dict:
     return {"service": "ground-1day" if warehouse == "WH-DEN" else "air-2day"}
 
@@ -227,7 +227,7 @@ async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
         if warehouse not in WAREHOUSES:
             raise Refused(f"{warehouse} is not one of our warehouses: {', '.join(WAREHOUSES)}")
         order = ctx.rows(orders, fields=("ship_zip",))[order_id]
-        return f"service={(await ctx.tool(quote_shipping, warehouse, order.ship_zip))['service']}"
+        return f"service={(await ctx.observe(quote_shipping, warehouse, order.ship_zip))['service']}"
 
     result = await run_agent(
         ctx,
@@ -238,7 +238,7 @@ async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
         max_turns=MAX_TURNS,
         on_limit=GAVE_UP,
         tools=[
-            Call(track_parcel, bind={"carrier": shipment.carrier, "tracking_no": shipment.tracking_no}),
+            Observe(track_parcel, bind={"carrier": shipment.carrier, "tracking_no": shipment.tracking_no}),
             Read(
                 orders,
                 where={"customer_id": late.customer_id},
@@ -268,7 +268,7 @@ async def rescue(ctx: Ctx, late: LateOrder) -> Plan:
 ENDPOINT = Endpoint(
     [wf],
     actions=[reserve, release, book, cancel, send_email],
-    tools=[LLM, track_parcel, stock_near, quote_shipping],
+    observables=[LLM, track_parcel, stock_near, quote_shipping],
     views=[late_orders, orders, shipments],
     code_version="agent-late-orders-1",
 )

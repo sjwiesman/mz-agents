@@ -1,9 +1,9 @@
 """Ask an OpenAI model for a model turn, through the OpenAI Python SDK. Needs `mz-agents[openai]`.
 
-    from mz_agents.agent import model_tool
+    from mz_agents.agent import model
     from mz_agents.agent.openai import openai
 
-    clerk = model_tool("llm.clerk", openai("gpt-5.1"), version="1")
+    clerk = model("llm.clerk", openai("gpt-5.1"), version="1")
 
 The client is created in the endpoint process, on the first turn asked, and reads `OPENAI_API_KEY`
 from the environment as the SDK does.
@@ -104,7 +104,7 @@ class _Ask:
             response = await self._client.chat.completions.create(**params)
         except (sdk.BadRequestError, sdk.AuthenticationError, sdk.PermissionDeniedError, sdk.NotFoundError) as e:
             raise PermanentError(f"the model request was refused: {e}") from e
-        # Rate limits, server errors and connection errors propagate, and the tool's retry= retries them.
+        # Rate limits, server errors and connection errors propagate, and the observable's retry= retries them.
         choice = response.choices[0]
         message = choice.message
         content: list[dict[str, Any]] = []
@@ -135,13 +135,13 @@ class _Ask:
 
 
 def openai(model: str, *, max_tokens: int = 16000, effort: str | None = None, client: Any = None) -> _Ask:
-    """An `ask` for `model_tool` that asks an OpenAI model through the Chat Completions API.
+    """An `ask` for `model` that asks an OpenAI model through the Chat Completions API.
 
     model       the model ID.
     max_tokens  the cap on one turn's answer, reasoning included. A turn cut off by it is an error answer.
     effort      the reasoning effort, for models that take one. Default: the model's own default.
     client      an `openai.AsyncOpenAI` to use, for tests or a custom configuration.
 
-    The model ID and these settings are digested into the model tool's version, so changing one
+    The model ID and these settings are digested into the model observable's version, so changing one
     asks every case's turns again without a version bump."""
     return _Ask(model, max_tokens, effort, client)

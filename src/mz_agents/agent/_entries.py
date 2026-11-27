@@ -1,4 +1,4 @@
-"""The entries of a model's tool list: `Read`, `Call`, `Maintain`, `Commit` and plain functions."""
+"""The entries of a model's tool list: `Read`, `Observe`, `Maintain`, `Commit` and plain functions."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
 from mz_agents.agent._policy import Guarded, Permit
-from mz_agents.sdk.declarations import Action, Tool, View
-from mz_agents.sdk.errors import ToolError, UsageError
+from mz_agents.sdk.declarations import Action, Observable, View
+from mz_agents.sdk.errors import ObservableError, UsageError
 from mz_agents.sdk.jsonable import json_schema, to_json
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ def model_name(declared: str) -> str:
 
 
 def _function_name(decl: Any) -> str:
-    """The name of the function a `@tool` or `@action` decorates: the name its author reads in the
+    """The name of the function a `@observable` or `@action` decorates: the name its author reads in the
     tool list. The declared name, such as `payments.hold`, names it to the engine."""
     return getattr(inspect.unwrap(decl), "__name__", decl.name)
 
@@ -198,25 +198,25 @@ class Read(Entry):
         return told if permit is None else Guarded(told, permit)
 
 
-class Call(Entry):
-    """Offers a `@tool` to a model. A bare `@tool` in a tool list is `Call(tool)`.
+class Observe(Entry):
+    """Offers an `@observable` to a model. A bare `@observable` in a tool list is `Observe(observable)`.
 
-        Call(track_parcel, bind={"carrier": shipment.carrier}, expire_after=timedelta(minutes=10))
+        Observe(track_parcel, bind={"carrier": shipment.carrier}, expire_after=timedelta(minutes=10))
 
     bind          fixes parameters by name. The model does not see them.
-    expire_after  and `timeout`: as for `ctx.tool`.
-    show_errors   tell the model the tool's own error text. By default it is told only that the
+    expire_after  and `timeout`: as for `ctx.observe`.
+    show_errors   tell the model the observable's own error text. By default it is told only that the
                   call failed, and the text is logged: an error may hold what a model should not see.
-    name          the tool's name to the model. Default: the name of the function `@tool` decorates.
-    description   what the tool looks up. Default: the tool's `description=`.
+    name          the tool's name to the model. Default: the name of the function `@observable` decorates.
+    description   what the observable looks up. Default: its `description=`.
 
-    A tool from `McpServer.read_tools()` takes the server's arguments object, and its schema and
+    An observable from `McpServer.observables()` takes the server's arguments object, and its schema and
     description come from the server's listing. `bind` fixes top-level arguments of that object.
     """
 
     def __init__(
         self,
-        tool: Tool[..., Any],
+        observable: Observable[..., Any],
         *,
         bind: Mapping[str, Any] | None = None,
         expire_after: timedelta | None = None,
@@ -225,15 +225,15 @@ class Call(Entry):
         name: str | None = None,
         description: str | None = None,
     ) -> None:
-        if not isinstance(tool, Tool):
-            raise UsageError(f"Call takes a @tool, not {tool!r}")
-        what = f"Call({tool.name})"
-        self.tool, self.bind = tool, dict(bind or {})
+        if not isinstance(observable, Observable):
+            raise UsageError(f"Observe takes an @observable, not {observable!r}")
+        what = f"Observe({observable.name})"
+        self.observable, self.bind = observable, dict(bind or {})
         self.expire_after, self.timeout, self.show_errors = expire_after, timeout, show_errors
         # An MCP tool carries the server's listing: its schema is the server's, not a signature's.
-        self._mcp = getattr(tool, "spec", None)
-        default = _function_name(tool) if self._mcp is None else self._mcp.name
-        self._named(name, default, description or tool.description, what)
+        self._mcp = getattr(observable, "spec", None)
+        default = _function_name(observable) if self._mcp is None else self._mcp.name
+        self._named(name, default, description or observable.description, what)
         if self._mcp is not None:
             # The server's arguments object, less the properties the case binds.
             schema = copy.deepcopy(dict(self._mcp.input_schema))
@@ -248,13 +248,13 @@ class Call(Entry):
             self._schema = schema
             return
         # `with_body` swaps the body for a test script: the parameters are the declared body's.
-        params = list(inspect.signature(inspect.unwrap(tool)).parameters.values())
-        types = tool.param_types
+        params = list(inspect.signature(inspect.unwrap(observable)).parameters.values())
+        types = observable.param_types
         self._params = [p.name for p in params]
         self._defaults = {p.name: p.default for p in params if p.default is not inspect.Parameter.empty}
         unknown = [b for b in self.bind if b not in self._params]
         if unknown:
-            raise UsageError(f"{what}: {unknown} are not parameters of the tool {self._params}")
+            raise UsageError(f"{what}: {unknown} are not parameters of the observable {self._params}")
         fields = {
             p.name: (Any if t is inspect.Parameter.empty else t, self._defaults.get(p.name, ...))
             for p, t in zip(params, types, strict=True)
@@ -284,8 +284,8 @@ class Call(Entry):
             values = {**{f: getattr(chosen, f) for f in self._chosen}, **self.bind}
             args = [values[p] for p in self._params]
         try:
-            answer = await ctx.tool(self.tool, *args, expire_after=self.expire_after, timeout=self.timeout)
-        except ToolError as e:
+            answer = await ctx.observe(self.observable, *args, expire_after=self.expire_after, timeout=self.timeout)
+        except ObservableError as e:
             if self.show_errors:
                 raise ModelError(str(e)) from e
             ctx.log(f"{self.name} failed", level="warning", error=str(e))
@@ -597,18 +597,18 @@ class Function(Entry):
                 out = await out
         except Refused as e:
             raise ModelError(str(e)) from e
-        except ToolError as e:
+        except ObservableError as e:
             ctx.log(f"{self.name} failed", level="warning", error=str(e))
             raise ModelError("the call failed") from e
         return to_json(out, allow_sets=True)
 
 
 def entry_of(item: Any) -> Entry:
-    """An item of a tool list as an entry. A bare `@tool` is a `Call`, a function a `Function`."""
+    """An item of a tool list as an entry. A bare `@observable` is an `Observe`, a function a `Function`."""
     if isinstance(item, Entry):
         return item
-    if isinstance(item, Tool):
-        return Call(item)
+    if isinstance(item, Observable):
+        return Observe(item)
     if isinstance(item, View):
         raise UsageError(
             f"{item.relation}: a bare view is not an entry. Write Read({item.relation}, ...) and say which "
@@ -621,4 +621,6 @@ def entry_of(item: Any) -> Entry:
         )
     if callable(item):
         return Function(item)
-    raise UsageError(f"{item!r} is not an entry: pass Read, Call, Maintain, Commit, a @tool or a function over ctx")
+    raise UsageError(
+        f"{item!r} is not an entry: pass Read, Observe, Maintain, Commit, an @observable or a function over ctx"
+    )

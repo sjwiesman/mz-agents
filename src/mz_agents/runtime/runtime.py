@@ -1,7 +1,7 @@
 """The runtime: six subscription loops, an effect sweep and a maintenance timer.
 
     due          -> Invoker     (run a case's body)
-    open_calls   -> Caller      (answer a tool call)
+    open_calls   -> Caller      (answer an observation)
     eligible     -> Effects     (admit and execute an effect)
     sealing      -> Sealer      (seal a case, step or iteration whose run still holds)
     stay_changes -> StayWriter  (record a row of a case relation arriving, leaving, coming back or departing)
@@ -53,9 +53,9 @@ class RuntimeConfig:
     disables the maintenance timer. Maintenance archives a sealed case `retention` after it sealed, or once
     its retained result expired (`ctx.child(retain=)`), when its effects are settled: keep `retention` longer
     than every budget window and every wait a reader of its result may have. Every `sweep`, effects in
-    `stuck_effects` that no task of this runtime is working on are recovered. A tool error result
+    `stuck_effects` that no task of this runtime is working on are recovered. An observable error result
     expires after `error_retry`, and the call opens again while a run still awaits it. When a run waits only
-    on tool calls it made for the first time, its invocation answers them inline and runs the case
+    on observations it made for the first time, its invocation answers them inline and runs the case
     again at once, up to `eager_calls` calls and `eager_time` per invocation. `eager_calls=0` leaves every
     call to the `open_calls` loop."""
 

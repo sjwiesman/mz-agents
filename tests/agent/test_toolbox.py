@@ -10,13 +10,13 @@ from pydantic import BaseModel, Field
 
 from mz_agents.agent import (
     Approval,
-    Call,
     Commit,
     Maintain,
+    Observe,
     Read,
     Refused,
     Toolbox,
-    model_tool,
+    model,
     run_agent,
 )
 from mz_agents.agent.testing import Turn, recorded, scripted
@@ -31,7 +31,7 @@ from mz_agents.sdk import (
     UsageError,
     Workflow,
     action,
-    tool,
+    observable,
     view,
 )
 from mz_agents.testing import run_step
@@ -83,7 +83,7 @@ orders = view("ap.purchase_orders", key="po_id", row=PurchaseOrder, description=
 receipts = view("ap.receipts", key="po_id", row=Receipt, description="Goods received against a purchase order.")
 
 
-@tool("vendor.directory", description="A vendor's contact address.")
+@observable("vendor.directory", description="A vendor's contact address.")
 async def directory(vendor_id: str, region: str = "us") -> str:
     if vendor_id == "V-bad":
         raise PermanentError("directory: secret-internal-host refused")
@@ -133,7 +133,7 @@ async def flag(args: Hold, idempotency_key: str) -> None: ...
 
 ASKED: list[dict] = []
 MOVES: list[Any] = [None]  # The script the model plays, set by each test.
-LLM = model_tool("llm.clerk", scripted(lambda turn: MOVES[0](turn), asked=ASKED), version="t")
+LLM = model("llm.clerk", scripted(lambda turn: MOVES[0](turn), asked=ASKED), version="t")
 ENTRIES: list[Any] = [None]  # (ctx, inv) -> the entries, set by each test.
 OPTIONS: dict[str, Any] = {}
 
@@ -160,7 +160,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Any:
 ENDPOINT = Endpoint(
     [wf],
     actions=[hold, release, retitle, email, note, plain_note, flag],
-    tools=[LLM, directory],
+    observables=[LLM, directory],
     views=[invoices, orders, receipts],
     code_version="t",
 )
@@ -216,7 +216,7 @@ def test_specs_hide_what_the_case_binds() -> None:
             Read(orders),
             Read(receipts, key="PO-2"),
             directory,
-            Call(directory, bind={"region": "eu"}, name="eu_directory"),
+            Observe(directory, bind={"region": "eu"}, name="eu_directory"),
             Maintain(hold, bind={"invoice_id": "INV-2"}),
             Commit(note, bind={"invoice_id": "INV-2"}, model_chooses_key=("topic",)),
         ]
@@ -251,8 +251,8 @@ def test_specs_hide_what_the_case_binds() -> None:
         (lambda: Maintain(email, bind={"invoice_id": "i"}), "declares no undo="),
         (lambda: Commit(plain_note, bind={"invoice_id": "i"}, model_chooses_key=("topic",)), "must declare a budget="),
         (lambda: Commit(note, bind={"invoice_id": "i"}), "key fields \\['topic'\\] are not bound"),
-        (lambda: Toolbox([directory, Call(directory)]), "two entries are named"),
-        (lambda: Call(directory, bind={"zone": 1}), "not parameters of the tool"),
+        (lambda: Toolbox([directory, Observe(directory)]), "two entries are named"),
+        (lambda: Observe(directory, bind={"zone": 1}), "not parameters of the observable"),
         (lambda: Toolbox([lambda ctx: None]), "no description"),
     ],
 )
@@ -296,7 +296,7 @@ def recorded_first_two(request: dict) -> Any:
 
 def test_a_model_error_fails_the_run_without_effects() -> None:
     run = play(clerk, llm=recorded_first_two)
-    assert run.status == "failed" and "ToolError" in run.error and run.effects == []
+    assert run.status == "failed" and "ObservableError" in run.error and run.effects == []
 
 
 def test_the_last_request_for_a_key_wins() -> None:
@@ -374,7 +374,7 @@ def test_what_the_model_cannot_do_is_an_error_result() -> None:
                 ("purchase_orders", {"po_id": None}),
                 ("purchase_orders", {"id": "PO-2"}),
                 ("purchase_orders", {"po_id": "PO-404"}),  # No such row: not an error.
-                ("directory", {"vendor_id": "V-bad"}),  # The tool's body raises.
+                ("directory", {"vendor_id": "V-bad"}),  # The observable's body raises.
                 ("directory", {"vendor_id": 3}),
             ]
         told.update(results=turn.request["messages"][-1]["content"])
@@ -386,12 +386,12 @@ def test_what_the_model_cannot_do_is_an_error_result() -> None:
     assert [bool(r.get("is_error")) for r in results] == [True, True, True, True, True, True, False, True, True]
     assert "invoice_id" in results[0]["content"] and "INV-9" not in results[0]["content"]
     assert results[6]["content"] == "no such row"
-    assert results[7]["content"] == "the call failed"  # The tool's own text is logged, not told.
+    assert results[7]["content"] == "the call failed"  # The observable's own text is logged, not told.
     assert any(log.fields.get("error", "").endswith("secret-internal-host refused") for log in run.logs)
 
 
 def test_show_errors_tells_the_model_the_tools_text() -> None:
-    ENTRIES[0] = lambda ctx, inv: [Call(directory, show_errors=True)]
+    ENTRIES[0] = lambda ctx, inv: [Observe(directory, show_errors=True)]
     seen: dict[str, Any] = {}
 
     def asks(turn: Turn) -> Any:
@@ -578,7 +578,7 @@ def test_function_entries_and_checks_refuse() -> None:
         if vendor_id != "V-1":
             raise Refused("you may only check this invoice's vendor")
         got = ctx.rows(receipts).get("PO-2")
-        return f"contact={await ctx.tool(directory, vendor_id)} received={got.received_qty if got else 0}"
+        return f"contact={await ctx.observe(directory, vendor_id)} received={got.received_qty if got else 0}"
 
     ENTRIES[0] = lambda ctx, inv: [
         check_vendor,
@@ -641,7 +641,7 @@ def test_a_hand_written_loop_uses_specs_call_all_and_declare() -> None:
     endpoint = Endpoint(
         [by_hand],
         actions=[hold, release, retitle, email],
-        tools=[directory],
+        observables=[directory],
         views=[invoices, orders, receipts],
         code_version="t",
     )
@@ -684,12 +684,12 @@ def test_an_agent_inside_another_that_does_not_finish_decides_nothing_for_the_ru
 INNER: dict[str, Any] = {}
 
 
-def test_model_tool_versions_and_error_answers() -> None:
+def test_model_versions_and_error_answers() -> None:
     def ask(request: dict) -> dict:
         return {"content": [{"type": "text", "text": "cut"}], "stop_reason": request["instructions"]}
 
     ask.digest = "abc123"  # type: ignore[attr-defined]
-    llm = model_tool("llm.x", ask, version="2")
+    llm = model("llm.x", ask, version="2")
     assert llm.version == "2+abc123" and llm.retry.max_attempts == 3
     import asyncio
 

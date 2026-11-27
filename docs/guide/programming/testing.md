@@ -2,7 +2,7 @@
 
 This page shows how to test workflows at three grains: a step or body in memory with `run_step`, the stability of a body under its own effects with `check_stable`, and the real engine with `Simulation`, including placing a data change at a chosen point in a case's life. It is for anyone writing tests for workflows.
 
-| Tool | Runs | Needs Materialize | Use it to |
+| Observable | Runs | Needs Materialize | Use it to |
 |---|---|---|---|
 | `run_step` | A step or a body, in memory, through the endpoint's own invoke handler | No | Unit test decisions, given rows and answers |
 | `check_stable` | A body, repeatedly, letting each declared effect happen in memory | No | Catch a body that withdraws its own effect |
@@ -43,7 +43,7 @@ assert run.status == "done" and run.output["kind"] == "refund"
 
 | Waits on | Answer key | Answer value |
 |---|---|---|
-| A tool call | The tool or its name | The result, or a callable taking the args |
+| An observation | The observable or its name | The result, or a callable taking the args |
 | An approval | Its name | A `Decision`, or `"approved"`, `"rejected"` or `"edited"` |
 | An awaited effect | The action or its name | The action's result |
 | A child | The workflow or its name | The child's output. Without an answer, a served child runs in memory |
@@ -91,14 +91,14 @@ from mz_agents.testing import Simulation
 
 
 def test_refund_after_approval() -> None:
-    with Simulation(wf, fraud_review, actions=[refund, reverse, send_email], tools=[track, classify, decide, risk_vote, write_reply],
+    with Simulation(wf, fraud_review, actions=[refund, reverse, send_email], observables=[track, classify, decide, risk_vote, write_reply],
                     views=[orders, payments, policy, signals]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 60000, "tracking_no": None})
         sim.table(payments).insert({"order_id": "o-1", "open_chargeback": False, "refunded_cents": 0})
         sim.table(policy).insert({"policy_id": "default", "auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
-        sim.tool(classify).returns(Intent(kind="damaged", claims=[]))
-        sim.tool(decide).returns(Remedy(kind="refund", amount_cents=50000, rationale="damaged"))
-        sim.tool(write_reply).returns("Sorry about the lid.")
+        sim.observable(classify).returns(Intent(kind="damaged", claims=[]))
+        sim.observable(decide).returns(Remedy(kind="refund", amount_cents=50000, rationale="damaged"))
+        sim.observable(write_reply).returns("Sorry about the lid.")
         sim.action(refund).succeeds(lambda r: sim.table(payments).update(r.order_id, refunded_cents=r.amount_cents))
 
         sim.cases(wf).insert({"case_id": "case-1", "order_id": "o-1", "customer_id": "cust-1",
@@ -113,7 +113,7 @@ def test_refund_after_approval() -> None:
 ```
 
 - A `Simulation` creates a scratch database, deploys the engine, serves your workflows in-process, and runs the real runtime. It drops the database on `close`. It needs a Materialize, from `url=` or `$MZ_URL`.
-- Tools, a model behind one included, are scripted with `sim.tool(t).returns(...)` or `.raises(...)`, and `sim.tool(t).calls()` lists what each was asked. Actions are scripted with `sim.action(a).succeeds(...)`, `.fails()`, `.unknown()` or `.runs(body)`.
+- Observables, a model behind one included, are scripted with `sim.observable(t).returns(...)` or `.raises(...)`, and `sim.observable(t).calls()` lists what each was asked. Actions are scripted with `sim.action(a).succeeds(...)`, `.fails()`, `.unknown()` or `.runs(body)`.
 - Writes return at once. Call `sim.settle()` to wait until the runtime has nothing left to do, and `sim.advance(by)` to let time pass and then settle.
 - `sim.settle()` raises `AssertionError` when the engine has **notices**: a commit declared again with other args after it was sent. It usually means a cases view whose rows never leave. `sim.notices()` lists them as (workflow, case_id, action, key).
 - `sim.action(a).calls()` lists every attempt the target received. `.applied()` lists what a deduplicating target would have applied, one per idempotency key.
@@ -157,7 +157,7 @@ def test_chargeback_after_the_refund(sim: Simulation) -> None:
 Useful points to place a change:
 
 - before the first run, so the decision sees it
-- while a step waits on a model, a tool or a person
+- while a step waits on a model, an observable or a person
 - inside an effect's settle window, before the gate sends it, where the change withdraws the effect at no cost
 - after the effect is confirmed, where the change undoes a maintained effect and leaves a committed one
 - after the case ended, where the change does nothing.
@@ -208,7 +208,7 @@ For a workflow with a cases view, `key` is the row key, and these read or stop t
 
 ### Inject failures and crashes
 
-- `sim.fail_requests("/act", after_running=True)` lets the next action body run and loses its response, so the target wrote and the runtime cannot tell. `status=` and `timeout=True` choose how the request fails. `times=` repeats it. The same works for `/invoke` and `/tool`.
+- `sim.fail_requests("/act", after_running=True)` lets the next action body run and loses its response, so the target wrote and the runtime cannot tell. `status=` and `timeout=True` choose how the request fails. `times=` repeats it. The same works for `/invoke` and `/observe`.
 - `sim.restart()` stops the runtime and starts a new one on the same database, as after a crash. Work in flight is recovered by the ordinary loops.
 - `sim.action(a).unknown()` makes every call raise `OutcomeUnknownError`, and `.fails(permanent=False)` raises `RetryableError`.
 

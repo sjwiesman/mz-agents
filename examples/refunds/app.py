@@ -35,7 +35,7 @@ from mz_agents.sdk import (
     Retry,
     Workflow,
     action,
-    tool,
+    observable,
     view,
 )
 
@@ -163,7 +163,7 @@ def llm(prompt: str) -> Any:
     return f"Dear customer: {prompt.split('why=', 1)[-1]}."
 
 
-@tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
+@observable("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
 async def track(tracking_no: str) -> Tracking:
     return Tracking(status=CARRIER.get(tracking_no, "unknown"))
 
@@ -194,26 +194,26 @@ async def send_email(args: Email, idempotency_key: str) -> None:
     SENT.append(("email.send", args.model_dump(), idempotency_key))
 
 
-# The model is called through tools. A tool's answer is recorded per case and reused while its args are
-# unchanged, so each prompt holds only what the answer should depend on. Bump a tool's `version` when the
+# The model is called through observables. An observable's answer is recorded per case and reused while its args are
+# unchanged, so each prompt holds only what the answer should depend on. Bump an observable's `version` when the
 # model or its settings change, so recorded answers are asked again.
-@tool("llm.classify", version="fake-1")
+@observable("llm.classify", version="fake-1")
 async def classify(prompt: str) -> Intent:
     return llm(prompt)
 
 
-@tool("llm.decide", version="fake-1")
+@observable("llm.decide", version="fake-1")
 async def decide(prompt: str) -> Remedy:
     return llm(prompt)
 
 
-@tool("llm.risk_vote", version="fake-1")
+@observable("llm.risk_vote", version="fake-1")
 async def risk_vote(prompt: str, vote: int) -> RiskVote:
     """`vote` only tells repeated votes apart: identical args would share one answer."""
     return llm(prompt)
 
 
-@tool("llm.reply", version="fake-1")
+@observable("llm.reply", version="fake-1")
 async def write_reply(prompt: str) -> str:
     return llm(prompt)
 
@@ -245,8 +245,8 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
     order = ctx.rows(orders)[ticket.order_id]
     # Independent calls in one round: the model and the carrier are asked in parallel.
     intent, tracking = await ctx.all(
-        ctx.tool(classify, classify_prompt(ticket)),
-        ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
+        ctx.observe(classify, classify_prompt(ticket)),
+        ctx.observe(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
     )
     return Evidence(
         order_id=ticket.order_id,
@@ -263,7 +263,7 @@ async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     it, the request leaves the queue, and the recorded model answer is reused."""
     pay = ctx.rows(payments)[ev.order_id]
     rules = ctx.rows(policy)["default"]
-    remedy = guard(await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking)), ev, pay)
+    remedy = guard(await ctx.observe(decide, decide_prompt(ev.intent, ev.tracking)), ev, pay)
 
     # Large refunds get a fraud review: a child case keyed by customer, so several
     # tickets from one customer share one review.
@@ -296,7 +296,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
             remedy = Remedy(kind="escalate", rationale=f"the payment provider refused the refund: {e}")
     elif remedy.kind == "reship":
         await ctx.commit(reship, Reship(order_id=ev.order_id))
-    body = await ctx.tool(
+    body = await ctx.observe(
         write_reply, f"Write a short reply. channel={ticket.channel} remedy={remedy.kind} why={remedy.rationale}"
     )
     await ctx.commit(
@@ -314,7 +314,7 @@ async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
         return ctx.end(FraudVerdict(risk="high", reason="repeated chargebacks"))
     # Best of three. Without the vote index the three identical calls would share one answer.
     prompt = risk_prompt(s.chargebacks_90d, s.account_age_days)
-    votes = await ctx.all(*(ctx.tool(risk_vote, prompt, i) for i in range(3)))
+    votes = await ctx.all(*(ctx.observe(risk_vote, prompt, i) for i in range(3)))
     tally: Counter[Risk] = Counter(v.risk for v in votes)
     risk, _ = tally.most_common(1)[0]
     return ctx.end(FraudVerdict(risk=risk, reason="; ".join(v.reason for v in votes)))
@@ -323,7 +323,7 @@ async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
 ENDPOINT = Endpoint(
     [wf, fraud_review],
     actions=[refund, reship, send_email],
-    tools=[track, classify, decide, risk_vote, write_reply],
+    observables=[track, classify, decide, risk_vote, write_reply],
     views=[tickets, orders, payments, policy, signals],
     code_version="refunds-1",
 )

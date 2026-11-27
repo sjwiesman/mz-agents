@@ -50,7 +50,7 @@ WHERE state IN ('admitted', 'attempting')
 -- building a dataflow.
 CREATE INDEX stuck_effects_effect_id ON stuck_effects (effect_id);
 
--- Tool requests a live run awaits that have no result, or whose
+-- Observable requests a live run awaits that have no result, or whose
 -- result has expired. `awaited_results` is the `result:` keys live runs await:
 -- read directly, or raced by a timeout that has not resolved.
 CREATE VIEW open_calls AS
@@ -66,14 +66,14 @@ WITH awaited_results AS (
 )
 SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text AS request, c.code_version
 FROM requests c
-WHERE c.kind = 'tool'
+WHERE c.kind = 'observe'
   AND NOT EXISTS (SELECT FROM results r WHERE r.fingerprint = c.fingerprint)
   AND EXISTS (SELECT FROM awaited_results a WHERE a.key = 'result:' || c.fingerprint)
 UNION
 SELECT DISTINCT c.workflow, c.fingerprint, c.kind, c.request::text, c.code_version
 FROM requests c
 JOIN latest_results r USING (fingerprint)
-WHERE c.kind = 'tool'
+WHERE c.kind = 'observe'
   AND r.expires_at IS NOT NULL
   AND mz_now() >= r.expires_at
   AND EXISTS (SELECT FROM awaited_results a WHERE a.key = 'result:' || c.fingerprint);

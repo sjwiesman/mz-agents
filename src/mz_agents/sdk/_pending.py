@@ -31,8 +31,8 @@ from mz_agents.protocol.models import (
     Approval,
     Call,
     Child,
+    ObserveCall,
     ScopeDone,
-    ToolCallRequest,
 )
 from mz_agents.sdk._round import ABSENT, TIMED_OUT
 from mz_agents.sdk._scopes import first_scope, step_scope
@@ -47,10 +47,10 @@ from mz_agents.sdk.errors import (
     EffectUndoneError,
     EffectUnknownError,
     NeedKeys,
+    ObservableTimeoutError,
     SignalTimeoutError,
     StepInputChangedError,
     Suspend,
-    ToolTimeoutError,
     UsageError,
 )
 from mz_agents.sdk.jsonable import from_json, to_identity_json, to_json
@@ -87,7 +87,7 @@ class Decision:
 class Pending(Generic[T]):
     """Something a workflow waits for.
 
-    `ctx.tool`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.first`,
+    `ctx.observe`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.first`,
     `ctx.maintain` and `ctx.commit` return one. Creating one does nothing,
     except for `ctx.maintain` and `ctx.commit`, which declare their effect at
     once. Awaiting it
@@ -124,13 +124,13 @@ class Pending(Generic[T]):
 
 
 class _Call(Pending[Any]):
-    """A tool call."""
+    """An observation."""
 
     def __init__(
         self,
         ctx: Ctx,
         what: str,
-        request: ToolCallRequest,
+        request: ObserveCall,
         output: Any,
         error: type[Exception],
         timeout: timedelta | None = None,
@@ -154,7 +154,7 @@ class _Call(Pending[Any]):
             )
             raise
         if val is TIMED_OUT:
-            raise ToolTimeoutError(f"{self._what} got no answer in {self.timeout}")
+            raise ObservableTimeoutError(f"{self._what} got no answer in {self.timeout}")
         if val.get("error") is not None:
             raise self.error(val["error"])
         return from_json(self.output, val.get("result"))

@@ -773,8 +773,8 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             kind, req = requests.get(key.removeprefix("result:"), (None, {}))
             if kind == "person":
                 return f"approval {req.get('name')!r} in queue {req.get('queue')}"
-            if kind == "tool":
-                return f"tool {req.get('tool')} {wire.dumps(req.get('args'))}"
+            if kind == "observe":
+                return f"observable {req.get('observe')} {wire.dumps(req.get('args'))}"
             return f"an answer ({key})"
         if key.startswith("outcome:"):
             eid = key.removeprefix("outcome:")

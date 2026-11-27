@@ -11,7 +11,7 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.rows(view, *, fields)`](#ctxrows) | `Rows[T]`: `[key]` waits for the row, `.get(key)` returns it or `None` | read |
 | [`ctx.rows(view).until(key, predicate, *, timeout, name)`](#rowsuntil) | `Pending[T]`, or `Pending[T \| None]` with `timeout` | read and timer |
 | [`ctx.events(name)`](#ctxevents) | `Events`, at once | read |
-| [`ctx.tool(tool, *args, expire_after, timeout)`](#ctxtool) | `Pending[T]` | call |
+| [`ctx.observe(observable, *args, expire_after, timeout)`](#ctxobserve) | `Pending[T]` | call |
 | [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `Pending[Decision]` | request to a person |
 | [`ctx.maintain(action, args, *, timeout, commit_after, commit_at, reissue)`](#ctxmaintain) | `EffectHandle[R]` | declares a maintained effect |
 | [`ctx.commit(action, args, *, timeout)`](#ctxcommit) | `EffectHandle[R]` | declares a committed effect |
@@ -134,33 +134,33 @@ if ctx.events("closed"):
 
 ## Calls
 
-### `ctx.tool`
+### `ctx.observe`
 
 ```python
-def tool(
+def observable(
     self,
-    tool: Tool[..., T],
+    observable: Observable[..., T],
     *args: Any,
     expire_after: timedelta | None = None,
     timeout: timedelta | None = None,
 ) -> Pending[T]
 ```
 
-Calls a declared tool with positional `args`. Await it for the result, validated into the tool's return annotation. The call is memoized within the case by tool, version and arguments: the body runs in the endpoint only when no answer is recorded. A model is called through a tool whose body asks it. See [Tools](../programming/tools.md).
+Calls a declared observable with positional `args`. Await it for the result, validated into the observable's return annotation. The call is memoized within the case by observable, version and arguments: the body runs in the endpoint only when no answer is recorded. A model is called through an observable whose body asks it. See [Observables](../programming/observables.md).
 
 | Parameter | Meaning |
 |---|---|
-| `tool` | A tool registered on the endpoint |
+| `observable` | An observable registered on the endpoint |
 | `args` | Positional arguments, JSON-able |
 | `expire_after` | The answer expires after this long and is fetched again. A different answer re-runs the body. Without it, the answer is kept for the life of the case |
 | `timeout` | A deadline, fixed when the body first awaits the call |
 
-**Raises** on await `ToolError` if the recorded answer is an error (the body raised `PermanentError`, failed on every retry, or returned something that does not validate into the return annotation), and with `timeout`, `ToolTimeoutError` if no answer is recorded by the deadline. An answer recorded after the deadline is ignored.
+**Raises** on await `ObservableError` if the recorded answer is an error (the body raised `PermanentError`, failed on every retry, or returned something that does not validate into the return annotation), and with `timeout`, `ObservableTimeoutError` if no answer is recorded by the deadline. An answer recorded after the deadline is ignored.
 
 ```python
-tracking = await ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10))
-intent = await ctx.tool(classify, classify_prompt(ticket))
-votes = await ctx.all(*(ctx.tool(risk_vote, prompt, i) for i in range(3)))  # i tells repeats apart
+tracking = await ctx.observe(track, order.tracking_no, expire_after=timedelta(minutes=10))
+intent = await ctx.observe(classify, classify_prompt(ticket))
+votes = await ctx.all(*(ctx.observe(risk_vote, prompt, i) for i in range(3)))  # i tells repeats apart
 ```
 
 ### `ctx.approval`
@@ -457,7 +457,7 @@ A later run starts after the newest sealed iteration, with the state it left. Ov
 ```python
 turns = ctx.each("turns", ctx.events("message"), init=Conversation())
 async for it in turns:
-    reply = await ctx.tool(write_reply, prompt(it.state, it.item))
+    reply = await ctx.observe(write_reply, prompt(it.state, it.item))
     ctx.commit(send_message, Message(conversation_id=ctx.key, index=it.index, text=reply))
     it.state = it.state.with_turn(it.item, reply)
 return turns.state
@@ -476,7 +476,7 @@ Loops until an iteration calls `it.stop()`, each iteration a sealed scope of the
 ```python
 pages = ctx.loop("pages", init=Running())
 async for it in pages:
-    page = await ctx.tool(list_page, req.customer_id, it.state.cursor)
+    page = await ctx.observe(list_page, req.customer_id, it.state.cursor)
     it.state = it.state.add(page)
     if page.next_cursor is None:
         it.stop()
@@ -508,8 +508,8 @@ Awaits several `Pending` values at once and returns their values as a tuple, in 
 
 ```python
 intent, tracking = await ctx.all(
-    ctx.tool(classify, prompt),
-    ctx.tool(track, order.tracking_no) if order.tracking_no else None,
+    ctx.observe(classify, prompt),
+    ctx.observe(track, order.tracking_no) if order.tracking_no else None,
 )
 ```
 

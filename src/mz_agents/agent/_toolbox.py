@@ -85,7 +85,7 @@ class Toolbox:
         `"permit"` when the content was read under a `Policy` grant.
 
         Everything a model can cause is an error result it can read and correct: an unknown name,
-        arguments that do not validate, a key that is not one, a failed `@tool` call, a call a
+        arguments that do not validate, a key that is not one, a failed `@observable` call, a call a
         reviewer did not approve. Raises UsageError for the author's mistakes only."""
         entry = self.entries.get(name)
         if entry is None:
@@ -100,7 +100,7 @@ class Toolbox:
 
     async def call_all(self, ctx: Ctx, calls: Sequence[tuple[str, Any]]) -> list[dict[str, Any]]:
         """Runs the calls of one model turn, `(name, arguments)` each, and returns their results in
-        order. Every call is looked up even after one waits, so the reads, `@tool` calls and
+        order. Every call is looked up even after one waits, so the reads, `@observable` calls and
         approvals of a turn are asked for together, in one pass through the engine."""
         results: list[dict[str, Any]] = []
         missing: list[str] = []

@@ -11,7 +11,7 @@ A body re-runs from the top whenever anything it read changes. That is what keep
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     paid = ctx.rows(payments, fields=("refunded_cents",))[ev.order_id]
     rules = ctx.rows(policy)["default"]
-    remedy = guard(await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking)), ev, paid)
+    remedy = guard(await ctx.observe(decide, decide_prompt(ev.intent, ev.tracking)), ev, paid)
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"),
                                       queue="refunds", timeout=timedelta(hours=4))
@@ -29,7 +29,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 - `@wf.step` declares a step of the workflow: `async def fn(ctx, *args) -> T`. Its arguments and return value must be JSON-able. Its parameter annotations are the types its arguments are validated into.
 - `await ctx.step(fn, *args)` runs it inline, in the case's own run, and returns its result. What the step raises, the await raises.
-- A step may call tools and approvals, commit effects, declare children, and run other steps. `ctx.maintain` inside a step raises `UsageError`, and so does `ctx.end`.
+- A step may observe and approvals, commit effects, declare children, and run other steps. `ctx.maintain` inside a step raises `UsageError`, and so does `ctx.end`.
 
 ## What a step fixes
 
@@ -48,7 +48,7 @@ A step is a decision taken once, so what it does is a fact. Inside a step, decla
 ```python
 @wf.step
 async def onboard(ctx: Ctx, m: Merchant) -> str:
-    report = await ctx.tool(credit_report, m.tax_id)
+    report = await ctx.observe(credit_report, m.tax_id)
     decision = await ctx.approval("open", show=report, queue="onboarding")
     if decision.outcome != "approved":
         return "declined"

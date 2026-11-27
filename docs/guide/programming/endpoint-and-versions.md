@@ -2,7 +2,7 @@
 
 This page shows how to serve your workflow code from an endpoint, name its code version, and change code under cases that are waiting. It is for developers shipping workflows. Running the engine, the runtime and deploys is covered in [Operations](../operations/index.md).
 
-Your code runs in an **endpoint**: an HTTP service that hosts workflow bodies, action bodies and tool bodies. It never connects to Materialize. The **runtime** reads the engine's views, calls your endpoint to run a body or an action, and writes the results back. See [How it works](../concepts/how-it-works.md).
+Your code runs in an **endpoint**: an HTTP service that hosts workflow bodies, action bodies and observable bodies. It never connects to Materialize. The **runtime** reads the engine's views, calls your endpoint to run a body or an action, and writes the results back. See [How it works](../concepts/how-it-works.md).
 
 ## Build an endpoint
 
@@ -12,7 +12,7 @@ from mz_agents import Endpoint, serve
 ENDPOINT = Endpoint(
     [wf, fraud_review],
     actions=[refund, reverse, reship, send_email],
-    tools=[track],
+    observables=[track],
     views=[tickets, orders, payments, policy, signals],
     code_version="refunds-3",
 )
@@ -21,7 +21,7 @@ if __name__ == "__main__":
     serve(ENDPOINT, port=8765)
 ```
 
-- Every action, tool and view a workflow uses must be listed. Undo actions must be listed too.
+- Every action, observable and view a workflow uses must be listed. Undo actions must be listed too.
 - `code_version` names this build of the code. Every run records the code version it ran on, and the endpoint refuses invocations for any other version.
 - `secret=` requires requests to carry `Authorization: Bearer <secret>`. Set it whenever the endpoint listens beyond localhost.
 
@@ -33,9 +33,9 @@ if __name__ == "__main__":
 
 | Route | Purpose |
 |---|---|
-| `GET /manifest` | The declarations: workflows, views, actions, tools, and the derived check, handler and undo workflows |
+| `GET /manifest` | The declarations: workflows, views, actions, observables, and the derived check, handler and undo workflows |
 | `POST /invoke` | Runs one round of one case's body |
-| `POST /tool` | Runs a tool body |
+| `POST /observe` | Runs an observable body |
 | `POST /act` | Runs an action body |
 | `GET /healthz` | Liveness |
 
@@ -45,7 +45,7 @@ The engine's tables and views are generated from the manifests of every code ver
 
 The engine keeps no history to version against. Another code version re-executes each case against the same keys and declares whatever its code declares:
 
-- Tool calls whose tool, version and arguments did not change, such as a model asked the same prompt, are read from the ledger.
+- Observations whose observable, version and arguments did not change, such as a model asked the same prompt, are read from the ledger.
 - Sealed steps answer from their seals.
 - Approval requests whose material did not change keep their answers and deadlines.
 - What the new code stops declaring is withdrawn once its run is accepted, and undone if it was already confirmed.

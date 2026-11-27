@@ -1,6 +1,6 @@
 """S4. Tickets that share a fraud review and deduplicate refunds.
 
-    body:  choose (step: model tool, fraud review child, approval)  ->  refund  ->  mail
+    body:  choose (step: model observable, fraud review child, approval)  ->  refund  ->  mail
                      |
                      +-- child: s4_fraud_review, keyed by customer
 
@@ -35,7 +35,7 @@ from comparisons.mz_agents.s1_refund import (
     remedy_prompt,
     resolve,
 )
-from mz_agents.sdk import ChildTimeoutError, Ctx, Workflow, tool
+from mz_agents.sdk import ChildTimeoutError, Ctx, Workflow, observable
 
 FRAUD_REVIEW_OVER_CENTS = 20_000
 
@@ -44,7 +44,7 @@ class FraudVerdict(BaseModel):
     risk: Literal["low", "high"]
 
 
-@tool("llm.fraud_review", version="1")
+@observable("llm.fraud_review", version="1")
 async def review_risk(customer_id: str) -> FraudVerdict:
     """One model call over the customer's history."""
     return FraudVerdict(risk=await llm.fraud_review(customer_id))
@@ -55,7 +55,7 @@ fraud_review = Workflow("s4_fraud_review")
 
 @fraud_review.run
 async def assess(ctx: Ctx, customer_id: str) -> FraudVerdict:
-    return ctx.end(await ctx.tool(review_risk, customer_id))  # Ending gives the parents the verdict.
+    return ctx.end(await ctx.observe(review_risk, customer_id))  # Ending gives the parents the verdict.
 
 
 wf = Workflow("s4_shared_work", children=[fraud_review])
@@ -64,7 +64,7 @@ wf = Workflow("s4_shared_work", children=[fraud_review])
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order, pay = ctx.rows(orders)[t.order_id], ctx.rows(payment_state, fields=("refunded_cents",))[t.order_id]
-    remedy = await ctx.tool(choose_remedy, remedy_prompt(t, order, pay))
+    remedy = await ctx.observe(choose_remedy, remedy_prompt(t, order, pay))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")
     if remedy.amount_cents > FRAUD_REVIEW_OVER_CENTS:

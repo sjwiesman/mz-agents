@@ -15,10 +15,10 @@ from mz_agents.protocol.models import (
     InvokeRequest,
     InvokeResponse,
     Manifest,
+    ObserveBatch,
+    ObserveFailure,
+    ObserveRequest,
     Ok,
-    ToolBatch,
-    ToolFailure,
-    ToolRequest,
 )
 
 
@@ -28,12 +28,12 @@ def schema() -> dict:
         InvokeBatch,
         InvokeRequest,
         InvokeResponse,
-        ToolBatch,
-        ToolRequest,
+        ObserveBatch,
+        ObserveRequest,
         BatchResults,
         ActRequest,
         Ok,
-        ToolFailure,
+        ObserveFailure,
         ActFailure,
         HttpError,
     ]

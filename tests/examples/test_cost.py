@@ -25,8 +25,10 @@ WINDOW = 10  # Messages averaged at each end, so one extra run in either window 
 
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
-    with Simulation(s5.chat, actions=[s1.send_mail], tools=[s5.chat_turn, s5.track_shipment], views=[s1.orders]) as s:
-        s.tool(s5.chat_turn).returns(ModelTurn(answer="You are welcome."))
+    with Simulation(
+        s5.chat, actions=[s1.send_mail], observables=[s5.chat_turn, s5.track_shipment], views=[s1.orders]
+    ) as s:
+        s.observable(s5.chat_turn).returns(ModelTurn(answer="You are welcome."))
         yield s
 
 
@@ -54,7 +56,7 @@ def test_s5_rows_flat(sim: Simulation) -> None:
     first = sum(per_message[1 : WINDOW + 1]) / WINDOW
     last = sum(per_message[-WINDOW:]) / WINDOW
     assert abs(last - first) <= 0.1 * first, per_message
-    assert len(sim.tool(s5.chat_turn).calls()) == MESSAGES  # Every turn answered once.
+    assert len(sim.observable(s5.chat_turn).calls()) == MESSAGES  # Every turn answered once.
 
 
 PAGES = 200
@@ -74,8 +76,8 @@ PHASE_8_SECONDS = 106.0  # s6_200_pages_seconds measured at phase 8.
 @pytest.fixture(scope="module")
 def statement() -> dict:
     """S6 over 200 pages: its runs, intent rows and seconds from its first run to its last."""
-    with Simulation(s6.wf, actions=[s1.send_mail], tools=[s6.list_page]) as sim:
-        sim.tool(s6.list_page).returns(statement_page)
+    with Simulation(s6.wf, actions=[s1.send_mail], observables=[s6.list_page]) as sim:
+        sim.observable(s6.list_page).returns(statement_page)
         sim.start(s6.wf, "linear:2026-10", s6.StatementRequest(customer_id="linear", month="2026-10"))
         sim.settle(timedelta(hours=1))
         result = sim.result(s6.wf, "linear:2026-10")
@@ -94,7 +96,7 @@ def statement() -> dict:
             "runs": runs,
             "rows": rows,
             "seconds": (last - first) / 1000,
-            "fetched": len(sim.tool(s6.list_page).calls()),
+            "fetched": len(sim.observable(s6.list_page).calls()),
         }
 
 
@@ -114,7 +116,7 @@ def test_s6_linear(statement: dict) -> None:
     "a fresh read of `current` and two commits, see docs/sql-deltas.md D19",
 )
 def test_eager_calls_cut_hops(statement: dict) -> None:
-    """The runtime answers a run's new tool call inline and runs the case
+    """The runtime answers a run's new observation inline and runs the case
     again at once, so 200 pages take under a quarter of the phase 8 time."""
     assert statement["seconds"] < 0.25 * PHASE_8_SECONDS, statement
 

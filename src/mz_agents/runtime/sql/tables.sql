@@ -42,14 +42,14 @@ CREATE TABLE IF NOT EXISTS intents (
     scope    text               -- the step or iteration it was made in, SQL NULL for the body itself
 );
 
--- Questions a run asks: of a tool or a person. A person's request is
+-- Questions a run asks: of an observable or a person. A person's request is
 -- written again when what the reviewer is shown changes, and the newest row
 -- per fingerprint is the one shown.
 CREATE TABLE IF NOT EXISTS requests (
     workflow     text,
     fingerprint  text,
-    kind         text,          -- tool | person
-    request      jsonb,         -- tool: {case, ...the call request}
+    kind         text,          -- observe | person
+    request      jsonb,         -- observe: {case, ...the call request}
                                 -- person: {case, name, queue, show, material}
     at           mz_timestamp,
     code_version text
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS results (
     result      jsonb,
     error       text,
     at          mz_timestamp,
-    expires_at  mz_timestamp    -- a tool's expire_after_ms: the call reopens at this instant
+    expires_at  mz_timestamp    -- an observable's expire_after_ms: the call reopens at this instant
 );
 
 -- What applications and operators tell a case, stamped with logical times:

@@ -63,7 +63,7 @@ from pydantic import BaseModel, Field
 from examples.models import model
 from mz_agents.agent import Commit, Maintain, Read, run_agent
 from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 
 SYSTEM = (
     "You are an accounts payable clerk. Check the invoice against its purchase order and the goods "
@@ -143,11 +143,11 @@ def clerk_moves(turn: Turn) -> list[tuple[str, Any]] | str:
     return [("final_result", {"decision": "hold", "reason": why})]
 
 
-# The model, called through a tool: each turn's answer is recorded per case by its request.
+# The model, called through an observable: each turn's answer is recorded per case by its request.
 LLM = model("llm.clerk", clerk_moves, version="clerk-stand-in-1", asked=PROMPTS)
 
 
-@tool("vendor.directory", version="1")
+@observable("vendor.directory", version="1")
 async def vendor_directory(vendor_id: str) -> str:
     return VENDORS[vendor_id]
 
@@ -195,7 +195,7 @@ def brief(invoice_id: str, inv: Invoice) -> str:
 
 @wf.run
 async def review(ctx: Ctx, inv: Invoice) -> Verdict:
-    contact = await ctx.tool(vendor_directory, inv.vendor_id)
+    contact = await ctx.observe(vendor_directory, inv.vendor_id)
     result = await run_agent(
         ctx,
         LLM,
@@ -231,7 +231,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
 ENDPOINT = Endpoint(
     [wf],
     actions=[hold, release, email],
-    tools=[LLM, vendor_directory],
+    observables=[LLM, vendor_directory],
     views=[invoices, purchase_orders, receipts],
     code_version="agent-invoices-1",
 )

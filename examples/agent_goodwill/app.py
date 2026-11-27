@@ -267,7 +267,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Outcome:
 ENDPOINT = Endpoint(
     [wf],
     actions=[grant_credit, revoke_credit],
-    tools=[LLM],
+    observables=[LLM],
     views=[tickets, orders, parcels],
     code_version="agent-goodwill-1",
 )

@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.protocol.keys import input_key, sealed_key
-from mz_agents.sdk import Ctx, Decision, EffectFailedError, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Decision, EffectFailedError, Endpoint, Idempotent, Workflow, action, observable, view
 from mz_agents.sdk._scopes import step_scope
 from mz_agents.testing import check_stable, run_step
 
@@ -56,7 +56,7 @@ async def send(args: Note, idempotency_key: str) -> None:
     return None
 
 
-@tool("carrier.track")
+@observable("carrier.track")
 async def track(order_id: str) -> Tracking:
     return Tracking(status="lost")
 
@@ -127,7 +127,7 @@ def test_run_step_runs_one_step() -> None:
 pager = Workflow("pager", cases=tickets)
 
 
-@tool("pages.get")
+@observable("pages.get")
 async def get_page(n: int) -> int:
     return n
 
@@ -136,7 +136,7 @@ async def get_page(n: int) -> int:
 async def paging(ctx: Ctx, t: Ticket) -> int:
     pages = ctx.loop("pages", init=0)
     async for it in pages:
-        n = await ctx.tool(get_page, it.index)
+        n = await ctx.observe(get_page, it.index)
         ctx.commit(send, Note(case_id=f"{ctx.key}/{it.index}", text=str(n)))
         it.state += n
         if it.index == 3:
@@ -169,7 +169,7 @@ class Remedy(BaseModel):
     amount_cents: int = 0
 
 
-@tool("llm.pick")
+@observable("llm.pick")
 async def pick(prompt: str) -> Remedy: ...
 
 
@@ -178,7 +178,9 @@ chat = Workflow("chat")
 
 @chat.run
 async def chat_body(ctx: Ctx, t: Ticket) -> str:
-    tracking, remedy = await ctx.all(ctx.tool(track, t.order_id), ctx.tool(pick, f"Pick a remedy for {t.order_id}"))
+    tracking, remedy = await ctx.all(
+        ctx.observe(track, t.order_id), ctx.observe(pick, f"Pick a remedy for {t.order_id}")
+    )
     if remedy.kind != "refund":
         return remedy.kind
     decision = await ctx.approval("refund", show=remedy, queue="refunds")
@@ -191,11 +193,11 @@ async def chat_body(ctx: Ctx, t: Ticket) -> str:
     return f"refunded, parcel {tracking.status}"
 
 
-def test_answers_by_tool_and_approval() -> None:
+def test_answers_by_observable_and_approval() -> None:
     ticket = Ticket(order_id="o-2")
     asked = run_step(chat, ticket, answers={"llm.pick": Remedy(kind="refund", amount_cents=500)})
     assert asked.status == "pending"
-    assert [(r.kind, r.name) for r in asked.requests] == [("tool", "carrier.track")]
+    assert [(r.kind, r.name) for r in asked.requests] == [("observe", "carrier.track")]
 
     waiting = run_step(
         chat, ticket, answers={pick: Remedy(kind="refund", amount_cents=500), track: Tracking(status="lost")}

@@ -20,7 +20,7 @@
         "row:support.orders/o-3/tracking_no": "TRK-3"
       },
       "absent": [
-        "result:952d833767d1ebf282c8d7f21aa00d4a"
+        "result:f52d85d8a495a4a3baec168eccf52e81"
       ]
     }
   },
@@ -47,16 +47,16 @@
         "key": "row:support.orders/o-3/tracking_no"
       },
       {
-        "key": "result:952d833767d1ebf282c8d7f21aa00d4a"
+        "key": "result:f52d85d8a495a4a3baec168eccf52e81"
       }
     ],
     "calls": [
       {
-        "fingerprint": "952d833767d1ebf282c8d7f21aa00d4a",
-        "kind": "tool",
+        "fingerprint": "f52d85d8a495a4a3baec168eccf52e81",
+        "kind": "observe",
         "request": {
-          "kind": "tool",
-          "tool": "llm.classify",
+          "kind": "observe",
+          "observable": "llm.classify",
           "version": "fake-1",
           "args": [
             "Classify this support message:\n<<<My blender arrived broken>>>"
@@ -65,7 +65,7 @@
       }
     ],
     "suspended_on": [
-      "result:952d833767d1ebf282c8d7f21aa00d4a"
+      "result:f52d85d8a495a4a3baec168eccf52e81"
     ]
   }
 }

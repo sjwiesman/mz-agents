@@ -41,7 +41,7 @@ async def _story(rt: Any, app: Any, d: Any, demo: Any) -> None:
     await rt.quiet(turns, idle=8)
     rt.said(app.PROMPTS)
     print(f"      assessment: {a}", flush=True)
-    print(f"      pages: {app.PAGES}; tool bodies run: {dict(app.RAN)}", flush=True)
+    print(f"      pages: {app.PAGES}; observable bodies run: {dict(app.RAN)}", flush=True)
     rt.check(demo.client.describe("oncall_triage", "A-1").status == "live", "the case is live, not failed")
     rt.check(app.RAN["recent_deploys"] <= 1, "the permanent failure was not retried")
     rt.check(app.RAN["cloud_status"] <= 1, "the hanging status page was called at most once")
@@ -113,7 +113,7 @@ async def _story(rt: Any, app: Any, d: Any, demo: Any) -> None:
     await rt.drive(demo, lambda: "A-2" not in app.PAGES, what="A-2's page to be resolved")
     await asyncio.sleep(3)
     rt.check("A-2" not in app.PAGES and turns() == mark, "its page was resolved and no model was asked")
-    print(f"   model turns: {turns()}; tool bodies run: {dict(app.RAN)}; paging calls: {app.LOG}", flush=True)
+    print(f"   model turns: {turns()}; observable bodies run: {dict(app.RAN)}; paging calls: {app.LOG}", flush=True)
 
 
 def _calls(prompts: list[dict]) -> list[str]:

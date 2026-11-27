@@ -4,8 +4,8 @@ Run `uv run python -m tests.protocol.fixtures` to regenerate tests/protocol/blen
 `test_fixtures.py` fails if the files on disk differ from what this builds.
 
 Each file is {"kind", "description", "request", "response"}, where kind is one of
-manifest, invoke, tool, act, invoke_batch, tool_batch. An invoke or tool fixture is
-one item of a batch; the batch fixtures show the envelopes `/invoke` and `/tool`
+manifest, invoke, observable, act, invoke_batch, observe_batch. An invoke or observable fixture is
+one item of a batch; the batch fixtures show the envelopes `/invoke` and `/observe`
 carry, with item errors beside answered items. Fingerprints and effect IDs are computed with the
 real identity functions, so the fixtures double as identity test vectors.
 """
@@ -31,13 +31,13 @@ from mz_agents.protocol import (
     InvokeRequest,
     InvokeResponse,
     LogEntry,
+    ObserveBatch,
+    ObserveCall,
+    ObserveFailure,
+    ObserveRequest,
     Ok,
     Read,
     Snapshot,
-    ToolBatch,
-    ToolCallRequest,
-    ToolFailure,
-    ToolRequest,
     approval_fingerprint,
     call_fingerprint,
     effect_key,
@@ -49,7 +49,7 @@ from mz_agents.protocol.keys import (
     result_key,
     row_key,
 )
-from mz_agents.sdk.declarations import Tool
+from mz_agents.sdk.declarations import Observable
 from tests.sdk import blender_app as app
 
 OUT = Path(__file__).parent / "blender"
@@ -65,9 +65,9 @@ PAYMENTS = "payments.payment_state"
 POLICY = "support.refund_policy"
 
 
-def _call(tool: Tool, *args: Any) -> ToolCallRequest:
-    """The request `ctx.tool(tool, *args)` makes."""
-    return ToolCallRequest(kind="tool", tool=tool.name, version=tool.version, args=list(args))
+def _call(observable: Observable, *args: Any) -> ObserveCall:
+    """The request `ctx.observe(observable, *args)` makes."""
+    return ObserveCall(kind="observe", observable=observable.name, version=observable.version, args=list(args))
 
 
 def _iid(name: str) -> str:
@@ -204,7 +204,7 @@ def build() -> dict[str, dict]:
                 protocol=1,
                 status="pending",
                 reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
-                calls=[Call(fingerprint=CLASSIFY_FP, kind="tool", request=CLASSIFY)],
+                calls=[Call(fingerprint=CLASSIFY_FP, kind="observe", request=CLASSIFY)],
                 suspended_on=[result_key(CLASSIFY_FP)],
             ),
         )
@@ -234,7 +234,7 @@ def build() -> dict[str, dict]:
                 protocol=1,
                 status="pending",
                 reads=_reads(*before_decide, result_key(DECIDE_FP)),
-                calls=[Call(fingerprint=DECIDE_FP, kind="tool", request=DECIDE)],
+                calls=[Call(fingerprint=DECIDE_FP, kind="observe", request=DECIDE)],
                 logs=[TRIAGED],
                 suspended_on=[result_key(DECIDE_FP)],
             ),
@@ -287,7 +287,7 @@ def build() -> dict[str, dict]:
                 protocol=1,
                 status="pending",
                 reads=_reads(*before_decide, result_key(DECIDE_FP), result_key(BODY_FP)),
-                calls=[Call(fingerprint=BODY_FP, kind="tool", request=BODY)],
+                calls=[Call(fingerprint=BODY_FP, kind="observe", request=BODY)],
                 logs=[TRIAGED],
                 suspended_on=[result_key(BODY_FP)],
             ),
@@ -363,16 +363,18 @@ def build() -> dict[str, dict]:
         )
     )
 
-    # Beyond the trace: a tool call, an act failure, and a refund effect.
+    # Beyond the trace: an observation, an act failure, and a refund effect.
     track_args = ["TRK-3"]
-    track = ToolCallRequest(kind="tool", tool="carrier.track", version="2", args=track_args, expire_after_ms=600000)
-    fixtures["10-tool-track-ok.json"] = {
-        "kind": "tool",
-        "description": "A tool call from open_calls. expire_after_ms is not part of the fingerprint.",
-        "request": ToolRequest(
+    track = ObserveCall(
+        kind="observe", observable="carrier.track", version="2", args=track_args, expire_after_ms=600000
+    )
+    fixtures["10-observable-track-ok.json"] = {
+        "kind": "observe",
+        "description": "An observation from open_calls. expire_after_ms is not part of the fingerprint.",
+        "request": ObserveRequest(
             protocol=1,
             workflow=WF,
-            tool="carrier.track",
+            observable="carrier.track",
             version="2",
             args=track_args,
             fingerprint=call_fingerprint(WF, CASE, track),
@@ -468,21 +470,21 @@ def build() -> dict[str, dict]:
             ],
         ),
     }
-    track_ok = fixtures["10-tool-track-ok.json"]
-    bad = ToolCallRequest(kind="tool", tool="carrier.track", version="2", args=["TRK-3", "extra"])
-    fixtures["14-tool-batch.json"] = {
-        "kind": "tool_batch",
-        "description": "POST /tool: two calls run concurrently and answered in order. The second passes two "
-        "arguments to a tool that takes one, a permanent failure of that call alone.",
-        "request": ToolBatch(
+    track_ok = fixtures["10-observable-track-ok.json"]
+    bad = ObserveCall(kind="observe", observable="carrier.track", version="2", args=["TRK-3", "extra"])
+    fixtures["14-observable-batch.json"] = {
+        "kind": "observe_batch",
+        "description": "POST /observe: two calls run concurrently and answered in order. The second passes two "
+        "arguments to an observable that takes one, a permanent failure of that call alone.",
+        "request": ObserveBatch(
             protocol=1,
             deadline_ms=48000,
             requests=[
                 track_ok["request"],
-                ToolRequest(
+                ObserveRequest(
                     protocol=1,
                     workflow=WF,
-                    tool="carrier.track",
+                    observable="carrier.track",
                     version="2",
                     args=bad.args,
                     fingerprint=call_fingerprint(WF, CASE, bad),
@@ -496,7 +498,7 @@ def build() -> dict[str, dict]:
                 BatchItem(response=_jsonable(track_ok["response"])),
                 BatchItem(
                     response=_jsonable(
-                        ToolFailure.model_validate(
+                        ObserveFailure.model_validate(
                             {
                                 "status": "error",
                                 "class": "permanent",

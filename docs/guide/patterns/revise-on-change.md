@@ -53,7 +53,7 @@ wf = Workflow("refund_ticket", cases=refund_requests)
 async def choose(ctx: Ctx, t: RefundRequest) -> Choice:
     order = ctx.rows(orders)[t.order_id]
     paid = ctx.rows(payments, fields=("refunded_cents",))[t.order_id]
-    remedy = await ctx.tool(decide, remedy_prompt(t, order, paid))
+    remedy = await ctx.observe(decide, remedy_prompt(t, order, paid))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents - paid.refunded_cents:
         return Choice(kind="reply_only")
     if remedy.amount_cents > ctx.rows(policy)["default"].auto_limit_cents:
@@ -91,7 +91,7 @@ async def handle(ctx: Ctx, t: RefundRequest) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
-    tools=[decide],
+    observables=[decide],
     views=[refund_requests, orders, payments, policy],
     code_version="refunds-1",
 )

@@ -6,7 +6,7 @@ Most pages use one example: a support workflow that handles a ticket about an or
 
 ## Reading order
 
-Read [How it works](how-it-works.md) and the three pages after it in order. They give you the model. [Compared with durable workflows](compared.md) places it among other tools. The rest you can read when you need them.
+Read [How it works](how-it-works.md) and the three pages after it in order. They give you the model. [Compared with durable workflows](compared.md) places it among other observables. The rest you can read when you need them.
 
 | Page | What it covers |
 |---|---|

@@ -1,4 +1,4 @@
-"""The runtime batches `/invoke` and `/tool` requests and runs unrelated work concurrently, through the real
+"""The runtime batches `/invoke` and `/observe` requests and runs unrelated work concurrently, through the real
 engine. Batching changes how many requests carry the work, never what is recorded."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from datetime import timedelta
 
 import pytest
 
-from mz_agents.sdk import Ctx, Retry, Workflow, tool
+from mz_agents.sdk import Ctx, Retry, Workflow, observable
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -20,7 +20,7 @@ WAIT = timedelta(seconds=120)
 CASES = 40
 
 
-@tool("batch.work", version="1", retry=Retry(max_attempts=3, backoff=timedelta(seconds=1)))
+@observable("batch.work", version="1", retry=Retry(max_attempts=3, backoff=timedelta(seconds=1)))
 async def work(n: int) -> int:
     return n
 
@@ -30,11 +30,11 @@ fan = Workflow("batch_fan")
 
 @fan.run
 async def run_fan(ctx: Ctx, inp: dict) -> int:
-    return ctx.end(await ctx.tool(work, inp["n"]) * 2)
+    return ctx.end(await ctx.observe(work, inp["n"]) * 2)
 
 
 class Peak:
-    """A scripted tool body that sleeps, counting how many run at once."""
+    """A scripted observable body that sleeps, counting how many run at once."""
 
     def __init__(self, seconds: float) -> None:
         self.seconds = seconds
@@ -56,7 +56,7 @@ class Peak:
 
 @contextmanager
 def simulation(**kw: object) -> Iterator[Simulation]:
-    with Simulation(fan, tools=[work], time_scale=60, eager_calls=0, **kw) as sim:
+    with Simulation(fan, observables=[work], time_scale=60, eager_calls=0, **kw) as sim:
         yield sim
 
 
@@ -72,15 +72,15 @@ def run_all(sim: Simulation, prefix: str) -> dict[str, int]:
     return {case: sim.client.case(fan, case).result(WAIT).output for case in cases}
 
 
-def test_batches_form_and_tools_run_concurrently() -> None:
+def test_batches_form_and_observables_run_concurrently() -> None:
     peak = Peak(1.0)
     with simulation() as sim:
-        sim.tool(work).returns(peak)
+        sim.observable(work).returns(peak)
         outputs = run_all(sim, "c")
         assert outputs == {f"c{i}": 2 * i for i in range(CASES)}
-        tools = sim.batches("/tool")
-        assert sum(tools) == len(sim.tool(work).calls()) == CASES  # Each call asked once.
-        assert len(tools) < CASES / 2, tools
+        observables = sim.batches("/observe")
+        assert sum(observables) == len(sim.observable(work).calls()) == CASES  # Each call asked once.
+        assert len(observables) < CASES / 2, observables
         assert peak.peak > 16, peak.peak
         invokes = sim.batches("/invoke")
         assert len(invokes) < sum(invokes), invokes
@@ -94,20 +94,20 @@ def test_batching_records_what_single_requests_record() -> None:
         )
 
     with simulation() as batched:
-        batched.tool(work).returns(lambda n: n)
+        batched.observable(work).returns(lambda n: n)
         out = run_all(batched, "c")
         recorded = ledger(batched)
-    with simulation(invoke_batch=1, tool_batch=1) as single:
-        single.tool(work).returns(lambda n: n)
+    with simulation(invoke_batch=1, observe_batch=1) as single:
+        single.observable(work).returns(lambda n: n)
         assert run_all(single, "c") == out
-        assert set(single.batches("/tool")) == {1} and set(single.batches("/invoke")) == {1}
+        assert set(single.batches("/observe")) == {1} and set(single.batches("/invoke")) == {1}
         assert ledger(single) == recorded
 
 
 def test_a_lost_batch_is_retried_and_every_case_finishes() -> None:
     """Every item of a lost batch fails one attempt, and its retry, sent alone, answers it."""
-    with simulation(tool_batch=8) as sim:
-        sim.tool(work).returns(Peak(0.1))
-        sim.fail_requests("/tool", status=503, times=2)
+    with simulation(observe_batch=8) as sim:
+        sim.observable(work).returns(Peak(0.1))
+        sim.fail_requests("/observe", status=503, times=2)
         assert run_all(sim, "lost") == {f"lost{i}": 2 * i for i in range(CASES)}
-        assert len(sim.tool(work).calls()) == CASES  # The lost batches never reached the bodies.
+        assert len(sim.observable(work).calls()) == CASES  # The lost batches never reached the bodies.

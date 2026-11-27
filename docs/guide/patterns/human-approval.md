@@ -53,7 +53,7 @@ def approved_amount(d: Decision, proposal: Proposal, total_cents: int) -> int | 
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order = ctx.rows(orders)[t.order_id]
-    remedy = await ctx.tool(
+    remedy = await ctx.observe(
         decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
@@ -94,13 +94,13 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
-    tools=[decide],
+    observables=[decide],
     views=[tickets, orders, payments, policy],
     code_version="refunds-1",
 )
 ```
 
-A reviewers' tool lists and answers requests through `Client`:
+A reviewers' observable lists and answers requests through `Client`:
 
 ```python
 from mz_agents.client import Client
@@ -140,11 +140,11 @@ Some effects should be in force at once and become permanent only when a person 
 @reviewer.run
 async def review(ctx: Ctx, a: Account) -> str:
     ref = AccountRef(account=ctx.key)
-    ruling = ctx.rows(rulings).get(ctx.key)              # Written by the analysts' tool.
+    ruling = ctx.rows(rulings).get(ctx.key)              # Written by the analysts' observable.
     if ruling is not None and ruling.fraud:
         await ctx.commit(flag, ref)                      # The maintained flag, committed without a second send.
         return ctx.end("confirmed")
-    if await ctx.tool(score, a.activity) == "high":
+    if await ctx.observe(score, a.activity) == "high":
         ctx.maintain(flag, ref)                          # Undone if the score drops or the account leaves the view.
         return "high"
     return "low"
@@ -174,7 +174,7 @@ async def review(ctx: Ctx, a: Account) -> str:
 - **Choose material fields deliberately.** Material fields are what the answer is about. Leave the explanatory text out of `material`, or a reworded prompt discards the reviewer's answer.
 - **A timeout is an outcome, not an error.** `ctx.approval` never raises for a timeout. It returns `outcome == "timed_out"`, and the body decides what silence means.
 - **One request per case.** Two tickets about the same refund ask two separate approvals. If one answer must cover several cases, ask in a [shared child](shared-work.md) keyed by what the answer is about.
-- **Map requests back to cases.** A request raised inside a step is listed with its case and the step's scope. A reviewers' tool shows the ticket from `request.show`, so put what a reviewer needs there.
+- **Map requests back to cases.** A request raised inside a step is listed with its case and the step's scope. A reviewers' observable shows the ticket from `request.show`, so put what a reviewer needs there.
 
 ## See also
 

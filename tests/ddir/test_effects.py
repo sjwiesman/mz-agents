@@ -43,12 +43,12 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
         request.getfixturevalue("mz")
         from mz_agents.testing import Simulation as make
     with make(
-        wf, reships, actions=[*ACTIONS.values(), reship], tools=[lookup], views=[health_view, noise, ledger_view]
+        wf, reships, actions=[*ACTIONS.values(), reship], observables=[lookup], views=[health_view, noise, ledger_view]
     ) as s:
         for a in (idem, once_action, window):
             s.action(a).runs(scripted)
         s.action(reship).runs(lambda args, key: "TRK-1")
-        s.tool(lookup).returns(lambda key: f"answer for {key}")
+        s.observable(lookup).returns(lambda key: f"answer for {key}")
         yield s
 
 
@@ -115,12 +115,12 @@ def test_result_survives_lost_act_response(sim: Any) -> None:
     assert len([a for a in sim.action(reship).calls() if a.order_id == "c2"]) == 2
 
 
-def test_tool_transport_faults_are_retried(sim: Any) -> None:
-    sim.fail_requests("/tool", status=503)
+def test_observable_transport_faults_are_retried(sim: Any) -> None:
+    sim.fail_requests("/observe", status=503)
     sim.fail_requests("/invoke", status=503)
-    start(sim, "tool-503", "tool")
+    start(sim, "observable-503", "observable")
     sim.settle()
-    assert output(sim, "tool-503") == "answer for tool-503"
+    assert output(sim, "observable-503") == "answer for observable-503"
 
 
 def test_rate_and_value_budgets(sim: Any) -> None:

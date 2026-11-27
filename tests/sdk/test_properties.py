@@ -35,7 +35,7 @@ from mz_agents.sdk import (
     Idempotent,
     Workflow,
     action,
-    tool,
+    observable,
     view,
 )
 from mz_agents.sdk.errors import UsageError
@@ -67,16 +67,16 @@ class Kind(BaseModel):
 async def do(args: Args, idempotency_key: str) -> None: ...
 
 
-@tool("t.look", version="1")
+@observable("t.look", version="1")
 async def look(q: str) -> int:
     return len(q)
 
 
-@tool("t.classify", version="1")
+@observable("t.classify", version="1")
 async def classify(prompt: str) -> Kind: ...
 
 
-@tool("t.say", version="1")
+@observable("t.say", version="1")
 async def say(prompt: str) -> Any: ...
 
 
@@ -99,11 +99,11 @@ async def run(ctx: Ctx, inp: dict) -> list:
             row = ctx.rows(THINGS, fields=op["fields"]).get(op["id"])
             out.append(None if row is None else {f: getattr(row, f) for f in op["fields"]})
         elif k == "ask":
-            out.append(to_json(await ctx.tool(classify if op["typed"] else say, op["prompt"])))
-        elif k == "tool":
-            out.append(await ctx.tool(look, op["arg"]))
+            out.append(to_json(await ctx.observe(classify if op["typed"] else say, op["prompt"])))
+        elif k == "observable":
+            out.append(await ctx.observe(look, op["arg"]))
         elif k == "all":
-            out.append([to_json(x) for x in await ctx.all(*(ctx.tool(say, p) for p in op["prompts"]))])
+            out.append([to_json(x) for x in await ctx.all(*(ctx.observe(say, p) for p in op["prompts"]))])
         elif k == "act":
             handle = ctx.commit(
                 do, {"id": op["id"], "n": op["n"]}, timeout=timedelta(minutes=5) if op["timeout"] else None
@@ -136,7 +136,7 @@ async def run(ctx: Ctx, inp: dict) -> list:
     return out
 
 
-ENDPOINT = Endpoint([wf, kid], actions=[do], tools=[look, classify, say], views=[THINGS], code_version="prop")
+ENDPOINT = Endpoint([wf, kid], actions=[do], observables=[look, classify, say], views=[THINGS], code_version="prop")
 MANIFEST = ENDPOINT.manifest()
 
 # --- strategies ------------------------------------------------------------------
@@ -146,7 +146,7 @@ small = st.integers(0, 3)
 ops = st.one_of(
     st.fixed_dictionaries({"op": st.just("read"), "id": names, "fields": st.sampled_from([["a"], ["b"], ["a", "b"]])}),
     st.fixed_dictionaries({"op": st.just("ask"), "prompt": names, "typed": st.booleans()}),
-    st.fixed_dictionaries({"op": st.just("tool"), "arg": names}),
+    st.fixed_dictionaries({"op": st.just("observable"), "arg": names}),
     st.fixed_dictionaries({"op": st.just("all"), "prompts": st.lists(names, min_size=1, max_size=3)}),
     st.fixed_dictionaries(
         {"op": st.just("act"), "id": names, "n": small, "wait": st.booleans(), "timeout": st.booleans()}
@@ -359,4 +359,4 @@ def test_to_json_rejects_sets_at_any_depth(s: Any, wrappers: list) -> None:
         value = wrap(value)
     with pytest.raises(UsageError, match="sets are not allowed"):
         to_json(value)
-    to_json(value, allow_sets=True)  # tool and action results may hold sets
+    to_json(value, allow_sets=True)  # observable and action results may hold sets

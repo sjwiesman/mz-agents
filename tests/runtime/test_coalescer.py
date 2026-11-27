@@ -1,4 +1,4 @@
-"""EndpointClient coalesces `/tool` and `/invoke` requests into batches, against a mock endpoint."""
+"""EndpointClient coalesces `/observe` and `/invoke` requests into batches, against a mock endpoint."""
 
 from __future__ import annotations
 
@@ -9,15 +9,15 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from mz_agents.protocol import Ok, ToolRequest
+from mz_agents.protocol import ObserveRequest, Ok
 from mz_agents.runtime.endpoints import EndpointClient, EndpointError, ItemFailed
 
 
-def request(n: int, fingerprint: int | None = None) -> ToolRequest:
-    return ToolRequest(
+def request(n: int, fingerprint: int | None = None) -> ObserveRequest:
+    return ObserveRequest(
         protocol=1,
         workflow="w",
-        tool="t",
+        observable="t",
         version="1",
         args=[n],
         fingerprint=f"{n if fingerprint is None else fingerprint:032x}",
@@ -30,7 +30,7 @@ def echo(item: dict) -> dict:
 
 
 class Endpoint:
-    """A mock `/tool` route. Records every batch it receives. `answer` maps a batch's requests to its
+    """A mock `/observe` route. Records every batch it receives. `answer` maps a batch's requests to its
     httpx response; by default each item is echoed. While `hold` is clear, requests wait for it."""
 
     def __init__(self, answer: Callable[[list[dict]], httpx.Response] | None = None) -> None:
@@ -66,7 +66,7 @@ def test_concurrent_requests_share_batches() -> None:
     async def scenario() -> list:
         client = ep.client(max_in_flight=1)
         ep.hold.clear()
-        tasks = [asyncio.create_task(client.tool(request(i))) for i in range(20)]
+        tasks = [asyncio.create_task(client.observe(request(i))) for i in range(20)]
         await asyncio.sleep(0.05)
         ep.hold.set()
         out = await asyncio.gather(*tasks)
@@ -83,9 +83,9 @@ def test_a_batch_carries_at_most_the_route_maximum() -> None:
     ep = Endpoint()
 
     async def scenario() -> None:
-        client = ep.client(max_in_flight=1, tool_batch=3)
+        client = ep.client(max_in_flight=1, observe_batch=3)
         ep.hold.clear()
-        tasks = [asyncio.create_task(client.tool(request(i))) for i in range(10)]
+        tasks = [asyncio.create_task(client.observe(request(i))) for i in range(10)]
         await asyncio.sleep(0.05)
         ep.hold.set()
         await asyncio.gather(*tasks)
@@ -113,7 +113,7 @@ def test_an_item_error_fails_only_its_item() -> None:
     async def scenario() -> list:
         client = ep.client(max_in_flight=1)
         ep.hold.clear()
-        tasks = [asyncio.create_task(client.tool(request(i))) for i in range(4)]
+        tasks = [asyncio.create_task(client.observe(request(i))) for i in range(4)]
         await asyncio.sleep(0.05)
         ep.hold.set()
         out = await asyncio.gather(*tasks, return_exceptions=True)
@@ -132,7 +132,7 @@ def test_a_deadline_item_is_a_timeout() -> None:
     async def scenario() -> None:
         client = ep.client()
         with pytest.raises(httpx.ReadTimeout):
-            await client.tool(request(0))
+            await client.observe(request(0))
         await client.close()
 
     run(scenario)
@@ -152,13 +152,13 @@ def test_a_lost_batch_fails_every_item_and_their_retries_go_alone() -> None:
     async def scenario() -> tuple[list, list]:
         client = ep.client(max_in_flight=1)
         ep.hold.clear()
-        tasks = [asyncio.create_task(client.tool(request(i))) for i in range(4)]
+        tasks = [asyncio.create_task(client.observe(request(i))) for i in range(4)]
         await asyncio.sleep(0.05)
         ep.hold.set()
         first = await asyncio.gather(*tasks, return_exceptions=True)
         ep.batches.clear()
         ep.hold.clear()
-        tasks = [asyncio.create_task(client.tool(request(i))) for i in range(4)]
+        tasks = [asyncio.create_task(client.observe(request(i))) for i in range(4)]
         await asyncio.sleep(0.05)
         ep.hold.set()
         second = await asyncio.gather(*tasks)
@@ -183,7 +183,7 @@ def test_too_large_splits_the_batch() -> None:
     async def scenario() -> list:
         client = ep.client(max_in_flight=1)
         ep.hold.clear()
-        tasks = [asyncio.create_task(client.tool(request(i))) for i in range(6)]
+        tasks = [asyncio.create_task(client.observe(request(i))) for i in range(6)]
         await asyncio.sleep(0.05)
         ep.hold.set()
         out = await asyncio.gather(*tasks)
@@ -201,7 +201,7 @@ def test_a_batch_never_carries_one_identity_twice() -> None:
     async def scenario() -> list:
         client = ep.client(max_in_flight=1)
         ep.hold.clear()
-        tasks = [asyncio.create_task(client.tool(request(i, fingerprint=0))) for i in range(3)]
+        tasks = [asyncio.create_task(client.observe(request(i, fingerprint=0))) for i in range(3)]
         await asyncio.sleep(0.05)
         ep.hold.set()
         out = await asyncio.gather(*tasks)
@@ -220,10 +220,10 @@ def test_a_cancelled_request_is_not_sent() -> None:
     async def scenario() -> None:
         client = ep.client(max_in_flight=1)
         ep.hold.clear()
-        first = asyncio.create_task(client.tool(request(0)))
+        first = asyncio.create_task(client.observe(request(0)))
         await asyncio.sleep(0.02)
-        gone = asyncio.create_task(client.tool(request(1)))
-        kept = asyncio.create_task(client.tool(request(2)))
+        gone = asyncio.create_task(client.observe(request(1)))
+        kept = asyncio.create_task(client.observe(request(2)))
         await asyncio.sleep(0.02)
         gone.cancel()
         ep.hold.set()

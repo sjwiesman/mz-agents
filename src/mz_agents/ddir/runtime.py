@@ -1,7 +1,7 @@
 """The runtime on the ddir engine: the same loops as the Materialize runtime, over the engine's mirrors.
 
     due          -> Invoker  (run a case's body)
-    open_calls   -> Caller   (answer a tool call)
+    open_calls   -> Caller   (answer an observation)
     admitted     -> Effects  (execute an effect the program admitted)
     refused      -> Effects  (record an effect the program refused for a budget as failed)
     seals        -> Seals    (log each seal the program granted)
@@ -49,7 +49,7 @@ from mz_agents.protocol import (
     wire,
 )
 from mz_agents.protocol.keys import events_since_source
-from mz_agents.protocol.models import BUDGET_EXCEEDED, Idempotent, ToolCallRequest
+from mz_agents.protocol.models import BUDGET_EXCEEDED, Idempotent, ObserveCall
 from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.invoker import ProtocolViolation, _call_request, input_keys
@@ -252,7 +252,7 @@ class Invoker:
 
 
 class DdirCaller(Caller):
-    """Answers open tool calls and records their results in the engine."""
+    """Answers open observations and records their results in the engine."""
 
     def __init__(self, engine: Engine, store: Store, registry: Registry, *, error_retry: timedelta) -> None:
         super().__init__(None, registry, error_retry=error_retry)  # type: ignore[arg-type]
@@ -264,7 +264,7 @@ class DdirCaller(Caller):
         request = dict(self.store.requests[fingerprint].request)
         for f in ("case", "scope"):
             request.pop(f, None)
-        result, error, expires = await self._tool(workflow, fingerprint, ToolCallRequest.model_validate(request))
+        result, error, expires = await self._observe(workflow, fingerprint, ObserveCall.model_validate(request))
         if error is not None:
             expires = self.error_retry_ms
         await self.engine.write(self.store.record_result(fingerprint, result, error, expires))

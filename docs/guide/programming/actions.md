@@ -13,7 +13,7 @@ An **action** is the declaration of a kind of write. An **effect** is one declar
 
 The example below is a refund. Two parameters it does not use are worth knowing first:
 
-- `detail=("reason",)` names args fields the effect carries that are no part of what it is: a reason, a note, the wording of a message. Two declarations that differ only in detail fields are one effect, and the value it was sent with stands. Use it for any free text, above all text a model writes. A key field cannot be detail, nor a budget's `per` field. Adding or removing a detail field changes the ID of every effect of the action, so the engine undoes and redoes the ones live cases maintain: roll it out like any change of code version. See [Giving a model tools](agents.md#a-model-that-words-things-differently).
+- `detail=("reason",)` names args fields the effect carries that are no part of what it is: a reason, a note, the wording of a message. Two declarations that differ only in detail fields are one effect, and the value it was sent with stands. Use it for any free text, above all text a model writes. A key field cannot be detail, nor a budget's `per` field. Adding or removing a detail field changes the ID of every effect of the action, so the engine undoes and redoes the ones live cases maintain: roll it out like any change of code version. See [Giving a model observables](agents.md#a-model-that-words-things-differently).
 - `description=` says what the effect does, for a model that is offered the action.
 
 
@@ -290,4 +290,4 @@ Calling an action runs its body directly, so a unit test can exercise it without
 - [Choosing maintain or commit](maintain-or-commit.md)
 - [Effects](../concepts/effects.md)
 - [Handling effect outcomes](effect-outcomes.md)
-- [Reference: `@action`](../reference/declarations.md#action-decorator), [`Idempotent`](../reference/declarations.md#idempotent), [`Retry`](../reference/declarations.md#retry), [errors an action raises](../reference/errors.md#errors-an-action-or-tool-body-raises)
+- [Reference: `@action`](../reference/declarations.md#action-decorator), [`Idempotent`](../reference/declarations.md#idempotent), [`Retry`](../reference/declarations.md#retry), [errors an action raises](../reference/errors.md#errors-an-action-or-observable-body-raises)

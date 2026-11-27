@@ -15,8 +15,8 @@ import time
 from examples.agent_oncall import app
 from examples.harness import Demo, main, running_demo
 
-# The story races a 5s timeout and a 15s refresh against tool bodies. Ten times faster, half a
-# second is not enough for a tool body to start on a busy machine, so the tests run it at twice.
+# The story races a 5s timeout and a 15s refresh against observable bodies. Ten times faster, half a
+# second is not enough for an observable body to start on a busy machine, so the tests run it at twice.
 TEST_TIME_SCALE = 2
 
 WAIT = 120  # Seconds. Generous: a shared, busy Materialize can take a while to run a case or admit effects.
@@ -79,7 +79,7 @@ async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.
         finally:
             assert app.VENDOR is not None
             app.VENDOR.set()  # Let a hanging status page return, so the runtime stops cleanly.
-        demo.say(f"\nmodel turns paid for: {len(app.PROMPTS)}; tool bodies run: {dict(app.RAN)}")
+        demo.say(f"\nmodel turns paid for: {len(app.PROMPTS)}; observable bodies run: {dict(app.RAN)}")
         demo.say(f"paging calls, in order: {app.LOG}")
 
 
@@ -175,7 +175,7 @@ async def recovered(demo: Demo) -> None:
     assert app.LOG[-1] == "resolve A-1" and len(app.LOG) == 3, app.LOG
     assert demo.client.describe("oncall_triage", "A-1").status == "live"
     demo.say(f"   asked again, the model no longer pages: {a['summary']!r}")
-    demo.say("   the engine resolved the page. No row changed: a refreshed tool answer alone took it back")
+    demo.say("   the engine resolved the page. No row changed: a refreshed observation alone took it back")
 
 
 async def flaky(demo: Demo) -> None:

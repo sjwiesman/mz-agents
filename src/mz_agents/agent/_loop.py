@@ -1,4 +1,4 @@
-"""`model_tool` and `run_agent`: a model as a recorded tool, and a loop over a toolbox."""
+"""`model` and `run_agent`: a model as a recorded observable, and a loop over a toolbox."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from mz_agents.agent._entries import _UNSET, _errors
 from mz_agents.agent._policy import withdraw
 from mz_agents.agent._toolbox import Toolbox, as_text, tool_result
 from mz_agents.sdk._pending import EffectHandle
-from mz_agents.sdk.declarations import Retry, Tool, tool
+from mz_agents.sdk.declarations import Observable, Retry, observable
 from mz_agents.sdk.errors import NoDecision, PermanentError, UsageError
 from mz_agents.sdk.jsonable import json_schema, to_json
 
@@ -44,7 +44,7 @@ class AgentResult(Generic[T]):
     effects    the handles of the effects declared, in the order the model asked for them. To act
                on their outcomes, read `confirmed` on them and return: do not await them, or
                an effect that replaces another is never sent.
-    usage      token counts summed over the turns, as the model tool reported them.
+    usage      token counts summed over the turns, as the model observable reported them.
     turns      how many model turns the loop took.
     completed  False when the loop reached `max_turns`.
     """
@@ -57,17 +57,17 @@ class AgentResult(Generic[T]):
     completed: bool = True
 
 
-def model_tool(
+def model(
     name: str,
     ask: Callable[[dict[str, Any]], Any],
     *,
     version: str,
     retry: Retry | None = None,
-) -> Tool[[dict[str, Any]], dict[str, Any]]:
-    """A `@tool` that asks a model for one turn. Register it with `Endpoint(tools=...)` and pass it
+) -> Observable[[dict[str, Any]], dict[str, Any]]:
+    """An `@observable` that asks a model for one turn. Register it with `Endpoint(observables=...)` and pass it
     to `run_agent`. Its body runs in the endpoint only for a request the case has not recorded.
 
-        clerk = model_tool("llm.clerk", anthropic("claude-opus-5-5"), version="1")
+        clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
     `ask` is `(request) -> answer`, sync or async. The request is `{"instructions", "messages",
     "tools", "output"}`: the messages hold `text`, `tool_use` and `tool_result` blocks, `tools` the
@@ -81,7 +81,7 @@ def model_tool(
     returns, has it appended to the version.
 
     An answer cut off at `max_tokens`, or a refusal, is an error answer: `run_agent` raises
-    ToolError. `retry` defaults to three attempts. An error answer is asked again after five
+    ObservableError. `retry` defaults to three attempts. An error answer is asked again after five
     minutes while a live case still reads it."""
     digest = getattr(ask, "digest", None)
 
@@ -99,7 +99,7 @@ def model_tool(
             raise PermanentError("the model's answer was cut off at max_tokens")
         return {"content": content, "stop_reason": stop, "usage": dict(answer.get("usage") or {})}
 
-    return tool(
+    return observable(
         name,
         version=version if digest is None else f"{version}+{digest}",
         retry=Retry(max_attempts=3) if retry is None else retry,
@@ -143,7 +143,7 @@ def _final_spec(output: Any) -> tuple[dict[str, Any], bool]:
 
 async def run_agent(
     ctx: Ctx,
-    model: Tool[[dict[str, Any]], dict[str, Any]],
+    model: Observable[[dict[str, Any]], dict[str, Any]],
     input: Any,
     *,
     tools: Toolbox | Sequence[Any],
@@ -163,12 +163,12 @@ async def run_agent(
         ])
         return result.output
 
-    model         a `model_tool`. Every turn is a recorded call of it, so a later run of the body
+    model         a `model`. Every turn is a recorded call of it, so a later run of the body
                   replays the loop from recorded answers and asks the model only from the first
                   turn whose request changed.
     input         what the model is asked: text, a JSON-able value, or the messages of an earlier
                   result to continue. Keep it to what the decision depends on.
-    tools         entries, or a Toolbox: `Read`, `Call` or a bare `@tool`, `Maintain`, `Commit`,
+    tools         entries, or a Toolbox: `Read`, `Observe` or a bare `@observable`, `Maintain`, `Commit`,
                   or a function over `ctx`.
     instructions  the system prompt.
     output        the type of the answer. The model finishes by calling `final_result` with it.
@@ -180,9 +180,9 @@ async def run_agent(
                   entries' `retract=` guards. Without it the loop raises AgentTurnLimitError,
                   a NoDecision: left uncaught, what the case last decided stands.
 
-    Reads and `@tool` calls happen as the model makes them. `Maintain` and `Commit` calls are
+    Reads and `@observable` calls happen as the model makes them. `Maintain` and `Commit` calls are
     recorded and declared when the loop ends, so nothing is sent while the model is deciding.
-    Raises ToolError when the model tool's answer is an error, and UsageError when a `Maintain`
+    Raises ObservableError when the model observable's answer is an error, and UsageError when a `Maintain`
     entry's effect is declared inside a step."""
     kit = tools if isinstance(tools, Toolbox) else Toolbox(tools)
     specs = kit.specs()
@@ -208,7 +208,7 @@ async def run_agent(
             "tools": specs,
             "output": None if final is None else FINAL,
         }
-        answer = await ctx.tool(model, request)
+        answer = await ctx.observe(model, request)
         content = _safe(answer.get("content") or [])
         for k, v in (answer.get("usage") or {}).items():
             if isinstance(v, int) and not isinstance(v, bool):

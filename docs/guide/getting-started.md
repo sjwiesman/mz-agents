@@ -39,7 +39,7 @@ my-support/
   pyproject.toml
   support/
     __init__.py
-    app.py        # views, actions, tools and workflows, and ENDPOINT
+    app.py        # views, actions, observables and workflows, and ENDPOINT
   tests/
     test_app.py
 ```
@@ -68,7 +68,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents import Ctx, Endpoint, NotIdempotent, Workflow, action, tool, view
+from mz_agents import Ctx, Endpoint, NotIdempotent, Workflow, action, observable, view
 
 
 class Ticket(BaseModel):
@@ -97,7 +97,7 @@ async def send_ack(args: Ack, idempotency_key: str) -> None:
     print(f"to {args.customer_id}: {args.body}")  # Stands in for a mail client.
 
 
-@tool("llm.classify", version="fake-1")
+@observable("llm.classify", version="fake-1")
 async def classify(prompt: str) -> Category:
     """Stands in for a model, deterministically."""
     text = prompt.lower()
@@ -114,7 +114,7 @@ def classify_prompt(ticket: Ticket) -> str:
 
 @wf.run
 async def acknowledge(ctx: Ctx, ticket: Ticket) -> str:
-    category = await ctx.tool(classify, classify_prompt(ticket))
+    category = await ctx.observe(classify, classify_prompt(ticket))
     await ctx.commit(
         send_ack,
         Ack(case_id=ctx.key, customer_id=ticket.customer_id, body=f"We got your message about a {category.kind} order."),
@@ -122,7 +122,7 @@ async def acknowledge(ctx: Ctx, ticket: Ticket) -> str:
     return ctx.end(category.kind)
 
 
-ENDPOINT = Endpoint([wf], actions=[send_ack], tools=[classify], views=[tickets], code_version="v1")
+ENDPOINT = Endpoint([wf], actions=[send_ack], observables=[classify], views=[tickets], code_version="v1")
 ```
 
 What each part does:
@@ -130,7 +130,7 @@ What each part does:
 - `view(...)` binds `support.open_tickets` for reads by `case_id`, with `Ticket` as the row type. Only the model's fields are read.
 - `Workflow("acknowledge", cases=tickets)` makes every row of the view a *case*: one instance of the workflow, which lasts while the row is in the view. The row is the case's input, and `ctx.key` is its row key.
 - `@wf.run` marks the *body*, an ordinary async function. Each *run* executes it from the first line. The engine runs it again whenever something it read changes.
-- `@tool(...)` declares an external read, here a stand-in for a model. `ctx.tool(...)` calls it and returns the answer validated into `Category`, the tool's return type. The answer is recorded, so a later run of the case gets the same answer without a second call.
+- `@observable(...)` declares an external read, here a stand-in for a model. `ctx.observe(...)` calls it and returns the answer validated into `Category`, the observable's return type. The answer is recorded, so a later run of the case gets the same answer without a second call.
 - `@action(...)` declares a side effect. `ctx.commit(...)` *declares* an effect of it that happens one time: once sent, it is a fact. The engine sends it through a *gate*, after it has stayed declared for its settle window of 5 seconds. `key=("case_id",)` says which business object the effect acts on, so one ticket gets one acknowledgement however many times the body runs. [Effects](concepts/effects.md) explains each parameter.
 - `return ctx.end(category.kind)` ends the case, with `category.kind` as its result. A body that returns a plain value keeps its case live: the value is the case's current outcome, and the body runs again when something it read changes.
 - `Endpoint(...)` lists everything the engine needs to know, and `code_version` names this version of the code.
@@ -151,7 +151,7 @@ uv run mz-agents dev support.app:ENDPOINT
 serving ['acknowledge'] at http://127.0.0.1:53817, engine in schema agents of postgresql://...
 ```
 
-The runtime calls `classify` on your endpoint the first time a case asks, and records the answer. To ask a real model, replace the tool's body with a call to it, for example through the Anthropic Python SDK, and bump `version` so answers recorded by the stand-in are not reused. [Tools](programming/tools.md#call-a-model) shows how.
+The runtime calls `classify` on your endpoint the first time a case asks, and records the answer. To ask a real model, replace the observable's body with a call to it, for example through the Anthropic Python SDK, and bump `version` so answers recorded by the stand-in are not reused. [Observables](programming/observables.md#call-a-model) shows how.
 
 ## Open a ticket and watch the case
 
@@ -224,13 +224,13 @@ def test_returns_the_category() -> None:
 
 `run.finished` is true when the run returned `ctx.end(value)`, and `run.output` is then `value`.
 
-`answers` maps what the body waits on to its answer. A tool answers every call of that tool. An action answers an awaited effect of that action with the action's result.
+`answers` maps what the body waits on to its answer. An observable answers every call of that observable. An action answers an awaited effect of that action with the action's result.
 
 ```
 uv run pytest
 ```
 
-`mz_agents.testing` has two more tools. `check_stable` checks that an effect, once it happens, does not change what the body declares. `Simulation` runs the real engine and runtime against a scratch database on a compressed clock, for tests of timing and interleavings. The [tutorial](tutorial.md#stage-7-test-the-chargeback-interleaving) writes a `Simulation` test, and [Programming](programming/index.md) covers all three.
+`mz_agents.testing` has two more observables. `check_stable` checks that an effect, once it happens, does not change what the body declares. `Simulation` runs the real engine and runtime against a scratch database on a compressed clock, for tests of timing and interleavings. The [tutorial](tutorial.md#stage-7-test-the-chargeback-interleaving) writes a `Simulation` test, and [Programming](programming/index.md) covers all three.
 
 ## Next
 

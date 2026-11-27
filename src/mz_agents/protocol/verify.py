@@ -22,7 +22,7 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
     """Checks `response` against the `request` it answers and the endpoint's `manifest`.
 
     Recomputes every call fingerprint, approval fingerprint, effect key and effect ID, and checks that the
-    workflow declares each tool, action and child it uses.
+    workflow declares each observable, action and child it uses.
     Returns every problem found as a message. An empty list means the response may be recorded."""
     problems: list[str] = []
     wf = manifest.workflow(request.workflow)
@@ -43,14 +43,14 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         if not snap.knows(r.key):
             problems.append(f"read {r.key} is not in the snapshot")
 
-    # Tool answers are shared by every stay of a row: calls are scoped to the row key.
+    # Observable answers are shared by every stay of a row: calls are scoped to the row key.
     row_case = split_stay(request.case_id)[0] if wf.cases is not None else request.case_id
     for c in response.calls:
-        if c.request.tool not in wf.uses.tools:
-            problems.append(f"call {c.fingerprint}: workflow does not use tool {c.request.tool!r}")
-        tool = manifest.tool(c.request.tool)
-        if tool is not None and tool.version != c.request.version:
-            problems.append(f"call {c.fingerprint}: tool version {c.request.version!r} != {tool.version!r}")
+        if c.request.observable not in wf.uses.observables:
+            problems.append(f"call {c.fingerprint}: workflow does not use observable {c.request.observable!r}")
+        observable = manifest.observable(c.request.observable)
+        if observable is not None and observable.version != c.request.version:
+            problems.append(f"call {c.fingerprint}: observable version {c.request.version!r} != {observable.version!r}")
         fp = call_fingerprint(request.workflow, row_case, c.request, c.scope)
         if fp != c.fingerprint:
             problems.append(f"call fingerprint {c.fingerprint} != recomputed {fp}")

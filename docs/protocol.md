@@ -10,9 +10,9 @@ listed under [SQL changes this protocol implies](#sql-changes-this-protocol-impl
 - **The runtime** (`mz-agents run`) is the only process that connects to Materialize.
   It subscribes to the engine's views, decides when to invoke a workflow's body
   for a case, assembles what the body may read, records what it emitted, asks
-  endpoints for tool answers, and admits and executes effects. It is the HTTP **client**.
+  endpoints for observable answers, and admits and executes effects. It is the HTTP **client**.
 - **The SDK endpoint** (`mz-agents serve`, or `mz_agents.serve(...)` inside a user's
-  app) hosts workflow code, tool bodies and action bodies. It is the HTTP **server**.
+  app) hosts workflow code, observable bodies and action bodies. It is the HTTP **server**.
   It holds no state between requests and never connects to Materialize.
 
 One runtime can talk to many endpoints. Each endpoint serves exactly one
@@ -54,19 +54,19 @@ endpoints, and the runtime routes each case to the version it is assigned (§4.3
 | `GET` | `/manifest` | Declarations served by this endpoint | Yes |
 | `GET` | `/healthz` | Liveness | Yes |
 | `POST` | `/invoke` | Run one round of a workflow's body for each case in a batch | Yes (pure) |
-| `POST` | `/tool` | Run the tool bodies of a batch | Yes, by contract: tools must be safe to repeat |
+| `POST` | `/observe` | Run the observable bodies of a batch | Yes, by contract: observables must be safe to repeat |
 | `POST` | `/act` | Run an action body for an admitted effect | Only with the same idempotency key, subject to the action's idempotency class (§8.2) |
 
 ### Batches
 
-`/invoke` and `/tool` take a batch, and answer it in order:
+`/invoke` and `/observe` take a batch, and answer it in order:
 
 ```json
-POST /invoke | /tool
-{"protocol": 1, "deadline_ms": 48000, "requests": [<InvokeRequest | ToolRequest>, ...]}
+POST /invoke | /observe
+{"protocol": 1, "deadline_ms": 48000, "requests": [<InvokeRequest | ObserveRequest>, ...]}
 
 200
-{"protocol": 1, "results": [{"response": <InvokeResponse | ToolResponse>}
+{"protocol": 1, "results": [{"response": <InvokeResponse | ObserveResponse>}
                           | {"error": {"type": "...", "message": "..."}}, ...]}
 ```
 
@@ -75,7 +75,7 @@ POST /invoke | /tool
 - A batch carries at most 256 requests (`MAX_BATCH`). A larger one is refused
   whole with `413` and `{"error": {"type": "too_large"}}`, and the runtime
   splits it and sends the halves.
-- A batch never carries two invocations of one case, or two tool calls with one
+- A batch never carries two invocations of one case, or two observations with one
   fingerprint.
 - An item's `error.type` is `bad_request`, `not_found` or `code_version` where a
   lone request would get `400`, `404` or `409`; `internal` when the endpoint
@@ -84,11 +84,11 @@ POST /invoke | /tool
   is refused whole, with the status codes below.
 - `deadline_ms`, optional, is how long after the batch arrives the endpoint may
   keep answering it. Invocations run one after another, and one not started by
-  then is answered `deadline`. Tool calls run concurrently, and one still running
+  then is answered `deadline`. Observations run concurrently, and one still running
   by then is cancelled and answered `deadline`. The runtime sends 80% of its
   request timeout, so the answer arrives before the request times out.
 - The runtime sends a batch whenever fewer than four of a route are in flight,
-  with whatever is pending, oldest first: up to 16 invocations or 64 tool calls.
+  with whatever is pending, oldest first: up to 16 invocations or 64 observations.
   It never waits for a batch to fill, so a lone request goes out at once. Each
   invocation keeps its own read transaction and `read_at` (§5.3): a batch shares
   a request, not a snapshot.
@@ -98,14 +98,14 @@ POST /invoke | /tool
 - `200`: a protocol-valid response. That includes user-code failures, which are
   reported in the body (`status: "failed"`), not as HTTP errors, and the item
   errors of a batch.
-- `400`: malformed request. `404`: unknown workflow, tool or action.
+- `400`: malformed request. `404`: unknown workflow, observable or action.
   `409`: `code_version` mismatch. `413`: a batch over 256 requests. `401`, `426`
   as above. All 4xx bodies are
   `{"error": {"type": ..., "message": ...}}`. The runtime treats a 4xx as a
   configuration error. It records nothing, logs an error, and does not retry the
   work until the runtime restarts and reloads the manifests.
 - `5xx`, connection errors and timeouts: the runtime records nothing for an
-  invocation or tool call and retries with backoff. For `/act` see §8.2.
+  invocation or observation and retries with backoff. For `/act` see §8.2.
 
 ## 3. Values and encoding
 
@@ -142,7 +142,7 @@ That conversion never flows back: the endpoint does not return read values (§1)
 
 A key can be **absent** (no row in `current`), or **present** with a value that
 may be JSON `null`. These are different. A field holding SQL NULL is present with
-value `null`, and a tool result that has not arrived is absent. On the wire, a
+value `null`, and an observable result that has not arrived is absent. On the wire, a
 snapshot carries present keys in `values` and absent keys in `absent` (§5.1). A key
 in neither list is **unknown** to the endpoint, and reading it ends the round
 (§5.3).
@@ -160,7 +160,7 @@ Identity-bearing documents (§7) are hashed over their **canonical JSON**:
 RFC 8785 (JCS). Keys are sorted, there is no insignificant whitespace, and strings
 are UTF-8. Because JCS normalizes numbers as IEEE doubles, the SDK encodes
 `Decimal` values **as strings** before hashing. Floats are allowed (for example a
-tool argument `0.7`). A reader that parses numbers as decimals (§3.1) hashes a
+observable argument `0.7`). A reader that parses numbers as decimals (§3.1) hashes a
 parsed number as the double it denotes, so `0.7` gives the same identity either
 way; a number no double can carry exactly (`0.10000000000000000001`) has no
 canonical form.
@@ -201,7 +201,7 @@ version.
       "cases": {"relation": "support.open_tickets", "key": "case_id",
                 "columns": ["order_id", "customer_id", "channel", "body", "opened_at"]},
       "grace_ms": 0,
-      "uses": {"actions": ["payments.refund", "email.send"], "tools": ["carrier.track"],
+      "uses": {"actions": ["payments.refund", "email.send"], "observables": ["carrier.track"],
                "children": ["fraud_review"]}
     }
   ],
@@ -225,7 +225,7 @@ version.
       "update": null
     }
   ],
-  "tools": [
+  "observables": [
     {"name": "carrier.track", "version": "2",
      "args_schema": {}, "result_schema": {},
      "retry": {"max_attempts": 3, "backoff_ms": 1000}}
@@ -281,7 +281,7 @@ version.
   be an action of the same manifest. When a case maintains the same business
   key with other args, the runtime sends `update` with the new args. Without
   it, the runtime undoes the old args and does the new ones.
-- Actions and tools are global by name. Two endpoints that declare the same action
+- Actions and observables are global by name. Two endpoints that declare the same action
   must declare it identically (except `args_schema` descriptions). The runtime
   refuses a manifest that disagrees with the deployed declaration. *Not
   implemented: the runtime routes a name to the first endpoint that declares it.*
@@ -435,7 +435,7 @@ its children end the same way. A `stop` fact leaves a sealed case unchanged.
 |---|---|
 | `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
 | `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). `scope` is set on a key read only inside a step or iteration: the innermost scope that contains every read of it (§5.5). There are no values (Principle 2). |
-| `calls` | Tool calls whose result is still absent: `{fingerprint, kind, request}` with `kind` `"tool"` (§7.1), and `scope` for one a step or iteration makes. An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
+| `calls` | Observations whose result is still absent: `{fingerprint, kind, request}` with `kind` `"observe"` (§7.1), and `scope` for one a step or iteration makes. An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2), with `scope` for one a step or iteration asks. They become `requests` rows of kind `person`, `{case, scope, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
 | `effects` | Every effect the body declared this run, admitted or not: `{effect_id, action, key, args, issue, spend, compensates, scope, mode, commit_after_ms, commit_at_ms}` (§7.3). `spend` holds one `{budget, part, value}` per budget of the action: the budget's name, the partition (the canonical JSON array of its `per` argument fields), and the value spent, for a value budget. `scope` is set as on reads. The emission replaces the previous run's, so an admitted, maintained effect a re-run stops declaring becomes an orphan, unless a step or iteration the case still reaches declared it (§5.5). A committed effect that was sent is never an orphan. The runtime computes `ready_at` (§8.1). |
 | `children` | `{workflow, case_id, input, retain_ms, scope}` (§7.4). `retain_ms` is set for a child declared with `retain=`. |
@@ -601,12 +601,12 @@ live runs read with the inverse replacements.
 |---|---|---|---|
 | `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.rows`; the body input of a case from a relation |
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave, JSON null when none was given | No such case at `read_at` | The body input of child and started cases |
-| `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.tool`, `ctx.approval` |
+| `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.observe`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed, or its retained result expired (§7.4) | `ctx.child` |
 | `sealed:<wf>/<case>/<scope>` | `{"status": "done" \| "voided", "output": <json>, "input": <json>}`: the output and input of the scope's seal (§5.5). `voided` once an automatic undo voided it | Scope not sealed | `ctx.step`, `ctx.each`, `ctx.first` |
 | `checkpoint:<wf>/<case>/<loop>` | `{"status": "done" \| "voided", "index": <int>, "output": <json>, "input": <json>}`: the seal of the newest sealed iteration of `<loop>`, an iteration's scope without its index (`loop:<name>`, `each:<name>`, generation suffix included). `voided` once an automatic undo voided any iteration of the loop | No iteration sealed | `ctx.loop`, `ctx.each` over `ctx.events` |
 | `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `rows.until(timeout=)` |
-| `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.maintain(timeout=)`, `await ctx.commit(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
+| `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.maintain(timeout=)`, `await ctx.commit(timeout=)`, `await ctx.child(timeout=)`, `await ctx.observe(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.maintain`, `await ctx.commit`. Both also read it to pick the issue of a maintained effect's ID, and `ctx.commit` to find a confirmed maintained effect it converts (§7.3) |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `events_since:<wf>/<case>/<name>/<n>` | The payloads of `events:<wf>/<case>/<name>` after the first `n`, oldest first. `current` holds the keys live runs read, and the runtime slices any other from the `events:` key | Fewer than `n + 1` events | `ctx.each` over `ctx.events` |
@@ -647,7 +647,7 @@ the predicate does not hold, `after:<wf>/<case>/until:<n>`. `n` defaults to
 `<relation>:<id>`.
 
 `ctx.approval(..., timeout=)`, `await ctx.maintain(..., timeout=)`, `await
-ctx.commit(..., timeout=)`, `await ctx.child(..., timeout=)`, `await ctx.tool(..., timeout=)` and `await
+ctx.commit(..., timeout=)`, `await ctx.child(..., timeout=)`, `await ctx.observe(..., timeout=)` and `await
 ctx.signal(..., timeout=)` work the same way. They read **only**
 `race:<wf>/<case>/<name>`, with `ref` set to the awaited key, and take
 `fire_at` from `timers` or from `read_at + timeout`. They do not read the awaited
@@ -672,10 +672,10 @@ The SDK computes every identity below, and the runtime recomputes each from the
 request in the response. A mismatch is a protocol error: the invocation is
 rejected, nothing is recorded, and the runtime alerts.
 
-### 7.1 Tool calls
+### 7.1 Observations
 
 ```
-request     = {"kind": "tool", "tool": <name>, "version": <str>, "args": <json>,
+request     = {"kind": "observe", "observable": <name>, "version": <str>, "args": <json>,
                "expire_after_ms": <int|null>}
 fingerprint = H("call", {"workflow": wf, "case": case_id, "request": request})
               -- in a step or iteration:
@@ -685,7 +685,7 @@ fingerprint = H("call", {"workflow": wf, "case": case_id, "scope": scope, "reque
 - Calls are scoped to a case, as in the Notion design, so cleanup can retire them
   with the case, and to the step or iteration that makes them (§5.5): two runs of
   one case making the same request in the same scope share one answer.
-- A model is called from a tool body, so a model call is a tool call: the tool's
+- A model is called from an observable body, so a model call is an observation: the observable's
   `version` names the model and prompt it asks, and the arguments carry the prompt.
 - `expire_after_ms` is outside the fingerprint and stored on the call. It is shown
   here for completeness: it only determines `results.expires_at`.
@@ -803,7 +803,7 @@ that stops declaring it holds it: the child keeps running but nothing of it is g
 again or a done run of the parent withdraws it. A sealed parent owns its
 unsealed children until they end.
 
-## 8. Tools and actions
+## 8. Observables and actions
 
 ### 8.1 What the runtime does with effects
 
@@ -859,12 +859,12 @@ an `attempting` row with no outcome as `unknown` and applies the same table.
 a restart extends neither. Once any attempt may have run, the final state is
 `unknown`, never `failed`.
 
-### 8.3 `POST /tool`
+### 8.3 `POST /observe`
 
 Each request in the batch is
 
 ```json
-{"protocol": 1, "tool": "carrier.track", "version": "2", "args": ["TRK-1"],
+{"protocol": 1, "observable": "carrier.track", "version": "2", "args": ["TRK-1"],
  "fingerprint": "77ab…", "attempt": 1, "workflow": "order_exception"}
 ```
 
@@ -872,7 +872,7 @@ and its response is `{"status": "ok", "result": <json>}` or
 `{"status": "error", "class": "retryable"|"permanent", "error": {...}}`.
 The runtime retries `retryable` errors (and HTTP failures) up to
 `retry.max_attempts`, then records the error in `results.error`. The body sees a
-`ToolError` raised from `await ctx.tool(...)`. An error result expires after the
+`ObservableError` raised from `await ctx.observe(...)`. An error result expires after the
 runtime's `error_retry` (default 5 minutes): while a run still awaits it, the call
 is made again, and a new answer re-runs the body. A `version` that doesn't match the
 endpoint's declaration is the item error `not_found`. An item answered `internal`
@@ -902,18 +902,18 @@ appears.
 2. **Round 1** reads `row:support.orders/o-3/total_cents`, which is not in the
    snapshot. Response: `needs`.
 3. **Round 2** with those keys added. The body reaches
-   `ctx.tool(classify, classify_prompt(ticket))`, and `result:7c1e` is unknown, so the
+   `ctx.observe(classify, classify_prompt(ticket))`, and `result:7c1e` is unknown, so the
    response is `needs` again. Round 3 sends it as `absent`. Response: `pending`,
-   with `calls = [{7c1e, tool, …}]` and a read of `result:7c1e`. The runtime
+   with `calls = [{7c1e, observable, …}]` and a read of `result:7c1e`. The runtime
    records run v1.
 4. **The call is answered inline.** Run v1 waits on nothing but `7c1e`, a call it
-   asked for the first time, so the invoker calls `POST /tool` itself and inserts
+   asked for the first time, so the invoker calls `POST /observe` itself and inserts
    the answer into `results`. `result:7c1e` now has a value, so run v1 is rolled back,
    and the invoker runs the case again at once with reason `read result:7c1e`. Had the
    invocation stopped first, `open_calls` would have listed `7c1e`, and the runtime's
    call loop would have answered it the same way.
 5. **The body re-runs from the top.** The classify call is a ledger hit. It reads
-   payments and policy (two more rounds) and calls the `decide` tool for a remedy,
+   payments and policy (two more rounds) and calls the `decide` observable for a remedy,
    whose result is absent: `pending` with the decide call.
 6. **The remedy lands**: a $300 refund, over the $200 limit. The body reaches
    `ctx.approval("refund", timeout=4h)`. Response: `pending`, with
@@ -923,7 +923,7 @@ appears.
    with reason `read row:payments.payment_state/o-3/open_chargeback`. The request
    carries the earlier deadline in `timers`. `guard` turns the remedy into
    `reply_only`, the body no longer reaches `ctx.approval`, and the request leaves
-   the queue. Its decide call was a ledger hit. The body calls the tool that writes
+   the queue. Its decide call was a ledger hit. The body calls the observable that writes
    the email text: `pending` with that call.
 8. **The text lands.** The body calls
    `ctx.commit(send_email, {case_id: "case-3", purpose: "resolution", …})` and
@@ -942,7 +942,7 @@ appears.
 Fixtures for this trace live in `tests/protocol/blender/`, built by
 `tests/protocol/fixtures.py`. Where an invocation took several rounds, a fixture
 may show only the last one and its description says so. Fixtures 10–12 add a
-tool call, an `unknown` act outcome, and a refund effect.
+observation, an `unknown` act outcome, and a refund effect.
 The message types are `src/mz_agents/protocol/`, and their JSON Schema is
 `docs/protocol.schema.json` (`uv run python -m mz_agents.protocol`).
 

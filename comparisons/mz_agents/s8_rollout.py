@@ -19,7 +19,7 @@ re-runs every waiting case's body and its `choose` step on version
 2, against what they recorded. No replay rule applies and no version branch is
 written:
 
-- The model is not asked again: the remedy tool's prompt is unchanged, so its answer replays.
+- The model is not asked again: the remedy observable's prompt is unchanged, so its answer replays.
 - A gold customer's refund now under the limit leaves the reviewers' queue, and
   the body refunds it.
 - A refund still over the limit asks for the same approval, whose material is
@@ -65,7 +65,7 @@ wf = Workflow("s1_refund")
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order, pay = ctx.rows(orders)[t.order_id], ctx.rows(payment_state, fields=("refunded_cents",))[t.order_id]
-    remedy = await ctx.tool(choose_remedy, remedy_prompt(t, order, pay))
+    remedy = await ctx.observe(choose_remedy, remedy_prompt(t, order, pay))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")
     gold = ctx.rows(customers)[t.customer_id].tier == "gold"  # The change.
@@ -82,7 +82,7 @@ async def ticket(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse_refund, send_mail],
-    tools=[choose_remedy],
+    observables=[choose_remedy],
     views=[orders, payment_state, policy, customers],
     code_version="comparisons-2",
 )

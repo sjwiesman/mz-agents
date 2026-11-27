@@ -24,14 +24,14 @@ from mz_agents.sdk.errors import UsageError
 
 def to_json(value: Any, *, allow_sets: bool = False) -> Any:
     """Python value -> JSON value, for values that are stored, not hashed: step
-    outputs, predicted writes, logs, child inputs, tool and action results.
+    outputs, predicted writes, logs, child inputs, observable and action results.
     Pydantic models, dataclasses and datetimes are supported. A Decimal stays a
     Decimal, which wire.dumps writes as an exact JSON number, so it lands in
     Materialize exactly as `numeric` renders it, and a predicted write built
     from a `numeric` equals what Materialize will hold.
 
     Sets are refused: they serialize in hash order, which differs between
-    processes. Use a list or sorted(...). `allow_sets` is for tool and action
+    processes. Use a list or sorted(...). `allow_sets` is for observable and action
     results only: they are never hashed, and refusing an action's result after
     the action ran would make the runtime retry it.
 
@@ -44,7 +44,7 @@ def to_json(value: Any, *, allow_sets: bool = False) -> Any:
 
 
 def to_identity_json(value: Any, *, keep: Sequence[str] = ()) -> Any:
-    """Python value -> JSON, for documents hashed into an identity: tool args,
+    """Python value -> JSON, for documents hashed into an identity: observable args,
     approval material, action args, step args. A
     Decimal becomes a string, since canonical JSON (JCS) can only hash numbers
     as doubles, which would lose digits.

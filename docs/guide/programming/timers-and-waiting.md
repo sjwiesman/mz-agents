@@ -101,7 +101,7 @@ A body that changes its mind should return rather than wait: a pending run holds
 | Call | With `timeout=` |
 |---|---|
 | `ctx.approval` | returns a `Decision` with outcome `"timed_out"` |
-| `ctx.tool` | raises `ToolTimeoutError` |
+| `ctx.observe` | raises `ObservableTimeoutError` |
 | `ctx.signal` | raises `SignalTimeoutError` |
 | `ctx.child` | raises `ChildTimeoutError` |
 | `ctx.step` | raises `ChildTimeoutError` |

@@ -101,7 +101,7 @@ When a destruction order exists, the body returns `ctx.end("destroyed")`. Every 
 
 - **Choose the cases view by what its rows leaving means.** Here a row leaving means the reason for the hold is gone, so undoing the hold is right. If an effect must outlive the row, commit it, or end the case from the body before the row leaves. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
 - **A new stay starts fresh.** A row back after it left is a new case with no memory: its commits are sent again, its approvals are asked again. Use `grace=` on the workflow when a short absence must not count as leaving. A row back within `grace` resumes the same case and nothing is undone.
-- **Flapping is absorbed, not replayed.** A row deleted and re-inserted inside the hold's settle window sends nothing. If the warehouse must see every transition, this is the wrong tool. Read a log of recall events instead.
+- **Flapping is absorbed, not replayed.** A row deleted and re-inserted inside the hold's settle window sends nothing. If the warehouse must see every transition, this is the wrong observable. Read a log of recall events instead.
 - **Keep the business key stable.** The case's own key, `order_id`, is the hold's business key. If the hold's args carried a field that changes while the order is recalled, each change would update the hold: through the action's `update=` if it declares one, otherwise by releasing it and holding it again.
 
 ## See also

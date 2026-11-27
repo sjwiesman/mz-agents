@@ -22,7 +22,7 @@ SQL
 
 `payments.payment_state` stands for a table another team owns. In production it would be replicated into Materialize from the payments team's Postgres. Refunds up to $200 (20000 cents) need no approval.
 
-The workflow asks a model through tools. In this tutorial each tool's body is a deterministic stand-in, so every stage runs without credentials. [Tools](programming/tools.md#call-a-model) shows how to put a real model behind a tool.
+The workflow asks a model through observables. In this tutorial each observable's body is a deterministic stand-in, so every stage runs without credentials. [Observables](programming/observables.md#call-a-model) shows how to put a real model behind an observable.
 
 Run every stage with the same command, and restart it after each change to `support/app.py`:
 
@@ -51,7 +51,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents import Ctx, Endpoint, Workflow, tool, view
+from mz_agents import Ctx, Endpoint, Workflow, observable, view
 
 
 class Ticket(BaseModel):
@@ -86,7 +86,7 @@ policy = view("support.refund_policy", key="policy_id", row=Policy)  # one row, 
 wf = Workflow("order_exception", cases=tickets)
 
 
-@tool("llm.decide", version="fake-1")
+@observable("llm.decide", version="fake-1")
 async def decide(prompt: str) -> Remedy:
     """Stands in for a model: refunds the amount the customer names."""
     amount = re.search(r"refund \$(\d+)", prompt)
@@ -108,13 +108,13 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     if ctx.rows(payments)[ticket.order_id].open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     order = ctx.rows(orders)[ticket.order_id]
-    remedy = await ctx.tool(decide, decide_prompt(ticket, order))
+    remedy = await ctx.observe(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
     return remedy
 
 
-ENDPOINT = Endpoint([wf], tools=[decide], views=[tickets, orders, payments, policy], code_version="v1")
+ENDPOINT = Endpoint([wf], observables=[decide], views=[tickets, orders, payments, policy], code_version="v1")
 ```
 
 `ctx.rows(view)` reads a view by key, like a dict:
@@ -137,9 +137,9 @@ psql "$MZ_URL" -c "SELECT case_id, output, ended FROM agents.case_outputs"
 
 The case's current outcome is a `refund` remedy for 4000 cents, and `ended` is false. Returning a value does not end a case: the value is what the case currently decides, and the body runs again whenever something it read changes. A case ends when its row leaves the view, when it is stopped, or when the body returns `ctx.end(value)`, which stage 3 adds. So `agents.case_results`, which lists how cases ended, has no row for it yet.
 
-Behind that outcome are two runs. The first run read the chargeback flag and the order, called `decide`, and stopped there, because the answer did not exist yet. The runtime called the tool on your endpoint and recorded the answer. The second run executed the body from the top again, found the answer, and returned the remedy. A run never resumes in the middle. It always starts at the first line, and anything already answered is read back. [Runs and reads](concepts/runs-and-reads.md) explains this.
+Behind that outcome are two runs. The first run read the chargeback flag and the order, called `decide`, and stopped there, because the answer did not exist yet. The runtime called the observable on your endpoint and recorded the answer. The second run executed the body from the top again, found the answer, and returned the remedy. A run never resumes in the middle. It always starts at the first line, and anything already answered is read back. [Runs and reads](concepts/runs-and-reads.md) explains this.
 
-A tool call is identified by the tool, its version and its arguments. A later run that builds the same prompt gets the recorded answer, and one that builds a different prompt asks again. Put in a prompt only what the answer should depend on, and bump the tool's `version` when the model behind it changes.
+An observation is identified by the observable, its version and its arguments. A later run that builds the same prompt gets the recorded answer, and one that builds a different prompt asks again. Put in a prompt only what the answer should depend on, and bump the observable's `version` when the model behind it changes.
 
 ## Stage 2: wait for a person's approval
 
@@ -281,7 +281,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
                                      customer_id=ticket.customer_id, body=CHARGEBACK_NOTICE))
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     order = ctx.rows(orders)[ticket.order_id]
-    remedy = await ctx.tool(decide, decide_prompt(ticket, order))
+    remedy = await ctx.observe(decide, decide_prompt(ticket, order))
     # ... the guard and the approval of stage 2 ...
 
     if remedy.kind == "refund":
@@ -297,7 +297,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, reverse, send_email],
-    tools=[decide],
+    observables=[decide],
     views=[tickets, orders, payments, policy],
     code_version="v1",
 )
@@ -376,7 +376,7 @@ A *step* is a region of the body whose result is fixed once it returns. Move the
 @wf.step
 async def choose(ctx: Ctx, ticket: Ticket) -> Remedy:
     order = ctx.rows(orders)[ticket.order_id]
-    remedy = await ctx.tool(decide, decide_prompt(ticket, order))
+    remedy = await ctx.observe(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
     if remedy.kind == "refund" and remedy.amount_cents > ctx.rows(policy)["default"].auto_limit_cents:
@@ -398,7 +398,7 @@ A step decides once, so it may `ctx.commit` but not `ctx.maintain`: an effect th
 
 ### Draft the reply with a loop
 
-Replace the fixed reply text with a model draft, checked by a second model call, with up to three tries. Add two tools and two prompts, and add the tools to `Endpoint(tools=[decide, write_reply, review])`:
+Replace the fixed reply text with a model draft, checked by a second model call, with up to three tries. Add two observables and two prompts, and add the observables to `Endpoint(observables=[decide, write_reply, review])`:
 
 ```python
 class Review(BaseModel):
@@ -411,12 +411,12 @@ class Draft(BaseModel):
     feedback: str = ""
 
 
-@tool("llm.write_reply", version="fake-1")
+@observable("llm.write_reply", version="fake-1")
 async def write_reply(prompt: str) -> str:
     return "We are sorry about your order. " + prompt.split("why=", 1)[-1].split(" fix=", 1)[0]
 
 
-@tool("llm.review", version="fake-1")
+@observable("llm.review", version="fake-1")
 async def review(prompt: str) -> Review:
     return Review(ok=True)
 
@@ -434,8 +434,8 @@ and replace the resolution mail at the end of the body:
 ```python
     drafts = ctx.loop("reply", init=Draft())
     async for it in drafts:
-        text = await ctx.tool(write_reply, reply_prompt(remedy, it.state.feedback))
-        verdict = await ctx.tool(review, review_prompt(text))
+        text = await ctx.observe(write_reply, reply_prompt(remedy, it.state.feedback))
+        verdict = await ctx.observe(review, review_prompt(text))
         it.state = Draft(text=text, feedback=verdict.problem)
         if verdict.ok or it.index == 2:
             it.stop()
@@ -447,7 +447,7 @@ and replace the resolution mail at the end of the body:
 
 `ctx.loop(name, init=)` runs iterations until one calls `it.stop()`. Each iteration sees the state the previous one left in `it.state`, and `drafts.state` holds the final state once the loop ends. Each iteration is sealed when it ends, like a step, so a later run starts after the newest sealed iteration instead of replaying the whole loop. Use `ctx.each(name, items, init=)` to loop over a known list.
 
-Every awaited answer costs at least one run of the body, so a loop with many fast turns is slow. Loops suit a few tool calls per case, not a chat with dozens of tool turns. [Programming](programming/index.md) covers steps and loops in full.
+Every awaited answer costs at least one run of the body, so a loop with many fast turns is slow. Loops suit a few observations per case, not a chat with dozens of observable turns. [Programming](programming/index.md) covers steps and loops in full.
 
 ## Stage 6: timers
 
@@ -489,11 +489,11 @@ A live case has no row in `case_results` until it ends. `agents.case_outputs` an
 
 The ticket's row matters too. This workflow's cases come from `support.open_tickets`, and a row that leaves the view ends its case: what the case maintains and has not committed is undone. A refund should not be reversed because someone closed the ticket, so in production take cases from a view whose rows stay for the window, such as every ticket of the last 120 days. [Choosing maintain or commit](programming/maintain-or-commit.md) discusses how to choose the cases view.
 
-Timers are rows that appear at their deadline in the database's own clock. No scheduler process runs them. `ctx.sleep(duration, name=)`, `ctx.sleep_until(when, name=)` and timeouts on `rows.until`, `ctx.signal`, `ctx.tool`, `ctx.maintain` and `ctx.commit` work the same way. [Time](concepts/time.md) explains them.
+Timers are rows that appear at their deadline in the database's own clock. No scheduler process runs them. `ctx.sleep(duration, name=)`, `ctx.sleep_until(when, name=)` and timeouts on `rows.until`, `ctx.signal`, `ctx.observe`, `ctx.maintain` and `ctx.commit` work the same way. [Time](concepts/time.md) explains them.
 
 ## Stage 7: test the chargeback interleaving
 
-The interesting behavior of this workflow depends on when a change arrives. `Simulation` tests that against the real engine and runtime. It creates a scratch database on your Materialize, serves your workflow in-process, scripts the tools and actions, and compresses time: every duration the SDK uses is divided by `time_scale`, 600 by default, so a 30 second settle window takes 0.05 seconds.
+The interesting behavior of this workflow depends on when a change arrives. `Simulation` tests that against the real engine and runtime. It creates a scratch database on your Materialize, serves your workflow in-process, scripts the observables and actions, and compresses time: every duration the SDK uses is divided by `time_scale`, 600 by default, so a 30 second settle window takes 0.05 seconds.
 
 `tests/test_chargeback.py`:
 
@@ -514,16 +514,16 @@ SETTLE = timedelta(minutes=1)  # longer than every settle window
 
 @pytest.fixture
 def sim() -> Iterator[Simulation]:
-    with Simulation(wf, actions=[refund, reverse, send_email], tools=[decide, write_reply, review],
+    with Simulation(wf, actions=[refund, reverse, send_email], observables=[decide, write_reply, review],
                     views=[orders, payments, policy]) as sim:
         sim.table(policy).insert({"policy_id": "default", "auto_limit_cents": 20000})
-        sim.tool(decide).returns(lambda prompt: Remedy(
+        sim.observable(decide).returns(lambda prompt: Remedy(
             kind="refund",
             amount_cents=int(re.search(r"refund \$(\d+)", prompt).group(1)) * 100,
             rationale="damaged on arrival",
         ))
-        sim.tool(write_reply).returns("We are sorry about your order.")
-        sim.tool(review).returns(Review(ok=True))
+        sim.observable(write_reply).returns("We are sorry about your order.")
+        sim.observable(review).returns(Review(ok=True))
         yield sim
 
 
@@ -576,10 +576,10 @@ def test_a_chargeback_after_the_refund_reverses_it_once(sim: Simulation) -> None
     assert sim.outcome(wf, "case-2")["kind"] == "reply_only"  # live: the case still watches the flag
 ```
 
-What the tools do:
+What the observables do:
 
 - `sim.table(view)` and `sim.cases(wf)` insert, update and delete rows of the world, as another team's system would.
-- `sim.tool(tool)` scripts a tool's body. `.returns(value)` answers every call with `value`, or with `value(*args)` if it is callable. `.raises(error)` makes the calls fail, and `.calls()` lists the args of every call that reached the body.
+- `sim.observable(observable)` scripts an observable's body. `.returns(value)` answers every call with `value`, or with `value(*args)` if it is callable. `.raises(error)` makes the calls fail, and `.calls()` lists the args of every call that reached the body.
 - `sim.action(action)` scripts an action and records what the target received. `.applied()` lists what a deduplicating target did, once per idempotency key. `.fails()` and `.unknown()` script refusals and lost answers.
 - `sim.settle()` waits until the runtime has nothing left to do. Effects in their settle window and timers not yet due wait for `sim.advance(by)`, which lets `by` pass on the compressed clock and then settles.
 - `sim.approvals(queue)` and `sim.respond(request, outcome)` act as the reviewer.
@@ -599,7 +599,7 @@ Each test creates and drops its own database. For fast tests of the body's logic
 @wf.step
 async def choose(ctx: Ctx, ticket: Ticket) -> Remedy:
     order = ctx.rows(orders)[ticket.order_id]
-    remedy = await ctx.tool(decide, decide_prompt(ticket, order))
+    remedy = await ctx.observe(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
     if remedy.kind == "refund" and remedy.amount_cents > ctx.rows(policy)["default"].auto_limit_cents:
@@ -627,8 +627,8 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
     drafts = ctx.loop("reply", init=Draft())
     async for it in drafts:
-        text = await ctx.tool(write_reply, reply_prompt(remedy, it.state.feedback))
-        verdict = await ctx.tool(review, review_prompt(text))
+        text = await ctx.observe(write_reply, reply_prompt(remedy, it.state.feedback))
+        verdict = await ctx.observe(review, review_prompt(text))
         it.state = Draft(text=text, feedback=verdict.problem)
         if verdict.ok or it.index == 2:
             it.stop()

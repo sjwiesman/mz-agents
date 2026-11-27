@@ -13,8 +13,8 @@ from pydantic import BaseModel
 
 from mz_agents.protocol import (
     ACT_RESPONSE,
+    OBSERVE_RESPONSE,
     PROTOCOL_HEADER,
-    TOOL_RESPONSE,
     ActFailure,
     ActRequest,
     BatchItemError,
@@ -22,13 +22,13 @@ from mz_agents.protocol import (
     InvokeRequest,
     InvokeResponse,
     Manifest,
+    ObserveFailure,
+    ObserveRequest,
     Ok,
-    ToolFailure,
-    ToolRequest,
     wire,
 )
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
-from mz_agents.protocol.models import ActionDecl, ToolDecl, WorkflowDecl
+from mz_agents.protocol.models import ActionDecl, ObservableDecl, WorkflowDecl
 from mz_agents.runtime.watch import Park
 
 
@@ -176,8 +176,8 @@ def _item_exception(error: BatchItemError) -> Exception:
 class EndpointClient:
     """One SDK endpoint. Sends the protocol header, and a bearer token when `secret` is set.
 
-    `invoke` and `tool` requests are coalesced into batches per route: at most `max_in_flight` batches of a
-    route are in flight, carrying at most `invoke_batch` and `tool_batch` items. Each batch asks the endpoint
+    `invoke` and `observable` requests are coalesced into batches per route: at most `max_in_flight` batches of a
+    route are in flight, carrying at most `invoke_batch` and `observe_batch` items. Each batch asks the endpoint
     to answer by `deadline_ratio` of `timeout`. `act` sends one request at a time.
 
     Each request method raises EndpointError on a 4xx or an item refused as a lone request would be,
@@ -194,7 +194,7 @@ class EndpointClient:
         transport: httpx.AsyncBaseTransport | None = None,
         timeout: float = 60.0,
         invoke_batch: int = 16,
-        tool_batch: int = 64,
+        observe_batch: int = 64,
         max_in_flight: int = 4,
         deadline_ratio: float = 0.8,
     ) -> None:
@@ -213,12 +213,12 @@ class EndpointClient:
             max_batch=invoke_batch,
             max_in_flight=max_in_flight,
         )
-        self.tools = _Route(
+        self.observations = _Route(
             self,
-            "/tool",
+            "/observe",
             key=lambda r: r.fingerprint,
-            parse=TOOL_RESPONSE.validate_python,
-            max_batch=tool_batch,
+            parse=OBSERVE_RESPONSE.validate_python,
+            max_batch=observe_batch,
             max_in_flight=max_in_flight,
         )
 
@@ -256,15 +256,15 @@ class EndpointClient:
     async def invoke(self, req: InvokeRequest) -> InvokeResponse:
         return await self.invokes.submit(req)
 
-    async def tool(self, req: ToolRequest) -> Ok | ToolFailure:
-        return await self.tools.submit(req)
+    async def observe(self, req: ObserveRequest) -> Ok | ObserveFailure:
+        return await self.observations.submit(req)
 
     async def act(self, req: ActRequest) -> Ok | ActFailure:
         return ACT_RESPONSE.validate_python(await self._send("POST", "/act", req.model_dump()))
 
     async def close(self) -> None:
         await self.invokes.close()
-        await self.tools.close()
+        await self.observations.close()
         await self._http.aclose()
 
 
@@ -272,7 +272,7 @@ class Registry:
     """Every endpoint's manifest, and which endpoint serves what. Call `load` before any lookup.
 
     Lookups raise LookupError when no loaded endpoint serves the name. When several endpoints serve the same
-    action or tool, the first listed wins."""
+    action or observable, the first listed wins."""
 
     def __init__(self, clients: list[EndpointClient]) -> None:
         self.clients = clients
@@ -337,12 +337,12 @@ class Registry:
                 return a, c
         raise LookupError(f"no endpoint serves action {name}")
 
-    def tool(self, name: str, version: str) -> tuple[ToolDecl, EndpointClient]:
+    def observable(self, name: str, version: str) -> tuple[ObservableDecl, EndpointClient]:
         """The declaration and endpoint of `name` at exactly `version`."""
         for c in self.clients:
-            if c.manifest and (t := c.manifest.tool(name)) is not None and t.version == version:
+            if c.manifest and (t := c.manifest.observable(name)) is not None and t.version == version:
                 return t, c
-        raise LookupError(f"no endpoint serves tool {name}@{version}")
+        raise LookupError(f"no endpoint serves observable {name}@{version}")
 
     async def close(self) -> None:
         for c in self.clients:

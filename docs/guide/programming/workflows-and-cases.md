@@ -76,7 +76,7 @@ A row that leaves the cases view and comes back starts a new case, with no memor
 | The row back after leaving once | `1` | `t-1~1` |
 | The row back after leaving twice | `2` | `t-1~2` |
 
-`ctx.key` is the row key, `t-1`, in every stay. Tool answers are shared by every stay of a row, so a new stay that asks the same prompt reuses the answer. Approvals belong to one stay, so a new stay asks the person again.
+`ctx.key` is the row key, `t-1`, in every stay. Observable answers are shared by every stay of a row, so a new stay that asks the same prompt reuses the answer. Approvals belong to one stay, so a new stay asks the person again.
 
 `grace=` keeps a stay alive across a short absence:
 
@@ -155,11 +155,11 @@ See [Reading data](reading-data.md).
 
 ## Long-lived cases
 
-A case whose row never leaves, and whose body never returns `ctx.end`, lives for as long as the workflow does. An entitlement workflow over every subscription is one. Such a case keeps its reads registered, and every change to a row it read runs the body again. Each run that calls a tool with new arguments calls the tool again, and a model behind it costs money each time. So for a long-lived case:
+A case whose row never leaves, and whose body never returns `ctx.end`, lives for as long as the workflow does. An entitlement workflow over every subscription is one. Such a case keeps its reads registered, and every change to a row it read runs the body again. Each run that calls an observable with new arguments calls the observable again, and a model behind it costs money each time. So for a long-lived case:
 
 - Read only the fields the decision needs, with `fields=`, so unrelated changes do not run the body.
-- Pass a tool only what its answer should depend on. A tool's answer is memoized by its arguments, so a run with the same arguments calls nothing. See [Tools](tools.md).
-- Bound what the case can spend. A [budget](actions.md#limit-the-rate-and-value-of-effects) limits the rate and value of an action's effects. Budgets apply to actions only, so bound tool calls in the tool body or the service behind it, such as a per-row rate limit on a model call.
+- Pass an observable only what its answer should depend on. An observable's answer is memoized by its arguments, so a run with the same arguments calls nothing. See [Observables](observables.md).
+- Bound what the case can spend. A [budget](actions.md#limit-the-rate-and-value-of-effects) limits the rate and value of an action's effects. Budgets apply to actions only, so bound observations in the observable body or the service behind it, such as a per-row rate limit on a model call.
 
 ## Read the outcome and the result
 

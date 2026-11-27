@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from mz_agents.agent import Commit, Policy, Read, model_tool, run_agent, withdraw
+from mz_agents.agent import Commit, Policy, Read, model, run_agent, withdraw
 from mz_agents.agent._policy import WITHDRAWN, WITHDRAWN_ANSWER
 from mz_agents.agent.testing import Turn, recorded, scripted
 from mz_agents.sdk import Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, view
@@ -53,7 +53,7 @@ CAN.guard(set_salary, lambda change: CAN.permit(change.by, "Modify", change.work
 
 MOVES: list[Any] = [None]
 ASKED: list[dict] = []
-LLM = model_tool("llm.t", scripted(lambda turn: MOVES[0](turn), asked=ASKED, latest=True), version="t")
+LLM = model("llm.t", scripted(lambda turn: MOVES[0](turn), asked=ASKED, latest=True), version="t")
 wf = Workflow("ask", cases=requests)
 
 
@@ -76,7 +76,7 @@ async def ask(ctx: Ctx, request: Request) -> dict:
     return {"output": result.output, "messages": result.messages}
 
 
-ENDPOINT = Endpoint([wf], actions=[set_salary], tools=[LLM], views=[requests, pay, grants], code_version="t")
+ENDPOINT = Endpoint([wf], actions=[set_salary], observables=[LLM], views=[requests, pay, grants], code_version="t")
 
 
 def play(moves: Any, *, granted: list[str], history: list[dict] | None = None) -> Any:

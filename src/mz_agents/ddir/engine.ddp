@@ -1,5 +1,5 @@
 -- The mz-agents engine as a ddir program: the slice of the Materialize engine's views
--- (runtime/sql/views) that decides cases, runs and reads, steps, children, approvals, tool
+-- (runtime/sql/views) that decides cases, runs and reads, steps, children, approvals, observable
 -- calls, events, loops, effects, the gate's predicates, committed effects, undo and hold cases, stays, and
 -- seals.
 -- Rollouts and maintenance are not here.
@@ -11,7 +11,7 @@
 -- and of `undoable:` keys, are built by the runtime from this program's outputs and fed back through
 -- `values`.
 --
--- Codes: run status 1 done, 2 pending, 3 failed. Request kind 1 tool, 2 person.
+-- Codes: run status 1 done, 2 pending, 3 failed. Request kind 1 observe, 2 person.
 -- Declaration kind 1 effect, 2 child. Outbox state 2 attempting, 3 confirmed, 4 failed, 5 unknown,
 -- 6 compensated. @FALSE@ is the JSON value false, a hold check's verdict that clears its effect.
 -- @STAR@ is the action `*` of a pause on every action. @CASE@ is the scope of a case seal, @SUPERSEDED@ the value of a superseded effect's
@@ -750,16 +750,16 @@ let case_sealing = case_sealable | map(((wf, case, _), _) -> ((wf, case), ()));
 let due = wanted - (wanted | join(finished_cases, (c, v, ()) -> (c, v))) - (wanted | join(case_sealing, (c, v, ()) -> (c, v))) | min;
 output "due" = due;
 
--- open_calls: tool requests a live run awaits with no result, or whose result expired.
+-- open_calls: observe requests a live run awaits with no result, or whose result expired.
 let resolved = current | map((k, _) -> (k, ())) | distinct;
 let race_refs = races | map(((ref), (key, fire)) -> ((key), (ref)));
 let open_races = race_refs - (race_refs | join(resolved, (k, v, ()) -> (k, v)));
 let awaited = (live_reads | map(((run, key, sc), _) -> ((key), ()))) + (open_races | map((_, (ref)) -> ((ref), ()))) | distinct;
-let tool_requests = requests | filter((_, (_, _, kind, _)) -> (kind, 1) eq)
+let observe_requests = requests | filter((_, (_, _, kind, _)) -> (kind, 1) eq)
                   | map(((fp), (wf, case, kind, k)) -> ((k), (fp, wf)))
                   | join(awaited, ((k), (fp, wf), ()) -> ((fp), (wf)));
-let unanswered = tool_requests - (tool_requests | join(results | map((fp, _) -> (fp, ())) | distinct, (fp, v, ()) -> (fp, v)));
-let expiring = tool_requests | join(newest_results, (fp, (wf), (nat, k, v, exp)) -> (fp, (wf, exp)))
+let unanswered = observe_requests - (observe_requests | join(results | map((fp, _) -> (fp, ())) | distinct, (fp, v, ()) -> (fp, v)));
+let expiring = observe_requests | join(newest_results, (fp, (wf), (nat, k, v, exp)) -> (fp, (wf, exp)))
              | filter((_, (wf, exp)) -> (exp, 0) ne);
 let lapsed = expiring | delay((_, (wf, exp)) -> (exp));
 let expired = lapsed | map((fp, (wf, exp)) -> (fp, (wf)));

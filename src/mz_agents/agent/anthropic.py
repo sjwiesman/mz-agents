@@ -1,9 +1,9 @@
 """Ask Claude for a model turn, through the Anthropic Python SDK. Needs `mz-agents[anthropic]`.
 
-    from mz_agents.agent import model_tool
+    from mz_agents.agent import model
     from mz_agents.agent.anthropic import anthropic
 
-    clerk = model_tool("llm.clerk", anthropic("claude-opus-5-5"), version="1")
+    clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
 The client is created in the endpoint process, on the first turn asked, and reads its credentials
 from the environment as the SDK does.
@@ -73,7 +73,7 @@ class _Ask:
                 )
         except (sdk.BadRequestError, sdk.AuthenticationError, sdk.PermissionDeniedError, sdk.NotFoundError) as e:
             raise PermanentError(f"the model request was refused: {e}") from e
-        # Rate limits, server errors and connection errors propagate, and the tool's retry= retries them.
+        # Rate limits, server errors and connection errors propagate, and the observable's retry= retries them.
         usage = response.usage
         return {
             # Every block goes back as it came, thinking blocks included: the model reads them on the next turn.
@@ -91,7 +91,7 @@ def anthropic(
     fallbacks: Any = "default",
     client: Any = None,
 ) -> _Ask:
-    """An `ask` for `model_tool` that asks a Claude model through the Messages API.
+    """An `ask` for `model` that asks a Claude model through the Messages API.
 
     model       the model ID.
     max_tokens  the cap on one turn's answer. A turn cut off by it is an error answer.
@@ -100,6 +100,6 @@ def anthropic(
                 for the turn. None turns fallback off: a refusal is then an error answer.
     client      an `anthropic.AsyncAnthropic` to use, for tests or a custom configuration.
 
-    The model ID and these settings are digested into the model tool's version, so changing one
+    The model ID and these settings are digested into the model observable's version, so changing one
     asks every case's turns again without a version bump."""
     return _Ask(model, max_tokens, effort, fallbacks, client)

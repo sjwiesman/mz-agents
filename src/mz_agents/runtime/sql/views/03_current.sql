@@ -205,7 +205,7 @@ UNION ALL SELECT c.key,
           FROM (SELECT DISTINCT ON (key) key, idx, output, input, at, loop_voided
                 FROM loop_seals
                 ORDER BY key, idx DESC) c
--- A tool call's answer.
+-- An observation's answer.
 UNION ALL SELECT 'result:' || r.fingerprint, jsonb_build_object('result', r.result, 'error', r.error), r.at
           FROM latest_results r
 -- An approval's answer: the newest of each approver's latest answers. The

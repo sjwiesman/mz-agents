@@ -15,7 +15,7 @@ import pytest
 from pydantic import BaseModel
 from starlette.testclient import TestClient
 
-from mz_agents.protocol import ACT_RESPONSE, MAX_BATCH, TOOL_RESPONSE, InvokeResponse, wire
+from mz_agents.protocol import ACT_RESPONSE, MAX_BATCH, OBSERVE_RESPONSE, InvokeResponse, wire
 from mz_agents.protocol.keys import row_key
 from mz_agents.sdk import (
     Endpoint,
@@ -26,7 +26,7 @@ from mz_agents.sdk import (
     RetryableError,
     Workflow,
     action,
-    tool,
+    observable,
     view,
 )
 from mz_agents.sdk.timescale import scaled
@@ -110,14 +110,14 @@ def test_malformed_batches_are_refused_whole(client: TestClient) -> None:
     assert client.post("/invoke", headers=H, content=b"not json").status_code == 400
     bad_deadline = {"protocol": 1, "deadline_ms": -1, "requests": [req]}
     assert client.post("/invoke", headers=H, json=bad_deadline).status_code == 400
-    r = client.post("/tool", headers=H, json={"protocol": 1, "requests": [{}] * (MAX_BATCH + 1)})
+    r = client.post("/observe", headers=H, json={"protocol": 1, "requests": [{}] * (MAX_BATCH + 1)})
     assert r.status_code == 413 and r.json()["error"]["type"] == "too_large"
 
 
-def test_tool(client: TestClient) -> None:
-    fx = fixture("10-tool-track-ok.json")
-    assert one(client, "/tool", fx["request"]) == fx["response"]
-    (item,) = batch(client, "/tool", {**fx["request"], "version": "1"})
+def test_observe(client: TestClient) -> None:
+    fx = fixture("10-observable-track-ok.json")
+    assert one(client, "/observe", fx["request"]) == fx["response"]
+    (item,) = batch(client, "/observe", {**fx["request"], "version": "1"})
     assert item["error"]["type"] == "not_found"
 
 
@@ -141,13 +141,13 @@ def _failing_endpoint(exc: Exception) -> TestClient:
     def once(args: dict, idempotency_key: str) -> None:
         raise exc
 
-    @tool("t.flaky")
+    @observable("t.flaky")
     def flaky(x: str) -> str:
         raise exc
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    return TestClient(Endpoint([wf], actions=[idem, once], tools=[flaky], code_version="v").app())
+    return TestClient(Endpoint([wf], actions=[idem, once], observables=[flaky], code_version="v").app())
 
 
 def _act(c: TestClient, name: str) -> str:
@@ -165,21 +165,21 @@ def _act(c: TestClient, name: str) -> str:
     return res.error_class
 
 
-def _tool(c: TestClient) -> str:
+def _observe(c: TestClient) -> str:
     body = {
         "protocol": 1,
         "workflow": "w",
-        "tool": "t.flaky",
+        "observable": "t.flaky",
         "version": "1",
         "args": ["x"],
         "fingerprint": "0" * 32,
         "attempt": 1,
     }
-    return TOOL_RESPONSE.validate_python(one(c, "/tool", body)).error_class
+    return OBSERVE_RESPONSE.validate_python(one(c, "/observe", body)).error_class
 
 
 @pytest.mark.parametrize(
-    "exc, idempotent, not_idempotent, tool_class",
+    "exc, idempotent, not_idempotent, observable_class",
     [
         (RetryableError("x"), "retryable", "retryable", "retryable"),
         (PermanentError("x"), "permanent", "permanent", "permanent"),
@@ -187,11 +187,11 @@ def _tool(c: TestClient) -> str:
         (ConnectionResetError("x"), "retryable", "unknown", "retryable"),
     ],
 )
-def test_failure_classes(exc: Exception, idempotent: str, not_idempotent: str, tool_class: str) -> None:
+def test_failure_classes(exc: Exception, idempotent: str, not_idempotent: str, observable_class: str) -> None:
     c = _failing_endpoint(exc)
     assert _act(c, "a.idem") == idempotent
     assert _act(c, "a.once") == not_idempotent
-    assert _tool(c) == tool_class
+    assert _observe(c) == observable_class
 
 
 # --- review issue 4: classification before the body runs, and threading ---------------
@@ -208,14 +208,14 @@ def _classifying_endpoint(calls: list) -> TestClient:
         calls.append(args)
         return object()  # No JSON form.
 
-    @tool("t.add")
+    @observable("t.add")
     def add(a: int, b: int) -> int:
         calls.append((a, b))
         return a + b
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    return TestClient(Endpoint([wf], actions=[once], tools=[add], code_version="v").app())
+    return TestClient(Endpoint([wf], actions=[once], observables=[add], code_version="v").app())
 
 
 def test_undecodable_action_args_are_permanent_and_never_run() -> None:
@@ -251,39 +251,39 @@ def test_an_action_that_ran_is_ok_even_if_its_result_has_no_json_form() -> None:
 
 
 @pytest.mark.parametrize("args", [[1], [1, 2, 3], [1, "x"]])
-def test_bad_tool_arguments_are_permanent_and_never_run(args: list) -> None:
+def test_bad_observable_arguments_are_permanent_and_never_run(args: list) -> None:
     calls: list = []
     c = _classifying_endpoint(calls)
     body = {
         "protocol": 1,
         "workflow": "w",
-        "tool": "t.add",
+        "observable": "t.add",
         "version": "1",
         "args": args,
         "fingerprint": "0" * 32,
         "attempt": 1,
     }
-    res = TOOL_RESPONSE.validate_python(one(c, "/tool", body))
+    res = OBSERVE_RESPONSE.validate_python(one(c, "/observe", body))
     assert res.status == "error" and res.error_class == "permanent" and calls == []
 
 
 def test_sync_bodies_do_not_block_the_event_loop() -> None:
-    """A sync tool sleeping in one request must not delay another request."""
+    """A sync observable sleeping in one request must not delay another request."""
     started, release = threading.Event(), threading.Event()
 
-    @tool("t.block")
+    @observable("t.block")
     def block(x: str) -> str:
         started.set()
         release.wait(5)
         return x
 
-    @tool("t.quick")
+    @observable("t.quick")
     async def quick(x: str) -> str:
         return x
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    app = Endpoint([wf], tools=[block, quick], code_version="v").app()
+    app = Endpoint([wf], observables=[block, quick], code_version="v").app()
 
     async def scenario() -> None:
         transport = httpx.ASGITransport(app=app)
@@ -293,7 +293,7 @@ def test_sync_bodies_do_not_block_the_event_loop() -> None:
                 return {
                     "protocol": 1,
                     "workflow": "w",
-                    "tool": name,
+                    "observable": name,
                     "version": "1",
                     "args": ["x"],
                     "fingerprint": "0" * 32,
@@ -301,7 +301,7 @@ def test_sync_bodies_do_not_block_the_event_loop() -> None:
                 }
 
             def post(name: str) -> Awaitable[httpx.Response]:
-                return http.post("/tool", headers=H, json={"protocol": 1, "requests": [body(name)]})
+                return http.post("/observe", headers=H, json={"protocol": 1, "requests": [body(name)]})
 
             slow = asyncio.create_task(post("t.block"))
             await asyncio.to_thread(started.wait, 5)
@@ -372,11 +372,11 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
 # --- batches --------------------------------------------------------------------------
 
 
-def _tool_request(name: str, arg: str, n: int = 0) -> dict:
+def _observe_request(name: str, arg: str, n: int = 0) -> dict:
     return {
         "protocol": 1,
         "workflow": "w",
-        "tool": name,
+        "observable": name,
         "version": "1",
         "args": [arg],
         "fingerprint": f"{n:032x}",
@@ -385,34 +385,34 @@ def _tool_request(name: str, arg: str, n: int = 0) -> dict:
 
 
 def _sleepy_endpoint(seconds: float) -> TestClient:
-    @tool("t.sleep")
+    @observable("t.sleep")
     def sleep(x: str) -> str:
         time.sleep(seconds)
         return x
 
-    @tool("t.nap")
+    @observable("t.nap")
     async def nap(x: str) -> str:
         await asyncio.sleep(seconds)
         return x
 
     wf = Workflow("w")
     wf.run(lambda ctx, inp: None)
-    return TestClient(Endpoint([wf], tools=[sleep, nap], code_version="v").app())
+    return TestClient(Endpoint([wf], observables=[sleep, nap], code_version="v").app())
 
 
-def test_tools_of_a_batch_run_concurrently() -> None:
-    """Ten sync tools sleeping 0.2 s answer in about 0.2 s, not 2 s."""
+def test_observables_of_a_batch_run_concurrently() -> None:
+    """Ten sync observables sleeping 0.2 s answer in about 0.2 s, not 2 s."""
     c = _sleepy_endpoint(0.2)
     started = time.monotonic()
-    results = batch(c, "/tool", *(_tool_request("t.sleep", str(i), i) for i in range(10)))
+    results = batch(c, "/observe", *(_observe_request("t.sleep", str(i), i) for i in range(10)))
     assert time.monotonic() - started < 1.0
     assert [r["response"]["result"] for r in results] == [str(i) for i in range(10)]
 
 
-def test_a_tool_past_the_deadline_is_answered_deadline() -> None:
+def test_an_observable_past_the_deadline_is_answered_deadline() -> None:
     c = _sleepy_endpoint(5)
     started = time.monotonic()
-    (item,) = batch(c, "/tool", _tool_request("t.nap", "x"), deadline_ms=100)
+    (item,) = batch(c, "/observe", _observe_request("t.nap", "x"), deadline_ms=100)
     assert item["error"]["type"] == "deadline" and time.monotonic() - started < 2
 
 

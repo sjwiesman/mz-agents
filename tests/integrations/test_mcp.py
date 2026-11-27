@@ -1,4 +1,4 @@
-"""McpServer against an in-process MCP server: which tools become `@tool`s, their versions, and calls."""
+"""McpServer against an in-process MCP server: which tools become `@observable`s, their versions, and calls."""
 
 import asyncio
 
@@ -11,7 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
 
-from mz_agents.integrations.mcp import McpServer, McpTool, McpToolError
+from mz_agents.integrations.mcp import McpObservable, McpServer, McpToolError
 from mz_agents.sdk import UsageError
 
 
@@ -44,37 +44,37 @@ def inventory(count_type: type = int) -> MCPServer:
     return server
 
 
-def test_read_tools_takes_read_only_tools_by_default() -> None:
-    reads = McpServer("inventory", inventory()).read_tools()
+def test_observables_takes_read_only_tools_by_default() -> None:
+    reads = McpServer("inventory", inventory()).observables()
     assert sorted(reads) == ["count", "get_stock"]
     assert reads["get_stock"].name == "mcp.inventory.get_stock"
-    assert isinstance(reads["get_stock"], McpTool)
+    assert isinstance(reads["get_stock"], McpObservable)
 
 
 def test_only_names_tools_and_rejects_unknown_ones() -> None:
     server = McpServer("inventory", inventory())
-    assert list(server.read_tools(only=["reserve"])) == ["reserve"]
+    assert list(server.observables(only=["reserve"])) == ["reserve"]
     with pytest.raises(UsageError, match="nope"):
-        server.read_tools(only=["nope"])
+        server.observables(only=["nope"])
 
 
 def test_version_follows_the_schemas() -> None:
-    before = McpServer("inventory", inventory(int)).read_tools(version="2")
-    after = McpServer("inventory", inventory(str)).read_tools(version="2")
+    before = McpServer("inventory", inventory(int)).observables(version="2")
+    after = McpServer("inventory", inventory(str)).observables(version="2")
     assert before["get_stock"].version == after["get_stock"].version
     assert before["count"].version != after["count"].version
     assert before["count"].version.startswith("2+")
 
 
 def test_decl_carries_the_mcp_schemas() -> None:
-    decl = McpServer("inventory", inventory()).read_tools()["get_stock"].decl()
+    decl = McpServer("inventory", inventory()).observables()["get_stock"].decl()
     assert decl.args_schema["prefixItems"][0]["required"] == ["sku"]
     assert decl.result_schema["required"] == ["sku", "on_hand"]
 
 
 def test_calls_return_structured_content_and_raise_on_error_results() -> None:
     server = McpServer("inventory", inventory())
-    get_stock = server.read_tools()["get_stock"]
+    get_stock = server.observables()["get_stock"]
 
     async def go() -> None:
         assert await get_stock({"sku": "a-1"}) == {"sku": "a-1", "on_hand": 3}
@@ -86,10 +86,10 @@ def test_calls_return_structured_content_and_raise_on_error_results() -> None:
 
 
 def test_an_mcp_tool_is_an_entry_whose_arguments_can_be_bound() -> None:
-    from mz_agents.agent import Call, Toolbox
+    from mz_agents.agent import Observe, Toolbox
 
-    reads = McpServer("inventory", inventory()).read_tools()
-    bare, bound = Call(reads["get_stock"]), Call(reads["get_stock"], bind={"sku": "blender"}, name="this_stock")
+    reads = McpServer("inventory", inventory()).observables()
+    bare, bound = Observe(reads["get_stock"]), Observe(reads["get_stock"], bind={"sku": "blender"}, name="this_stock")
     specs = {s["name"]: s for s in Toolbox([bare, bound]).specs()}
     assert specs["get_stock"]["description"] == "Units on hand."
     assert specs["get_stock"]["input_schema"]["required"] == ["sku"]
@@ -97,4 +97,4 @@ def test_an_mcp_tool_is_an_entry_whose_arguments_can_be_bound() -> None:
     assert specs["this_stock"]["input_schema"]["required"] == []
     assert reads["get_stock"].spec.input_schema["required"] == ["sku"]  # The server's listing is left as it was.
     with pytest.raises(UsageError, match="not arguments of the MCP tool"):
-        Call(reads["get_stock"], bind={"warehouse": "DEN"})
+        Observe(reads["get_stock"], bind={"warehouse": "DEN"})

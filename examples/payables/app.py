@@ -1,6 +1,6 @@
 """Accounts payable: an OpenAI Agents SDK agent that pays, holds or escalates vendor invoices.
 
-    clerk (Agent)  --reads-->   purchase order, goods receipts, vendor (views), vendor registry (tool)
+    clerk (Agent)  --reads-->   purchase order, goods receipts, vendor (views), vendor registry (observable)
           |        --effects->  hold_payment (maintained), schedule_payment (maintained, may need approval),
           |                     email_vendor (committed)
           +-- handoff: fraud_desk (Agent) --effects-> request_callback (committed), hold_payment (maintained)
@@ -8,12 +8,12 @@
 Each open invoice is a case. The body runs the clerk through
 `mz_agents.integrations.openai_agents`:
 
-- Each model turn is a recorded call of the `llm.payables` tool. A run replays the agent from the
+- Each model turn is a recorded call of the `llm.payables` observable. A run replays the agent from the
   top and asks the model only from the first turn whose transcript changed.
 - The function tools reach the case through the run context, `Desk`, and say what they are by
   what they call on the ctx. `get_purchase_order`, `get_receipts` and `check_vendor` read views,
   so a receipt posted or a bank change verified re-runs the body. `check_vendor` also asks the
-  vendor registry through `ctx.tool`, recorded like the model.
+  vendor registry through `ctx.observe`, recorded like the model.
 - `hold_payment`, `schedule_payment`, `email_vendor` and `request_callback` declare effects on the
   case's own invoice and return that the effect is requested.
 - A payment over the policy limit needs approval (`needs_approval`). Its approval request is in
@@ -27,7 +27,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The vendor email and the treasury callback: no. Committed, once.
 
 The model is a deterministic stand-in, `StandInModel`. For a real one, pass `OpenAIProvider()` to
-`model_tool` instead and name a model on each agent.
+`model` instead and name a model on each agent.
 
 Settle windows are a second so the demo runs quickly.
 """
@@ -55,8 +55,8 @@ from agents import (
 from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessage, ResponseOutputText
 from pydantic import BaseModel
 
-from mz_agents.integrations.openai_agents import model_tool, run_agent
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, NotIdempotent, Workflow, action, tool, view
+from mz_agents.integrations.openai_agents import model, run_agent
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, NotIdempotent, Workflow, action, observable, view
 
 SETTLE = timedelta(seconds=1)
 ONCE = Idempotent(ttl=timedelta(hours=24))
@@ -165,7 +165,7 @@ async def callback(args: Callback, idempotency_key: str) -> None:
     SENT.append(("treasury.callback", args.model_dump()))
 
 
-@tool("registry.vendor", version="1")
+@observable("registry.vendor", version="1")
 async def registry_status(vendor_id: str) -> str:
     return REGISTRY.get(vendor_id, "unknown")
 
@@ -198,7 +198,7 @@ async def check_vendor(w: RunContextWrapper[Desk], vendor_id: str) -> str:
     v = w.context.ctx.rows(vendors).get(vendor_id)
     if v is None:
         return "no such vendor"
-    status = await w.context.ctx.tool(registry_status, vendor_id)
+    status = await w.context.ctx.observe(registry_status, vendor_id)
     return json.dumps({**v.model_dump(), "registry": status})
 
 
@@ -348,9 +348,9 @@ class StandInProvider(ModelProvider):
         return StandInModel()
 
 
-# The model, called through a tool: each turn's answer is recorded per case by its request.
+# The model, called through an observable: each turn's answer is recorded per case by its request.
 # Bump `version` when the model or its settings change, so recorded answers are asked again.
-LLM = model_tool("llm.payables", StandInProvider(), version="stand-in-1")
+LLM = model("llm.payables", StandInProvider(), version="stand-in-1")
 
 
 def brief(invoice_id: str, inv: Invoice) -> str:
@@ -371,7 +371,7 @@ async def handle(ctx: Ctx, inv: Invoice) -> Outcome:
 ENDPOINT = Endpoint(
     [wf],
     actions=[hold, release_hold, pay, cancel_payment, send_email, callback],
-    tools=[LLM, registry_status],
+    observables=[LLM, registry_status],
     views=[invoices, purchase_orders, receipts, vendors, policy],
     code_version="payables-1",
 )

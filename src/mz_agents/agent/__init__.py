@@ -1,8 +1,8 @@
-"""Offer views, tools and actions to a model, and run the model over them.
+"""Offer views, observables and actions to a model, and run the model over them.
 
-    from mz_agents.agent import Commit, Maintain, Read, model_tool, run_agent
+    from mz_agents.agent import Commit, Maintain, Read, model, run_agent
 
-    clerk = model_tool("llm.clerk", anthropic("claude-opus-5-5"), version="1")
+    clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
     @wf.run
     async def review(ctx: Ctx, inv: Invoice) -> Verdict:
@@ -14,13 +14,13 @@
         ])
         return result.output
 
-    ENDPOINT = Endpoint([wf], tools=[clerk, vendor_directory], actions=[hold, release, email], ...)
+    ENDPOINT = Endpoint([wf], observables=[clerk, vendor_directory], actions=[hold, release, email], ...)
 
 An entry is one item of a model's tool list, named after what a call does on the ctx:
 
 - `Read(view)` reads a row. A change to it re-runs the body, and the model is asked again from the
   turn that saw it.
-- A `@tool`, or `Call(tool)`, calls an outside service, recorded like the model.
+- An `@observable`, or `Observe(observable)`, observes an outside service, recorded like the model.
 - `Maintain(action)` and `Commit(action)` ask for an effect. `bind=` fixes the fields the case
   decides, such as the business key, and the model never sees them.
 - A function over `ctx` is the escape hatch: `async def check_vendor(ctx, *, vendor_id: str) -> str`.
@@ -30,13 +30,13 @@ business key. So nothing is sent while the model is still deciding, and a model 
 not conflict with itself. A loop that does not finish asks for nothing new: it raises
 AgentTurnLimitError, a NoDecision, and left uncaught what the case last decided stands.
 
-`run_agent(tools=...)` registers nothing: the views, `@tool`s and actions its entries use are
+`run_agent(tools=...)` registers nothing: the views, `@observable`s and actions its entries use are
 registered on the endpoint as always. A hand-written loop uses a `Toolbox` directly: `specs()`,
 `call()` for each tool call, and `await declare()` when the model is done.
 """
 
-from mz_agents.agent._entries import Approval, Call, Commit, Maintain, Read, Refused
-from mz_agents.agent._loop import AgentResult, AgentTurnLimitError, model_tool, run_agent
+from mz_agents.agent._entries import Approval, Commit, Maintain, Observe, Read, Refused
+from mz_agents.agent._loop import AgentResult, AgentTurnLimitError, model, run_agent
 from mz_agents.agent._policy import Policy, withdraw
 from mz_agents.agent._toolbox import Toolbox, tool_result
 
@@ -44,14 +44,14 @@ __all__ = [
     "AgentResult",
     "AgentTurnLimitError",
     "Approval",
-    "Call",
     "Commit",
     "Maintain",
+    "Observe",
     "Policy",
     "Read",
     "Refused",
     "Toolbox",
-    "model_tool",
+    "model",
     "run_agent",
     "tool_result",
     "withdraw",

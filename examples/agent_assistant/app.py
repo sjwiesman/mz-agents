@@ -15,7 +15,7 @@ The entries, built for each turn:
   ID. `where` shows it this customer's orders and no others: asked about
   somebody else's order, it is told "no such row", exactly as for an order
   that does not exist.
-- `search`, a `@tool`, bare.
+- `search`, a `@observable`, bare.
 - `Commit(escalate, bind={"conversation": ..., "turn": ...})`. A hand-off to a
   person, once per turn, with the model's reason. `Commit` is allowed in an
   iteration. `Maintain` is not: a sealed iteration is never run again, so its
@@ -47,7 +47,7 @@ from pydantic import BaseModel, Field
 from examples.models import model
 from mz_agents.agent import Commit, Read, run_agent
 from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 
 MAX_HOPS = 4  # Model turns per user message, at most.
 SORRY = "Sorry, I could not work that out. A colleague will follow up."
@@ -121,7 +121,7 @@ LLM = model("llm.support", chat_moves, version="support-stand-in-1", asked=PROMP
 wf = Workflow("support_chat")
 
 
-@tool("kb.search", version="1", description="Search the help center. Returns the best-matching articles.")
+@observable("kb.search", version="1", description="Search the help center. Returns the best-matching articles.")
 async def search(query: str) -> list[Hit]:
     """A toy search: an article matches when a query word of four or more letters starts one of its words."""
     words = [w for w in query.lower().strip("?").split() if len(w) >= 4]
@@ -192,5 +192,5 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
 
 
 ENDPOINT = Endpoint(
-    [wf], actions=[send, escalate], tools=[LLM, search], views=[orders], code_version="agent-assistant-1"
+    [wf], actions=[send, escalate], observables=[LLM, search], views=[orders], code_version="agent-assistant-1"
 )

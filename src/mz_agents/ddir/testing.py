@@ -1,8 +1,8 @@
 """Running workflows on the ddir engine for tests, with the interface of `mz_agents.testing.Simulation`.
 
-    with DdirSimulation(wf, actions=[refund], tools=[decide], views=[orders]) as sim:
+    with DdirSimulation(wf, actions=[refund], observables=[decide], views=[orders]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 4000})
-        sim.tool(decide).returns(Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+        sim.observable(decide).returns(Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
         assert sim.start(wf, "c-1", ticket).result(timedelta(seconds=30)).output["kind"] == "refund"
 
 It starts a `ddir_server` (`$MZ_AGENTS_DDIR_SERVER`), installs the engine program and runs the ddir runtime
@@ -39,11 +39,11 @@ from mz_agents.ddir.server import DdirServer
 from mz_agents.protocol.keys import row_id_text, stay_case_id
 from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.sdk import Action, Endpoint, StepFn, Tool, View, Workflow
+from mz_agents.sdk import Action, Endpoint, Observable, StepFn, View, Workflow
 from mz_agents.sdk._scopes import step_scope
 from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.timescale import scaled
-from mz_agents.testing import ActionScript, ToolScript, _Fault, _FaultTransport
+from mz_agents.testing import ActionScript, ObservableScript, _Fault, _FaultTransport
 
 
 class DdirTable:
@@ -78,30 +78,30 @@ class DdirSimulation:
         self,
         *workflows: Workflow,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observables: Sequence[Observable] = (),
         views: Sequence[View] = (),
         time_scale: float = 600.0,
         epoch_ms: int = 1,
         concurrency: int | None = None,
         invoke_batch: int = 16,
-        tool_batch: int = 64,
+        observe_batch: int = 64,
         wal_sync: bool = True,
     ) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
         self.time_scale = time_scale
         self._factor = 1 / time_scale
-        self._tools: dict[str, ToolScript] = {}
+        self._observables: dict[str, ObservableScript] = {}
         self._actions: dict[str, ActionScript] = {}
-        for t in tools:
-            self._tools.setdefault(t.name, ToolScript(t))
+        for t in observables:
+            self._observables.setdefault(t.name, ObservableScript(t))
         for a in actions:
             self._actions.setdefault(a.name, ActionScript(self, a))  # type: ignore[arg-type]
         with scaled(self._factor):
             self.endpoint = Endpoint(
                 list(workflows),
                 actions=[a.with_body(self._actions[a.name]._run) for a in actions],
-                tools=[t.with_body(self._tools[t.name]._run) for t in tools],
+                observables=[t.with_body(self._observables[t.name]._run) for t in observables],
                 views=views,
                 code_version="sim",
             )
@@ -123,7 +123,7 @@ class DdirSimulation:
         # One limit for every queue, when given, in place of their defaults.
         queues = ("invoke", "call", "effect")
         self._limits = {} if concurrency is None else {f"{q}_concurrency": concurrency for q in queues}
-        self._batch = {"invoke_batch": invoke_batch, "tool_batch": tool_batch}
+        self._batch = {"invoke_batch": invoke_batch, "observe_batch": observe_batch}
         self._dir = tempfile.TemporaryDirectory(prefix="mz-agents-ddir-")
         self.wal = Path(self._dir.name) / "wal.jsonl"
         self._loop = asyncio.new_event_loop()
@@ -318,8 +318,8 @@ class DdirSimulation:
             out.append({"effect_id": eff, "args": args, "status": status})
         return out
 
-    def tool(self, tool: Tool) -> ToolScript:
-        return self._tools[tool.name]
+    def observable(self, observable: Observable) -> ObservableScript:
+        return self._observables[observable.name]
 
     def action(self, action: Action) -> ActionScript:
         return self._actions[action.name]

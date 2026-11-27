@@ -5,7 +5,7 @@ One invocation holds one read transaction for all its rounds, so every value it 
 in a separate write transaction. If an input changed in between, the recorded run is already rolled back and
 the case is simply due again.
 
-A run that waits only on tool calls it made for the first time is answered inline: the invoker
+A run that waits only on observations it made for the first time is answered inline: the invoker
 records the run and its requests, answers the calls through the `Caller`, which records their results as it
 would for an `open_calls` row, and runs the case again at a fresh `read_at` without waiting for `due`.
 """
@@ -220,7 +220,7 @@ class Invoker:
         self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str, budget: int = 0
     ) -> tuple[InvokeResponse, list[tuple]]:
         """Runs one case to a recorded run. Returns the run's response and, when the run waits only on
-        tool calls it requested for the first time and there are at most `budget` of them, those
+        observations it requested for the first time and there are at most `budget` of them, those
         calls as `open_calls` rows, reserved with the `Caller` before the run commits.
 
         The warm snapshot holds the case's input keys, every key the previous run of the case read
@@ -350,7 +350,7 @@ class Invoker:
     ) -> None:
         """Writes the run, its intents (the steps and iterations that ended in it among them), logs, moved
         deadlines and new requests in one transaction, stamped with the logical time read just before it. `existing`
-        maps each request fingerprint already recorded to its newest request. A tool request is
+        maps each request fingerprint already recorded to its newest request. An observe request is
         written once. A person's request is written again when what the reviewer is shown changes."""
         manifest = endpoint.manifest
         run_id = uuid.uuid4().hex
@@ -480,14 +480,14 @@ class Invoker:
 
 
 def _call_request(req: InvokeRequest, c: Call) -> dict[str, Any]:
-    """The `requests` row of a tool call."""
+    """The `requests` row of an observation."""
     scoped = {} if c.scope is None else {"scope": c.scope}
     return {"case": req.case_id, **scoped, **c.request.model_dump()}
 
 
 def _new_calls(req: InvokeRequest, res: InvokeResponse, existing: dict[str, Any]) -> list[tuple]:
     """The `open_calls` rows of the calls a pending run waits on, when every key it waits on is the result
-    of a tool call it requests for the first time. Otherwise none."""
+    of an observation it requests for the first time. Otherwise none."""
     if res.status != "pending":
         return []
     calls = {result_key(c.fingerprint): c for c in res.calls if c.fingerprint not in existing}

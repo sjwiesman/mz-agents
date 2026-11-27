@@ -25,7 +25,7 @@ The first run that reaches a timed wait fixes its deadline. Later runs get the s
 | Wait | Deadline |
 |---|---|
 | `ctx.sleep(duration, name=)` | `duration` after the first run that reached it |
-| `ctx.approval(..., timeout=)`, `ctx.tool(..., timeout=)`, `ctx.signal(..., timeout=)`, `ctx.child(..., timeout=)`, `ctx.step(..., timeout=)`, `ctx.maintain(..., timeout=)`, `ctx.commit(..., timeout=)` | `timeout` after the first run that reached the wait |
+| `ctx.approval(..., timeout=)`, `ctx.observe(..., timeout=)`, `ctx.signal(..., timeout=)`, `ctx.child(..., timeout=)`, `ctx.step(..., timeout=)`, `ctx.maintain(..., timeout=)`, `ctx.commit(..., timeout=)` | `timeout` after the first run that reached the wait |
 | `ctx.sleep_until(when, name=)` | `when`, computed from data. A run that computes a different `when` moves it |
 
 Name your timers. The `name=` is what makes the deadline the same timer across runs.

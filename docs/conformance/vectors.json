@@ -203,65 +203,65 @@
         "workflow": "w",
         "case": "c",
         "request": {
-          "kind": "tool"
+          "kind": "observe"
         }
       },
-      "hash": "108d9dcdf4650403fc589fe208ce55cb"
+      "hash": "a704536fa55f21172d90df135c195a58"
     }
   ],
-  "tool_call_fingerprint": [
+  "observe_call_fingerprint": [
     {
       "workflow": "order_exception",
       "case": "case-3",
       "scope": null,
       "request": {
-        "kind": "tool",
-        "tool": "carrier.track",
+        "kind": "observe",
+        "observable": "carrier.track",
         "version": "2",
         "args": [
           "TRK-3"
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "d17d9dbd0e1b7be9f1ce58f3726d6359"
+      "fingerprint": "92be1d033446b573731acc920ad25b9b"
     },
     {
       "workflow": "order_exception",
       "case": "case-3",
       "scope": null,
       "request": {
-        "kind": "tool",
-        "tool": "carrier.track",
+        "kind": "observe",
+        "observable": "carrier.track",
         "version": "2",
         "args": [
           "TRK-3"
         ],
         "expire_after_ms": 600000
       },
-      "fingerprint": "d17d9dbd0e1b7be9f1ce58f3726d6359"
+      "fingerprint": "92be1d033446b573731acc920ad25b9b"
     },
     {
       "workflow": "order_exception",
       "case": "case-3",
       "scope": null,
       "request": {
-        "kind": "tool",
-        "tool": "carrier.track",
+        "kind": "observe",
+        "observable": "carrier.track",
         "version": "3",
         "args": [
           "TRK-3"
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "945f2bcc85e30eaec051d66843036fce"
+      "fingerprint": "75a3d61658c4db948af53153d509983b"
     },
     {
       "workflow": "rebooking",
       "case": "case-7",
       "scope": null,
       "request": {
-        "kind": "tool",
-        "tool": "carrier.quote",
+        "kind": "observe",
+        "observable": "carrier.quote",
         "version": "1",
         "args": [
           "C-7",
@@ -269,60 +269,60 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "47be4a993147a22542f58eef52fbc5ba"
+      "fingerprint": "96806cf979a26ef943e4c07995b91eac"
     },
     {
       "workflow": "order_exception",
       "case": "case-4",
       "scope": null,
       "request": {
-        "kind": "tool",
-        "tool": "carrier.track",
+        "kind": "observe",
+        "observable": "carrier.track",
         "version": "2",
         "args": [
           "TRK-3"
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "7a022a423958b073c832b69a1abce6fc"
+      "fingerprint": "c7dd6e16650f4c918aa97fe68cdd9688"
     },
     {
       "workflow": "order_exception",
       "case": "case-3",
       "scope": "step:choose:9f86d081884c7d65",
       "request": {
-        "kind": "tool",
-        "tool": "carrier.track",
+        "kind": "observe",
+        "observable": "carrier.track",
         "version": "2",
         "args": [
           "TRK-3"
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "735318836fd8c959460fee0b42b7deb4"
+      "fingerprint": "dd3427aa849080cabb45a61152bc17b2"
     },
     {
       "workflow": "order_exception",
       "case": "case-3",
       "scope": "each:turns:0/step:choose:9f86d081884c7d65",
       "request": {
-        "kind": "tool",
-        "tool": "carrier.track",
+        "kind": "observe",
+        "observable": "carrier.track",
         "version": "2",
         "args": [
           "TRK-3"
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "00a546dd393e4e66d262ef8bfaa12d69"
+      "fingerprint": "ca150756bfdde7bff95a77e47aaf5ecd"
     },
     {
       "workflow": "assistant",
       "case": "conv/1",
       "scope": null,
       "request": {
-        "kind": "tool",
-        "tool": "llm.answer",
+        "kind": "observe",
+        "observable": "llm.answer",
         "version": "1",
         "args": [
           {
@@ -333,7 +333,7 @@
         ],
         "expire_after_ms": null
       },
-      "fingerprint": "20f943992ab5df836f6583096eaaa51d"
+      "fingerprint": "4581d099508d711571e79d62b2338a2f"
     }
   ],
   "step_args_hash": [

@@ -1,4 +1,4 @@
-"""The OpenAI Agents SDK runs inside a body in memory: turns are recorded tool calls, approvals are ctx.approval."""
+"""The OpenAI Agents SDK runs inside a body in memory: turns are recorded observations, approvals are ctx.approval."""
 
 import asyncio
 from typing import Any
@@ -12,7 +12,7 @@ from mz_agents.testing_local import run_step
 
 
 def ask(request: dict[str, Any]) -> list[dict[str, Any]]:
-    """Answers a model turn with the stand-in, as the endpoint's tool body would."""
+    """Answers a model turn with the stand-in, as the endpoint's observable body would."""
     return asyncio.run(app.LLM(request))
 
 

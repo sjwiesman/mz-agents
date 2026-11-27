@@ -1,6 +1,6 @@
 """S1. Refund with approval.
 
-    body:  choose (step: model tool, approval)  ->  refund  ->  mail  ->  end
+    body:  choose (step: model observable, approval)  ->  refund  ->  mail  ->  end
 
 A ticket is a case started from code:
 `client.start("s1_refund", ticket.ticket_id, ticket)`.
@@ -10,7 +10,7 @@ order declare one effect (S4), and the mail is committed: once sent, it is a
 fact. Returning `ctx.end(outcome)` ends the case and commits the refund.
 
 This module also holds what S2 to S8 share: the views, the refund, reversal
-and mail actions, `Choice`, the remedy tool and its prompt, the mail templates and `resolve`.
+and mail actions, `Choice`, the remedy observable and its prompt, the mail templates and `resolve`.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from comparisons.common.services import PermanentFailure, Remedy, Ticket, llm, mail, payments
-from mz_agents.sdk import Ctx, EffectFailedError, Idempotent, NotIdempotent, Retry, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, EffectFailedError, Idempotent, NotIdempotent, Retry, Workflow, action, observable, view
 
 
 class OrderRow(BaseModel):
@@ -106,9 +106,9 @@ async def send_mail(args: Email, idempotency_key: str) -> None:
     await mail.send(args.customer_id, args.subject, args.body)
 
 
-@tool("llm.remedy", version="1")
+@observable("llm.remedy", version="1")
 async def choose_remedy(prompt: str) -> Remedy:
-    """The model, called through a tool: its answer is recorded per case and reused while the prompt is
+    """The model, called through an observable: its answer is recorded per case and reused while the prompt is
     unchanged. Bump `version` when the model or its settings change, so recorded answers are asked again."""
     return await llm.complete(prompt, Remedy)
 
@@ -166,7 +166,7 @@ wf = Workflow("s1_refund")
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order, pay = ctx.rows(orders)[t.order_id], ctx.rows(payment_state, fields=("refunded_cents",))[t.order_id]
-    remedy = await ctx.tool(choose_remedy, remedy_prompt(t, order, pay))
+    remedy = await ctx.observe(choose_remedy, remedy_prompt(t, order, pay))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")
     if not await ask_approval(ctx, t, remedy.amount_cents):

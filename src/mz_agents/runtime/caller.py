@@ -1,7 +1,7 @@
-"""Answering open calls: tools on endpoints.
+"""Answering open calls: observables on endpoints.
 
 A call stays in `open_calls` until a result lands, so a crash between making the
-call and recording its answer makes the call again. Tools must be safe to repeat.
+call and recording its answer makes the call again. Observables must be safe to repeat.
 
 The Invoker may answer a call inline, as soon as it records the run that made it
 (`answer_inline`). The `open_calls` row such a call may briefly show is then
@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 import psycopg
 
-from mz_agents.protocol import PROTOCOL_VERSION, Ok, ToolCallRequest, ToolRequest, wire
+from mz_agents.protocol import PROTOCOL_VERSION, ObserveCall, ObserveRequest, Ok, wire
 from mz_agents.runtime.db import Pool, logical_now
 from mz_agents.runtime.endpoints import Registry
 
@@ -97,7 +97,7 @@ class Caller:
     async def handle(self, row: tuple) -> None:
         """Answers an `open_calls` row `(workflow, fingerprint, kind, request, code_version)`.
 
-        A failed tool call is recorded as the call's error, which expires after `error_retry`, so the call
+        A failed observation is recorded as the call's error, which expires after `error_retry`, so the call
         opens again while a run still awaits it. Nothing is recorded, and the call stays open, when the
         endpoint refuses the request with a 4xx (EndpointError, which parks the call), and on registry
         lookup and database errors."""
@@ -117,23 +117,23 @@ class Caller:
         request = wire.loads(request_text)
         for field in ("case", "scope"):
             request.pop(field, None)
-        result, error, expires = await self._tool(workflow, fingerprint, ToolCallRequest.model_validate(request))
+        result, error, expires = await self._observe(workflow, fingerprint, ObserveCall.model_validate(request))
         if error is not None:
             expires = self.error_retry_ms
         async with self.pool.connection() as conn:
             await record_result(conn, fingerprint, result, error, expires)
 
     # Each answers (result, error, ms until the answer expires or None).
-    async def _tool(self, workflow: str, fingerprint: str, req: ToolCallRequest) -> tuple[Any, str | None, int | None]:
-        decl, client = self.registry.tool(req.tool, req.version)
+    async def _observe(self, workflow: str, fingerprint: str, req: ObserveCall) -> tuple[Any, str | None, int | None]:
+        decl, client = self.registry.observable(req.observable, req.version)
         error = "no attempt made"
         for attempt in range(1, decl.retry.max_attempts + 1):
             try:
-                res = await client.tool(
-                    ToolRequest(
+                res = await client.observe(
+                    ObserveRequest(
                         protocol=PROTOCOL_VERSION,
                         workflow=workflow,
-                        tool=req.tool,
+                        observable=req.observable,
                         version=req.version,
                         args=req.args,
                         fingerprint=fingerprint,

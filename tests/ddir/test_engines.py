@@ -2,7 +2,7 @@
 
 The scenarios use only what both simulations offer: world tables, starts, scripts, settling, results,
 approvals and responses. They cover what the ddir engine program decides: cases from a relation and from
-code, steps, a child case, approvals with a deadline, tool calls and their failures, sleeps, effects with
+code, steps, a child case, approvals with a deadline, observations and their failures, sleeps, effects with
 a settle window, shared effects, cancellation, and admission of one effect per key.
 
 The ddir runs need `$MZ_AGENTS_DDIR_SERVER` (scripts/build_ddir.sh), the Materialize runs a reachable
@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from examples.refunds import app
 from mz_agents.client import CaseResult
 from mz_agents.ddir.server import server_binary
-from mz_agents.sdk import Ctx, PermanentError, ToolError, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, ObservableError, PermanentError, Workflow, action, observable, view
 
 napper = Workflow("napper")
 
@@ -36,7 +36,7 @@ class Verdict(BaseModel):
     ok: bool
 
 
-@tool("llm.judge")
+@observable("llm.judge")
 async def judge(question: str) -> Verdict: ...
 
 
@@ -46,16 +46,16 @@ asker = Workflow("asker")
 @asker.run
 async def ask(ctx: Ctx, inp: dict) -> str:
     try:
-        await ctx.tool(judge, "Is it fine?")
-    except ToolError as e:
-        return ctx.end(f"tool failed: {e}")
+        await ctx.observe(judge, "Is it fine?")
+    except ObservableError as e:
+        return ctx.end(f"observable failed: {e}")
     return ctx.end("answered")
 
 
 STATUS = {"T1": "in_transit"}
 
 
-@tool("carrier.status")
+@observable("carrier.status")
 def status(tracking_no: str) -> str: ...
 
 
@@ -64,7 +64,7 @@ watch = Workflow("watch")
 
 @watch.run
 async def poll(ctx: Ctx, inp: dict) -> str:
-    return await ctx.tool(status, inp["tracking_no"], expire_after=timedelta(hours=2))
+    return await ctx.observe(status, inp["tracking_no"], expire_after=timedelta(hours=2))
 
 
 class Errand(BaseModel):
@@ -129,15 +129,15 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
         from mz_agents.testing import Simulation
 
         make = Simulation
-    with make(*WORKFLOWS, actions=ACTIONS, tools=TOOLS, views=VIEWS, time_scale=1800) as s:
+    with make(*WORKFLOWS, actions=ACTIONS, observables=TOOLS, views=VIEWS, time_scale=1800) as s:
         s.table(app.policy).insert(
             {"policy_id": "default", "auto_limit_cents": 20000, "fraud_review_over_cents": 100000}
         )
-        s.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
-        s.tool(app.write_reply).returns("Thanks for writing in.")
-        s.tool(judge).raises(PermanentError("the model backend timed out"))
-        s.tool(app.risk_vote).returns(app.RiskVote(risk="low", reason="long-standing customer"))
-        s.tool(status).returns(lambda tracking_no: STATUS[tracking_no])
+        s.observable(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
+        s.observable(app.write_reply).returns("Thanks for writing in.")
+        s.observable(judge).raises(PermanentError("the model backend timed out"))
+        s.observable(app.risk_vote).returns(app.RiskVote(risk="low", reason="long-standing customer"))
+        s.observable(status).returns(lambda tracking_no: STATUS[tracking_no])
         yield s
 
 
@@ -173,7 +173,7 @@ def asked_by(sim: Any, case_id: str) -> list:
 
 
 def ask_for_approval(sim: Any, case_id: str, order_id: str, amount: int = 30000) -> None:
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=amount, rationale="damaged"))
+    sim.observable(app.decide).returns(app.Remedy(kind="refund", amount_cents=amount, rationale="damaged"))
     order(sim, order_id, total=max(40000, amount))
     ticket(sim, case_id, order_id)
     sim.settle()
@@ -181,7 +181,7 @@ def ask_for_approval(sim: Any, case_id: str, order_id: str, amount: int = 30000)
 
 
 def test_a_small_refund_runs_to_the_end(sim: Any) -> None:
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+    sim.observable(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
     order(sim, "o-small")
     ticket(sim, "small", "o-small")
     sim.advance(timedelta(minutes=1))
@@ -238,7 +238,7 @@ def test_a_chargeback_while_waiting_withdraws_the_request(sim: Any) -> None:
 
 def test_a_large_refund_waits_for_a_fraud_review_child(sim: Any) -> None:
     sim.table(app.signals).insert({"customer_id": "cust-big", "chargebacks_90d": 0, "account_age_days": 900})
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=150000, rationale="damaged"))
+    sim.observable(app.decide).returns(app.Remedy(kind="refund", amount_cents=150000, rationale="damaged"))
     order(sim, "o-big", total=200000)
     ticket(sim, "big", "o-big", customer="cust-big")
     sim.settle()
@@ -263,7 +263,7 @@ def test_a_second_ticket_cannot_refund_an_order_twice(sim: Any) -> None:
             raise PermanentError("nothing left to refund")
         paid.add(key)
 
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+    sim.observable(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
     sim.action(app.refund).runs(provider)
     order(sim, "o-shared")
     ticket(sim, "shared-1", "o-shared")
@@ -275,7 +275,7 @@ def test_a_second_ticket_cannot_refund_an_order_twice(sim: Any) -> None:
 
 
 def test_a_step_waiting_on_a_row_reruns_when_it_appears(sim: Any) -> None:
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+    sim.observable(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
     ticket(sim, "late-order", "o-late")
     sim.settle()
     assert sim.result(app.wf, "late-order") is None
@@ -296,11 +296,11 @@ def test_handle_result_waits(sim: Any) -> None:
     assert sim.start(napper, "h-1").result(timedelta(seconds=30)) == CaseResult("done", "rested")
 
 
-def test_a_tool_failure_reaches_the_body(sim: Any) -> None:
+def test_an_observable_failure_reaches_the_body(sim: Any) -> None:
     sim.start(asker, "a-1")
     sim.settle()
     out = sim.result(asker, "a-1").output
-    assert out.startswith("tool failed:") and "timed out" in out
+    assert out.startswith("observable failed:") and "timed out" in out
 
 
 def test_stop_withdraws_an_effect_before_admission(sim: Any) -> None:
@@ -335,13 +335,13 @@ def test_two_big_refunds_from_one_customer_share_one_fraud_review(sim: Any) -> N
     """The fraud review is a child keyed by customer: two tickets declare one case, whose three votes are
     asked once, and its result clears both tickets for a person."""
     sim.table(app.signals).insert({"customer_id": "cust-7", "chargebacks_90d": 0, "account_age_days": 2400})
-    sim.tool(app.decide).returns(lambda prompt: app.Remedy(kind="refund", amount_cents=120000, rationale="dead"))
-    votes = len(sim.tool(app.risk_vote).calls())
+    sim.observable(app.decide).returns(lambda prompt: app.Remedy(kind="refund", amount_cents=120000, rationale="dead"))
+    votes = len(sim.observable(app.risk_vote).calls())
     for case, order_id in (("pair-1", "o-pair-1"), ("pair-2", "o-pair-2")):
         order(sim, order_id, total=200000)
         ticket(sim, case, order_id, customer="cust-7")
     sim.settle()
-    assert len(sim.tool(app.risk_vote).calls()) - votes == 3
+    assert len(sim.observable(app.risk_vote).calls()) - votes == 3
     requests = asked_by(sim, "pair-1") + asked_by(sim, "pair-2")
     assert len(requests) == 2
     for r in requests:
@@ -351,8 +351,8 @@ def test_two_big_refunds_from_one_customer_share_one_fraud_review(sim: Any) -> N
 
 
 def test_a_lost_parcel_is_reshipped(sim: Any) -> None:
-    sim.tool(app.track).returns(app.Tracking(status="lost"))
-    sim.tool(app.decide).returns(app.Remedy(kind="reship", rationale="lost in transit"))
+    sim.observable(app.track).returns(app.Tracking(status="lost"))
+    sim.observable(app.decide).returns(app.Remedy(kind="reship", rationale="lost in transit"))
     sim.table(app.orders).insert({"order_id": "o-lost", "total_cents": 5000, "tracking_no": "TRK-5"})
     sim.table(app.payments).insert({"order_id": "o-lost", "refunded_cents": 0, "open_chargeback": False})
     ticket(sim, "lost", "o-lost")
@@ -364,6 +364,6 @@ def test_a_lost_parcel_is_reshipped(sim: Any) -> None:
 def test_expire_after_asks_again_once_the_answer_expires(sim: Any) -> None:
     sim.start(watch, "w-1", {"tracking_no": "T1"})
     sim.settle()
-    asked = len(sim.tool(status).calls())
+    asked = len(sim.observable(status).calls())
     sim.advance(timedelta(hours=2))
-    assert len(sim.tool(status).calls()) > asked
+    assert len(sim.observable(status).calls()) > asked

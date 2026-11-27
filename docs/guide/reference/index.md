@@ -1,16 +1,16 @@
 # API reference
 
-This reference lists every public name of the mz-agents Python SDK, the application `Client` and the testing tools, with exact signatures, parameters, return values and exceptions. It is for developers who know what they want to do and need the precise contract. For worked how-tos, see the [programming guide](../programming/index.md).
+This reference lists every public name of the mz-agents Python SDK, the application `Client` and the testing observables, with exact signatures, parameters, return values and exceptions. It is for developers who know what they want to do and need the precise contract. For worked how-tos, see the [programming guide](../programming/index.md).
 
 ## Imports
 
 The workflow-authoring API is importable from `mz_agents` or `mz_agents.sdk`. The two export the same names.
 
 ```python
-from mz_agents import Ctx, Workflow, action, tool, view
+from mz_agents import Ctx, Workflow, action, observable, view
 ```
 
-The application client lives in `mz_agents.client`, and the testing tools in `mz_agents.testing`.
+The application client lives in `mz_agents.client`, and the testing observables in `mz_agents.testing`.
 
 ```python
 from mz_agents.client import Client
@@ -21,12 +21,12 @@ from mz_agents.testing import Simulation, check_stable, run_step
 
 | Page | Covers |
 |---|---|
-| [Declarations](declarations.md) | `Workflow`, `StepFn`, `view`, `View`, `action`, `Action`, `tool`, `Tool`, `Retry`, `Idempotent`, `NotIdempotent`, `Budget`, `Rate`, `Changes` |
+| [Declarations](declarations.md) | `Workflow`, `StepFn`, `view`, `View`, `action`, `Action`, `observable`, `Observable`, `Retry`, `Idempotent`, `NotIdempotent`, `Budget`, `Rate`, `Changes` |
 | [Ctx](ctx.md) | `Ctx` and every `ctx.*` method, `Pending`, `EffectHandle`, `Decision`, `ApprovalOutcome`, `Each`, `Loop`, `Iteration`, `Events`, `LogLevel`, `End` |
 | [Errors](errors.md) | The full exception hierarchy |
 | [Endpoint](endpoint.md) | `Endpoint`, `serve`, the HTTP routes |
 | [Client](client.md) | `Client`, `CaseHandle`, `CaseResult`, `CaseDescription`, `RunSummary`, `ApprovalRequest`, `RolloutPlan`, `RolloutRefused` |
-| [Testing](testing.md) | `Simulation`, `Table`, `ModelScript`, `ToolScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` |
+| [Testing](testing.md) | `Simulation`, `Table`, `ModelScript`, `ObservableScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` |
 
 CLI commands and operator procedures are in [Operations](../operations/index.md).
 
@@ -40,8 +40,8 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 | `view` | function | [Declarations](declarations.md#view-function) |
 | `action` | decorator | [Declarations](declarations.md#action-decorator) |
 | `Action` | class | [Declarations](declarations.md#action-class) |
-| `tool` | decorator | [Declarations](declarations.md#tool-decorator) |
-| `Tool` | class | [Declarations](declarations.md#tool-class) |
+| `observable` | decorator | [Declarations](declarations.md#observable-decorator) |
+| `Observable` | class | [Declarations](declarations.md#observable-class) |
 | `Changes` | class | [Declarations](declarations.md#changes) |
 | `Retry` | class | [Declarations](declarations.md#retry) |
 | `Idempotent` | class | [Declarations](declarations.md#idempotent) |
@@ -62,8 +62,8 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 | `serve` | function | [Endpoint](endpoint.md#serve) |
 | `MzAgentsError` | exception | [Errors](errors.md#mzagentserror) |
 | `UsageError` | exception | [Errors](errors.md#usageerror) |
-| `ToolError` | exception | [Errors](errors.md#toolerror) |
-| `ToolTimeoutError` | exception | [Errors](errors.md#tooltimeouterror) |
+| `ObservableError` | exception | [Errors](errors.md#observableerror) |
+| `ObservableTimeoutError` | exception | [Errors](errors.md#observabletimeouterror) |
 | `EffectError` | exception | [Errors](errors.md#effecterror) |
 | `EffectFailedError` | exception | [Errors](errors.md#effectfailederror) |
 | `EffectUndoneError` | exception | [Errors](errors.md#effectundoneerror) |
@@ -83,6 +83,6 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 
 - **Durations** are `datetime.timedelta`. **Absolute times** are timezone-aware `datetime.datetime` values. A naive datetime raises `UsageError`.
 - **JSON-able** means a value the SDK can store: a pydantic model, a dataclass, a `datetime`, a `Decimal`, or plain JSON values. Sets are refused, because their order differs between processes. NaN and the infinities are refused, because JSON has no form for them.
-- **Identity** values, such as action arguments, tool arguments, step arguments and approval material, are hashed. A pydantic or dataclass field equal to its declared default is left out of the hash, so adding a defaulted field changes no identity.
+- **Identity** values, such as action arguments, observable arguments, step arguments and approval material, are hashed. A pydantic or dataclass field equal to its declared default is left out of the hash, so adding a defaulted field changes no identity.
 - A **`Pending[T]`** is something a body awaits for a `T`. See [Pending](ctx.md#pending).
 - Terms such as case, stay, run, effect, maintain, commit, business key, issue and sealed are defined in the [glossary](../concepts/glossary.md).

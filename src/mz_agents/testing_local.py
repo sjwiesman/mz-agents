@@ -45,7 +45,7 @@ from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeRespo
 from mz_agents.protocol.rounds import invoke_rounds, run_sync
 from mz_agents.protocol.verify import verify_invoke
 from mz_agents.sdk._pending import Decision
-from mz_agents.sdk.declarations import Action, StepFn, Tool, View, Workflow
+from mz_agents.sdk.declarations import Action, Observable, StepFn, View, Workflow
 from mz_agents.sdk.endpoint import Endpoint
 from mz_agents.sdk.errors import UsageError
 from mz_agents.sdk.invoke import handle_invoke
@@ -158,10 +158,10 @@ class LocalEffect:
 @dataclass(frozen=True)
 class LocalRequest:
     """Something a run waits on that `answers` did not answer. `kind` is "person" for an approval,
-    "tool" for a call. `name` is the approval's or the tool's name. `detail` is what the approval shows,
-    or the tool's args."""
+    "observe" for an observation. `name` is the approval's or the observable's name. `detail` is what
+    the approval shows, or the observable's args."""
 
-    kind: Literal["person", "tool"]
+    kind: Literal["person", "observe"]
     name: str
     workflow: str
     case_id: str
@@ -208,7 +208,7 @@ def _under(scope: str | None, outer: str) -> bool:
 
 
 def _name(key: Any) -> Any:
-    return key.name if isinstance(key, (Action, Tool, Workflow, StepFn)) else key
+    return key.name if isinstance(key, (Action, Observable, Workflow, StepFn)) else key
 
 
 def _is_answer_fn(value: Any) -> bool:
@@ -217,7 +217,7 @@ def _is_answer_fn(value: Any) -> bool:
 
 def _endpoint_for(wf: Workflow, views: Sequence[View[Any]], keys: Sequence[Any]) -> Endpoint:
     """The endpoint to run `wf` on when none is given: the one Endpoint defined at module level in the
-    module of `wf`'s body that serves `wf`, else one serving `wf` and the views, actions, tools and
+    module of `wf`'s body that serves `wf`, else one serving `wf` and the views, actions, observables and
     workflows defined at module level there, the `views`, the declarations used as `keys`, and the undo
     of every action."""
     module = sys.modules.get(getattr(wf.body, "__module__", ""))
@@ -235,18 +235,18 @@ def _endpoint_for(wf: Workflow, views: Sequence[View[Any]], keys: Sequence[Any])
             actions.append(a)
             if a.undo is not None:
                 todo.append(a.undo)
-    tools = list(dict.fromkeys(d for d in decls if isinstance(d, Tool)))
+    observables = list(dict.fromkeys(d for d in decls if isinstance(d, Observable)))
     cases = [w.cases for w in workflows if w.cases is not None]
     all_views = list(dict.fromkeys([*views, *(d for d in decls if isinstance(d, View)), *cases]))
     try:
-        return Endpoint(workflows, actions=actions, tools=tools, views=all_views, code_version="local")
+        return Endpoint(workflows, actions=actions, observables=observables, views=all_views, code_version="local")
     except UsageError:
         # Declarations elsewhere in the module that cannot share an endpoint: serve only what the run names.
         named = [k for k in keys if isinstance(k, Action)]
         return Endpoint(
             [wf],
             actions=[*named, *(a.undo for a in named if a.undo is not None)],
-            tools=[k for k in keys if isinstance(k, Tool)],
+            observables=[k for k in keys if isinstance(k, Observable)],
             views=list(dict.fromkeys([*views, *cases[:1]])),
             code_version="local",
         )
@@ -504,9 +504,9 @@ class _Memory:
 
     def call_answer(self, c: Call) -> Any:
         req = c.request
-        if req.tool not in self.answers:
+        if req.observable not in self.answers:
             return _NONE
-        ans = self.answers[req.tool]
+        ans = self.answers[req.observable]
         if _is_answer_fn(ans):
             ans = ans(*(req.args if isinstance(req.args, list) else [req.args]))
         if isinstance(ans, Exception):
@@ -611,7 +611,7 @@ class _Memory:
         out = []
         for (wf, case), res in self.reached(root):
             for c in res.calls:
-                out.append(LocalRequest("tool", c.request.tool, wf, case, c.request.args))
+                out.append(LocalRequest("observe", c.request.observable, wf, case, c.request.args))
             for a in res.approvals:
                 if result_key(a.fingerprint) not in self.results:
                     out.append(LocalRequest("person", a.name, wf, case, a.show))
@@ -709,14 +709,14 @@ def run_step(
 
     `answers` answers what the code waits on, by key:
 
-    - a tool call: the tool or its name.
+    - an observation: the observable or its name.
     - an approval: its name, with a Decision or "approved", "rejected" or "edited".
     - an effect the code awaits: the action or its name, with the action's result.
     - a `ctx.child`: the workflow or its name, with the child's output. Without an answer, a child the
       endpoint serves runs in memory.
 
-    An answer that is an exception is an error result: the tool call raises, the effect fails.
-    A callable answer is called with the tool's args for the answer.
+    An answer that is an exception is an error result: the observation raises, the effect fails.
+    A callable answer is called with the observable's args for the answer.
     Steps and iterations run inline, on the same rows and answers, and one that ends is sealed at once,
     so a later run of the case reuses its result. What no answer covers
     stays unanswered, and the run is "pending" there. `events` maps an event name to its payloads, for
@@ -729,7 +729,7 @@ def run_step(
     `endpoint` serves the code as in production: its views, its actions' `changes=` lint and `undo=`, and
     its workflows for `ctx.child`. By default it is the Endpoint defined at module level in the body's
     module that serves the workflow. Without one, the run serves the workflow with the views, actions,
-    tools and workflows defined at module level there, the views in `rows`, and the declarations used
+    observables and workflows defined at module level there, the views in `rows`, and the declarations used
     as keys of `answers`.
 
     Raises TypeError for something other than a Workflow or a step, and RuntimeError when the code reads
@@ -761,13 +761,13 @@ def _describe(mem: _Memory, decl: tuple[str, str], effects: Mapping[str, LocalEf
         c = mem.calls.get(ident)
         if c is None:
             return f"call {ident}"
-        return f"tool call {c.request.tool}{tuple(c.request.args) if isinstance(c.request.args, list) else ''}"
+        return f"observation {c.request.observable}{tuple(c.request.args) if isinstance(c.request.args, list) else ''}"
     return f"child {ident}"
 
 
 def _declarations(mem: _Memory, case: tuple[str, str], run: InvokeResponse) -> dict[tuple[str, str], None]:
     """What a run declares and awaits, the sealed steps and iterations it reaches included, in order:
-    effects, approvals, awaited tool calls, and children."""
+    effects, approvals, awaited observations, and children."""
     res = mem.parts(case, run)
     out: dict[tuple[str, str], None] = {}
     for e in res.effects:
@@ -809,7 +809,7 @@ def check_stable(
                      apply={refund: lambda w, r: w.table(payments).update(r.order_id, refunded_cents=r.amount_cents)},
                      endpoint=ENDPOINT)
 
-    Raises AssertionError naming the first declaration (an effect, an approval, an awaited tool
+    Raises AssertionError naming the first declaration (an effect, an approval, an awaited observable
     call, a step or child) that a run no longer makes after effects happened, with the reads that changed,
     and when the body fails. An effect whose answer in `answers` is an exception fails instead of
     happening. Returns the last run. The other arguments are those of `run_step`."""

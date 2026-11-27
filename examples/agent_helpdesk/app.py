@@ -9,7 +9,7 @@ needs: `specs()`, `call_all()` and `declare()`.
 
 The entries:
 
-- `Call(get_customer, bind={"customer_id": order.customer_id})`. The MCP tool
+- `Observe(get_customer, bind={"customer_id": order.customer_id})`. The MCP tool
   takes any customer ID. Bound, the model can look up this order's customer and
   no other: the argument is gone from the schema it sees, and one it sends
   anyway is refused.
@@ -66,7 +66,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Call, Commit, Maintain, Toolbox, tool_result
+from mz_agents.agent import Commit, Maintain, Observe, Toolbox, tool_result
 from mz_agents.agent.testing import Turn
 from mz_agents.integrations.mcp import McpServer, McpToolError
 from mz_agents.sdk import (
@@ -118,7 +118,7 @@ late_orders = view("logistics.late_orders", key="order_id", row=LateOrder)
 wf = Workflow("late_order_support", cases=late_orders)
 
 helpdesk = McpServer("helpdesk", os.environ.get("HELPDESK_MCP_URL", "http://127.0.0.1:8931/mcp"))
-READS = helpdesk.read_tools(retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
+READS = helpdesk.observables(retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
 SYSTEM = (
     "You handle late orders for a store's support team. Look up the customer and their tier's SLA, "
     "open a ticket (priority urgent once the order is as late as the SLA's escalate_after_days, normal before), "
@@ -232,7 +232,7 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
     is done, which is what keeps the ticket open from one run to the next."""
     kit = Toolbox(
         [
-            Call(READS["get_customer"], bind={"customer_id": order.customer_id}),
+            Observe(READS["get_customer"], bind={"customer_id": order.customer_id}),
             READS["get_sla"],
             Maintain(create_ticket, bind={"order_id": ctx.key, "customer_id": order.customer_id}, name="open_ticket"),
             Commit(
@@ -247,7 +247,7 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
     messages: list[dict] = [{"role": "user", "content": json.dumps(brief)}]
     for _ in range(MAX_TURNS):
         request = {"instructions": SYSTEM, "messages": messages, "tools": kit.specs(), "output": None}
-        content = (await ctx.tool(LLM, request))["content"]
+        content = (await ctx.observe(LLM, request))["content"]
         messages = [*messages, {"role": "assistant", "content": content}]
         calls = [b for b in content if b["type"] == "tool_use"]
         if not calls:
@@ -265,7 +265,7 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[create_ticket, update_ticket, close_ticket, send_message],
-    tools=[LLM, *READS.values()],
+    observables=[LLM, *READS.values()],
     views=[late_orders],
     code_version="agent-helpdesk-1",
 )

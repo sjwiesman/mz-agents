@@ -6,7 +6,7 @@ This page shows how to see what the engine is doing: the operator views you can 
 
 Every decision the engine makes is a SQL view, exact as of one moment. What is due and why, what waits at the gate and why, what conflicts, what is maintained and what is committed, which undos are stuck, what each case returned: each is a `SELECT`. Nothing is sampled or aggregated away, and nothing lives only in the runtime's memory.
 
-Connect with `psql`, a BI tool or `Client`, and set the search path or qualify names with the engine schema:
+Connect with `psql`, a BI observable or `Client`, and set the search path or qualify names with the engine schema:
 
 ```sql
 SET search_path = agents;
@@ -74,7 +74,7 @@ SELECT workflow, case_id, reason FROM due;
 
 **`approvals`**: requests waiting for a reviewer, with `queue`, `name`, what to `show`, and the `fingerprint` to answer with `Client.respond`.
 
-**`open_calls`**: tool calls a live run waits for that have no answer yet, a model behind a tool included. A call that stays here is failing in its tool.
+**`open_calls`**: observations a live run waits for that have no answer yet, a model behind an observable included. A call that stays here is failing in its observable.
 
 For one case, `mz-agents why <workflow> <case>` reads all of these at once and explains the result (see [the CLI](cli.md#mz-agents-why)).
 
@@ -182,7 +182,7 @@ Thresholds depend on your settle windows, your approvals and your tolerance, so 
 - **Conflicts.** `SELECT count(*) FROM agents.conflicts`. Cases wait until someone chooses.
 - **Effects `attempting` past their expected time.** `SELECT count(*) FROM agents.stuck_effects WHERE state = 'attempting'`. They are re-sent or marked `unknown` by the sweep. A steady count means the target or the endpoint is slow.
 - **Cases that stay in `due`.** A case in `due` that is still there on the next check is not being run. Check the runtime and the endpoint of its code version.
-- **Calls that stay in `open_calls`.** A tool, or the model behind it, is failing.
+- **Calls that stay in `open_calls`.** An observable, or the model behind it, is failing.
 - **Keys `held` for longer than their settle window**, by reason. `paused` is deliberate. `over budget` and `held by hold_while` are your policies working, but a long tail is worth a look. `held by a re-deciding owner` that stays points to a case stuck in a wait.
 - **Approvals waiting too long.** `approvals` grouped by `queue`.
 - **Failed cases.** `SELECT count(*) FROM agents.case_results WHERE status = 'failed'`, by workflow. Each re-runs when its data changes, but a rising count is a code or data problem.

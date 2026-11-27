@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import TOOL_RESPONSE, BatchItem, InvokeRequest, InvokeResponse, verify_invoke
-from mz_agents.sdk.invoke import handle_invoke, invoke_batch, tool_batch
+from mz_agents.protocol import OBSERVE_RESPONSE, BatchItem, InvokeRequest, InvokeResponse, verify_invoke
+from mz_agents.sdk.invoke import handle_invoke, invoke_batch, observe_batch
 from tests.protocol.fixtures import OUT
 from tests.sdk.blender_app import ENDPOINT
 
@@ -48,8 +48,8 @@ def test_invoke_batch_matches_fixture() -> None:
     assert _items(got, parse) == _items(fx["response"]["results"], parse)
 
 
-def test_tool_batch_matches_fixture() -> None:
-    fx = json.loads((OUT / "14-tool-batch.json").read_text())
-    got = asyncio.run(tool_batch(ENDPOINT, fx["request"]["requests"]))
-    parse = TOOL_RESPONSE.validate_python
+def test_observe_batch_matches_fixture() -> None:
+    fx = json.loads((OUT / "14-observable-batch.json").read_text())
+    got = asyncio.run(observe_batch(ENDPOINT, fx["request"]["requests"]))
+    parse = OBSERVE_RESPONSE.validate_python
     assert _items(got, parse) == _items(fx["response"]["results"], parse)

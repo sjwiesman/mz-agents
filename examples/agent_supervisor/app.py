@@ -15,7 +15,7 @@ This is LangChain's "subagents as tools" shape of a supervisor
   `Literal`, so the schema the supervisor sees lists the specialists there are,
   and a hand-off to one that does not exist is refused like any argument that
   does not validate. The function runs the specialist's own `run_agent`, with
-  its own model tool, instructions, narrower tool list and `output=` model, and
+  its own model observable, instructions, narrower tool list and `output=` model, and
   returns the validated finding as the tool result.
 - Each specialist sees only its own entries. The billing specialist reads the
   customer's statement, its key bound to the ticket's customer. The technical
@@ -31,7 +31,7 @@ This is LangChain's "subagents as tools" shape of a supervisor
   one and links the new.
 
 Why the specialists run in the body, not in steps or child cases: every model
-turn is a recorded tool call, so a run replays all three loops from the record
+turn is a recorded observation, so a run replays all three loops from the record
 and asks a model only from its first turn whose request changed. When the
 status page changes, only the technical specialist read it, so only it is asked
 again. When its finding comes back the same, the supervisor's request is the
@@ -62,9 +62,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Call, Commit, Maintain, Read, run_agent
+from mz_agents.agent import Commit, Maintain, Observe, Read, run_agent
 from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 
 SPECIALIST_TURNS = 4
 
@@ -173,7 +173,7 @@ BILLING_GAVE_UP = BillingFinding(kind="unresolved", summary="The billing special
 TECH_GAVE_UP = TechFinding(cause="unresolved", summary="The technical specialist did not reach a finding.")
 
 
-@tool("ops.error_log", version="1", description="This customer's most recent API errors, newest first.")
+@observable("ops.error_log", version="1", description="This customer's most recent API errors, newest first.")
 async def error_log(customer_id: str) -> list[str]:
     return ERRORS.get(customer_id, [])
 
@@ -370,7 +370,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Resolution:
                         key=region,
                         description="The service status of this customer's region, with any open incident.",
                     ),
-                    Call(error_log, bind={"customer_id": t.customer_id}),
+                    Observe(error_log, bind={"customer_id": t.customer_id}),
                 ],
             )
             finding = result.output
@@ -400,7 +400,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Resolution:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, link_incident, unlink_incident, reply],
-    tools=[SUPERVISOR_LLM, BILLING_LLM, TECHNICAL_LLM, error_log],
+    observables=[SUPERVISOR_LLM, BILLING_LLM, TECHNICAL_LLM, error_log],
     views=[tickets, accounts, statements, region_status],
     code_version="agent-supervisor-1",
 )

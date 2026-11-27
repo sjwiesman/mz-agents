@@ -8,25 +8,25 @@ Restate's AI agent material is about tool calls that misbehave: a call that
 fails and is retried, a call that never answers and is raced against a timer,
 several calls fanned out at once, and an agent that keeps working on a problem
 over time. This is that agent on `mz_agents.agent`. Each firing alert is a
-case. The model triages it with three `@tool`s, all asked in its first turn,
+case. The model triages it with three `@observable`s, all asked in its first turn,
 and pages the on-call team at a severity it picks.
 
 What the entries show:
 
-- `Call(error_rate, bind=..., expire_after=REFRESH)`. The error rate is an
+- `Observe(error_rate, bind=..., expire_after=REFRESH)`. The error rate is an
   observation, not a judgment: it expires and is fetched again. A refreshed
   answer equal to the last one changes nothing, and no model is asked. One
   that differs re-runs the body, every model turn before the one that saw it
   replays from the record, and the model is asked again from there. So the
   page follows the error rate with no table changing at all: it is raised to
   sev1 in place (`update=`), and resolved (`undo=`) when the service recovers.
-- `Call(recent_deploys, ..., show_errors=True)`. The deploy tracker does not
+- `Observe(recent_deploys, ..., show_errors=True)`. The deploy tracker does not
   know services that ship from the legacy pipeline, and says so with
   `PermanentError`: an error answer, recorded, which the model is told in the
   tracker's own words. For another service the tracker drops the connection
   once: `retry=` tries again, and the model sees only the answer. When the
   tracker cannot help, the model falls back on the change calendar, a view.
-- `Call(cloud_status, ..., timeout=VENDOR_TIMEOUT, show_errors=True)`. The
+- `Observe(cloud_status, ..., timeout=VENDOR_TIMEOUT, show_errors=True)`. The
   cloud vendor's status page can hang. Past the timeout the model is told it
   got no answer and goes on without it. The deadline is fixed when the call is
   first awaited, so an answer that arrives later is never shown.
@@ -54,9 +54,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Call, Maintain, Read, run_agent
+from mz_agents.agent import Maintain, Observe, Read, run_agent
 from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, PermanentError, Retry, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, PermanentError, Retry, Workflow, action, observable, view
 
 REFRESH = timedelta(seconds=15)  # How often the error rate is fetched again while an alert fires.
 VENDOR_TIMEOUT = timedelta(seconds=5)  # How long to wait for the cloud vendor's status page.
@@ -116,14 +116,14 @@ FLAKY: Counter[str] = Counter()  # service -> how many more times the deploy tra
 STATUS: dict[str, str] = {}  # region -> what the vendor's status page says
 SLOW: set[str] = set()  # regions whose status page hangs until VENDOR is set
 VENDOR: asyncio.Event | None = None  # Set by the demo: a hanging status page answers at last.
-RAN: Counter[str] = Counter()  # How often each tool body ran.
+RAN: Counter[str] = Counter()  # How often each observable body ran.
 PAGES: dict[str, str] = {}  # alert_id -> severity, as the paging system sees it
 LOG: list[str] = []  # Every paging call, in order.
 SENT: list[dict] = []  # The args of every page and repage, as the paging system got them.
 PROMPTS: list[dict] = []  # Every request the model was asked, so the demo can count what was paid for.
 
 
-@tool(
+@observable(
     "metrics.error_rate",
     version="1",
     description="The service's error rate now: the percent of requests that failed in the last five minutes.",
@@ -133,7 +133,7 @@ async def error_rate(service: str) -> dict:
     return {"service": service, "errors_pct": ERROR_RATE[service]}
 
 
-@tool(
+@observable(
     "deploys.recent",
     version="1",
     retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)),
@@ -149,7 +149,7 @@ async def recent_deploys(service: str) -> dict:
     return DEPLOYS[service]
 
 
-@tool(
+@observable(
     "vendor.cloud_status",
     version="1",
     description="The cloud provider's public status page for this alert's region.",
@@ -235,9 +235,9 @@ async def triage(ctx: Ctx, alert: Alert) -> Assessment:
         instructions=SYSTEM,
         output=Assessment,
         tools=[
-            Call(error_rate, bind={"service": alert.service}, expire_after=REFRESH),
-            Call(recent_deploys, bind={"service": alert.service}, show_errors=True),
-            Call(cloud_status, bind={"region": alert.region}, timeout=VENDOR_TIMEOUT, show_errors=True),
+            Observe(error_rate, bind={"service": alert.service}, expire_after=REFRESH),
+            Observe(recent_deploys, bind={"service": alert.service}, show_errors=True),
+            Observe(cloud_status, bind={"region": alert.region}, timeout=VENDOR_TIMEOUT, show_errors=True),
             Read(last_change, key=alert.service, missing="no change recorded"),
             Maintain(page, bind={"alert_id": ctx.key, "team": alert.team}, name="page_oncall"),
         ],
@@ -248,7 +248,7 @@ async def triage(ctx: Ctx, alert: Alert) -> Assessment:
 ENDPOINT = Endpoint(
     [wf],
     actions=[page, repage, resolve],
-    tools=[LLM, error_rate, recent_deploys, cloud_status],
+    observables=[LLM, error_rate, recent_deploys, cloud_status],
     views=[firing_alerts, last_change],
     code_version="agent-oncall-1",
 )

@@ -251,7 +251,7 @@
     },
     "BatchItem": {
       "additionalProperties": false,
-      "description": "One item's answer: exactly one of `response` (an InvokeResponse, or a tool's Ok or ToolFailure) and\n`error`.",
+      "description": "One item's answer: exactly one of `response` (an InvokeResponse, or an observable's Ok or ObserveFailure) and\n`error`.",
       "properties": {
         "error": {
           "anyOf": [
@@ -426,7 +426,7 @@
     },
     "Call": {
       "additionalProperties": false,
-      "description": "A tool call the body awaits and that has no recorded answer.",
+      "description": "An observation the body awaits and that has no recorded answer.",
       "properties": {
         "fingerprint": {
           "pattern": "^[0-9a-f]{32}$",
@@ -434,12 +434,12 @@
           "type": "string"
         },
         "kind": {
-          "const": "tool",
+          "const": "observe",
           "title": "Kind",
           "type": "string"
         },
         "request": {
-          "$ref": "#/$defs/ToolCallRequest"
+          "$ref": "#/$defs/ObserveCall"
         },
         "scope": {
           "anyOf": [
@@ -1099,6 +1099,14 @@
           "title": "Code Version",
           "type": "string"
         },
+        "observables": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ObservableDecl"
+          },
+          "title": "Observables",
+          "type": "array"
+        },
         "protocol": {
           "const": 1,
           "title": "Protocol",
@@ -1106,14 +1114,6 @@
         },
         "sdk": {
           "$ref": "#/$defs/SdkInfo"
-        },
-        "tools": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/ToolDecl"
-          },
-          "title": "Tools",
-          "type": "array"
         },
         "views": {
           "default": [],
@@ -1156,9 +1156,215 @@
       "title": "NotIdempotent",
       "type": "object"
     },
+    "ObservableDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "args_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Args Schema",
+          "type": "object"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "result_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Result Schema",
+          "type": "object"
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryPolicy",
+          "default": {
+            "backoff_ms": 0,
+            "max_attempts": 1
+          }
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "ObservableDecl",
+      "type": "object"
+    },
+    "ObserveBatch": {
+      "additionalProperties": false,
+      "description": "The body of `POST /observe`: calls with distinct fingerprints, run concurrently and answered in order.\nA call still running `deadline_ms` after the batch arrived is cancelled and answered `deadline`.",
+      "properties": {
+        "deadline_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline Ms"
+        },
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "requests": {
+          "items": {
+            "$ref": "#/$defs/ObserveRequest"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "title": "Requests",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "requests"
+      ],
+      "title": "ObserveBatch",
+      "type": "object"
+    },
+    "ObserveCall": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "expire_after_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expire After Ms"
+        },
+        "kind": {
+          "const": "observe",
+          "title": "Kind",
+          "type": "string"
+        },
+        "observable": {
+          "minLength": 1,
+          "title": "Observable",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "observable",
+        "version",
+        "args"
+      ],
+      "title": "ObserveCall",
+      "type": "object"
+    },
+    "ObserveFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "retryable",
+            "permanent"
+          ],
+          "title": "Class",
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorInfo"
+        },
+        "status": {
+          "const": "error",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "class",
+        "error"
+      ],
+      "title": "ObserveFailure",
+      "type": "object"
+    },
+    "ObserveRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "observable": {
+          "minLength": 1,
+          "title": "Observable",
+          "type": "string"
+        },
+        "protocol": {
+          "const": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "workflow": {
+          "minLength": 1,
+          "title": "Workflow",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "workflow",
+        "observable",
+        "version",
+        "args",
+        "fingerprint",
+        "attempt"
+      ],
+      "title": "ObserveRequest",
+      "type": "object"
+    },
     "Ok": {
       "additionalProperties": false,
-      "description": "A tool or action body succeeded. `result` is what it returned. The runtime\nrecords it: a tool's as the call's answer, an action's with the confirmed\neffect, where `outcome:<effect_id>` carries it.",
+      "description": "An observable or action body succeeded. `result` is what it returned. The runtime\nrecords it: an observable's as the call's answer, an action's with the confirmed\neffect, where `outcome:<effect_id>` carries it.",
       "properties": {
         "result": {
           "$ref": "#/$defs/JsonValue",
@@ -1356,212 +1562,6 @@
       "title": "Spend",
       "type": "object"
     },
-    "ToolBatch": {
-      "additionalProperties": false,
-      "description": "The body of `POST /tool`: calls with distinct fingerprints, run concurrently and answered in order.\nA call still running `deadline_ms` after the batch arrived is cancelled and answered `deadline`.",
-      "properties": {
-        "deadline_ms": {
-          "anyOf": [
-            {
-              "description": "Milliseconds, or an mz_timestamp in epoch ms",
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Deadline Ms"
-        },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
-        "requests": {
-          "items": {
-            "$ref": "#/$defs/ToolRequest"
-          },
-          "maxItems": 256,
-          "minItems": 1,
-          "title": "Requests",
-          "type": "array"
-        }
-      },
-      "required": [
-        "protocol",
-        "requests"
-      ],
-      "title": "ToolBatch",
-      "type": "object"
-    },
-    "ToolCallRequest": {
-      "additionalProperties": false,
-      "properties": {
-        "args": {
-          "$ref": "#/$defs/JsonValue"
-        },
-        "expire_after_ms": {
-          "anyOf": [
-            {
-              "description": "Milliseconds, or an mz_timestamp in epoch ms",
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Expire After Ms"
-        },
-        "kind": {
-          "const": "tool",
-          "title": "Kind",
-          "type": "string"
-        },
-        "tool": {
-          "minLength": 1,
-          "title": "Tool",
-          "type": "string"
-        },
-        "version": {
-          "minLength": 1,
-          "title": "Version",
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "tool",
-        "version",
-        "args"
-      ],
-      "title": "ToolCallRequest",
-      "type": "object"
-    },
-    "ToolDecl": {
-      "additionalProperties": false,
-      "properties": {
-        "args_schema": {
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "default": {},
-          "title": "Args Schema",
-          "type": "object"
-        },
-        "name": {
-          "minLength": 1,
-          "title": "Name",
-          "type": "string"
-        },
-        "result_schema": {
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "default": {},
-          "title": "Result Schema",
-          "type": "object"
-        },
-        "retry": {
-          "$ref": "#/$defs/RetryPolicy",
-          "default": {
-            "backoff_ms": 0,
-            "max_attempts": 1
-          }
-        },
-        "version": {
-          "minLength": 1,
-          "title": "Version",
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "version"
-      ],
-      "title": "ToolDecl",
-      "type": "object"
-    },
-    "ToolFailure": {
-      "additionalProperties": false,
-      "properties": {
-        "class": {
-          "enum": [
-            "retryable",
-            "permanent"
-          ],
-          "title": "Class",
-          "type": "string"
-        },
-        "error": {
-          "$ref": "#/$defs/ErrorInfo"
-        },
-        "status": {
-          "const": "error",
-          "title": "Status",
-          "type": "string"
-        }
-      },
-      "required": [
-        "status",
-        "class",
-        "error"
-      ],
-      "title": "ToolFailure",
-      "type": "object"
-    },
-    "ToolRequest": {
-      "additionalProperties": false,
-      "properties": {
-        "args": {
-          "$ref": "#/$defs/JsonValue"
-        },
-        "attempt": {
-          "minimum": 1,
-          "title": "Attempt",
-          "type": "integer"
-        },
-        "fingerprint": {
-          "pattern": "^[0-9a-f]{32}$",
-          "title": "Fingerprint",
-          "type": "string"
-        },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
-        "tool": {
-          "minLength": 1,
-          "title": "Tool",
-          "type": "string"
-        },
-        "version": {
-          "minLength": 1,
-          "title": "Version",
-          "type": "string"
-        },
-        "workflow": {
-          "minLength": 1,
-          "title": "Workflow",
-          "type": "string"
-        }
-      },
-      "required": [
-        "protocol",
-        "workflow",
-        "tool",
-        "version",
-        "args",
-        "fingerprint",
-        "attempt"
-      ],
-      "title": "ToolRequest",
-      "type": "object"
-    },
     "UndoDecl": {
       "additionalProperties": false,
       "description": "Marks `undo:<action>`: one case per orphaned, confirmed effect of\n`action`, keyed by its effect ID, with input `{effect_id, args, result}`.\nIts body declares the action's undo, compensating that effect.",
@@ -1591,17 +1591,10 @@
           "type": "array"
         },
         "key": {
-          "anyOf": [
-            {
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Key column, or null for a single-row relation",
-          "title": "Key"
+          "description": "Key column",
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
         },
         "relation": {
           "minLength": 1,
@@ -1671,7 +1664,7 @@
           "default": {
             "actions": [],
             "children": [],
-            "tools": []
+            "observables": []
           }
         }
       },
@@ -1702,13 +1695,13 @@
           "title": "Children",
           "type": "array"
         },
-        "tools": {
+        "observables": {
           "default": [],
           "items": {
             "minLength": 1,
             "type": "string"
           },
-          "title": "Tools",
+          "title": "Observables",
           "type": "array"
         }
       },

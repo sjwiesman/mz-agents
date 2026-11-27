@@ -1,15 +1,15 @@
 {
-  "kind": "tool",
-  "description": "A tool call from open_calls. expire_after_ms is not part of the fingerprint.",
+  "kind": "observe",
+  "description": "An observation from open_calls. expire_after_ms is not part of the fingerprint.",
   "request": {
     "protocol": 1,
     "workflow": "order_exception",
-    "tool": "carrier.track",
+    "observable": "carrier.track",
     "version": "2",
     "args": [
       "TRK-3"
     ],
-    "fingerprint": "d17d9dbd0e1b7be9f1ce58f3726d6359",
+    "fingerprint": "92be1d033446b573731acc920ad25b9b",
     "attempt": 1
   },
   "response": {

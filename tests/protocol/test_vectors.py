@@ -18,7 +18,7 @@ from mz_agents.protocol.identity import (
     step_args_hash,
 )
 from mz_agents.protocol.keys import InvalidKey, escape, parse_key, row_id_text, unescape
-from mz_agents.protocol.models import ToolCallRequest
+from mz_agents.protocol.models import ObserveCall
 from tests.protocol import vectors as builder
 from tests.protocol.abnf import matches
 
@@ -51,15 +51,15 @@ def test_identity_hash(v: dict) -> None:
     assert identity_hash(v["tag"], v["doc"]) == v["hash"]
 
 
-@pytest.mark.parametrize("v", V["tool_call_fingerprint"], ids=lambda v: v["fingerprint"])
+@pytest.mark.parametrize("v", V["observe_call_fingerprint"], ids=lambda v: v["fingerprint"])
 def test_call_fingerprints(v: dict) -> None:
-    req = ToolCallRequest.model_validate(v["request"])
+    req = ObserveCall.model_validate(v["request"])
     assert call_fingerprint(v["workflow"], v["case"], req, v["scope"]) == v["fingerprint"]
 
 
 def test_expire_after_is_not_identity() -> None:
-    tools = V["tool_call_fingerprint"]
-    assert tools[0]["fingerprint"] == tools[1]["fingerprint"] != tools[2]["fingerprint"]
+    observables = V["observe_call_fingerprint"]
+    assert observables[0]["fingerprint"] == observables[1]["fingerprint"] != observables[2]["fingerprint"]
 
 
 @pytest.mark.parametrize("v", V["step_args_hash"], ids=lambda v: v["hash"])
@@ -77,8 +77,8 @@ def test_each_chains(v: dict) -> None:
 
 
 def test_a_case_and_a_scope_change_identity() -> None:
-    same = {"tool": "carrier.track", "version": "2", "args": ["TRK-3"]}
-    calls = [c for c in V["tool_call_fingerprint"] if {k: c["request"][k] for k in same} == same]
+    same = {"observable": "carrier.track", "version": "2", "args": ["TRK-3"]}
+    calls = [c for c in V["observe_call_fingerprint"] if {k: c["request"][k] for k in same} == same]
     assert len({(c["case"], c["scope"]) for c in calls}) == len({c["fingerprint"] for c in calls}) == 4
 
 

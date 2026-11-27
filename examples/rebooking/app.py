@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectError, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, EffectError, Endpoint, Idempotent, Workflow, action, observable, view
 
 
 class Alert(BaseModel):
@@ -106,7 +106,7 @@ def llm(prompt: str) -> Any:
     return {"kind": "rebook", "to": min(options, key=lambda o: o[1])[0]}
 
 
-@tool("carrier.quote", version="1")
+@observable("carrier.quote", version="1")
 async def quote(container_id: str, to: str) -> Quote:
     return Quote(cost_cents=QUOTES[to])
 
@@ -131,9 +131,9 @@ async def notify(args: Notice, idempotency_key: str) -> None:
     NOTICES.append(args.model_dump())
 
 
-# The model is called through a tool. Its answer is recorded per case and reused while the prompt is
+# The model is called through an observable. Its answer is recorded per case and reused while the prompt is
 # unchanged. Bump `version` when the model or its settings change, so recorded answers are asked again.
-@tool("llm.plan", version="fake-1")
+@observable("llm.plan", version="fake-1")
 async def plan_rebooking(prompt: str) -> Plan:
     return llm(prompt)
 
@@ -162,7 +162,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
         if (s.free_teu > 0 or sid == box.sailing_id) and s.eta <= deliver_by:
             options.append([sid, s.eta.date().isoformat()])
 
-    plan = await ctx.tool(plan_rebooking, plan_prompt(box.reefer, deliver_by, late_eta, options))
+    plan = await ctx.observe(plan_rebooking, plan_prompt(box.reefer, deliver_by, late_eta, options))
     to = plan.to
     if plan.kind == "hold" or to is None or to not in [o[0] for o in options]:
         ctx.commit(
@@ -176,7 +176,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
         )
         return ctx.end({"action": "hold"})
 
-    q = await ctx.tool(quote, alert.container_id, to, expire_after=timedelta(minutes=15))
+    q = await ctx.observe(quote, alert.container_id, to, expire_after=timedelta(minutes=15))
     limit = ctx.rows(policy)["default"].auto_limit_cents
     if q.cost_cents > limit:
         decision = await ctx.approval(
@@ -210,7 +210,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
 ENDPOINT = Endpoint(
     [wf],
     actions=[rebook, notify],
-    tools=[quote, plan_rebooking],
+    observables=[quote, plan_rebooking],
     views=[alerts, containers, sailings, routes, policy],
     code_version="rebooking-1",
 )

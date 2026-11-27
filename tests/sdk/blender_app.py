@@ -1,6 +1,6 @@
 """The broken-blender workflow (protocol §10), written with the SDK.
 
-The golden protocol fixtures take their manifest and tool requests from this
+The golden protocol fixtures take their manifest and observe requests from this
 app, and `test_conformance.py` checks that `handle_invoke` reproduces every
 invoke fixture exactly.
 """
@@ -20,7 +20,7 @@ from mz_agents.sdk import (
     Retry,
     Workflow,
     action,
-    tool,
+    observable,
     view,
 )
 
@@ -102,23 +102,23 @@ async def send_email(args: Email, idempotency_key: str) -> dict:
     return {"message_id": "msg-77"}
 
 
-@tool("carrier.track", version="2", retry=Retry(max_attempts=3, backoff=timedelta(seconds=1)))
+@observable("carrier.track", version="2", retry=Retry(max_attempts=3, backoff=timedelta(seconds=1)))
 async def track(tracking_no: str) -> Tracking:
     return Tracking(status="delivered")
 
 
-# The model is called through tools, whose bodies the fixtures never run.
-@tool("llm.classify", version="fake-1")
+# The model is called through observables, whose bodies the fixtures never run.
+@observable("llm.classify", version="fake-1")
 async def classify(prompt: str) -> Intent:
     raise NotImplementedError
 
 
-@tool("llm.decide", version="fake-1")
+@observable("llm.decide", version="fake-1")
 async def decide(prompt: str) -> Remedy:
     raise NotImplementedError
 
 
-@tool("llm.reply", version="fake-1")
+@observable("llm.reply", version="fake-1")
 async def write_reply(prompt: str) -> str:
     raise NotImplementedError
 
@@ -148,12 +148,12 @@ def guard(remedy: Remedy, total_cents: int, pay) -> Remedy:
 @wf.run
 async def resolve(ctx: Ctx, ticket: Ticket) -> object:
     order = ctx.rows(orders, fields=("total_cents", "tracking_no")).get(ticket.order_id)
-    intent = await ctx.tool(classify, classify_prompt(ticket))
+    intent = await ctx.observe(classify, classify_prompt(ticket))
     ctx.log("triaged", intent=intent.kind)
 
     pay = ctx.rows(payments, fields=("refunded_cents", "open_chargeback")).get(ticket.order_id)
     rules = ctx.rows(policy, fields=("auto_limit_cents",)).get("default")
-    remedy = guard(await ctx.tool(decide, decide_prompt(intent)), order.total_cents, pay)
+    remedy = guard(await ctx.observe(decide, decide_prompt(intent)), order.total_cents, pay)
 
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         ctx.log("awaiting approval", amount_cents=remedy.amount_cents)
@@ -166,7 +166,7 @@ async def resolve(ctx: Ctx, ticket: Ticket) -> object:
     if remedy.kind == "refund":
         await ctx.commit(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
 
-    body = await ctx.tool(write_reply, reply_prompt(ticket.channel, remedy.rationale))
+    body = await ctx.observe(write_reply, reply_prompt(ticket.channel, remedy.rationale))
     email = Email(case_id=ctx.key, purpose="resolution", customer_id=ticket.customer_id, body=body)
     await ctx.commit(send_email, email)
     return ctx.end(remedy)
@@ -175,7 +175,7 @@ async def resolve(ctx: Ctx, ticket: Ticket) -> object:
 ENDPOINT = Endpoint(
     [wf],
     actions=[refund, send_email],
-    tools=[track, classify, decide, write_reply],
+    observables=[track, classify, decide, write_reply],
     views=[orders, payments, policy],
     code_version=CODE_VERSION,
 )

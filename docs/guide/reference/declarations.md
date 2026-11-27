@@ -1,8 +1,8 @@
 # Declarations
 
-This page is the reference for everything you declare at module level: workflows, steps, views, actions, tools and their policies. Declaring runs no workflow code. An [`Endpoint`](endpoint.md) collects the declarations into the manifest the engine is deployed from.
+This page is the reference for everything you declare at module level: workflows, steps, views, actions, observables and their policies. Declaring runs no workflow code. An [`Endpoint`](endpoint.md) collects the declarations into the manifest the engine is deployed from.
 
-For how-tos, see [Workflows and cases](../programming/workflows-and-cases.md), [Reading data](../programming/reading-data.md), [Declaring effects](../programming/actions.md) and [Tools](../programming/tools.md).
+For how-tos, see [Workflows and cases](../programming/workflows-and-cases.md), [Reading data](../programming/reading-data.md), [Declaring effects](../programming/actions.md) and [Observables](../programming/observables.md).
 
 ## `Workflow`
 
@@ -71,7 +71,7 @@ Raises `UsageError` if a step of the same function name is already declared on t
 ```python
 @wf.step
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
-    return await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking))
+    return await ctx.observe(decide, decide_prompt(ev.intent, ev.tracking))
 ```
 
 ## `StepFn`
@@ -249,13 +249,13 @@ def provider_down(ctx: Ctx, args: Refund) -> bool:
     return row is None or not row.healthy
 ```
 
-## `tool` decorator
+## `observable` decorator
 
 ```python
-def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> Callable[[Callable[P, R | Awaitable[R]]], Tool[P, R]]
+def observable(name: str, *, version: str = "1", retry: Retry | None = None) -> Callable[[Callable[P, R | Awaitable[R]]], Observable[P, R]]
 ```
 
-Declares a tool: an external read a body makes with `ctx.tool`. The body is sync or async. Its parameters and return annotation define the arguments and the result, which must be JSON-able. A tool may run more than once, so it must be safe to repeat.
+Declares an observable: an external read a body makes with `ctx.observe`. The body is sync or async. Its parameters and return annotation define the arguments and the result, which must be JSON-able. An observable may run more than once, so it must be safe to repeat.
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -263,18 +263,18 @@ Declares a tool: an external read a body makes with `ctx.tool`. The body is sync
 | `version` | `"1"` | Part of every call's identity. Bump it when the body's behavior changes, so answers recorded by the old version stop being reused |
 | `retry` | `Retry()`, one attempt | Bounds the attempts of one call |
 
-The body is retried on any exception except `PermanentError`, which records an error answer at once. A tool body that raises `OutcomeUnknownError` is retried like `RetryableError`. Bad arguments are an error answer without retry.
+The body is retried on any exception except `PermanentError`, which records an error answer at once. An observable body that raises `OutcomeUnknownError` is retried like `RetryableError`. Bad arguments are an error answer without retry.
 
 ```python
-@tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
+@observable("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
 async def track(tracking_no: str) -> Tracking:
     return Tracking(status=await carrier.status(tracking_no))
 ```
 
-## `Tool` class
+## `Observable` class
 
 ```python
-class Tool(Generic[P, R]):
+class Observable(Generic[P, R]):
     name: str
     version: str
     retry: Retry
@@ -282,10 +282,10 @@ class Tool(Generic[P, R]):
     result_type: Any
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Any
-    def with_body(self, fn: Callable[P, Any]) -> Tool[P, R]
+    def with_body(self, fn: Callable[P, Any]) -> Observable[P, R]
 ```
 
-A tool, as `@tool` returns it. Calling it runs the body directly, for tests. `with_body(fn)` returns a copy whose body is `fn`, keeping this tool's parameter and result types.
+An observable, as `@observable` returns it. Calling it runs the body directly, for tests. `with_body(fn)` returns a copy whose body is `fn`, keeping this observable's parameter and result types.
 
 ## `Retry`
 
@@ -296,7 +296,7 @@ class Retry:
     backoff: timedelta = timedelta(0)
 ```
 
-How an action effect or a tool call is retried.
+How an action effect or an observation is retried.
 
 - **`max_attempts`**: the most requests in all. `1` means no retry. For an action, it counts every request of one effect ID over the effect's whole life, across refusals, re-declarations and runtime restarts, and never restarts. A retryable refusal with no attempt left ends the effect `failed`. An `unknown` answer with no attempt left ends it `unknown`. A fresh budget needs a new effect ID, which a reissue provides.
 - **`backoff`**: the wait before the second attempt, doubled before each later one.

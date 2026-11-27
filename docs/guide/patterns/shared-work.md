@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import ChildTimeoutError, Ctx, EffectFailedError, Endpoint, Workflow, tool
+from mz_agents.sdk import ChildTimeoutError, Ctx, EffectFailedError, Endpoint, Workflow, observable
 from support.clients import llm
 from support.common import (
     Refund, Ticket, decide, orders, outcome_mail, payments, refund, reverse_refund, send_mail, tickets,
@@ -38,7 +38,7 @@ class FraudVerdict(BaseModel):
     risk: Literal["low", "high"]
 
 
-@tool("llm.assess_risk", version="opus-5-5.1")
+@observable("llm.assess_risk", version="opus-5-5.1")
 async def assess_risk(customer_id: str) -> FraudVerdict:
     return await llm.parse(f"Assess refund fraud risk for customer {customer_id}. Answer low or high.", FraudVerdict)
 
@@ -48,7 +48,7 @@ fraud_review = Workflow("fraud_review")  # Cases come only from parents.
 
 @fraud_review.run
 async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
-    return ctx.end(await ctx.tool(assess_risk, inp.customer_id))  # Ending delivers the verdict.
+    return ctx.end(await ctx.observe(assess_risk, inp.customer_id))  # Ending delivers the verdict.
 
 
 wf = Workflow("refund_ticket", cases=tickets, children=[fraud_review])
@@ -57,7 +57,7 @@ wf = Workflow("refund_ticket", cases=tickets, children=[fraud_review])
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
     order = ctx.rows(orders)[t.order_id]
-    remedy = await ctx.tool(
+    remedy = await ctx.observe(
         decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
@@ -98,7 +98,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
 ENDPOINT = Endpoint(
     [wf, fraud_review],
     actions=[refund, reverse_refund, send_mail],
-    tools=[decide, assess_risk],
+    observables=[decide, assess_risk],
     views=[tickets, orders, payments],
     code_version="refunds-1",
 )

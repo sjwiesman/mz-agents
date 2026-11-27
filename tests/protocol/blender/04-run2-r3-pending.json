@@ -8,7 +8,7 @@
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",
     "case_id": "case-3",
-    "reason": "read result:952d833767d1ebf282c8d7f21aa00d4a",
+    "reason": "read result:f52d85d8a495a4a3baec168eccf52e81",
     "read_at": 1793905201500,
     "snapshot": {
       "values": {
@@ -18,7 +18,7 @@
         "row:support.open_tickets/case-3/body": "My blender arrived broken",
         "row:support.orders/o-3/total_cents": 30000,
         "row:support.orders/o-3/tracking_no": "TRK-3",
-        "result:952d833767d1ebf282c8d7f21aa00d4a": {
+        "result:f52d85d8a495a4a3baec168eccf52e81": {
           "result": {
             "kind": "damaged",
             "claims": [
@@ -32,7 +32,7 @@
         "row:support.refund_policy/default/auto_limit_cents": 20000
       },
       "absent": [
-        "result:8d290f70f0a3ed84677b40b79084adcc"
+        "result:5ab9036b0c23d91bc89b650407c90741"
       ]
     }
   },
@@ -59,7 +59,7 @@
         "key": "row:support.orders/o-3/tracking_no"
       },
       {
-        "key": "result:952d833767d1ebf282c8d7f21aa00d4a"
+        "key": "result:f52d85d8a495a4a3baec168eccf52e81"
       },
       {
         "key": "row:payments.payment_state/o-3/refunded_cents"
@@ -71,16 +71,16 @@
         "key": "row:support.refund_policy/default/auto_limit_cents"
       },
       {
-        "key": "result:8d290f70f0a3ed84677b40b79084adcc"
+        "key": "result:5ab9036b0c23d91bc89b650407c90741"
       }
     ],
     "calls": [
       {
-        "fingerprint": "8d290f70f0a3ed84677b40b79084adcc",
-        "kind": "tool",
+        "fingerprint": "5ab9036b0c23d91bc89b650407c90741",
+        "kind": "observe",
         "request": {
-          "kind": "tool",
-          "tool": "llm.decide",
+          "kind": "observe",
+          "observable": "llm.decide",
           "version": "fake-1",
           "args": [
             "Pick a remedy. intent=damaged claims=['arrived broken']"
@@ -97,7 +97,7 @@
       }
     ],
     "suspended_on": [
-      "result:8d290f70f0a3ed84677b40b79084adcc"
+      "result:5ab9036b0c23d91bc89b650407c90741"
     ]
   }
 }

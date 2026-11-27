@@ -87,7 +87,7 @@ async def handoff(demo: Demo) -> None:
     await demo.until(lambda: {("inc-1", "ana")} == app.PAGES, "the page to move to ana", timeout=WAIT)
     assert runs(demo) > before and "resolve sam" in app.LOG
     assert len(app.PROMPTS) == 4 and len(app.QUERIES) == 3
-    demo.say("   new telemetry woke nothing: the body reads it only through the recorded query tool")
+    demo.say("   new telemetry woke nothing: the body reads it only through the recorded query observable")
     demo.say("   the handoff re-ran the body, which skipped the sealed loop: still 4 model calls, 3 queries")
     demo.say("   sam's page was resolved and ana was paged; the status update was not posted again")
 

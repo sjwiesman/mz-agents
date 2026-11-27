@@ -16,7 +16,7 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Action, Ctx, EffectError, Idempotent, Workflow, action, tool, view
+from mz_agents.sdk import Action, Ctx, EffectError, Idempotent, Workflow, action, observable, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -84,7 +84,7 @@ def unpay(args: Pay, idempotency_key: str) -> None: ...
 def pay(args: Pay, idempotency_key: str) -> None: ...
 
 
-@tool("dl.ask")
+@observable("dl.ask")
 async def question(text: str) -> str: ...
 
 
@@ -122,7 +122,7 @@ dl = Workflow("dl")
 async def waiter(ctx: Ctx, inp: dict) -> str:
     f = ctx.rows(dl_flags).get(ctx.key)
     if f is not None and f.n > 0:
-        await ctx.tool(question, f"question {f.n}")
+        await ctx.observe(question, f"question {f.n}")
     await ctx.sleep(timedelta(hours=10), name="deadline")
     return ctx.end("woke")
 
@@ -218,10 +218,10 @@ def sim() -> Iterator[Simulation]:
         amt,
         und,
         actions=[ship, recall, pay, unpay],
-        tools=[question],
+        observables=[question],
         views=VIEWS,
     ) as sim:
-        sim.tool(question).returns("answer")
+        sim.observable(question).returns("answer")
         yield sim
 
 

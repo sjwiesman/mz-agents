@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, action, tool, view
+from mz_agents.sdk import Ctx, Workflow, action, observable, view
 from tests.scenarios.conftest import simulate
 
 MINUTE = timedelta(minutes=1)
@@ -41,7 +41,7 @@ accounts = view("fraud.accounts", key="id", row=Account)
 rulings = view("fraud.rulings", key="id", row=Ruling)
 
 
-@tool("fraud.score")
+@observable("fraud.score")
 async def score(activity: int) -> str: ...
 
 
@@ -71,7 +71,7 @@ async def review(ctx: Ctx, a: Account) -> str:
     if ruling is not None and ruling.fraud:
         await ctx.commit(flag, ref)
         return ctx.end("confirmed")
-    if await ctx.tool(score, a.activity) == "high":
+    if await ctx.observe(score, a.activity) == "high":
         ctx.maintain(flag, ref)
         ctx.maintain(enqueue, ref)
         return "high"
@@ -105,7 +105,7 @@ refund_requests = view("refunds.requests", key="id", row=RefundRequest)
 payments = view("refunds.payments", key="order_id", row=Payment)
 
 
-@tool("refunds.decide")
+@observable("refunds.decide")
 async def decide(order_id: str) -> int: ...
 
 
@@ -126,7 +126,7 @@ refunds = Workflow("refunds.window", cases=refund_requests)
 
 @refunds.step
 async def choose(ctx: Ctx, order_id: str) -> int:
-    amount = await ctx.tool(decide, order_id)
+    amount = await ctx.observe(decide, order_id)
     await ctx.approval("refund", show={"order_id": order_id, "amount_cents": amount})
     return amount
 
@@ -233,7 +233,7 @@ class Assign(BaseModel):
 open_tickets = view("support.open", key="id", row=Ticket)
 
 
-@tool("support.respond")
+@observable("support.respond")
 async def respond(text: str) -> str: ...
 
 
@@ -253,7 +253,7 @@ async def chat_body(ctx: Ctx, t: Ticket) -> str:
     if t.wants_human:
         await ctx.commit(assign, Assign(ticket=ctx.key))
         return "handed off"
-    text = await ctx.tool(respond, t.last_text)
+    text = await ctx.observe(respond, t.last_text)
     await ctx.commit(post_message, Reply(ticket=ctx.key, in_reply_to=t.last_id, text=text))
     return "replied"
 
@@ -353,10 +353,10 @@ VIEWS += [open_incidents, subscriptions]
 
 @pytest.fixture(scope="module")
 def sim(engine: str) -> Iterator[Any]:
-    with simulate(engine, *WORKFLOWS, actions=ACTIONS, tools=[score, decide, respond], views=VIEWS) as s:
-        s.tool(score).returns(lambda activity: "high" if activity > 5 else "low")
-        s.tool(decide).returns(4000)
-        s.tool(respond).returns(lambda text: f"re: {text}")
+    with simulate(engine, *WORKFLOWS, actions=ACTIONS, observables=[score, decide, respond], views=VIEWS) as s:
+        s.observable(score).returns(lambda activity: "high" if activity > 5 else "low")
+        s.observable(decide).returns(4000)
+        s.observable(respond).returns(lambda text: f"re: {text}")
         yield s
 
 

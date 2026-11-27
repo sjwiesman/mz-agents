@@ -202,7 +202,7 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
 ENDPOINT = Endpoint(
     [wf],
     actions=[send, set_salary],
-    tools=[LLM],
+    observables=[LLM],
     views=[directory, compensation, grants],
     code_version="agent-hr-1",
 )

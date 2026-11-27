@@ -22,7 +22,7 @@ mz-agents run --endpoint http://refunds-1:8765
 
 ## Installing the engine
 
-The engine is SQL generated from the *manifests* of your endpoints. A manifest is the JSON description of an endpoint's declarations: its workflows, the relations they read, its actions with their settle windows, budgets and undos, its tools, and the derived check and undo workflows. Fetch one from `GET /manifest`, or save it to a file.
+The engine is SQL generated from the *manifests* of your endpoints. A manifest is the JSON description of an endpoint's declarations: its workflows, the relations they read, its actions with their settle windows, budgets and undos, its observables, and the derived check and undo workflows. Fetch one from `GET /manifest`, or save it to a file.
 
 `mz-agents deploy MANIFEST...` installs or updates the engine in the engine schema:
 
@@ -35,7 +35,7 @@ Pass every manifest the runtime will serve, all code versions included. The gene
 mz-agents deploy http://refunds-1:8765 http://refunds-2:8765
 ```
 
-To review the SQL first, or to apply it with your own migration tool, print it:
+To review the SQL first, or to apply it with your own migration observable, print it:
 
 ```
 mz-agents sql --part tables http://refunds-1:8765 > tables.sql
@@ -81,9 +81,9 @@ Run it under a supervisor that guarantees [one runtime at a time](setup.md#one-r
 
 ### Models
 
-A workflow asks a model through a [tool](../programming/tools.md#call-a-model) whose body calls it, so models run in the endpoint process. Give the endpoints the model's credentials, for example `ANTHROPIC_API_KEY`. The runtime needs none.
+A workflow asks a model through a [observable](../programming/observables.md#call-a-model) whose body calls it, so models run in the endpoint process. Give the endpoints the model's credentials, for example `ANTHROPIC_API_KEY`. The runtime needs none.
 
-A tool's `version` is part of every recorded call's identity. When you change the model or its settings, bump the version: the recorded answers no longer match, and bodies call the model again the next time they run. A rollout plan counts these calls as `tool calls asked again`.
+An observable's `version` is part of every recorded call's identity. When you change the model or its settings, bump the version: the recorded answers no longer match, and bodies call the model again the next time they run. A rollout plan counts these calls as `observations asked again`.
 
 ## Rolling out a new code version
 
@@ -91,7 +91,7 @@ A code version is the `code_version` of an endpoint. Each case is assigned a ver
 
 The engine keeps no history of a case to replay, so nothing about the old code is version-locked. The new code runs from the top against the same data and declares whatever it declares:
 
-- Tool calls whose tool, version and arguments did not change, such as a model asked the same prompt, are answered from the recorded ledger.
+- Observations whose observable, version and arguments did not change, such as a model asked the same prompt, are answered from the recorded ledger.
 - Sealed steps answer from their seals.
 - Approval requests whose material did not change keep their answers and deadlines.
 - A maintained effect the new code no longer declares is withdrawn if it was not sent, and undone if it confirmed, by the ordinary rule for `ctx.maintain`. A maintained effect the new code declares with other args is updated.

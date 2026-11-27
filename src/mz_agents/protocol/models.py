@@ -75,7 +75,7 @@ class ViewDecl(_Model):
 
 class WorkflowUses(_Model):
     actions: list[Name] = []
-    tools: list[Name] = []
+    observables: list[Name] = []
     children: list[Name] = []
 
 
@@ -233,7 +233,7 @@ class ActionDecl(_Model):
         return next((b for b in self.budgets if b.name == name), None)
 
 
-class ToolDecl(_Model):
+class ObservableDecl(_Model):
     name: Name
     version: Name
     args_schema: JsonObject = {}
@@ -252,23 +252,23 @@ class Manifest(_Model):
         "relation with the union of the columns read, case relations included",
     )
     actions: list[ActionDecl] = []
-    tools: list[ToolDecl] = []
+    observables: list[ObservableDecl] = []
 
     @model_validator(mode="after")
     def _references_resolve(self) -> Manifest:
         _unique([w.name for w in self.workflows], "workflow")
         _unique([v.relation for v in self.views], "view relation")
         _unique([a.name for a in self.actions], "action")
-        _unique([t.name for t in self.tools], "tool")
+        _unique([t.name for t in self.observables], "observable")
         actions = {a.name for a in self.actions}
-        tools = {t.name for t in self.tools}
+        observables = {t.name for t in self.observables}
         for w in self.workflows:
             for a in w.uses.actions:
                 if a not in actions:
                     raise ValueError(f"workflow {w.name} uses undeclared action {a!r}")
-            for t in w.uses.tools:
-                if t not in tools:
-                    raise ValueError(f"workflow {w.name} uses undeclared tool {t!r}")
+            for t in w.uses.observables:
+                if t not in observables:
+                    raise ValueError(f"workflow {w.name} uses undeclared observable {t!r}")
         for w in self.workflows:
             if w.cases is not None:
                 v = self.view(w.cases.relation)
@@ -290,8 +290,8 @@ class Manifest(_Model):
     def view(self, relation: str) -> ViewDecl | None:
         return next((v for v in self.views if v.relation == relation), None)
 
-    def tool(self, name: str) -> ToolDecl | None:
-        return next((t for t in self.tools if t.name == name), None)
+    def observable(self, name: str) -> ObservableDecl | None:
+        return next((t for t in self.observables if t.name == name), None)
 
 
 class Snapshot(_Model):
@@ -360,20 +360,20 @@ class Read(_Model):
         return self
 
 
-class ToolCallRequest(_Model):
-    kind: Literal["tool"]
-    tool: Name
+class ObserveCall(_Model):
+    kind: Literal["observe"]
+    observable: Name
     version: Name
     args: JsonValue
     expire_after_ms: Ms | None = None
 
 
 class Call(_Model):
-    """A tool call the body awaits and that has no recorded answer."""
+    """An observation the body awaits and that has no recorded answer."""
 
     fingerprint: Fingerprint
-    kind: Literal["tool"]
-    request: ToolCallRequest
+    kind: Literal["observe"]
+    request: ObserveCall
     scope: Scope | None = None
 
 
@@ -541,10 +541,10 @@ class InvokeResponse(_Model):
         return self
 
 
-class ToolRequest(_Model):
+class ObserveRequest(_Model):
     protocol: Version
     workflow: Name
-    tool: Name
+    observable: Name
     version: Name
     args: JsonValue
     fingerprint: Fingerprint
@@ -570,15 +570,15 @@ class ActRequest(_Model):
 
 
 class Ok(_Model):
-    """A tool or action body succeeded. `result` is what it returned. The runtime
-    records it: a tool's as the call's answer, an action's with the confirmed
+    """An observable or action body succeeded. `result` is what it returned. The runtime
+    records it: an observable's as the call's answer, an action's with the confirmed
     effect, where `outcome:<effect_id>` carries it."""
 
     status: Literal["ok"]
     result: JsonValue = None
 
 
-class ToolFailure(_Model):
+class ObserveFailure(_Model):
     status: Literal["error"]
     error_class: Literal["retryable", "permanent"] = Field(alias="class")
     error: ErrorInfo
@@ -590,13 +590,13 @@ class ActFailure(_Model):
     error: ErrorInfo
 
 
-ToolResponse = Annotated[Ok | ToolFailure, Field(discriminator="status")]
+ObserveResponse = Annotated[Ok | ObserveFailure, Field(discriminator="status")]
 ActResponse = Annotated[Ok | ActFailure, Field(discriminator="status")]
-TOOL_RESPONSE = TypeAdapter(ToolResponse)
+OBSERVE_RESPONSE = TypeAdapter(ObserveResponse)
 ACT_RESPONSE = TypeAdapter(ActResponse)
 
 
-# The most requests one `/invoke` or `/tool` batch carries. A larger batch is refused with 413 `too_large`.
+# The most requests one `/invoke` or `/observe` batch carries. A larger batch is refused with 413 `too_large`.
 MAX_BATCH = 256
 
 
@@ -614,16 +614,16 @@ class InvokeBatch(_Model):
         return self
 
 
-class ToolBatch(_Model):
-    """The body of `POST /tool`: calls with distinct fingerprints, run concurrently and answered in order.
+class ObserveBatch(_Model):
+    """The body of `POST /observe`: calls with distinct fingerprints, run concurrently and answered in order.
     A call still running `deadline_ms` after the batch arrived is cancelled and answered `deadline`."""
 
     protocol: Version
     deadline_ms: Ms | None = None
-    requests: Annotated[list[ToolRequest], Field(min_length=1, max_length=MAX_BATCH)]
+    requests: Annotated[list[ObserveRequest], Field(min_length=1, max_length=MAX_BATCH)]
 
     @model_validator(mode="after")
-    def _distinct_calls(self) -> ToolBatch:
+    def _distinct_calls(self) -> ObserveBatch:
         _unique([r.fingerprint for r in self.requests], "fingerprint")
         return self
 
@@ -638,7 +638,7 @@ class BatchItemError(_Model):
 
 
 class BatchItem(_Model):
-    """One item's answer: exactly one of `response` (an InvokeResponse, or a tool's Ok or ToolFailure) and
+    """One item's answer: exactly one of `response` (an InvokeResponse, or an observable's Ok or ObserveFailure) and
     `error`."""
 
     response: JsonObject | None = None

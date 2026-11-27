@@ -1,6 +1,6 @@
 # Endpoint
 
-This page is the reference for `Endpoint`, which serves one code version of your workflows, actions and tools to the runtime, and for `serve`. For how to change code under waiting cases, see [The endpoint and code versions](../programming/endpoint-and-versions.md). Deploying and running are covered in [Operations](../operations/index.md).
+This page is the reference for `Endpoint`, which serves one code version of your workflows, actions and observables to the runtime, and for `serve`. For how to change code under waiting cases, see [The endpoint and code versions](../programming/endpoint-and-versions.md). Deploying and running are covered in [Operations](../operations/index.md).
 
 ## `Endpoint`
 
@@ -11,20 +11,20 @@ class Endpoint:
         workflows: Sequence[Workflow],
         *,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observables: Sequence[Observable] = (),
         views: Sequence[View] = (),
         code_version: str,
         secret: str | None = None,
     ) -> None
 ```
 
-The workflows, actions, tools and views one code version serves.
+The workflows, actions, observables and views one code version serves.
 
 | Parameter | Meaning |
 |---|---|
 | `workflows` | The workflows to serve |
 | `actions` | Every action a workflow declares effects of, including every `undo=` and `update=` action |
-| `tools` | Every tool a workflow calls |
+| `observables` | Every observable a workflow calls |
 | `views` | Every view a workflow reads. Case relations are added from `Workflow(cases=)` |
 | `code_version` | Names this build of the code. Every run records it, and the endpoint refuses invocations for any other version. Change it whenever workflow behavior changes |
 | `secret` | When set, every request but `/healthz` must carry `Authorization: Bearer <secret>` |
@@ -37,7 +37,7 @@ The endpoint also serves the workflows the SDK derives from the declarations: `h
 ENDPOINT = Endpoint(
     [wf, fraud_review],
     actions=[refund, reverse, reship, send_email],
-    tools=[track],
+    observables=[track],
     views=[tickets, orders, payments, policy, signals],
     code_version="refunds-3",
 )
@@ -51,7 +51,7 @@ ENDPOINT = Endpoint(
 | `app()` | The endpoint as a Starlette ASGI app, to host under a server of your choice |
 | `workflow(name)` | The served `Workflow` of that name, derived ones included, or `None` |
 | `action(name)` | The served `Action` of that name, or `None` |
-| `tool(name)` | The served `Tool` of that name, or `None` |
+| `observable(name)` | The served `Observable` of that name, or `None` |
 
 ## `serve`
 
@@ -72,7 +72,7 @@ if __name__ == "__main__":
 |---|---|
 | `GET /manifest` | The declarations, as JSON |
 | `POST /invoke` | Runs one round of one case's body against the snapshot in the request |
-| `POST /tool` | Runs a tool body |
+| `POST /observe` | Runs an observable body |
 | `POST /act` | Runs an action body and classifies its outcome as `ok`, `retryable`, `permanent` or `unknown` |
 | `GET /healthz` | Liveness, `{"ok": true}` |
 
@@ -82,8 +82,8 @@ Every route but `/healthz` requires the protocol version header, and the bearer 
 |---|---|
 | 400 | The request body is not valid |
 | 401 | The bearer secret is missing or wrong |
-| 404 | Unknown workflow, tool or action |
+| 404 | Unknown workflow, observable or action |
 | 409 | The request names another code version |
 | 426 | The protocol version header is missing or unsupported |
 
-`/invoke` is a pure function of the code and the request: the same request always produces the same response. Sync tool and action bodies run in a worker thread, so a blocking call does not stall other requests.
+`/invoke` is a pure function of the code and the request: the same request always produces the same response. Sync observable and action bodies run in a worker thread, so a blocking call does not stall other requests.

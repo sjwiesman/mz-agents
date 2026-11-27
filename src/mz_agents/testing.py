@@ -1,9 +1,9 @@
 """Simulation: test workflows with real engine semantics. `run_step` and
 `check_stable` (from mz_agents.testing_local) run workflow code in memory instead.
 
-    with Simulation(wf, fraud_review, actions=[refund, send_email], tools=[track, decide], views=[orders]) as sim:
+    with Simulation(wf, fraud_review, actions=[refund, send_email], observables=[track, decide], views=[orders]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 40000, "tracking_no": "T-1"})
-        sim.tool(decide).returns(Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
+        sim.observable(decide).returns(Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
         sim.cases(wf).insert({"case_id": "case-1", ...})
         sim.settle()
         (request,) = sim.approvals("refunds")
@@ -16,7 +16,7 @@ return the same types.
 
 A Simulation runs the real engine on Materialize (a scratch database per
 Simulation) and the real runtime, with the workflows served in-process and
-tools and actions scripted. Unlike an in-memory model of the engine, it
+observables and actions scripted. Unlike an in-memory model of the engine, it
 cannot drift from production semantics.
 
 Time is compressed instead of faked: Materialize's clock cannot be stopped, so
@@ -75,11 +75,11 @@ from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import (
     Action,
     Endpoint,
+    Observable,
     OutcomeUnknownError,
     PermanentError,
     RetryableError,
     StepFn,
-    Tool,
     View,
     Workflow,
 )
@@ -95,10 +95,10 @@ __all__ = [
     "LocalRequest",
     "LocalTable",
     "LocalWorld",
+    "ObservableScript",
     "Simulation",
     "StepRun",
     "Table",
-    "ToolScript",
     "check_stable",
     "run_step",
 ]
@@ -145,24 +145,24 @@ class Table:
         )
 
 
-class ToolScript:
-    """A tool's scripted body, from `sim.tool(tool)`: what it returns or raises,
+class ObservableScript:
+    """An observable's scripted body, from `sim.observable(observable)`: what it returns or raises,
     and what it was called with. Unscripted, it returns None."""
 
-    def __init__(self, tool: Tool) -> None:
-        self.tool = tool
+    def __init__(self, observable: Observable) -> None:
+        self.observable = observable
         self._result: Any = None
         self._error: Exception | None = None
         self.log: list[tuple] = []
 
-    def returns(self, value: Any) -> ToolScript:
+    def returns(self, value: Any) -> ObservableScript:
         """Each call returns `value`, or `value(*args)` if it is callable, awaited if that is awaitable."""
         self._result, self._error = value, None
         return self
 
-    def raises(self, error: Exception) -> ToolScript:
+    def raises(self, error: Exception) -> ObservableScript:
         """Each call raises `error`. PermanentError is recorded at once, and anything
-        else is retried per the tool's Retry policy first."""
+        else is retried per the observable's Retry policy first."""
         self._error = error
         return self
 
@@ -292,7 +292,7 @@ class _FaultTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         inner = self.inners[request.url.host]
-        if request.url.path in ("/invoke", "/tool"):
+        if request.url.path in ("/invoke", "/observe"):
             with self._lock:
                 self.batches.append((request.url.path, len(json.loads(request.content)["requests"])))
         fault = self._take(request.url.path)
@@ -311,8 +311,8 @@ class Simulation:
     """Runs workflows on the real engine and runtime, for tests. See the module
     docstring for an example.
 
-    Serves `workflows` with `actions`, `tools` and `views`, as an Endpoint does.
-    Action and tool bodies are replaced by scripts (`sim.action`, `sim.tool`).
+    Serves `workflows` with `actions`, `observables` and `views`, as an Endpoint does.
+    Action and observable bodies are replaced by scripts (`sim.action`, `sim.observable`).
     `url` is the Materialize to use (default: $MZ_URL, else a local one). The
     Simulation creates a scratch database there with the world relations and the
     engine, and drops it on `close`. Use it as a context manager.
@@ -337,7 +337,7 @@ class Simulation:
     retained result expired (scaled, as `ctx.child(retain=)` is). `max_rounds`
     bounds the rounds of one invocation, and `eager_calls` the calls it
     answers inline, as in RuntimeConfig, as do `invoke_concurrency` and
-    `call_concurrency`. `invoke_batch` and `tool_batch` are the most items one
+    `call_concurrency`. `invoke_batch` and `observe_batch` are the most items one
     batch to the endpoint carries, as in EndpointClient; `batches` lists the
     batches sent. `runtimes` runs
     that many runtimes against the one engine, each with its own owner, as
@@ -348,7 +348,7 @@ class Simulation:
         self,
         *workflows: Workflow,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observables: Sequence[Observable] = (),
         views: Sequence[View] = (),
         url: str | None = None,
         time_scale: float = 600.0,
@@ -360,7 +360,7 @@ class Simulation:
         invoke_concurrency: int = 16,
         call_concurrency: int = 128,
         invoke_batch: int = 16,
-        tool_batch: int = 64,
+        observe_batch: int = 64,
     ) -> None:
         if time_scale <= 0:
             raise ValueError(f"time_scale must be positive, not {time_scale}")
@@ -371,14 +371,14 @@ class Simulation:
         self._max_rounds = max_rounds
         self._eager_calls = eager_calls
         self._concurrency = {"invoke_concurrency": invoke_concurrency, "call_concurrency": call_concurrency}
-        self._batch = {"invoke_batch": invoke_batch, "tool_batch": tool_batch}
+        self._batch = {"invoke_batch": invoke_batch, "observe_batch": observe_batch}
         self._runtime_count = runtimes
         self._lock = threading.Lock()
-        self._tools: dict[str, ToolScript] = {}
+        self._observables: dict[str, ObservableScript] = {}
         self._actions: dict[str, ActionScript] = {}
         self._transport = _FaultTransport()
         self._endpoints: dict[str, Endpoint] = {}  # By host.
-        self.endpoint = self._serve(workflows, actions, tools, views, "sim")
+        self.endpoint = self._serve(workflows, actions, observables, views, "sim")
         with scaled(self._factor):
             manifest = self.endpoint.manifest()
 
@@ -435,22 +435,26 @@ class Simulation:
         self,
         workflows: Sequence[Workflow],
         actions: Sequence[Action],
-        tools: Sequence[Tool],
+        observables: Sequence[Observable],
         views: Sequence[View],
         code_version: str,
     ) -> Endpoint:
         """An endpoint of `workflows` at `code_version`, routed by the transport.
-        Its tools and actions are copies whose bodies are the scripts, which
+        Its observables and actions are copies whose bodies are the scripts, which
         every code version shares by name."""
-        for t in tools:
-            self._tools.setdefault(t.name, ToolScript(t))
+        for t in observables:
+            self._observables.setdefault(t.name, ObservableScript(t))
         for a in actions:
             self._actions.setdefault(a.name, ActionScript(self, a))
-        tool_copies = [t.with_body(self._tools[t.name]._run) for t in tools]
+        observable_copies = [t.with_body(self._observables[t.name]._run) for t in observables]
         action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
         with scaled(self._factor):
             endpoint = Endpoint(
-                list(workflows), actions=action_copies, tools=tool_copies, views=views, code_version=code_version
+                list(workflows),
+                actions=action_copies,
+                observables=observable_copies,
+                views=views,
+                code_version=code_version,
             )
         host = "sim" if not self._endpoints else f"sim-{code_version}"
         self._endpoints[host] = endpoint
@@ -462,13 +466,13 @@ class Simulation:
         *workflows: Workflow,
         code_version: str,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observables: Sequence[Observable] = (),
         views: Sequence[View] = (),
         replace: bool = False,
     ) -> None:
         """Serves `workflows` at `code_version` beside the code already served, as
         a second endpoint process would, then redeploys the engine and restarts
-        the runtime. Its actions and tools share the scripts of those already
+        the runtime. Its actions and observables share the scripts of those already
         served under the same name. The first code version is "sim".
 
         While two versions serve a workflow, its cases run the version its
@@ -490,7 +494,7 @@ class Simulation:
         if replace:
             self._endpoints.clear()
             self._transport.inners.clear()
-        endpoint = self._serve(workflows, actions, tools, views, code_version)
+        endpoint = self._serve(workflows, actions, observables, views, code_version)
         if replace:
             self.endpoint = endpoint
         with scaled(self._factor):
@@ -588,16 +592,16 @@ class Simulation:
         self._start_runtime()
 
     def batches(self, path: str) -> list[int]:
-        """The number of items in each batch the runtime sent to `path` (`/invoke` or `/tool`), oldest first."""
+        """The number of items in each batch the runtime sent to `path` (`/invoke` or `/observe`), oldest first."""
         with self._transport._lock:
             return [n for p, n in self._transport.batches if p == path]
 
     def fail_requests(
         self, path: str, *, status: int = 503, timeout: bool = False, after_running: bool = False, times: int = 1
     ) -> None:
-        """Makes the next `times` runtime requests to `path` (`/invoke`, `/tool`,
+        """Makes the next `times` runtime requests to `path` (`/invoke`, `/observe`,
         `/act`) fail: with HTTP `status`, or with a timeout when `timeout` is set.
-        A request to `/invoke` or `/tool` is a batch, and every item in it fails.
+        A request to `/invoke` or `/observe` is a batch, and every item in it fails.
         With `after_running`, the endpoint handles the request first and only the
         response is lost, so an action body runs and the runtime cannot tell.
 
@@ -726,9 +730,9 @@ class Simulation:
             [name_of(workflow), case_id, name, Jsonb(to_json(payload)), str(self._now())],
         )
 
-    def tool(self, tool: Tool) -> ToolScript:
-        """The script of a served tool."""
-        return self._tools[tool.name]
+    def observable(self, observable: Observable) -> ObservableScript:
+        """The script of a served observable."""
+        return self._observables[observable.name]
 
     def action(self, action: Action) -> ActionScript:
         """The script of a served action."""

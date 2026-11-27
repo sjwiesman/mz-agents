@@ -1,4 +1,4 @@
-"""What a case waits on: people, deadlines, refreshed tool answers and failed tools.
+"""What a case waits on: people, deadlines, refreshed observable answers and failed observables.
 
 The module's Simulation compresses time 1800-fold, so the refunds approval's
 four-hour timeout takes eight seconds.
@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from examples.refunds import app
 from mz_agents.client import CaseResult
-from mz_agents.sdk import Ctx, PermanentError, ToolError, Workflow, tool, view
+from mz_agents.sdk import Ctx, ObservableError, PermanentError, Workflow, observable, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -45,7 +45,7 @@ async def ring(ctx: Ctx, inp: dict) -> str:
     return ctx.end("rang")
 
 
-@tool("carrier.status")
+@observable("carrier.status")
 def status(tracking_no: str) -> str: ...
 
 
@@ -54,7 +54,7 @@ watch = Workflow("watch")
 
 @watch.run
 async def poll(ctx: Ctx, inp: dict) -> str:
-    answer = await ctx.tool(status, inp["tracking_no"], expire_after=timedelta(hours=2))
+    answer = await ctx.observe(status, inp["tracking_no"], expire_after=timedelta(hours=2))
     ctx.log("tracked", status=answer)
     return answer  # The case stays live, so the answer is refreshed.
 
@@ -63,7 +63,7 @@ class Verdict(BaseModel):
     ok: bool
 
 
-@tool("llm.judge")
+@observable("llm.judge")
 async def judge(question: str) -> Verdict: ...
 
 
@@ -73,9 +73,9 @@ asker = Workflow("asker")
 @asker.run
 async def ask(ctx: Ctx, inp: dict) -> str:
     try:
-        await ctx.tool(judge, "Is it fine?")
-    except ToolError as e:
-        return ctx.end(f"tool failed: {e}")
+        await ctx.observe(judge, "Is it fine?")
+    except ObservableError as e:
+        return ctx.end(f"observable failed: {e}")
     return ctx.end("answered")
 
 
@@ -107,17 +107,17 @@ def sim() -> Iterator[Simulation]:
         asker,
         chooser,
         actions=[app.refund, app.reship, app.send_email],
-        tools=[app.track, app.classify, app.decide, app.risk_vote, app.write_reply, status, judge],
+        observables=[app.track, app.classify, app.decide, app.risk_vote, app.write_reply, status, judge],
         views=[app.orders, app.payments, app.policy, app.signals, alarm_times],
         time_scale=1800,
     ) as sim:
         sim.table(app.policy).insert(
             {"policy_id": "default", "auto_limit_cents": 20000, "fraud_review_over_cents": 100000}
         )
-        sim.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
-        sim.tool(app.write_reply).returns("Thanks for writing in.")
-        sim.tool(judge).raises(PermanentError("the model backend timed out"))
-        sim.tool(status).returns(lambda tracking_no: STATUS[tracking_no])
+        sim.observable(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
+        sim.observable(app.write_reply).returns("Thanks for writing in.")
+        sim.observable(judge).raises(PermanentError("the model backend timed out"))
+        sim.observable(status).returns(lambda tracking_no: STATUS[tracking_no])
         yield sim
 
 
@@ -154,7 +154,7 @@ def asked_by(sim: Simulation, case_id: str) -> list:
 
 
 def ask_for_approval(sim: Simulation, case_id: str, order_id: str) -> None:
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
+    sim.observable(app.decide).returns(app.Remedy(kind="refund", amount_cents=30000, rationale="damaged"))
     order(sim, order_id)
     ticket(sim, case_id, order_id)
     sim.settle()
@@ -211,7 +211,7 @@ def test_a_second_ticket_cannot_refund_an_order_twice(sim: Simulation) -> None:
             raise PermanentError("nothing left to refund")
         paid.add(key)
 
-    sim.tool(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
+    sim.observable(app.decide).returns(app.Remedy(kind="refund", amount_cents=4000, rationale="damaged"))
     sim.action(app.refund).runs(provider)
     order(sim, "o-shared")
     ticket(sim, "shared-1", "o-shared")
@@ -317,7 +317,7 @@ def test_expire_after_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation)
     sim.start(watch, "w-1", {"tracking_no": "T1"})
     sim.settle()
     sim.advance(timedelta(hours=2))
-    assert len(sim.tool(status).calls()) >= 2  # Refetched once the answer expired.
+    assert len(sim.observable(status).calls()) >= 2  # Refetched once the answer expired.
     STATUS["T1"] = "delivered"
     sim.advance(timedelta(hours=2))
     assert sim._query("SELECT output FROM latest WHERE workflow = 'watch' AND case_id = 'w-1'") == [("delivered",)]
@@ -330,8 +330,8 @@ def test_expire_after_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation)
     assert logged == ["in_transit", "delivered"]  # The same answer re-ran nothing.
 
 
-def test_a_tool_failure_reaches_the_body(sim: Simulation) -> None:
+def test_an_observable_failure_reaches_the_body(sim: Simulation) -> None:
     sim.start(asker, "a-1")
     sim.settle()
     out = sim.result(asker, "a-1").output
-    assert out.startswith("tool failed:") and "timed out" in out
+    assert out.startswith("observable failed:") and "timed out" in out

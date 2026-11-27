@@ -1,13 +1,13 @@
 """Late-order support through a helpdesk's MCP server.
 
     cases: logistics.late_orders (an order that ships late and is not yet delivered)
-    body:  model loop  ->  MCP reads (ctx.tool)  ->  open_ticket (maintain)  ->  message_customer (commit)
+    body:  model loop  ->  MCP reads (ctx.observe)  ->  open_ticket (maintain)  ->  message_customer (commit)
 
 Each late order is a case. A model works it with tools: two reads served by the
 helpdesk's MCP server (`get_customer`, `get_sla`) and two effects the body owns
 (`open_ticket`, `message_customer`), which call the same server from actions.
 
-The MCP reads are `@tool`s that `McpServer.read_tools` declares from the
+The MCP reads are `@observable`s that `McpServer.observables` declares from the
 server's tool listing when this module is imported, so the server must be up
 before the endpoint starts. Their answers are recorded per case by arguments: a
 later run that asks the same thing reads the record and the server hears
@@ -16,7 +16,7 @@ that changes what a tool takes or returns gets asked again. The model sees the
 tool menu as an argument too, so a changed menu asks the model again as well.
 
 How the body classifies what the model asks for. A name in `READS` is a read: it
-may run more than once, so `ctx.tool` calls it and records the answer.
+may run more than once, so `ctx.observe` calls it and records the answer.
 `open_ticket` and `message_customer` declare effects on the case's own order and
 return that the effect is requested; the model chooses the subject, priority
 and body, and the body supplies the order and the customer. The model never
@@ -65,7 +65,7 @@ from mz_agents.sdk import (
     Retry,
     Workflow,
     action,
-    tool,
+    observable,
     view,
 )
 
@@ -118,7 +118,7 @@ late_orders = view("logistics.late_orders", key="order_id", row=LateOrder)
 wf = Workflow("late_order_support", cases=late_orders)
 
 helpdesk = McpServer("helpdesk", os.environ.get("HELPDESK_MCP_URL", "http://127.0.0.1:8931/mcp"))
-READS = helpdesk.read_tools(retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
+READS = helpdesk.observables(retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
 MENU = [
     *({"name": n, "description": t.spec.description, "input_schema": t.spec.input_schema} for n, t in READS.items()),
     {
@@ -235,9 +235,9 @@ def stand_in(transcript: list[dict]) -> list[dict]:
     return [{"type": "text", "text": text}]
 
 
-@tool("llm.late_order_turn", version="stand-in-1")
+@observable("llm.late_order_turn", version="stand-in-1")
 async def turn(transcript: list[dict], menu: list[dict]) -> list[dict]:
-    """The model, called through a tool: one assistant turn's content blocks. The menu is an
+    """The model, called through an observable: one assistant turn's content blocks. The menu is an
     argument so that a changed tool listing asks again; the stand-in ignores it."""
     return stand_in(transcript)
 
@@ -246,7 +246,7 @@ async def use_tool(ctx: Ctx, order: LateOrder, call: dict) -> dict:
     """Runs one tool call the model asked for and returns its tool_result block."""
     name, arguments = call["name"], call["input"]
     if name in READS:
-        content = await ctx.tool(READS[name], arguments)
+        content = await ctx.observe(READS[name], arguments)
     elif name == "open_ticket":
         ctx.maintain(create_ticket, Ticket(order_id=ctx.key, customer_id=order.customer_id, **arguments))
         content = "Ticket requested."
@@ -266,7 +266,7 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
     brief = {"order_id": ctx.key, "customer_id": order.customer_id, "days_late": order.days_late}
     transcript: list[dict] = [{"role": "user", "content": json.dumps(brief)}]
     for _ in range(MAX_TURNS):
-        content = await ctx.tool(turn, transcript, MENU)
+        content = await ctx.observe(turn, transcript, MENU)
         transcript.append({"role": "assistant", "content": content})
         calls = [b for b in content if b["type"] == "tool_use"]
         if not calls:
@@ -279,7 +279,7 @@ async def handle(ctx: Ctx, order: LateOrder) -> str:
 ENDPOINT = Endpoint(
     [wf],
     actions=[create_ticket, update_ticket, close_ticket, send_message],
-    tools=[turn, *READS.values()],
+    observables=[turn, *READS.values()],
     views=[late_orders],
     code_version="mcp-helpdesk-1",
 )

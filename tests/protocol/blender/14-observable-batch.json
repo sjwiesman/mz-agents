@@ -1,6 +1,6 @@
 {
-  "kind": "tool_batch",
-  "description": "POST /tool: two calls run concurrently and answered in order. The second passes two arguments to a tool that takes one, a permanent failure of that call alone.",
+  "kind": "observe_batch",
+  "description": "POST /observe: two calls run concurrently and answered in order. The second passes two arguments to an observable that takes one, a permanent failure of that call alone.",
   "request": {
     "protocol": 1,
     "deadline_ms": 48000,
@@ -8,24 +8,24 @@
       {
         "protocol": 1,
         "workflow": "order_exception",
-        "tool": "carrier.track",
+        "observable": "carrier.track",
         "version": "2",
         "args": [
           "TRK-3"
         ],
-        "fingerprint": "d17d9dbd0e1b7be9f1ce58f3726d6359",
+        "fingerprint": "92be1d033446b573731acc920ad25b9b",
         "attempt": 1
       },
       {
         "protocol": 1,
         "workflow": "order_exception",
-        "tool": "carrier.track",
+        "observable": "carrier.track",
         "version": "2",
         "args": [
           "TRK-3",
           "extra"
         ],
-        "fingerprint": "53286335d3e4d6430e9694645d8d8bee",
+        "fingerprint": "7ba71cf9e5369b42a94d9a47981a46be",
         "attempt": 1
       }
     ]

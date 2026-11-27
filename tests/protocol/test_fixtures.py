@@ -8,20 +8,20 @@ import pytest
 
 from mz_agents.protocol import (
     ACT_RESPONSE,
-    TOOL_RESPONSE,
+    OBSERVE_RESPONSE,
     ActRequest,
     BatchResults,
     InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     Manifest,
-    ToolBatch,
-    ToolRequest,
+    ObserveBatch,
+    ObserveRequest,
     call_fingerprint,
     verify_invoke,
 )
 from mz_agents.protocol.keys import result_key
-from mz_agents.protocol.models import ToolCallRequest
+from mz_agents.protocol.models import ObserveCall
 from tests.protocol import fixtures as builder
 
 FILES = sorted(builder.OUT.glob("*.json"))
@@ -53,11 +53,11 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
         req = InvokeRequest.model_validate(fx["request"])
         res = InvokeResponse.model_validate(fx["response"])
         assert verify_invoke(manifest, req, res) == []
-    elif kind == "tool":
-        req = ToolRequest.model_validate(fx["request"])
-        TOOL_RESPONSE.validate_python(fx["response"])
-        tool = manifest.tool(req.tool)
-        assert tool is not None and tool.version == req.version
+    elif kind == "observe":
+        req = ObserveRequest.model_validate(fx["request"])
+        OBSERVE_RESPONSE.validate_python(fx["response"])
+        observable = manifest.observable(req.observable)
+        assert observable is not None and observable.version == req.version
     elif kind == "act":
         req = ActRequest.model_validate(fx["request"])
         ACT_RESPONSE.validate_python(fx["response"])
@@ -69,13 +69,13 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
         for req, item in zip(batch.requests, results, strict=True):
             if item.response is not None:
                 assert verify_invoke(manifest, req, InvokeResponse.model_validate(item.response)) == []
-    elif kind == "tool_batch":
-        batch = ToolBatch.model_validate(fx["request"])
+    elif kind == "observe_batch":
+        batch = ObserveBatch.model_validate(fx["request"])
         results = BatchResults.model_validate(fx["response"]).results
         assert len(results) == len(batch.requests)
         for item in results:
             assert item.response is not None
-            TOOL_RESPONSE.validate_python(item.response)
+            OBSERVE_RESPONSE.validate_python(item.response)
     else:
         pytest.fail(f"unknown fixture kind {kind}")
 
@@ -93,14 +93,14 @@ def put(doc: str, *path: str | int, value: object) -> Callable[[dict], None]:
     return mutate
 
 
-def tool_call(tool: str, version: str) -> Callable[[dict], None]:
-    """Replaces the classify call with a correctly fingerprinted and awaited call of `tool`."""
+def tool_call(observable: str, version: str) -> Callable[[dict], None]:
+    """Replaces the classify call with a correctly fingerprinted and awaited call of `observable`."""
 
     def mutate(docs: dict) -> None:
         req, res = docs["request"], docs["response"]
-        call = {"kind": "tool", "tool": tool, "version": version, "args": ["TRK-1"]}
-        fp = call_fingerprint(req["workflow"], req["case_id"], ToolCallRequest.model_validate(call))
-        res["calls"] = [{"fingerprint": fp, "kind": "tool", "request": call}]
+        call = {"kind": "observe", "observable": observable, "version": version, "args": ["TRK-1"]}
+        fp = call_fingerprint(req["workflow"], req["case_id"], ObserveCall.model_validate(call))
+        res["calls"] = [{"fingerprint": fp, "kind": "observe", "request": call}]
         res["reads"][-1] = {"key": result_key(fp)}
         res["suspended_on"] = [result_key(fp)]
         req["snapshot"]["absent"] = [result_key(fp)]
@@ -131,8 +131,8 @@ CHECKS = [
         "already in the snapshot",
     ),
     (TRIAGE, put("response", "reads", 0, value={"key": "row:support.orders/o-9/total_cents"}), "not in the snapshot"),
-    (TRIAGE, tool_call("other.tool", "1"), "does not use tool"),
-    (TRIAGE, tool_call("carrier.track", "999"), "tool version"),
+    (TRIAGE, tool_call("other.observable", "1"), "does not use observable"),
+    (TRIAGE, tool_call("carrier.track", "999"), "observable version"),
     (TRIAGE, put("response", "calls", 0, "request", "args", value=[]), "call fingerprint"),
     (APPROVAL, put("response", "approvals", 0, "material", value={"amount": 1}), "approval"),
     (EMAIL, put("response", "effects", 0, "action", value="other.action"), "does not use action"),

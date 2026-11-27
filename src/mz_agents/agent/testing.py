@@ -5,7 +5,7 @@ def moves(turn: Turn) -> list[tuple[str, dict]] | str:
         return [("get_order", {"order_id": turn.brief})]
     return "done"
 
-LLM = model_tool("llm.agent", scripted(moves), version="stand-in-1")
+LLM = model("llm.agent", scripted(moves), version="stand-in-1")
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from mz_agents.sdk.declarations import Tool
+from mz_agents.sdk.declarations import Observable
 
 __all__ = ["Turn", "recorded", "scripted"]
 
@@ -26,7 +26,7 @@ __all__ = ["Turn", "recorded", "scripted"]
 class Turn:
     """What a scripted model sees when it is asked for a turn.
 
-    request  the request as the model tool got it.
+    request  the request as the model observable got it.
     brief    the first user message's content.
     number   how many turns the model has taken before this one.
     seen     the latest result of each tool the model has called, by tool name: parsed JSON where
@@ -96,7 +96,7 @@ def scripted(
     asked: list[dict[str, Any]] | None = None,
     latest: bool = False,
 ) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
-    """An `ask` for `model_tool` that plays `moves`: given the Turn, it returns the tool calls to
+    """An `ask` for `model` that plays `moves`: given the Turn, it returns the tool calls to
     make, `(name, input)` each, or the final text. Tool-call IDs are `call-<turn>-<index>`, so they
     are the same on every run. Every request asked is appended to `asked`, to count what a real
     model would have been paid for.
@@ -119,9 +119,9 @@ def scripted(
     return ask
 
 
-def recorded(tool: Tool[..., Any]) -> Callable[..., Any]:
-    """An answer for `run_step(answers={tool: ...})` that runs the tool's body once per distinct
-    arguments and reuses what it returned, as the engine records a tool call. A body that raises
+def recorded(observable: Observable[..., Any]) -> Callable[..., Any]:
+    """An answer for `run_step(answers={observable: ...})` that runs the observable's body once per distinct
+    arguments and reuses what it returned, as the engine records an observation. A body that raises
     records an error answer."""
     record: dict[str, Any] = {}
 
@@ -129,7 +129,7 @@ def recorded(tool: Tool[..., Any]) -> Callable[..., Any]:
         key = json.dumps(args, sort_keys=True, default=str)
         if key not in record:
             try:
-                out = tool(*args)
+                out = observable(*args)
                 record[key] = asyncio.run(out) if inspect.isawaitable(out) else out
             except Exception as e:  # noqa: BLE001 - a body that raises records an error answer
                 record[key] = e

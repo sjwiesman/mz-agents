@@ -1,6 +1,6 @@
 """Invoice exceptions with a LangChain agent: hold what does not match, release what comes right.
 
-    agent (create_agent)  --reads-->   purchase order, receipts (views), vendor directory (tool)
+    agent (create_agent)  --reads-->   purchase order, receipts (views), vendor directory (observable)
                           --effects->  hold_payment (maintained), email_vendor (approval, then committed)
 
 Each open invoice is a case. A LangChain agent checks the invoice against its
@@ -8,19 +8,19 @@ purchase order and the goods received, and holds payment of an invoice that
 bills for more than arrived, emailing the vendor for a credit note. The body
 builds the agent and runs it through `mz_agents.integrations.langchain`:
 
-- Each model turn is a recorded call of the `llm.clerk` tool. A run replays the
+- Each model turn is a recorded call of the `llm.clerk` observable. A run replays the
   agent from the top and asks the model only from the first turn whose
   transcript changed.
 - The agent's tools are written in the body and say what they are by what they
   call on the ctx. `get_purchase_order` and `get_receipts` read views, so a
   receipt arriving re-runs the body. `vendor_profile` asks the vendor
-  directory through `ctx.tool`, recorded like the model.
+  directory through `ctx.observe`, recorded like the model.
 - `hold_payment` and `email_vendor` declare effects on the case's own invoice
   and return that the effect is requested.
 - `HumanInTheLoopMiddleware` gates the vendor email. Its interrupt is an
   approval request in the `ap` queue, and the answer resumes the agent.
 
-Why not run the whole agent inside one `@tool`? It would be shorter, and its
+Why not run the whole agent inside one `@observable`? It would be shorter, and its
 answer would be recorded by its arguments, but any change to them asks the
 model every turn again, its effects skip the gate, a hold it placed is never
 released, and nobody can be asked to approve the email.
@@ -32,7 +32,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The email to the vendor: no. Once read, it is a fact. Committed, once.
 
 The model is a deterministic stand-in, `ClerkModel`. For a real one, pass
-`init_chat_model("anthropic:claude-opus-5-5")` to `model_tool` instead.
+`init_chat_model("anthropic:claude-opus-5-5")` to `model` instead.
 
 Settle windows are a second so the demo runs quickly.
 """
@@ -52,8 +52,8 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool, tool as lc_tool
 from pydantic import BaseModel
 
-from mz_agents.integrations.langchain import chat_model, model_tool, run_agent
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, tool, view
+from mz_agents.integrations.langchain import chat_model, model, run_agent
+from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 
 SYSTEM = (
     "You are an accounts payable clerk. Check the invoice against its purchase order and the goods "
@@ -149,12 +149,12 @@ class ClerkModel(BaseChatModel):
         return [("Verdict", {"decision": "hold", "reason": why})]
 
 
-# The model, called through a tool: each turn's answer is recorded per case by its request.
+# The model, called through an observable: each turn's answer is recorded per case by its request.
 # Bump `version` when the model or its settings change, so recorded answers are asked again.
-LLM = model_tool("llm.clerk", ClerkModel(), version="clerk-stand-in-1")
+LLM = model("llm.clerk", ClerkModel(), version="clerk-stand-in-1")
 
 
-@tool("vendor.directory", version="1")
+@observable("vendor.directory", version="1")
 async def vendor_directory(vendor_id: str) -> str:
     v = VENDORS.get(vendor_id)
     return f"vendor={vendor_id} name={v['name'].replace(' ', '_')} contact={v['contact']}" if v else "no such vendor"
@@ -197,7 +197,7 @@ def tools_for(ctx: Ctx, inv: Invoice) -> list[BaseTool]:
     @lc_tool
     async def vendor_profile(vendor_id: str) -> str:
         """The vendor's name and accounts receivable contact, from the vendor directory."""
-        return await ctx.tool(vendor_directory, vendor_id)
+        return await ctx.observe(vendor_directory, vendor_id)
 
     @lc_tool
     async def hold_payment(reason: str) -> str:
@@ -236,7 +236,7 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
 ENDPOINT = Endpoint(
     [wf],
     actions=[hold, release, email],
-    tools=[LLM, vendor_directory],
+    observables=[LLM, vendor_directory],
     views=[invoices, purchase_orders, receipts],
     code_version="langchain-invoices-1",
 )

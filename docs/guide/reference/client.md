@@ -348,7 +348,7 @@ class RolloutPlan:
 
 The preview of moving `workflow`'s open cases to code version `to`, imported from `mz_agents.runtime.rollout`. `open_cases` counts the cases the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do on the current version. The other counts sum the per-case lists of `cases`. `str()` renders a summary. An apply refuses a plan whose `confirmed_effects_undone` is above zero.
 
-Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `confirmed_effects_undone` (withdrawn, confirmed, with `undo=`, and not committed), `calls_reasked` (tool calls, by fingerprint, the new code makes that the case has not made, each of which runs its tool), `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
+Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `confirmed_effects_undone` (withdrawn, confirmed, with `undo=`, and not committed), `calls_reasked` (observations, by fingerprint, the new code makes that the case has not made, each of which runs its observable), `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
 
 ## `RolloutRefused`
 

@@ -41,7 +41,7 @@ from mz_agents.protocol.keys import (
 Row = tuple[str, Any, Any, int]
 
 STATUS = {"done": 1, "pending": 2, "failed": 3}
-KIND = {"tool": 1, "person": 2}
+KIND = {"observe": 1, "person": 2}
 STATE = {"attempting": 2, "confirmed": 3, "failed": 4, "unknown": 5, "compensated": 6}
 STATE_NAME = {code: name for name, code in STATE.items()}
 AUTO_UNDO = ("undo:",)  # Workflows whose compensations void the seals of the effects they undo.

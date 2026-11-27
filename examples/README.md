@@ -4,7 +4,7 @@ Each example is an SDK endpoint (`app.py`) and a demo (`demo.py`). A demo
 creates a scratch database with the example's tables, deploys the engine from the
 app's manifest, runs the runtime against the app in-process, and plays scenarios.
 It narrates what happens and asserts it as it goes. Each app asks its model
-through tools (`@tool`) whose bodies are deterministic stand-ins that read their
+through observables (`@observable`) whose bodies are deterministic stand-ins that read their
 prompts, so no example needs credentials. The demos double as tests (`tests/examples`).
 
 Start Materialize, then run a demo from the repository root:
@@ -59,11 +59,11 @@ key. Their demos assert what the stand-ins do, so use
 and checks what must hold whatever the model decides. `MZ_AGENTS_MODEL=stand-in`
 plays them with the scripted models.
 
-For the other examples, to ask a real model, replace a model tool's body with a call to it, for example
-through the Anthropic Python SDK, bump the tool's `version`, and set the model's
+For the other examples, to ask a real model, replace a model observable's body with a call to it, for example
+through the Anthropic Python SDK, bump the observable's `version`, and set the model's
 credentials, such as `ANTHROPIC_API_KEY`, where the endpoint runs. The examples'
 prompts were written for the stand-ins, so expect different decisions. See
-[Tools](../docs/guide/programming/tools.md#call-a-model).
+[Observables](../docs/guide/programming/observables.md#call-a-model).
 
 ## refunds
 
@@ -74,10 +74,10 @@ automatic limit waits for a person to approve it.
 ### What it shows
 
 - Two steps in one body (`triage`, `choose`).
-- A carrier tool called in parallel with a model tool.
+- A carrier observable called in parallel with a model observable.
 - An approval request withdrawn when a chargeback arrives.
 - A fraud-review child case shared by one customer's tickets, with
-  best-of-three model votes told apart by an extra tool argument.
+  best-of-three model votes told apart by an extra observable argument.
 
 ## rebooking
 
@@ -224,12 +224,12 @@ On-call triage over slow and flaky services.
 
 ### What it shows
 
-- Several `@tool` calls in one model turn.
-- `Call(expire_after=...)`: a refreshed answer that is unchanged asks no model.
-- `Call(timeout=...)` and a tool that fails for good, both told to the model,
+- Several `@observable` calls in one model turn.
+- `Observe(expire_after=...)`: a refreshed answer that is unchanged asks no model.
+- `Observe(timeout=...)` and an observable that fails for good, both told to the model,
   which works around them.
 - A page raised in place by `update=` and resolved by `undo=`, driven by
-  refreshed tool answers alone.
+  refreshed observations alone.
 
 ## agent_goodwill
 
@@ -254,12 +254,12 @@ note. Needs the `langchain` extra (`uv sync --extra langchain`).
 
 ### What it shows
 
-- Every model turn as a recorded tool call (`model_tool`): a re-run replays
+- Every model turn as a recorded observation (`model`): a re-run replays
   the agent and asks the model only from the first turn whose transcript
   changed. A clerk assigned to the invoice costs no model call, and the
   missing goods arriving cost one.
 - LangChain tools written in the body that read views (`ctx.rows`), call a
-  recorded outside service (`ctx.tool`), or declare effects (`ctx.maintain`,
+  recorded outside service (`ctx.observe`), or declare effects (`ctx.maintain`,
   `ctx.commit`), and return that a declared effect is requested, not done.
 - The agent stops calling `hold_payment`, so the maintained hold is released by
   its `undo=`. The committed email stays sent.
@@ -293,7 +293,7 @@ to the customer.
 
 ### What it shows
 
-- Three tools asked at once inside a step keyed by account and week.
+- Three observables asked at once inside a step keyed by account and week.
 - Usage ticking in during the week re-runs the body but not the model, and
   edits nothing.
 - Every effect maintained: when usage recovers, the task closes, the bug link
@@ -311,7 +311,7 @@ owning team's on-call, and ends when the incident is resolved.
 
 - `ctx.loop` as sealed checkpoints: once the conclusion is sealed, an on-call
   handoff re-routes the page without asking the model or querying again.
-- A read-only query tool whose answers are recorded, so new telemetry wakes
+- A read-only query observable whose answers are recorded, so new telemetry wakes
   nothing.
 - A committed status update next to a maintained page, and a resolution that
   ends the case and resolves the page.
@@ -323,11 +323,11 @@ and the case publishes it to the storefront.
 
 ### What it shows
 
-- A model's answer recorded per (tool, version, prompt): a spec change edits the
+- A model's answer recorded per (observable, version, prompt): a spec change edits the
   copy in place, and a spec changed back reuses the earlier answer.
 - `fields=` on a read, so a price change re-runs nothing and costs nothing.
 - `undo=` and `update=` on one action: discontinuing a product unpublishes it.
-- How to move to a new model by bumping the tool's `version` and rolling cases
+- How to move to a new model by bumping the observable's `version` and rolling cases
   over with `Client.rollout`.
 
 ## cloud_environments
@@ -423,11 +423,11 @@ the official MCP Python SDK (`server.py`). Needs `mz-agents[mcp]`.
 
 ### What it shows
 
-- MCP read-only tools declared as `@tool`s from the server's tool listing with
-  `McpServer.read_tools` (`mz_agents.integrations.mcp`), versioned by a digest
+- MCP read-only tools declared as `@observable`s from the server's tool listing with
+  `McpServer.observables` (`mz_agents.integrations.mcp`), versioned by a digest
   of their schemas.
 - A body that classifies what the model asks for: MCP reads go through
-  `ctx.tool`, and effects are intents the body turns into actions, supplying
+  `ctx.observe`, and effects are intents the body turns into actions, supplying
   the business key and the idempotency key itself.
 - A maintained ticket created, escalated (`update=`) and closed (`undo=`)
   through MCP tools, with a lost answer retried under the same idempotency key.
@@ -444,11 +444,11 @@ each open invoice. Install the extra with `uv sync --extra openai-agents`.
 
 ### What it shows
 
-- Every model turn as a recorded tool call (`model_tool`): a re-run replays
+- Every model turn as a recorded observation (`model`): a re-run replays
   the agent and asks the model only from the first turn whose transcript
   changed.
 - Function tools that read views (`ctx.rows`), call a recorded outside
-  service (`ctx.tool`), or declare effects (`ctx.maintain`, `ctx.commit`), and
+  service (`ctx.observe`), or declare effects (`ctx.maintain`, `ctx.commit`), and
   return that a declared effect is requested, not done.
 - A receipt posted under a held invoice: the model is asked again from the
   turn that read it, the hold is released by `undo=`, and the vendor email
@@ -482,7 +482,7 @@ model is involved.
 
 `run_step` and `check_stable` (from `mz_agents.testing`) run workflow code in
 memory, exactly as the endpoint runs it, with no Materialize. Rows come from a
-mapping of views to rows, and tools (a model's among them), approvals and
+mapping of views to rows, and observables (a model's among them), approvals and
 awaited effects from `answers`, by their name or object. Steps, iterations and children run in memory too.
 
 ```python

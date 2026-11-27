@@ -58,7 +58,7 @@ Runs the runtime until it is stopped or a loop fails. Run exactly one per engine
 | `--endpoint URL` | An endpoint to serve. Repeat it for each code version and each endpoint. Required. |
 | `--deploy` | Deploy the engine from the endpoints' manifests before starting. |
 | `--invoke-concurrency N` | Cases invoked at once. Each holds a database connection. |
-| `--call-concurrency N` | Tool calls in flight at once. |
+| `--call-concurrency N` | Observations in flight at once. |
 | `--effect-concurrency N` | Effects admitted, sent or recovered at once. |
 | `--seal-concurrency N` | Seals in flight at once. |
 | `--log-level LEVEL` | Python log level. |

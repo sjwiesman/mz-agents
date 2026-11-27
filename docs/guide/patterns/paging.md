@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Retry, Workflow, tool
+from mz_agents.sdk import Ctx, Endpoint, Retry, Workflow, observable
 from support.clients import invoices
 from support.common import Email, send_mail
 
@@ -46,7 +46,7 @@ class Running(BaseModel):
         return Running(cursor=page.next_cursor, pages=self.pages + 1, totals_cents=totals)
 
 
-@tool("invoices.list_page", version="1", retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)))
+@observable("invoices.list_page", version="1", retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)))
 async def list_page(customer_id: str, month: str, cursor: str | None) -> InvoicePage:
     return await invoices.list_page(customer_id, month, cursor)
 
@@ -64,7 +64,7 @@ async def build(ctx: Ctx, req: StatementRequest) -> Running:
     await ctx.sleep_until(month_end(req.month), name="month-closed")
     pages = ctx.loop("pages", init=Running())
     async for it in pages:
-        page = await ctx.tool(list_page, req.customer_id, req.month, it.state.cursor)
+        page = await ctx.observe(list_page, req.customer_id, req.month, it.state.cursor)
         it.state = it.state.add(page)
         if page.next_cursor is None:
             it.stop()
@@ -80,7 +80,7 @@ async def build(ctx: Ctx, req: StatementRequest) -> Running:
     return ctx.end(done)
 
 
-ENDPOINT = Endpoint([wf], actions=[send_mail], tools=[list_page], code_version="statements-1")
+ENDPOINT = Endpoint([wf], actions=[send_mail], observables=[list_page], code_version="statements-1")
 ```
 
 Start one case per customer and month: `client.start("statement", "cust-1:2026-10", {"customer_id": "cust-1", "month": "2026-10"})`.
@@ -94,21 +94,21 @@ Start one case per customer and month: `client.start("statement", "cust-1:2026-1
 | Situation | What happens |
 |---|---|
 | The runtime restarts at page 150 | The next run starts from the checkpoint of page 149. No earlier page is fetched again. |
-| An invoice is added to a page already folded in | Not seen. The tool's answer is a recorded observation, and the iteration is sealed. |
-| A page call fails after its retries | Awaiting the tool raises `ToolError` and the run fails. The error result expires after the runtime's error-retry interval, the call opens again, and the loop resumes at that page. |
+| An invoice is added to a page already folded in | Not seen. The observable's answer is a recorded observation, and the iteration is sealed. |
+| A page call fails after its retries | Awaiting the observable raises `ObservableError` and the run fails. The error result expires after the runtime's error-retry interval, the call opens again, and the loop resumes at that page. |
 | The case is started before the month ends | The body waits on the timer. Nothing is fetched until the month closes. |
 | The billing API would answer a repeated call differently | The first answer recorded for the call is the one the loop uses. Later runs read it and do not call again. |
 
 ## Pitfalls
 
-- **Long sequential loops are slow.** Each iteration costs at least one pass through the engine, where a replay-based engine appends to a local log. A loop of hundreds of fast iterations is a poor fit. If the pages do not need checkpoints, fetch several in one tool call and fold them there.
+- **Long sequential loops are slow.** Each iteration costs at least one pass through the engine, where a replay-based engine appends to a local log. A loop of hundreds of fast iterations is a poor fit. If the pages do not need checkpoints, fetch several in one observation and fold them there.
 - **Nothing here is reactive.** The loop reads no data that changes, so the reactive model adds nothing to it. Use it for its checkpoints.
 - **Keep the state small.** Each sealed iteration stores the state it left. A state that carries every invoice grows with the loop. Carry totals and a cursor.
 - **The loop is reused only for the same input and `init`.** Changing either raises `StepInputChangedError` on await.
-- **Tools must be safe to repeat.** A tool call can run more than once around a crash. Fetching a page is safe. Marking invoices as billed is an action.
+- **Observables must be safe to repeat.** An observation can run more than once around a crash. Fetching a page is safe. Marking invoices as billed is an action.
 
 ## See also
 
 - [Acceptance and seals](../concepts/acceptance-and-seals.md), [Runs and reads](../concepts/runs-and-reads.md), [Time](../concepts/time.md)
-- [An agent loop with tools](agent-loop.md), for `ctx.each` over events
-- [Reference](../reference/index.md) for `ctx.loop`, `ctx.tool` and `ctx.sleep_until`
+- [An agent loop with observables](agent-loop.md), for `ctx.each` over events
+- [Reference](../reference/index.md) for `ctx.loop`, `ctx.observe` and `ctx.sleep_until`

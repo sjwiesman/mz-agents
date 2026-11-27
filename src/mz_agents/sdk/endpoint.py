@@ -1,11 +1,11 @@
 """The HTTP server that runs your workflow code for the runtime.
 
-    endpoint = Endpoint([wf], actions=[refund], tools=[track], views=[orders], code_version="v1")
+    endpoint = Endpoint([wf], actions=[refund], observables=[track], views=[orders], code_version="v1")
     serve(endpoint, port=8765)
 
 It never connects to Materialize: the runtime calls it. `GET /manifest` returns
 the declarations, `POST /invoke` runs one round of each workflow body in a batch,
-`POST /tool` runs a batch of tool bodies, `POST /act` runs one action body, and
+`POST /observe` runs a batch of observable bodies, `POST /act` runs one action body, and
 `GET /healthz` answers liveness. A batch is `{"protocol", "deadline_ms",
 "requests": [...]}`, answered `{"protocol", "results": [...]}` in order.
 Every route but /healthz requires the protocol version header, and the bearer
@@ -40,9 +40,9 @@ from mz_agents.protocol.models import (
     Manifest,
     SdkInfo,
 )
-from mz_agents.sdk.declarations import Action, Tool, View, Workflow
+from mz_agents.sdk.declarations import Action, Observable, View, Workflow
 from mz_agents.sdk.errors import UsageError
-from mz_agents.sdk.invoke import NotFound, VersionMismatch, invoke_batch, run_act, tool_batch
+from mz_agents.sdk.invoke import NotFound, VersionMismatch, invoke_batch, observe_batch, run_act
 from mz_agents.sdk.timescale import scale
 from mz_agents.sdk.virtual import check_workflows, undo_workflows, world_views
 
@@ -55,9 +55,9 @@ def _sdk_version() -> str:
 
 
 class Endpoint:
-    """The workflows, actions, tools and views that one version of your code offers.
+    """The workflows, actions, observables and views that one version of your code offers.
 
-    Every action, tool and view a workflow uses must be listed here. `code_version`
+    Every action, observable and view a workflow uses must be listed here. `code_version`
     names this build of the code: the runtime records it on every run, and the
     endpoint refuses invocations for any other version. Change it whenever
     workflow behavior changes. With `secret`, requests must carry `Authorization: Bearer
@@ -74,7 +74,7 @@ class Endpoint:
         workflows: Sequence[Workflow],
         *,
         actions: Sequence[Action] = (),
-        tools: Sequence[Tool] = (),
+        observables: Sequence[Observable] = (),
         views: Sequence[View] = (),
         code_version: str,
         secret: str | None = None,
@@ -84,10 +84,10 @@ class Endpoint:
         self.views = list(dict.fromkeys(views))
         # Raises at startup, not on the first read, if two views key a relation differently.
         self.relations = world_views(self.views, self.workflows)
-        self.tools = list(tools)
+        self.observables = list(observables)
         # By name. The first declaration of a name wins.
         self._actions = {a.name: a for a in reversed(self.actions)}
-        self._tools = {t.name: t for t in reversed(self.tools)}
+        self._observables = {t.name: t for t in reversed(self.observables)}
         unserved = sorted(
             f"{a.name} -> {a.undo.name}"
             for a in self.actions
@@ -122,7 +122,7 @@ class Endpoint:
             _ = w.input_type
         for a in self.actions:
             _ = a.args_type
-        for t in self.tools:
+        for t in self.observables:
             _ = t.param_types, t.result_type
 
     def workflow(self, name: str) -> Workflow | None:
@@ -137,8 +137,8 @@ class Endpoint:
     def action(self, name: str) -> Action | None:
         return self._actions.get(name)
 
-    def tool(self, name: str) -> Tool | None:
-        return self._tools.get(name)
+    def observable(self, name: str) -> Observable | None:
+        return self._observables.get(name)
 
     def manifest(self) -> Manifest:
         """The declarations the runtime deploys from, built once per time scale
@@ -150,12 +150,12 @@ class Endpoint:
                 sdk=SdkInfo(name="mz-agents-python", version=_sdk_version()),
                 code_version=self.code_version,
                 workflows=[
-                    w.decl(actions=self.actions, tools=self.tools, children=self.children_of(w))
+                    w.decl(actions=self.actions, observables=self.observables, children=self.children_of(w))
                     for w in [*self.workflows, *self.virtual_workflows]
                 ],
                 views=self.relations,
                 actions=[a.decl() for a in self.actions],
-                tools=[t.decl() for t in self.tools],
+                observables=[t.decl() for t in self.observables],
             )
         return manifest
 
@@ -253,9 +253,9 @@ def build_app(endpoint: Endpoint) -> Starlette:
         )
         return await asyncio.get_running_loop().run_in_executor(None, work)
 
-    async def tool(request: Request) -> str:
+    async def observe(request: Request) -> str:
         reqs, deadline = await _batch(request)
-        return _results(await tool_batch(endpoint, reqs, deadline))
+        return _results(await observe_batch(endpoint, reqs, deadline))
 
     async def act(request: Request) -> str:
         return _text(await run_act(endpoint, await _parse(request, ActRequest)))
@@ -267,7 +267,7 @@ def build_app(endpoint: Endpoint) -> Starlette:
         routes=[
             Route("/manifest", _handler(endpoint, manifest), methods=["GET"]),
             Route("/invoke", _handler(endpoint, invoke), methods=["POST"]),
-            Route("/tool", _handler(endpoint, tool), methods=["POST"]),
+            Route("/observe", _handler(endpoint, observe), methods=["POST"]),
             Route("/act", _handler(endpoint, act), methods=["POST"]),
             Route("/healthz", healthz, methods=["GET"]),
         ]

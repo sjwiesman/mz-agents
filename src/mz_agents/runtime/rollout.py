@@ -56,8 +56,8 @@ class CaseDiff:
     `undo=` and that are not committed, which an `undo:<action>` case would compensate. `children_started` and
     `children_withdrawn` name the child cases, by `<workflow>/<case>`, the new code declares that the
     case does not, and the other way round. `conflicts` are declared effects whose business key another
-    effect holds. `calls_reasked` are tool calls, by fingerprint, the new code makes that the case has not
-    made, each of which runs its tool. `sealed_steps_kept` are the sealed steps and
+    effect holds. `calls_reasked` are observations, by fingerprint, the new code makes that the case has not
+    made, each of which runs its observable. `sealed_steps_kept` are the sealed steps and
     iterations the new code reaches, as `<workflow>/<case>/<scope>`, which keep their result. `failed` names
     each case that the new code fails, with its error."""
 
@@ -105,7 +105,7 @@ class RolloutPlan:
             (self.requests_withdrawn, "requests withdrawn"),
             (self.requests_asked, "requests asked"),
             (self.effects_declared, "effects declared"),
-            (self.calls_reasked, "tool calls asked again"),
+            (self.calls_reasked, "observations asked again"),
             (self.confirmed_effects_undone, "confirmed effects undone"),
             (self.conflicts, "conflicts"),
             (self.sealed_steps_kept, "finished steps kept"),

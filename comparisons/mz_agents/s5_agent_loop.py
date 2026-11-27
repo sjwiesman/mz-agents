@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from comparisons.common.services import ChatMessage, ModelTurn, carrier, llm
 from comparisons.mz_agents.s1_refund import Email, orders, send_mail
-from mz_agents.sdk import Ctx, Retry, Workflow, tool
+from mz_agents.sdk import Ctx, Retry, Workflow, observable
 
 MAX_TURNS = 8
 IDLE = timedelta(days=30)  # How long a conversation without a new message or a `closed` event stays live.
@@ -39,20 +39,20 @@ class Conversation(BaseModel):
     customer_id: str
 
 
-@tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=500)))
+@observable("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=500)))
 async def track_shipment(tracking_no: str) -> str:
     return await carrier.track(tracking_no)
 
 
-@tool("llm.chat", version="1")
+@observable("llm.chat", version="1")
 async def chat_turn(history: list[ChatMessage]) -> ModelTurn:
-    """The model, called through a tool: a turn is recorded per case and reused for the same history."""
+    """The model, called through an observable: a turn is recorded per case and reused for the same history."""
     return await llm.chat(history)
 
 
 async def agent(ctx: Ctx, customer_id: str, history: list) -> str:
     for _ in range(MAX_TURNS):
-        m = await ctx.tool(chat_turn, [SYSTEM, *history])
+        m = await ctx.observe(chat_turn, [SYSTEM, *history])
         if m.answer is not None:
             return m.answer
         if m.tool == "lookup_order" and m.tool_arg:
@@ -60,7 +60,7 @@ async def agent(ctx: Ctx, customer_id: str, history: list) -> str:
             # Only the customer's own orders. Other rows read as not found.
             result = row.model_dump_json() if row and row.customer_id == customer_id else "no such order"
         elif m.tool == "track_shipment" and m.tool_arg:
-            result = await ctx.tool(track_shipment, m.tool_arg)
+            result = await ctx.observe(track_shipment, m.tool_arg)
         else:
             result = "unknown tool"
         history = [*history, ChatMessage(role="tool", content=result)]

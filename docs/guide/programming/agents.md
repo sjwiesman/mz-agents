@@ -1,21 +1,21 @@
 # Giving a model tools
 
-This page shows how to offer views, tools and actions to a model with `mz_agents.agent`, and how to run the model over them. It is for anyone whose workflow lets a model choose what to read and what to do.
+This page shows how to offer views, observables and actions to a model with `mz_agents.agent`, and how to run the model over them. It is for anyone whose workflow lets a model choose what to read and what to do.
 
-A model that chooses needs a tool list, and each tool call it makes has to become a `ctx.rows` read, a `ctx.tool`, a `ctx.maintain` or a `ctx.commit`. An **entry** is one item of that list. You build the entries in the body, from the declarations you already have, and `run_agent` runs the model over them.
+A model that chooses needs a tool list, and each tool call it makes has to become a `ctx.rows` read, a `ctx.observe`, a `ctx.maintain` or a `ctx.commit`. An **entry** is one item of that list. You build the entries in the body, from the declarations you already have, and `run_agent` runs the model over them.
 
-On this page, "`@tool`" means a tool in this guide's sense, an external read declared with `@tool`. A model's tool list is wider: it holds entries of every kind.
+On this page, an observable is an external read declared with `@observable`, and a tool is one item of a model's tool list. A tool list holds entries of every kind: views, observables, actions and functions.
 
 ```python
-from mz_agents.agent import Commit, Maintain, Read, model_tool, run_agent
+from mz_agents.agent import Commit, Maintain, Read, model, run_agent
 from mz_agents.agent.anthropic import anthropic
 
-clerk = model_tool("llm.clerk", anthropic("claude-opus-5-5"), version="1")
+clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
 
 @wf.run
 async def review(ctx: Ctx, inv: Invoice) -> Verdict:
-    contact = await ctx.tool(vendor_directory, inv.vendor_id)
+    contact = await ctx.observe(vendor_directory, inv.vendor_id)
     result = await run_agent(
         ctx, clerk, f"Review invoice={ctx.key} billed_qty={inv.qty}",
         instructions=SYSTEM,
@@ -32,30 +32,30 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
     return result.output
 
 
-ENDPOINT = Endpoint([wf], tools=[clerk, vendor_directory], actions=[hold, release, email], ...)
+ENDPOINT = Endpoint([wf], observables=[clerk, vendor_directory], actions=[hold, release, email], ...)
 ```
 
-`run_agent(tools=...)` registers nothing. The views, `@tool`s and actions its entries use are registered on the endpoint as always.
+`run_agent(tools=...)` registers nothing. The views, `@observable`s and actions its entries use are registered on the endpoint as always.
 
 ## The entries
 
 | Entry | The model supplies | A call does | The model is told |
 |---|---|---|---|
 | `Read(view, ...)` | the row's key | `ctx.rows(view).get(key)`, at once | the row, or `missing` |
-| a `@tool`, or `Call(tool, ...)` | the `@tool`'s arguments | `await ctx.tool`, at once | the recorded answer |
+| an `@observable`, or `Observe(observable, ...)` | the `@observable`'s arguments | `await ctx.observe`, at once | the recorded answer |
 | `Maintain(action, ...)` | the fields you did not bind | records the request | that it is queued |
 | `Commit(action, ...)` | the fields you did not bind | records the request | that it is queued |
 | `async def f(ctx, *, ...)` | its keyword arguments | runs it, at once | what it returns |
 
-A bare `@tool` is an entry. A bare view or action raises `UsageError`: which rows a model may read, and whether an effect is taken back, are choices you write down.
+A bare `@observable` is an entry. A bare view or action raises `UsageError`: which rows a model may read, and whether an effect is taken back, are choices you write down.
 
-Every entry needs a description. Pass `description=` to the entry, or to the declaration: `view(...)`, `@tool(...)` and `@action(...)` take one. A body's docstring is not used: it is written for the next engineer, not for a model. A function entry is the exception, and its docstring is its description.
+Every entry needs a description. Pass `description=` to the entry, or to the declaration: `view(...)`, `@observable(...)` and `@action(...)` take one. A body's docstring is not used: it is written for the next engineer, not for a model. A function entry is the exception, and its docstring is its description.
 
-An entry is named after the function its `@tool` or `@action` decorates, and a `Read` after the last part of its relation: `hold`, `track_parcel`, `orders`. Pass `name=` for another.
+An entry is named after the function its `@observable` or `@action` decorates, and a `Read` after the last part of its relation: `hold`, `track_parcel`, `orders`. Pass `name=` for another.
 
 ## Bind what the case decides
 
-`bind=` fixes fields of an action's args, or parameters of a `@tool`. A bound field is not in the schema the model sees, and one the model sends anyway is refused.
+`bind=` fixes fields of an action's args, or parameters of an `@observable`. A bound field is not in the schema the model sees, and one the model sends anyway is refused.
 
 ```python
 Maintain(hold, bind={"invoice_id": ctx.key})
@@ -66,7 +66,7 @@ Maintain(hold, bind={"invoice_id": ctx.key})
 - **Every field of the action's `key=` must be bound.** The business key says which object the effect acts on, and the case fixes that.
 - An action whose key the model completes says so: `model_chooses_key=("subject",)`. The model then decides how many effects there are, so the action must declare a `budget=`.
 - Bind recipients. In the example above the body reads the vendor's contact and binds it as `to`, so the model writes the email's text and cannot choose who receives it.
-- `Call(get_customer, bind={"customer_id": order.customer_id})` binds a `@tool`'s parameter the same way. For a tool from `McpServer.read_tools()` it binds a top-level argument of the server's arguments object.
+- `Observe(get_customer, bind={"customer_id": order.customer_id})` binds an `@observable`'s parameter the same way. For an observable from `McpServer.observables()` it binds a top-level argument of the server's arguments object.
 
 ## Reads
 
@@ -214,7 +214,7 @@ async def quote(ctx: Ctx, *, warehouse: str) -> str:
     if warehouse not in WAREHOUSES:
         raise Refused(f"{warehouse} is not one of our warehouses")
     order = ctx.rows(orders, fields=("ship_zip",))[order_id]
-    return f"service={(await ctx.tool(quote_shipping, warehouse, order.ship_zip))['service']}"
+    return f"service={(await ctx.observe(quote_shipping, warehouse, order.ship_zip))['service']}"
 ```
 
 A function over `ctx` is the escape hatch: two reads merged into one answer, a result shaped by code, a rule checked before a call. Its arguments are the parameters after `ctx`. Raise `Refused` to tell the model why a call was not made.
@@ -223,22 +223,22 @@ It gets the real `ctx`. An effect it declares is declared at once, not when the 
 
 ## What the model can get wrong
 
-`Toolbox.call` answers everything a model can cause with an error result the model reads and can correct: an unknown tool name, arguments that do not validate, a bound field it tried to set, a key that is not one, a `@tool` call that failed, a call a reviewer did not approve. None of them fails the run.
+`Toolbox.call` answers everything a model can cause with an error result the model reads and can correct: an unknown tool name, arguments that do not validate, a bound field it tried to set, a key that is not one, an `@observable` call that failed, a call a reviewer did not approve. None of them fails the run.
 
-A failed `@tool` call tells the model only that the call failed. The tool's own error text is logged with `ctx.log`. Pass `Call(tool, show_errors=True)` when the text is meant for the model, such as a query's syntax error.
+A failed `@observable` call tells the model only that the call failed. The observable's own error text is logged with `ctx.log`. Pass `Observe(observable, show_errors=True)` when the text is meant for the model, such as a query's syntax error.
 
 ## The model
 
 ```python
-clerk = model_tool("llm.clerk", anthropic("claude-opus-5-5"), version="1")
+clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 ```
 
-`model_tool(name, ask, *, version)` is a `@tool` that asks a model for one turn. Register it with `Endpoint(tools=[...])`.
+`model(name, ask, *, version)` is an `@observable` that asks a model for one turn. Register it with `Endpoint(observables=[...])`.
 
 - The whole request is what an answer is recorded by: the instructions, the transcript, the tool specs and the output schema. Change one and the model is asked again, with no version bump.
 - `version` covers what the request does not hold. `anthropic(model, **settings)`, in the `anthropic` extra, digests the model ID and its settings into the version for you.
 - `ask` is any `(request) -> answer`, sync or async. For a test, pass a plain function. `mz_agents.agent.testing.scripted` builds one from a script.
-- A refusal, or an answer cut off at `max_tokens`, is an error answer, and `run_agent` raises `ToolError`.
+- A refusal, or an answer cut off at `max_tokens`, is an error answer, and `run_agent` raises `ObservableError`.
 
 **Editing a description, the instructions, an entry list or the output model asks every turn of every live case again when you deploy.** They are all part of the request. Treat a prompt change as a rollout.
 
@@ -290,16 +290,16 @@ async def rescue(ctx: Ctx, late: LateOrder) -> Plan:
     return plan
 ```
 
-What a model reads is untrusted text. A row, a `@tool` answer or an MCP result can carry instructions, and a model may follow them. The entries are the limit on what it can then do: bindings fix who and what an effect acts on, `where=` what it can read, a budget how often, an approval whether. None of them reads the text a model writes.
+What a model reads is untrusted text. A row, an `@observable` answer or an MCP result can carry instructions, and a model may follow them. The entries are the limit on what it can then do: bindings fix who and what an effect acts on, `where=` what it can read, a budget how often, an approval whether. None of them reads the text a model writes.
 
 ## A hand-written loop
 
 `run_agent` is a small loop over a `Toolbox`. A body that needs its own loop uses the toolbox directly:
 
 ```python
-kit = Toolbox([Call(get_customer, bind={"customer_id": order.customer_id}), Maintain(create_ticket, bind={...})])
+kit = Toolbox([Observe(get_customer, bind={"customer_id": order.customer_id}), Maintain(create_ticket, bind={...})])
 for _ in range(MAX_TURNS):
-    content = (await ctx.tool(LLM, {"instructions": SYSTEM, "messages": messages, "tools": kit.specs(), "output": None}))["content"]
+    content = (await ctx.observe(LLM, {"instructions": SYSTEM, "messages": messages, "tools": kit.specs(), "output": None}))["content"]
     calls = [b for b in content if b["type"] == "tool_use"]
     if not calls:
         await kit.declare(ctx)
@@ -309,7 +309,7 @@ for _ in range(MAX_TURNS):
 ```
 
 - `specs()` is the tool list to show the model.
-- `call_all(ctx, calls)` runs one turn's calls, and `tool_result(call_id, result)` makes the block to show the model for each. The reads, `@tool` calls and approvals of a turn are asked for together, in one pass through the engine.
+- `call_all(ctx, calls)` runs one turn's calls, and `tool_result(call_id, result)` makes the block to show the model for each. The reads, `@observable` calls and approvals of a turn are asked for together, in one pass through the engine.
 - `await declare(ctx)` declares what the model asked for, then applies the entries' `retract=` guards. When the model did not finish, `return ctx.keep().output` instead.
 
 Build a `Toolbox` in the body, once per run. It holds that run's requests.
@@ -325,7 +325,7 @@ Build a `Toolbox` in the body, once per run. It holds that run's requests.
 
 ## Related
 
-- [Tools](tools.md), for `@tool`, memoization and writing a model call by hand
+- [Observables](observables.md), for `@observable`, memoization and writing a model call by hand
 - [Choosing maintain or commit](maintain-or-commit.md)
 - [Asking people](approvals.md)
 - [Steps](steps.md) and [Loops](loops.md)

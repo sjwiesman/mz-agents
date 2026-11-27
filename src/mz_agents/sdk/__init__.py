@@ -1,6 +1,6 @@
 """Everything you need to write a workflow. Import it from here.
 
-The mz-agents Python SDK: declare workflows, actions and tools, and serve them
+The mz-agents Python SDK: declare workflows, actions and observables, and serve them
 to the runtime from an `Endpoint`.
 
 Workflow code imports from here (or from `mz_agents`). `Client` (application
@@ -17,14 +17,14 @@ from mz_agents.sdk.declarations import (
     Changes,
     Idempotent,
     NotIdempotent,
+    Observable,
     Rate,
     Retry,
     StepFn,
-    Tool,
     View,
     Workflow,
     action,
-    tool,
+    observable,
     view,
 )
 from mz_agents.sdk.endpoint import Endpoint, serve
@@ -41,13 +41,13 @@ from mz_agents.sdk.errors import (
     EffectUnknownError,
     MzAgentsError,
     NoDecision,
+    ObservableError,
+    ObservableTimeoutError,
     OutcomeUnknownError,
     PermanentError,
     RetryableError,
     SignalTimeoutError,
     StepInputChangedError,
-    ToolError,
-    ToolTimeoutError,
     UsageError,
 )
 
@@ -59,8 +59,8 @@ __all__ = [
     "view",
     "action",
     "Action",
-    "tool",
-    "Tool",
+    "observable",
+    "Observable",
     "Changes",
     "Retry",
     "Idempotent",
@@ -89,7 +89,7 @@ __all__ = [
     "MzAgentsError",
     "NoDecision",
     "UsageError",
-    "ToolError",
+    "ObservableError",
     "EffectError",
     "BudgetExceededError",
     "EffectFailedError",
@@ -102,7 +102,7 @@ __all__ = [
     "ChildTimeoutError",
     "StepInputChangedError",
     "SignalTimeoutError",
-    "ToolTimeoutError",
+    "ObservableTimeoutError",
     "RetryableError",
     "PermanentError",
     "OutcomeUnknownError",

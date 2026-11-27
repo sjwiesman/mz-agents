@@ -30,7 +30,7 @@
         "code_version": "2026-11-05.1",
         "workflow": "order_exception",
         "case_id": "case-4",
-        "reason": "read result:dc2c551dbf9a05329e82e52bab2985f2",
+        "reason": "read result:ed8cfaa022fd4a4b65cc04c1cc81092b",
         "read_at": 1793905290000,
         "snapshot": {
           "values": {
@@ -40,7 +40,7 @@
             "row:support.open_tickets/case-4/body": "The lid is cracked",
             "row:support.orders/o-4/total_cents": 9000,
             "row:support.orders/o-4/tracking_no": null,
-            "result:a967fc85b4086aa1893f116a16be9b4d": {
+            "result:09c020284bb37c6b4db47793e9a52010": {
               "result": {
                 "kind": "damaged",
                 "claims": [
@@ -52,7 +52,7 @@
             "row:payments.payment_state/o-4/refunded_cents": 0,
             "row:payments.payment_state/o-4/open_chargeback": false,
             "row:support.refund_policy/default/auto_limit_cents": 20000,
-            "result:dc2c551dbf9a05329e82e52bab2985f2": {
+            "result:ed8cfaa022fd4a4b65cc04c1cc81092b": {
               "result": {
                 "kind": "refund",
                 "amount_cents": 4000,
@@ -123,7 +123,7 @@
               "key": "row:support.orders/o-4/tracking_no"
             },
             {
-              "key": "result:a967fc85b4086aa1893f116a16be9b4d"
+              "key": "result:09c020284bb37c6b4db47793e9a52010"
             },
             {
               "key": "row:payments.payment_state/o-4/refunded_cents"
@@ -135,7 +135,7 @@
               "key": "row:support.refund_policy/default/auto_limit_cents"
             },
             {
-              "key": "result:dc2c551dbf9a05329e82e52bab2985f2"
+              "key": "result:ed8cfaa022fd4a4b65cc04c1cc81092b"
             },
             {
               "key": "outcome:805bd1256eb75a310bd5cb4382811152"

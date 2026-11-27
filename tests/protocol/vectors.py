@@ -42,7 +42,7 @@ from mz_agents.protocol.keys import (
     undoable_key,
     version_key,
 )
-from mz_agents.protocol.models import ToolCallRequest
+from mz_agents.protocol.models import ObserveCall
 
 OUT = Path(__file__).resolve().parents[2] / "docs" / "conformance" / "vectors.json"
 FP = "0123456789abcdef0123456789abcdef"
@@ -100,12 +100,12 @@ HASH = [
     ("call", {}),
     ("effect", {}),
     ("approval", {"material": None}),
-    ("call", {"workflow": "w", "case": "c", "request": {"kind": "tool"}}),
+    ("call", {"workflow": "w", "case": "c", "request": {"kind": "observe"}}),
 ]
 
 SCOPE = "step:choose:9f86d081884c7d65"  # A step of the case, as a body's ctx.step names it.
 
-TOOL_CALLS = [
+OBSERVE_CALLS = [
     ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], None),
     ("order_exception", "case-3", "carrier.track", "2", ["TRK-3"], 600000),  # expire_after is not identity
     ("order_exception", "case-3", "carrier.track", "3", ["TRK-3"], None),
@@ -243,17 +243,17 @@ def build() -> dict[str, Any]:
         "canonical_json": [{"value": v, "canonical": canonical(v)} for v in CANONICAL],
         "not_canonical": NOT_CANONICAL,
         "identity_hash": [{"tag": t, "doc": d, "hash": identity_hash(t, d)} for t, d in HASH],
-        "tool_call_fingerprint": [
+        "observe_call_fingerprint": [
             {
                 "workflow": w,
                 "case": c,
                 "scope": (scope := rest[0] if rest else None),
                 "request": (
-                    req := ToolCallRequest(kind="tool", tool=t, version=v, args=a, expire_after_ms=f)
+                    req := ObserveCall(kind="observe", observable=t, version=v, args=a, expire_after_ms=f)
                 ).model_dump(mode="json"),
                 "fingerprint": call_fingerprint(w, c, req, scope),
             }
-            for w, c, t, v, a, f, *rest in TOOL_CALLS
+            for w, c, t, v, a, f, *rest in OBSERVE_CALLS
         ],
         "step_args_hash": [{"args": a, "hash": step_args_hash(a)} for a in STEP_ARGS],
         "each_chain": [
