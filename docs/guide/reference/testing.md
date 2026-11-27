@@ -10,7 +10,7 @@ from mz_agents.testing import Simulation, check_stable, run_step
 
 ## In memory
 
-`run_step` and `check_stable` run a body exactly as the endpoint runs it, with keys answered from memory instead of the engine. They need no Materialize. They do not model durations passing, the gate, or any write: an effect happens as soon as it is answered, and a timer fires only when its deadline is at or before `now`.
+`run_step` and `check_stable` run a body exactly as the endpoint runs it, with keys answered from memory instead of the engine. They need no Materialize. They do not model durations passing, the gate, or any write: an effect happens as soon as it is answered, and `now` does not move: a timer whose deadline is at or before `now` fires, and a later one never does.
 
 ### `run_step`
 
@@ -49,7 +49,7 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 | An awaited effect | The `Action` or its name | The action's result |
 | A child | The `Workflow` or its name | The child's output. Without an answer, a child the endpoint serves runs in memory |
 
-An answer that is an exception is an error result: the observation raises, or the effect fails. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
+An answer that is an exception is an error result: the observation raises, or the effect fails. An `OutcomeUnknownError` answer leaves the effect `unknown`. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
 
 **Raises** `TypeError` for something other than a `Workflow` or a step, and `RuntimeError` when the code reads more than 64 rounds of keys or nests children deeper than 16.
 
@@ -78,7 +78,7 @@ def check_stable(
 
 Checks that the effects a body declares do not change its mind once they happen. It runs the body on `input` against `world` as `run_step` does, then lets every declared effect happen: `apply[action](world, args)` changes the world as the action would, and the effect is confirmed with what `apply` returned. An action without an entry changes nothing. It runs the body again, and repeats until a run declares no new effect. A step or iteration that ended keeps its result, as in the engine. Returns the last run.
 
-`apply` functions must be sync. An effect whose answer in `answers` is an exception fails instead of happening.
+`apply` functions must be sync. An effect whose answer in `answers` is an exception fails instead of happening, or ends `unknown` for an `OutcomeUnknownError`.
 
 **Raises** `AssertionError` naming the first declaration (an effect, an approval, an awaited observation, a step or a child) that a run stops making after effects happened, with the reads that changed. Also when the body fails, and when the body still declares new effects after 32 passes. Raises `TypeError` if an `apply` function returns an awaitable.
 
@@ -295,7 +295,9 @@ class ActionScript:
     def succeeds(self, apply: Callable[[Any], Any] | None = None) -> ActionScript
     def fails(self, *, permanent: bool = True) -> ActionScript
     def unknown(self) -> ActionScript
+    def lost_response(self, apply: Callable[[Any], Any] | None = None) -> ActionScript
     def runs(self, body: Callable[[Any, str], Any]) -> ActionScript
+    def wrote(self, args: Any, idempotency_key: str) -> None
     def calls(self) -> list[Any]
     def applied(self) -> list[Any]
 ```
@@ -304,14 +306,17 @@ An action's scripted body, from `sim.action(action)`. Unscripted, every call suc
 
 - **`succeeds(apply=None)`**: each call succeeds. `apply(args)`, sync or async, writes the effect's consequence into the world, for example with `sim.table(...)`, which is how a later read sees it.
 - **`fails(permanent=True)`**: each call raises `PermanentError`, so the effect fails at once, or with `permanent=False`, `RetryableError`, so it is retried per its `Retry`.
-- **`unknown()`**: each call raises `OutcomeUnknownError`.
-- **`runs(body)`**: each call runs `body(args, idempotency_key)`, sync or async. Its return value is the result, and what it raises is classified like a real action body's exception.
+- **`unknown()`**: each call raises `OutcomeUnknownError` without writing.
+- **`lost_response(apply=None)`**: each call writes, as `succeeds(apply)` does, then raises `TimeoutError`: the target did the work and the answer never came back.
+- **`runs(body)`**: each call runs `body(args, idempotency_key)`, sync or async. Its return value is the result, and what it raises is classified like a real action body's exception. A call that returns counts as a write. One that raises counts only when `body` called `wrote(args, idempotency_key)` before raising.
+- **`wrote(args, idempotency_key)`**: records that the target applied this call's write, for a `runs` body that writes and then raises.
 - **`calls()`**: the args of every attempt the target received, retries included.
-- **`applied()`**: what a deduplicating target would have done: the args of each distinct idempotency key with at least one call that returned normally.
+- **`applied()`**: what a deduplicating target would have done: the args of each distinct idempotency key whose write ran, whether or not its call then returned.
 
 ```python
 sim.action(refund).succeeds(lambda r: sim.table(payments).update(r.order_id, refunded_cents=r.amount_cents))
 sim.action(send_email).fails()
+sim.action(refund).lost_response()
 sim.action(reship).runs(lambda args, key: f"TRK-{args.order_id}")
 ```
 

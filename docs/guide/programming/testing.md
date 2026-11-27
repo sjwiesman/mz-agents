@@ -52,7 +52,7 @@ An answer that is an exception is an error result: the call raises, or the effec
 
 The returned `StepRun` has `status` (`"done"`, `"pending"`, `"failed"`), `output`, `error`, `effects` (each a `LocalEffect` with decoded args), `requests` (each a `LocalRequest` nothing answered), `reads` and `logs`. `run.effects_of(refund)` lists the args of one action's effects.
 
-Pass a workflow to run its whole body on one input: `run_step(wf, ticket, ...)`. Steps, iterations and children run inline. `now=` sets `ctx.now`, and a timer fires only when its deadline is at or before `now`. `events=` maps event names to payloads.
+Pass a workflow to run its whole body on one input: `run_step(wf, ticket, ...)`. Steps, iterations and children run inline. `now=` sets `ctx.now` and does not move: a timer whose deadline is at or before `now` fires, and the case runs again to see it, while a later one never fires. An effect answered with an `OutcomeUnknownError` ends `unknown`, so the code that handles `EffectUnknownError` can be tested in memory. `events=` maps event names to payloads.
 
 What `run_step` does not model: durations never pass, there is no gate (an effect happens as soon as it is answered), and nothing is written anywhere.
 
@@ -116,7 +116,7 @@ def test_refund_after_approval() -> None:
 - Observables, a model behind one included, are scripted with `sim.observable(t).returns(...)` or `.raises(...)`, and `sim.observable(t).calls()` lists what each was asked. Actions are scripted with `sim.action(a).succeeds(...)`, `.fails()`, `.unknown()` or `.runs(body)`.
 - Writes return at once. Call `sim.settle()` to wait until the runtime has nothing left to do, and `sim.advance(by)` to let time pass and then settle.
 - `sim.settle()` raises `AssertionError` when the engine has **notices**: a commit declared again with other args after it was sent. It usually means a cases view whose rows never leave. `sim.notices()` lists them as (workflow, case_id, action, key).
-- `sim.action(a).calls()` lists every attempt the target received. `.applied()` lists what a deduplicating target would have applied, one per idempotency key.
+- `sim.action(a).calls()` lists every attempt the target received. `.applied()` lists what a deduplicating target would have applied, one per idempotency key whose write ran, also when its call then raised.
 
 ### Compressed time
 
@@ -210,7 +210,8 @@ For a workflow with a cases view, `key` is the row key, and these read or stop t
 
 - `sim.fail_requests("/act", after_running=True)` lets the next action body run and loses its response, so the target wrote and the runtime cannot tell. `status=` and `timeout=True` choose how the request fails. `times=` repeats it. The same works for `/invoke` and `/observe`.
 - `sim.restart()` stops the runtime and starts a new one on the same database, as after a crash. Work in flight is recovered by the ordinary loops.
-- `sim.action(a).unknown()` makes every call raise `OutcomeUnknownError`, and `.fails(permanent=False)` raises `RetryableError`.
+- `sim.action(a).unknown()` makes every call raise `OutcomeUnknownError`, and `.fails(permanent=False)` raises `RetryableError`. Neither writes.
+- `sim.action(a).lost_response()` writes and then raises `TimeoutError`, the case a lost response leaves: `applied()` lists the write though the call raised.
 
 ### Test an unknown effect and its decision
 

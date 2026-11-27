@@ -17,8 +17,8 @@ and fails when an effect that happened changes what the body declares:
                      r.order_id, refunded_cents=r.amount_cents)})
 
 A body runs here exactly as the endpoint runs it (`handle_invoke`), with keys answered from memory instead
-of from the engine. What is not modelled: timers fire only when their deadline is at or before `now`, so
-durations never pass, there is no gate (an effect happens as soon as it is declared), and nothing is
+of from the engine. What is not modelled: `now` does not move, so a timer fires only when its deadline is at
+or before `now` and durations never pass, there is no gate (an effect happens as soon as it is declared), and nothing is
 written anywhere.
 """
 
@@ -47,7 +47,7 @@ from mz_agents.protocol.verify import verify_invoke
 from mz_agents.sdk._pending import Decision
 from mz_agents.sdk.declarations import Action, Observable, StepFn, View, Workflow
 from mz_agents.sdk.endpoint import Endpoint
-from mz_agents.sdk.errors import UsageError
+from mz_agents.sdk.errors import OutcomeUnknownError, UsageError
 from mz_agents.sdk.invoke import handle_invoke
 from mz_agents.sdk.jsonable import from_json, to_json
 from mz_agents.sdk.timescale import ms_of
@@ -395,9 +395,11 @@ class _Memory:
                     max_rounds=MAX_ROUNDS,
                 )
             )
+            due = False  # A timer registered now whose deadline has passed: the case runs again and sees it fire.
             for r in res.reads:
-                if r.fire_at is not None:
-                    self.timers.setdefault(r.key, r.fire_at)
+                if r.fire_at is not None and r.key not in self.timers:
+                    self.timers[r.key] = r.fire_at
+                    due = due or r.fire_at <= self.now
                 if r.ref is not None:
                     self.races[r.key] = r.ref
             self.warm[case] = [r.key for r in res.reads]
@@ -406,7 +408,7 @@ class _Memory:
             for d in res.scopes_done:  # Sealed at once: nothing changes in memory between runs.
                 self.seals[(workflow, case_id, d.scope)] = {"status": "done", "output": d.output, "input": d.input}
                 self.sealed_by[(workflow, case_id, d.scope)] = res
-            if res.status == "failed" or not self.answer(case, res, depth):
+            if res.status == "failed" or not (self.answer(case, res, depth) or due):
                 break
         assert res is not None
         self.ran.pop(case, None)
@@ -522,8 +524,12 @@ class _Memory:
         return {"outcome": ans, "note": None, "approver": "local", "edited": None}
 
     def settle_effect(self, action: str, eid: str, compensates: str | None, result: Any, *, applied: bool) -> None:
-        """Records the effect's outcome: failed when `result` is an exception, else confirmed with it.
-        A confirmed effect that compensates another marks that one compensated."""
+        """Records the effect's outcome: unknown when `result` is an OutcomeUnknownError, failed when it is
+        any other exception, else confirmed with it. A confirmed effect that compensates another marks that
+        one compensated."""
+        if isinstance(result, OutcomeUnknownError):
+            self.outcomes[eid] = {"state": "unknown", "result": None, "error": str(result)}
+            return
         if isinstance(result, Exception):
             self.outcomes[eid] = {"state": "failed", "result": None, "error": str(result)}
             return
@@ -717,13 +723,14 @@ def run_step(
     - a `ctx.child`: the workflow or its name, with the child's output. Without an answer, a child the
       endpoint serves runs in memory.
 
-    An answer that is an exception is an error result: the observation raises, the effect fails.
+    An answer that is an exception is an error result: the observation raises, the effect fails, or
+    for an OutcomeUnknownError ends `unknown`.
     A callable answer is called with the observable's args for the answer.
     Steps and iterations run inline, on the same rows and answers, and one that ends is sealed at once,
     so a later run of the case reuses its result. What no answer covers
     stays unanswered, and the run is "pending" there. `events` maps an event name to its payloads, for
-    `ctx.events` and `ctx.signal`. `now` is `ctx.now` (default: the wall clock). Timers and timeouts fire
-    only when their deadline is at or before `now`.
+    `ctx.events` and `ctx.signal`. `now` is `ctx.now` (default: the wall clock). A timer or timeout whose
+    deadline is at or before `now` fires, and the case runs again to see it. A later one never fires.
 
     `standing` is an earlier done run of the case, as `run_step` returned it: what it returned and
     declared is what `ctx.standing()` reads. Without it nothing stands.
@@ -814,7 +821,8 @@ def check_stable(
     Raises AssertionError naming the first declaration (an effect, an approval, an awaited observable
     call, a step or child) that a run no longer makes after effects happened, with the reads that changed,
     and when the body fails. An effect whose answer in `answers` is an exception fails instead of
-    happening. Returns the last run. The other arguments are those of `run_step`."""
+    happening, or ends `unknown` for an OutcomeUnknownError. Returns the last run. The other arguments
+    are those of `run_step`."""
     mem, case = _setup(
         wf,
         (input,),

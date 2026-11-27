@@ -8,7 +8,19 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.protocol.keys import input_key, sealed_key
-from mz_agents.sdk import Ctx, Decision, EffectFailedError, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_agents.sdk import (
+    Ctx,
+    Decision,
+    EffectFailedError,
+    EffectUnknownError,
+    Endpoint,
+    Idempotent,
+    OutcomeUnknownError,
+    Workflow,
+    action,
+    observable,
+    view,
+)
 from mz_agents.sdk._scopes import step_scope
 from mz_agents.testing import check_stable, run_step
 
@@ -261,3 +273,39 @@ def test_children_run_in_memory_or_from_answers() -> None:
     assert (run.status, run.output, run.finished) == ("done", "known", False)  # Returning keeps the case live.
     assert run_step(parent, Ticket(order_id="o-9"), rows=WORLD).output == "unknown"
     assert run_step(parent, Ticket(order_id="o-1"), answers={reviewer: "answered"}).output == "answered"
+
+
+timed = Workflow("timed")
+
+
+@timed.run
+async def timed_body(ctx: Ctx, t: Ticket) -> str:
+    await ctx.sleep_until(datetime(2020, 1, 1, tzinfo=UTC), name="long-ago")
+    return "woke"
+
+
+def test_a_timer_already_due_fires() -> None:
+    """A timer whose deadline is at or before `now` fires, and the case runs again to see it."""
+    assert run_step(timed, Ticket(order_id="o-1"), now=NOW).output == "woke"
+    assert run_step(timed, Ticket(order_id="o-1"), now=datetime(2019, 1, 1, tzinfo=UTC)).status == "pending"
+
+
+reshipper = Workflow("reshipper")
+
+
+@reshipper.run
+async def reship_body(ctx: Ctx, t: Ticket) -> str:
+    try:
+        await ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=1))
+    except EffectUnknownError:
+        return "ask an operator"
+    except EffectFailedError:
+        return "failed"
+    return "refunded"
+
+
+def test_an_unknown_answer_leaves_the_effect_unknown() -> None:
+    """An OutcomeUnknownError answer records the effect `unknown`, any other exception `failed`."""
+    run = run_step(reshipper, Ticket(order_id="o-1"), answers={refund: OutcomeUnknownError("timed out")})
+    assert run.output == "ask an operator"
+    assert run_step(reshipper, Ticket(order_id="o-1"), answers={refund: RuntimeError("declined")}).output == "failed"

@@ -187,39 +187,59 @@ class ActionScript:
 
         sim.action(refund).succeeds(lambda r: sim.table(payments).update(r.order_id, refunded_cents=r.amount_cents))
         sim.action(send_email).fails()
+        sim.action(refund).lost_response()  # the write happens, then the call times out
         sim.action(refund).runs(flaky)  # any body, for per-call behavior
     """
 
     def __init__(self, action: Action) -> None:
         self.action = action
-        self._body: Callable[[Any, str], Any] = _succeed(None)
+        self._body: Callable[[Any, str], Any] = self._succeed(None)
         self.log: list[tuple[Any, str, bool]] = []
+        self._wrote: dict[str, Any] = {}  # Idempotency key -> the args of its first write.
 
     def succeeds(self, apply: Callable[[Any], Any] | None = None) -> ActionScript:
         """Each call succeeds. `apply(args)`, sync or async, writes the effect's
         consequence into the world (for example with sim.table(...)), which is
-        how a later read sees it."""
-        return self.runs(_succeed(apply))
+        how a later read sees it. The write counts in `applied()` once `apply` ran."""
+        return self.runs(self._succeed(apply))
 
     def fails(self, *, permanent: bool = True) -> ActionScript:
-        """Each call fails: with PermanentError, so the effect fails at once, or with
+        """Each call fails without writing: with PermanentError, so the effect fails at once, or with
         `permanent=False` with RetryableError, so it is retried per its Retry policy."""
         error = PermanentError("scripted failure") if permanent else RetryableError("scripted transient failure")
         return self.runs(_raise(error))
 
     def unknown(self) -> ActionScript:
-        """Each call raises OutcomeUnknownError."""
+        """Each call raises OutcomeUnknownError without writing."""
         return self.runs(_raise(OutcomeUnknownError("scripted unknown outcome")))
+
+    def lost_response(self, apply: Callable[[Any], Any] | None = None) -> ActionScript:
+        """Each call writes, as `succeeds(apply)` does, and then raises TimeoutError: the target did the
+        work and the answer never came back. The write counts in `applied()`."""
+        write = self._succeed(apply)
+
+        async def body(args: Any, idempotency_key: str) -> None:
+            await write(args, idempotency_key)
+            raise TimeoutError("scripted lost response")
+
+        return self.runs(body)
 
     def runs(self, body: Callable[[Any, str], Any]) -> ActionScript:
         """Each call runs `body(args, idempotency_key)`, sync or async. What it
         returns is the action's result, and what it raises is classified like a
-        real action body's exception.
+        real action body's exception. A call that returns counts as a write in
+        `applied()`. One that raises counts only when `body` called
+        `script.wrote(args, idempotency_key)` first.
 
             sim.action(reship).runs(lambda args, key: f"TRK-{args.order_id}")
         """
         self._body = body
         return self
+
+    def wrote(self, args: Any, idempotency_key: str) -> None:
+        """Records that the target applied the write of this call, for a `runs` body that writes and
+        then raises."""
+        self._wrote.setdefault(idempotency_key, args)
 
     def calls(self) -> list[Any]:
         """The args of every attempt the target received, retries included."""
@@ -227,12 +247,19 @@ class ActionScript:
 
     def applied(self) -> list[Any]:
         """What the target did, as a deduplicating target would: the args of each
-        distinct idempotency key with at least one call that returned normally."""
-        seen: dict[str, Any] = {}
-        for args, key, ok in self.log:
-            if ok:
-                seen.setdefault(key, args)
-        return list(seen.values())
+        distinct idempotency key whose write ran, whether or not its call then
+        returned."""
+        return list(self._wrote.values())
+
+    def _succeed(self, apply: Callable[[Any], Any] | None) -> Callable[[Any, str], Any]:
+        async def body(args: Any, idempotency_key: str) -> None:
+            if apply is not None:
+                result = apply(args)
+                if inspect.isawaitable(result):
+                    await result
+            self.wrote(args, idempotency_key)
+
+        return body
 
     async def _run(self, args: Any, idempotency_key: str) -> Any:
         try:
@@ -243,17 +270,8 @@ class ActionScript:
             self.log.append((args, idempotency_key, False))
             raise
         self.log.append((args, idempotency_key, True))
+        self.wrote(args, idempotency_key)
         return result
-
-
-def _succeed(apply: Callable[[Any], Any] | None) -> Callable[[Any, str], Any]:
-    async def body(args: Any, idempotency_key: str) -> None:
-        if apply is not None:
-            result = apply(args)
-            if inspect.isawaitable(result):
-                await result
-
-    return body
 
 
 def _raise(error: Exception) -> Callable[[Any, str], Any]:

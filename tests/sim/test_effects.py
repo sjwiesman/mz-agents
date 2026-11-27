@@ -142,7 +142,18 @@ def window(args: Args, idempotency_key: str) -> None: ...
 def first(args: Args, idempotency_key: str) -> None: ...
 
 
-ACTIONS = {a.name.removeprefix("t."): a for a in (idem, once, ping, pay, payout, claim, slow, debit, window, first)}
+@action("t.lost", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)), retry=RETRY)
+def lost(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("t.lostonce", key=("id",), retry=RETRY)
+def lostonce(args: Args, idempotency_key: str) -> None: ...
+
+
+ACTIONS = {
+    a.name.removeprefix("t."): a
+    for a in (idem, once, ping, pay, payout, claim, slow, debit, window, first, lost, lostonce)
+}
 SHARED = {"claim": "shared", "first": "shared-first"}
 SEEN: list[Decimal] = []
 
@@ -190,6 +201,8 @@ def sim() -> Iterator[Simulation]:
     ) as sim:
         for a in (idem, once, window):
             sim.action(a).runs(scripted)
+        for a in (lost, lostonce):
+            sim.action(a).lost_response()
         sim.action(reship).runs(lambda args, key: "TRK-1")
         sim.observable(lookup).returns(lambda key: f"answer for {key}")
         yield sim
@@ -253,6 +266,18 @@ def test_act_transport_faults_are_unknown(
     sim.settle()
     assert len(calls(sim, ACTIONS[mode], case)) == calls_made
     assert output(sim, case) == final
+
+
+@pytest.mark.parametrize("mode, attempts", [("lostonce", 1)])
+def test_a_lost_response_is_an_applied_write(sim: Simulation, mode: str, attempts: int) -> None:
+    """A body that writes and then times out has written: `applied()` lists the write once, and the
+    effect ends `unknown`, never `failed`."""
+    case = f"lost-{mode}"
+    start(sim, case, mode)
+    sim.settle()
+    assert len(calls(sim, ACTIONS[mode], case)) == attempts
+    assert [a.id for a in sim.action(ACTIONS[mode]).applied() if a.id == case] == [case]
+    assert output(sim, case) == "unknown"
 
 
 def test_commit_returns_result(sim: Simulation) -> None:
