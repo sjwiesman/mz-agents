@@ -138,6 +138,7 @@ def action(
     retry: Retry | None = None,
     budget: Budget | Sequence[Budget] | None = None,
     permanent: tuple[type[BaseException], ...] = (),
+    retryable: tuple[type[BaseException], ...] = (),
     on_conflict: Literal["hold", "first"] = "hold",
     undo: Action[Any, Any] | None = None,
     undo_args: Callable[[Any, Any], Any] | None = None,
@@ -158,6 +159,7 @@ Declares an action: a side effect a body asks for with `ctx.maintain` or `ctx.co
 | `retry` | `Retry()`, one attempt | Bounds the requests of one effect ID over its whole life. See [`Retry`](#retry) |
 | `budget` | `None` | A budget, or a list of them, limiting how often effects are sent and how much they spend, across cases. See [`Budget`](#budget) |
 | `permanent` | `()` | Exception types that mean "this request did not write, and retrying cannot fix it". The effect fails at once |
+| `retryable` | `()` | Exception types that mean "this request did not write, and trying again may work", like `RetryableError`. List a transport error only when the target cannot have received the request. No type may equal or subclass one in `permanent`: `@action` raises `UsageError` |
 | `on_conflict` | `"hold"` | When cases want different versions of one business key: `"hold"` waits for an operator to choose with `Client.resolve_conflict`. `"first"` sends the version whose settle window ended first, and the others are superseded |
 | `undo` | `None` | The action that reverses a confirmed effect of this one. The endpoint must serve it too. `ctx.maintain` needs it. The engine declares it for a maintained effect the case stops declaring, or whose case ends because its row left or it was stopped, and `ctx.undo()` declares it too |
 | `undo_args` | the effect's own args | `(args, result) -> undo args`, built from the effect's args and what its body returned. Needs `undo` |
@@ -172,7 +174,8 @@ Declares an action: a side effect a body asks for with `ctx.maintain` or `ctx.co
 | raises `RetryableError` | `retryable` |
 | raises `PermanentError` or a type in `permanent` | `permanent` |
 | raises `OutcomeUnknownError` | `unknown` |
-| raises any other exception | `retryable` for an `Idempotent` action, else `unknown` |
+| raises a type in `retryable` | `retryable` |
+| raises any other exception | `unknown`, for every idempotency class: the body may have written before it raised |
 
 An args value that cannot be decoded into the args type is `permanent`, because the body never ran. A result that has no JSON form is recorded as `null`, because the write happened. See [Classify failures](../programming/actions.md#classify-failures) for what the gate does with each answer.
 
@@ -215,6 +218,7 @@ class Action(Generic[A, R]):
     retry: Retry
     budgets: tuple[tuple[str, Budget], ...]  # (name, budget) for each budget
     permanent: tuple[type[BaseException], ...]
+    retryable: tuple[type[BaseException], ...]
     on_conflict: Literal["hold", "first"]
     undo: Action[Any, Any] | None
     undo_args: Callable[[A, R], Any] | None

@@ -39,7 +39,7 @@ from mz_agents.protocol.models import (
 from mz_agents.sdk._pending import drive
 from mz_agents.sdk._round import ABSENT
 from mz_agents.sdk.ctx import Ctx, End
-from mz_agents.sdk.declarations import Idempotent, Workflow
+from mz_agents.sdk.declarations import Action, Workflow
 from mz_agents.sdk.errors import (
     NeedKeys,
     NoDecision,
@@ -287,27 +287,32 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         return ActFailure(status="error", error_class="permanent", error=_error(e))
     try:
         result = await _call(action._fn, args, request.idempotency_key)
-    except action.permanent as e:
-        cls, err = "permanent", e
-    except RetryableError as e:
-        cls, err = "retryable", e
-    except PermanentError as e:
-        cls, err = "permanent", e
-    except OutcomeUnknownError as e:
-        cls, err = "unknown", e
-    except Exception as e:  # noqa: BLE001 - unclassified: retryable if the target dedupes, else unknown
-        cls, err = ("retryable" if isinstance(action.idempotency, Idempotent) else "unknown"), e
-    else:
-        # The body succeeded: report ok whatever the result. Failing now would make
-        # the runtime retry, and so repeat, an action that already happened.
-        try:
-            return Ok(status="ok", result=to_json(result, allow_sets=True))
-        except Exception:
-            log.warning(
-                "action %s succeeded but its result has no JSON form; recording null", action.name, exc_info=True
-            )
-            return Ok(status="ok", result=None)
-    return ActFailure(status="error", error_class=cls, error=_error(err))
+    except Exception as e:  # noqa: BLE001 - every exception is classified, never raised
+        return ActFailure(status="error", error_class=_classify(action, e), error=_error(e))
+    # The body succeeded: report ok whatever the result. Failing now would make
+    # the runtime retry, and so repeat, an action that already happened.
+    try:
+        return Ok(status="ok", result=to_json(result, allow_sets=True))
+    except Exception:
+        log.warning("action %s succeeded but its result has no JSON form; recording null", action.name, exc_info=True)
+        return Ok(status="ok", result=None)
+
+
+def _classify(action: Action[Any, Any], e: Exception) -> Literal["retryable", "permanent", "unknown"]:
+    """The answer for an exception an action body raised. A type the action lists in `permanent=` is
+    `permanent`, then the SDK's own classes, then a type listed in `retryable=`. Any other exception is
+    `unknown` for every idempotency class: the body may have written before it raised."""
+    if isinstance(e, action.permanent):
+        return "permanent"
+    if isinstance(e, RetryableError):
+        return "retryable"
+    if isinstance(e, PermanentError):
+        return "permanent"
+    if isinstance(e, OutcomeUnknownError):
+        return "unknown"
+    if isinstance(e, action.retryable):
+        return "retryable"
+    return "unknown"
 
 
 # Batches. An item is answered {"response": ...} or {"error": {"type", "message"}}:

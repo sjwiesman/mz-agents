@@ -144,6 +144,12 @@ async def _confirm(conn: psycopg.AsyncConnection, eff: dict, result: Any, owner:
 CONTENTION_BACKOFF = 0.5
 CONTENTION_CAP = 8.0
 
+# After a lost response an effect is sent again no sooner than LOST_BACKOFF seconds (or its Retry backoff, if
+# longer), doubling with each lost response in a row up to LOST_BACKOFF_CAP, so an endpoint that is down is not
+# called in a tight loop for the whole idempotency window.
+LOST_BACKOFF = 0.5
+LOST_BACKOFF_CAP = 30.0
+
 # Each query is a lookup in one index, which Materialize answers without building a dataflow.
 _ADMISSIBLE_SQL = "SELECT 1 FROM admissible WHERE effect_id = %s"
 _REFUSABLE_SQL = "SELECT budget FROM refusable WHERE effect_id = %s"
@@ -336,8 +342,12 @@ class Effects:
         `compensated`. `retryable` is retried, `permanent` is not. An outcome that is `unknown`, a transport
         error, or an `attempting` row already in the outbox, means the body may have run: from then on the
         effect is sent again only when the action is idempotent and the logical time is within `ttl_ms` of
-        the effect's first `attempting` row. Attempts count every `attempting` row of the effect, so neither
-        the window nor `retry.max_attempts` restarts when another runtime or a restart resumes the effect.
+        the effect's first `attempting` row. An answer (`retryable` or `unknown`) is sent again only while
+        the effect has fewer `attempting` rows than `retry.max_attempts`. A lost response (a transport error,
+        a timeout or a 5xx of the endpoint, or an `attempting` row left by a restart) is no answer, so it
+        does not read `retry.max_attempts`: only the window bounds sending it again, at least LOST_BACKOFF
+        seconds apart. Attempts count every `attempting` row of the effect, so neither the window nor
+        `retry.max_attempts` restarts when another runtime or a restart resumes the effect.
         The final state is `unknown` once the body may have run, else `failed`. An endpoint refusal (4xx)
         records nothing past `attempting` and raises EndpointError: the body did not run, and recovery
         resumes the effect like any other `attempting` one. Each outbox write takes a connection of its own,
@@ -371,10 +381,12 @@ class Effects:
             first = min(made, default=None)
         attempt = len(made)
         uncertain = attempt > 0
+        lost = attempt > 0  # The last attempt's answer never reached the runtime.
+        lost_in_a_row = 0
         last, error = ("unknown", "runtime restarted mid-attempt") if attempt else (None, None)
         while True:
             if last is not None:
-                retry = last != "permanent" and attempt < decl.retry.max_attempts
+                retry = lost or (last != "permanent" and attempt < decl.retry.max_attempts)
                 if retry and uncertain:
                     assert first is not None  # An earlier attempt was made, so `made` was not empty.
                     async with self.pool.connection() as conn:
@@ -411,11 +423,17 @@ class Effects:
                             await _confirm(conn, eff, res.result, self.owner)
                         log.info("effect %s %s confirmed", eff["action"], eff["key"])
                         return
-                    last, error = res.error_class, f"{res.error.type}: {res.error.message}"
+                    last, error, lost = res.error_class, f"{res.error.type}: {res.error.message}", False
                 except httpx.HTTPError as e:
-                    last, error = "unknown", f"{type(e).__name__}: {e}"  # Sent or not: we cannot tell.
-                s.set_attribute("mz_agents.outcome", last)
+                    last, error, lost = "unknown", f"{type(e).__name__}: {e}", True  # Sent or not: we cannot tell.
+                s.set_attribute("mz_agents.outcome", "lost" if lost else last)
             uncertain = uncertain or last == "unknown"
+            if lost:
+                lost_in_a_row += 1
+                floor = max(decl.retry.backoff_ms / 1000, LOST_BACKOFF)
+                await asyncio.sleep(min(floor * 2 ** (lost_in_a_row - 1), LOST_BACKOFF_CAP))
+                continue
+            lost_in_a_row = 0
             if last != "permanent" and attempt < decl.retry.max_attempts:
                 await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
 

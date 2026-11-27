@@ -150,9 +150,13 @@ def lost(args: Args, idempotency_key: str) -> None: ...
 def lostonce(args: Args, idempotency_key: str) -> None: ...
 
 
+@action("t.single", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
+def single(args: Args, idempotency_key: str) -> None: ...
+
+
 ACTIONS = {
     a.name.removeprefix("t."): a
-    for a in (idem, once, ping, pay, payout, claim, slow, debit, window, first, lost, lostonce)
+    for a in (idem, once, ping, pay, payout, claim, slow, debit, window, first, lost, lostonce, single)
 }
 SHARED = {"claim": "shared", "first": "shared-first"}
 SEEN: list[Decimal] = []
@@ -254,6 +258,9 @@ def test_action_outcomes(sim: Simulation, mode: str, outcomes: list[str], attemp
         ("lost-response", "idem", {"timeout": True, "after_running": True}, 2, "confirmed"),
         ("ran-then-503", "once", {"status": 503, "after_running": True}, 1, "unknown"),
         ("timed-out", "once", {"timeout": True}, 0, "unknown"),
+        # A lost response is no answer, so it does not use up max_attempts=1: only the window bounds it.
+        ("lost-single", "single", {"timeout": True, "after_running": True}, 2, "confirmed"),
+        ("503-single", "single", {"status": 503, "after_running": True, "times": 2}, 3, "confirmed"),
     ],
 )
 def test_act_transport_faults_are_unknown(
@@ -268,7 +275,7 @@ def test_act_transport_faults_are_unknown(
     assert output(sim, case) == final
 
 
-@pytest.mark.parametrize("mode, attempts", [("lostonce", 1)])
+@pytest.mark.parametrize("mode, attempts", [("lost", 3), ("lostonce", 1)])
 def test_a_lost_response_is_an_applied_write(sim: Simulation, mode: str, attempts: int) -> None:
     """A body that writes and then times out has written: `applied()` lists the write once, and the
     effect ends `unknown`, never `failed`."""

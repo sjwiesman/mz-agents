@@ -841,9 +841,9 @@ On `ok` the runtime records `result` with the `confirmed` outbox row, and
 
 Action bodies classify their failures by raising `RetryableError`,
 `PermanentError` or `OutcomeUnknownError`, or an exception type the action lists
-in `permanent=`, which is `permanent`. Any other exception is classified by the
-action's idempotency: `retryable` for `idempotent`, `unknown` for
-`not_idempotent`.
+in `permanent=` (answered `permanent`) or `retryable=` (answered `retryable`).
+Any other exception is answered `unknown`, for every idempotency class: the body
+may have written before it raised.
 
 | Outcome | Idempotent | Not idempotent |
 |---|---|---|
@@ -851,7 +851,7 @@ action's idempotency: `retryable` for `idempotent`, `unknown` for
 | `retryable` | retry with the same key until `max_attempts`, then `failed` | same |
 | `permanent` | `failed` | `failed` |
 | `unknown` | retry with the same key, within `ttl_ms` of the effect's first `attempting` row; after that, `unknown` | `unknown` (goes to an operator) |
-| HTTP timeout, 5xx, connection error | treated as `unknown` | treated as `unknown` |
+| HTTP timeout, 5xx, connection error (a lost response) | retry with the same key within `ttl_ms`, not counted against `max_attempts`; after that, `unknown` | `unknown` |
 
 A runtime that restarts, or whose periodic sweep finds an effect stuck, treats
 an `attempting` row with no outcome as `unknown` and applies the same table.

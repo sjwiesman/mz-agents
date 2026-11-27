@@ -101,8 +101,9 @@ class Idempotent:
 
     An attempt whose outcome is unknown is retried with the same key while
     within `ttl` of the first attempt, and only then becomes `unknown`. A body
-    exception that is not one of RetryableError, PermanentError or
-    OutcomeUnknownError counts as retryable."""
+    exception the action does not classify (RetryableError, PermanentError,
+    OutcomeUnknownError, or a type listed in `@action(permanent=, retryable=)`)
+    is an unknown outcome: the body may have written before it raised."""
 
     ttl: timedelta
 
@@ -117,9 +118,10 @@ class NotIdempotent:
     The action's target cannot deduplicate requests. The default.
 
     An attempt whose outcome is unknown is never retried: the effect becomes
-    `unknown` and goes to an operator. A body exception that is not one of
-    RetryableError, PermanentError or OutcomeUnknownError counts as unknown.
-    RetryableError is still retried."""
+    `unknown` and goes to an operator. A body exception the action does not
+    classify (RetryableError, PermanentError, OutcomeUnknownError, or a type
+    listed in `@action(permanent=, retryable=)`) is an unknown outcome.
+    RetryableError, and a type listed in `retryable=`, is still retried."""
 
     def decl(self) -> NotIdempotentDecl:
         return NotIdempotentDecl(kind="not_idempotent")
@@ -331,6 +333,7 @@ class Action(Generic[A, R]):
         retry: Retry,
         budget: Budget | Sequence[Budget] | None = None,
         permanent: tuple[type[BaseException], ...] = (),
+        retryable: tuple[type[BaseException], ...] = (),
         on_conflict: Literal["hold", "first"] = "hold",
         undo: Action[Any, Any] | None = None,
         undo_args: Callable[[A, R], Any] | None = None,
@@ -351,6 +354,17 @@ class Action(Generic[A, R]):
         self.budgets = _budgets(name, budget)  # ((name, Budget), ...)
         self.detail = _detail(name, detail, self.key, self.budgets)
         self.permanent = tuple(permanent)
+        self.retryable = tuple(retryable)
+        overlap = [
+            (p.__name__, r.__name__)
+            for p in self.permanent
+            for r in self.retryable
+            if issubclass(p, r) or issubclass(r, p)
+        ]
+        if overlap:
+            raise UsageError(
+                f"action {name}: permanent= and retryable= overlap in {overlap}: an exception type is one or the other"
+            )
         if on_conflict not in ("hold", "first"):
             raise UsageError(f"action {name}: on_conflict must be 'hold' or 'first', not {on_conflict!r}")
         self.on_conflict = on_conflict
@@ -470,6 +484,7 @@ def action(
     retry: Retry | None = None,
     budget: Budget | Sequence[Budget] | None = None,
     permanent: tuple[type[BaseException], ...] = (),
+    retryable: tuple[type[BaseException], ...] = (),
     on_conflict: Literal["hold", "first"] = "hold",
     undo: Action[Any, Any] | None = None,
     undo_args: Callable[[Any, Any], Any] | None = None,
@@ -485,10 +500,12 @@ def action(
     the endpoint once the gate admits an effect. Pass `idempotency_key` to the
     target so it can deduplicate retries. The body classifies its own failures
     by raising RetryableError, PermanentError or OutcomeUnknownError, or an
-    exception type listed in `permanent`. Any other exception is classified by
-    `idempotency`. Its return value is recorded with the confirmed effect, and
-    awaiting the effect returns it, validated into the body's return
-    annotation. It must be JSON-able.
+    exception type listed in `permanent` or `retryable`. Any other exception is
+    an unknown outcome, whatever `idempotency` says: the body may have written
+    before it raised. `idempotency` then decides whether it is sent again. Its
+    return value is recorded with the confirmed effect, and awaiting the effect
+    returns it, validated into the body's return annotation. It must be
+    JSON-able.
 
     name         a stable name, unique within the endpoint.
     key          the args fields that name the business object the effect acts
@@ -504,6 +521,11 @@ def action(
                  admitted and how much they spend, across cases.
     permanent    exception types the body may raise for a failure retrying cannot
                  fix, like PermanentError: the effect fails at once.
+    retryable    exception types the body may raise only when nothing was
+                 written, like RetryableError: the attempt is retried per `retry`
+                 and, once out of attempts, the effect fails. List a transport
+                 error here only when the target could not have received the
+                 request. No type may equal or subclass one in `permanent`.
     on_conflict  "hold" (the default): a conflict waits for an operator to choose
                  one version. "first": the version first declared, the one whose
                  settle window ends first, runs and the others are superseded.
@@ -554,6 +576,7 @@ def action(
             retry=Retry() if retry is None else retry,
             budget=budget,
             permanent=permanent,
+            retryable=retryable,
             on_conflict=on_conflict,
             undo=undo,
             undo_args=undo_args,

@@ -95,6 +95,8 @@ def test_action_outcomes(sim: Any, mode: str, outcomes: list[str], attempts: int
         ("lost-response", "idem", {"timeout": True, "after_running": True}, 2, "confirmed"),
         ("ran-then-503", "once", {"status": 503, "after_running": True}, 1, "unknown"),
         ("timed-out", "once", {"timeout": True}, 0, "unknown"),
+        ("lost-single", "single", {"timeout": True, "after_running": True}, 2, "confirmed"),
+        ("503-single", "single", {"status": 503, "after_running": True, "times": 2}, 3, "confirmed"),
     ],
 )
 def test_act_transport_faults_are_unknown(

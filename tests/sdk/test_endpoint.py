@@ -33,6 +33,7 @@ from mz_agents.sdk import (
     OutcomeUnknownError,
     PermanentError,
     RetryableError,
+    UsageError,
     Workflow,
     action,
     observable,
@@ -141,13 +142,18 @@ def test_act(client: TestClient) -> None:
 # --- failure classification ---------------------------------------------------------
 
 
-def _failing_endpoint(exc: Exception) -> TestClient:
-    @action("a.idem", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
+WRITES: list[str] = []
+
+
+def _failing_endpoint(exc: Exception, retryable: tuple[type[BaseException], ...] = ()) -> TestClient:
+    @action("a.idem", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)), retryable=retryable)
     def idem(args: dict, idempotency_key: str) -> None:
+        WRITES.append(idempotency_key)  # The write happens, then the body raises.
         raise exc
 
-    @action("a.once", key=("id",), idempotency=NotIdempotent())
+    @action("a.once", key=("id",), idempotency=NotIdempotent(), retryable=retryable)
     def once(args: dict, idempotency_key: str) -> None:
+        WRITES.append(idempotency_key)
         raise exc
 
     @observable("t.flaky")
@@ -196,14 +202,37 @@ def _observe(c: TestClient) -> str:
         (RetryableError("x"), "retryable", "retryable", "retryable"),
         (PermanentError("x"), "permanent", "permanent", "permanent"),
         (OutcomeUnknownError("x"), "unknown", "unknown", "retryable"),
-        (ConnectionResetError("x"), "retryable", "unknown", "retryable"),
+        (ConnectionResetError("x"), "unknown", "unknown", "retryable"),
+        (TimeoutError("x"), "unknown", "unknown", "retryable"),
     ],
 )
 def test_failure_classes(exc: Exception, idempotent: str, not_idempotent: str, observable_class: str) -> None:
+    """An exception the action does not classify may hide a write, so it is `unknown` for both classes."""
     c = _failing_endpoint(exc)
     assert _act(c, "a.idem") == idempotent
     assert _act(c, "a.once") == not_idempotent
     assert _observe(c) == observable_class
+
+
+def test_a_listed_retryable_type_is_retryable() -> None:
+    c = _failing_endpoint(ConnectionRefusedError("x"), retryable=(ConnectionRefusedError,))
+    assert _act(c, "a.idem") == "retryable"
+    assert _act(c, "a.once") == "retryable"
+    # An unlisted sibling stays unknown.
+    assert _act(_failing_endpoint(TimeoutError("x"), retryable=(ConnectionRefusedError,)), "a.idem") == "unknown"
+
+
+@pytest.mark.parametrize(
+    "permanent, retryable",
+    [((ValueError,), (ValueError,)), ((ConnectionError,), (ConnectionRefusedError,)), ((KeyError,), (LookupError,))],
+)
+def test_permanent_and_retryable_must_not_overlap(
+    permanent: tuple[type[BaseException], ...], retryable: tuple[type[BaseException], ...]
+) -> None:
+    with pytest.raises(UsageError, match="overlap"):
+
+        @action("a.both", key=("id",), permanent=permanent, retryable=retryable)
+        def both(args: dict, idempotency_key: str) -> None: ...
 
 
 # --- review issue 4: classification before the body runs, and threading ---------------

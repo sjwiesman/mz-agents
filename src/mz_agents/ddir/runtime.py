@@ -51,6 +51,7 @@ from mz_agents.protocol import (
 from mz_agents.protocol.keys import events_since_source
 from mz_agents.protocol.models import BUDGET_EXCEEDED, Idempotent, ObserveCall
 from mz_agents.runtime.caller import Caller
+from mz_agents.runtime.effects import LOST_BACKOFF, LOST_BACKOFF_CAP
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.invoker import ProtocolViolation, _call_request, input_keys
 from mz_agents.runtime.watch import WorkQueue
@@ -343,8 +344,9 @@ class Effects:
 
     async def recover(self) -> list[asyncio.Task]:
         """Finishes the effects a previous runtime left `attempting`, as the Materialize runtime's recovery
-        does: an idempotent one is sent again with the same key while its window from the first attempt is
-        open and attempts remain; any other goes to `unknown`. Returns the tasks resuming effects."""
+        does: an attempt the restart cut off is a lost response, so an idempotent one is sent again with the
+        same key while its window from the first attempt is open, and any other goes to `unknown`. Returns
+        the tasks resuming effects."""
         tasks = []
         for effect_id, rows in list(self.store.outbox.items()):
             last = rows[-1]
@@ -357,11 +359,7 @@ class Effects:
             }
             decl, _ = self.registry.action(last["action"])
             attempts = [r["at"] for r in rows if r["state"] == "attempting"]
-            if (
-                isinstance(decl.idempotency, Idempotent)
-                and len(attempts) < decl.retry.max_attempts
-                and self.engine.now() - min(attempts) < decl.idempotency.ttl_ms
-            ):
+            if isinstance(decl.idempotency, Idempotent) and self.engine.now() - min(attempts) < decl.idempotency.ttl_ms:
                 log.info("recovering %s %s: retrying with the same idempotency key", eff["action"], eff["key"])
 
                 async def resume(eff: dict = eff, n: int = len(attempts) + 1, first: int = min(attempts)) -> None:
@@ -377,10 +375,12 @@ class Effects:
     async def _execute(self, eff: dict, attempt: int, *, first: int | None = None, uncertain: bool = False) -> None:
         """Calls the action for an admitted effect, whose `attempting` row for this attempt is written, until it
         reaches a final outbox state, as the Materialize runtime's Effects.execute does. `first` is the time of
-        its first attempt, and `uncertain` whether an earlier attempt may have run."""
+        its first attempt, and `uncertain` whether an earlier attempt may have run. A lost response does not
+        read `retry.max_attempts`: only the window bounds sending it again."""
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
         first = self.engine.now() if first is None else first
+        lost_in_a_row = 0
         while True:
             try:
                 res = await client.act(
@@ -398,11 +398,11 @@ class Effects:
                     await self.engine.write(self._confirm(eff, res.result))
                     log.info("effect %s %s confirmed", eff["action"], eff["key"])
                     return
-                last, error = res.error_class, f"{res.error.type}: {res.error.message}"
+                last, error, lost = res.error_class, f"{res.error.type}: {res.error.message}", False
             except httpx.HTTPError as e:
-                last, error = "unknown", f"{type(e).__name__}: {e}"
+                last, error, lost = "unknown", f"{type(e).__name__}: {e}", True
             uncertain = uncertain or last == "unknown"
-            retry = last != "permanent" and attempt < decl.retry.max_attempts
+            retry = lost or (last != "permanent" and attempt < decl.retry.max_attempts)
             if retry and uncertain:
                 retry = idempotent and self.engine.now() - first < decl.idempotency.ttl_ms
             if not retry:
@@ -410,7 +410,13 @@ class Effects:
                 await self.engine.write(self.store.record_outbox(eff, final, error=error))
                 log.warning("effect %s %s %s: %s", eff["action"], eff["key"], final, error)
                 return
-            await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
+            if lost:
+                lost_in_a_row += 1
+                floor = max(decl.retry.backoff_ms / 1000, LOST_BACKOFF)
+                await asyncio.sleep(min(floor * 2 ** (lost_in_a_row - 1), LOST_BACKOFF_CAP))
+            else:
+                lost_in_a_row = 0
+                await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
             attempt += 1
             await self.engine.write(self.store.record_outbox(eff, "attempting"))
 

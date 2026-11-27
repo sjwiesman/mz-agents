@@ -112,7 +112,7 @@ The action body tells the gate what happened to each request. The gate can see o
 | The body | Means | The gate |
 |---|---|---|
 | returns | the write happened | records `confirmed` with the result |
-| raises `RetryableError` | this request did not write, and trying again may work | makes the effect idle again and retries it, up to `max_attempts`, then records `failed` |
+| raises `RetryableError`, or a type in `retryable=` | this request did not write, and trying again may work | makes the effect idle again and retries it, up to `max_attempts`, then records `failed` |
 | raises `PermanentError`, or a type in `permanent=` | this request did not write, and trying again will not help | records `failed` |
 | raises `OutcomeUnknownError` | this request may have written | treats the effect as uncertain: sends again with the same key inside the idempotency window, up to `max_attempts`, then records `unknown` |
 | raises any other exception | the SDK cannot tell whether the request was sent | the same as `OutcomeUnknownError` |
@@ -128,18 +128,17 @@ So classify every failure you understand:
     idempotency=Idempotent(ttl=timedelta(hours=24)),
     retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)),
     permanent=(CardDeclined, RefundExceedsCharge),
+    retryable=(httpx.ConnectError,),                               # the request never left
 )
 async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
     if args.amount_cents <= 0:
         raise PermanentError("refund amount must be positive")   # fails before any request
-    try:
-        r = await provider.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
-    except httpx.ConnectError as e:
-        raise RetryableError("provider unreachable") from e        # the request never left
+    r = await provider.refund(args.order_id, args.amount_cents, idempotency_key=idempotency_key)
     return RefundReceipt(refund_id=r.id)
 ```
 
 - `permanent=` lists exception types that mean "this request did not write, and retrying cannot fix it". The effect fails at once.
+- `retryable=` lists exception types that mean "this request did not write, and trying again may work", such as a connection that was never opened. A type cannot be in both lists.
 - Raise `RetryableError` only when no request was sent. It is a clean refusal, counts toward `max_attempts`, and ends `failed` when attempts run out.
 - Raise `PermanentError` for a failure in your own code before the first request, such as invalid arguments.
 - A timeout waiting for the target's answer is not a refusal. Let it propagate, or raise `OutcomeUnknownError`.
