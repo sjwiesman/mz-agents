@@ -112,7 +112,7 @@ The action body tells the gate what happened to each request. The gate can see o
 | The body | Means | The gate |
 |---|---|---|
 | returns | the write happened | records `confirmed` with the result |
-| raises `RetryableError`, or a type in `retryable=` | this request did not write, and trying again may work | makes the effect idle again and retries it, up to `max_attempts`, then records `failed` |
+| raises `RetryableError`, or a type in `retryable=` | this request did not write, and trying again may work | retries it, up to `max_attempts`, then records `failed` ([the engine retries inside one execution](../operations/architecture.md#not-yet-in-the-engine)) |
 | raises `PermanentError`, or a type in `permanent=` | this request did not write, and trying again will not help | records `failed` |
 | raises `OutcomeUnknownError` | this request may have written | treats the effect as uncertain: sends again with the same key inside the idempotency window, up to `max_attempts`, then records `unknown` |
 | raises any other exception | the SDK cannot tell whether the request was sent | the same as `OutcomeUnknownError` |

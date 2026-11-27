@@ -23,7 +23,7 @@ You do not configure these, but your Materialize must support them:
 
 Every decision the engine makes rests on one property: a read issued after a write sees that write and everything committed before it. Materialize calls this isolation level *strict serializable*.
 
-The runtime sets `transaction_isolation = 'strict serializable'` on every connection it opens, and refuses to start if the setting does not take. `Client` does the same on its connection. If you write to engine tables from another SQL client, set it yourself:
+Neither the runtime nor `Client` sets the isolation level today: they rely on Materialize's default. See [Not yet in the engine](architecture.md#not-yet-in-the-engine). If you write to engine tables from another SQL client, set it yourself:
 
 ```sql
 SET transaction_isolation = 'strict serializable';

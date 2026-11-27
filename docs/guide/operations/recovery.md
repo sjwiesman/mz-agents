@@ -4,13 +4,13 @@ This page explains what happens when the runtime stops and starts again, whether
 
 ## There is no recovery procedure
 
-A restart runs the loops, and nothing else. There is no recovery mode, no replay, no log to repair and no command to run. The runtime keeps nothing in memory that the tables do not also say, so when it starts, the views tell it what is due, which calls are open, which effects may be sent, which runs may be sealed and which stays changed, exactly as they would have told the process before it.
+A restart recovers what the last process left in flight, as below, and runs the loops. There is no recovery mode, no replay, no log to repair and no command to run. The runtime keeps nothing in memory that the tables do not also say, so when it starts, the views tell it what is due, which calls are open, which effects may be sent, which runs may be sealed and which stays changed, exactly as they would have told the process before it.
 
 Restart it whenever you need to: after a crash, after a deploy, to add an endpoint, or to change its configuration.
 
 ## What a start does
 
-1. Sets strict serializable isolation on every connection, and refuses to start if that does not take.
+1. Connects. It does not set strict serializable isolation yet. See [Not yet in the engine](architecture.md#not-yet-in-the-engine).
 2. Loads the manifests of its endpoints.
 3. Deploys, when asked to.
 4. Pins the rollout of each workflow that exactly one endpoint serves to that endpoint's code version.

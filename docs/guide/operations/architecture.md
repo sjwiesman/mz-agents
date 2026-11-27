@@ -168,7 +168,22 @@ The runtime runs five subscription loops, an effect sweep and a maintenance time
 
 **Sealing.** The Sealer handles one case and scope at a time. It writes a `reserved` seal, rechecks that the run still holds, then writes `sealed` or `released`. A sealed case seal ends the case: what its ending run maintains stays, and what a child of it maintains stays while the child's newest done run declares it. A sealed step or iteration keeps its result. See [acceptance and seals](../concepts/acceptance-and-seals.md).
 
-**What the runtime keeps in memory.** The snapshot of an invocation in flight, the verdict of a Sealer recheck, and the set of effects it has just marked `attempting` and not yet sent. A crash loses all three, and nothing is lost by losing them. See [restarts and recovery](recovery.md).
+**What the runtime keeps in memory.** The snapshot of an invocation in flight, the verdict of a Sealer recheck, and the effects its tasks are sending. A crash loses all three, and nothing is lost by losing them. See [restarts and recovery](recovery.md).
+
+## Not yet in the engine
+
+The guide describes the execution model in `formal/MODEL.md`. The engine differs from it in the ways below. Each is tracked in `docs/plans/2026-11-13-implementation-gaps.md`, and pages that describe one of these behaviours link here.
+
+- **A clean retryable refusal is retried inside one execution.** The runtime retries a `retryable` answer in the same task, after its backoff, and the effect keeps its key between attempts. The model makes the effect idle again and admits it afresh, through the gate, settle window and budgets included (K5.1, DD19). The idempotency window runs from the effect's first `attempting` row, not from the first request after the newest clean refusal.
+- **The gate reserves with an `admitted` row.** Admission writes an `admitted` reservation, rechecks, and writes `released` when the recheck fails. The model has no reservation row: it reads admissibility and writes the first `attempting` row under the key's lock (DD18).
+- **Acceptance is read from seals.** Which run a case stands on is derived from `seals` and the run history. The model records each acceptance in an `accepted` table (K3, K7).
+- **No `declared` table.** What each case declared is derived from `intents` joined to `runs`. The model records it in `declared` when the run is recorded (K1).
+- **Connections do not ask for strict serializability.** The runtime and `Client` rely on Materialize's defaults: they do not set `transaction_isolation = 'strict serializable'`, and the runtime does not refuse to start without it (K8).
+- **`Client.resolve_conflict` checks nothing.** It inserts the operator's choice as given. The model accepts a key whose holder is `failed` and refuses one whose holder is `unknown` (DD24).
+- **A `failed` effect keeps its key against its reissue.** The model lets a `failed` effect yield its key to the effect a valid run declares as its reissue (K5.3). Today only an `unknown` effect an operator chose to reissue yields its key.
+- **A start recovers before the loops.** A starting runtime adopts the effects left `admitted` or `attempting` and the seals left `reserved` before it starts its loops. The model has no recovery pass: the loops alone pick the work up (K5.7, K7).
+- **The runtime keeps no set of fresh effects.** An effect this process is sending is tracked by the task sending it, not by a set the gate's `attempt` reads (K5.4).
+- **No `issue:` key.** The SDK finds the next issue of an effect the engine undid by reading `outcome:` keys. The model serves it as `issue:<workflow>/<case>/<effect_id>` (DD30).
 
 ## Code versions
 

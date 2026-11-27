@@ -26,6 +26,8 @@ The engine declares effects in two modes (issue #4). `ctx.maintain` holds an eff
 
 The engine follows the rules of this section: commitments are a table written at admission, at a conversion of a run that stands and at a commit time of an owned effect; a finished parent keeps what its child's latest done run declares; ended effects are recorded with the admission that passes them; and an update's replacement is fixed at admission. The mutation configs `Mut_CA`, `Mut_CD`, `Mut_CV`, `Mut_KL`, `Mut_CS`, `Mut_ES`, `Mut_ESC`, `Mut_UU`, `Mut_UA` and `Mut_UP` keep the engine's former rules, and each is still violated.
 
+What the engine still does differently is listed in the guide's [Not yet in the engine](../docs/guide/operations/architecture.md#not-yet-in-the-engine): a clean retryable refusal retried inside one execution with its key kept (K5.1, DD19), the `admitted` reservation (DD18), acceptance read from seals instead of an `accepted` table (K3, K7), no `declared` table (K1), connections that do not ask for strict serializability (K8), a recovery pass at start (K5.7, K7), no set of fresh effects (K5.4), `Client.resolve_conflict` checking nothing (DD24), a `failed` effect keeping its key against its reissue (K5.3), and no `issue:` key (DD30). `docs/plans/2026-11-13-implementation-gaps.md` tracks each.
+
 ## 1. Scope and assumptions
 
 **In scope.** One runtime process at a time. It may crash at any step and restart.

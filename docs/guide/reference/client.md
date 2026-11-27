@@ -162,7 +162,7 @@ Lifts a pause. Pass the same `workflow` and `action` as the `pause`: only an exa
 def resolve_conflict(self, action: str, key: str, effect_id: str, *, resolver: str) -> None
 ```
 
-Settles a conflict: effects of one action under one business key with different args, which the gate holds until a person chooses. `effect_id` becomes the one version of (`action`, `key`) the gate may admit, and `resolver` names who chose. `key` is the effect's key text, as the engine's `conflicts` view shows it. Once a key has a resolution, only resolved versions of it are admitted.
+Settles a conflict: effects of one action under one business key with different args, which the gate holds until a person chooses. `effect_id` becomes the one version of (`action`, `key`) the gate may admit, and `resolver` names who chose. `key` is the effect's key text, as the engine's `conflicts` view shows it. Once a key has a resolution, only resolved versions of it are admitted. It checks nothing about the key's holder yet: see [Not yet in the engine](../operations/architecture.md#not-yet-in-the-engine).
 
 ### Unknown effects
 
