@@ -85,7 +85,9 @@ def answered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     real = Caller._answer
 
     async def spy(self: Caller, row: tuple) -> None:
-        seen.append(asyncio.current_task().get_name())
+        task = asyncio.current_task()
+        assert task is not None
+        seen.append(task.get_name())
         await real(self, row)
 
     monkeypatch.setattr(Caller, "_answer", spy)

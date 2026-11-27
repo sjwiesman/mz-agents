@@ -51,11 +51,10 @@ from mz_agents.protocol.models import (
 )
 from mz_agents.sdk._loops import Each, Events, Loop
 from mz_agents.sdk._pending import (
-    Decision,
     EffectHandle,
     Pending,
+    PendingApproval,
     _All,
-    _Approval,
     _Call,
     _Child,
     _First,
@@ -348,7 +347,7 @@ class Ctx:
         material: Sequence[str] | None = None,
         queue: str = "default",
         timeout: timedelta | None = None,
-    ) -> Pending[Decision]:
+    ) -> PendingApproval:
         """Asks a person for a decision. Await it for a Decision.
 
         `name` identifies the request within the case. `show` is what the
@@ -371,7 +370,7 @@ class Ctx:
         Raises UsageError if one run asks the same `name` twice with different
         material."""
         self._no_check("ask for approval")
-        return _Approval(self, name, show, material, queue, timeout)
+        return PendingApproval(self, name, show, material, queue, timeout)
 
     @overload
     def child(
@@ -772,6 +771,7 @@ class Ctx:
         maintained = [e for e in self._round.effects.values() if e.action == action.name and e.key == key]
         for e in maintained:
             # Args that differ only in the action's detail= fields are the same effect.
+            assert isinstance(e.args, dict)  # This round declared it, through _effect_args, as an object.
             same = action.identity(e.args) == action.identity(args_json)
             if e.mode == "maintain" and not same:
                 raise UsageError(f"ctx.commit({action.name}): this run maintains the same key with other args")
@@ -894,10 +894,18 @@ class Ctx:
             )
         return standing
 
-    def end(self, value: Any = None) -> End:
+    @overload
+    def end(self) -> None: ...
+    @overload
+    def end(self, value: T) -> T: ...
+    def end(self, value: Any = None) -> Any:
         """Ends the case: return what this returns from the body.
 
             return ctx.end("refunded")
+
+        It returns an `End` marker that the body must return as it is. It is typed
+        as `value`, so a body annotated with its case's output type checks that
+        the value it ends with is one.
 
         Every effect this run maintains is committed, including those the gate
         has not sent yet, and stays. `value` is the case's result, which

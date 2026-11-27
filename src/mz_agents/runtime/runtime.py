@@ -254,8 +254,10 @@ class Runtime:
         from mz_agents.runtime.schema import EngineSchema
 
         sql = EngineSchema.from_manifests(self.registry.manifests).maintenance_sql(self.config.retention)
+        every = self.config.maintenance_every
+        assert every is not None  # `run` starts maintenance only when it has an interval.
         while True:
-            await asyncio.sleep(self.config.maintenance_every.total_seconds())
+            await asyncio.sleep(every.total_seconds())
             try:
                 async with self.pool.connection() as conn:
                     for stmt in statements(sql):

@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from comparisons.common.services import Invoice, InvoicePage, ModelTurn
 from comparisons.mz_agents import s1_refund as s1, s5_agent_loop as s5, s6_statement as s6
+from mz_agents.runtime.sqltext import trusted
 from mz_agents.sdk import Ctx, Workflow, view
 from mz_agents.testing import Simulation
 
@@ -156,7 +157,7 @@ def resident(sim: Simulation) -> tuple[int, int]:
     size = 0
     for t in tables:
         buf = io.BytesIO()
-        with sim._lock, sim.conn.cursor().copy(f"COPY (SELECT * FROM agents.{t}) TO STDOUT") as copy:
+        with sim._lock, sim.conn.cursor().copy(trusted(f"COPY (SELECT * FROM agents.{t}) TO STDOUT")) as copy:
             for chunk in copy:
                 buf.write(chunk)
         size += buf.tell()

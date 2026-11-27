@@ -18,13 +18,13 @@ from __future__ import annotations
 import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, LiteralString, Protocol, overload
 
 import psycopg
 from psycopg import sql
-from psycopg.rows import dict_row, tuple_row
+from psycopg.rows import DictRow, dict_row, tuple_row
 
 from mz_agents.protocol import wire
 from mz_agents.protocol.keys import parse_key, stay_case_id, unescape
@@ -32,7 +32,7 @@ from mz_agents.runtime.db import READ_AT_SQL, exact_json
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.runtime.rollout import RolloutPlan
-from mz_agents.runtime.sqltext import ident
+from mz_agents.runtime.sqltext import ident, trusted
 from mz_agents.sdk.declarations import Workflow
 from mz_agents.sdk.jsonable import to_json
 
@@ -92,7 +92,7 @@ class RunSummary:
     at: int
 
 
-CaseStatus = Literal["absent", "new", "waiting", "live", "sealing", "done", "ended", "failed", "stopped"]
+CaseStatus = Literal["absent", "new", "waiting", "live", "open", "sealing", "done", "ended", "failed", "stopped"]
 
 
 @dataclass(frozen=True)
@@ -106,6 +106,8 @@ class CaseDescription:
     - "waiting": its newest run waits (`waiting_on`).
     - "live": its newest run returned without ending the case. `output` is its current outcome, and it
       re-runs when something it read changes.
+    - "open": a step or iteration, listed under `children`, that its case's newest run is inside and
+      that has not ended.
     - "sealing": its newest run returned `ctx.end(value)`, and the runtime is about to seal it.
     - "done": it ended with `ctx.end`. `output` is its result.
     - "ended": its row left the cases view. `undos` shows its maintained effects being undone.
@@ -185,11 +187,11 @@ class CaseDescription:
 
 
 class _Cases(Protocol):
-    def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None) -> None: ...
+    def send(self, workflow: Workflow | str, case_id: str, name: str, payload: Any = None, /) -> None: ...
 
-    def stop(self, workflow: Workflow | str, case_id: str) -> None: ...
+    def stop(self, workflow: Workflow | str, case_id: str, /) -> None: ...
 
-    def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription: ...
+    def describe(self, workflow: Workflow | str, case_id: str, /) -> CaseDescription: ...
 
     def _await_result(self, workflow: str, case_id: str, timeout: timedelta | None) -> CaseResult: ...
 
@@ -281,7 +283,7 @@ class Client:
 
     def __init__(self, url: str, schema: str = DEFAULT_SCHEMA) -> None:
         self.url, self.schema = url, schema
-        self.conn = psycopg.connect(url, autocommit=True, row_factory=dict_row)
+        self.conn = psycopg.Connection[DictRow].connect(url, autocommit=True, row_factory=dict_row)
         exact_json(self.conn)
         self.conn.execute(f"SET search_path = {ident(schema)}")
 
@@ -291,7 +293,9 @@ class Client:
     def _now(self) -> str:
         """The logical time now, which stamps every row the client writes, so an answer's time and a
         deadline are compared on one clock."""
-        return str(next(iter(self.conn.execute(READ_AT_SQL).fetchone().values())))
+        row = self.conn.execute(READ_AT_SQL).fetchone()
+        assert row is not None  # READ_AT_SQL returns one row.
+        return str(next(iter(row.values())))
 
     def __enter__(self) -> Client:
         return self
@@ -420,7 +424,7 @@ class Client:
                         raise TimeoutError(f"case {workflow}/{case_id} has no result after {timeout}")
                     wait = f"FETCH 1 handle_result WITH (timeout = '{max(1, int(left * 1000))}ms')"
                 # FETCH ALL waits out its whole timeout, so wait for one row, then take what else is there.
-                fetched = cur.execute(wait).fetchall()
+                fetched = cur.execute(trusted(wait)).fetchall()
                 if fetched:
                     fetched += cur.execute("FETCH ALL handle_result WITH (timeout = '0s')").fetchall()
                 for _, diff, status, output, error in fetched:
@@ -478,6 +482,45 @@ class Client:
             ],
         )
 
+    @overload
+    def rollout(
+        self,
+        workflow: Workflow | str,
+        to: str,
+        *,
+        plan: bool = False,
+        canary_percent: int = 0,
+        drain: bool = False,
+        force: Literal[False] = False,
+        endpoint: str | EndpointClient | None = None,
+        secret: str | None = None,
+    ) -> RolloutPlan: ...
+    @overload
+    def rollout(
+        self,
+        workflow: Workflow | str,
+        to: str,
+        *,
+        plan: bool = False,
+        canary_percent: int = 0,
+        drain: bool = False,
+        force: Literal[True],
+        endpoint: str | EndpointClient | None = None,
+        secret: str | None = None,
+    ) -> None: ...
+    @overload
+    def rollout(
+        self,
+        workflow: Workflow | str,
+        to: str,
+        *,
+        plan: bool = False,
+        canary_percent: int = 0,
+        drain: bool = False,
+        force: bool,
+        endpoint: str | EndpointClient | None = None,
+        secret: str | None = None,
+    ) -> RolloutPlan | None: ...
     def rollout(
         self,
         workflow: Workflow | str,
@@ -575,7 +618,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
     """Describes a case and the cases under it, from the engine schema `cur` reads (see CaseDescription).
     `cur` returns tuples and should be in a read transaction, so every query sees one time."""
 
-    def rows(q: str, params: list[Any]) -> list[tuple]:
+    def rows(q: LiteralString, params: list[Any]) -> list[tuple]:
         return cur.execute(q, params).fetchall()
 
     root = (workflow, case_id)
@@ -893,16 +936,14 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
     reading = set(in_run.values()) | ended
     gone = {v.removeprefix(f"{workflow}/{case_id}/") for v in voided}
     steps = [scope_of(sc, top) for sc in sorted(reading - sealed_scopes - gone)] if top.status != "done" else []
-    return CaseDescription(
-        **{
-            **top.__dict__,
-            "pending_requests": [*top.pending_requests, *(r for k in kids for r in k.pending_requests)],
-            "held_effects": [*top.held_effects, *(h for k in kids for h in k.held_effects)],
-            "undos": list(undos.values()),
-            "voided": voided,
-            "children": [*steps, *open_kids],
-            "finished_children": len(sealed_scopes) + len(kids) - len(open_kids),
-        }
+    return replace(
+        top,
+        pending_requests=[*top.pending_requests, *(r for k in kids for r in k.pending_requests)],
+        held_effects=[*top.held_effects, *(h for k in kids for h in k.held_effects)],
+        undos=list(undos.values()),
+        voided=voided,
+        children=[*steps, *open_kids],
+        finished_children=len(sealed_scopes) + len(kids) - len(open_kids),
     )
 
 

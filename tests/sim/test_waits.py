@@ -46,7 +46,8 @@ async def ring(ctx: Ctx, inp: dict) -> str:
 
 
 @observable("carrier.status")
-def status(tracking_no: str) -> str: ...
+def status(tracking_no: str) -> str:
+    raise NotImplementedError
 
 
 watch = Workflow("watch")
@@ -64,7 +65,8 @@ class Verdict(BaseModel):
 
 
 @observable("llm.judge")
-async def judge(question: str) -> Verdict: ...
+async def judge(question: str) -> Verdict:
+    raise NotImplementedError
 
 
 asker = Workflow("asker")
@@ -333,5 +335,7 @@ def test_expire_after_refreshes_and_reruns_only_on_a_new_answer(sim: Simulation)
 def test_an_observable_failure_reaches_the_body(sim: Simulation) -> None:
     sim.start(asker, "a-1")
     sim.settle()
-    out = sim.result(asker, "a-1").output
+    res = sim.result(asker, "a-1")
+    assert res is not None
+    out = res.output
     assert out.startswith("observable failed:") and "timed out" in out

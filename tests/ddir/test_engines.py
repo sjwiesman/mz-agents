@@ -37,7 +37,8 @@ class Verdict(BaseModel):
 
 
 @observable("llm.judge")
-async def judge(question: str) -> Verdict: ...
+async def judge(question: str) -> Verdict:
+    raise NotImplementedError
 
 
 asker = Workflow("asker")
@@ -56,7 +57,8 @@ STATUS = {"T1": "in_transit"}
 
 
 @observable("carrier.status")
-def status(tracking_no: str) -> str: ...
+def status(tracking_no: str) -> str:
+    raise NotImplementedError
 
 
 watch = Workflow("watch")

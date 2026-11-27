@@ -145,7 +145,7 @@ def test_what_was_read_under_a_grant_is_withdrawn_when_the_grant_goes() -> None:
 
 def test_withdraw_fails_closed_for_a_policy_it_does_not_know() -> None:
     tagged = {"type": "tool_result", "tool_use_id": "c", "content": "secret", "permit": {"view": "x.y", "key": "k"}}
-    out = withdraw(SimpleNamespace(views=()), [{"role": "user", "content": [tagged]}])  # type: ignore[arg-type]
+    out = withdraw(SimpleNamespace(views=()), [{"role": "user", "content": [tagged]}])  # ty: ignore[invalid-argument-type]
     assert out[0]["content"][0]["content"] == WITHDRAWN
 
 
@@ -154,5 +154,5 @@ def test_guard_is_the_actions_gate_check_and_a_policy_takes_a_view() -> None:
 
     assert set_salary._hold_while is not None
     with pytest.raises(UsageError, match="Policy takes a view"):
-        Policy("hr.worker_authorization")  # type: ignore[arg-type]
+        Policy("hr.worker_authorization")  # ty: ignore[invalid-argument-type]
     assert CAN.permit("maria", "View", "w-ana").key == "maria|View|w-ana"

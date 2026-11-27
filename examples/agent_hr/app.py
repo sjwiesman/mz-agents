@@ -106,7 +106,9 @@ def hr_moves(turn: Turn) -> list[tuple[str, Any]] | str:
     """A stand-in model: finds the worker the message names, then reads or changes their pay.
     Asked to be reminded, it answers from what it said before when its transcript still holds it."""
     text = turn.brief
-    name = re.search(r"\b(Ana|Bo|Maria|Pat)\b", text).group(1)  # type: ignore[union-attr]
+    named = re.search(r"\b(Ana|Bo|Maria|Pat)\b", text)
+    assert named is not None, text
+    name = named.group(1)
     said = re.search(rf"{name} earns (\d+ \w+)", json.dumps(turn.request["messages"]))
     if "remind" in text.lower() and said:
         return f"As I said, {name} earns {said.group(1)}."

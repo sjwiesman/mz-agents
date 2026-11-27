@@ -13,6 +13,7 @@ every vector.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -172,7 +173,7 @@ KEYS = [
     ("checkpoint", ["s6_statement", "cust-1:2026-10", "loop:pages"]),
     ("events_since", ["assistant", "conv-1", "message", "12"]),
 ]
-BUILDERS = {
+BUILDERS: dict[str, Callable[..., str]] = {
     "row": row_key,
     "input": input_key,
     "result": result_key,

@@ -37,6 +37,7 @@ from typing import Any, Literal
 import psycopg
 from pydantic import BaseModel
 
+from mz_agents.runtime.sqltext import trusted
 from mz_agents.sdk import Ctx, Endpoint, Idempotent, PermanentError, Workflow, action, observable, view
 
 MAX_STEPS = 8  # Model moves per investigation, at most.
@@ -96,7 +97,7 @@ resolutions = view("ops.resolutions", key="incident_id", row=Resolution)
 wf = Workflow("incident_triage", cases=incidents)
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
-DATABASE_URL = ""  # Where run_query reads the telemetry. The demo sets it.
+DATABASE_URL: str = ""  # Where run_query reads the telemetry. The demo sets it.
 QUERIES: list[str] = []  # Every query run_query ran.
 STATUS: list[dict] = []
 PAGES: set[tuple[str, str]] = set()  # (incident, engineer) paged and not yet resolved
@@ -112,7 +113,7 @@ async def run_query(sql: str) -> list[list[Any]]:
     QUERIES.append(sql)
     async with await psycopg.AsyncConnection.connect(DATABASE_URL) as conn:
         await conn.set_read_only(True)
-        rows = await (await conn.execute(sql)).fetchall()  # type: ignore[arg-type]  # The model wrote it.
+        rows = await (await conn.execute(trusted(sql))).fetchall()  # The model wrote it; it is one SELECT, read-only.
     return [[v if isinstance(v, int | float) or v is None else str(v) for v in row] for row in rows]
 
 

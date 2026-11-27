@@ -56,12 +56,13 @@ from agents import (
     RunConfig,
     Runner,
     RunResult,
+    Tool,
     Usage,
 )
 from agents.items import TResponseOutputItem
 from pydantic import TypeAdapter
 
-from mz_agents.sdk import Ctx, Observable, observable
+from mz_agents.sdk import Ctx, Observable, UsageError, observable
 
 __all__ = ["model", "run_agent"]
 
@@ -155,7 +156,7 @@ class _Recorded(Model):
         system_instructions: str | None,
         input: Any,
         model_settings: ModelSettings,
-        tools: list[FunctionTool],
+        tools: list[Tool],
         output_schema: AgentOutputSchemaBase | None,
         handoffs: list[Handoff],
         tracing: ModelTracing,
@@ -165,6 +166,9 @@ class _Recorded(Model):
         # The SDK generates a prompt_cache_key per Runner.run, so it differs on every run of the body.
         (settings.get("extra_args") or {}).pop("prompt_cache_key", None)
         plain = output_schema is None or output_schema.is_plain_text()
+        functions = [t for t in tools if isinstance(t, FunctionTool)]
+        if len(functions) != len(tools):
+            raise UsageError("run_agent supports function tools and handoffs only")
         request = {
             "model": self.name,
             "instructions": system_instructions,
@@ -177,7 +181,7 @@ class _Recorded(Model):
                     "params_json_schema": t.params_json_schema,
                     "strict_json_schema": t.strict_json_schema,
                 }
-                for t in tools
+                for t in functions
             ],
             "handoffs": [
                 {

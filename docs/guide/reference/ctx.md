@@ -12,10 +12,10 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.rows(view).until(key, predicate, *, timeout, name)`](#rowsuntil) | `Pending[T]`, or `Pending[T \| None]` with `timeout` | read and timer |
 | [`ctx.events(name)`](#ctxevents) | `Events`, at once | read |
 | [`ctx.observe(observable, *args, expire_after, timeout)`](#ctxobserve) | `Pending[T]` | call |
-| [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `Pending[Decision]` | request to a person |
+| [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `PendingApproval` | request to a person |
 | [`ctx.maintain(action, args, *, timeout, commit_after, commit_at, reissue)`](#ctxmaintain) | `EffectHandle[R]` | declares a maintained effect |
 | [`ctx.commit(action, args, *, timeout)`](#ctxcommit) | `EffectHandle[R]` | declares a committed effect |
-| [`ctx.end(value)`](#ctxend) | `End` | ends the case |
+| [`ctx.end(value)`](#ctxend) | `value`'s type (an `End` marker) | ends the case |
 | [`ctx.undo()`](#ctxundo) | `Pending[None]` | declares undos |
 | [`ctx.standing()`](#ctxstanding) | `Standing` | read |
 | [`ctx.retracting()`](#ctxretracting) | `tuple[StandingEffect, ...]` | read |
@@ -174,10 +174,10 @@ def approval(
     material: Sequence[str] | None = None,
     queue: str = "default",
     timeout: timedelta | None = None,
-) -> Pending[Decision]
+) -> PendingApproval
 ```
 
-Asks a person for a decision. Await it for a [`Decision`](#decision).
+Asks a person for a decision. Await it for a [`Decision`](#decision). `answered` tells, without asking, whether awaiting it returns at once: a person has answered, or its `timeout` has passed.
 
 | Parameter | Meaning |
 |---|---|
@@ -293,10 +293,11 @@ ctx.commit(send_email, notice)                                     # fire and fo
 ### `ctx.end`
 
 ```python
-def end(self, value: Any = None) -> End
+def end(self) -> None
+def end(self, value: T) -> T
 ```
 
-Ends the case: return what this returns from the body.
+Ends the case: return what this returns from the body. It returns an `End` marker that the body must return as it is. It is typed as `value`, so a body annotated with its case's output type checks that the value it ends with is one.
 
 Every effect this run maintains is committed, including those the gate has not sent yet, and stays. Effects the ending run does not declare are undone as usual. `value` is the case's result, which `Client.result` and a parent's `ctx.child` read. A body that returns without `end` keeps its case live: its return value is the case's current outcome, and the body re-runs when something it read changes.
 

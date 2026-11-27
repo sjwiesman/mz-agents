@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectFailedError, Workflow, action, observable, view
+from mz_agents.sdk import Action, Ctx, EffectFailedError, Workflow, action, observable, view
 from tests.scenarios.conftest import simulate
 
 DAY = timedelta(days=1)
@@ -47,11 +47,13 @@ sanctions = view("onboard.sanctions", key="name", row=Sanction)
 
 
 @observable("onboard.credit")
-async def credit_report(name: str) -> int: ...
+async def credit_report(name: str) -> int:
+    raise NotImplementedError
 
 
 @observable("onboard.assess")
-async def assess(name: str, credit: int) -> str: ...
+async def assess(name: str, credit: int) -> str:
+    raise NotImplementedError
 
 
 @action("onboard.open_account", key=("merchant",))
@@ -355,7 +357,16 @@ async def issue_body(ctx: Ctx, i: GhIssue) -> str:
 
 
 WORKFLOWS = [setup, onboarding, recall_hold, dq, loyalty, dunning, saga, issue_bot]
-ACTIONS = [open_account, onboard_mail, hold_order, release_order, recall_mail, dq_ticket, close_issue, edit_issue]
+ACTIONS: list[Action[Any, Any]] = [
+    open_account,
+    onboard_mail,
+    hold_order,
+    release_order,
+    recall_mail,
+    dq_ticket,
+    close_issue,
+    edit_issue,
+]
 ACTIONS += [set_tier, reset_tier, welcome, remind, suspend, unsuspend, book_flight, book_hotel, book_car]
 ACTIONS += [cancel_flight, cancel_hotel, cancel_car, bot_comment, edit_comment, delete_comment]
 VIEWS = [applicants, sanctions, recalled, destroyed, failing_checks, over_threshold, past_due, trips, issues]

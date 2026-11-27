@@ -137,10 +137,10 @@ async def refreshed(demo: Demo) -> None:
         timeout=WAIT,
     )
     await demo.until(lambda: app.RAN["error_rate"] >= ran + 2, "two more fetches of the error rate", timeout=WAIT)
-    await demo.until(lambda: assessment(demo, "A-1"), "A-1's run to finish", timeout=WAIT)
+    done = await demo.until(lambda: assessment(demo, "A-1"), "A-1's run to finish", timeout=WAIT)
     assert len(app.PROMPTS) == prompts, "an unchanged answer asked the model"
     assert app.LOG == ["page A-1 sev2"] and app.RAN["cloud_status"] == 1
-    assert "cloud status unknown" in assessment(demo, "A-1")["summary"]
+    assert "cloud status unknown" in done["summary"]
     demo.say(
         f"   the error rate was fetched {app.RAN['error_rate'] - ran} more times and was still 6%: no model asked,"
     )

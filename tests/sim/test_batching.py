@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
@@ -55,7 +56,7 @@ class Peak:
 
 
 @contextmanager
-def simulation(**kw: object) -> Iterator[Simulation]:
+def simulation(**kw: Any) -> Generator[Simulation]:
     with Simulation(fan, observables=[work], time_scale=60, eager_calls=0, **kw) as sim:
         yield sim
 

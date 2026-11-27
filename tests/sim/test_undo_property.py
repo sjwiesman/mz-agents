@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import threading
 from collections.abc import Iterator
+from typing import Any
 
 import psycopg
 import pytest
@@ -75,9 +76,11 @@ class Watch:
 
     def check(self, args: Ship, idempotency_key: str) -> None:
         with self.lock:
-            (target,) = self.conn.execute(
+            row = self.conn.execute(
                 "SELECT compensates FROM effect_state WHERE effect_id = %s", [idempotency_key]
             ).fetchone()
+            assert row is not None
+            (target,) = row
             owners = self.conn.execute(
                 "SELECT workflow, case_id, held FROM owned WHERE kind = 'effect' AND ref = %s", [target]
             ).fetchall()
@@ -127,7 +130,7 @@ _examples = itertools.count()
         ("restart", "", 0),
     ]
 )
-def test_no_compensation_while_owned(sim: tuple[Simulation, Watch], ops: list[tuple[str, str, object]]) -> None:
+def test_no_compensation_while_owned(sim: tuple[Simulation, Watch], ops: list[tuple[str, str, Any]]) -> None:
     s, watch = sim
     k = next(_examples)
     case = {c: f"e{k}{c}" for c in CASES}
@@ -138,12 +141,12 @@ def test_no_compensation_while_owned(sim: tuple[Simulation, Watch], ops: list[tu
     flag = dict.fromkeys(CASES, 0)
     for op, c, arg in ops:
         if op == "flip":
-            flag[c] = int(arg)  # type: ignore[call-overload]
+            flag[c] = int(arg)
             s.table(flags).update(case[c], n=arg)
         elif op == "approve":
             for a in s.approvals():
                 if a.case_id.startswith(f"{case[c]}/"):
-                    s.respond(a, arg)  # type: ignore[arg-type]
+                    s.respond(a, arg)
         else:
             s.restart()
         s.settle()

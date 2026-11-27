@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
@@ -94,7 +96,7 @@ def test_grace_needs_a_case_relation() -> None:
 
 
 def test_effect_commit_times() -> None:
-    base = {"effect_id": FP, "action": "a", "key": "[]", "args": {}}
+    base: dict[str, Any] = {"effect_id": FP, "action": "a", "key": "[]", "args": {}}
     assert Effect(**base).mode == "maintain"
     with pytest.raises(ValidationError, match="exclude each other"):
         Effect(**base, commit_after_ms=1, commit_at_ms=1)

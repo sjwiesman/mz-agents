@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -24,7 +25,7 @@ def flip(version: str) -> Endpoint:
     return Endpoint([wf], code_version=version)
 
 
-def output(demo: Demo, case: str) -> object:
+def output(demo: Demo, case: str) -> Any:
     rows = demo.query("SELECT output FROM latest WHERE workflow = 'flip' AND case_id = %s AND status = 'done'", [case])
     return rows[0][0] if rows else None
 

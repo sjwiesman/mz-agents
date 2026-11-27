@@ -134,14 +134,14 @@ async def invoices() -> None:
         )
         check("INV-2" not in app.HOLDS and not app.EMAILS, "still nothing is sent")
         mark = len(app.PROMPTS)
-        await drive(
+        v = await drive(
             demo,
             lambda: d.emails("INV-2") and "INV-2" in app.HOLDS and d.verdict(demo, "INV-2"),
             approve=lambda r: r.name.startswith("email_vendor:"),
             what="the email, the hold and the verdict",
         )
         said(app.PROMPTS, mark)
-        check(d.verdict(demo, "INV-2")["decision"] == "hold", "the verdict is hold")
+        check(v["decision"] == "hold", "the verdict is hold")
         check(len(d.emails("INV-2")) == 1, "one email was sent")
         print(f"      the hold: {app.HOLDS.get('INV-2')!r}", flush=True)
 

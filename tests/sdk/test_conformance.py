@@ -34,6 +34,7 @@ def _items(results: list[dict], parse: Callable[[dict], BaseModel]) -> list:
         if item.error is not None:
             out.append(item.error)
             continue
+        assert item.response is not None
         res = parse(item.response).model_dump(mode="json", by_alias=True)
         if isinstance(res.get("error"), dict):
             res["error"].pop("traceback", None)

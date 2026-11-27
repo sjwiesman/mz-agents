@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,7 +13,9 @@ import pytest
 from pydantic import BaseModel
 
 from mz_agents.protocol import (
+    ActFailure,
     ActRequest,
+    ErrorInfo,
     InvokeRequest,
     InvokeResponse,
     ObserveCall,
@@ -94,7 +97,8 @@ class Ref(BaseModel):
 
 
 @action("act.done", key=("id",), idempotency=Idempotent(ttl=timedelta(hours=1)))
-async def done(args: Args, idempotency_key: str) -> Ref: ...
+async def done(args: Args, idempotency_key: str) -> Ref:
+    raise NotImplementedError
 
 
 @observable("t.look", version="3")
@@ -130,7 +134,7 @@ def invoke(
     endpoint: Endpoint,
     *,
     values: dict | None = None,
-    absent: list[str] = (),
+    absent: Sequence[str] = (),
     timers: dict | None = None,
     read_at: int = T0,
     outcomes: bool = True,
@@ -158,6 +162,16 @@ def invoke(
         if res.status != "needs" or not outcomes or not unsent:
             return res
         absent += unsent
+
+
+def _present(row: Thing | None) -> Thing:
+    assert row is not None
+    return row
+
+
+def _error(res: InvokeResponse) -> ErrorInfo:
+    assert res.error is not None
+    return res.error
 
 
 def keys(res: InvokeResponse) -> list[str]:
@@ -211,7 +225,7 @@ def test_user_error_fails_with_reads_only() -> None:
     ep = build(root)
     k = row_key("s.things", "k1", "a")
     res = invoke(ep, values={k: 1})
-    assert res.status == "failed" and res.error.type == "ValueError" and "boom" in res.error.message
+    assert res.status == "failed" and _error(res).type == "ValueError" and "boom" in _error(res).message
     assert keys(res) == [input_key("w", "c1"), k]
 
 
@@ -258,7 +272,7 @@ def test_awaiting_foreign_io_fails() -> None:
 
     ep = build(root)
     res = invoke(ep)
-    assert res.status == "failed" and res.error.type == "UsageError"
+    assert res.status == "failed" and _error(res).type == "UsageError"
 
 
 def test_sync_steps_work() -> None:
@@ -277,6 +291,7 @@ def test_read_projection_and_absence() -> None:
 
     async def root(ctx: Ctx, inp: Any) -> Any:
         row = ctx.rows(THINGS, fields=("a",)).get("k1")
+        assert row is not None
         seen["a"] = row.a
         with pytest.raises(AttributeError):
             row.b  # noqa: B018
@@ -295,7 +310,7 @@ def test_reading_an_undeclared_column_fails() -> None:
 
     ep = build(root)
     res = invoke(ep)
-    assert res.status == "failed" and res.error.type == "UsageError"
+    assert res.status == "failed" and _error(res).type == "UsageError"
 
 
 def test_bool_keys_render_like_sql_text() -> None:
@@ -500,7 +515,7 @@ def test_maintain_and_commit_misuse_raise() -> None:
         ctx.commit(book, {"id": "k1", "n": 2})
 
     for root in (no_undo, both_times, naive, other_args):
-        assert invoke(_with_book(root)).error.type == "UsageError", root.__name__
+        assert _error(invoke(_with_book(root))).type == "UsageError", root.__name__
 
 
 def test_maintain_inside_a_step_raises() -> None:
@@ -517,7 +532,7 @@ def test_maintain_inside_a_step_raises() -> None:
 
     ep = Endpoint([wf], actions=[book, cancel], code_version=CODE)
     res = invoke(ep, absent=[sealed_key("w", "c1", step_scope(decide, (1,)))])
-    assert res.error.type == "UsageError" and "inside a step" in res.error.message
+    assert _error(res).type == "UsageError" and "inside a step" in _error(res).message
 
 
 def test_effect_timeout_raises_when_the_race_times_out() -> None:
@@ -552,7 +567,8 @@ def test_permanent_exception_types() -> None:
     req = ActRequest(
         protocol=1, workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args, attempt=1
     )
-    assert asyncio.run(run_act(ep, req)).error_class == "permanent"
+    out = asyncio.run(run_act(ep, req))
+    assert isinstance(out, ActFailure) and out.error_class == "permanent"
 
 
 # --- children -----------------------------------------------------------------------
@@ -575,7 +591,7 @@ def test_undeclared_child_fails() -> None:
         return await ctx.child("stranger", "k9")
 
     ep = build(root)
-    assert invoke(ep).error.type == "UsageError"
+    assert _error(invoke(ep)).type == "UsageError"
 
 
 def test_observe_call() -> None:
@@ -588,7 +604,7 @@ def test_observe_call() -> None:
     call = res.calls[0].request
     assert (call.observable, call.version, call.args, call.expire_after_ms) == ("t.look", "3", ["abc"], 600_000)
     assert invoke(ep, values={missing[0]: {"result": 3, "error": None}}).output == 3
-    assert invoke(ep, values={missing[0]: {"result": None, "error": "down"}}).error.type == "ObservableError"
+    assert _error(invoke(ep, values={missing[0]: {"result": None, "error": "down"}})).type == "ObservableError"
 
 
 def test_sets_fail_the_run() -> None:
@@ -609,7 +625,8 @@ def test_sets_fail_the_run() -> None:
 
     for make in (tool_arg, output):
         res = invoke(build(make()))
-        assert res.status == "failed" and res.error.type == "UsageError" and "sets are not allowed" in res.error.message
+        assert res.status == "failed" and _error(res).type == "UsageError"
+        assert "sets are not allowed" in _error(res).message
 
 
 def test_values_without_a_json_form_fail_the_run() -> None:
@@ -630,7 +647,7 @@ def test_values_without_a_json_form_fail_the_run() -> None:
 
     for make in (output, log):
         res = invoke(build(make()))
-        assert res.status == "failed" and "NaN or Infinity" in res.error.message and res.logs == []
+        assert res.status == "failed" and "NaN or Infinity" in _error(res).message and res.logs == []
 
 
 def test_naive_sleep_until_fails_the_run() -> None:
@@ -638,7 +655,7 @@ def test_naive_sleep_until_fails_the_run() -> None:
         await ctx.sleep_until(datetime(2026, 11, 17), name="later")
 
     res = invoke(build(root))
-    assert res.status == "failed" and "timezone-aware" in res.error.message
+    assert res.status == "failed" and "timezone-aware" in _error(res).message
 
 
 def test_materialize_timestamps_become_rfc3339() -> None:
@@ -648,10 +665,10 @@ def test_materialize_timestamps_become_rfc3339() -> None:
     assert normalize_world("2026-11-17 06:30:00.25-05:30") == "2026-11-17T06:30:00.25-05:30"
     assert normalize_world("2026-11-17 06:30:00") == "2026-11-17T06:30:00"
     assert normalize_world("not 2026-11-17 00:00:00") == "not 2026-11-17 00:00:00"
-    assert datetime.fromisoformat(normalize_world("2026-11-17 00:00:00+00")).utcoffset().total_seconds() == 0
+    assert datetime.fromisoformat(normalize_world("2026-11-17 00:00:00+00")).utcoffset() == timedelta(0)
 
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return ctx.rows(THINGS, fields=("a",)).get("k1").a
+        return _present(ctx.rows(THINGS, fields=("a",)).get("k1")).a
 
     ep = build(root)
     assert (
@@ -699,7 +716,7 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
     eid = "a" * 32
     ref = row_key("s.ship", "s-1", "carrier_ref")
 
-    def run(values: dict, absent: list[str] = ()) -> InvokeResponse:
+    def run(values: dict, absent: Sequence[str] = ()) -> InvokeResponse:
         req = InvokeRequest(
             protocol=1,
             invocation_id=str(uuid.uuid4()),
@@ -730,7 +747,7 @@ def test_unregistered_view_raises() -> None:
         return ctx.rows(stranger).get("k1")
 
     res = invoke(build(root))
-    assert res.status == "failed" and res.error.type == "UsageError" and "not registered" in res.error.message
+    assert res.status == "failed" and _error(res).type == "UsageError" and "not registered" in _error(res).message
 
 
 def test_a_relation_has_one_key_across_views() -> None:
@@ -742,7 +759,7 @@ def test_a_relation_has_one_key_across_views() -> None:
 
 def test_view_row_must_be_a_model() -> None:
     with pytest.raises(UsageError, match="pydantic model"):
-        view("s.t", key="a", row=dict)  # type: ignore[type-var]
+        view("s.t", key="a", row=dict)  # ty: ignore[invalid-argument-type]
 
 
 # --- the Python API ------------------------------------------------------------------
@@ -789,12 +806,12 @@ def test_rows_cannot_be_iterated() -> None:
         return list(ctx.rows(THINGS))
 
     res = invoke(build(root))
-    assert res.status == "failed" and res.error.type == "TypeError" and "read by key" in res.error.message
+    assert res.status == "failed" and _error(res).type == "TypeError" and "read by key" in _error(res).message
 
 
 def test_a_view_needs_a_key() -> None:
     with pytest.raises(UsageError, match="key= must name the key column"):
-        view("s.policy", key=None, row=Flag)  # type: ignore[arg-type]
+        view("s.policy", key=None, row=Flag)  # ty: ignore[invalid-argument-type]
 
 
 def test_a_pending_that_is_never_awaited_fails_the_run() -> None:
@@ -803,8 +820,8 @@ def test_a_pending_that_is_never_awaited_fails_the_run() -> None:
         return "done"
 
     res = invoke(build(root))
-    assert res.status == "failed" and "never awaited" in res.error.message
-    assert "ctx.sleep(...) at test_ctx.py:" in res.error.message
+    assert res.status == "failed" and "never awaited" in _error(res).message
+    assert "ctx.sleep(...) at test_ctx.py:" in _error(res).message
 
 
 def test_items_awaited_through_all_count_as_awaited() -> None:
@@ -908,7 +925,7 @@ def test_keyed_step_with_new_args_raises() -> None:
     key = sealed_key("w", "c1", "step:double:k")
     old = {"status": "done", "output": 6, "input": {"args": [3]}}
     res = invoke(ep, values={key: old})
-    assert res.status == "failed" and res.error.type == "StepInputChangedError"
+    assert res.status == "failed" and _error(res).type == "StepInputChangedError"
 
 
 def test_calls_and_approvals_in_a_step_are_its_own() -> None:
@@ -984,7 +1001,7 @@ def test_first_needs_a_unique_name() -> None:
     seal = sealed_key("w", "c1", "first:x")
     fired = {after_key("w", "c1", f"first:x/{n}"): {"fired_at": T0} for n in "ab"}
     res = invoke(build(twice), values=fired, absent=[seal], timers={k: T0 for k in fired})
-    assert res.status == "failed" and res.error.type == "UsageError" and "reached twice" in res.error.message
+    assert res.status == "failed" and _error(res).type == "UsageError" and "reached twice" in _error(res).message
 
 
 def test_child_retain_is_declared() -> None:
@@ -1067,7 +1084,7 @@ def test_each_with_changed_items_raises() -> None:
 
     sealed = {"status": "done", "output": 2, "input": {"chain": _chain("a", "b"), "prev": "each:turns:0"}}
     res = invoke(_looping(root), values={sealed_key("w", "c1", "each:turns:1"): sealed})
-    assert res.status == "failed" and res.error.type == "StepInputChangedError"
+    assert res.status == "failed" and _error(res).type == "StepInputChangedError"
 
 
 def test_each_tags_reads_with_their_iteration() -> None:
@@ -1079,7 +1096,7 @@ def test_each_tags_reads_with_their_iteration() -> None:
         loop = ctx.each("turns", list(ctx.events("msg")), init=0)
         async for it in loop:
             assert ctx.key == "c1"
-            it.state = it.state + ctx.rows(THINGS, fields=("a",)).get(it.item).a
+            it.state = it.state + _present(ctx.rows(THINGS, fields=("a",)).get(it.item)).a
             ctx.log("turn", n=it.index)
         ctx.log("after the loop")
         return loop.state
@@ -1104,8 +1121,8 @@ def test_each_tags_reads_with_their_iteration() -> None:
 def test_a_key_read_inside_and_outside_an_iteration_is_the_body_s() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         async for it in ctx.each("turns", ["k1"], init=0):
-            it.state = ctx.rows(THINGS, fields=("a",)).get("shared").a
-        return ctx.rows(THINGS, fields=("a",)).get("shared").a
+            it.state = _present(ctx.rows(THINGS, fields=("a",)).get("shared")).a
+        return _present(ctx.rows(THINGS, fields=("a",)).get("shared")).a
 
     shared = row_key("s.things", "shared", "a")
     res = invoke(_looping(root), values={shared: 2}, absent=[sealed_key("w", "c1", "each:turns:0")])
@@ -1118,7 +1135,7 @@ def test_each_name_reached_twice_fails() -> None:
             async for _ in ctx.each("turns", [], init=0):
                 pass
 
-    assert invoke(_looping(root)).error.type == "UsageError"
+    assert _error(invoke(_looping(root))).type == "UsageError"
 
 
 def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> None:
@@ -1144,6 +1161,7 @@ def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> N
     d0, d1 = res.scopes_done
     assert d0.input == {"chain": _chain("a"), "prev": None, "seed": _chain()}
     assert d1.input == {"chain": _chain("a", "bb"), "prev": "each:turns:0", "seed": _chain()}
+    assert isinstance(d0.input, dict)
     sealed = {"status": "done", "index": 0, "output": 1, "input": d0.input}
     res = invoke(ep, values={cp: sealed, tail1: ["bb", "ccc"]})
     assert (res.status, res.output) == ("done", 14)
@@ -1154,7 +1172,7 @@ def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> N
     scopes = {r.key: r.scope for r in res.reads}
     assert scopes == {input_key("w", "c1"): None, cp: "each:turns:1", tail1: None}
     res = invoke(ep, values={cp: {**sealed, "input": {**d0.input, "seed": "other"}}, tail1: []})
-    assert res.status == "failed" and res.error.type == "StepInputChangedError"
+    assert res.status == "failed" and _error(res).type == "StepInputChangedError"
 
 
 def test_each_over_events_falls_back_to_every_event_when_an_iteration_was_voided() -> None:
@@ -1188,7 +1206,7 @@ def _paging(stop_at: int) -> Endpoint:
     async def root(ctx: Ctx, inp: Any) -> Any:
         pages = ctx.loop("pages", init=0)
         async for it in pages:
-            it.state += ctx.rows(THINGS, fields=("a",)).get(f"p{it.index}").a
+            it.state += _present(ctx.rows(THINGS, fields=("a",)).get(f"p{it.index}")).a
             if it.index == stop_at:
                 it.stop()
         return pages.state
@@ -1247,7 +1265,7 @@ def test_loop_with_changed_input_raises() -> None:
         "input": {"seed": "other", "prev": None},
     }
     res = invoke(_paging(2), values={cp: sealed, **_page_rows(3)})
-    assert res.status == "failed" and res.error.type == "StepInputChangedError"
+    assert res.status == "failed" and _error(res).type == "StepInputChangedError"
 
 
 def test_a_voided_loop_runs_afresh_under_its_next_generation() -> None:
@@ -1273,9 +1291,9 @@ def test_each_iteration_rejects_stop_and_loop_names_are_unique() -> None:
                 it.stop()
 
     k0 = sealed_key("w", "c1", "each:turns:0")
-    assert invoke(_looping(stops), absent=[k0]).error.type == "UsageError"
+    assert _error(invoke(_looping(stops), absent=[k0])).type == "UsageError"
     res = invoke(_looping(twice), absent=[checkpoint_key("w", "c1", "loop:pages")])
-    assert res.error.type == "UsageError"
+    assert _error(res).type == "UsageError"
 
 
 # --- end, until, signal and timeouts -----------------------------------------
@@ -1343,7 +1361,7 @@ def test_signal_returns_the_first_payload_or_times_out() -> None:
     pending = invoke(ep, absent=[race])
     assert pending.status == "pending" and pending.reads[-1].ref == events_key("w", "c1", "go")
     assert invoke(ep, values={race: ["a", "b"]}).output == "a"
-    assert invoke(ep, values={race: {"timed_out": True}}).error.type == "SignalTimeoutError"
+    assert _error(invoke(ep, values={race: {"timed_out": True}})).type == "SignalTimeoutError"
 
     async def untimed(ctx: Ctx, inp: Any) -> Any:
         return await ctx.signal("go")
@@ -1365,7 +1383,7 @@ def test_observe_timeout_races_its_answer() -> None:
     assert pending.status == "pending" and [c.fingerprint for c in pending.calls] == [fp]
     assert pending.reads[-1].ref == result_key(fp)
     assert invoke(ep, values={race: {"result": 3, "error": None}}).output == 3
-    assert invoke(ep, values={race: {"timed_out": True}}).error.type == "ObservableTimeoutError"
+    assert _error(invoke(ep, values={race: {"timed_out": True}})).type == "ObservableTimeoutError"
 
 
 def test_iteration_waiting_outside_the_loop_records_what_it_read() -> None:
@@ -1404,9 +1422,9 @@ def test_each_and_end_inside_a_step_fail() -> None:
         return await ctx.step(loops if inp["x"] == 1 else keeps, 1)
 
     ep = Endpoint([wf], code_version=CODE)
-    assert invoke(ep, absent=[sealed_key("w", "c1", step_scope(loops, (1,)))]).error.type == "UsageError"
+    assert _error(invoke(ep, absent=[sealed_key("w", "c1", step_scope(loops, (1,)))])).type == "UsageError"
     res = invoke(ep, values={input_key("w", "c1"): {"x": 2}}, absent=[sealed_key("w", "c1", step_scope(keeps, (1,)))])
-    assert res.error.type == "UsageError"
+    assert _error(res).type == "UsageError"
 
 
 # --- undo --------------------------------------------------------------------------
@@ -1417,7 +1435,8 @@ async def cancel(args: Args, idempotency_key: str) -> None: ...
 
 
 @action("act.book", key=("id",), undo=cancel, undo_args=lambda a, ref: Args(id=a.id, n=ref["n"]))
-async def book(args: Args, idempotency_key: str) -> dict: ...
+async def book(args: Args, idempotency_key: str) -> dict:
+    raise NotImplementedError
 
 
 def test_undo_declares_one_undo_at_a_time_newest_first() -> None:
@@ -1440,7 +1459,7 @@ def test_undo_declares_one_undo_at_a_time_newest_first() -> None:
     assert first.status == "pending"
     assert [(e.args, e.compensates, e.effect_id) for e in first.effects] == [(args, "a" * 32, eid)]
     failed = invoke(ep, values={k: entries, outcome_key(eid): outcome("failed", error="no")})
-    assert failed.error.type == "EffectFailedError"
+    assert _error(failed).type == "EffectFailedError"
 
 
 def test_undo_must_be_served() -> None:
@@ -1492,7 +1511,7 @@ def test_changes_lint() -> None:
     res = invoke(ep, values={input_key("w", "c1"): {"in_step": False, "order": "o1"}, paid: 0})
     assert (
         res.status == "failed"
-        and res.error.message == "reads refunded_cents that act.refund changes: decide inside a step"
+        and _error(res).message == "reads refunded_cents that act.refund changes: decide inside a step"
     )
     other = invoke(
         ep,
@@ -1606,7 +1625,7 @@ def test_all_learns_unknown_keys_before_waiting_or_reporting_errors() -> None:
 
     values.update({waiting: {"result": "ready"}, unknown: {"result": "ready"}})
     res = invoke(ep, values=values)
-    assert res.status == "failed" and res.error.type == "ObservableError"
+    assert res.status == "failed" and _error(res).type == "ObservableError"
     assert res.calls == []
 
 

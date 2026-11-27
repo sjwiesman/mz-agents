@@ -40,6 +40,7 @@ from comparisons.common.services import Invoice, InvoicePage, Remedy, Ticket
 from comparisons.mz_agents import s1_refund as s1, s6_statement as s6
 from mz_agents.runtime.deploy import deploy, engine_views
 from mz_agents.runtime.schema import EngineSchema
+from mz_agents.runtime.sqltext import ident
 from mz_agents.testing import Simulation
 
 INVOICES_PER_PAGE = 20
@@ -96,7 +97,7 @@ def engine_tables(sim: Simulation) -> list[str]:
 
 def copy_bytes(sim: Simulation, table: str) -> int:
     buf = io.BytesIO()
-    with sim._lock, sim.conn.cursor().copy(f"COPY (SELECT * FROM agents.{table}) TO STDOUT") as copy:
+    with sim._lock, sim.conn.cursor().copy(f"COPY (SELECT * FROM agents.{ident(table)}) TO STDOUT") as copy:
         for chunk in copy:
             buf.write(chunk)
     return buf.tell()

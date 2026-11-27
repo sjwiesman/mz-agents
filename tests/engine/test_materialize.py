@@ -5,16 +5,25 @@ docs/sql-deltas.md explains what each one means for the engine.
 
 from __future__ import annotations
 
+from typing import Any
+
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
 from mz_agents.runtime.db import READ_AT_SQL
+from mz_agents.runtime.sqltext import trusted
 from tests.engine.conftest import hexid
 from tests.engine.harness import Engine, payment, refunded_key, set_payment
 
 RUN = "INSERT INTO runs (run_id, workflow, case_id, version, status) VALUES (%s, 'w', 'c', 1, 'done')"
 INTENT = "INSERT INTO intents (run_id, kind, key) VALUES (%s, 'read', 'row:t/1/f')"
+
+
+def _scalar(cur: psycopg.Cursor) -> Any:
+    row = cur.fetchone()
+    assert row is not None
+    return row[0]
 
 
 def test_multi_table_write_transaction_is_atomic(engine: Engine, ns: str) -> None:
@@ -49,11 +58,11 @@ def test_read_transaction_pins_read_at_across_rounds(engine: Engine, ns: str) ->
     order = f"{ns}-o"
     payment(engine, order)
     with engine.connect(autocommit=False) as rt:
-        read_at = rt.execute(READ_AT_SQL).fetchone()[0]
-        round1 = rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)]).fetchone()[0]
+        read_at = _scalar(rt.execute(READ_AT_SQL))
+        round1 = _scalar(rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)]))
         set_payment(engine, order, "refunded_cents", 500)
-        round2 = rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)]).fetchone()[0]
-        assert rt.execute(READ_AT_SQL).fetchone()[0] == read_at
+        round2 = _scalar(rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)]))
+        assert _scalar(rt.execute(READ_AT_SQL)) == read_at
         rt.rollback()
     assert (round1, round2) == (0, 0)
     assert engine.current(refunded_key(order)) == 500
@@ -67,11 +76,13 @@ def test_held_read_transaction_does_not_block_writes_or_subscribe(engine: Engine
         rt.execute(READ_AT_SQL).fetchone()
         set_payment(engine, order, "refunded_cents", 700)
         with engine.connect() as c, c.cursor() as cur:
-            for _, _, val in cur.stream(f"SUBSCRIBE (SELECT val FROM world_rows WHERE key = '{refunded_key(order)}')"):
+            for _, _, val in cur.stream(
+                trusted(f"SUBSCRIBE (SELECT val FROM world_rows WHERE key = '{refunded_key(order)}')")
+            ):
                 if val == 700:
                     break
         # Still inside the held transaction: the write and the SUBSCRIBE completed while it was open.
-        assert rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)]).fetchone()[0] == 0
+        assert _scalar(rt.execute("SELECT val FROM world_rows WHERE key = %s", [refunded_key(order)])) == 0
         rt.rollback()
 
 

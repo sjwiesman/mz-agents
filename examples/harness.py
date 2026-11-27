@@ -14,10 +14,10 @@ import argparse
 import asyncio
 import os
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, LiteralString
 
 import httpx
 import psycopg
@@ -27,7 +27,7 @@ from mz_agents.runtime.deploy import deploy
 from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.runtime.runtime import Runtime, RuntimeConfig
 from mz_agents.runtime.schema import EngineSchema
-from mz_agents.runtime.sqltext import statements
+from mz_agents.runtime.sqltext import ident, statements
 from mz_agents.sdk import Endpoint
 from mz_agents.sdk.timescale import scaled
 
@@ -64,10 +64,10 @@ class Demo:
         if not self.quiet:
             print(text, flush=True)
 
-    def sql(self, stmt: str, params: Sequence[Any] | None = None) -> None:
+    def sql(self, stmt: LiteralString, params: Sequence[Any] | None = None) -> None:
         self.conn.execute(stmt, params)
 
-    def query(self, stmt: str, params: Sequence[Any] | None = None) -> list[tuple]:
+    def query(self, stmt: LiteralString, params: Sequence[Any] | None = None) -> list[tuple]:
         return self.conn.execute(stmt, params).fetchall()
 
     def current(self, key: str) -> Any:
@@ -96,7 +96,7 @@ async def running_demo(
     keep: bool = False,
     quiet: bool = False,
     time_scale: float = 1.0,
-) -> AsyncIterator[Demo]:
+) -> AsyncGenerator[Demo]:
     """Runs a demo in the database `demo_<name>`, dropped and recreated first:
     runs `setup_sql`, deploys the engine from the endpoints' manifests, and
     drives them with an in-process runtime.
@@ -112,8 +112,8 @@ async def running_demo(
     endpoints = [endpoint] if isinstance(endpoint, Endpoint) else list(endpoint)
     db = f"demo_{name}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
-        admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
-        admin.execute(f"CREATE DATABASE {db}")
+        admin.execute(f"DROP DATABASE IF EXISTS {ident(db)} CASCADE")
+        admin.execute(f"CREATE DATABASE {ident(db)}")
     url = _url_for(db)
     conn = psycopg.connect(url, autocommit=True)
     try:
@@ -159,12 +159,12 @@ async def running_demo(
         conn.close()
         if not keep:
             with psycopg.connect(MZ_URL, autocommit=True) as admin:
-                admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+                admin.execute(f"DROP DATABASE IF EXISTS {ident(db)} CASCADE")
         elif not quiet:
             print(f"\nkept database {db}; inspect it with: psql {url}")
 
 
-def main(run: Callable[..., Awaitable[None]]) -> None:
+def main(run: Callable[..., Coroutine[Any, Any, None]]) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--keep", action="store_true", help="keep the scratch database afterwards")
     args = parser.parse_args()

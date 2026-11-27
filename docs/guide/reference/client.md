@@ -264,7 +264,7 @@ class CaseDescription:
     children: list[CaseDescription] = []
     finished_children: int = 0
 
-CaseStatus = Literal["absent", "new", "waiting", "live", "sealing", "done", "ended", "failed", "stopped"]
+CaseStatus = Literal["absent", "new", "waiting", "live", "open", "sealing", "done", "ended", "failed", "stopped"]
 ```
 
 Where a case stands and what it waits for. `str()` renders it as `mz-agents why` prints it.
@@ -275,6 +275,7 @@ Where a case stands and what it waits for. `str()` renders it as `mz-agents why`
 | `"new"` | The case exists and has not run yet |
 | `"waiting"` | Its newest run waits, on `waiting_on` |
 | `"live"` | Its newest run returned without ending the case. `output` is its current outcome, and it re-runs when something it read changes |
+| `"open"` | A step or iteration, listed under `children`, that its case's newest run is inside and that has not ended |
 | `"sealing"` | Its newest run returned `ctx.end(value)`, and the runtime is about to seal it |
 | `"done"` | It ended with `ctx.end`. `output` is its result |
 | `"ended"` | Its row left the cases view. `undos` shows its maintained effects being undone |

@@ -19,6 +19,7 @@ import pytest
 
 from mz_agents.cli import main
 from mz_agents.client import CaseResult, Client
+from mz_agents.runtime.sqltext import trusted
 from mz_agents.sdk import Ctx, Endpoint, Workflow
 from mz_agents.testing import _url_for
 from tests.conftest import MZ_URL
@@ -37,7 +38,7 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
     manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
-        admin.execute(f"CREATE DATABASE {db}")
+        admin.execute(trusted(f"CREATE DATABASE {db}"))
     url = _url_for(MZ_URL, db)
     try:
         main(["deploy", "--url", url, str(manifest)])
@@ -51,7 +52,7 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
         main(["maintain", "--url", url, str(manifest)])
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+            admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
 
 
 def test_stop_writes_a_stop(tmp_path: Path) -> None:
@@ -65,7 +66,7 @@ def test_stop_writes_a_stop(tmp_path: Path) -> None:
     manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
-        admin.execute(f"CREATE DATABASE {db}")
+        admin.execute(trusted(f"CREATE DATABASE {db}"))
     url = _url_for(MZ_URL, db)
     try:
         main(["deploy", "--url", url, str(manifest)])
@@ -83,7 +84,7 @@ def test_stop_writes_a_stop(tmp_path: Path) -> None:
             assert conn.execute("SELECT * FROM agents.due").fetchall() == []
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+            admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
 
 
 def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, capsys) -> None:
@@ -97,7 +98,7 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
     manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
-        admin.execute(f"CREATE DATABASE {db}")
+        admin.execute(trusted(f"CREATE DATABASE {db}"))
     url = _url_for(MZ_URL, db)
     try:
         main(["deploy", "--url", url, str(manifest)])
@@ -116,14 +117,14 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
             ]
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+            admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
 
 
 def test_dev_starts() -> None:
     """`mz-agents dev` deploys, serves the endpoint, runs the runtime and prints the endpoint URL."""
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
-        admin.execute(f"CREATE DATABASE {db}")
+        admin.execute(trusted(f"CREATE DATABASE {db}"))
     url = _url_for(MZ_URL, db)
     proc = subprocess.Popen(
         [sys.executable, "-m", "mz_agents.cli", "dev", "tests.engine.dev_app:ENDPOINT", "--url", url],
@@ -134,7 +135,9 @@ def test_dev_starts() -> None:
         env={**os.environ, "PYTHONUNBUFFERED": "1"},
     )
     lines: queue.Queue[str] = queue.Queue()
-    threading.Thread(target=lambda: [lines.put(line) for line in proc.stdout], daemon=True).start()
+    stdout = proc.stdout
+    assert stdout is not None
+    threading.Thread(target=lambda: [lines.put(line) for line in stdout], daemon=True).start()
     try:
         deadline, seen = time.monotonic() + 60, []
         endpoint = None
@@ -159,7 +162,7 @@ def test_dev_starts() -> None:
             proc.kill()
             proc.wait()
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+            admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
 
 
 def test_dev_names_the_docker_command_when_materialize_is_unreachable() -> None:

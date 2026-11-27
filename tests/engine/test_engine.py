@@ -5,6 +5,8 @@ SQL and the protocol agree on every key.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from mz_agents.client import Client
@@ -43,7 +45,7 @@ from tests.engine.harness import (
 
 
 def run_done(
-    e: Engine, case: str, run: str, body: str = "broken", output: object = None, version: int = 1, **kw: object
+    e: Engine, case: str, run: str, body: str = "broken", output: object = None, version: int = 1, **kw: Any
 ) -> None:
     e.record_run(
         run, case, version=version, status="done", reads={row_key(TICKETS, case, "body"): body}, output=output, **kw

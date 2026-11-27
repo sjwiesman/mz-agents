@@ -620,8 +620,10 @@ class _Memory:
     def step_run(self, case: tuple[str, str]) -> StepRun:
         res = self.ran[case]
         err = res.error
+        status = res.status
+        assert status != "needs"  # invoke_rounds fetches every key a round needs before it returns.
         return StepRun(
-            status=res.status,
+            status=status,
             output=res.output,  # type: ignore[arg-type]
             error=None if err is None else f"{err.type}: {err.message}",
             effects=self.effects(case),

@@ -314,6 +314,11 @@ class Action(Generic[A, R]):
     type and `R` what the body returns. Calling the action runs its body
     directly, for tests."""
 
+    # Copied from the decorated function by functools.update_wrapper.
+    __name__: str
+    __qualname__: str
+    __wrapped__: Callable[..., Any]
+
     def __init__(
         self,
         fn: Callable[[A, str], Any],
@@ -568,6 +573,11 @@ class Observable(Generic[P, R]):
     body runs in the endpoint only when the case has no recorded answer for the
     call. Calling the observable runs its body directly, for tests."""
 
+    # Copied from the decorated function by functools.update_wrapper.
+    __name__: str
+    __qualname__: str
+    __wrapped__: Callable[..., Any]
+
     def __init__(
         self, fn: Callable[P, Any], name: str, *, version: str, retry: Retry, description: str | None = None
     ) -> None:
@@ -652,6 +662,11 @@ class StepFn(Generic[R]):
     A step of a workflow, as `@wf.step` returns it. The body runs it with
     `await ctx.step(fn, *args)`, inline as a sealed scope of the case.
     Calling it runs it directly, for tests: `await choose(ctx, ticket)`."""
+
+    # Copied from the decorated function by functools.update_wrapper.
+    __name__: str
+    __qualname__: str
+    __wrapped__: Callable[..., Any]
 
     def __init__(self, workflow: Workflow, fn: Callable[..., Any]) -> None:
         functools.update_wrapper(self, fn)

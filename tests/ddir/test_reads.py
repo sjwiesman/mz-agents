@@ -4,6 +4,7 @@ writes and trims, and once released the server may discard it."""
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -75,10 +76,10 @@ def test_a_pin_taken_while_a_trimming_tick_is_in_flight_stays_readable(monkeypat
             send = e.conn.command
             pins: list[int] = []
 
-            async def command(line: str, *args: object, **kwargs: object) -> object:
+            async def command(line: str, *args: Any, **kwargs: Any) -> object:
                 if line == "open" and not pins:
                     pins.append(e.pin())  # The tick's request is built; the frontier has not moved yet.
-                return await send(line, *args, **kwargs)  # type: ignore[arg-type]
+                return await send(line, *args, **kwargs)
 
             monkeypatch.setattr(e.conn, "command", command)
             await e.write([("world", (KEY,), (1,), -1), ("world", (KEY,), (2,), 1)])

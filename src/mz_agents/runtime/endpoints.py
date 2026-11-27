@@ -236,6 +236,13 @@ class EndpointClient:
         self.manifest = Manifest.model_validate(await self._send("GET", "/manifest"))
         return self.manifest
 
+    @property
+    def loaded(self) -> Manifest:
+        """The manifest `load_manifest` fetched. Raises RuntimeError before it has."""
+        if self.manifest is None:
+            raise RuntimeError(f"endpoint {self.url}: load_manifest has not run")
+        return self.manifest
+
     async def _batch(self, path: str, reqs: list[BaseModel]) -> list | None:
         """Sends one batch and returns its result items, in order, or None when the endpoint answered 413."""
         body = {
@@ -297,9 +304,9 @@ class Registry:
         candidates = self.serving(workflow)
         if assigned_version is not None:
             for c in candidates:
-                if c.manifest.code_version == assigned_version:
+                if c.loaded.code_version == assigned_version:
                     return c
-        if candidates and self._serves_effects(candidates[0].manifest.workflow(workflow)):
+        if candidates and self._serves_effects(candidates[0].loaded.workflow(workflow)):
             return candidates[0]
         if assigned_version is not None:
             raise LookupError(f"no endpoint serves {workflow} at version {assigned_version}")
@@ -308,8 +315,8 @@ class Registry:
         return candidates[0]
 
     @staticmethod
-    def _serves_effects(wf: WorkflowDecl) -> bool:
-        return wf.check is not None or wf.undo is not None
+    def _serves_effects(wf: WorkflowDecl | None) -> bool:
+        return wf is not None and (wf.check is not None or wf.undo is not None)
 
     def single_versions(self) -> dict[str, str]:
         """Each workflow a user declared (not a check or undo workflow) that exactly one endpoint

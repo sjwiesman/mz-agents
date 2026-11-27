@@ -25,6 +25,7 @@ import httpx
 
 from mz_agents.client import (
     ApprovalRequest,
+    CaseDescription,
     CaseHandle,
     CaseResult,
     Response,
@@ -33,7 +34,7 @@ from mz_agents.client import (
     fingerprint_of,
     name_of,
 )
-from mz_agents.ddir.engine import CASE_SCOPE
+from mz_agents.ddir.engine import CASE_SCOPE, Engine
 from mz_agents.ddir.runtime import DdirConfig, DdirRuntime
 from mz_agents.ddir.server import DdirServer
 from mz_agents.protocol.keys import row_id_text, stay_case_id
@@ -96,7 +97,7 @@ class DdirSimulation:
         for t in observables:
             self._observables.setdefault(t.name, ObservableScript(t))
         for a in actions:
-            self._actions.setdefault(a.name, ActionScript(self, a))  # type: ignore[arg-type]
+            self._actions.setdefault(a.name, ActionScript(a))
         with scaled(self._factor):
             self.endpoint = Endpoint(
                 list(workflows),
@@ -123,7 +124,7 @@ class DdirSimulation:
         # One limit for every queue, when given, in place of their defaults.
         queues = ("invoke", "call", "effect")
         self._limits = {} if concurrency is None else {f"{q}_concurrency": concurrency for q in queues}
-        self._batch = {"invoke_batch": invoke_batch, "observe_batch": observe_batch}
+        self._invoke_batch, self._observe_batch = invoke_batch, observe_batch
         self._dir = tempfile.TemporaryDirectory(prefix="mz-agents-ddir-")
         self.wal = Path(self._dir.name) / "wal.jsonl"
         self._loop = asyncio.new_event_loop()
@@ -136,7 +137,14 @@ class DdirSimulation:
         self.server = DdirServer()
         self.runtime = DdirRuntime(
             DdirConfig(
-                endpoints=[EndpointClient("http://sim", transport=self._transport, **self._batch)],
+                endpoints=[
+                    EndpointClient(
+                        "http://sim",
+                        transport=self._transport,
+                        invoke_batch=self._invoke_batch,
+                        observe_batch=self._observe_batch,
+                    )
+                ],
                 server=self.server,
                 epoch_ms=self._epoch_ms,
                 error_retry=timedelta(minutes=5) / self.time_scale,
@@ -221,11 +229,11 @@ class DdirSimulation:
     def start(self, workflow: Workflow | str, case_id: str, input: Any = None) -> CaseHandle:
         check_case_id(case_id)
         self._write_with(lambda s: s.record_start(name_of(workflow), case_id, to_json(input)))
-        return CaseHandle(name_of(workflow), case_id, self)  # type: ignore[arg-type]
+        return CaseHandle(name_of(workflow), case_id, self)
 
     def case(self, workflow: Workflow | str, case_id: str) -> CaseHandle:
         check_case_id(case_id)
-        return CaseHandle(name_of(workflow), case_id, self)  # type: ignore[arg-type]
+        return CaseHandle(name_of(workflow), case_id, self)
 
     def _case_id(self, workflow: Workflow | str, key: str) -> str:
         """The case of `key`: for a workflow with a case relation, its row's newest stay, else `key`."""
@@ -237,6 +245,17 @@ class DdirSimulation:
         check_case_id(key)
         case_id = self._case_id(workflow, key)
         self._write_with(lambda s: s.record_stop(name_of(workflow), case_id))
+
+    def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
+        """Not supported on ddir: `CaseHandle.describe` needs the Materialize engine's views. Raises
+        NotImplementedError."""
+        raise NotImplementedError("DdirSimulation does not describe cases; use a Simulation")
+
+    @property
+    def _engine(self) -> Engine:
+        engine = self.runtime.engine
+        assert engine is not None  # The Simulation starts its runtime before it is used.
+        return engine
 
     def stays(self, workflow: Workflow | str, key: str) -> list[str]:
         """The case IDs of every stay of the row `key`, oldest first (as Client.stays)."""
@@ -307,10 +326,10 @@ class DdirSimulation:
                     declared.setdefault(e["effect_id"], e["args"])
 
         async def wanted() -> set[int]:
-            return {k[0] for k, _ in await self.runtime.engine.peek("versions")}
+            return {k[0] for k, _ in await self._engine.peek("versions")}
 
         live = self._call(wanted())
-        names = self.runtime.engine.names
+        names = self._engine.names
         out = []
         for eff, args in sorted(declared.items()):
             rows = store.outbox.get(eff)
@@ -345,10 +364,10 @@ class DdirSimulation:
         """Lets `by` pass, scaled by `time_scale`, until the engine's logical time has passed it too, then
         settles."""
         target = (time.time() + by.total_seconds() / self.time_scale) * 1000
-        while self.runtime.engine.now() < target:
+        while self._engine.now() < target:
             self._raise_if_dead()
             time.sleep(max(0.0, min(0.02, (target - time.time() * 1000) / 1000)))
-            self._call(self.runtime.engine.sync())
+            self._call(self._engine.sync())
         self.settle()
 
     # Results.
@@ -365,7 +384,7 @@ class DdirSimulation:
 
     def _mirror(self, name: str) -> list[tuple]:
         async def snap() -> list[tuple]:
-            return self.runtime.engine.mirrors[name].snapshot()
+            return self._engine.mirrors[name].snapshot()
 
         return self._call(snap())
 

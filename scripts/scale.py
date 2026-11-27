@@ -54,7 +54,8 @@ orders = view("scale.orders", key="id", row=Order)
 
 
 @observable("scale.price")
-async def price(total: int) -> int: ...
+async def price(total: int) -> int:
+    raise NotImplementedError
 
 
 @action("scale.notify", key=("id",))
@@ -68,7 +69,7 @@ parked = Workflow("scale_parked")
 async def park(ctx: Ctx, inp: dict) -> str:
     order = ctx.rows(orders)[ctx.key]
     cents = await ctx.observe(price, order.total)
-    await ctx.act(notify, Note(id=ctx.key))
+    await ctx.commit(notify, Note(id=ctx.key))
     reply = await ctx.signal("go")
     return f"{cents} {reply}"
 
@@ -147,6 +148,7 @@ class Ddir:
 
     def idle_ticks(self) -> float:
         engine = self.sim.runtime.engine
+        assert engine is not None, "the runtime has started"
         before = engine.ticks
         time.sleep(2)
         return (engine.ticks - before) / 2

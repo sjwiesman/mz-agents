@@ -42,7 +42,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal, LiteralString, overload
 
 import httpx
 import psycopg
@@ -190,8 +190,8 @@ class ActionScript:
         sim.action(refund).runs(flaky)  # any body, for per-call behavior
     """
 
-    def __init__(self, sim: Simulation, action: Action) -> None:
-        self.sim, self.action = sim, action
+    def __init__(self, action: Action) -> None:
+        self.action = action
         self._body: Callable[[Any, str], Any] = _succeed(None)
         self.log: list[tuple[Any, str, bool]] = []
 
@@ -370,8 +370,8 @@ class Simulation:
         self._retention = retention
         self._max_rounds = max_rounds
         self._eager_calls = eager_calls
-        self._concurrency = {"invoke_concurrency": invoke_concurrency, "call_concurrency": call_concurrency}
-        self._batch = {"invoke_batch": invoke_batch, "observe_batch": observe_batch}
+        self._invoke_concurrency, self._call_concurrency = invoke_concurrency, call_concurrency
+        self._invoke_batch, self._observe_batch = invoke_batch, observe_batch
         self._runtime_count = runtimes
         self._lock = threading.Lock()
         self._observables: dict[str, ObservableScript] = {}
@@ -385,7 +385,7 @@ class Simulation:
         base = url or os.environ.get("MZ_URL", DEFAULT_URL)
         self.db = f"sim_{uuid.uuid4().hex[:10]}"
         with psycopg.connect(base, autocommit=True) as admin:
-            admin.execute(f"CREATE DATABASE {self.db}")
+            admin.execute(f"CREATE DATABASE {ident(self.db)}")
         self._base = base
         self.url = _url_for(base, self.db)
         self.conn = psycopg.connect(self.url, autocommit=True)
@@ -411,11 +411,17 @@ class Simulation:
                     retention=self._retention,
                     max_rounds=self._max_rounds,
                     eager_calls=self._eager_calls,
-                    **self._concurrency,
+                    invoke_concurrency=self._invoke_concurrency,
+                    call_concurrency=self._call_concurrency,
                     sweep=timedelta(minutes=1) / self.time_scale,
                     error_retry=timedelta(minutes=5) / self.time_scale,
                     endpoints=[
-                        EndpointClient(f"http://{host}", transport=self._transport, **self._batch)
+                        EndpointClient(
+                            f"http://{host}",
+                            transport=self._transport,
+                            invoke_batch=self._invoke_batch,
+                            observe_batch=self._observe_batch,
+                        )
                         for host in self._endpoints
                     ],
                 )
@@ -445,7 +451,7 @@ class Simulation:
         for t in observables:
             self._observables.setdefault(t.name, ObservableScript(t))
         for a in actions:
-            self._actions.setdefault(a.name, ActionScript(self, a))
+            self._actions.setdefault(a.name, ActionScript(a))
         observable_copies = [t.with_body(self._observables[t.name]._run) for t in observables]
         action_copies = [a.with_body(self._actions[a.name]._run) for a in actions]
         with scaled(self._factor):
@@ -530,6 +536,39 @@ class Simulation:
             self._client = Client(self.url)
         return self._client
 
+    @overload
+    def rollout(
+        self,
+        workflow: Workflow | str,
+        to: str,
+        *,
+        plan: bool = False,
+        canary_percent: int = 0,
+        drain: bool = False,
+        force: Literal[False] = False,
+    ) -> RolloutPlan: ...
+    @overload
+    def rollout(
+        self,
+        workflow: Workflow | str,
+        to: str,
+        *,
+        plan: bool = False,
+        canary_percent: int = 0,
+        drain: bool = False,
+        force: Literal[True],
+    ) -> None: ...
+    @overload
+    def rollout(
+        self,
+        workflow: Workflow | str,
+        to: str,
+        *,
+        plan: bool = False,
+        canary_percent: int = 0,
+        drain: bool = False,
+        force: bool,
+    ) -> RolloutPlan | None: ...
     def rollout(
         self,
         workflow: Workflow | str,
@@ -556,7 +595,12 @@ class Simulation:
 
         async def run() -> RolloutPlan | None:
             with scaled(self._factor):
-                endpoint = EndpointClient(f"http://{hosts[0]}", transport=self._transport, **self._batch)
+                endpoint = EndpointClient(
+                    f"http://{hosts[0]}",
+                    transport=self._transport,
+                    invoke_batch=self._invoke_batch,
+                    observe_batch=self._observe_batch,
+                )
                 conn = await Database(self.url, "agents").connect()
                 try:
                     if plan:
@@ -630,15 +674,15 @@ class Simulation:
             if "." in v.relation:
                 self.conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(v.relation.split('.')[0])}")
             cols = [c for c in v.columns if c != v.key]
-            defs = [f"{ident(v.key)} text"] + [f"{ident(c)} jsonb" for c in cols]
+            defs: list[LiteralString] = [f"{ident(v.key)} text", *(f"{ident(c)} jsonb" for c in cols)]
             self.conn.execute(f"CREATE TABLE {relation(v.relation)} ({', '.join(defs)})")
             self._views[v.relation] = v
 
-    def _sql(self, stmt: str, params: Sequence[Any] | None = None) -> None:
+    def _sql(self, stmt: LiteralString, params: Sequence[Any] | None = None) -> None:
         with self._lock:
             self.conn.execute(stmt, params)
 
-    def _query(self, stmt: str, params: Sequence[Any] | None = None) -> list[tuple]:
+    def _query(self, stmt: LiteralString, params: Sequence[Any] | None = None) -> list[tuple]:
         with self._lock:
             return self.conn.execute(stmt, params).fetchall()
 
@@ -908,7 +952,7 @@ class Simulation:
             self._client.close()
         self.conn.close()
         with psycopg.connect(self._base, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {self.db} CASCADE")
+            admin.execute(f"DROP DATABASE IF EXISTS {ident(self.db)} CASCADE")
 
     def __enter__(self) -> Simulation:
         return self

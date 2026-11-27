@@ -189,7 +189,8 @@ def planner_moves(turn: Turn) -> list[tuple[str, Any]] | str:
 LLM = model("llm.trip_planner", planner_moves, version="planner-stand-in-1", asked=PROMPTS)
 
 SETTLE = timedelta(seconds=1)
-OPTIONS = dict(idempotency=Idempotent(ttl=timedelta(days=1)), retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)))
+IDEMPOTENT = Idempotent(ttl=timedelta(days=1))
+RETRY = Retry(max_attempts=5, backoff=timedelta(seconds=1))
 
 
 def confirm(prefix: str, args: BaseModel, idempotency_key: str) -> str:
@@ -202,7 +203,7 @@ def confirm(prefix: str, args: BaseModel, idempotency_key: str) -> str:
     return ref
 
 
-@action("travel.cancel_flight", key=("confirmation",), **OPTIONS)
+@action("travel.cancel_flight", key=("confirmation",), idempotency=IDEMPOTENT, retry=RETRY)
 async def cancel_flight(args: Cancellation, idempotency_key: str) -> None:
     held = BOOKED.pop(args.confirmation, None)
     LOG.append(f"cancel flight {held['flight_no'] if held else args.confirmation}")
@@ -212,7 +213,8 @@ async def cancel_flight(args: Cancellation, idempotency_key: str) -> None:
     "travel.book_flight",
     key=("trip_id",),
     settle=SETTLE,
-    **OPTIONS,
+    idempotency=IDEMPOTENT,
+    retry=RETRY,
     undo=cancel_flight,
     undo_args=lambda b, confirmation: Cancellation(trip_id=b.trip_id, confirmation=confirmation),
     description="Book a round-trip fare for this trip. Booking another fare cancels the one booked before.",
@@ -222,7 +224,7 @@ async def book_flight(args: FlightBooking, idempotency_key: str) -> str:
     return confirm("FL", args, idempotency_key)
 
 
-@action("travel.cancel_hotel", key=("confirmation",), **OPTIONS)
+@action("travel.cancel_hotel", key=("confirmation",), idempotency=IDEMPOTENT, retry=RETRY)
 async def cancel_hotel(args: Cancellation, idempotency_key: str) -> None:
     held = BOOKED.pop(args.confirmation, None)
     LOG.append(f"cancel hotel {held['hotel_id'] if held else args.confirmation}")
@@ -232,7 +234,8 @@ async def cancel_hotel(args: Cancellation, idempotency_key: str) -> None:
     "travel.book_hotel",
     key=("trip_id",),
     settle=SETTLE,
-    **OPTIONS,
+    idempotency=IDEMPOTENT,
+    retry=RETRY,
     undo=cancel_hotel,
     undo_args=lambda b, confirmation: Cancellation(trip_id=b.trip_id, confirmation=confirmation),
     description="Book a hotel for all of this trip's nights. Booking another hotel cancels the one booked before.",

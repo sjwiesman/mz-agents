@@ -77,7 +77,8 @@ def _object_schema(model: type[BaseModel]) -> dict[str, Any]:
 
 def _args_model(name: str, fields: Mapping[str, tuple[Any, Any]]) -> type[BaseModel]:
     """A pydantic model of the arguments a model supplies. Unknown arguments are refused."""
-    return create_model(name, __config__=ConfigDict(extra="forbid"), **fields)  # type: ignore[call-overload]
+    definitions: dict[str, Any] = dict(fields)
+    return create_model(name, __config__=ConfigDict(extra="forbid"), **definitions)
 
 
 class Entry:
@@ -575,7 +576,7 @@ class Function(Entry):
         except Exception as e:
             raise UsageError(f"{what}: cannot resolve its annotations ({e})") from e
         self.fn = fn
-        self._named(name, fn.__name__, description or inspect.getdoc(fn), what)
+        self._named(name, getattr(fn, "__name__", type(fn).__name__), description or inspect.getdoc(fn), what)
         fields = {
             p.name: (hints.get(p.name, Any), ... if p.default is inspect.Parameter.empty else p.default)
             for p in params[1:]

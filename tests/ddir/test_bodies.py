@@ -50,7 +50,8 @@ class Page(BaseModel):
 
 
 @observable("pages.list")
-async def list_page(cursor: int) -> Page: ...
+async def list_page(cursor: int) -> Page:
+    raise NotImplementedError
 
 
 class Total(BaseModel):
@@ -67,7 +68,8 @@ pager = Workflow("pager")
 
 @pager.run
 async def page_through(ctx: Ctx, inp: dict) -> int:
-    pages = ctx.loop("pages", init={"cursor": 0, "items": 0})
+    init: dict[str, Any] = {"cursor": 0, "items": 0}
+    pages = ctx.loop("pages", init=init)
     async for it in pages:
         page = await ctx.observe(list_page, it.state["cursor"])
         it.state = {"cursor": page.cursor, "items": it.state["items"] + page.items}

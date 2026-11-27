@@ -21,11 +21,26 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Hashable
-from typing import Any
+from typing import Any, LiteralString, Protocol
 
-from mz_agents.runtime.db import Database
+import psycopg
+
+from mz_agents.runtime.db import Database, logical_now
 
 log = logging.getLogger("mz_agents.runtime")
+
+
+class Rows(Protocol):
+    """What a WorkQueue follows: a Watcher, or anything with its `rows`, `listeners`, `frontier`,
+    `changed`, `ready` and `snapshot`."""
+
+    rows: Counter[tuple]
+    listeners: list[Callable[[tuple, bool], None]]
+    frontier: int
+    changed: asyncio.Event
+    ready: asyncio.Event
+
+    def snapshot(self) -> list[tuple]: ...
 
 
 class Watcher:
@@ -37,7 +52,7 @@ class Watcher:
 
     COMPLETE = 2**64 - 1
 
-    def __init__(self, db: Database, name: str, select: str) -> None:
+    def __init__(self, db: Database, name: str, select: LiteralString) -> None:
         self.db = db
         self.name = name
         self.select = select
@@ -98,14 +113,12 @@ class WorkQueue:
     it is still in the view once the watcher has passed the logical time read after its handler finished,
     so a handler must leave its row's view or be safe to repeat.
 
-    The logical time after a handler is read on a connection of `db`'s, or from `now` when given. The
-    watcher is anything with a Watcher's `rows`, `listeners`, `frontier`, `changed`, `ready` and
-    `snapshot`."""
+    The logical time after a handler is read on a connection of `db`'s, or from `now` when given."""
 
     def __init__(
         self,
         name: str,
-        watcher: Watcher,
+        watcher: Rows,
         key: Callable[[tuple], Hashable],
         handler: Callable[[tuple], Awaitable[Any]],
         *,
@@ -118,8 +131,11 @@ class WorkQueue:
         self.watcher = watcher
         self.key = key
         self.handler = handler
+        if now is None and db is None:
+            raise ValueError(f"WorkQueue {name}: pass db= or now=")
         self.db = db
-        self._now = now
+        self._own_clock = now is None
+        self._now: Callable[[], Awaitable[int]] = now if now is not None else self._read_now
         self.backoff = backoff
         self._slots = asyncio.Semaphore(concurrency)
         self._in_flight: set[Hashable] = set()
@@ -128,7 +144,7 @@ class WorkQueue:
         self._failures: dict[Hashable, int] = {}
         self._parked: set[Hashable] = set()
         self._tasks: set[asyncio.Task] = set()
-        self._conn = None
+        self._conn: psycopg.AsyncConnection | None = None
         self._rows: dict[Hashable, tuple] = {}  # The row in the view for each key.
         self._dirty: set[Hashable] = set()  # Keys to look at in the next dispatch.
         self._waiting: dict[Hashable, int] = {}  # Keys in the view whose handler's time the frontier must pass.
@@ -149,8 +165,14 @@ class WorkQueue:
         """Whether a handler is running, or the view holds a row that is not parked."""
         return bool(self._in_flight) or any(k not in self._parked for k in self._rows)
 
+    async def _read_now(self) -> int:
+        """The logical time, read on this queue's own connection."""
+        assert self._conn is not None  # `run` opens it before any handler runs.
+        return await logical_now(self._conn)
+
     async def run(self) -> None:
-        if self._now is None:
+        if self._own_clock:
+            assert self.db is not None
             self._conn = await self.db.connect()
         try:
             await self.watcher.ready.wait()
@@ -223,7 +245,7 @@ class WorkQueue:
             self._retry_at[k] = time.monotonic() + delay
             log.exception("%s: %s failed (attempt %d); retrying in %.1fs", self.name, k, n, delay)
         try:
-            self._settled_until[k] = await (self._now() if self._now else self.db.now(self._conn))
+            self._settled_until[k] = await self._now()
         except asyncio.CancelledError:
             self._in_flight.discard(k)
             raise

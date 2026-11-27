@@ -113,7 +113,7 @@ class Helpdesk:
 def build(desk: Helpdesk) -> MCPServer:
     """The MCP server over `desk`."""
     server = MCPServer("helpdesk", log_level="WARNING")
-    read_only = ToolAnnotations(readOnlyHint=True)
+    read_only = ToolAnnotations(read_only_hint=True)
 
     @server.tool(annotations=read_only)
     def get_customer(customer_id: str) -> Customer:
@@ -129,7 +129,7 @@ def build(desk: Helpdesk) -> MCPServer:
         desk.calls.append(("get_sla", {"tier": tier}))
         return desk.slas[tier]
 
-    @server.tool(annotations=ToolAnnotations(idempotentHint=True))
+    @server.tool(annotations=ToolAnnotations(idempotent_hint=True))
     def create_ticket(
         external_ref: str, customer_id: str, subject: str, priority: Priority, idempotency_key: str
     ) -> Opened:
@@ -149,7 +149,7 @@ def build(desk: Helpdesk) -> MCPServer:
             desk._fail_after_write("create_ticket")
         return Opened(ticket_id=desk.by_key[idempotency_key])
 
-    @server.tool(annotations=ToolAnnotations(idempotentHint=True))
+    @server.tool(annotations=ToolAnnotations(idempotent_hint=True))
     def update_ticket(external_ref: str, subject: str, priority: Priority) -> Ticket:
         """Sets the subject and priority of the open ticket about `external_ref`."""
         desk.calls.append(("update_ticket", {"external_ref": external_ref, "priority": priority}))
@@ -160,7 +160,7 @@ def build(desk: Helpdesk) -> MCPServer:
         t.history.append(f"priority {priority}")
         return t
 
-    @server.tool(annotations=ToolAnnotations(idempotentHint=True, destructiveHint=True))
+    @server.tool(annotations=ToolAnnotations(idempotent_hint=True, destructive_hint=True))
     def close_ticket(ticket_id: str, reason: str) -> Ticket:
         """Closes a ticket. Closing a closed ticket changes nothing."""
         desk.calls.append(("close_ticket", {"ticket_id": ticket_id}))
@@ -170,7 +170,7 @@ def build(desk: Helpdesk) -> MCPServer:
             t.history.append(f"closed: {reason}")
         return t
 
-    @server.tool(annotations=ToolAnnotations(idempotentHint=False))
+    @server.tool(annotations=ToolAnnotations(idempotent_hint=False))
     def send_message(customer_id: str, subject: str, body: str) -> Sent:
         """Emails a customer. Every call sends a message."""
         desk.calls.append(("send_message", {"customer_id": customer_id, "subject": subject}))

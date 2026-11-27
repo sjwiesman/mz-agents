@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import random
 import struct
+from collections.abc import Iterable
+from typing import Any
 
 import pytest
 
@@ -15,7 +17,7 @@ from mz_agents.ddir.engine import program
 from mz_agents.ddir.server import Connection, DdirServer, server_binary
 
 
-def _value(shape: frames.Shape, rnd: random.Random) -> object:
+def _value(shape: frames.Shape, rnd: random.Random) -> Any:
     if shape == frames.INT:
         return rnd.choice([0, 1, 200, -5, 2**61 + 7, rnd.randrange(-(2**62), 2**62)])
     if shape == frames.UNIT:
@@ -25,10 +27,10 @@ def _value(shape: frames.Shape, rnd: random.Random) -> object:
     return [_value(shape[1], rnd) for _ in range(rnd.randrange(4))]
 
 
-def _flat(value: object) -> tuple:
+def _flat(value: int | Iterable[Any]) -> tuple:
     if isinstance(value, int):
         return (value,)
-    return tuple(x for v in value for x in _flat(v))  # type: ignore[union-attr]
+    return tuple(x for v in value for x in _flat(v))
 
 
 def test_every_engine_input_shape_round_trips() -> None:

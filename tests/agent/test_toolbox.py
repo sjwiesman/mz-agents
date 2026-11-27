@@ -688,7 +688,7 @@ def test_model_versions_and_error_answers() -> None:
     def ask(request: dict) -> dict:
         return {"content": [{"type": "text", "text": "cut"}], "stop_reason": request["instructions"]}
 
-    ask.digest = "abc123"  # type: ignore[attr-defined]
+    ask.__dict__["digest"] = "abc123"
     llm = model("llm.x", ask, version="2")
     assert llm.version == "2+abc123" and llm.retry.max_attempts == 3
     import asyncio

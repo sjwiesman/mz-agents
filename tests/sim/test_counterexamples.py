@@ -85,7 +85,8 @@ def pay(args: Pay, idempotency_key: str) -> None: ...
 
 
 @observable("dl.ask")
-async def question(text: str) -> str: ...
+async def question(text: str) -> str:
+    raise NotImplementedError
 
 
 # T1: a decision flips to ship, away, and back.
@@ -257,7 +258,8 @@ def test_t2_row_delete_after_finish(sim: Simulation) -> None:
     """An ended case keeps its effects when its source row goes away."""
     sim.cases(fin).insert({"order_id": "f1", "sku": "x"})
     sim.settle()
-    assert sim.result(fin, "f1").status == "done"
+    res = sim.result(fin, "f1")
+    assert res is not None and res.status == "done"
     sim.cases(fin).delete("f1")
     sim.settle()
     assert applied(sim, recall, "f1") == []

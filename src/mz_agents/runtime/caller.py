@@ -30,9 +30,10 @@ INLINE_MEMORY = 4096  # Inline answers remembered, so a stale `open_calls` row d
 
 
 class Caller:
-    """Answers one open call per `handle` and records the result in `results`."""
+    """Answers one open call per `handle` and records the result in `results`, on a connection of
+    `pool`. A subclass that records results elsewhere overrides `_answer` and passes no pool."""
 
-    def __init__(self, pool: Pool, registry: Registry, *, error_retry: timedelta = timedelta(minutes=5)) -> None:
+    def __init__(self, pool: Pool | None, registry: Registry, *, error_retry: timedelta = timedelta(minutes=5)) -> None:
         self.pool = pool
         self.registry = registry
         self.error_retry_ms = round(error_retry / timedelta(milliseconds=1))
@@ -76,8 +77,8 @@ class Caller:
                 return
             if t.cancelled():
                 claim.set_result(False)
-            elif t.exception() is not None:  # Retrieved here: the Invoker logs it, and `handle` re-raises it.
-                claim.set_exception(t.exception())
+            elif (exc := t.exception()) is not None:  # Retrieved here: the Invoker logs it, and `handle` re-raises it.
+                claim.set_exception(exc)
                 claim.add_done_callback(lambda c: c.exception())
             else:
                 claim.set_result(True)
@@ -120,6 +121,8 @@ class Caller:
         result, error, expires = await self._observe(workflow, fingerprint, ObserveCall.model_validate(request))
         if error is not None:
             expires = self.error_retry_ms
+        if self.pool is None:
+            raise RuntimeError("a Caller without a pool must override _answer")
         async with self.pool.connection() as conn:
             await record_result(conn, fingerprint, result, error, expires)
 

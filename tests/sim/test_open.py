@@ -49,7 +49,8 @@ async def unrefund(args: Refund, idempotency_key: str) -> None: ...
 
 
 @action("open.refund", key=("order",), undo=unrefund)
-async def refund(args: Refund, idempotency_key: str) -> str: ...
+async def refund(args: Refund, idempotency_key: str) -> str:
+    raise NotImplementedError
 
 
 @action("open.unmark", key=("id",))
@@ -61,7 +62,8 @@ async def mark(args: Mark, idempotency_key: str) -> None: ...
 
 
 @observable("open.lookup", retry=Retry(max_attempts=2, backoff=timedelta(hours=3)))
-async def lookup(q: str) -> str: ...
+async def lookup(q: str) -> str:
+    raise NotImplementedError
 
 
 # The chargeback shape: the case stays live, and a chargeback opened after the
@@ -186,7 +188,8 @@ def test_sleep_then_end_seals_at_deadline(sim: Simulation) -> None:
     assert h.result(WAIT).output == 2
     sim.table(flags).update("w1", n=3)  # Sealed: nothing re-runs.
     sim.settle()
-    assert sim.result(watcher, "w1").output == 2
+    res = sim.result(watcher, "w1")
+    assert res is not None and res.output == 2
 
 
 def test_live_then_raise_holds(sim: Simulation) -> None:

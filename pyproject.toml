@@ -55,6 +55,21 @@ pythonpath = ["."]
 # Starlette 1.10's TestClient prefers the newer httpx2 package; httpx works.
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
 
+[tool.ty.src]
+# The Temporal, Restate, DBOS and Inngest comparisons import SDKs this project does not depend on.
+# formal/ holds model-checking scripts.
+exclude = [
+    ".codex",
+    ".idea",
+    "docs",
+    "formal",
+    "comparisons/temporal",
+    "comparisons/restate",
+    "comparisons/dbos",
+    "comparisons/inngest",
+    "comparisons/races",
+]
+
 [tool.ruff]
 line-length = 120
 target-version = "py313"

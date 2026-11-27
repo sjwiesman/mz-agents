@@ -12,7 +12,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -27,7 +27,7 @@ from mz_agents.runtime.deploy import deploy
 from mz_agents.runtime.effects import Effects, _effect
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.schema import EngineSchema
-from mz_agents.runtime.sqltext import statements
+from mz_agents.runtime.sqltext import statements, trusted
 from tests.conftest import MZ_URL
 from tests.protocol.fixtures import OUT as FIXTURES
 
@@ -56,15 +56,15 @@ class Engine:
     def connect(self, autocommit: bool = True) -> psycopg.Connection:
         """Another connection to the same database, with the engine schema on its search path."""
         conn = psycopg.connect(self.url, autocommit=True)
-        conn.execute(f"SET search_path = {self.schema}")
+        conn.execute(trusted(f"SET search_path = {self.schema}"))
         conn.autocommit = autocommit
         return conn
 
     def execute(self, sql: str, params: Any = None) -> None:
-        self.conn.execute(sql, params)
+        self.conn.execute(trusted(sql), params)
 
     def query(self, sql: str, params: Any = None) -> list[tuple]:
-        return self.conn.execute(sql, params).fetchall()
+        return self.conn.execute(trusted(sql), params).fetchall()
 
     def now(self) -> int:
         """mz_now() as epoch ms, from a read that touches an engine table (a bare mz_now() runs elsewhere)."""
@@ -113,8 +113,10 @@ class Engine:
         with self.conn.transaction():
             cur = self.conn.cursor()
             cur.execute(
-                "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, reason,"
-                f" read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at})",
+                trusted(
+                    "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, reason,"
+                    f" read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at})"
+                ),
                 [run_id, workflow, case_id, version, status, finished, None if output is None else Jsonb(output)],
             )
             for a in approvals or []:
@@ -126,8 +128,10 @@ class Engine:
                     "material": a["material"],
                 }
                 cur.execute(
-                    "INSERT INTO requests (workflow, fingerprint, kind, request, at)"
-                    f" VALUES (%s, %s, 'person', %s, {at})",
+                    trusted(
+                        "INSERT INTO requests (workflow, fingerprint, kind, request, at)"
+                        f" VALUES (%s, %s, 'person', %s, {at})"
+                    ),
                     [workflow, a["fingerprint"], Jsonb(request)],
                 )
             rows: list[tuple] = []
@@ -175,8 +179,10 @@ class Engine:
                 )
             if sealed:
                 cur.execute(
-                    "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at)"
-                    f" VALUES (%s, %s, %s, %s, %s, %s, 'sealed', 'test', {at})",
+                    trusted(
+                        "INSERT INTO seals (workflow, case_id, scope, run_id, output, input, state, owner, at)"
+                        f" VALUES (%s, %s, %s, %s, %s, %s, 'sealed', 'test', {at})"
+                    ),
                     [
                         workflow,
                         case_id,
@@ -212,20 +218,20 @@ class Engine:
 
 
 @contextmanager
-def fresh_deployed(manifests: list[Manifest], setup_sql: str = "", schema: str = "agents") -> Iterator[Engine]:
+def fresh_deployed(manifests: list[Manifest], setup_sql: str = "", schema: str = "agents") -> Generator[Engine]:
     """A fresh database with user relations from `setup_sql` and the generated engine deployed."""
     db = f"wf_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
-        admin.execute(f"CREATE DATABASE {db}")
+        admin.execute(trusted(f"CREATE DATABASE {db}"))
     try:
         with psycopg.connect(_url_for(db), autocommit=True) as conn:
             for stmt in statements(setup_sql):
-                conn.execute(stmt)
+                conn.execute(trusted(stmt))
             deploy(conn, EngineSchema.from_manifests(manifests), schema)
             yield Engine(conn, db, schema)
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
-            admin.execute(f"DROP DATABASE IF EXISTS {db} CASCADE")
+            admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
 
 
 WF = "order_exception"

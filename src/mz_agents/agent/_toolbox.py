@@ -147,6 +147,8 @@ class Toolbox:
             if entry is None or not dropped.happened:
                 continue  # Not sent yet: withdrawing it takes nothing back.
             guard = entry.retract
+            if guard is None:
+                continue  # `guards` holds only entries with a `retract=`.
             if not isinstance(guard, Approval):
                 if not guard(dropped.args):
                     keep.append(dropped)

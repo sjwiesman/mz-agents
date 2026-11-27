@@ -42,6 +42,7 @@ def _rules(text: str) -> dict[str, str]:
             current = name.strip()
             rules[current] = body
         else:
+            assert current is not None
             rules[current] += " " + stripped
     return rules
 
@@ -96,7 +97,9 @@ class _Translator:
         return "".join(parts)
 
     def _repetition(self) -> str:
-        kind, val = self._peek()
+        token = self._peek()
+        assert token is not None
+        kind, val = token
         quant = ""
         if kind == "rep":
             self.i += 1

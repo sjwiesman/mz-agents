@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import psycopg
 from psycopg.types.json import set_json_dumps, set_json_loads
@@ -13,7 +14,7 @@ from mz_agents.protocol import wire
 from mz_agents.runtime.sqltext import ident
 
 
-def exact_json(conn: psycopg.Connection | psycopg.AsyncConnection) -> None:
+def exact_json(conn: psycopg.Connection[Any] | psycopg.AsyncConnection[Any]) -> None:
     """Makes jsonb in and out of `conn` go through wire.loads/dumps, so numbers stay exact."""
     set_json_loads(wire.loads, conn)
     set_json_dumps(wire.dumps, conn)
@@ -29,8 +30,9 @@ async def logical_now(conn: psycopg.AsyncConnection) -> int:
     runtime stamps the rows it writes with it, so every time a view compares is on Materialize's clock.
     `conn` must not be inside a write transaction."""
     cur = await conn.execute(READ_AT_SQL)
-    (ts,) = await cur.fetchone()
-    return int(ts)
+    row = await cur.fetchone()
+    assert row is not None  # READ_AT_SQL returns one row.
+    return int(row[0])
 
 
 class Database:
@@ -66,7 +68,7 @@ class Pool:
         self._made = 0
 
     @asynccontextmanager
-    async def connection(self) -> AsyncIterator[psycopg.AsyncConnection]:
+    async def connection(self) -> AsyncGenerator[psycopg.AsyncConnection]:
         if self._idle.empty() and self._made < self.size:
             self._made += 1
             try:

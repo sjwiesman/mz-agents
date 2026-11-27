@@ -17,8 +17,9 @@ import logging
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, LiteralString
 
 import psycopg
 
@@ -57,7 +58,9 @@ class _Snapshot:
 LOOKUP_CHUNK = 1000  # Values in one `IN` list.
 
 
-async def lookup(conn: psycopg.AsyncConnection, select: str, column: str, values: list[str]) -> list[tuple]:
+async def lookup(
+    conn: psycopg.AsyncConnection, select: LiteralString, column: LiteralString, values: list[str]
+) -> list[tuple]:
     """The rows of `select` whose `column` is one of `values`. A literal `IN` list is an index lookup
     where `= ANY(array)` would build a dataflow for each query."""
     rows: list[tuple] = []
@@ -205,6 +208,7 @@ class Invoker:
                 if not calls:
                     return runs > 1
                 calls_left -= len(calls)
+                assert self.caller is not None  # Without a caller the budget is 0, so `run` answers no call inline.
                 tasks = [self.caller.answer_inline(c) for c in calls]
                 done, running = await asyncio.wait(tasks, timeout=self.eager_seconds - (time.monotonic() - started))
                 failed = [t for t in done if t.exception() is not None]
@@ -276,7 +280,7 @@ class Invoker:
                         protocol=PROTOCOL_VERSION,
                         invocation_id=invocation_id,
                         round=rnd,
-                        code_version=endpoint.manifest.code_version,
+                        code_version=endpoint.loaded.code_version,
                         workflow=workflow,
                         case_id=case_id,
                         reason=reason,
@@ -310,23 +314,26 @@ class Invoker:
                     if at >= newest.get(fp, at):
                         newest[fp], existing[fp] = at, wire.loads(request)
 
-            problems = verify_invoke(endpoint.manifest, req, res)
+            problems = verify_invoke(endpoint.loaded, req, res)
             if problems:
                 raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
             calls = _new_calls(req, res, existing)
-            if len(calls) > budget:
+            caller = self.caller
+            if caller is None or len(calls) > budget:
                 calls = []
-            for c in calls:
-                self.caller.reserve(c[1])
+            else:
+                for c in calls:
+                    caller.reserve(c[1])
             try:
                 await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, [vkey])
             except BaseException:
-                for c in calls:
-                    self.caller.release(c[1])
+                if caller is not None:
+                    for c in calls:
+                        caller.release(c[1])
                 raise
             for entry in res.logs:
                 log.log(
-                    logging.getLevelName(entry.level.upper()),
+                    logging.getLevelNamesMapping()[entry.level.upper()],
                     "%s/%s: %s %s",
                     workflow,
                     case_id,
@@ -346,13 +353,13 @@ class Invoker:
         prev_ready: dict[str, int],
         existing: dict[str, Any],
         timers: dict[str, int],
-        extra_reads: list[str] = (),
+        extra_reads: Sequence[str] = (),
     ) -> None:
         """Writes the run, its intents (the steps and iterations that ended in it among them), logs, moved
         deadlines and new requests in one transaction, stamped with the logical time read just before it. `existing`
         maps each request fingerprint already recorded to its newest request. An observe request is
         written once. A person's request is written again when what the reviewer is shown changes."""
-        manifest = endpoint.manifest
+        manifest = endpoint.loaded
         run_id = uuid.uuid4().hex
         rows: list[tuple] = []
         for r in res.reads:
@@ -363,7 +370,9 @@ class Invoker:
             if all(r.key != key for r in res.reads):
                 rows.append(("read", key, snap.text.get(key), None, None, None, None))
         for e in res.effects:
-            settle = manifest.action(e.action).settle_ms
+            action = manifest.action(e.action)
+            assert action is not None  # verify_invoke checked that the endpoint declares every effect's action.
+            settle = action.settle_ms
             # The settle window runs from the first of an unbroken series of runs emitting this effect.
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)
             val = wire.dumps(

@@ -170,7 +170,8 @@ class Remedy(BaseModel):
 
 
 @observable("llm.pick")
-async def pick(prompt: str) -> Remedy: ...
+async def pick(prompt: str) -> Remedy:
+    raise NotImplementedError
 
 
 chat = Workflow("chat")
@@ -236,7 +237,7 @@ def test_endpoint_lints_changes() -> None:
 
     endpoint = Endpoint([linted], actions=[refund2], views=[tickets, payments], code_version="t")
     run = run_step(linted, Ticket(order_id="o-1"), rows=WORLD, endpoint=endpoint)
-    assert run.status == "failed" and "decide inside a step" in run.error
+    assert run.status == "failed" and run.error is not None and "decide inside a step" in run.error
 
 
 reviewer = Workflow("reviewer")

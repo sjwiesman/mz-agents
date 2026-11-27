@@ -127,7 +127,9 @@ class _Recorded(BaseChatModel):
     async def ainvoke(self, input: Any, config: Any = None, **_: Any) -> AIMessage:  # type: ignore[override]
         messages = [_canonical(m) for m in self._convert_input(input).to_messages()]
         request = {"messages": messages, "tools": self.tools, "options": self.options}
-        return _message(await self.ctx.observe(self.llm, request))  # type: ignore[return-value]
+        message = _message(await self.ctx.observe(self.llm, request))
+        assert isinstance(message, AIMessage)  # The recorded answer is the model's turn.
+        return message
 
     def _generate(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError("run the agent with run_agent, which calls the model with ainvoke")

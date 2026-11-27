@@ -11,6 +11,7 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -19,6 +20,7 @@ from examples.refunds import app
 from mz_agents.protocol.keys import child_result_key
 from mz_agents.runtime.sealer import Sealer
 from mz_agents.sdk import (
+    Action,
     ChildTimeoutError,
     Ctx,
     EffectError,
@@ -205,7 +207,8 @@ counter = Workflow("counter")
 
 
 @observable("counter.next")
-async def next_count(what: str) -> Count: ...
+async def next_count(what: str) -> Count:
+    raise NotImplementedError
 
 
 @counter.run
@@ -281,7 +284,7 @@ def asked_by(sim: Simulation, case_id: str, queue: str | None = None) -> list:
     return [a for a in sim.approvals(queue) if a.case_id == case_id or a.case_id.startswith(f"{case_id}/")]
 
 
-def shipped(sim: Simulation, a: object, order_id: str) -> list[str]:
+def shipped(sim: Simulation, a: Action, order_id: str) -> list[str]:
     return [k for args, k, ok in sim.action(a).log if args.order_id == order_id and ok]
 
 
@@ -346,7 +349,8 @@ def test_child_effect_held_while_parent_redecides(sim: Simulation) -> None:
 def test_child_failure_raises(sim: Simulation) -> None:
     sim.start(careful, "p2")
     sim.settle()
-    assert sim.result(careful, "p2").error.startswith("ChildFailedError")
+    res = sim.result(careful, "p2")
+    assert res is not None and res.error.startswith("ChildFailedError")
 
 
 def test_child_timeout_and_a_sealed_parent_keeps_its_child(sim: Simulation) -> None:
@@ -355,7 +359,8 @@ def test_child_timeout_and_a_sealed_parent_keeps_its_child(sim: Simulation) -> N
     sim.start(impatient, "p3")
     sim.settle()
     sim.advance(timedelta(hours=2))
-    assert sim.result(impatient, "p3").output == "timed out"
+    res = sim.result(impatient, "p3")
+    assert res is not None and res.output == "timed out"
 
     deadline = time.monotonic() + 10
     while sim._query(
@@ -370,7 +375,8 @@ def test_child_timeout_and_a_sealed_parent_keeps_its_child(sim: Simulation) -> N
     sim.respond(request, "approved")
     sim.settle()
     assert len(shipped(sim, ship, "p3")) == 1
-    assert sim.result(slow, "p3").output == "shipped late"
+    res = sim.result(slow, "p3")
+    assert res is not None and res.output == "shipped late"
 
 
 def test_approval_is_a_request(sim: Simulation) -> None:
@@ -398,7 +404,8 @@ def test_a_step_waiting_on_a_row_reruns_when_it_appears(sim: Simulation) -> None
 
     order(sim, "o-late")
     sim.advance(timedelta(seconds=30))
-    assert sim.result(app.wf, "late-order").status == "done"
+    res = sim.result(app.wf, "late-order")
+    assert res is not None and res.status == "done"
     assert [r.amount_cents for r in sim.action(app.refund).applied() if r.order_id == "o-late"] == [4000]
 
 
@@ -414,7 +421,7 @@ def test_a_restart_loses_nothing_and_repeats_nothing(sim: Simulation) -> None:
     sim.respond(request, "approved")
     sim.advance(timedelta(seconds=30))
     res = sim.result(app.wf, "restart")
-    assert res.status == "done" and res.output["kind"] == "refund"
+    assert res is not None and res.status == "done" and res.output["kind"] == "refund"
     assert len(sim.observable(app.decide).calls()) == decided  # Answered calls stay answered.
     assert [r.amount_cents for r in sim.action(app.refund).applied() if r.order_id == "o-restart"] == [30000]
 
@@ -433,7 +440,9 @@ def test_a_restart_recovers_effects_left_mid_flight(sim: Simulation) -> None:
             )
 
     def state(effect_id: str) -> str:
-        return sim.conn.execute("SELECT state FROM effect_state WHERE effect_id = %s", [effect_id]).fetchone()[0]
+        row = sim.conn.execute("SELECT state FROM effect_state WHERE effect_id = %s", [effect_id]).fetchone()
+        assert row is not None
+        return row[0]
 
     refund_id, email_id, gone_id = "a" * 32, "b" * 32, "c" * 32
     refund_args = {"order_id": "o-mid", "amount_cents": 700}
@@ -465,7 +474,8 @@ def test_finish_over_stale_read_reruns(sim: Simulation) -> None:
     sim.start(flagged, "s1")
     sim.settle()
     assert during_run == []
-    assert sim.result(flagged, "s1").output == {"flag": 2}
+    res = sim.result(flagged, "s1")
+    assert res is not None and res.output == {"flag": 2}
 
 
 def test_seal_recovered_after_restart(sim: Simulation, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -474,7 +484,7 @@ def test_seal_recovered_after_restart(sim: Simulation, monkeypatch: pytest.Monke
     recheck = Sealer._sealable
     crashed: list[str] = []
 
-    async def crash_once(self: Sealer, *args: object) -> bool:
+    async def crash_once(self: Sealer, *args: Any) -> str | None:
         if not crashed:
             crashed.append("reserved")
             raise RuntimeError("stopped after reserving")
@@ -490,7 +500,8 @@ def test_seal_recovered_after_restart(sim: Simulation, monkeypatch: pytest.Monke
 
     sim.restart()
     sim.settle()
-    assert sim.result(flagged, "s2").output == {"flag": 7}
+    res = sim.result(flagged, "s2")
+    assert res is not None and res.output == {"flag": 7}
     assert sim._query(reserved) == [(0,)]
 
 
@@ -517,12 +528,19 @@ def test_child_retain_expires(sim: Simulation) -> None:
         assert time.monotonic() < deadline, "the expired child was not archived"
         time.sleep(0.1)
     assert sim.start(keeper, "k2").result(timedelta(seconds=30)).output == 2
-    assert sim.result(keeper, "k1").output == 1
+    res = sim.result(keeper, "k1")
+    assert res is not None and res.output == 1
 
 
 def test_maintenance_runs(sim: Simulation) -> None:
     """The scenarios above re-ran bodies, so maintenance had superseded runs to delete."""
     deadline = time.monotonic() + 10
-    while sim.conn.execute("SELECT count(*) FROM stale_runs").fetchone()[0] > 0:
+
+    def stale() -> int:
+        row = sim.conn.execute("SELECT count(*) FROM stale_runs").fetchone()
+        assert row is not None
+        return row[0]
+
+    while stale() > 0:
         assert time.monotonic() < deadline, "maintenance did not delete the superseded runs"
         time.sleep(0.1)

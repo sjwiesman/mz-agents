@@ -32,7 +32,8 @@ async def recall(args: Pay, idempotency_key: str) -> None: ...
 
 
 @action("why.pay", key=("order",), undo=recall)
-async def pay(args: Pay, idempotency_key: str) -> str: ...
+async def pay(args: Pay, idempotency_key: str) -> str:
+    raise NotImplementedError
 
 
 asker = Workflow("why_asker")

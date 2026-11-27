@@ -133,7 +133,7 @@ class Invoker:
                     protocol=PROTOCOL_VERSION,
                     invocation_id=invocation_id,
                     round=rnd,
-                    code_version=endpoint.manifest.code_version,
+                    code_version=endpoint.loaded.code_version,
                     workflow=workflow,
                     case_id=case_id,
                     reason=reason,
@@ -152,13 +152,18 @@ class Invoker:
                 await self._read(snapshot, frontier, fresh)
         finally:
             self.engine.unpin(frontier)
-        problems = verify_invoke(endpoint.manifest, req, res)
+        problems = verify_invoke(endpoint.loaded, req, res)
         if problems:
             raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
         await self._record(endpoint, req, res, snapshot, version, prev_ready, timers, keys)
         for entry in res.logs:
             log.log(
-                logging.getLevelName(entry.level.upper()), "%s/%s: %s %s", workflow, case_id, entry.msg, entry.fields
+                logging.getLevelNamesMapping()[entry.level.upper()],
+                "%s/%s: %s %s",
+                workflow,
+                case_id,
+                entry.msg,
+                entry.fields,
             )
         return res
 
@@ -173,8 +178,8 @@ class Invoker:
         timers: dict[str, int],
         input_keys_: list[str],
     ) -> None:
-        manifest = endpoint.manifest
-        inputs = [wire.loads(snapshot[k]) if snapshot.get(k) is not None else None for k in input_keys_]
+        manifest = endpoint.loaded
+        inputs = [None if (v := snapshot.get(k)) is None else wire.loads(v) for k in input_keys_]
         wf = manifest.workflow(req.workflow)
         case_input = inputs[0] if wf is None or wf.cases is None else dict(zip(wf.cases.columns, inputs, strict=True))
         run = Run(
@@ -198,7 +203,9 @@ class Invoker:
                 {"key": r.key, "val": snapshot.get(r.key), "ref": r.ref, "fire_at": r.fire_at, "scope": r.scope}
             )
         for e in res.effects:
-            settle = manifest.action(e.action).settle_ms
+            action = manifest.action(e.action)
+            assert action is not None  # verify_invoke checked that the endpoint declares every effect's action.
+            settle = action.settle_ms
             run.effects.append(
                 {
                     "effect_id": e.effect_id,
@@ -255,7 +262,7 @@ class DdirCaller(Caller):
     """Answers open observations and records their results in the engine."""
 
     def __init__(self, engine: Engine, store: Store, registry: Registry, *, error_retry: timedelta) -> None:
-        super().__init__(None, registry, error_retry=error_retry)  # type: ignore[arg-type]
+        super().__init__(None, registry, error_retry=error_retry)
         self.engine = engine
         self.store = store
 
@@ -348,7 +355,7 @@ class Effects:
                 for k in ("effect_id", "action", "key", "args", "workflow", "compensates", "replaces", "via")
                 if k in last
             }
-            decl, _ = self.registry.action(eff["action"])
+            decl, _ = self.registry.action(last["action"])
             attempts = [r["at"] for r in rows if r["state"] == "attempting"]
             if (
                 isinstance(decl.idempotency, Idempotent)

@@ -6,16 +6,25 @@ import asyncio
 import json
 import threading
 import time
-from collections.abc import Awaitable
+from collections.abc import Coroutine
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
 import httpx
 import pytest
 from pydantic import BaseModel
 from starlette.testclient import TestClient
 
-from mz_agents.protocol import ACT_RESPONSE, MAX_BATCH, OBSERVE_RESPONSE, InvokeResponse, wire
+from mz_agents.protocol import (
+    ACT_RESPONSE,
+    MAX_BATCH,
+    OBSERVE_RESPONSE,
+    ActFailure,
+    InvokeResponse,
+    ObserveFailure,
+    wire,
+)
 from mz_agents.protocol.keys import row_key
 from mz_agents.sdk import (
     Endpoint,
@@ -162,6 +171,7 @@ def _act(c: TestClient, name: str) -> str:
         "attempt": 1,
     }
     res = ACT_RESPONSE.validate_python(c.post("/act", headers=H, json=body).json())
+    assert isinstance(res, ActFailure)
     return res.error_class
 
 
@@ -175,7 +185,9 @@ def _observe(c: TestClient) -> str:
         "fingerprint": "0" * 32,
         "attempt": 1,
     }
-    return OBSERVE_RESPONSE.validate_python(one(c, "/observe", body)).error_class
+    res = OBSERVE_RESPONSE.validate_python(one(c, "/observe", body))
+    assert isinstance(res, ObserveFailure)
+    return res.error_class
 
 
 @pytest.mark.parametrize(
@@ -300,7 +312,7 @@ def test_sync_bodies_do_not_block_the_event_loop() -> None:
                     "attempt": 1,
                 }
 
-            def post(name: str) -> Awaitable[httpx.Response]:
+            def post(name: str) -> Coroutine[Any, Any, httpx.Response]:
                 return http.post("/observe", headers=H, json={"protocol": 1, "requests": [body(name)]})
 
             slow = asyncio.create_task(post("t.block"))
@@ -348,7 +360,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
     balance = row_key("s.ledger", "acct", "balance")
     # 12345678901234567.01 has more digits than a double carries.
 
-    def post(absent: list[str]) -> httpx.Response:
+    def post(absent: list[str]):
         raw = (
             '{"protocol": 1, "invocation_id": "00000000-0000-0000-0000-000000000000", "round": 1, '
             '"code_version": "v", "workflow": "w", "case_id": "c", "reason": "t", '

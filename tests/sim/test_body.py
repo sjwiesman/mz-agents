@@ -58,7 +58,8 @@ async def mark(args: Mark, idempotency_key: str) -> None: ...
 
 
 @observable("body.ask")
-async def ask(prompt: str) -> str: ...
+async def ask(prompt: str) -> str:
+    raise NotImplementedError
 
 
 sealer = Workflow("sealer")
@@ -199,7 +200,8 @@ def test_return_seals_case(sim: Simulation) -> None:
     sim.table(flags).update("r1", n=2)
     sim.settle()
     assert runs(sim, "sealer", "r1") == before
-    assert sim.result(sealer, "r1").output == "done 1"
+    res = sim.result(sealer, "r1")
+    assert res is not None and res.output == "done 1"
 
 
 def sealed(sim: Simulation, workflow: str, case_id: str, prefix: str) -> list[str]:

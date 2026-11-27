@@ -8,6 +8,7 @@ a reversal voids, and a closed period makes its postings final.
 from __future__ import annotations
 
 import asyncio
+from typing import LiteralString
 
 from examples.ar_sync import app
 from examples.harness import Demo, main, running_demo
@@ -44,7 +45,7 @@ def applied(payment: str) -> dict[str, int]:
     return {a["invoice"]: a["amount_cents"] for a in app.LEDGER[payment]["applications"]}
 
 
-def write(demo: Demo, *stmts: str) -> None:
+def write(demo: Demo, *stmts: LiteralString) -> None:
     """Writes the statements in one transaction, as the operating system commits a payment."""
     with demo.conn.transaction():
         for stmt in stmts:

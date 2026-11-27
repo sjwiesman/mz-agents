@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from mz_agents.protocol.identity import effect_key
 from mz_agents.sdk import (
+    Action,
     Budget,
     Ctx,
     EffectError,
@@ -107,7 +108,8 @@ def debit(args: Args, idempotency_key: str) -> None: ...
 
 
 @observable("t.lookup", retry=Retry(max_attempts=2))
-def lookup(key: str) -> str: ...
+def lookup(key: str) -> str:
+    raise NotImplementedError
 
 
 class Reship(BaseModel):
@@ -115,7 +117,8 @@ class Reship(BaseModel):
 
 
 @action("t.reship", key=("order_id",), idempotency=Idempotent(ttl=timedelta(hours=1)), retry=RETRY)
-def reship(args: Reship, idempotency_key: str) -> str: ...
+def reship(args: Reship, idempotency_key: str) -> str:
+    raise NotImplementedError
 
 
 reships = Workflow("reships")
@@ -196,7 +199,7 @@ def start(sim: Simulation, case: str, mode: str, amount: int = 0) -> None:
     sim.cases(wf).insert({"id": case, "mode": mode, "amount": amount})
 
 
-def calls(sim: Simulation, a: object, case: str) -> list[str]:
+def calls(sim: Simulation, a: Action, case: str) -> list[str]:
     """The idempotency keys of every call the target received for `case`."""
     return [k for args, k, _ in sim.action(a).log if args.id == case]
 
@@ -318,7 +321,7 @@ def test_sweep_recovers_stuck_effects_without_a_restart(sim: Simulation) -> None
     allows is recovered by the running runtime's sweep."""
     old = str(sim._now() - 10 * 60 * 1000)
 
-    def plant(effect_id: str, action: object, case: str, state: str) -> None:
+    def plant(effect_id: str, action: Action, case: str, state: str) -> None:
         sim._sql(
             "INSERT INTO outbox (workflow, effect_id, action, key, args, state, at) "
             "VALUES ('jobs', %s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp)",
@@ -359,7 +362,8 @@ def test_observable_error_retries_after_expiry(sim: Simulation) -> None:
     try:
         start(sim, "observable-expiry", "observable")
         sim.settle()
-        assert sim.result(wf, "observable-expiry").status == "failed"
+        res = sim.result(wf, "observable-expiry")
+        assert res is not None and res.status == "failed"
         down.clear()
         sim.advance(timedelta(minutes=6))
         assert output(sim, "observable-expiry") == "answer for observable-expiry"
@@ -374,7 +378,7 @@ def test_rate_and_value_budgets(sim: Simulation) -> None:
         start(sim, f"pay-{i}", "pay", 100)
     sim.settle()
 
-    def admitted(a: object) -> int:
+    def admitted(a: Action) -> int:
         return sum(e["status"] == "confirmed" for e in sim.effects(a))
 
     assert (admitted(ping), admitted(pay)) == (2, 2)
@@ -450,9 +454,8 @@ def test_numerics_keep_every_digit(sim: Simulation) -> None:
     start(sim, "acct", "debit")
     sim.settle()
     assert set(SEEN) == {Decimal("12345678901234567.01")} and all(isinstance(b, Decimal) for b in SEEN)
-    assert sim.client.conn.execute("SELECT val FROM world_rows WHERE key = 'row:s.ledger/acct/balance'").fetchone()[
-        "val"
-    ] == Decimal("12345678901234567.01")
+    row = sim.client.conn.execute("SELECT val FROM world_rows WHERE key = 'row:s.ledger/acct/balance'").fetchone()
+    assert row is not None and row["val"] == Decimal("12345678901234567.01")
 
 
 twin = Workflow("twin")
@@ -477,4 +480,4 @@ def test_two_runtimes_admit_once(mz: str) -> None:
         sim.settle(timedelta(seconds=90))  # Eight subscriptions on a loaded emulator.
         ids = [a.id for a in sim.action(twin_act).calls()]
         assert sorted(ids) == [f"t{i}" for i in range(8)]
-        assert all(sim.result(twin, f"t{i}").output == "ok" for i in range(8))
+        assert all((r := sim.result(twin, f"t{i}")) is not None and r.output == "ok" for i in range(8))

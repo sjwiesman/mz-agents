@@ -435,7 +435,11 @@ class Store:
             return wf == workflow and case == case_id and sc != CASE_SCOPE and (loop_of(sc) or ("",))[0] == loop
 
         idx, row = max(
-            ((loop_of(sc)[1], row) for (wf, case, sc), row in self.seals.items() if in_loop(wf, case, sc)),
+            (
+                (it[1], row)
+                for (wf, case, sc), row in self.seals.items()
+                if in_loop(wf, case, sc) and (it := loop_of(sc)) is not None
+            ),
             key=lambda x: x[0],
         )
         status = "voided" if any(in_loop(*v) for v in self.voided) else "done"
@@ -568,6 +572,7 @@ class Store:
             listed = []
             for _at, eff in sorted(items, key=lambda x: (-x[0], x[1])):
                 e = self.declared(eff)
+                assert e is not None  # A confirmed effect was declared.
                 listed.append(
                     {"effect_id": eff, "action": e["action"], "args": e["args"], "result": self.confirmed_result(eff)}
                 )
@@ -582,7 +587,10 @@ class Store:
             changed = voided ^ self.voided
             self.voided = set(voided)
             for wf, case in {(wf, case) for wf, case, _ in changed}:
-                for loop in {loop_of(sc)[0] for (w, c, sc) in self.seals if w == wf and c == case and loop_of(sc)}:
+                loops = {
+                    it[0] for (w, c, sc) in self.seals if w == wf and c == case and (it := loop_of(sc)) is not None
+                }
+                for loop in loops:
                     rows += self._checkpoint(wf, case, loop)
         return _consolidate(rows)
 
@@ -632,17 +640,18 @@ class Store:
         now, grace = self._now(), self.graces.get(workflow, 0)
         rows: list[Row] = []
         if present:
-            if stays and stays[-1] is not None and now < stays[-1] + grace:
+            last = stays[-1] if stays else None
+            if last is not None and now < last + grace:
                 case = self._n(stay_case_id(row_id, len(stays) - 1))
-                rows.append(("stay_leaves", (wf, case), (self._epoch(stays[-1] + grace),), -1))
+                rows.append(("stay_leaves", (wf, case), (self._epoch(last + grace),), -1))
                 stays[-1] = None
                 return rows
-            if stays and stays[-1] is None:
+            if stays and last is None:
                 return rows
-            if stays:
+            if last is not None:
                 old = self._n(stay_case_id(row_id, len(stays) - 1))
                 rows.append(("case_rows", (wf, old), (), -1))
-                rows.append(("stay_leaves", (wf, old), (self._epoch(stays[-1] + grace),), -1))
+                rows.append(("stay_leaves", (wf, old), (self._epoch(last + grace),), -1))
             stays.append(None)
             rows.append(("case_rows", (wf, self._n(stay_case_id(row_id, len(stays) - 1))), (), 1))
             return rows

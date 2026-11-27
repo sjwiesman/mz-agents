@@ -21,7 +21,7 @@ import itertools
 import os
 import socket
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,7 +136,7 @@ class Connection:
                     p.done.add_done_callback(lambda f: f.exception())  # Nobody may be waiting any more.
 
     def send(
-        self, line: str, body: list[str | bytes] | None = None, end: str | None = None, payload: bytes = b""
+        self, line: str, body: Sequence[str | bytes] | None = None, end: str | None = None, payload: bytes = b""
     ) -> asyncio.Future:
         """Writes one command, then `payload` (a frame's bytes), then its body and end line when it has a body,
         and returns a future of its `ok` text and its `data` lines and frames, which raises DdirError on
@@ -155,7 +155,7 @@ class Connection:
         return p.done
 
     async def command(
-        self, line: str, body: list[str | bytes] | None = None, end: str | None = None, payload: bytes = b""
+        self, line: str, body: Sequence[str | bytes] | None = None, end: str | None = None, payload: bytes = b""
     ) -> tuple[str, list]:
         """Sends one command (as `send`) and returns its `ok` text and its `data` lines and frames."""
         fut = self.send(line, body, end, payload)

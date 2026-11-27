@@ -73,7 +73,8 @@ async def look(q: str) -> int:
 
 
 @observable("t.classify", version="1")
-async def classify(prompt: str) -> Kind: ...
+async def classify(prompt: str) -> Kind:
+    raise NotImplementedError
 
 
 @observable("t.say", version="1")

@@ -26,6 +26,7 @@ from comparisons.mz_agents import (
     s7_trip_saga as s7,
     s8_rollout as s8,
 )
+from mz_agents.sdk import Action
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -33,7 +34,14 @@ pytestmark = pytest.mark.usefixtures("mz")
 WAIT = timedelta(seconds=90)
 SETTLE = timedelta(minutes=1)  # Past every settle window: the refund's 30 seconds, the mail's 10.
 LIMIT = 20_000  # refund_policy.auto_limit_cents: refunds over $200 need a person.
-CANCELS = [b.undo for b in s7.BOOK.values()]
+
+
+def _undo(book: Action) -> Action:
+    assert book.undo is not None
+    return book.undo
+
+
+CANCELS = [_undo(b) for b in s7.BOOK.values()]
 ACTIONS = [s1.refund, s1.reverse_refund, s1.send_mail, s3.reship, *s7.BOOK.values(), *CANCELS]
 VIEWS = [s1.orders, s1.payment_state, s1.policy, s3.shipments]
 
@@ -322,13 +330,14 @@ def test_stop_unwinds_a_booked_saga(sim: Simulation) -> None:
     assert mails(sim, "t7-stop") == ["itinerary"] and sim.result(s7.wf, "t7-stop") is None
     order: list[str] = []
     for kind, book in s7.BOOK.items():
-        sim.action(book.undo).runs(lambda c, key, kind=kind: order.append(kind) if c.trip_id == "t7-stop" else None)
+        sim.action(_undo(book)).runs(lambda c, key, kind=kind: order.append(kind) if c.trip_id == "t7-stop" else None)
     sim.stop(s7.wf, "t7-stop")
     for _ in range(3):  # Each cancellation waits for the newer one, then for its settle window.
         sim.advance(SETTLE)
     assert order == ["car", "hotel", "flight"]
     refs = {
-        kind: [c.ref for c in sim.action(book.undo).calls() if c.trip_id == "t7-stop"] for kind, book in s7.BOOK.items()
+        kind: [c.ref for c in sim.action(_undo(book)).calls() if c.trip_id == "t7-stop"]
+        for kind, book in s7.BOOK.items()
     }
     assert refs == {kind: [f"{kind.upper()}-t7-stop"] for kind in s7.BOOK}
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -13,11 +15,16 @@ from mz_agents.testing import Simulation
 pytest.importorskip("opentelemetry.sdk.trace")
 
 from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 pytestmark = pytest.mark.usefixtures("mz")
+
+
+def attrs(span: ReadableSpan) -> Mapping[str, Any]:
+    assert span.attributes is not None
+    return span.attributes
 
 
 class Args(BaseModel):
@@ -57,11 +64,11 @@ def test_spans_emitted(mz: str) -> None:
     names = {s.name for s in spans}
     assert {"invoke", "admit", "act", "seal"} <= names
     invokes = [s for s in spans if s.name == "invoke"]
-    assert all(s.attributes["mz_agents.workflow"] == "traced" for s in invokes)
+    assert all(attrs(s)["mz_agents.workflow"] == "traced" for s in invokes)
     admits = [s for s in spans if s.name == "admit"]
-    assert [s.attributes["mz_agents.admitted"] for s in admits] == [True]
+    assert [attrs(s)["mz_agents.admitted"] for s in admits] == [True]
     acts = [s for s in spans if s.name == "act"]
-    assert [(s.attributes["mz_agents.action"], s.attributes["mz_agents.attempt"]) for s in acts] == [("t.traced", 1)]
-    seals = {(s.attributes["mz_agents.scope"], s.attributes["mz_agents.reserved"]) for s in spans if s.name == "seal"}
+    assert [(attrs(s)["mz_agents.action"], attrs(s)["mz_agents.attempt"]) for s in acts] == [("t.traced", 1)]
+    seals = {(attrs(s)["mz_agents.scope"], attrs(s)["mz_agents.reserved"]) for s in spans if s.name == "seal"}
     assert ("", True) in seals
     assert any(scope.startswith("step:") and not reserved for scope, reserved in seals)

@@ -91,13 +91,14 @@ BOOKED: dict[str, tuple[str, dict]] = {}  # idempotency key -> (confirmation, ar
 CANCELLED: list[dict] = []  # Cancellations, in the order they were made.
 MAILS: list[dict] = []
 
-OPTIONS = dict(idempotency=Idempotent(ttl=timedelta(days=1)), retry=Retry(max_attempts=5, backoff=timedelta(seconds=1)))
+IDEMPOTENT = Idempotent(ttl=timedelta(days=1))
+RETRY = Retry(max_attempts=5, backoff=timedelta(seconds=1))
 
 
 def booking(kind: str, prefix: str) -> Action[Booking, str]:
     """The booking action for `kind`, whose undo is its cancellation by confirmation number."""
 
-    @action(f"travel.cancel_{kind}", key=("confirmation",), **OPTIONS)
+    @action(f"travel.cancel_{kind}", key=("confirmation",), idempotency=IDEMPOTENT, retry=RETRY)
     async def cancel(args: Cancellation, idempotency_key: str) -> None:
         CANCELLED.append({"kind": kind, **args.model_dump()})
 
@@ -105,7 +106,8 @@ def booking(kind: str, prefix: str) -> Action[Booking, str]:
         f"travel.book_{kind}",
         key=("trip_id", "item"),
         settle=timedelta(seconds=2),
-        **OPTIONS,
+        idempotency=IDEMPOTENT,
+        retry=RETRY,
         permanent=(SoldOut,),
         undo=cancel,
         undo_args=lambda b, confirmation: Cancellation(trip_id=b.trip_id, confirmation=confirmation),
@@ -154,7 +156,7 @@ async def plan(ctx: Ctx, t: Trip) -> dict[str, str]:
 
 ENDPOINT = Endpoint(
     [wf],
-    actions=[*BOOK.values(), *(b.undo for b in BOOK.values()), send_mail],
+    actions=[*BOOK.values(), *(b.undo for b in BOOK.values() if b.undo is not None), send_mail],
     views=[trips, departures],
     code_version="trip-booking-1",
 )

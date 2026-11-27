@@ -270,8 +270,8 @@ def call(name: str, n: int, i: int, **args: Any) -> ResponseFunctionToolCall:
     )
 
 
-def answer(n: int, decision: str, reason: str) -> ResponseOutputMessage:
-    text = Resolution(decision=decision, reason=reason).model_dump_json()  # type: ignore[arg-type]
+def answer(n: int, decision: Literal["pay", "hold", "fraud_review", "escalate"], reason: str) -> ResponseOutputMessage:
+    text = Resolution(decision=decision, reason=reason).model_dump_json()
     return ResponseOutputMessage(
         type="message",
         id=f"msg_{n}",
@@ -323,7 +323,9 @@ class StandInModel(Model):
         changed = vendor["bank_changed_days_ago"]
         if changed is not None and changed <= 30 and not vendor["bank_verified"]:
             return [call("transfer_to_fraud_desk", n, 0)]
-        billed = int(re.search(r"bills (\d+) units", ask).group(1))  # type: ignore[union-attr]
+        m = re.search(r"bills (\d+) units", ask)
+        assert m, ask
+        billed = int(m.group(1))
         received = json.loads(seen["get_receipts"])["received_qty"]
         if received < billed:
             short = f"received {received} of {billed} units"
@@ -331,7 +333,9 @@ class StandInModel(Model):
                 call("hold_payment", n, 0, reason=short),
                 call("email_vendor", n, 1, body=f"We {short}. We will pay once the rest arrives."),
             ]
-        cents = int(re.search(r"for (\d+) cents", ask).group(1))  # type: ignore[union-attr]
+        m = re.search(r"for (\d+) cents", ask)
+        assert m, ask
+        cents = int(m.group(1))
         return [call("schedule_payment", n, 0, amount_cents=cents)]
 
     def fraud_desk(self, n: int, seen: dict[str, str]) -> list[Any]:

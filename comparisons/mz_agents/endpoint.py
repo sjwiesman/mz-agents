@@ -43,7 +43,7 @@ ENDPOINT = Endpoint(
         s1_refund.send_mail,
         s3_delivery_wait.reship,
         *s7_trip_saga.BOOK.values(),
-        *(book.undo for book in s7_trip_saga.BOOK.values()),
+        *(book.undo for book in s7_trip_saga.BOOK.values() if book.undo is not None),
         s9_recall_hold.hold,
         s9_recall_hold.release,
         s10_gold_perk.grant,

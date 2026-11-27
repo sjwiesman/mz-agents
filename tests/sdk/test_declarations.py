@@ -54,9 +54,11 @@ ENDPOINT = Endpoint([wf, live], actions=[ping, pay], code_version="v")
 
 def test_budgets_in_the_manifest() -> None:
     budgets = {a.name: a.budget("budget") for a in ENDPOINT.manifest().actions}
-    assert (budgets["g.ping"].rate_count, budgets["g.ping"].rate_ms) == (2, 4000)
-    assert (budgets["g.pay"].value_limit, budgets["g.pay"].value_ms) == (250, 3_600_000)
-    assert budgets["g.ping"].per == [] and budgets["g.ping"].on_exceed == "wait"
+    ping_budget, pay_budget = budgets["g.ping"], budgets["g.pay"]
+    assert ping_budget is not None and pay_budget is not None
+    assert (ping_budget.rate_count, ping_budget.rate_ms) == (2, 4000)
+    assert (pay_budget.value_limit, pay_budget.value_ms) == (250, 3_600_000)
+    assert ping_budget.per == [] and ping_budget.on_exceed == "wait"
 
 
 class Refund(BaseModel):
@@ -79,17 +81,18 @@ def test_several_named_partitioned_budgets_in_the_manifest() -> None:
 
     (decl,) = Endpoint([], actions=[refund], code_version="v").manifest().actions
     assert [b.name for b in decl.budgets] == ["global", "budget2", "budget3"]
-    per_customer = decl.budget("budget2")
+    per_customer, budget3 = decl.budget("budget2"), decl.budget("budget3")
+    assert per_customer is not None and budget3 is not None
     assert per_customer.per == ["customer_id"] and per_customer.on_exceed == "fail"
     assert per_customer.rate_ms == 30 * 24 * 3_600_000
-    assert decl.budget("budget3").count_undone and decl.budget("budget3").value_limit == 500
+    assert budget3.count_undone and budget3.value_limit == 500
 
 
 def test_budget_declarations_are_checked() -> None:
     with pytest.raises(UsageError, match="needs rate="):
         Budget()
     with pytest.raises(UsageError, match="on_exceed"):
-        Budget(rate=Rate(1, per=timedelta(seconds=1)), on_exceed="drop")  # type: ignore[arg-type]
+        Budget(rate=Rate(1, per=timedelta(seconds=1)), on_exceed="drop")  # ty: ignore[invalid-argument-type]
     with pytest.raises(UsageError, match="tuple of args fields"):
         Budget(rate=Rate(1, per=timedelta(seconds=1)), per="customer_id")
     with pytest.raises(UsageError, match="unique"):
@@ -123,7 +126,8 @@ def test_a_manifest_with_the_single_budget_of_earlier_versions_still_parses() ->
 
 def test_checks_are_virtual_workflows() -> None:
     workflows = {w.name: w for w in ENDPOINT.manifest().workflows}
-    assert workflows["hold:g.pay"].check.kind == "hold"
+    check = workflows["hold:g.pay"].check
+    assert check is not None and check.kind == "hold"
 
 
 def test_a_check_may_only_read() -> None:
@@ -131,7 +135,8 @@ def test_a_check_may_only_read() -> None:
     def do(args: dict, key: str) -> None: ...
 
     @observable("x.judge", version="1")
-    async def judge(question: str) -> bool: ...
+    async def judge(question: str) -> bool:
+        raise NotImplementedError
 
     @do.hold_while
     async def sneaky(ctx: Ctx, args: dict) -> bool:
@@ -153,7 +158,7 @@ def test_a_check_may_only_read() -> None:
         snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}),
     )
     res = handle_invoke(ep, req)
-    assert res.status == "failed" and "may only read" in res.error.message
+    assert res.status == "failed" and res.error is not None and "may only read" in res.error.message
 
 
 def test_a_check_may_not_wait_on_a_row() -> None:
@@ -185,7 +190,7 @@ def test_a_check_may_not_wait_on_a_row() -> None:
         snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}),
     )
     res = handle_invoke(ep, req)
-    assert res.status == "failed" and "may only read" in res.error.message
+    assert res.status == "failed" and res.error is not None and "may only read" in res.error.message
 
 
 def test_a_step_must_be_a_function() -> None:

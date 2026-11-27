@@ -160,8 +160,8 @@ class _Call(Pending[Any]):
         return from_json(self.output, val.get("result"))
 
 
-class _Approval(Pending[Decision]):
-    """A request for a person's approval."""
+class PendingApproval(Pending[Decision]):
+    """A request for a person's approval, from `ctx.approval`. Await it for the Decision."""
 
     def __init__(
         self, ctx: Ctx, name: str, show: Any, material: Sequence[str] | None, queue: str, timeout: timedelta | None

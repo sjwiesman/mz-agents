@@ -15,13 +15,12 @@ Nothing is written.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, LiteralString, overload
 
 import psycopg
 
 from mz_agents.protocol import InvokeResponse, verify_invoke, wire
 from mz_agents.protocol.keys import loop_of, parse_key, sealed_key, version_key
-from mz_agents.protocol.models import Manifest
 from mz_agents.protocol.rounds import invoke_rounds
 from mz_agents.runtime.db import READ_AT_SQL, logical_now
 from mz_agents.runtime.endpoints import EndpointClient
@@ -160,11 +159,11 @@ class _Planner:
         to: str,
     ) -> None:
         self.conn, self.endpoint, self.workflow, self.to = conn, endpoint, workflow, to
-        self.manifest: Manifest = endpoint.manifest  # type: ignore[assignment]
+        self.manifest = endpoint.loaded
         self.cells: dict[str, _Cell] = {}
         self.kinds: dict[str, str] = {}
 
-    async def rows(self, sql: str, params: list[Any]) -> list[tuple]:
+    async def rows(self, sql: LiteralString, params: list[Any]) -> list[tuple]:
         cur = await self.conn.execute(sql, params)
         return await cur.fetchall()
 
@@ -438,6 +437,39 @@ async def plan_rollout(
     return plan
 
 
+@overload
+async def apply_rollout(
+    conn: psycopg.AsyncConnection,
+    endpoint: EndpointClient | None,
+    workflow: str,
+    to: str,
+    *,
+    canary_percent: int = 0,
+    drain: bool = False,
+    force: Literal[False] = False,
+) -> RolloutPlan: ...
+@overload
+async def apply_rollout(
+    conn: psycopg.AsyncConnection,
+    endpoint: EndpointClient | None,
+    workflow: str,
+    to: str,
+    *,
+    canary_percent: int = 0,
+    drain: bool = False,
+    force: Literal[True],
+) -> None: ...
+@overload
+async def apply_rollout(
+    conn: psycopg.AsyncConnection,
+    endpoint: EndpointClient | None,
+    workflow: str,
+    to: str,
+    *,
+    canary_percent: int = 0,
+    drain: bool = False,
+    force: bool,
+) -> RolloutPlan | None: ...
 async def apply_rollout(
     conn: psycopg.AsyncConnection,
     endpoint: EndpointClient | None,

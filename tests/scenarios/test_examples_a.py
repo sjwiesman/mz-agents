@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, action, observable, view
+from mz_agents.sdk import Ctx, View, Workflow, action, observable, view
 from tests.scenarios.conftest import simulate
 
 MINUTE = timedelta(minutes=1)
@@ -42,7 +42,8 @@ rulings = view("fraud.rulings", key="id", row=Ruling)
 
 
 @observable("fraud.score")
-async def score(activity: int) -> str: ...
+async def score(activity: int) -> str:
+    raise NotImplementedError
 
 
 @action("fraud.unflag", key=("account",))
@@ -106,7 +107,8 @@ payments = view("refunds.payments", key="order_id", row=Payment)
 
 
 @observable("refunds.decide")
-async def decide(order_id: str) -> int: ...
+async def decide(order_id: str) -> int:
+    raise NotImplementedError
 
 
 @action("refunds.reverse", key=("order_id",))
@@ -234,7 +236,8 @@ open_tickets = view("support.open", key="id", row=Ticket)
 
 
 @observable("support.respond")
-async def respond(text: str) -> str: ...
+async def respond(text: str) -> str:
+    raise NotImplementedError
 
 
 @action("support.post", key=("ticket", "in_reply_to"))
@@ -347,7 +350,7 @@ ACTIONS = [
     revoke_access,
     change_plan,
 ]
-VIEWS = [accounts, rulings, refund_requests, payments, fulfilment, shipments, low_stock, open_tickets]
+VIEWS: list[View[Any]] = [accounts, rulings, refund_requests, payments, fulfilment, shipments, low_stock, open_tickets]
 VIEWS += [open_incidents, subscriptions]
 
 

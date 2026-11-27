@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import LiteralString, cast
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_$]*$")
 
@@ -90,29 +91,37 @@ _RESERVED = frozenset(
 )
 
 
-def lit(s: str) -> str:
+def trusted(sql: str) -> LiteralString:
+    """Marks SQL text as the engine's own: built from its templates, the quoting helpers here and
+    statements it generated, with every value passed as a query parameter. psycopg takes only such
+    text as a query, so that a value never reaches the SQL text by accident. Never pass text that
+    holds a value from outside the engine."""
+    return cast("LiteralString", sql)
+
+
+def lit(s: str) -> LiteralString:
     """A SQL string literal."""
-    return "'" + s.replace("'", "''") + "'"
+    return trusted("'" + s.replace("'", "''") + "'")
 
 
-def ident(name: str) -> str:
+def ident(name: str) -> LiteralString:
     """A SQL identifier, quoted only when it has to be."""
-    return name if _IDENT.match(name) and name not in _RESERVED else '"' + name.replace('"', '""') + '"'
+    return trusted(name if _IDENT.match(name) and name not in _RESERVED else '"' + name.replace('"', '""') + '"')
 
 
-def column(name: str) -> str:
+def column(name: str) -> LiteralString:
     """A column reference in an expression. Always quoted: a column may be named by a keyword that is
     no identifier unquoted there, such as `options`. A lower-case name means the same quoted."""
-    return ident(name) if name != name.lower() else '"' + name.replace('"', '""') + '"'
+    return ident(name) if name != name.lower() else trusted('"' + name.replace('"', '""') + '"')
 
 
-def relation(name: str) -> str:
+def relation(name: str) -> LiteralString:
     """A possibly qualified relation name from a manifest, such as `support.orders`.
 
     Each dot-separated part is quoted if needed. Names containing dots inside a
     single part are not supported.
     """
-    return ".".join(ident(p) for p in name.split("."))
+    return trusted(".".join(ident(p) for p in name.split(".")))
 
 
 def esc(expr: str) -> str:
@@ -121,12 +130,12 @@ def esc(expr: str) -> str:
     return f"replace(replace(replace(({expr}), '%', '%25'), '/', '%2F'), '|', '%7C')"
 
 
-def statements(sql: str) -> list[str]:
-    """Splits SQL text into statements.
+def statements(sql: str) -> list[LiteralString]:
+    """Splits the engine's SQL text into statements, each `trusted`.
 
     Strips `--` comments and splits on `;`, without parsing string literals. The engine SQL files contain
     neither inside a literal. Nothing checks generated literals, so a manifest name containing `--` or `;`
     would be split wrongly.
     """
     sql = re.sub(r"--[^\n]*", "", sql)
-    return [s.strip() for s in sql.split(";") if s.strip()]
+    return [trusted(s.strip()) for s in sql.split(";") if s.strip()]

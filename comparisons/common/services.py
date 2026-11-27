@@ -103,7 +103,8 @@ class db:
     async def shipment_status(tracking_no: str) -> Literal["in_transit", "delivered", "lost"] | None: ...
 
     @staticmethod
-    async def auto_limit_cents() -> int: ...
+    async def auto_limit_cents() -> int:
+        raise NotImplementedError
 
     @staticmethod
     async def customer_tier(customer_id: str) -> Literal["standard", "gold"] | None:
@@ -112,27 +113,33 @@ class db:
     @staticmethod
     async def recalled(order_id: str) -> bool:
         """Whether `recalled_orders` has a row for the order (S9)."""
+        raise NotImplementedError
 
     @staticmethod
     async def dunning_policy() -> DunningPolicy:
         """The `dunning_policy` row finance edits (S11)."""
+        raise NotImplementedError
 
 
 class llm:
     @staticmethod
     async def complete(prompt: str, output: type[T]) -> T:
         """One model call on a prompt, its answer parsed into `output`. Not deterministic."""
+        raise NotImplementedError
 
     @staticmethod
     async def remedy(ticket: Ticket, order: Order, payment: PaymentState) -> Remedy:
         """One model call. Not deterministic: two calls may disagree."""
+        raise NotImplementedError
 
     @staticmethod
     async def fraud_review(customer_id: str) -> Literal["low", "high"]:
         """One model call over the customer's history."""
+        raise NotImplementedError
 
     @staticmethod
-    async def chat(history: list[ChatMessage]) -> ModelTurn: ...
+    async def chat(history: list[ChatMessage]) -> ModelTurn:
+        raise NotImplementedError
 
 
 class payments:
@@ -154,26 +161,32 @@ class carrier:
     @staticmethod
     async def reship(order_id: str, idempotency_key: str) -> str:
         """Returns the new tracking number."""
+        raise NotImplementedError
 
     @staticmethod
-    async def track(tracking_no: str) -> str: ...
+    async def track(tracking_no: str) -> str:
+        raise NotImplementedError
 
 
 class invoices:
     @staticmethod
-    async def list_page(customer_id: str, cursor: str | None) -> InvoicePage: ...
+    async def list_page(customer_id: str, cursor: str | None) -> InvoicePage:
+        raise NotImplementedError
 
 
 class travel:
     @staticmethod
     async def book_flight(trip_id: str, idempotency_key: str) -> str:
         """Returns a booking reference. Raises PermanentFailure if sold out."""
+        raise NotImplementedError
 
     @staticmethod
-    async def book_hotel(trip_id: str, idempotency_key: str) -> str: ...
+    async def book_hotel(trip_id: str, idempotency_key: str) -> str:
+        raise NotImplementedError
 
     @staticmethod
-    async def book_car(trip_id: str, idempotency_key: str) -> str: ...
+    async def book_car(trip_id: str, idempotency_key: str) -> str:
+        raise NotImplementedError
 
     @staticmethod
     async def cancel_flight(ref: str, idempotency_key: str) -> None: ...

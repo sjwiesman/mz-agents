@@ -4,6 +4,7 @@ through the runtime's Effects.handle."""
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from mz_agents.client import Client
 from tests.engine.conftest import hexid
@@ -94,7 +95,7 @@ def test_invalidated_after_eligible_is_released_without_acting(engine: Engine, n
 
 
 def test_budget_admits_one_of_two_concurrent_effects(engine: Engine, ns: str) -> None:
-    effs = []
+    effs: list[dict[str, Any]] = []
     for name in ("a", "b"):
         case, order, _ = refund_case(engine, ns, name)
         effs.append(

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 import httpx
 import pytest
@@ -46,7 +47,7 @@ class Endpoint:
         await self.hold.wait()
         return self.answer(body["requests"])
 
-    def client(self, **kw: object) -> EndpointClient:
+    def client(self, **kw: Any) -> EndpointClient:
         return EndpointClient("http://e", transport=httpx.MockTransport(self), timeout=10, **kw)
 
 
@@ -54,7 +55,7 @@ def ok(results: list[dict]) -> httpx.Response:
     return httpx.Response(200, json={"protocol": 1, "results": results})
 
 
-def run[T](coro: Callable[[], T]) -> T:
+def run[T](coro: Callable[[], Coroutine[Any, Any, T]]) -> T:
     return asyncio.run(coro())
 
 
@@ -227,7 +228,9 @@ def test_a_cancelled_request_is_not_sent() -> None:
         await asyncio.sleep(0.02)
         gone.cancel()
         ep.hold.set()
-        assert (await first).result == 0 and (await kept).result == 2
+        got_first, got_kept = await first, await kept
+        assert isinstance(got_first, Ok) and isinstance(got_kept, Ok)
+        assert got_first.result == 0 and got_kept.result == 2
         await client.close()
 
     run(scenario)

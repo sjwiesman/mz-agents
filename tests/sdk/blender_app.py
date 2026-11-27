@@ -153,6 +153,7 @@ async def resolve(ctx: Ctx, ticket: Ticket) -> object:
 
     pay = ctx.rows(payments, fields=("refunded_cents", "open_chargeback")).get(ticket.order_id)
     rules = ctx.rows(policy, fields=("auto_limit_cents",)).get("default")
+    assert order is not None and rules is not None
     remedy = guard(await ctx.observe(decide, decide_prompt(intent)), order.total_cents, pay)
 
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:

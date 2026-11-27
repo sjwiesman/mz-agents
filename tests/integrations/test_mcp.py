@@ -26,15 +26,15 @@ def inventory(count_type: type = int) -> MCPServer:
     annotation is the type itself."""
     server = MCPServer("inventory", log_level="WARNING")
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     def get_stock(sku: str) -> Stock:
         """Units on hand."""
         if sku == "missing":
             raise ToolError("no such sku")
         return Stock(sku=sku, on_hand=3)
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    def count(sku: count_type) -> str:  # type: ignore[valid-type]
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    def count(sku: count_type) -> str:  # ty: ignore[invalid-type-form]
         return f"count {sku}"
 
     @server.tool()
@@ -68,7 +68,9 @@ def test_version_follows_the_schemas() -> None:
 
 def test_decl_carries_the_mcp_schemas() -> None:
     decl = McpServer("inventory", inventory()).observables()["get_stock"].decl()
-    assert decl.args_schema["prefixItems"][0]["required"] == ["sku"]
+    items = decl.args_schema["prefixItems"]
+    assert isinstance(items, list) and isinstance(items[0], dict)
+    assert items[0]["required"] == ["sku"]
     assert decl.result_schema["required"] == ["sku", "on_hand"]
 
 

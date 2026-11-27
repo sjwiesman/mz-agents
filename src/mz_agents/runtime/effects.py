@@ -18,9 +18,9 @@ import asyncio
 import contextlib
 import logging
 import random
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, LiteralString
 
 import httpx
 import psycopg
@@ -44,7 +44,7 @@ class KeyLocks:
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     @contextlib.asynccontextmanager
-    async def hold(self, *keys: tuple[str, str]) -> AsyncIterator[None]:
+    async def hold(self, *keys: tuple[str, str]) -> AsyncGenerator[None]:
         """Holds the locks of `keys`, taken in sorted order so two holders never wait on each other."""
         async with contextlib.AsyncExitStack() as stack:
             for k in sorted(set(keys)):
@@ -225,7 +225,7 @@ class Effects:
             self._live.discard(fresh[0])
 
     @contextlib.asynccontextmanager
-    async def _budget_lock(self, decl: ActionDecl, eff: dict) -> AsyncIterator[None]:
+    async def _budget_lock(self, decl: ActionDecl, eff: dict) -> AsyncGenerator[None]:
         """Holds the locks of every budget partition `eff` spends in, taken in one order. Admissions and
         refusals in one partition are serialized: concurrent rechecks would each count the other's
         reservation, both release, and retry without end."""
@@ -376,6 +376,7 @@ class Effects:
             if last is not None:
                 retry = last != "permanent" and attempt < decl.retry.max_attempts
                 if retry and uncertain:
+                    assert first is not None  # An earlier attempt was made, so `made` was not empty.
                     async with self.pool.connection() as conn:
                         retry = idempotent and await logical_now(conn) - first < decl.idempotency.ttl_ms
                 if not retry:
@@ -437,7 +438,7 @@ class Effects:
             "SELECT effect_id, action, key, args::text, workflow, compensates, state, owner FROM stuck_effects"
         )
 
-    async def _adopt(self, query: str) -> None:
+    async def _adopt(self, query: LiteralString) -> None:
         """Recovers the effects `query` returns, at most `concurrency` at once."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(query)

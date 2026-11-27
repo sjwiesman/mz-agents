@@ -48,15 +48,18 @@ async def cancel_hotel(args: Cancel, idempotency_key: str) -> None: ...
 
 
 @action("undo.book_flight", key=("trip",), undo=cancel_flight, undo_args=lambda b, ref: Cancel(trip=b.trip, ref=ref))
-async def book_flight(args: Booking, idempotency_key: str) -> str: ...
+async def book_flight(args: Booking, idempotency_key: str) -> str:
+    raise NotImplementedError
 
 
 @action("undo.book_hotel", key=("trip",), undo=cancel_hotel, undo_args=lambda b, ref: Cancel(trip=b.trip, ref=ref))
-async def book_hotel(args: Booking, idempotency_key: str) -> str: ...
+async def book_hotel(args: Booking, idempotency_key: str) -> str:
+    raise NotImplementedError
 
 
 @action("undo.book_car", key=("trip",))
-async def book_car(args: Booking, idempotency_key: str) -> str: ...
+async def book_car(args: Booking, idempotency_key: str) -> str:
+    raise NotImplementedError
 
 
 @action("undo.recall", key=("order",))
@@ -368,7 +371,8 @@ def test_stop_leaves_an_ended_case(sim: Simulation) -> None:
     sim.stop(trip, "t8")
     sim.settle()
     assert cancelled == []
-    assert sim.result(trip, "t8").output == "FL-t8 HO-t8"  # The seal keeps the result it had.
+    res = sim.result(trip, "t8")
+    assert res is not None and res.output == "FL-t8 HO-t8"  # The seal keeps the result it had.
 
 
 def test_suspended_run_holds_its_omitted_effect_until_it_returns(sim: Simulation) -> None:

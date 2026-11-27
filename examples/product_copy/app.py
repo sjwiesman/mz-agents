@@ -80,12 +80,19 @@ CALLS: list[tuple[str, str]] = []  # (action, sku), in the order the storefront 
 PROMPTS: list[str] = []  # Every prompt the model was asked, so the demo can count what was paid for.
 
 
+def fact(label: str, prompt: str) -> str:
+    """The rest of the prompt line that starts with `label:`."""
+    m = re.search(rf"{label}: (.*)", prompt)
+    assert m is not None, f"the prompt names no {label}"
+    return m.group(1)
+
+
 def llm(prompt: str) -> Copy:
     """A stand-in model: writes from the facts in the prompt, in the voice it names."""
     PROMPTS.append(prompt)
-    name = re.search(r"Product: (.*)", prompt).group(1)
-    specs = re.search(r"Specs: (.*)", prompt).group(1)
-    voice = re.search(r"Voice: (.*)", prompt).group(1)
+    name = fact("Product", prompt)
+    specs = fact("Specs", prompt)
+    voice = fact("Voice", prompt)
     first, *rest = [s.strip() for s in specs.split(";")]
     if "playful" in voice:
         return Copy(headline=f"Meet {name}!", body=f"{first.capitalize()}! {', '.join(rest).capitalize()}. Go on.")

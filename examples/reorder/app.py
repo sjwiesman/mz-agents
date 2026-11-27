@@ -176,11 +176,12 @@ async def buyer_review(ctx: Ctx, plan: Plan) -> Plan | None:
 
 @wf.run
 async def reorder(ctx: Ctx, low: Low) -> str:
-    plan: Plan | None = await ctx.step(plan_order, ctx.key)
+    plan = await ctx.step(plan_order, ctx.key)
     if plan.value_cents > ctx.rows(policy)["default"].buyer_review_over_cents:
-        plan = await ctx.step(buyer_review, plan)
-        if plan is None:
+        reviewed = await ctx.step(buyer_review, plan)
+        if reviewed is None:
             return "declined by the buyer"
+        plan = reviewed
     po_number = await ctx.commit(create_po, PurchaseOrder(sku=plan.sku, supplier_id=plan.supplier_id, qty=plan.qty))
     return po_number
 
