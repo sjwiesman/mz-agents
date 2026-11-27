@@ -78,7 +78,7 @@ class Policy(BaseModel):
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
-policy = view("support.refund_policy", key=None, row=Policy)
+policy = view("support.refund_policy", key="policy_id", row=Policy)
 wf = Workflow("order_exception", cases=tickets)
 
 # What the fake providers received, for endpoint tests.
@@ -147,12 +147,12 @@ def guard(remedy: Remedy, total_cents: int, pay) -> Remedy:
 
 @wf.run
 async def resolve(ctx: Ctx, ticket: Ticket) -> object:
-    order = ctx.read(orders, ticket.order_id, fields=("total_cents", "tracking_no"))
+    order = ctx.rows(orders, fields=("total_cents", "tracking_no")).get(ticket.order_id)
     intent = await ctx.tool(classify, classify_prompt(ticket))
     ctx.log("triaged", intent=intent.kind)
 
-    pay = ctx.read(payments, ticket.order_id, fields=("refunded_cents", "open_chargeback"))
-    rules = ctx.read(policy, fields=("auto_limit_cents",))
+    pay = ctx.rows(payments, fields=("refunded_cents", "open_chargeback")).get(ticket.order_id)
+    rules = ctx.rows(policy, fields=("auto_limit_cents",)).get("default")
     remedy = guard(await ctx.tool(decide, decide_prompt(intent)), order.total_cents, pay)
 
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:

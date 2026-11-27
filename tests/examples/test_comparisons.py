@@ -79,7 +79,7 @@ def sim() -> Iterator[Simulation]:
         tools=[s1.choose_remedy, s4.review_risk, s5.chat_turn, s5.track_shipment, s6.list_page],
         views=VIEWS,
     ) as s:
-        s.table(s1.policy).insert({"auto_limit_cents": LIMIT})
+        s.table(s1.policy).insert({"policy_id": "default", "auto_limit_cents": LIMIT})
         s.tool(s1.choose_remedy).returns(remedy)
         s.tool(s4.review_risk).returns(s4.FraudVerdict(risk="low"))
         s.tool(s5.chat_turn).returns(chat_turn)
@@ -342,7 +342,7 @@ GOLD, STANDARD, DONE = 4, 4, 2
 def waiting_cases(
     sim: Simulation, gold: int = GOLD, standard: int = STANDARD, done: int = DONE
 ) -> dict[str, list[str]]:
-    sim.table(s1.policy).insert({"auto_limit_cents": LIMIT})
+    sim.table(s1.policy).insert({"policy_id": "default", "auto_limit_cents": LIMIT})
     sim.tool(s1.choose_remedy).returns(remedy)
     cases: dict[str, list[str]] = {"gold": [], "standard": [], "done": []}
     for kind, n, amount in (("gold", gold, 300), ("standard", standard, 300), ("done", done, 40)):

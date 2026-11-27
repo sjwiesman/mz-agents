@@ -184,7 +184,7 @@ Awaiting calls one by one issues them one round at a time. `ctx.all` looks up ev
 ```python
 @wf.step
 async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
-    order = ctx.read(orders, ticket.order_id)
+    order = ctx.rows(orders).get(ticket.order_id)
     intent, tracking = await ctx.all(
         ctx.tool(classify, classify_prompt(ticket)),
         ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
@@ -212,7 +212,7 @@ async def agent(ctx: Ctx, customer_id: str, history: list[dict]) -> str:
         if m.answer is not None:
             return m.answer
         if m.tool == "lookup_order" and m.tool_arg:
-            row = ctx.read(orders_by_id, m.tool_arg)
+            row = ctx.rows(orders_by_id).get(m.tool_arg)
             result = row.model_dump_json() if row and row.customer_id == customer_id else "no such order"
         elif m.tool == "track_shipment" and m.tool_arg:
             result = (await ctx.tool(track, m.tool_arg)).status

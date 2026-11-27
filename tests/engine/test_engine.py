@@ -61,7 +61,7 @@ def test_world_keys_match_protocol_keys(engine: Engine, ns: str) -> None:
     assert engine.current(row_key(TICKETS, case, "body")) == "broken"
     assert engine.current(row_key(ORDERS, order, "total_cents")) == 30000
     assert engine.current(row_key(ORDERS, order, "tracking_no")) is None  # SQL NULL is present JSON null.
-    assert engine.current(row_key(POLICY, None, "auto_limit_cents")) == 20000
+    assert engine.current(row_key(POLICY, "default", "auto_limit_cents")) == 20000
     # Only declared columns are in the world.
     assert engine.current(row_key(ORDERS, order, "shipping_address")) is ABSENT
 

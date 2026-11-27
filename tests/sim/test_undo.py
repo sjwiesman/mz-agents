@@ -91,7 +91,7 @@ shipper = Workflow("shipper")
 
 @shipper.run
 async def shipper_body(ctx: Ctx, inp: dict) -> str:
-    if ctx.get(flags, inp["order"]).n == 1:
+    if ctx.rows(flags)[inp["order"]].n == 1:
         try:
             await ctx.maintain(ship, Ship(order=inp["order"]))
         except EffectUndoneError as e:
@@ -138,7 +138,7 @@ watch = Workflow("watch")
 @watch.run
 async def watch_body(ctx: Ctx, inp: dict) -> str:
     order = inp["order"]
-    if ctx.get(flags, order).n == 2:
+    if ctx.rows(flags)[order].n == 2:
         return "held"
     ctx.commit(notify, Note(order=order, text="shipping"))
     try:
@@ -154,7 +154,7 @@ looper = Workflow("looper")
 
 @looper.run
 async def looper_body(ctx: Ctx, inp: dict) -> int:
-    loop = ctx.each("ship", ctx.get(items, inp["list"]).names, init=0)
+    loop = ctx.each("ship", ctx.rows(items)[inp["list"]].names, init=0)
     async for it in loop:
         await ctx.maintain(ship, Ship(order=it.item))
         it.state += 1
@@ -167,7 +167,7 @@ seater = Workflow("seater")
 
 @seater.run
 async def seater_body(ctx: Ctx, inp: dict) -> str:
-    if ctx.get(flags, ctx.key).n != 1:
+    if ctx.rows(flags)[ctx.key].n != 1:
         return "gave up"
     ctx.maintain(assign, Seat(seat=inp["seat"], who=ctx.key))
     return "asked"
@@ -186,7 +186,7 @@ async def approve(ctx: Ctx, order: str) -> bool:
 
 @asker.run
 async def asker_body(ctx: Ctx, inp: dict) -> str:
-    n = ctx.get(flags, ctx.key).n
+    n = ctx.rows(flags)[ctx.key].n
     if n == 1:
         if not await ctx.step(approve, f"{ctx.key}-a"):
             return "declined"

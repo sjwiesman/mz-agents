@@ -104,7 +104,7 @@ positions = view("inventory.inventory_position", key="sku", row=Position)
 skus = view("inventory.skus", key="sku", row=Sku)
 suppliers = view("inventory.suppliers", key="supplier_id", row=Supplier)
 sales = view("inventory.sales_28d", key="sku", row=Sales)
-policy = view("inventory.reorder_policy", key=None, row=Policy)
+policy = view("inventory.reorder_policy", key="policy_id", row=Policy)
 
 wf = Workflow("reorder", cases=below)
 
@@ -142,10 +142,10 @@ async def plan_order(ctx: Ctx, sku: str) -> Plan:
     """How much to order: enough to cover the lead time plus COVER_DAYS at the last
     28 days' rate of sale, and at least the supplier's minimum. Sealed once it
     returns, so the sales that follow do not re-plan an order being placed."""
-    item = ctx.get(skus, sku)
-    supplier = ctx.get(suppliers, item.supplier_id)
-    pos = ctx.get(positions, sku)
-    sold = ctx.read(sales, sku)
+    item = ctx.rows(skus)[sku]
+    supplier = ctx.rows(suppliers)[item.supplier_id]
+    pos = ctx.rows(positions)[sku]
+    sold = ctx.rows(sales).get(sku)
     per_day = (sold.units_28d if sold else 0) / 28
     target = math.ceil(per_day * (supplier.lead_time_days + COVER_DAYS))
     need = target - pos.on_hand - pos.on_order
@@ -177,7 +177,7 @@ async def buyer_review(ctx: Ctx, plan: Plan) -> Plan | None:
 @wf.run
 async def reorder(ctx: Ctx, low: Low) -> str:
     plan: Plan | None = await ctx.step(plan_order, ctx.key)
-    if plan.value_cents > ctx.get(policy).buyer_review_over_cents:
+    if plan.value_cents > ctx.rows(policy)["default"].buyer_review_over_cents:
         plan = await ctx.step(buyer_review, plan)
         if plan is None:
             return "declined by the buyer"

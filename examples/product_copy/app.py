@@ -124,8 +124,8 @@ async def publish(args: Listing, idempotency_key: str) -> None:
 
 @wf.run
 async def write(ctx: Ctx, item: Listed) -> str:
-    p = ctx.get(products, ctx.key, fields=("name", "specs"))
-    voice = ctx.get(voices, item.brand).voice
+    p = ctx.rows(products, fields=("name", "specs"))[ctx.key]
+    voice = ctx.rows(voices)[item.brand].voice
     copy = await ctx.tool(write_copy, copy_prompt(p.name, p.specs, voice))
     ctx.maintain(publish, Listing(sku=ctx.key, headline=copy.headline, body=copy.body))
     return copy.headline

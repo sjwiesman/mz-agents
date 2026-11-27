@@ -902,7 +902,7 @@
     },
     "InvokeResponse": {
       "additionalProperties": false,
-      "description": "The result of one round of one invocation.\n\n`needs` carries only `missing`, the keys to fetch at the same `read_at` before the next round. `pending`,\n`done` and `failed` are recorded as a run. `output` and `finished` go with `done` only, `error` with\n`failed` only, and a failed run records only its reads and logs. Every emitted call or approval must\nbe awaited through a `result:<fingerprint>` read or race ref. `suspended_on` goes with `pending` only\nand names at least one key: the keys read whose values made the body wait, each of them read. Most\nare absent keys whose appearance resumes it. A `row:` key there may be present, when the body waits\nfor a row to change (`ctx.until`).",
+      "description": "The result of one round of one invocation.\n\n`needs` carries only `missing`, the keys to fetch at the same `read_at` before the next round. `pending`,\n`done` and `failed` are recorded as a run. `output` and `finished` go with `done` only, `error` with\n`failed` only, and a failed run records only its reads and logs. Every emitted call or approval must\nbe awaited through a `result:<fingerprint>` read or race ref. `suspended_on` goes with `pending` only\nand names at least one key: the keys read whose values made the body wait, each of them read. Most\nare absent keys whose appearance resumes it. A `row:` key there may be present, when the body waits\nfor a row to change (`rows.until`).",
       "properties": {
         "approvals": {
           "default": [],

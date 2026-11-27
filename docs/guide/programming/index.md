@@ -22,7 +22,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
         ctx.maintain(refund, Refund(order_id=ev.order_id, amount_cents=remedy.amount_cents))
     ctx.commit(send_email, Email(case_id=ctx.case_id, purpose="remedy", customer_id=ticket.customer_id,
                                  body=remedy.rationale))
-    order = ctx.get(orders, ev.order_id)
+    order = ctx.rows(orders)[ev.order_id]
     await ctx.sleep_until(order.paid_at + timedelta(days=120), name="window")
     return ctx.end(remedy)                           # the refund is permanent from here
 ```
@@ -32,7 +32,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 | Page | You learn to |
 |---|---|
 | [Workflows and cases](workflows-and-cases.md) | Declare a workflow, start its cases from a table or from code, type the input, read the outcome, end a case, use stays and `grace` |
-| [Reading data](reading-data.md) | Declare views, read rows with `ctx.read` and `ctx.get`, read only the fields you need, read events |
+| [Reading data](reading-data.md) | Declare views, read rows with `ctx.rows`, read only the fields you need, read events |
 | [Tools](tools.md) | Call a tool, put a model behind one, run calls in parallel, control memoization with arguments, `version` and keyed steps |
 | [Giving a model tools](agents.md) | Offer views, tools and actions to a model with `mz_agents.agent`, bind what the case decides, and run the model over them |
 | [Asking people](approvals.md) | Request an approval, bind it to material fields, time it out, serve a reviewers' queue |

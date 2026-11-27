@@ -41,7 +41,7 @@ class Policy(BaseModel):
 
 orders = view("support.orders", key="order_id", row=OrderRow)
 payment_state = view("payments.payment_state", key="order_id", row=PaymentRow)
-policy = view("support.refund_policy", key=None, row=Policy)
+policy = view("support.refund_policy", key="policy_id", row=Policy)
 
 
 class Refund(BaseModel):
@@ -148,7 +148,7 @@ def outcome_mail(t: Ticket, outcome: str, amount_cents: int = 0) -> Email:
 async def ask_approval(ctx: Ctx, t: Ticket, amount_cents: int, limit_factor: int = 1) -> bool:
     """A person approves refunds over the policy limit times `limit_factor`. No
     answer in 4 hours counts as declined."""
-    if amount_cents <= ctx.get(policy).auto_limit_cents * limit_factor:
+    if amount_cents <= ctx.rows(policy)["default"].auto_limit_cents * limit_factor:
         return True
     d = await ctx.approval(
         "refund",
@@ -165,7 +165,7 @@ wf = Workflow("s1_refund")
 
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
-    order, pay = ctx.get(orders, t.order_id), ctx.get(payment_state, t.order_id, fields=("refunded_cents",))
+    order, pay = ctx.rows(orders)[t.order_id], ctx.rows(payment_state, fields=("refunded_cents",))[t.order_id]
     remedy = await ctx.tool(choose_remedy, remedy_prompt(t, order, pay))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")

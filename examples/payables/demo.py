@@ -18,8 +18,8 @@ CREATE TABLE ap.open_invoices (invoice_id text, vendor_id text, po_id text, qty 
 CREATE TABLE ap.purchase_orders (po_id text, qty int, unit_price_cents bigint);
 CREATE TABLE ap.receipts (po_id text, received_qty int);
 CREATE TABLE ap.vendors (vendor_id text, name text, bank_changed_days_ago int, bank_verified bool);
-CREATE TABLE ap.policy (approval_over_cents bigint);
-INSERT INTO ap.policy VALUES (2000000);
+CREATE TABLE ap.policy (policy_id text, approval_over_cents bigint);
+INSERT INTO ap.policy VALUES ('default', 2000000);
 INSERT INTO ap.vendors VALUES ('V-1', 'Acme Fasteners', NULL, false), ('V-2', 'Globex Paper', 400, true),
                               ('V-9', 'Initech Logistics', 3, false);
 """

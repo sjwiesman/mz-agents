@@ -158,7 +158,7 @@ def waiting(cases: int, storage_wait: timedelta) -> dict:
         time_scale=1,
     ) as sim:
         sim.tool(s1.choose_remedy).returns(Remedy(kind="refund", amount_cents=50_000))
-        sim.table(s1.policy).insert({"auto_limit_cents": 10_000})
+        sim.table(s1.policy).insert({"policy_id": "default", "auto_limit_cents": 10_000})
         with sim._lock, sim.conn.transaction():
             for i in range(cases):
                 order = f"o-{i}"

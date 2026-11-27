@@ -559,10 +559,10 @@
       "kind": "row",
       "components": [
         "support.refund_policy",
-        null,
+        "default",
         "auto_limit_cents"
       ],
-      "key": "row:support.refund_policy/_/auto_limit_cents"
+      "key": "row:support.refund_policy/default/auto_limit_cents"
     },
     {
       "kind": "row",

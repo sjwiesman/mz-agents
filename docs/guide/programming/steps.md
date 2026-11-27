@@ -9,8 +9,8 @@ A body re-runs from the top whenever anything it read changes. That is what keep
 ```python
 @wf.step
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
-    paid = ctx.get(payments, ev.order_id, fields=("refunded_cents",))
-    rules = ctx.get(policy)
+    paid = ctx.rows(payments, fields=("refunded_cents",))[ev.order_id]
+    rules = ctx.rows(policy)["default"]
     remedy = guard(await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking)), ev, paid)
     if remedy.kind == "refund" and remedy.amount_cents > rules.auto_limit_cents:
         decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"),

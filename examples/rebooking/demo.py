@@ -18,8 +18,8 @@ CREATE TABLE logistics.sailings (sailing_id text, route text, eta timestamptz, f
 CREATE VIEW logistics.routes AS
     SELECT route, jsonb_agg(sailing_id ORDER BY sailing_id) AS sailings
     FROM logistics.sailings GROUP BY route;
-CREATE TABLE logistics.rebook_policy (auto_limit_cents int);
-INSERT INTO logistics.rebook_policy VALUES (150000);
+CREATE TABLE logistics.rebook_policy (policy_id text, auto_limit_cents int);
+INSERT INTO logistics.rebook_policy VALUES ('default', 150000);
 INSERT INTO logistics.sailings VALUES
     ('S-1', 'SHA-RTM', '2026-11-14 00:00+00', 0),
     ('S-2', 'SHA-RTM', '2026-11-15 00:00+00', 4),

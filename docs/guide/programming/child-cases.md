@@ -21,7 +21,7 @@ fraud_review = Workflow("fraud_review")
 
 @fraud_review.run
 async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
-    s = ctx.read(signals, inp.customer_id)
+    s = ctx.rows(signals).get(inp.customer_id)
     if s is None:
         return ctx.end(FraudVerdict(risk="unknown", reason="no risk signals"))
     ...

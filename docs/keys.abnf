@@ -63,8 +63,7 @@ checkpoint-key   = %s"checkpoint:" workflow "/" case-id "/" loop
 ; A relation as the manifest names it (for example "support.orders").
 relation         = component
 
-; The key column's value as SQL's ::text renders it ("true", not "True"), or "_"
-; for a single-row relation.
+; The key column's value as SQL's ::text renders it ("true", not "True").
 row-id           = component
 
 field            = component

@@ -2,7 +2,7 @@
 
 This page shows how to wait for whichever of several things happens first with `ctx.first`, and for several things at once with `ctx.all`. It is for anyone whose workflow races an approval against a deadline, a reply against an expiry, or issues independent calls together.
 
-Both take **waits**: the `Pending` values that `ctx.tool`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.signal`, `ctx.until`, `ctx.step`, `ctx.maintain` and `ctx.commit` return. Pass them unawaited. `ctx.first` and `ctx.all` await them for you.
+Both take **waits**: the `Pending` values that `ctx.tool`, `ctx.approval`, `ctx.child`, `ctx.sleep`, `ctx.signal`, `rows.until`, `ctx.step`, `ctx.maintain` and `ctx.commit` return. Pass them unawaited. `ctx.first` and `ctx.all` await them for you.
 
 ## Take the first of several waits
 

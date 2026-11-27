@@ -29,7 +29,7 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 ## S1. Refund with approval
 
 - **Difficulty:** 1
-- **How it works:** The `choose` step reads the order and the payment state with `ctx.get`, asks the model through a tool whose answer is a `Remedy` (`ctx.tool(choose_remedy, ...)`), and above `refund_policy.auto_limit_cents` awaits `ctx.approval(..., timeout=4h)`, whose `timed_out` outcome counts as declined. The body awaits the step, then maintains the refund with `await ctx.maintain(refund, ...)`, commits the outcome mail with `ctx.commit(send_mail, ...)`, and returns `ctx.end(outcome)`, which commits the refund. The idempotency key is the effect's ID, so a retry after a crash or a lost response reuses it.
+- **How it works:** The `choose` step reads the order and the payment state with `ctx.rows(view)[key]`, asks the model through a tool whose answer is a `Remedy` (`ctx.tool(choose_remedy, ...)`), and above `refund_policy.auto_limit_cents` awaits `ctx.approval(..., timeout=4h)`, whose `timed_out` outcome counts as declined. The body awaits the step, then maintains the refund with `await ctx.maintain(refund, ...)`, commits the outcome mail with `ctx.commit(send_mail, ...)`, and returns `ctx.end(outcome)`, which commits the refund. The idempotency key is the effect's ID, so a retry after a crash or a lost response reuses it.
 - **Gaps and workarounds:** None the scenario hits. The model now sees `refunded_cents`: `choose` is fixed once it returns, so the refund changing that field later does not re-decide it. `choose` reads only that field of the payment row, so S2's chargeback flag, checked in the body, never re-asks the model while the step waits. A reviewer's "edited" answer is treated as a decline.
 - **Mid-flight code change:** See S8.
 
@@ -47,7 +47,7 @@ Email "exactly once" is at most once with an operator queue. `mail.send` is a `N
 ## S3. Wait for a data condition
 
 - **Difficulty:** 1
-- **How it works:** The body awaits the reship for its tracking number, then `await ctx.until(shipments, tracking_no, delivered, timeout=7 days)`: a read of the row plus a named deadline. The waiting run wakes when the row changes or the deadline fires. `until` returns the row, or None at the deadline, and the body mails the survey or the apology.
+- **How it works:** The body awaits the reship for its tracking number, then `await ctx.rows(shipments).until(tracking_no, delivered, timeout=7 days)`: a read of the row plus a named deadline. The waiting run wakes when the row changes or the deadline fires. `until` returns the row, or None at the deadline, and the body mails the survey or the apology.
 - **What a waiting case costs:** No process, poll or endpoint memory. A pending run and a few intent rows, and the deadline is a temporal filter. An update to another tracking number does not wake the case.
 
 ## S4. Shared child work and deduplicated effects
@@ -111,3 +111,4 @@ Lines here are counted without imports, blank lines, comments or docstrings.
   - S3's body returns `ctx.end` on `delivered`. A correction inside the survey's settle window stops the survey only if it lands before the engine seals the case. Both outcomes were observed.
   - Mail sent for a decision that is later revised stays sent.
   - An order recalled, released and recalled again with an identical row is held again (`test_f_recalled_again_with_the_same_row`): the new case maintains the hold, and the engine does an effect it undid again under the next issue.
+- **S11. Dunning** (`s11_dunning.py`, 44 lines). `Workflow("s11_dunning", cases=unpaid)` over the invoices with no payment, so a payment ends the case. The body sleeps with `ctx.sleep_until` to each day of the policy, counted from the due date, commits a reminder at each, and maintains the suspension, whose `undo=reinstate` runs when the case ends. Verified by `tests/examples/test_reactivity_dunning.py`: paid between reminders, suspended then paid, and an edited schedule that moves a waiting invoice's next reminder, which the other three versions do not follow.

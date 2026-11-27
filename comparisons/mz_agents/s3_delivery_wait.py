@@ -1,6 +1,6 @@
 """S3. Reship, then wait for delivery or seven days.
 
-`ctx.until` reads the shipment's status from `support.shipments`, a relation
+`rows.until` reads the shipment's status from `support.shipments`, a relation
 the carrier integration's table reaches by CDC, with a seven-day deadline. The
 waiting run wakes when the row it read changes or the deadline fires. Nothing
 polls and nothing in the endpoint holds the wait.
@@ -64,7 +64,7 @@ async def follow_up(ctx: Ctx, c: ReshipCase) -> str:
     # The reship's result is its tracking number. A failed or unknown reship fails
     # the run, for an operator.
     tracking_no = await ctx.commit(reship, Reship(order_id=c.order_id))
-    row = await ctx.until(shipments, tracking_no, lambda s: s.status == "delivered", timeout=DELIVERY_DEADLINE)
+    row = await ctx.rows(shipments).until(tracking_no, lambda s: s.status == "delivered", timeout=DELIVERY_DEADLINE)
     purpose = "survey" if row else "apology"
     subject, body = TEXT[purpose]
     ctx.commit(

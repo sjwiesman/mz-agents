@@ -79,7 +79,7 @@ def ship(args: Shipment, idempotency_key: str) -> None: ...
 
 @shipping.run
 async def decide(ctx: Ctx, order: Order) -> dict:
-    d = ctx.read(decisions, ctx.key)
+    d = ctx.rows(decisions).get(ctx.key)
     if d is None or not d.ship:
         return {"shipped": False}
     try:
@@ -114,7 +114,7 @@ during_run: list[Callable[[], None]] = []
 
 @flagged.run
 def finish_on_flag(ctx: Ctx, inp: dict) -> dict:
-    n = ctx.get(flags, ctx.key).n
+    n = ctx.rows(flags)[ctx.key].n
     while during_run:
         during_run.pop()()
     return ctx.end({"flag": n})
@@ -126,7 +126,7 @@ pool = Workflow("pool")
 
 @pool.run
 async def share(ctx: Ctx, inp: dict) -> str:
-    w = ctx.read(pool_wants, ctx.key)
+    w = ctx.rows(pool_wants).get(ctx.key)
     if w is None or not w.ship:
         return "kept back"
     await ctx.maintain(ship, Shipment(order_id="o9", sku="shared"))
@@ -149,7 +149,7 @@ dispatch = Workflow("dispatch", children=[courier])
 
 @dispatch.run
 async def send(ctx: Ctx, inp: dict) -> str:
-    f = ctx.read(dispatch_flags, ctx.key)
+    f = ctx.rows(dispatch_flags).get(ctx.key)
     if f is not None and f.n > 0:
         await ctx.approval("go", show={"n": f.n})
     return await ctx.child(courier, ctx.key, {})
@@ -244,7 +244,9 @@ def sim() -> Iterator[Simulation]:
         views=[app.orders, app.payments, app.policy, app.signals, decisions, flags, pool_wants, dispatch_flags],
         maintenance_every=timedelta(seconds=0.3),
     ) as sim:
-        sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
+        sim.table(app.policy).insert(
+            {"policy_id": "default", "auto_limit_cents": 20000, "fraud_review_over_cents": 100000}
+        )
         sim.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
         sim.tool(app.write_reply).returns("Thanks for writing in.")
         yield sim

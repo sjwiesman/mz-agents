@@ -27,13 +27,30 @@ await ctx.sleep_until(order.promised_at, name="promised")
 
 ## Wait until a row satisfies a condition
 
-`ctx.until(view, key, predicate, *, timeout=None, name=None)` waits until the row exists and `predicate(row)` holds, then returns the row. With `timeout=`, it returns `None` once the deadline passes first.
+`ctx.rows(view).until(key, predicate=None, *, timeout=None, name=None)` waits until the row exists and `predicate(row)` holds, then returns the row. With `timeout=`, it returns `None` once the deadline passes first, so its result is `T | None`. Without one it is just `T`.
 
 ```python
-shipped = await ctx.until(shipments, o.order_id, lambda r: r.tracking_no is not None,
-                          timeout=timedelta(days=2))
+shipped = await ctx.rows(shipments).until(
+    o.order_id, lambda r: r.tracking_no is not None, timeout=timedelta(days=2)
+)
 if shipped is None:
     return Remedy(kind="escalate", rationale="the order did not ship in two days")
+```
+
+Bind the rows with `fields=` to wait on only the columns the predicate needs. A wait on `status` alone does not wake each time the carrier updates another column of the shipment:
+
+```python
+delivered = await ctx.rows(shipments, fields=("status",)).until(
+    tracking_no, lambda s: s.status == "delivered", timeout=timedelta(days=7)
+)
+```
+
+Without a predicate, `until` waits for the row to exist. It is `rows[key]` with a deadline:
+
+```python
+order = await ctx.rows(orders).until(ticket.order_id, timeout=timedelta(hours=1))
+if order is None:
+    return Remedy(kind="escalate", rationale="the order never arrived")
 ```
 
 The row is read on every run, so a later run returns the row as soon as the predicate holds, even after a timeout returned `None`. Write the code after the timeout so that both paths are acceptable, or move the decision into a [step](steps.md) to fix whichever came first.
@@ -58,8 +75,8 @@ A case lives until its row leaves the cases view, it is stopped, or its body ret
 ```python
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    order = ctx.get(orders, ticket.order_id)
-    if ctx.get(payments, ticket.order_id, fields=("open_chargeback",)).open_chargeback:
+    order = ctx.rows(orders)[ticket.order_id]
+    if ctx.rows(payments, fields=("open_chargeback",))[ticket.order_id].open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     remedy = await ctx.step(choose, await ctx.step(triage, ticket))
     if remedy.kind == "refund":
@@ -88,7 +105,7 @@ A body that changes its mind should return rather than wait: a pending run holds
 | `ctx.signal` | raises `SignalTimeoutError` |
 | `ctx.child` | raises `ChildTimeoutError` |
 | `ctx.step` | raises `ChildTimeoutError` |
-| `ctx.until` | returns `None` |
+| `rows.until` | returns `None` |
 | `ctx.maintain`, `ctx.commit` | awaiting the handle raises `EffectTimeoutError` |
 
 Each deadline is fixed when the body first waits. An answer stamped before the deadline wins, including one that becomes visible just after it. See [Time](../concepts/time.md).
@@ -100,4 +117,4 @@ A `Simulation` compresses time: every duration the SDK uses is divided by `time_
 ## Related
 
 - [Time](../concepts/time.md)
-- [Reference: `ctx.sleep`](../reference/ctx.md#ctxsleep), [`ctx.sleep_until`](../reference/ctx.md#ctxsleep_until), [`ctx.until`](../reference/ctx.md#ctxuntil), [`ctx.signal`](../reference/ctx.md#ctxsignal), [`ctx.end`](../reference/ctx.md#ctxend)
+- [Reference: `ctx.sleep`](../reference/ctx.md#ctxsleep), [`ctx.sleep_until`](../reference/ctx.md#ctxsleep_until), [`rows.until`](../reference/ctx.md#rowsuntil), [`ctx.signal`](../reference/ctx.md#ctxsignal), [`ctx.end`](../reference/ctx.md#ctxend)

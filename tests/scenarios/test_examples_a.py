@@ -67,7 +67,7 @@ reviewer = Workflow("fraud.reviewer", cases=accounts)
 @reviewer.run
 async def review(ctx: Ctx, a: Account) -> str:
     ref = AccountRef(account=ctx.key)
-    ruling = ctx.read(rulings, ctx.key)
+    ruling = ctx.rows(rulings).get(ctx.key)
     if ruling is not None and ruling.fraud:
         await ctx.commit(flag, ref)
         return ctx.end("confirmed")
@@ -134,7 +134,7 @@ async def choose(ctx: Ctx, order_id: str) -> int:
 @refunds.run
 async def refund_body(ctx: Ctx, r: RefundRequest) -> str:
     amount = await ctx.step(choose, r.order_id)
-    if ctx.get(payments, r.order_id).open_chargeback:
+    if ctx.rows(payments)[r.order_id].open_chargeback:
         return "chargeback"
     ctx.maintain(refund, Refund(order_id=r.order_id, amount_cents=amount))
     ctx.commit(send_mail, Mail(to=r.order_id, subject="refunded"))
@@ -174,7 +174,7 @@ releaser = Workflow("orders.releaser", cases=fulfilment)
 
 @releaser.run
 async def release_body(ctx: Ctx, o: Fulfilment) -> str:
-    shipped = ctx.read(shipments, ctx.key) is not None
+    shipped = ctx.key in ctx.rows(shipments)
     if o.cancelled and not shipped:
         return "cancelled"
     ctx.maintain(release, Release(order_id=ctx.key))

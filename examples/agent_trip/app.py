@@ -258,9 +258,9 @@ def brief(trip_id: str, t: Trip) -> str:
 @wf.run
 async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
     # The fares as listed, to hold the model to them. The model's own read of the row is the same read.
-    offered = ctx.read(trip_flights, ctx.key)
+    offered = ctx.rows(trip_flights).get(ctx.key)
     fares = {o["flight_no"]: o["fare_cents"] for o in (offered.listed if offered else [])}
-    rooms = ctx.read(trip_hotels, ctx.key)
+    rooms = ctx.rows(trip_hotels).get(ctx.key)
     hotels = {o["hotel_id"] for o in (rooms.listed if rooms else [])}
 
     def fare_listed(ctx: Ctx, b: FlightBooking) -> str | None:

@@ -242,7 +242,7 @@ CREATE SCHEMA payments;
 CREATE TABLE support.open_tickets (case_id text, order_id text, customer_id text, channel text, body text);
 CREATE TABLE support.orders (order_id text, total_cents int, tracking_no text, shipping_address text);
 CREATE TABLE payments.payment_state (order_id text, refunded_cents int, open_chargeback bool);
-CREATE TABLE support.refund_policy (auto_limit_cents int);
+CREATE TABLE support.refund_policy (policy_id text, auto_limit_cents int);
 """
 
 _SMS = {

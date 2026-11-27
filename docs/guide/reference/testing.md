@@ -148,21 +148,19 @@ class LocalWorld:
     def table(self, view: View[Any]) -> LocalTable
 ```
 
-The rows a body reads in memory, by relation. `rows` maps each view to its rows: a mapping from key to row, a sequence of rows that carry the view's key column, or one row for a single-row view. A row is a mapping, a pydantic model or a dataclass. `add` adds rows of a view in the same forms. `table` returns the view's rows to read and change.
-
-**Raises** `ValueError` when a single-row view is given more than one row.
+The rows a body reads in memory, by relation. `rows` maps each view to its rows: a mapping from key to row, or a sequence of rows that carry the view's key column. A row is a mapping, a pydantic model or a dataclass. `add` adds rows of a view in the same forms. `table` returns the view's rows to read and change.
 
 ### `LocalTable`
 
 ```python
 class LocalTable:
-    def get(self, key: Any = None) -> Any
+    def get(self, key: Any) -> Any
     def insert(self, row: Any, key: Any = None) -> None
-    def update(self, key: Any = None, **fields: Any) -> None
-    def delete(self, key: Any = None) -> None
+    def update(self, key: Any, **fields: Any) -> None
+    def delete(self, key: Any) -> None
 ```
 
-One relation of a `LocalWorld`. Keys are Python values. A single-row view takes no key.
+One relation of a `LocalWorld`. Keys are Python values.
 
 - **`get(key)`** returns the row as the view's row model, or `None`.
 - **`insert(row, key=None)`** adds or replaces a row. Its key is `key`, else the row's key column. Raises `ValueError` when neither gives one.
@@ -272,7 +270,7 @@ class Table:
 A world relation of a `Simulation`, from `sim.table(view)` or `sim.cases(wf)`. Keys are Python values. Every other value is stored as jsonb.
 
 - **`insert(row)`** inserts a row, given as a mapping, a pydantic model or a dataclass. Only the key and declared columns are written.
-- **`update(key, **fields)`** sets fields on the row with this key. For a single-row view the key is ignored.
+- **`update(key, **fields)`** sets fields on the row with this key.
 - **`delete(key)`** deletes the row. Deleting the row of a case relation ends its case after the workflow's `grace`, and its maintained effects are undone. A case that ended with `ctx.end` is not changed.
 
 ### `ToolScript`

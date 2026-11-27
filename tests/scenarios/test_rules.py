@@ -204,7 +204,7 @@ kid = Workflow("rules.kid")
 
 @kid.run
 async def kid_body(ctx: Ctx, inp: dict) -> str:
-    if ctx.get(rows_k, ctx.key).state == "on":
+    if ctx.rows(rows_k)[ctx.key].state == "on":
         ctx.maintain(hold, Order(id=ctx.key))
     return "watching"
 
@@ -216,7 +216,7 @@ parent = Workflow("rules.parent", children=[kid])
 async def parent_body(ctx: Ctx, inp: dict) -> str:
     """Ends once its row in rules.rows_p says "done", whether or not its child has a result."""
     await ctx.first(
-        ctx.child(kid, ctx.key, {}), ctx.until(rows_p, ctx.key, lambda r: r.state == "done"), name="child_or_done"
+        ctx.child(kid, ctx.key, {}), ctx.rows(rows_p).until(ctx.key, lambda r: r.state == "done"), name="child_or_done"
     )
     return ctx.end("ended")
 

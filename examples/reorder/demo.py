@@ -18,7 +18,7 @@ CREATE TABLE inventory.purchase_orders (po_number text, sku text, qty int, statu
 CREATE TABLE inventory.skus (sku text, supplier_id text, reorder_point int, unit_cost_cents int);
 CREATE TABLE inventory.suppliers (supplier_id text, lead_time_days int, min_qty int);
 CREATE TABLE inventory.sales (sku text, qty int, sold_at timestamptz);
-CREATE TABLE inventory.reorder_policy (buyer_review_over_cents int);
+CREATE TABLE inventory.reorder_policy (policy_id text, buyer_review_over_cents int);
 CREATE VIEW inventory.inventory_position AS
     SELECT w.sku, w.on_hand, coalesce(o.qty, 0)::int AS on_order
     FROM inventory.warehouse_stock w
@@ -32,7 +32,7 @@ CREATE VIEW inventory.sales_28d AS
     SELECT sku, sum(qty)::int AS units_28d FROM inventory.sales
     WHERE mz_now() <= sold_at + INTERVAL '28 days'
     GROUP BY sku;
-INSERT INTO inventory.reorder_policy VALUES (500000);
+INSERT INTO inventory.reorder_policy VALUES ('default', 500000);
 INSERT INTO inventory.suppliers VALUES ('acme-ceramics', 7, 50), ('kettle-works', 14, 100);
 INSERT INTO inventory.skus VALUES
     ('MUG', 'acme-ceramics', 100, 300),

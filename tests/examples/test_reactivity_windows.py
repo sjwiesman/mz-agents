@@ -33,7 +33,7 @@ def slow() -> Iterator[Simulation]:
         views=[s1.orders, s1.payment_state, s1.policy, s3.shipments],
         time_scale=3,
     ) as s:
-        s.table(s1.policy).insert({"auto_limit_cents": LIMIT})
+        s.table(s1.policy).insert({"policy_id": "default", "auto_limit_cents": LIMIT})
         s.tool(s1.choose_remedy).returns(remedy)
         s.action(s3.reship).runs(lambda r, key: f"TRK-{r.order_id}")
         yield s

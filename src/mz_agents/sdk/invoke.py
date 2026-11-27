@@ -20,7 +20,7 @@ import time
 import traceback
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
@@ -122,6 +122,9 @@ def _error(e: BaseException) -> ErrorInfo:
     return ErrorInfo(type=type(e).__name__, message=str(e), traceback="".join(traceback.format_exception(e)))
 
 
+RunStatus = Literal["pending", "done", "failed"]
+
+
 def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow | None = None) -> InvokeResponse:
     """Runs one round of a workflow's body. Raises NotFound or VersionMismatch
     for a request this endpoint cannot serve. A failed run reports only its
@@ -138,7 +141,8 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
         raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
 
     ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views, endpoint._actions)
-    status, output, error, ended = "done", None, None, False
+    status: RunStatus = "done"
+    output, error, ended = None, None, False
     waits: list[str] = []
     try:
         output, ended = _decide(ctx, wf)
@@ -200,7 +204,7 @@ def _run_body(ctx: Ctx, wf: Workflow) -> tuple[Any, bool]:
 
 def _invoke_response(
     ctx: Ctx,
-    status: str,
+    status: RunStatus,
     output: Any,
     error: ErrorInfo | None,
     waits: list[str],

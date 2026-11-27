@@ -115,7 +115,7 @@ class Read(Entry):
         Read(orders, where={"customer_id": ticket.customer_id}, fields=("status", "total_cents"))
         Read(shipments, key=ctx.key)
 
-    key          binds the key: the model supplies nothing. A single-row view takes no key either.
+    key          binds the key: the model supplies nothing.
     where        field values a row must have. A row that does not match reads as absent.
     fields       the fields the model is told. Default: every field of the row model. Only these
                  and the `where` fields are read, so only they re-run the body.
@@ -155,10 +155,8 @@ class Read(Entry):
         if unknown:
             raise UsageError(f"{what}: {unknown} are not fields of {view.row.__name__} {list(columns)}")
         self._read = tuple(dict.fromkeys([*self.fields, *self.where]))
-        if view.key is None and key is not _UNSET:
-            raise UsageError(f"{what}: a single-row view takes no key")
         self.key = key
-        self._bound = view.key is None or key is not _UNSET
+        self._bound = key is not _UNSET
         self._key_type: TypeAdapter[Any] = TypeAdapter(view.key_type)
         self._key_schema = json_schema(view.key_type)
         self.permit = permit
@@ -166,7 +164,7 @@ class Read(Entry):
     def input_schema(self) -> dict[str, Any]:
         if self._bound:
             return {"type": "object", "properties": {}, "additionalProperties": False}
-        column = typing.cast(str, self.view.key)
+        column = self.view.key
         return {
             "type": "object",
             "properties": {column: dict(self._key_schema)},
@@ -175,9 +173,9 @@ class Read(Entry):
         }
 
     async def run(self, kit: Toolbox, ctx: Ctx, arguments: Any) -> Any:
-        key = None if self.view.key is None else self.key
+        key = self.key
         if not self._bound:
-            column = typing.cast(str, self.view.key)
+            column = self.view.key
             if not isinstance(arguments, dict) or set(arguments) != {column}:
                 raise ModelError(f"pass exactly one argument, {column}")
             try:
@@ -189,7 +187,7 @@ class Read(Entry):
         permit = None if self.permit is None else self.permit(key)
         if permit is not None and not permit.granted(ctx):
             return self.missing  # Before the row is read: a row the model may not see is no dependency.
-        row = ctx.read(self.view, key, fields=self._read)
+        row = ctx.rows(self.view, fields=self._read).get(key)
         if row is None or any(getattr(row, f) != v for f, v in self.where.items()):
             return self.missing
         if self.result is not None:

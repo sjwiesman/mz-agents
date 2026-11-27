@@ -114,7 +114,7 @@ class CaseDescription:
 
     `waiting_on` lists the keys (docs/keys.abnf) the newest run waits on, as it reported them
     (`suspended_on`), that are still absent: what has to appear for it to run again. A raced key is
-    listed as the key it races, and a row a `ctx.until` waits on is listed while present. A live case
+    listed as the key it races, and a row a `rows.until` waits on is listed while present. A live case
     waits on its timers. `notes` says what each one is, such as an approval, and the step or iteration
     that waits on it. `due` is why the runtime is about to run it again, if it is. `pending_requests`
     names the open approvals of the case, its steps and iterations included, and of every child under it.
@@ -831,7 +831,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
                     if ref is not None and ref not in present and k not in present:
                         waiting.append(ref)
                         notes[ref] = f"{note(ref, None)}, until {_iso(f) if f else 'its timeout'}"
-                elif k.startswith("row:") or k not in present:  # A row a ctx.until waits on may be present.
+                elif k.startswith("row:") or k not in present:  # A row a rows.until waits on may be present.
                     waiting.append(k)
                     notes[k] = note(k, f)
         return CaseDescription(

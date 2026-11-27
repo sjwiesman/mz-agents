@@ -16,7 +16,7 @@ def test_refunds_stable() -> None:
     world = {
         r.orders: {"o-1": r.Order(total_cents=60000, tracking_no="T-1")},
         r.payments: {"o-1": {"open_chargeback": False, "refunded_cents": 0}},
-        r.policy: r.Policy(auto_limit_cents=20000, fraud_review_over_cents=100000),
+        r.policy: {"default": r.Policy(auto_limit_cents=20000, fraud_review_over_cents=100000)},
     }
     answers = {
         r.classify: r.Intent(kind="damaged", claims=["cracked lid"]),
@@ -49,7 +49,7 @@ def rebooking_world(free_teu: int) -> dict:
             "S-3": b.Sailing(route="R", eta=datetime(2026, 11, 16, tzinfo=UTC), free_teu=1),
         },
         b.routes: {"R": b.Route(sailings=["S-1", "S-2", "S-3"])},
-        b.policy: b.Policy(auto_limit_cents=150000),
+        b.policy: {"default": b.Policy(auto_limit_cents=150000)},
     }
 
 

@@ -105,7 +105,7 @@ booker = Workflow("booker")
 @booker.run
 async def book_slot(ctx: Ctx, inp: dict) -> str:
     """Every case books one shared slot under its own name: one key, a version per case."""
-    w = ctx.get(wants, ctx.key)
+    w = ctx.rows(wants)[ctx.key]
     await ctx.commit(book, Booking(id=w.slot, who=w.who))
     return w.who
 
@@ -130,7 +130,9 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
 
         make = Simulation
     with make(*WORKFLOWS, actions=ACTIONS, tools=TOOLS, views=VIEWS, time_scale=1800) as s:
-        s.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
+        s.table(app.policy).insert(
+            {"policy_id": "default", "auto_limit_cents": 20000, "fraud_review_over_cents": 100000}
+        )
         s.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
         s.tool(app.write_reply).returns("Thanks for writing in.")
         s.tool(judge).raises(PermanentError("the model backend timed out"))

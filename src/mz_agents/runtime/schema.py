@@ -32,7 +32,7 @@ from datetime import timedelta
 from importlib import resources
 from typing import Any
 
-from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
+from mz_agents.protocol.keys import escape
 from mz_agents.protocol.models import Manifest, WorkflowDecl
 from mz_agents.runtime.sqltext import column, esc, ident, lit, relation
 
@@ -60,7 +60,7 @@ class Relation:
     """A user relation the engine reads, with every column any manifest declares."""
 
     name: str
-    key: str | None
+    key: str
     columns: list[str] = field(default_factory=list)
     declared_by: list[str] = field(default_factory=list)
 
@@ -85,7 +85,7 @@ class EngineSchema:
         workflows: dict[str, WorkflowDecl] = {}
         relations: dict[str, Relation] = {}
 
-        def add_relation(name: str, key: str | None, columns: list[str], by: str) -> None:
+        def add_relation(name: str, key: str, columns: list[str], by: str) -> None:
             rel = relations.get(name)
             if rel is None:
                 rel = relations[name] = Relation(name, key)
@@ -231,7 +231,7 @@ class EngineSchema:
     def _world_columns(self, name: str, source: str) -> list[str]:
         """One SELECT per column of relation `name`, read from `source`: the column's `row:` key and value."""
         rel = self.relations[name]
-        row_id = lit(SINGLE_ROW_ID) if rel.key is None else esc(f"{ident(rel.key)}::text")
+        row_id = esc(f"{ident(rel.key)}::text")
         prefix = lit(f"row:{escape(name)}/")
         return [
             f"          SELECT {prefix} || {row_id} || {lit(f'/{escape(col)}')} AS key,\n"
@@ -244,7 +244,7 @@ class EngineSchema:
         arms = []
         for name in sorted(self.relations):
             rel = self.relations[name]
-            where = "" if rel.key is None else f"\n          WHERE {ident(rel.key)} IS NOT NULL"
+            where = f"\n          WHERE {ident(rel.key)} IS NOT NULL"
             arms += [arm + where for arm in self._world_columns(name, relation(name))]
         if not arms:
             return "SELECT NULL::text AS key, NULL::jsonb AS val WHERE false"
@@ -258,10 +258,7 @@ class EngineSchema:
         for i, name in enumerate(sorted(self.relations)):
             rel = self.relations[name]
             reads = f"SELECT row_id FROM read_rows WHERE relation = {lit(escape(name))}"
-            if rel.key is None:
-                where = f"{lit(SINGLE_ROW_ID)} IN ({reads})"
-            else:
-                where = f"{ident(rel.key)} IS NOT NULL AND ({ident(rel.key)})::text IN ({reads})"
+            where = f"{ident(rel.key)} IS NOT NULL AND ({ident(rel.key)})::text IN ({reads})"
             ctes.append(f",\nread_{i} AS (\n    SELECT * FROM {relation(name)}\n    WHERE {where})")
             arms += [arm + "\nUNION ALL" for arm in self._world_columns(name, f"read_{i}")]
         return "".join(ctes) + "\n" + "\n".join(arms)

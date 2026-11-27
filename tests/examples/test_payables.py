@@ -22,7 +22,7 @@ def world(received: int, amount_cents: int = 100000) -> dict:
         app.purchase_orders: {"PO-1": app.PurchaseOrder(qty=40, unit_price_cents=amount_cents // 40)},
         app.receipts: {"PO-1": app.Receipt(received_qty=received)},
         app.vendors: {"V-1": app.Vendor(name="Acme", bank_changed_days_ago=None, bank_verified=False)},
-        app.policy: app.Policy(approval_over_cents=2000000),
+        app.policy: {"default": app.Policy(approval_over_cents=2000000)},
     }
 
 

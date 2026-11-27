@@ -15,8 +15,8 @@ DELETE FROM support.open_tickets;
 CREATE SCHEMA IF NOT EXISTS payments;
 CREATE TABLE support.orders (order_id text, total_cents int);
 CREATE TABLE payments.payment_state (order_id text, open_chargeback bool);
-CREATE TABLE support.refund_policy (auto_limit_cents int);
-INSERT INTO support.refund_policy VALUES (20000);
+CREATE TABLE support.refund_policy (policy_id text, auto_limit_cents int);
+INSERT INTO support.refund_policy VALUES ('default', 20000);
 SQL
 ```
 
@@ -81,7 +81,7 @@ class Remedy(BaseModel):
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
-policy = view("support.refund_policy", key=None, row=Policy)  # a relation of one row
+policy = view("support.refund_policy", key="policy_id", row=Policy)  # one row, policy_id 'default'
 
 wf = Workflow("order_exception", cases=tickets)
 
@@ -105,9 +105,9 @@ def decide_prompt(ticket: Ticket, order: Order) -> str:
 
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    if ctx.get(payments, ticket.order_id).open_chargeback:
+    if ctx.rows(payments)[ticket.order_id].open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
-    order = ctx.get(orders, ticket.order_id)
+    order = ctx.rows(orders)[ticket.order_id]
     remedy = await ctx.tool(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
@@ -117,10 +117,12 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 ENDPOINT = Endpoint([wf], tools=[decide], views=[tickets, orders, payments, policy], code_version="v1")
 ```
 
-Two ways to read a row:
+`ctx.rows(view)` reads a view by key, like a dict:
 
-- `ctx.get(view, key)` returns the row, or waits until it exists.
-- `ctx.read(view, key)` returns the row or `None` at once.
+- `ctx.rows(view)[key]` returns the row, or waits until it exists.
+- `ctx.rows(view).get(key)` returns the row or `None` at once.
+
+Every view has a key. The policy table holds one row, whose `policy_id` is `'default'`, so `ctx.rows(policy)["default"]` reads it, waiting until it exists.
 
 Every field the body reads is recorded with the value it saw. That record is what lets the engine re-run the body when the value changes.
 
@@ -144,7 +146,7 @@ A tool call is identified by the tool, its version and its arguments. A later ru
 Refunds over the policy's limit need a person. Add the approval to the body, after the guard on the order total:
 
 ```python
-    if remedy.kind == "refund" and remedy.amount_cents > ctx.get(policy).auto_limit_cents:
+    if remedy.kind == "refund" and remedy.amount_cents > ctx.rows(policy)["default"].auto_limit_cents:
         decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"), queue="refunds")
         if decision.outcome != "approved":
             return Remedy(kind="reply_only", rationale=decision.note or "a reviewer declined the refund")
@@ -274,11 +276,11 @@ CHARGEBACK_NOTICE = "A chargeback is open on this order, so we cannot refund it 
 
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    if ctx.get(payments, ticket.order_id).open_chargeback:
+    if ctx.rows(payments)[ticket.order_id].open_chargeback:
         ctx.commit(send_email, Email(case_id=ctx.key, purpose="chargeback",
                                      customer_id=ticket.customer_id, body=CHARGEBACK_NOTICE))
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
-    order = ctx.get(orders, ticket.order_id)
+    order = ctx.rows(orders)[ticket.order_id]
     remedy = await ctx.tool(decide, decide_prompt(ticket, order))
     # ... the guard and the approval of stage 2 ...
 
@@ -373,11 +375,11 @@ A *step* is a region of the body whose result is fixed once it returns. Move the
 ```python
 @wf.step
 async def choose(ctx: Ctx, ticket: Ticket) -> Remedy:
-    order = ctx.get(orders, ticket.order_id)
+    order = ctx.rows(orders)[ticket.order_id]
     remedy = await ctx.tool(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
-    if remedy.kind == "refund" and remedy.amount_cents > ctx.get(policy).auto_limit_cents:
+    if remedy.kind == "refund" and remedy.amount_cents > ctx.rows(policy)["default"].auto_limit_cents:
         decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"), queue="refunds")
         if decision.outcome != "approved":
             return Remedy(kind="reply_only", rationale=decision.note or "a reviewer declined the refund")
@@ -487,7 +489,7 @@ A live case has no row in `case_results` until it ends. `agents.case_outputs` an
 
 The ticket's row matters too. This workflow's cases come from `support.open_tickets`, and a row that leaves the view ends its case: what the case maintains and has not committed is undone. A refund should not be reversed because someone closed the ticket, so in production take cases from a view whose rows stay for the window, such as every ticket of the last 120 days. [Choosing maintain or commit](programming/maintain-or-commit.md) discusses how to choose the cases view.
 
-Timers are rows that appear at their deadline in the database's own clock. No scheduler process runs them. `ctx.sleep(duration, name=)`, `ctx.sleep_until(when, name=)` and timeouts on `ctx.until`, `ctx.signal`, `ctx.tool`, `ctx.maintain` and `ctx.commit` work the same way. [Time](concepts/time.md) explains them.
+Timers are rows that appear at their deadline in the database's own clock. No scheduler process runs them. `ctx.sleep(duration, name=)`, `ctx.sleep_until(when, name=)` and timeouts on `rows.until`, `ctx.signal`, `ctx.tool`, `ctx.maintain` and `ctx.commit` work the same way. [Time](concepts/time.md) explains them.
 
 ## Stage 7: test the chargeback interleaving
 
@@ -514,7 +516,7 @@ SETTLE = timedelta(minutes=1)  # longer than every settle window
 def sim() -> Iterator[Simulation]:
     with Simulation(wf, actions=[refund, reverse, send_email], tools=[decide, write_reply, review],
                     views=[orders, payments, policy]) as sim:
-        sim.table(policy).insert({"auto_limit_cents": 20000})
+        sim.table(policy).insert({"policy_id": "default", "auto_limit_cents": 20000})
         sim.tool(decide).returns(lambda prompt: Remedy(
             kind="refund",
             amount_cents=int(re.search(r"refund \$(\d+)", prompt).group(1)) * 100,
@@ -596,11 +598,11 @@ Each test creates and drops its own database. For fast tests of the body's logic
 ```python
 @wf.step
 async def choose(ctx: Ctx, ticket: Ticket) -> Remedy:
-    order = ctx.get(orders, ticket.order_id)
+    order = ctx.rows(orders)[ticket.order_id]
     remedy = await ctx.tool(decide, decide_prompt(ticket, order))
     if remedy.kind == "refund" and remedy.amount_cents > order.total_cents:
         return Remedy(kind="escalate", rationale="the amount exceeds the order total")
-    if remedy.kind == "refund" and remedy.amount_cents > ctx.get(policy).auto_limit_cents:
+    if remedy.kind == "refund" and remedy.amount_cents > ctx.rows(policy)["default"].auto_limit_cents:
         decision = await ctx.approval("refund", show=remedy, material=("kind", "amount_cents"),
                                       queue="refunds", timeout=timedelta(hours=4))
         if decision.outcome != "approved":
@@ -610,7 +612,7 @@ async def choose(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    if ctx.get(payments, ticket.order_id).open_chargeback:
+    if ctx.rows(payments)[ticket.order_id].open_chargeback:
         ctx.commit(send_email, Email(case_id=ctx.key, purpose="chargeback",
                                      customer_id=ticket.customer_id, body=CHARGEBACK_NOTICE))
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
@@ -643,6 +645,6 @@ Nothing in it says "when the chargeback flag changes, do this". The body states 
 
 - [How it works](concepts/how-it-works.md) and the other [concept pages](index.md#concepts) explain the model behind each stage.
 - [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to pick between the two for each effect, and how to choose the cases view.
-- [Programming](programming/index.md) covers the rest of the API: children, events, `ctx.until`, `ctx.first`, and sagas with `ctx.undo()`.
+- [Programming](programming/index.md) covers the rest of the API: children, events, `rows.until`, `ctx.first`, and sagas with `ctx.undo()`.
 - [Patterns](patterns/index.md) collects worked solutions to common problems.
 - [Operations](operations/index.md) covers running the engine in production, rollouts of new code, and deciding unknown effects.

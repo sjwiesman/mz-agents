@@ -147,7 +147,7 @@ async def plan(ctx: Ctx, t: Trip) -> dict[str, str]:
         return ctx.end({"not_booked": str(e)})
     itinerary = ", ".join(f"{kind} {getattr(t, kind)} ({ref})" for kind, ref in refs.items())
     ctx.commit(send_mail, Mail(trip_id=ctx.key, traveller_id=t.traveller_id, itinerary=itinerary))
-    if ctx.read(departures, ctx.key) is not None:
+    if ctx.key in ctx.rows(departures):
         return ctx.end(refs)  # Commits every booking: from here on, nothing is cancelled.
     return refs
 

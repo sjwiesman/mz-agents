@@ -125,7 +125,7 @@ invoices = view("ap.open_invoices", key="invoice_id", row=Invoice)
 purchase_orders = view("ap.purchase_orders", key="po_id", row=PurchaseOrder)
 receipts = view("ap.receipts", key="po_id", row=Receipt)
 vendors = view("ap.vendors", key="vendor_id", row=Vendor)
-policy = view("ap.policy", key=None, row=Policy)
+policy = view("ap.policy", key="policy_id", row=Policy)
 
 wf = Workflow("payables", cases=invoices)
 
@@ -181,21 +181,21 @@ class Desk:
 @function_tool
 async def get_purchase_order(w: RunContextWrapper[Desk], po_id: str) -> str:
     """The purchase order: the quantity ordered and the agreed unit price."""
-    po = w.context.ctx.read(purchase_orders, po_id)
+    po = w.context.ctx.rows(purchase_orders).get(po_id)
     return po.model_dump_json() if po else "no such purchase order"
 
 
 @function_tool
 async def get_receipts(w: RunContextWrapper[Desk], po_id: str) -> str:
     """How many units of the purchase order the warehouse has received."""
-    r = w.context.ctx.read(receipts, po_id)
+    r = w.context.ctx.rows(receipts).get(po_id)
     return json.dumps({"received_qty": r.received_qty if r else 0})
 
 
 @function_tool
 async def check_vendor(w: RunContextWrapper[Desk], vendor_id: str) -> str:
     """The vendor's registration and when its bank details last changed."""
-    v = w.context.ctx.read(vendors, vendor_id)
+    v = w.context.ctx.rows(vendors).get(vendor_id)
     if v is None:
         return "no such vendor"
     status = await w.context.ctx.tool(registry_status, vendor_id)
@@ -210,7 +210,7 @@ async def hold_payment(w: RunContextWrapper[Desk], reason: str) -> str:
 
 
 async def over_limit(w: RunContextWrapper[Desk], params: dict[str, Any], call_id: str) -> bool:
-    return params["amount_cents"] > w.context.ctx.get(policy).approval_over_cents
+    return params["amount_cents"] > w.context.ctx.rows(policy)["default"].approval_over_cents
 
 
 @function_tool(needs_approval=over_limit)

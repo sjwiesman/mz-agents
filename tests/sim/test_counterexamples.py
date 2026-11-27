@@ -94,7 +94,7 @@ flip = Workflow("flip")
 
 @flip.run
 async def decide(ctx: Ctx, inp: dict) -> dict:
-    d = ctx.read(decisions, ctx.key)
+    d = ctx.rows(decisions).get(ctx.key)
     if d is None or not d.ship:
         return {"shipped": False}
     try:
@@ -120,7 +120,7 @@ dl = Workflow("dl")
 
 @dl.run
 async def waiter(ctx: Ctx, inp: dict) -> str:
-    f = ctx.read(dl_flags, ctx.key)
+    f = ctx.rows(dl_flags).get(ctx.key)
     if f is not None and f.n > 0:
         await ctx.tool(question, f"question {f.n}")
     await ctx.sleep(timedelta(hours=10), name="deadline")
@@ -135,7 +135,7 @@ chain_wf = Workflow("chain")
 async def walk(ctx: Ctx, inp: dict) -> str:
     k = "0"
     for _ in range(30):
-        k = ctx.get(chain, k).nxt
+        k = ctx.rows(chain)[k].nxt
     return ctx.end(k)
 
 
@@ -153,7 +153,7 @@ parent = Workflow("parent", children=[echo])
 
 @parent.run
 async def ask(ctx: Ctx, inp: dict) -> dict:
-    v = ctx.get(pin, ctx.key).v
+    v = ctx.rows(pin)[ctx.key].v
     got = await ctx.child(echo, ctx.key, {"v": v})
     return {"passed": v, "got": got["v"]}
 
@@ -173,7 +173,7 @@ par = Workflow("par", children=[kid])
 
 @par.run
 async def lead(ctx: Ctx, inp: dict) -> str:
-    f = ctx.read(par_flags, ctx.key)
+    f = ctx.rows(par_flags).get(ctx.key)
     if f is not None and f.n > 0:
         await ctx.approval("go", show={"n": f.n})
     return await ctx.child(kid, ctx.key, {})
@@ -185,7 +185,7 @@ amt = Workflow("amt")
 
 @amt.run
 async def settle(ctx: Ctx, inp: dict) -> dict:
-    a = ctx.get(amounts, ctx.key).amount
+    a = ctx.rows(amounts)[ctx.key].amount
     try:
         await ctx.maintain(pay, Pay(order_id=ctx.key, amount=a))
     except EffectError as e:
@@ -199,7 +199,7 @@ und = Workflow("und")
 
 @und.run
 async def und_decide(ctx: Ctx, inp: dict) -> bool:
-    if ctx.get(und_flags, ctx.key).ship:
+    if ctx.rows(und_flags)[ctx.key].ship:
         await ctx.maintain(ship, Shipment(order_id=ctx.key))
     return True
 

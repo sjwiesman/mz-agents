@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot
 from mz_agents.protocol.keys import input_key
-from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, tool
+from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, tool, view
 from mz_agents.sdk.invoke import handle_invoke
 
 
@@ -154,6 +154,47 @@ def test_a_check_may_only_read() -> None:
     )
     res = handle_invoke(ep, req)
     assert res.status == "failed" and "may only read" in res.error.message
+
+
+def test_a_check_may_not_wait_on_a_row() -> None:
+    @action("x.do", key=("id",))
+    def do(args: dict, key: str) -> None: ...
+
+    class Health(BaseModel):
+        ok: bool
+
+    health = view("x.health", key="name", row=Health)
+
+    @do.hold_while
+    async def waits(ctx: Ctx, args: dict) -> bool:
+        await ctx.rows(health).until("bank", lambda h: h.ok)
+        return False
+
+    w = Workflow("w")
+    w.run(lambda ctx, inp: None)
+    ep = Endpoint([w], actions=[do], views=[health], code_version="v")
+    req = InvokeRequest(
+        protocol=1,
+        invocation_id=str(uuid.uuid4()),
+        round=1,
+        code_version="v",
+        workflow="hold:x.do",
+        case_id="e1",
+        reason="t",
+        read_at=0,
+        snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}),
+    )
+    res = handle_invoke(ep, req)
+    assert res.status == "failed" and "may only read" in res.error.message
+
+
+def test_a_step_must_be_a_function() -> None:
+    class Choose:
+        async def __call__(self, ctx: Ctx) -> None: ...
+
+    w = Workflow("w")
+    with pytest.raises(UsageError, match="takes a function"):
+        w.step(Choose())
 
 
 def test_removed_surface() -> None:

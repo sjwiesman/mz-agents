@@ -29,7 +29,7 @@ Cases come from a relation (`cases=`, a view keyed by the row key: one case for 
 | `grace` | How long a row may be gone from `cases` before its case ends. A row back within it resumes the same case, and nothing is undone. Default: `timedelta(0)`. Needs `cases` |
 | `children` | The workflows this one may start with `ctx.child`, as names or `Workflow` objects. `None`, the default, allows every other workflow the endpoint serves. `()` allows none |
 
-Raises `UsageError` if `cases` is a single-row view (`key=None`), if `grace` is given without `cases`, or if `grace` is negative.
+Raises `UsageError` if `grace` is given without `cases`, or if `grace` is negative.
 
 Attributes: `name`, `cases`, `grace`, `steps` (a `dict[str, StepFn]` of the declared steps).
 
@@ -88,26 +88,26 @@ A step, as `@wf.step` returns it. Pass it to `ctx.step`. Calling it directly run
 ## `view` function
 
 ```python
-def view(relation: str, *, key: str | None, row: type[T], description: str | None = None, key_type: Any = str) -> View[T]
+def view(relation: str, *, key: str, row: type[T], description: str | None = None, key_type: Any = str) -> View[T]
 ```
 
-Declares a relation that workflows read with `ctx.read`, `ctx.get` and `ctx.until`.
+Declares a relation that workflows read with `ctx.rows` and `rows.until`.
 
 | Parameter | Meaning |
 |---|---|
 | `relation` | The relation's name in Materialize, optionally schema-qualified |
-| `key` | The column a row is read by. `None` declares a relation of exactly one row |
+| `key` | The column a row is read by. Every view has one: a table of one row, such as a policy, still needs a key column such as `policy_id` |
 | `row` | A pydantic model with at least one field. Its field names are the columns read. Do not include the key column |
 | `description` | What a row is, for a model offered the view with `mz_agents.agent.Read` |
 | `key_type` | The type of the key, which is not in the row model. A model that supplies the key through `Read` is given this type |
 
-Returns a [`View`](#view-class). Raises `UsageError` if `row` is not a pydantic model with at least one field.
+Returns a [`View`](#view-class). Raises `UsageError` if `key` is not a column name or `row` is not a pydantic model with at least one field.
 
 Declare views once, at module level, and register them with `Endpoint(views=[...])`. Several views may read one relation with different models, but a relation has one key: an endpoint that sees two keys for one relation raises `UsageError`.
 
 ```python
 orders = view("support.orders", key="order_id", row=Order)
-policy = view("support.refund_policy", key=None, row=Policy)
+policy = view("support.refund_policy", key="policy_id", row=Policy)
 ```
 
 ## `View` class
@@ -116,7 +116,7 @@ policy = view("support.refund_policy", key=None, row=Policy)
 @dataclass(frozen=True)
 class View(Generic[T]):
     relation: str
-    key: str | None
+    key: str
     row: type[T]
 
     @property
@@ -240,12 +240,12 @@ An action, as `@action` returns it. `A` is the args type and `R` what the body r
 def hold_while(self, fn: Callable[[Ctx, A], bool | Awaitable[bool]]) -> Callable[..., Any]
 ```
 
-Decorator. Declares a circuit breaker for the action. While `fn(ctx, args)` returns `True` for an effect, the effect waits at the gate. `fn` may only read (`ctx.read`, `ctx.get`, `ctx.events`) and must return a `bool`. Anything else raises `UsageError`. It fails closed: an effect is held until the check has returned `False` on current data. The check runs as a case of the derived workflow `hold:<action>`, whose cases are effects and whose input is `{effect_id, args}`. Returns `fn`.
+Decorator. Declares a circuit breaker for the action. While `fn(ctx, args)` returns `True` for an effect, the effect waits at the gate. `fn` may only read (`ctx.rows`, `ctx.events`) and must return a `bool`. Anything else raises `UsageError`. It fails closed: an effect is held until the check has returned `False` on current data. The check runs as a case of the derived workflow `hold:<action>`, whose cases are effects and whose input is `{effect_id, args}`. Returns `fn`.
 
 ```python
 @refund.hold_while
 def provider_down(ctx: Ctx, args: Refund) -> bool:
-    row = ctx.read(health, "payments", fields=("healthy",))
+    row = ctx.rows(health, fields=("healthy",)).get("payments")
     return row is None or not row.healthy
 ```
 

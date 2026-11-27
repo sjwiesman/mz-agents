@@ -65,7 +65,7 @@ async def hold_order(ctx: Ctx, r: Recalled) -> str:
         subject="Your order is on hold",
         body="A product in your order was recalled. We are holding the shipment.",
     ))
-    if ctx.read(destructions, order_id) is not None:
+    if order_id in ctx.rows(destructions):
         return ctx.end("destroyed")
     return "held"
 

@@ -90,7 +90,7 @@ def payout(args: Args, idempotency_key: str) -> None: ...
 
 @payout.hold_while
 def bank_down(ctx: Ctx, args: Args) -> bool:
-    row = ctx.read(health, "bank")
+    row = ctx.rows(health).get("bank")
     return row is None or not row.healthy  # Fails closed: no health row, no payouts.
 
 
@@ -149,9 +149,9 @@ async def go(ctx: Ctx, job: Job) -> object:
     if job.mode == "tool":
         return await ctx.tool(lookup, ctx.key)
     if job.mode == "slow":
-        ctx.read(noise, "n")  # A premise the effect does not depend on.
+        ctx.rows(noise).get("n")  # A premise the effect does not depend on.
     if job.mode == "debit":
-        row = ctx.read(ledger, "acct")
+        row = ctx.rows(ledger).get("acct")
         assert row is not None
         SEEN.append(row.balance)
     key = SHARED.get(job.mode, ctx.key)

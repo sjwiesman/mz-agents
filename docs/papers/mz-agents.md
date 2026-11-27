@@ -29,7 +29,7 @@ The second idea is where this logic lives. "Which runs read a value that has sin
 ```python
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    if ctx.get(payments, ticket.order_id, fields=("open_chargeback",)).open_chargeback:
+    if ctx.rows(payments, fields=("open_chargeback",))[ticket.order_id].open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     ev = await ctx.step(triage, ticket)          # a model and a carrier lookup
     remedy = await ctx.step(choose, ev)          # a model, and a person for large refunds
@@ -116,7 +116,7 @@ A run also records its output, its reads with the values seen, and its declarati
 
 ### 3.2 A run is a transaction over a snapshot
 
-The Invoker opens a read transaction in Materialize, takes `read_at = mz_now()`, and sends the body a **snapshot**: a map from keys to values, all read at `read_at`. The body runs from the top. Every `ctx.read` and every `await` looks one key up in the map. A key the snapshot does not hold ends the round with a `needs` response. The Invoker fetches the key at the same `read_at` and runs the body again from the top. After the last round it records the run in a later write transaction.
+The Invoker opens a read transaction in Materialize, takes `read_at = mz_now()`, and sends the body a **snapshot**: a map from keys to values, all read at `read_at`. The body runs from the top. Every row read and every `await` looks one key up in the map. A key the snapshot does not hold ends the round with a `needs` response. The Invoker fetches the key at the same `read_at` and runs the body again from the top. After the last round it records the run in a later write transaction.
 
 **K1 Record.** An invocation opens one read transaction, takes `read_at`, and reads every key the body needs at `read_at`. It records the run in a later write transaction: the run, its reads with the values seen, its declarations, and one row of the `declared` table per effect or child declared. The write reads nothing, accepts nothing and is never refused. A run recorded after one of its values changed is recorded rolled back. A run recorded after its case finished is recorded and never read.
 
@@ -173,7 +173,7 @@ A **key** names one readable value. The view `current` gives each key its value 
 
 **Approvals** are a request posted to a queue and a read of the answer. Showing a request to a person is a binding write (Section 3.6): the request is in the `approvals` view only while its case stands, and it leaves the view the moment the case stops standing. The identity hashes the *material* fields of what the reviewer sees. A re-run that rewords the request keeps an answer already given. A re-run that changes the amount opens another request with no answer.
 
-**Timers** are reads whose writer is the clock. An `after:` key is a temporal filter: present once `mz_now()` reaches `fire_at`. The first run that records a timed read fixes its deadline, so a re-run cannot push it back (Section 3.9). A race key reads another key against a deadline: the answer if its `since` precedes `fire_at`, else `{"timed_out": true}`. The body reads only the race key. Only keys with a `since` can win a race: results, outcomes, child results, seals and events. A stamp is read just before its row is written, so it is a lower bound on the time the row becomes visible. An answer stamped before the deadline wins the race, including one that becomes visible up to one write after the deadline. `ctx.until(view, key, predicate, timeout=)`, which waits for a row to satisfy a predicate, is a read of the row plus a named timer and not a race.
+**Timers** are reads whose writer is the clock. An `after:` key is a temporal filter: present once `mz_now()` reaches `fire_at`. The first run that records a timed read fixes its deadline, so a re-run cannot push it back (Section 3.9). A race key reads another key against a deadline: the answer if its `since` precedes `fire_at`, else `{"timed_out": true}`. The body reads only the race key. Only keys with a `since` can win a race: results, outcomes, child results, seals and events. A stamp is read just before its row is written, so it is a lower bound on the time the row becomes visible. An answer stamped before the deadline wins the race, including one that becomes visible up to one write after the deadline. `ctx.rows(view).until(key, predicate, timeout=)`, which waits for a row to satisfy a predicate, is a read of the row plus a named timer and not a race.
 
 **Children** are declared cases. An unfinished child exists while an owning run of an existing case declares it (Section 3.5), and its parent reads it through `result:case:`. It is shared: every parent that declares the same (workflow, case ID) waits on one case, and awaiting raises `ChildInputMismatchError` when the child ran on another parent's input. A child declared with `retain=` keeps its result for that long after it finishes. After the result expires, the next parent to declare the child runs it afresh.
 
@@ -427,7 +427,7 @@ class Payment(BaseModel):
 tickets  = view("support.open_tickets",   key="case_id",  row=Ticket)   # rows start cases
 orders   = view("support.orders",         key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
-policy   = view("support.refund_policy",  key=None,       row=Policy)
+policy   = view("support.refund_policy",  key="policy_id",       row=Policy)
 
 wf = Workflow("order_exception", cases=tickets)
 fraud_review = Workflow("fraud_review")                                 # cases come only from parents
@@ -477,7 +477,7 @@ ENDPOINT = Endpoint([wf, fraud_review], actions=[refund, reverse, send_email],
 ```python
 @wf.step
 async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
-    order = ctx.get(orders, ticket.order_id)
+    order = ctx.rows(orders)[ticket.order_id]
     category, tracking = await ctx.all(          # one round: the model and the carrier in parallel
         ctx.tool(classify, classify_prompt(ticket)),
         ctx.tool(track, order.tracking_no, expire_after=timedelta(minutes=10)) if order.tracking_no else None,
@@ -488,8 +488,8 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
 
 @wf.step
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
-    paid = ctx.get(payments, ev.order_id, fields=("refunded_cents",))
-    rules = ctx.get(policy)
+    paid = ctx.rows(payments, fields=("refunded_cents",))[ev.order_id]
+    rules = ctx.rows(policy)["default"]
     remedy = guard(await ctx.tool(decide, decide_prompt(ev.category, ev.tracking)), ev, paid)
     if remedy.kind == "refund" and remedy.amount_cents > rules.fraud_review_over_cents:
         try:
@@ -510,7 +510,7 @@ async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     ctx.keep_open(timedelta(days=120))         # stay reactive to chargebacks, then end the case
-    if ctx.get(payments, ticket.order_id, fields=("open_chargeback",)).open_chargeback:
+    if ctx.rows(payments, fields=("open_chargeback",))[ticket.order_id].open_chargeback:
         ctx.act(send_email, Email(case_id=ctx.key, purpose="chargeback", customer_id=ticket.customer_id,
                                   body=CHARGEBACK_NOTICE))
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
@@ -535,9 +535,9 @@ Prompts are memo keys. A recorded model answer is read back only while the tool,
 
 | Call | Returns | Reads or declares |
 |---|---|---|
-| `ctx.read(view, key, fields=)` | a typed row or `None`, at once | one `row:` key per field |
-| `ctx.get(view, key, fields=)` | a typed row, pending until it exists | the same |
-| `await ctx.until(view, key, predicate, timeout=)` | the row once the predicate holds, or `None` at the deadline | the row and an `after:` timer |
+| `ctx.rows(view, fields=).get(key)` | a typed row or `None`, at once | one `row:` key per field |
+| `ctx.rows(view, fields=)[key]` | a typed row, pending until it exists | the same |
+| `await ctx.rows(view).until(key, predicate, timeout=)` | the row once the predicate holds, or `None` at the deadline | the row and an `after:` timer |
 | `await ctx.tool(tool, *args, expire_after=, timeout=)` | the tool's result | `result:<fp>`, and a request if unanswered, or a `race:` key with a timeout |
 | `await ctx.approval(name, show=, material=, queue=, timeout=)` | a `Decision` | `result:<fp>`, or a `race:` key with a timeout |
 | `await ctx.act(action, args, timeout=, reissue=, compensates=, on_unknown="wait")` | the action's result | `issue:` and `outcome:<id>`, and declares the effect. `decision:<id>` when the effect is `unknown`. Unawaited, fire and forget |
@@ -601,7 +601,7 @@ async def recall(ctx: Ctx, change: Revisit) -> None:
 
 @payout.hold_while
 def bank_down(ctx: Ctx, args: Payout) -> bool:
-    row = ctx.read(health, "bank", fields=("healthy",))
+    row = ctx.rows(health, fields=("healthy",)).get("bank")
     return row is None or not row.healthy          # fails closed
 ```
 
@@ -997,7 +997,7 @@ The accurate summary is: model-checked at small bounds, and proved for a hand-wr
 - **A timeout against a late answer.** An answer stamped before the deadline wins a race, including one that becomes visible shortly after the deadline. A run that read the timeout in between is rolled back.
 - **Cancellation, voiding and retained children.** A `cancel` fact removes a finished case, a voided scope runs again under its next generation, and a retained child's result expires. Each is outside the model, and the seal properties are not stated for them.
 - **Rollout of a single endpoint.** A runtime serving a workflow at one code version moves every unfinished case to it on start, with no plan and no refusal.
-- **Level-triggered waits.** `ctx.until` reports the row's current state on every run. A predicate that held briefly between two runs is not seen, and a row that satisfies it after the deadline is returned by later runs.
+- **Level-triggered waits.** `rows.until` reports the row's current state on every run. A predicate that held briefly between two runs is not seen, and a row that satisfies it after the deadline is returned by later runs.
 - **Archiving is partial.** Calls, approvals, answers, logs and events of archived cases are deleted, not archived. Each confirmed effect keeps one retired outbox row for as long as the engine runs, so its business key stays taken.
 - **Trace linkage.** Spans are not linked to the endpoint's traces, because the protocol carries no trace context.
 
@@ -1027,7 +1027,7 @@ This paper reports no performance measurements. The costs below follow from the 
 
 **View maintenance.** `rollback` is a join of live reads with `current`, with a working set proportional to the number of live reads. `current` holds only keys some live read names. The recursive views are bounded by nesting depth, scope depth and loop length. The views are maintained continuously, whether or not any case is active. A deploy drops and recreates them and pays their hydration, with the runtime stopped throughout. Under strict serializability a read of a view over a source waits for that source, so one stalled source delays every recheck.
 
-**Fan-out.** A change to a widely read key, such as a single-row policy relation, rolls back every run with a live read of it, and every one re-runs. The settle window keeps such a burst from reaching the targets if the decisions flap. Reading the key inside a step confines the fan-out to cases whose step is not sealed.
+**Fan-out.** A change to a widely read key, such as the row of a policy relation, rolls back every run with a live read of it, and every one re-runs. The settle window keeps such a burst from reaching the targets if the decisions flap. Reading the key inside a step confines the fan-out to cases whose step is not sealed.
 
 **Withdrawal is free, compensation is not.** A declaration that has no `attempting` row is withdrawn by an accepted run that omits it, at no cost. After that row, compensation needs a declared undo or a handler, may not be possible (an email), and may itself fail.
 

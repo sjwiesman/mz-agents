@@ -22,7 +22,7 @@ run = run_step(
     choose, ev,
     rows={
         payments: {"o-1": Payment(open_chargeback=False, refunded_cents=0)},
-        policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000),
+        policy: {"default": Policy(auto_limit_cents=20000, fraud_review_over_cents=100000)},
     },
     answers={decide: Remedy(kind="refund", amount_cents=50000, rationale="damaged")},
 )
@@ -37,7 +37,7 @@ run = run_step(choose, ev, rows=..., answers={decide: ..., "refund": "approved"}
 assert run.status == "done" and run.output["kind"] == "refund"
 ```
 
-`rows` maps each view to its rows: a mapping from key to row, a list of rows carrying the key column, or one row for a single-row view. A view with no entry has no rows.
+`rows` maps each view to its rows: a mapping from key to row, or a list of rows carrying the key column. A view with no entry has no rows.
 
 `answers` answers what the code waits on:
 
@@ -72,7 +72,7 @@ check_stable(
     wf, ticket,
     world={orders: {"o-1": Order(total_cents=9000, tracking_no=None)},
            payments: {"o-1": Payment(open_chargeback=False, refunded_cents=0)},
-           policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000)},
+           policy: {"default": Policy(auto_limit_cents=20000, fraud_review_over_cents=100000)}},
     answers={classify: Intent(kind="damaged", claims=[]),
              decide: Remedy(kind="refund", amount_cents=4000, rationale="damaged"),
              write_reply: "Sorry about the lid."},
@@ -95,7 +95,7 @@ def test_refund_after_approval() -> None:
                     views=[orders, payments, policy, signals]) as sim:
         sim.table(orders).insert({"order_id": "o-1", "total_cents": 60000, "tracking_no": None})
         sim.table(payments).insert({"order_id": "o-1", "open_chargeback": False, "refunded_cents": 0})
-        sim.table(policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
+        sim.table(policy).insert({"policy_id": "default", "auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
         sim.tool(classify).returns(Intent(kind="damaged", claims=[]))
         sim.tool(decide).returns(Remedy(kind="refund", amount_cents=50000, rationale="damaged"))
         sim.tool(write_reply).returns("Sorry about the lid.")

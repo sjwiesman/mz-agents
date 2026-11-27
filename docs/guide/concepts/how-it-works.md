@@ -21,7 +21,7 @@ A ticket arrives about an order. The workflow classifies the ticket, chooses a r
 ```python
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    pay = ctx.get(payments, ticket.order_id, fields=("open_chargeback",))
+    pay = ctx.rows(payments, fields=("open_chargeback",))[ticket.order_id]
     if pay.open_chargeback:
         return ctx.end(Remedy(kind="reply_only", rationale="a chargeback is in progress"))
     ev = await ctx.step(triage, ticket)          # asks a model and the carrier, through tools

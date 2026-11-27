@@ -76,7 +76,7 @@ onboarding = Workflow("onboard.merchant", cases=applicants, children=[setup])
 @onboarding.step
 async def vet(ctx: Ctx, name: str) -> bool:
     credit = await ctx.tool(credit_report, name)
-    listed = ctx.read(sanctions, name)
+    listed = ctx.rows(sanctions).get(name)
     if listed is not None and listed.listed:
         return False
     verdict = await ctx.tool(assess, name, credit)
@@ -133,7 +133,7 @@ async def recall_body(ctx: Ctx, o: RecalledOrder) -> str:
     ctx.maintain(hold_order, Order(order_id=ctx.key))
     if o.shipped:
         ctx.commit(recall_mail, Order(order_id=ctx.key))
-    if ctx.read(destroyed, ctx.key) is not None:
+    if ctx.key in ctx.rows(destroyed):
         return ctx.end("destroyed")
     return "held"
 

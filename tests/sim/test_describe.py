@@ -62,7 +62,7 @@ holder = Workflow("why_holder")
 
 @holder.run
 async def holder_body(ctx: Ctx, inp: dict) -> str:
-    n = ctx.get(flags, ctx.key).n
+    n = ctx.rows(flags)[ctx.key].n
     if n == 1:
         await ctx.maintain(pay, Pay(order=ctx.key))
         return "paid"

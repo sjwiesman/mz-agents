@@ -219,14 +219,14 @@ async def send_email(args: Email, idempotency_key: str) -> None:
 @wf.step
 async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
     """The model's investigation of one delay. Fixed once it returns a plan."""
-    late = ctx.get(late_orders, order_id)
-    shipment = ctx.get(shipments, order_id, fields=("carrier", "tracking_no"))
+    late = ctx.rows(late_orders)[order_id]
+    shipment = ctx.rows(shipments, fields=("carrier", "tracking_no"))[order_id]
 
     async def quote(ctx: Ctx, *, warehouse: str) -> str:
         """Quote shipping from one of our warehouses to this order's address."""
         if warehouse not in WAREHOUSES:
             raise Refused(f"{warehouse} is not one of our warehouses: {', '.join(WAREHOUSES)}")
-        order = ctx.get(orders, order_id, fields=("ship_zip",))
+        order = ctx.rows(orders, fields=("ship_zip",))[order_id]
         return f"service={(await ctx.tool(quote_shipping, warehouse, order.ship_zip))['service']}"
 
     result = await run_agent(
@@ -256,7 +256,7 @@ async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
 
 @wf.run
 async def rescue(ctx: Ctx, late: LateOrder) -> Plan:
-    shipment = ctx.get(shipments, ctx.key, fields=("status",))
+    shipment = ctx.rows(shipments, fields=("status",))[ctx.key]
     plan = await ctx.step(investigate, ctx.key, shipment.status)
     if plan.kind == "reship" and plan.warehouse and plan.service:
         # By rule, from the plan. The model asked for neither, so no model decision can take them back.

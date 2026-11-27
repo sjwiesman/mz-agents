@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Coroutine, Generator, Sequence
+from collections.abc import Callable, Coroutine, Generator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import GenericAlias
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 
 from mz_agents.protocol.identity import (
@@ -310,22 +311,29 @@ class _Sleep(Pending[None]):
 
 
 class _Until(Pending[Any]):
-    """A wait until a row matches a condition."""
+    """A wait until a row exists and, given a predicate, matches it."""
 
     def __init__(
-        self, ctx: Ctx, view: View[Any], key: Any, predicate: Any, timeout: timedelta | None, name: str | None
+        self,
+        ctx: Ctx,
+        view: View[Any],
+        key: Any,
+        fields: tuple[str, ...] | None,
+        predicate: Callable[[Any], bool] | None,
+        timeout: timedelta | None,
+        name: str | None,
     ) -> None:
-        super().__init__(ctx, "ctx.until")
-        self.view, self.key, self.predicate, self.timeout = view, key, predicate, timeout
+        super().__init__(ctx, "rows.until")
+        self.view, self.key, self.fields, self.predicate, self.timeout = view, key, fields, predicate, timeout
         self._type = view.row | None
         self.name = name if name is not None else f"{view.relation}:{row_id_text(key)}"
 
     def _resolve(self) -> Any:
         ctx, rnd = self._ctx, self._round
-        row = ctx.read(self.view, self.key)
-        if row is not None and self.predicate(row):
+        row = ctx._read(self.view, self.key, self.fields)
+        if row is not None and (self.predicate is None or self.predicate(row)):
             return row
-        rows = ctx._row_keys(self.view, self.key, self.view.columns)
+        rows = ctx._row_keys(self.view, self.key, self.view.columns if self.fields is None else self.fields)
         if self.timeout is None:
             raise Suspend(rows)
         key = after_key(ctx.workflow.name, ctx.case_id, rnd.scoped(f"until:{self.name}"))
@@ -427,10 +435,7 @@ class _Step(Pending[Any]):
     def __init__(self, ctx: Ctx, step: StepFn[Any], args: tuple[Any, ...], key: Any, timeout: timedelta | None) -> None:
         super().__init__(ctx, "ctx.step")
         self.step, self.args, self.key, self.timeout = step, args, key, timeout
-
-    @property
-    def _type(self) -> Any:  # type: ignore[override]
-        return self.step.result_type
+        self._type = step.result_type
 
     def _resolve(self) -> Any:
         ctx, rnd = self._ctx, self._round
@@ -497,10 +502,7 @@ class _All(Pending[tuple[Any, ...]]):
         for item in items:
             if item is not None:
                 item._awaited = True  # Awaited through this.
-
-    @property
-    def _type(self) -> Any:  # type: ignore[override]
-        return tuple[tuple(Any if item is None else item._type for item in self.items)] if self.items else tuple[()]
+        self._type = GenericAlias(tuple, tuple(Any if item is None else item._type for item in items))
 
     def _resolve(self) -> tuple[Any, ...]:
         # Every item is looked up even after one waits or fails, so a single round

@@ -20,7 +20,7 @@ the model only from there. Bump the tool's `version` when the model behind the p
 Function tools run in the body and reach the case through the run context (`context=`). What a
 tool's body calls on the ctx says what kind of tool it is:
 
-- `ctx.read` reads a view. A change to the row re-runs the body, the tool returns the new row, and
+- `ctx.rows` reads a view. A change to the row re-runs the body, the tool returns the new row, and
   the model is asked again from the turn that saw it.
 - `await ctx.tool(...)` calls an outside service, recorded like the model.
 - `ctx.maintain` or `ctx.commit` declares an effect. The gate sends it after its settle window, so

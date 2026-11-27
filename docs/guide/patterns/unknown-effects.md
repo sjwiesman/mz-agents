@@ -37,7 +37,7 @@ wf = Workflow("refund_ticket", cases=tickets)
 
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
-    order = ctx.get(orders, t.order_id)
+    order = ctx.rows(orders)[t.order_id]
     remedy = await ctx.tool(
         decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
@@ -55,7 +55,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
         outcome = "refunded"
     except EffectUnknownError:
         ctx.commit(send_mail, outcome_mail(ctx.key, t, "checking"))
-        finding = ctx.read(findings, t.order_id)
+        finding = ctx.rows(findings).get(t.order_id)
         if finding is None:
             return "checking"  # The case stays live. The operator's finding runs the body again.
         outcome = "refunded" if finding.refunded else "refund_failed"

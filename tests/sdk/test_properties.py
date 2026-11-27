@@ -96,7 +96,7 @@ async def run(ctx: Ctx, inp: dict) -> list:
     for op in inp["ops"]:
         k = op["op"]
         if k == "read":
-            row = ctx.read(THINGS, op["id"], fields=op["fields"])
+            row = ctx.rows(THINGS, fields=op["fields"]).get(op["id"])
             out.append(None if row is None else {f: getattr(row, f) for f in op["fields"]})
         elif k == "ask":
             out.append(to_json(await ctx.tool(classify if op["typed"] else say, op["prompt"])))
@@ -257,7 +257,7 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
 
     @w.run
     def read_empty(ctx: Ctx, inp: Any) -> Any:
-        return ctx.read(THINGS, "", fields=("a",))
+        return ctx.rows(THINGS, fields=("a",)).get("")
 
     ep = Endpoint([w], views=[THINGS], code_version="v")
     req = InvokeRequest(

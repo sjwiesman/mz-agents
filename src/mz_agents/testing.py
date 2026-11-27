@@ -129,25 +129,20 @@ class Table:
         )
 
     def update(self, key: Any, **fields: Any) -> None:
-        """Sets `fields` on the row with this key (any key, for a single-row view)."""
+        """Sets `fields` on the row with this key."""
         sets = ", ".join(f"{ident(c)} = %s" for c in fields)
         params: list[Any] = [Jsonb(to_json(v)) for v in fields.values()]
-        where = "" if self.view.key is None else f" WHERE {ident(self.view.key)} = %s"
-        if self.view.key is not None:
-            params.append(row_id_text(key))
-        self.sim._sql(f"UPDATE {relation(self.view.relation)} SET {sets}{where}", params)
+        params.append(row_id_text(key))
+        self.sim._sql(f"UPDATE {relation(self.view.relation)} SET {sets} WHERE {ident(self.view.key)} = %s", params)
 
     def delete(self, key: Any) -> None:
-        """Deletes the row with this key (the row, for a single-row view). Deleting
+        """Deletes the row with this key. Deleting
         the row of a case relation ends the row's case once the workflow's grace
         has passed, as `stop` does. A case that ended with `ctx.end` stays
         ended."""
-        if self.view.key is None:
-            self.sim._sql(f"DELETE FROM {relation(self.view.relation)}")
-        else:
-            self.sim._sql(
-                f"DELETE FROM {relation(self.view.relation)} WHERE {ident(self.view.key)} = %s", [row_id_text(key)]
-            )
+        self.sim._sql(
+            f"DELETE FROM {relation(self.view.relation)} WHERE {ident(self.view.key)} = %s", [row_id_text(key)]
+        )
 
 
 class ToolScript:
@@ -631,7 +626,7 @@ class Simulation:
             if "." in v.relation:
                 self.conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(v.relation.split('.')[0])}")
             cols = [c for c in v.columns if c != v.key]
-            defs = ([f"{ident(v.key)} text"] if v.key else []) + [f"{ident(c)} jsonb" for c in cols]
+            defs = [f"{ident(v.key)} text"] + [f"{ident(c)} jsonb" for c in cols]
             self.conn.execute(f"CREATE TABLE {relation(v.relation)} ({', '.join(defs)})")
             self._views[v.relation] = v
 

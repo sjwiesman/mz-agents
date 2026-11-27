@@ -25,7 +25,9 @@ import inspect
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, Literal, NoReturn, TypeVar, overload
+
+from pydantic import BaseModel
 
 from mz_agents.protocol.identity import (
     budget_part,
@@ -80,6 +82,8 @@ if TYPE_CHECKING:
 A = TypeVar("A")
 R = TypeVar("R")
 T = TypeVar("T")
+M = TypeVar("M", bound=BaseModel)
+D = TypeVar("D")
 T1 = TypeVar("T1")
 T2 = TypeVar("T2")
 T3 = TypeVar("T3")
@@ -98,6 +102,79 @@ def _partial(model: Any, data: dict[str, Any]) -> Any:
         if f not in vals:
             inst.__dict__.pop(f, None)
     return inst
+
+
+class Rows(Generic[M]):
+    """The rows of a view, read by key like a dict: what `ctx.rows`
+    returns. Every read is a premise of the run, as of `ctx.now`.
+
+    `rows[key]` waits while the row is absent, `rows.get(key, default=None)`
+    returns `default`, `key in rows` tells whether the row exists (a premise
+    on every field read), and `await rows.until(key, predicate)` waits for the
+    row to match, optionally with a deadline. A view cannot be iterated or measured: a run
+    depends only on the keys it reads."""
+
+    __slots__ = ("_ctx", "_fields", "_view")
+
+    def __init__(self, ctx: Ctx, view: View[M], fields: tuple[str, ...] | None) -> None:
+        self._ctx, self._view, self._fields = ctx, view, fields
+
+    def __getitem__(self, key: Any) -> M:
+        return self._ctx._require(self._view, key, self._fields)
+
+    @overload
+    def get(self, key: Any) -> M | None: ...
+    @overload
+    def get(self, key: Any, default: D) -> M | D: ...
+    def get(self, key: Any, default: Any = None) -> Any:
+        row = self._ctx._read(self._view, key, self._fields)
+        return default if row is None else row
+
+    def __contains__(self, key: Any) -> bool:
+        return self._ctx._read(self._view, key, self._fields) is not None
+
+    @overload
+    def until(
+        self, key: Any, predicate: Callable[[M], bool] | None = None, *, name: str | None = None
+    ) -> Pending[M]: ...
+    @overload
+    def until(
+        self, key: Any, predicate: Callable[[M], bool] | None = None, *, timeout: timedelta, name: str | None = None
+    ) -> Pending[M | None]: ...
+    def until(
+        self,
+        key: Any,
+        predicate: Callable[[M], bool] | None = None,
+        *,
+        timeout: timedelta | None = None,
+        name: str | None = None,
+    ) -> Pending[Any]:
+        """Waits until the row `key` exists and, given `predicate`, `predicate(row)`
+        holds. Await it for the row. Without a predicate it waits only for the
+        row to exist, as `rows[key]` does, but can take a deadline.
+
+            shipped = await ctx.rows(shipments, fields=("status",)).until(
+                tracking_no, lambda s: s.status == "delivered", timeout=timedelta(days=7)
+            )
+            if shipped is None:
+                return "late"
+
+        With `timeout`, it returns None once the deadline passes first. The
+        deadline is fixed when the body first waits, as with `sleep`, and is
+        named `name`, by default after the relation and key. Only the fields
+        the rows were bound with are read, so the wait wakes only when one of
+        them changes, and the predicate sees a row holding just those. The row
+        is read on every run, so a later run returns it as soon as the
+        predicate holds, even after a timeout returned None."""
+        self._ctx._no_check("wait")
+        return _Until(self._ctx, self._view, key, self._fields, predicate, timeout, name)
+
+    def __iter__(self) -> NoReturn:
+        # Without this, Python iterates a class with __getitem__ as rows[0], rows[1], ...
+        raise TypeError(f"{self._view.relation}: rows are read by key, not iterated")
+
+    def __repr__(self) -> str:
+        return f"Rows({self._view.relation})"
 
 
 class End:
@@ -128,7 +205,7 @@ class Ctx:
               For logs only. A body must not branch on it.
     workflow  the Workflow being run.
 
-    Reads (`read`, `get`, `events`) return at once. Calls, approvals, children
+    Reads (`rows`, `events`) return at once. Calls, approvals, children
     and sleeps return a Pending to await. `maintain` and `commit` declare an
     effect at once and return a handle to await for its result, or to leave as
     fire and forget. A check (`@action.hold_while`) may only read: anything else
@@ -156,39 +233,48 @@ class Ctx:
         self._allowed_children = set(allowed_children)
         self._round = Round(request, workflow.name)
 
-    def read(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T | None:
-        """Reads one row of `view` as of `ctx.now`, as an instance of the view's row
-        model. Returns None if there is no such row.
+    def rows(self, view: View[M], *, fields: Sequence[str] | None = None) -> Rows[M]:
+        """The rows of `view` as of `ctx.now`, read by key like a
+        dict. Each row comes back as an instance of the view's row model.
 
-        Pass the row's key, or no key for a single-row view (`key=None`). Only the
-        fields read are premises: a change to another column of the row does not
-        re-run the body. With `fields`, only those are read, and the instance
-        holds only them: reading another raises AttributeError.
+            order = ctx.rows(orders)[ticket.order_id]         # waits until the row exists
+            refund = ctx.rows(refunds).get(ticket.order_id)   # None if there is no row
+            if ticket.customer_id in ctx.rows(vip_customers): ...
 
-            order = ctx.read(orders, ticket.order_id)
-            policy = ctx.read(refund_policy, fields=("auto_limit_cents",))
+        `rows[key]` is for a row the body cannot go on without: while it is
+        absent the run is recorded as pending, and the body re-runs once the row
+        appears. `rows.get(key, default=None)` returns `default` instead. Only
+        the fields read are premises, so a change to another column of the row
+        does not re-run the body. With `fields`, only those are read, and the
+        instance holds only them: reading another raises AttributeError.
+
+            paid = ctx.rows(payments, fields=("refunded_cents",))[ticket.order_id]
 
         Raises UsageError if the view is not registered on the endpoint
-        (`Endpoint(views=...)`), a field is not a field of its row model, or the
-        key is missing or superfluous."""
+        (`Endpoint(views=...)`) or a field is not a field of its row model."""
+        self._check_view(view, fields)
+        return Rows(self, view, None if fields is None else tuple(fields))
+
+    def _check_view(self, view: View[Any], fields: Sequence[str] | None) -> None:
         if view not in self._views:
             raise UsageError(
                 f"view {view.relation} ({view.row.__name__}) is not registered on the endpoint; "
                 f"pass it to Endpoint(views=...)"
             )
-        if view.key is None:
-            if key is not None:
-                raise UsageError(f"{view.relation} is a single-row view; read it without a key")
-            row_id = None
-        else:
-            if key is None:
-                raise UsageError(f"{view.relation} is keyed by {view.key}; pass a key")
-            row_id = row_id_text(key)
+        if fields is not None:
+            undeclared = [f for f in fields if f not in view.columns]
+            if undeclared:
+                raise UsageError(
+                    f"{view.relation}: {undeclared} are not fields of {view.row.__name__} {list(view.columns)}"
+                )
+
+    def _read(self, view: View[M], key: Any, fields: Sequence[str] | None) -> M | None:
+        """The row `key` of `view`, or None if absent."""
+        if key is None:
+            raise UsageError(f"{view.relation} is keyed by {view.key}; pass a key")
+        row_id = row_id_text(key)
         columns = view.columns
         fields = columns if fields is None else tuple(fields)
-        undeclared = [f for f in fields if f not in columns]
-        if undeclared:
-            raise UsageError(f"{view.relation}: {undeclared} are not fields of {view.row.__name__} {list(columns)}")
         vals = self._round.probe([row_key(view.relation, row_id, f) for f in fields])
         if all(v is ABSENT for v in vals):
             return None
@@ -197,13 +283,9 @@ class Ctx:
             return from_json(view.row, data)
         return _partial(view.row, data)
 
-    def get(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T:
-        """Reads like `read`, but waits while the row is absent: the run is
-        recorded as pending, and the body re-runs once the row appears.
-
-            order = ctx.get(orders, ticket.order_id)
-        """
-        row = self.read(view, key, fields=fields)
+    def _require(self, view: View[M], key: Any, fields: Sequence[str] | None) -> M:
+        """`_read`, but an absent row suspends the run on the keys it read."""
+        row = self._read(view, key, fields)
         if row is None:
             raise Suspend(self._row_keys(view, key, view.columns if fields is None else fields))
         return row
@@ -553,30 +635,6 @@ class Ctx:
         self._no_check("undo")
         return _Undo(self)
 
-    def until(
-        self,
-        view: View[T],
-        key: Any,
-        predicate: Callable[[T], bool],
-        *,
-        timeout: timedelta | None = None,
-        name: str | None = None,
-    ) -> Pending[T | None]:
-        """Waits until the row `key` of `view` exists and `predicate(row)` holds.
-        Await it for the row. With `timeout`, it returns None once the
-        deadline passes first. The deadline is fixed when the body first waits,
-        as with `sleep`, and is named `name`, by default after the view and key.
-
-            shipped = await ctx.until(orders, o.order_id, lambda r: r.tracking_no is not None,
-                                      timeout=timedelta(days=2))
-            if shipped is None:
-                return "late"
-
-        The row is read on every run, so a later run returns the row as soon as
-        the predicate holds, even after a timeout returned None."""
-        self._no_check("wait")
-        return _Until(self, view, key, predicate, timeout, name)
-
     def signal(self, name: str, *, timeout: timedelta | None = None) -> Pending[Any]:
         """Waits for the first event `name` sent to the case (`Client.send`), and
         returns its payload. With `timeout`, it raises SignalTimeoutError if no
@@ -718,7 +776,7 @@ class Ctx:
         convert = eid in self._round.effects
         if not convert and action.undo is not None and self._round.scope is None:
             # A maintained effect an earlier run made happen keeps its ID.
-            outcome = self._round.get(outcome_key(eid)) if self._round.knows(outcome_key(eid)) else ABSENT
+            outcome: Any = self._round.get(outcome_key(eid)) if self._round.knows(outcome_key(eid)) else ABSENT
             convert = outcome is not ABSENT and outcome.get("state") == "confirmed"
         if not convert:
             eid, issue = commit_effect_id(action.name, key, self.workflow.name, self.case_id), 0
@@ -887,8 +945,7 @@ class Ctx:
         self._round.loops.add((kind, name))
 
     def _row_keys(self, view: View[Any], key: Any, fields: Sequence[str]) -> list[str]:
-        row_id = None if view.key is None else row_id_text(key)
-        return [row_key(view.relation, row_id, f) for f in fields]
+        return [row_key(view.relation, row_id_text(key), f) for f in fields]
 
     def _effect_args(self, action: Action[A, Any], args: A | Mapping[str, Any]) -> tuple[A, dict[str, Any]]:
         """Validate arguments and retain key fields in their identity encoding."""

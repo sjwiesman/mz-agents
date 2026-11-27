@@ -55,9 +55,19 @@ def _hints(fn: Callable) -> dict[str, Any]:
     try:
         return typing.get_type_hints(fn)
     except Exception as e:
+        name = getattr(fn, "__qualname__", None) or repr(fn)
         raise UsageError(
-            f"{fn.__qualname__}: cannot resolve its annotations ({e}); define the types they name at module level"
+            f"{name}: cannot resolve its annotations ({e}); define the types they name at module level"
         ) from e
+
+
+def _step_name(fn: Callable[..., Any]) -> str:
+    """The name a step is declared under: its function's `__name__`. Other callables have no
+    stable name, so they cannot be steps."""
+    name = getattr(fn, "__name__", None)
+    if not isinstance(name, str):
+        raise UsageError(f"@wf.step takes a function, not {fn!r}")
+    return name
 
 
 @functools.cache
@@ -231,10 +241,10 @@ class View(Generic[T]):
 
     A relation bound for point reads by key, as `view` declares it. `row` is
     the pydantic model a read returns, and its field names are the columns the
-    view reads. `key=None` binds a single-row relation."""
+    view reads, `key` the column that identifies a row."""
 
     relation: str
-    key: str | None
+    key: str
     row: type[T]
     description: str | None = field(default=None, compare=False)
     key_type: Any = field(default=str, compare=False)
@@ -247,13 +257,11 @@ class View(Generic[T]):
         return ViewDecl(relation=self.relation, key=self.key, columns=list(self.columns))
 
 
-def view(
-    relation: str, *, key: str | None, row: type[T], description: str | None = None, key_type: Any = str
-) -> View[T]:
-    """Declares a relation that workflows read with `ctx.read` and `ctx.get`, keyed
-    by the column `key`, or with `key=None` a relation of one row. `row` is a
-    pydantic model whose field names are the columns read. Declare views once, at
-    module level, and register them with `Endpoint(..., views=[...])`.
+def view(relation: str, *, key: str, row: type[T], description: str | None = None, key_type: Any = str) -> View[T]:
+    """Declares a relation that workflows read with `ctx.rows`, keyed by the
+    column `key`. `row` is a pydantic model whose field names are the columns
+    read. Declare views once, at module level, and register them with
+    `Endpoint(..., views=[...])`.
 
         class Order(BaseModel):
             total_cents: int
@@ -261,12 +269,17 @@ def view(
 
         orders = view("support.orders", key="order_id", row=Order)
 
+    Every view has a key. A relation that holds one row, such as a policy
+    table, still needs a key column (a policy ID, say) for workflows to read it by.
+
     `description` says what a row is, for a model that is offered the view
     (`mz_agents.agent.Read`).
 
     Several views may read one relation with different models, but a relation
-    has one key. Raises UsageError if `row` is not a pydantic model with at
-    least one field."""
+    has one key. Raises UsageError if `key` is not a column name or `row` is
+    not a pydantic model with at least one field."""
+    if not isinstance(key, str) or not key:
+        raise UsageError(f"view {relation}: key= must name the key column, not {key!r}")
     if not (isinstance(row, type) and issubclass(row, BaseModel) and row.model_fields):
         raise UsageError(f"view {relation}: row= must be a pydantic model with at least one field, not {row!r}")
     return View(relation, key, row, description, key_type)
@@ -394,13 +407,13 @@ class Action(Generic[A, R]):
     def hold_while(self, fn: Callable[[Ctx, A], bool | Awaitable[bool]]) -> Callable[..., Any]:
         """`@action.hold_while`: a circuit breaker. While `fn(ctx, args)` returns True
         for an effect, the effect waits at the gate, and the step that declared it
-        does not re-run. `fn` may only read (`ctx.read`) and must return a bool.
+        does not re-run. `fn` may only read (`ctx.rows`) and must return a bool.
         It fails closed: until it has returned False on current data, the effect
         is held. Returns `fn`.
 
             @pay.hold_while
             def bank_down(ctx: Ctx, args: Payout) -> bool:
-                row = ctx.read(health, "bank", fields=("healthy",))
+                row = ctx.rows(health, fields=("healthy",)).get("bank")
                 return row is None or not row.healthy
         """
         self._hold_while = fn
@@ -644,7 +657,7 @@ class StepFn(Generic[R]):
         functools.update_wrapper(self, fn)
         self._fn = fn
         self.workflow = workflow
-        self.name: str = fn.__name__
+        self.name = _step_name(fn)
 
     def __call__(self, ctx: Ctx, *args: Any) -> Any:
         return self._fn(ctx, *args)
@@ -692,8 +705,6 @@ class Workflow:
         grace: timedelta = timedelta(0),
         children: Sequence[str | Workflow] | None = None,
     ) -> None:
-        if cases is not None and cases.key is None:
-            raise UsageError(f"{name}: cases= must be a view with a key, the row key column")
         if grace and cases is None:
             raise UsageError(f"{name}: grace= needs cases=")
         if grace < timedelta(0):
@@ -767,8 +778,8 @@ class Workflow:
                 return await ctx.tool(decide, t)
 
         Raises UsageError if a step of this name is already declared."""
-        if fn.__name__ in self.steps:
-            raise UsageError(f"{self.name}: step {fn.__name__} declared twice")
+        if _step_name(fn) in self.steps:
+            raise UsageError(f"{self.name}: step {_step_name(fn)} declared twice")
         s: StepFn[Any] = StepFn(self, fn)
         self.steps[s.name] = s
         return s
@@ -787,11 +798,12 @@ class Workflow:
     ) -> WorkflowDecl:
         _ = self.body
         cv = self.cases
+        cases = None if cv is None else CasesDecl(relation=cv.relation, key=cv.key, columns=list(cv.columns))
         if self.is_check:
             actions, tools, children = (), (), ()
         return WorkflowDecl(
             name=self.name,
-            cases=None if cv is None else CasesDecl(relation=cv.relation, key=cv.key, columns=list(cv.columns)),
+            cases=cases,
             grace_ms=ms(self.grace),
             check=self._check,
             undo=self._undo_of,

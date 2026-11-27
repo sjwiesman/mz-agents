@@ -52,13 +52,13 @@ def approved_amount(d: Decision, proposal: Proposal, total_cents: int) -> int | 
 
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
-    order = ctx.get(orders, t.order_id)
+    order = ctx.rows(orders)[t.order_id]
     remedy = await ctx.tool(
         decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")
-    if remedy.amount_cents <= ctx.get(policy).auto_limit_cents:
+    if remedy.amount_cents <= ctx.rows(policy)["default"].auto_limit_cents:
         return Choice(kind="refund", amount_cents=remedy.amount_cents)
 
     proposal = Proposal(order_id=t.order_id, amount_cents=remedy.amount_cents,
@@ -140,7 +140,7 @@ Some effects should be in force at once and become permanent only when a person 
 @reviewer.run
 async def review(ctx: Ctx, a: Account) -> str:
     ref = AccountRef(account=ctx.key)
-    ruling = ctx.read(rulings, ctx.key)                  # Written by the analysts' tool.
+    ruling = ctx.rows(rulings).get(ctx.key)              # Written by the analysts' tool.
     if ruling is not None and ruling.fraud:
         await ctx.commit(flag, ref)                      # The maintained flag, committed without a second send.
         return ctx.end("confirmed")

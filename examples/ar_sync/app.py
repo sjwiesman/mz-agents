@@ -126,7 +126,7 @@ async def sync(ctx: Ctx, p: Payment) -> str:
             applications=p.applications,
         ),
     )
-    if ctx.get(periods, p.period).closed:
+    if ctx.rows(periods)[p.period].closed:
         return ctx.end("closed")  # The books are final: the posting stays as it is.
     return "posted"
 

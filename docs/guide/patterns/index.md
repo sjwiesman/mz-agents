@@ -86,7 +86,7 @@ class Policy(BaseModel):
 tickets = view("support.open_tickets", key="case_id", row=Ticket)  # A row starts a case.
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
-policy = view("support.refund_policy", key=None, row=Policy)  # A relation of one row.
+policy = view("support.refund_policy", key="policy_id", row=Policy)
 
 
 class Remedy(BaseModel):

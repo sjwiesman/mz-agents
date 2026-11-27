@@ -43,7 +43,7 @@ waiter = Workflow("waiter")
 
 @waiter.run
 async def waiter_body(ctx: Ctx, inp: dict) -> str:
-    if ctx.get(flags, inp["order"]).n == 2:
+    if ctx.rows(flags)[inp["order"]].n == 2:
         await ctx.signal("go")
     await ctx.maintain(ship, Ship(order=inp["order"]))
     return "shipped"

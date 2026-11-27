@@ -132,7 +132,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     remedy = await ctx.step(choose, await ctx.step(triage, ticket))
     if remedy.kind == "refund":
         ctx.maintain(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
-    order = ctx.get(orders, ticket.order_id)
+    order = ctx.rows(orders)[ticket.order_id]
     await ctx.sleep_until(order.paid_at + timedelta(days=120), name="window")
     return ctx.end(remedy)
 ```
@@ -145,10 +145,10 @@ A workflow without a cases view lives until its body returns `ctx.end` or it is 
 
 A run that raises an exception **fails**. A failed case is not final: it runs again when anything that run read changes.
 
-For a row you cannot proceed without, use `ctx.get`. While the row is absent the run waits, and the body runs again once the row appears:
+For a row you cannot proceed without, use `ctx.rows(view)[key]`. While the row is absent the run waits, and the body runs again once the row appears:
 
 ```python
-order = ctx.get(orders, ticket.order_id)
+order = ctx.rows(orders)[ticket.order_id]
 ```
 
 See [Reading data](reading-data.md).

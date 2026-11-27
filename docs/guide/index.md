@@ -15,7 +15,7 @@ A materialized agent runs one case for each row of a view, for as long as the ro
 ```python
 @wf.run
 async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
-    if ctx.get(payments, ticket.order_id).open_chargeback:
+    if ctx.rows(payments)[ticket.order_id].open_chargeback:
         return ctx.end(Remedy(kind="reply_only", rationale="a chargeback is in progress"))
     remedy = await ctx.step(choose, ticket)               # a model and a person, fixed once chosen
     if remedy.kind == "refund":
@@ -48,7 +48,7 @@ You need to know Python and `async`. You do not need to know Materialize, SQL vi
 mz-agents is built for decisions that must track data other teams write, and for effects that must not repeat.
 
 - **A decision that must be revised when its facts change.** A refund that must stop, or be reversed, when a chargeback opens. In other durable execution systems you write a change feed, a handler, a re-check before acting, the withdrawal of pending requests, and a compensation branch. Here the body reads the flag, and the engine does the rest.
-- **A wait on a data condition.** Send a survey when a shipment is marked delivered. `ctx.until` waits on the row, with no feed or poller to write.
+- **A wait on a data condition.** Send a survey when a shipment is marked delivered. `rows.until` waits on the row, with no feed or poller to write.
 - **Work whose membership changes.** Hold every order while it is on a recall list. A case per row starts when the row appears and ends, with its maintained effects undone, when the row leaves.
 - **A long-lived entitlement that tracks a policy.** A perk maintained while a customer is gold, and revoked when they are not.
 - **Effects that must not repeat.** A maintained effect is identified by its action and arguments, not by the case that declared it, so equal effects from two cases are sent once. A committed effect is sent once per case and business key. An action whose target cannot deduplicate is attempted at most once, and doubt goes to an operator.

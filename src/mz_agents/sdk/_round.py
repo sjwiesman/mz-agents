@@ -8,7 +8,7 @@ run's emission. `Ctx` is the public face of a Round. `_pending` and `_loops` rea
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -162,7 +162,7 @@ class Round:
         self.scope, self.generation = self._stack.pop()
 
     @contextmanager
-    def in_scope(self, scope: str, generation: int) -> Iterator[None]:
+    def in_scope(self, scope: str, generation: int) -> Generator[None]:
         """Runs the block in `scope`, a step reached at `generation`."""
         self.enter(scope, generation)
         try:

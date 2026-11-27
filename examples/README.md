@@ -258,7 +258,7 @@ note. Needs the `langchain` extra (`uv sync --extra langchain`).
   the agent and asks the model only from the first turn whose transcript
   changed. A clerk assigned to the invoice costs no model call, and the
   missing goods arriving cost one.
-- LangChain tools written in the body that read views (`ctx.read`), call a
+- LangChain tools written in the body that read views (`ctx.rows`), call a
   recorded outside service (`ctx.tool`), or declare effects (`ctx.maintain`,
   `ctx.commit`), and return that a declared effect is requested, not done.
 - The agent stops calling `hold_payment`, so the maintained hold is released by
@@ -447,7 +447,7 @@ each open invoice. Install the extra with `uv sync --extra openai-agents`.
 - Every model turn as a recorded tool call (`model_tool`): a re-run replays
   the agent and asks the model only from the first turn whose transcript
   changed.
-- Function tools that read views (`ctx.read`), call a recorded outside
+- Function tools that read views (`ctx.rows`), call a recorded outside
   service (`ctx.tool`), or declare effects (`ctx.maintain`, `ctx.commit`), and
   return that a declared effect is requested, not done.
 - A receipt posted under a held invoice: the model is asked again from the
@@ -497,7 +497,7 @@ run = run_step(
     ev,
     rows={
         payments: {"o-1": Payment(open_chargeback=False)},
-        policy: Policy(auto_limit_cents=20000, fraud_review_over_cents=100000),
+        policy: {"default": Policy(auto_limit_cents=20000, fraud_review_over_cents=100000)},
     },
     answers={decide: Remedy(kind="refund", amount_cents=50000, rationale="damaged")},
 )

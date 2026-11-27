@@ -68,7 +68,7 @@ class Suspension(BaseModel):
 
 
 unpaid = view("billing.unpaid_invoices", key="invoice_id", row=Invoice)
-policy = view("billing.dunning_policy", key=None, row=Policy)
+policy = view("billing.dunning_policy", key="policy_id", row=Policy)
 
 wf = Workflow("dunning", cases=unpaid)
 
@@ -107,7 +107,7 @@ async def suspend(args: Suspension, idempotency_key: str) -> None:
 
 @wf.run
 async def dun(ctx: Ctx, inv: Invoice) -> str:
-    p = ctx.get(policy)
+    p = ctx.rows(policy)["default"]
     for n, after in enumerate(p.reminders, start=1):
         await ctx.sleep_until(inv.due_at + after, name=f"reminder-{n}")
         ctx.commit(

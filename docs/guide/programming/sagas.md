@@ -117,8 +117,8 @@ refunds = Workflow("refunds", cases=refund_requests)
 
 @refunds.run
 async def handle(ctx: Ctx, req: RefundRequest) -> Remedy:
-    order = ctx.get(orders, req.order_id)
-    if ctx.get(payments, req.order_id, fields=("open_chargeback",)).open_chargeback:
+    order = ctx.rows(orders)[req.order_id]
+    if ctx.rows(payments, fields=("open_chargeback",))[req.order_id].open_chargeback:
         return Remedy(kind="reply_only", rationale="a chargeback is in progress")
     remedy = await ctx.step(choose, await ctx.step(triage, req))
     if remedy.kind == "refund":

@@ -29,7 +29,7 @@
         },
         "row:payments.payment_state/o-3/refunded_cents": 0,
         "row:payments.payment_state/o-3/open_chargeback": true,
-        "row:support.refund_policy/_/auto_limit_cents": 20000,
+        "row:support.refund_policy/default/auto_limit_cents": 20000,
         "result:8d290f70f0a3ed84677b40b79084adcc": {
           "result": {
             "kind": "refund",
@@ -80,7 +80,7 @@
         "key": "row:payments.payment_state/o-3/open_chargeback"
       },
       {
-        "key": "row:support.refund_policy/_/auto_limit_cents"
+        "key": "row:support.refund_policy/default/auto_limit_cents"
       },
       {
         "key": "result:8d290f70f0a3ed84677b40b79084adcc"

@@ -154,7 +154,7 @@ EFFECTS = [
 
 KEYS = [
     ("row", ["support.orders", "o-3", "total_cents"]),
-    ("row", ["support.refund_policy", None, "auto_limit_cents"]),
+    ("row", ["support.refund_policy", "default", "auto_limit_cents"]),
     ("row", ["support.orders", "o/3|x%y", "total_cents"]),
     ("input", ["fraud_review", "cust-7"]),
     ("input", ["confirm:bank.pay", FP]),

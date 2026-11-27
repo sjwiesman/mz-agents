@@ -172,7 +172,7 @@ class Each(Generic[T, S]):
             got = val.get("input") or {}
             if got.get("seed") != self._seed:
                 raise StepInputChangedError(f"loop {self._name!r}", self._seed, got.get("seed"))
-            self._chain = got.get("chain")
+            self._chain = got["chain"]  # Present: the seed matched, and a seal is written with both.
             self._state = _decode_like(self._init, val.get("output"))
             self._prev = each_scope(self._name, start - 1)
         self._items, self._offset, self._next = events.tail(start), start, start
@@ -190,7 +190,8 @@ class Each(Generic[T, S]):
             chain = each_chain(chain, to_json(item))
             chains.append(chain)
         missing: list[str] = []
-        top, val = -1, ABSENT
+        top: int = -1
+        val: Any = ABSENT
         for i in reversed(range(len(self._items))):
             generation, val = self._item_seal(i, missing)
             self._generations[i] = generation

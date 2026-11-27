@@ -1,6 +1,6 @@
 # Time
 
-This page explains how time works in a workflow: the clock a body reads, timers as reads, deadlines fixed by the first run, timeouts, `ctx.until`, commit times, grace, and what happens to time while the runtime is down. It is for workflow authors who write waits and timeouts.
+This page explains how time works in a workflow: the clock a body reads, timers as reads, deadlines fixed by the first run, timeouts, `rows.until`, commit times, grace, and what happens to time while the runtime is down. It is for workflow authors who write waits and timeouts.
 
 ## The clock: `ctx.now`
 
@@ -50,13 +50,14 @@ The race is decided by stamps, not by arrival. An answer stamped just before the
 
 Once a race resolves to a timeout it stays that way. An approval answered after the deadline does not count. A signal sent after the deadline is ignored.
 
-## `ctx.until`: wait for a row to satisfy a condition
+## `rows.until`: wait for a row to satisfy a condition
 
-`ctx.until(view, key, predicate, timeout=)` waits until a row exists and the predicate holds:
+`ctx.rows(view).until(key, predicate, timeout=)` waits until a row exists and the predicate holds:
 
 ```python
-shipped = await ctx.until(orders, ticket.order_id, lambda r: r.tracking_no is not None,
-                          timeout=timedelta(days=2))
+shipped = await ctx.rows(orders).until(
+    ticket.order_id, lambda r: r.tracking_no is not None, timeout=timedelta(days=2)
+)
 if shipped is None:
     return Remedy(kind="reship", rationale="the order did not ship in two days")
 ```

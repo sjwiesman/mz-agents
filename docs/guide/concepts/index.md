@@ -19,7 +19,7 @@ Read [How it works](how-it-works.md) and the three pages after it in order. They
 | [Effects](effects.md) | Maintained and committed effects, the gate, identity, business keys, attempts, `failed` versus `unknown`, and reissue. |
 | [Undo](undo.md) | When a maintained effect is undone, updated or done again, why an undo waits, and `ctx.undo()` for sagas. |
 | [Parents and children](parents-and-children.md) | Child cases, when a child is settled, and what a parent's ending does to its children. |
-| [Time](time.md) | Timers as reads, deadlines fixed by the first run, `ctx.until`, commit times, grace, and the logical clock. |
+| [Time](time.md) | Timers as reads, deadlines fixed by the first run, `rows.until`, commit times, grace, and the logical clock. |
 | [Guarantees](guarantees.md) | What the engine promises, under which assumptions, what it does not promise, and how the promises are checked. |
 | [Glossary](glossary.md) | Every term, with a short definition and a link to the page that owns it. |
 

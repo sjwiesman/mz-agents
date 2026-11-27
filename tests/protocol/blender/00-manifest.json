@@ -54,7 +54,7 @@
       },
       {
         "relation": "support.refund_policy",
-        "key": null,
+        "key": "policy_id",
         "columns": [
           "auto_limit_cents"
         ]

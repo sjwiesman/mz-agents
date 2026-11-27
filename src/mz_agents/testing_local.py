@@ -5,7 +5,7 @@ declares and what it waits on. Steps and iterations run inline, and children it 
 
     run = run_step(choose, evidence,
                    rows={payments: {"o-1": Payment(open_chargeback=False)},
-                         policy: Policy(auto_limit_cents=2500, fraud_review_over_cents=100000)},
+                         policy: {"default": Policy(auto_limit_cents=2500, fraud_review_over_cents=100000)}},
                    answers={"Pick a remedy": Remedy(kind="refund", amount_cents=4000, rationale="damaged")})
     assert run.status == "pending" and [r.name for r in run.requests] == ["refund"]
 
@@ -34,7 +34,6 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from mz_agents.protocol.keys import (
-    SINGLE_ROW_ID,
     events_since_source,
     loop_of,
     parse_key,
@@ -73,10 +72,10 @@ class LocalTable:
         self._rows = world._rows.setdefault(view.relation, {})
 
     def _id(self, key: Any) -> str:
-        return SINGLE_ROW_ID if self.view.key is None else row_id_text(key)
+        return row_id_text(key)
 
-    def get(self, key: Any = None) -> Any:
-        """The row with this key (the row, for a single-row view) as the view's row model, or None."""
+    def get(self, key: Any) -> Any:
+        """The row with this key as the view's row model, or None."""
         data = self._rows.get(self._id(key))
         if data is None:
             return None
@@ -84,22 +83,22 @@ class LocalTable:
 
     def insert(self, row: Any, key: Any = None) -> None:
         """Adds or replaces a row, given as a mapping, pydantic model or dataclass. Its key is `key`, else
-        the row's key column. A single-row view takes no key."""
+        the row's key column."""
         data = to_json(row)
-        if self.view.key is not None and key is None:
+        if key is None:
             if not isinstance(data, dict) or self.view.key not in data:
                 raise ValueError(f"{self.view.relation}: pass key= or a row with its key column {self.view.key!r}")
             key = data[self.view.key]
         self._rows[self._id(key)] = dict(data)
 
-    def update(self, key: Any = None, **fields: Any) -> None:
+    def update(self, key: Any, **fields: Any) -> None:
         """Sets `fields` on the row with this key. Raises KeyError when there is no such row."""
         rid = self._id(key)
         if rid not in self._rows:
             raise KeyError(f"{self.view.relation} has no row {rid!r}")
         self._rows[rid].update({c: to_json(v) for c, v in fields.items()})
 
-    def delete(self, key: Any = None) -> None:
+    def delete(self, key: Any) -> None:
         """Removes the row with this key, if there is one."""
         self._rows.pop(self._id(key), None)
 
@@ -107,9 +106,9 @@ class LocalTable:
 class LocalWorld:
     """The rows a body reads in memory, by relation. Built from `rows=` or `world=`, which map each view
     to its rows: a mapping from key to row, or a sequence of rows that carry the view's key column. A
-    single-row view (`key=None`) maps to its one row. A row is a mapping, pydantic model or dataclass.
+    row is a mapping, pydantic model or dataclass.
 
-        LocalWorld({orders: {"o-1": Order(total_cents=4000, tracking_no=None)}, policy: Policy(...)})
+        LocalWorld({orders: {"o-1": Order(total_cents=4000, tracking_no=None)}, policy: {"default": Policy(...)}})
     """
 
     def __init__(self, rows: Rows | None = None) -> None:
@@ -123,13 +122,7 @@ class LocalWorld:
         if view not in self.views:
             self.views.append(view)
         table = self.table(view)
-        if view.key is None:
-            items = list(spec) if isinstance(spec, (list, tuple)) else [spec]
-            if len(items) > 1:
-                raise ValueError(f"{view.relation} is a single-row view: give it one row, not {len(items)}")
-            for row in items:
-                table.insert(row)
-        elif isinstance(spec, Mapping):
+        if isinstance(spec, Mapping):
             for key, row in spec.items():
                 table.insert(row, key=key)
         else:

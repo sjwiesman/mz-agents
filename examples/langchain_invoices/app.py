@@ -185,13 +185,13 @@ def tools_for(ctx: Ctx, inv: Invoice) -> list[BaseTool]:
     @lc_tool
     async def get_purchase_order(po_id: str) -> str:
         """The purchase order: quantity ordered and unit price."""
-        po = ctx.read(purchase_orders, po_id)
+        po = ctx.rows(purchase_orders).get(po_id)
         return f"po={po_id} ordered_qty={po.qty} unit_price_cents={po.unit_price_cents}" if po else "no such PO"
 
     @lc_tool
     async def get_receipts(po_id: str) -> str:
         """The goods received so far against a purchase order."""
-        r = ctx.read(receipts, po_id)
+        r = ctx.rows(receipts).get(po_id)
         return f"po={po_id} received_qty={r.received_qty if r else 0}"
 
     @lc_tool

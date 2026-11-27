@@ -66,7 +66,7 @@ parked = Workflow("scale_parked")
 
 @parked.run
 async def park(ctx: Ctx, inp: dict) -> str:
-    order = ctx.get(orders, ctx.key)
+    order = ctx.rows(orders)[ctx.key]
     cents = await ctx.tool(price, order.total)
     await ctx.act(notify, Note(id=ctx.key))
     reply = await ctx.signal("go")

@@ -52,12 +52,12 @@ class DdirTable:
     def __init__(self, sim: DdirSimulation, view: ViewDecl) -> None:
         self.sim, self.view = sim, view
 
-    def _id(self, key: Any) -> str | None:
-        return None if self.view.key is None else row_id_text(key)
+    def _id(self, key: Any) -> str:
+        return row_id_text(key)
 
     def insert(self, row: Any) -> None:
         data = to_json(row)
-        rid = self._id(data.get(self.view.key)) if self.view.key is not None else None
+        rid = self._id(data.get(self.view.key))
         self.sim._put(self.view.relation, rid, {c: data.get(c) for c in self.view.columns})
 
     def update(self, key: Any, **fields: Any) -> None:
@@ -67,7 +67,7 @@ class DdirTable:
             return
         self.sim._put(self.view.relation, rid, {**old, **{c: to_json(v) for c, v in fields.items()}})
 
-    def delete(self, key: Any = None) -> None:
+    def delete(self, key: Any) -> None:
         self.sim._put(self.view.relation, self._id(key), None)
 
 
@@ -194,10 +194,10 @@ class DdirSimulation:
 
     # World.
 
-    def _row(self, relation: str, row_id: str | None) -> dict | None:
+    def _row(self, relation: str, row_id: str) -> dict | None:
         return self._store.world[relation].get(row_id)
 
-    def _put(self, relation: str, row_id: str | None, row: dict | None) -> None:
+    def _put(self, relation: str, row_id: str, row: dict | None) -> None:
         view = self._views[relation]
 
         async def put() -> None:

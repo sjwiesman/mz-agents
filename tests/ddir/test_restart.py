@@ -74,7 +74,9 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
         views=[app.orders, app.payments, app.policy, app.signals],
         time_scale=1800,
     ) as s:
-        s.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
+        s.table(app.policy).insert(
+            {"policy_id": "default", "auto_limit_cents": 20000, "fraud_review_over_cents": 100000}
+        )
         s.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
         s.tool(app.write_reply).returns("Thanks for writing in.")
         yield s

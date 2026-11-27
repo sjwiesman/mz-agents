@@ -101,8 +101,7 @@ def test_keys_build_parse_and_match_the_grammar(v: dict) -> None:
     builder_fn = builder.BUILDERS[v["kind"]]
     assert builder_fn(*v["components"]) == v["key"]
     assert matches("key", v["key"])
-    expected = ["_" if c is None else c for c in v["components"]]
-    assert list(parse_key(v["key"]).components) == expected
+    assert list(parse_key(v["key"]).components) == v["components"]
 
 
 @pytest.mark.parametrize("key", V["invalid_keys"], ids=repr)

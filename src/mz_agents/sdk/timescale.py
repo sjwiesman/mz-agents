@@ -12,7 +12,7 @@ different threads) do not see each other's scale. asyncio tasks and
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -45,7 +45,7 @@ def scale() -> float:
 
 
 @contextmanager
-def scaled(factor: float) -> Iterator[None]:
+def scaled(factor: float) -> Generator[None]:
     """Multiplies every duration converted by `ms` by `factor` within the block."""
     token = _scale.set(factor)
     try:

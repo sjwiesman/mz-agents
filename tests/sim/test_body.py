@@ -66,7 +66,7 @@ sealer = Workflow("sealer")
 
 @sealer.run
 async def seal_body(ctx: Ctx, inp: dict) -> str:
-    return ctx.end(f"done {ctx.get(flags, inp['flag']).n}")
+    return ctx.end(f"done {ctx.rows(flags)[inp['flag']].n}")
 
 
 # A step reads a flag and asks a tool. The body then waits for its gate, so the
@@ -76,14 +76,14 @@ fixed = Workflow("fixed")
 
 @fixed.step
 async def assess(ctx: Ctx, flag: str) -> str:
-    n = ctx.get(flags, flag).n
+    n = ctx.rows(flags)[flag].n
     return await ctx.tool(ask, f"assess {n}")
 
 
 @fixed.run
 async def fixed_body(ctx: Ctx, inp: dict) -> str:
     verdict = await ctx.step(assess, inp["flag"])
-    ctx.get(gates, inp["gate"])
+    ctx.rows(gates)[inp["gate"]]
     return ctx.end(verdict)
 
 
@@ -100,12 +100,12 @@ async def pick(ctx: Ctx, n: int) -> int:
 
 @stepper.run
 async def stepper_body(ctx: Ctx, inp: dict) -> int:
-    n = ctx.get(flags, inp["flag"]).n
+    n = ctx.rows(flags)[inp["flag"]].n
     a = await ctx.step(pick, n)
     b = await ctx.step(pick, n)
     if inp.get("keyed"):
         await ctx.step(pick, n, key="k")
-    ctx.get(gates, inp["gate"])
+    ctx.rows(gates)[inp["gate"]]
     return ctx.end(a + b)
 
 
@@ -121,9 +121,9 @@ async def send(ctx: Ctx, order: str) -> str:
 
 @shipper.run
 async def shipper_body(ctx: Ctx, inp: dict) -> str:
-    skip = ctx.read(flags, inp["flag"])
+    skip = ctx.rows(flags).get(inp["flag"])
     out = await ctx.step(send, inp["order"]) if skip is None or skip.n == 0 else "skipped"
-    ctx.get(gates, inp["gate"])
+    ctx.rows(gates)[inp["gate"]]
     return ctx.end(out)
 
 
@@ -136,11 +136,11 @@ chat = Workflow("chat")
 async def chat_body(ctx: Ctx, inp: dict) -> int:
     turns = ctx.each("turns", ctx.events("message"), init=0)
     async for it in turns:
-        order = ctx.get(orders, it.item["order"])
+        order = ctx.rows(orders)[it.item["order"]]
         reply = await ctx.tool(ask, f"answer {it.item['text']} for a total of {order.total}")
         ctx.commit(mail, Mail(id=f"{ctx.key}/{it.index}", body=reply))
         it.state = it.state + 1
-    ctx.get(gates, inp["gate"])
+    ctx.rows(gates)[inp["gate"]]
     return ctx.end(turns.state)
 
 
@@ -151,11 +151,11 @@ outer = Workflow("outer")
 
 @outer.run
 async def outer_body(ctx: Ctx, inp: dict) -> str:
-    ctx.get(gates, inp["outer"])
+    ctx.rows(gates)[inp["outer"]]
     turns = ctx.each("turns", ["a"], init="")
     async for it in turns:
-        n = ctx.get(flags, inp["flag"]).n
-        ctx.get(gates, inp["gate"])
+        n = ctx.rows(flags)[inp["flag"]].n
+        ctx.rows(gates)[inp["gate"]]
         it.state = f"{it.item}{n}"
     return ctx.end(turns.state)
 
@@ -363,7 +363,7 @@ def versioned(code: str) -> Workflow:
     @wf.run
     async def body(ctx: Ctx, inp: dict) -> str:
         if code == "v2":
-            return f"v2 {ctx.get(tiers, ctx.key).tier}"
+            return f"v2 {ctx.rows(tiers)[ctx.key].tier}"
         return code
 
     return wf

@@ -51,12 +51,12 @@ wf = Workflow("refund_ticket", cases=refund_requests)
 
 @wf.step
 async def choose(ctx: Ctx, t: RefundRequest) -> Choice:
-    order = ctx.get(orders, t.order_id)
-    paid = ctx.get(payments, t.order_id, fields=("refunded_cents",))
+    order = ctx.rows(orders)[t.order_id]
+    paid = ctx.rows(payments, fields=("refunded_cents",))[t.order_id]
     remedy = await ctx.tool(decide, remedy_prompt(t, order, paid))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents - paid.refunded_cents:
         return Choice(kind="reply_only")
-    if remedy.amount_cents > ctx.get(policy).auto_limit_cents:
+    if remedy.amount_cents > ctx.rows(policy)["default"].auto_limit_cents:
         decision = await ctx.approval(
             "refund",
             show={"ticket": t.body, "order_id": t.order_id, "amount_cents": remedy.amount_cents},
@@ -71,7 +71,7 @@ async def choose(ctx: Ctx, t: RefundRequest) -> Choice:
 
 @wf.run
 async def handle(ctx: Ctx, t: RefundRequest) -> str:
-    if ctx.get(payments, t.order_id, fields=("open_chargeback",)).open_chargeback:
+    if ctx.rows(payments, fields=("open_chargeback",))[t.order_id].open_chargeback:
         ctx.commit(send_mail, outcome_mail(ctx.key, t, "chargeback"))
         return "chargeback"
     choice = await ctx.step(choose, t)
@@ -151,7 +151,7 @@ A refund is paid, a chargeback opens and the refund is reversed, then the charge
 To make the reversal final, end the case in the chargeback branch:
 
 ```python
-    if ctx.get(payments, t.order_id, fields=("open_chargeback",)).open_chargeback:
+    if ctx.rows(payments, fields=("open_chargeback",))[t.order_id].open_chargeback:
         ctx.commit(send_mail, outcome_mail(ctx.key, t, "chargeback"))
         return ctx.end("chargeback")
 ```

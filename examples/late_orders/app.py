@@ -224,8 +224,8 @@ async def send_email(args: Email, idempotency_key: str) -> None:
 @wf.step
 async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
     """Sealed once it returns: the plan for this delay is never re-derived. A new delay is a new instance."""
-    order = ctx.get(orders, order_id)
-    ship = ctx.get(shipments, order_id, fields=("carrier", "tracking_no"))
+    order = ctx.rows(orders)[order_id]
+    ship = ctx.rows(shipments, fields=("carrier", "tracking_no"))[order_id]
     brief = (
         f"Order {order_id} will miss its promised date. delay={delay} carrier={ship.carrier} "
         f"tracking={ship.tracking_no} sku={order.sku} zip={order.ship_zip} . "
@@ -244,7 +244,7 @@ async def investigate(ctx: Ctx, order_id: str, delay: str) -> Plan:
 
 @wf.run
 async def rescue(ctx: Ctx, late: LateOrder) -> str:
-    ship = ctx.get(shipments, ctx.key, fields=("carrier", "status"))
+    ship = ctx.rows(shipments, fields=("carrier", "status"))[ctx.key]
     plan = await ctx.step(investigate, ctx.key, ship.status)
 
     then = "we are sending a replacement" if plan.kind == "reship" else "we are watching it closely"
@@ -255,7 +255,7 @@ async def rescue(ctx: Ctx, late: LateOrder) -> str:
         return "waiting"
     ctx.maintain(reserve, Reservation(order_id=ctx.key, warehouse=plan.warehouse))
     ctx.maintain(book, Booking(order_id=ctx.key, warehouse=plan.warehouse, service=plan.service))
-    if ctx.read(dispatches, ctx.key) is not None:
+    if ctx.key in ctx.rows(dispatches):
         return ctx.end("reshipped")  # Commits the reservation, booking and note: the replacement is on its way.
     return "reshipping"
 

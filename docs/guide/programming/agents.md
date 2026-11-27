@@ -2,7 +2,7 @@
 
 This page shows how to offer views, tools and actions to a model with `mz_agents.agent`, and how to run the model over them. It is for anyone whose workflow lets a model choose what to read and what to do.
 
-A model that chooses needs a tool list, and each tool call it makes has to become a `ctx.read`, a `ctx.tool`, a `ctx.maintain` or a `ctx.commit`. An **entry** is one item of that list. You build the entries in the body, from the declarations you already have, and `run_agent` runs the model over them.
+A model that chooses needs a tool list, and each tool call it makes has to become a `ctx.rows` read, a `ctx.tool`, a `ctx.maintain` or a `ctx.commit`. An **entry** is one item of that list. You build the entries in the body, from the declarations you already have, and `run_agent` runs the model over them.
 
 On this page, "`@tool`" means a tool in this guide's sense, an external read declared with `@tool`. A model's tool list is wider: it holds entries of every kind.
 
@@ -41,7 +41,7 @@ ENDPOINT = Endpoint([wf], tools=[clerk, vendor_directory], actions=[hold, releas
 
 | Entry | The model supplies | A call does | The model is told |
 |---|---|---|---|
-| `Read(view, ...)` | the row's key | `ctx.read`, at once | the row, or `missing` |
+| `Read(view, ...)` | the row's key | `ctx.rows(view).get(key)`, at once | the row, or `missing` |
 | a `@tool`, or `Call(tool, ...)` | the `@tool`'s arguments | `await ctx.tool`, at once | the recorded answer |
 | `Maintain(action, ...)` | the fields you did not bind | records the request | that it is queued |
 | `Commit(action, ...)` | the fields you did not bind | records the request | that it is queued |
@@ -213,7 +213,7 @@ async def quote(ctx: Ctx, *, warehouse: str) -> str:
     """Quote shipping from one of our warehouses to this order's address."""
     if warehouse not in WAREHOUSES:
         raise Refused(f"{warehouse} is not one of our warehouses")
-    order = ctx.get(orders, order_id, fields=("ship_zip",))
+    order = ctx.rows(orders, fields=("ship_zip",))[order_id]
     return f"service={(await ctx.tool(quote_shipping, warehouse, order.ship_zip))['service']}"
 ```
 
@@ -283,7 +283,7 @@ To decide something else:
 ```python
 @wf.run
 async def rescue(ctx: Ctx, late: LateOrder) -> Plan:
-    shipment = ctx.get(shipments, ctx.key, fields=("status",))
+    shipment = ctx.rows(shipments, fields=("status",))[ctx.key]
     plan = await ctx.step(investigate, ctx.key, shipment.status)   # run_agent(..., output=Plan) inside
     if plan.kind == "reship":
         ctx.maintain(reserve, Reservation(order_id=ctx.key, warehouse=plan.warehouse))

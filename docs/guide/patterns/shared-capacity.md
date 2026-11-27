@@ -20,7 +20,7 @@ A ticket workflow may refund a customer and send a replacement. Three limits app
 The tempting body reads the shared value and decides from it:
 
 ```python
-stock = ctx.get(inventory, t.sku, fields=("units",))
+stock = ctx.rows(inventory, fields=("units",))[t.sku]
 if stock.units > 0:                                      # wrong: both cases see 1
     await ctx.maintain(reserve, Reserve(order_id=t.order_id, sku=t.sku))
 ```
@@ -113,7 +113,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
         await ctx.maintain(debit, spend)
     except EffectFailedError as e:
         # Try again only when the credit could now cover it. The read makes a top-up re-run the body.
-        if ctx.get(credit, t.customer_id, fields=("cents",)).cents < spend.amount_cents:
+        if ctx.rows(credit, fields=("cents",))[t.customer_id].cents < spend.amount_cents:
             return "insufficient_credit"
         try:
             await ctx.maintain(debit, spend, reissue=e)   # one retry; a second refusal ends the ticket

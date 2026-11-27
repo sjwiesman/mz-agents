@@ -95,7 +95,7 @@ ORDER_KEYS = {
 }
 PAY_REFUNDED = row_key(PAYMENTS, "o-3", "refunded_cents")
 PAY_CHARGEBACK = row_key(PAYMENTS, "o-3", "open_chargeback")
-POLICY_LIMIT = row_key(POLICY, None, "auto_limit_cents")
+POLICY_LIMIT = row_key(POLICY, "default", "auto_limit_cents")
 
 INTENT = {"kind": "damaged", "claims": ["arrived broken"]}
 TICKET = app.Ticket(order_id="o-3", customer_id="cust-9", channel="email", body="My blender arrived broken")
@@ -169,7 +169,7 @@ def build() -> dict[str, dict]:
     add(
         _invoke(
             "01-run1-r1-needs.json",
-            "New case. Warm snapshot is the case row, the body's input. ctx.read(orders) misses: needs.",
+            "New case. Warm snapshot is the case row, the body's input. The read of the order row misses: needs.",
             invocation="run-1",
             round=1,
             reason="new case",

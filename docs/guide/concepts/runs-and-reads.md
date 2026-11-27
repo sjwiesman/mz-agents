@@ -48,7 +48,7 @@ A **key** names one value the body can read. A **read** is the body looking up o
 
 | The body waits for | With | Key changes when |
 |---|---|---|
-| a row field | `ctx.read`, `ctx.get` | the source row changes. Each field is its own key, so a change to a field you did not read re-runs nothing |
+| a row field | `ctx.rows` | the source row changes. Each field is its own key, so a change to a field you did not read re-runs nothing |
 | the case input | the body's parameter | never, while the case exists |
 | a tool, including a model behind one | `ctx.tool` | never, unless `expire_after=` lets the answer expire and the new answer differs. Other arguments are a different key |
 | a person | `ctx.approval` | when the reviewer answers |

@@ -28,7 +28,7 @@ Waiting is the same mechanism as reacting. A run that awaits a tool records a re
 
 ## What does not trigger a re-run
 
-- **A field you did not read.** Each field of a row is its own key. `ctx.get(payments, order_id, fields=("open_chargeback",))` reads one field, so a change to `refunded_cents` does not re-run the body. Without `fields=`, every field of the row model is read.
+- **A field you did not read.** Each field of a row is its own key. `ctx.rows(payments, fields=("open_chargeback",))[order_id]` reads one field, so a change to `refunded_cents` does not re-run the body. Without `fields=`, every field of the row model is read.
 - **A read inside a sealed step.** Once `triage` is sealed, its reads stop counting. A later change to the order's tracking number does not re-run the case, and does not re-classify the ticket.
 - **A recorded tool answer**, such as a model's, unless you passed `expire_after=` and the new answer differs. The same tool, version and arguments are the same key.
 - **Anything, once the case has ended.**
@@ -105,7 +105,7 @@ The refund raises `payments.refunded_cents`. If your body reads `refunded_cents`
 ```python
 @wf.step
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
-    paid = ctx.get(payments, ev.order_id, fields=("refunded_cents",))
+    paid = ctx.rows(payments, fields=("refunded_cents",))[ev.order_id]
     ...
 ```
 
@@ -125,7 +125,7 @@ A case whose body never returns `ctx.end`, and whose row never leaves, stays liv
 
 ### Confine widely read keys
 
-A single-row policy table read by every ticket re-runs every open ticket when it changes. Read it inside a step, so that only tickets whose step is not yet sealed re-run.
+A policy row read by every ticket re-runs every open ticket when it changes. Read it inside a step, so that only tickets whose step is not yet sealed re-run.
 
 ## Next
 

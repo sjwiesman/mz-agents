@@ -30,7 +30,7 @@ async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
 ```python
 @fraud_review.run
 async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
-    s = ctx.read(signals, ctx.key)
+    s = ctx.rows(signals).get(ctx.key)
     if s is None:
         return ctx.end(FraudVerdict(risk="unknown", reason="no risk signals for customer"))
     ...

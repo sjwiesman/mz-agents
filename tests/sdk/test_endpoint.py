@@ -339,7 +339,7 @@ def test_numerics_round_trip_exactly_through_the_endpoint() -> None:
 
     @wf.run
     def go(ctx, inp) -> object:
-        row = ctx.read(ledger, "acct", fields=("balance",))
+        row = ctx.rows(ledger, fields=("balance",)).get("acct")
         seen.append(row.balance)
         ctx.commit(debit, {"id": "acct", "amount": row.balance - Decimal("0.10")})
         return {"balance": row.balance}

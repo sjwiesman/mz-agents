@@ -41,7 +41,7 @@ entitle = Workflow("redo.entitle")
 
 @entitle.run
 async def entitle_body(ctx: Ctx, inp: dict) -> str:
-    if ctx.get(flags, inp["user"]).n == 1:
+    if ctx.rows(flags)[inp["user"]].n == 1:
         await ctx.maintain(grant, Grant(user=inp["user"]))
         return "granted"
     return "not granted"
@@ -53,7 +53,7 @@ unwind = Workflow("redo.unwind")
 
 @unwind.run
 async def unwind_body(ctx: Ctx, inp: dict) -> str:
-    n = ctx.get(flags, inp["user"]).n
+    n = ctx.rows(flags)[inp["user"]].n
     try:
         await ctx.maintain(grant, Grant(user=inp["user"]))
     except EffectUndoneError:

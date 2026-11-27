@@ -128,7 +128,7 @@ class Signals(BaseModel):
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
-policy = view("support.refund_policy", key=None, row=Policy)
+policy = view("support.refund_policy", key="policy_id", row=Policy)
 signals = view("risk.customer_signals", key="customer_id", row=Signals)
 
 wf = Workflow("order_exception", cases=tickets)
@@ -242,7 +242,7 @@ def guard(remedy: Remedy, ev: Evidence, pay: Payment) -> Remedy:
 
 @wf.step
 async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
-    order = ctx.get(orders, ticket.order_id)
+    order = ctx.rows(orders)[ticket.order_id]
     # Independent calls in one round: the model and the carrier are asked in parallel.
     intent, tracking = await ctx.all(
         ctx.tool(classify, classify_prompt(ticket)),
@@ -261,8 +261,8 @@ async def triage(ctx: Ctx, ticket: Ticket) -> Evidence:
 async def choose(ctx: Ctx, ev: Evidence) -> Remedy:
     """Live until it returns: a chargeback opened while the approval waits re-runs
     it, the request leaves the queue, and the recorded model answer is reused."""
-    pay = ctx.get(payments, ev.order_id)
-    rules = ctx.get(policy)
+    pay = ctx.rows(payments)[ev.order_id]
+    rules = ctx.rows(policy)["default"]
     remedy = guard(await ctx.tool(decide, decide_prompt(ev.intent, ev.tracking)), ev, pay)
 
     # Large refunds get a fraud review: a child case keyed by customer, so several
@@ -307,7 +307,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 @fraud_review.run
 async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
-    s = ctx.read(signals, ctx.key)
+    s = ctx.rows(signals).get(ctx.key)
     if s is None:
         return ctx.end(FraudVerdict(risk="unknown", reason="no risk signals for customer"))
     if s.chargebacks_90d >= 3:

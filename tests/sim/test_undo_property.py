@@ -51,7 +51,7 @@ async def approve(ctx: Ctx, order: str) -> bool:
 
 @wf.run
 async def body(ctx: Ctx, inp: dict) -> str:
-    n = ctx.get(flags, ctx.key).n
+    n = ctx.rows(flags)[ctx.key].n
     if n == 1:
         if not await ctx.step(approve, f"{ctx.key}-a"):
             return "declined"

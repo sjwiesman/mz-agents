@@ -577,7 +577,7 @@ def test_function_entries_and_checks_refuse() -> None:
         """The vendor's contact, with the goods received so far."""
         if vendor_id != "V-1":
             raise Refused("you may only check this invoice's vendor")
-        got = ctx.read(receipts, "PO-2")
+        got = ctx.rows(receipts).get("PO-2")
         return f"contact={await ctx.tool(directory, vendor_id)} received={got.received_qty if got else 0}"
 
     ENTRIES[0] = lambda ctx, inv: [

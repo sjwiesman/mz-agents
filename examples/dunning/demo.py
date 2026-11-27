@@ -16,8 +16,8 @@ CREATE TABLE billing.payments (invoice_id text, paid_at timestamptz);
 CREATE VIEW billing.unpaid_invoices AS
     SELECT i.* FROM billing.invoices i
     WHERE NOT EXISTS (SELECT 1 FROM billing.payments p WHERE p.invoice_id = i.invoice_id);
-CREATE TABLE billing.dunning_policy (reminders interval[], suspend_after interval);
-INSERT INTO billing.dunning_policy VALUES (ARRAY['1 day', '3 days', '7 days']::interval[], '14 days');
+CREATE TABLE billing.dunning_policy (policy_id text, reminders interval[], suspend_after interval);
+INSERT INTO billing.dunning_policy VALUES ('default', ARRAY['1 day', '3 days', '7 days']::interval[], '14 days');
 """
 
 

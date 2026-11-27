@@ -87,7 +87,7 @@ sailings = view("logistics.sailings", key="sailing_id", row=Sailing)
 # A view the setup defines: the sailing IDs on each route, as one JSON array. A run
 # that reads it wakes when a sailing joins or leaves the route, not when one moves.
 routes = view("logistics.routes", key="route", row=Route)
-policy = view("logistics.rebook_policy", key=None, row=Policy)
+policy = view("logistics.rebook_policy", key="policy_id", row=Policy)
 
 wf = Workflow("container_exception", cases=alerts)
 
@@ -148,17 +148,17 @@ def plan_prompt(reefer: bool, deliver_by: datetime, late_eta: datetime, options:
 
 @wf.run
 async def handle(ctx: Ctx, alert: Alert) -> dict:
-    box = ctx.get(containers, alert.container_id)
-    late = ctx.get(sailings, alert.sailing_id, fields=("route", "eta"))
+    box = ctx.rows(containers)[alert.container_id]
+    late = ctx.rows(sailings, fields=("route", "eta"))[alert.sailing_id]
     deliver_by, late_eta = box.deliver_by, late.eta
     if late_eta <= deliver_by:
         return ctx.end({"action": "none"})  # The delay recovered.
 
     options = []
-    for sid in ctx.get(routes, late.route).sailings:
+    for sid in ctx.rows(routes)[late.route].sailings:
         if sid == alert.sailing_id:
             continue
-        s = ctx.get(sailings, sid, fields=("eta", "free_teu"))
+        s = ctx.rows(sailings, fields=("eta", "free_teu"))[sid]
         if (s.free_teu > 0 or sid == box.sailing_id) and s.eta <= deliver_by:
             options.append([sid, s.eta.date().isoformat()])
 
@@ -177,7 +177,7 @@ async def handle(ctx: Ctx, alert: Alert) -> dict:
         return ctx.end({"action": "hold"})
 
     q = await ctx.tool(quote, alert.container_id, to, expire_after=timedelta(minutes=15))
-    limit = ctx.get(policy).auto_limit_cents
+    limit = ctx.rows(policy)["default"].auto_limit_cents
     if q.cost_cents > limit:
         decision = await ctx.approval(
             "rebook", show={"to": to, "cost_cents": q.cost_cents}, queue="ops", timeout=timedelta(hours=6)

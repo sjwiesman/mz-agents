@@ -63,7 +63,7 @@ wf = Workflow("s4_shared_work", children=[fraud_review])
 
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
-    order, pay = ctx.get(orders, t.order_id), ctx.get(payment_state, t.order_id, fields=("refunded_cents",))
+    order, pay = ctx.rows(orders)[t.order_id], ctx.rows(payment_state, fields=("refunded_cents",))[t.order_id]
     remedy = await ctx.tool(choose_remedy, remedy_prompt(t, order, pay))
     if remedy.kind != "refund" or not 0 < remedy.amount_cents <= order.total_cents:
         return Choice(kind="reply_only")

@@ -75,8 +75,8 @@ unstable = Workflow("unstable", cases=tickets)
 
 @unstable.run
 async def unstable_body(ctx: Ctx, t: Ticket) -> str:
-    order = ctx.get(orders, t.order_id)
-    paid = ctx.get(payments, t.order_id)
+    order = ctx.rows(orders)[t.order_id]
+    paid = ctx.rows(payments)[t.order_id]
     owed = order.total_cents - paid.refunded_cents
     if owed > 0:
         await ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=owed))
@@ -89,7 +89,7 @@ stable = Workflow("stable", cases=tickets)
 
 @stable.step
 async def owed(ctx: Ctx, order_id: str) -> int:
-    return ctx.get(orders, order_id).total_cents - ctx.get(payments, order_id).refunded_cents
+    return ctx.rows(orders)[order_id].total_cents - ctx.rows(payments)[order_id].refunded_cents
 
 
 @stable.run
@@ -229,7 +229,7 @@ def test_endpoint_lints_changes() -> None:
 
     @linted.run
     async def body(ctx: Ctx, t: Ticket) -> None:
-        if ctx.get(payments, t.order_id).refunded_cents == 0:
+        if ctx.rows(payments)[t.order_id].refunded_cents == 0:
             ctx.commit(refund2, Refund(order_id=t.order_id, amount_cents=1))
 
     endpoint = Endpoint([linted], actions=[refund2], views=[tickets, payments], code_version="t")
@@ -242,7 +242,7 @@ reviewer = Workflow("reviewer")
 
 @reviewer.run
 async def review(ctx: Ctx, t: Ticket) -> object:
-    return ctx.end("known" if ctx.read(orders, t.order_id) is not None else "unknown")
+    return ctx.end("known" if t.order_id in ctx.rows(orders) else "unknown")
 
 
 parent = Workflow("parent")

@@ -8,8 +8,8 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 
 | Method | Returns | Kind |
 |---|---|---|
-| [`ctx.read(view, key, *, fields)`](#ctxread) | a row or `None`, at once | read |
-| [`ctx.get(view, key, *, fields)`](#ctxget) | a row, waiting until it exists | read |
+| [`ctx.rows(view, *, fields)`](#ctxrows) | `Rows[T]`: `[key]` waits for the row, `.get(key)` returns it or `None` | read |
+| [`ctx.rows(view).until(key, predicate, *, timeout, name)`](#rowsuntil) | `Pending[T]`, or `Pending[T \| None]` with `timeout` | read and timer |
 | [`ctx.events(name)`](#ctxevents) | `Events`, at once | read |
 | [`ctx.tool(tool, *args, expire_after, timeout)`](#ctxtool) | `Pending[T]` | call |
 | [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `Pending[Decision]` | request to a person |
@@ -29,7 +29,6 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.all(*items)`](#ctxall) | `Pending[tuple[...]]` | parallel wait |
 | [`ctx.sleep(duration, *, name)`](#ctxsleep) | `Pending[None]` | timer |
 | [`ctx.sleep_until(when, *, name)`](#ctxsleep_until) | `Pending[None]` | timer |
-| [`ctx.until(view, key, predicate, *, timeout, name)`](#ctxuntil) | `Pending[T \| None]` | read and timer |
 | [`ctx.signal(name, *, timeout)`](#ctxsignal) | `Pending[Any]` | event wait |
 | [`ctx.log(msg, *, level, **fields)`](#ctxlog) | `None` | log |
 
@@ -62,39 +61,62 @@ Something a body awaits. Creating one does nothing, except through `ctx.maintain
 
 ## Reads
 
-### `ctx.read`
+### `ctx.rows`
 
 ```python
-def read(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T | None
+def rows(self, view: View[T], *, fields: Sequence[str] | None = None) -> Rows[T]
 ```
 
-Reads one row of `view` as of `ctx.now`, as an instance of the view's row model. Returns `None` if there is no such row. Returns at once.
+The rows of `view` as of `ctx.now`, read by key like a dict. Returns at once. Each row comes back as an instance of the view's row model.
 
 | Parameter | Meaning |
 |---|---|
 | `view` | A view registered on the endpoint |
-| `key` | The row's key. Omit it for a single-row view |
 | `fields` | The fields to read. Default: every field of the row model. The instance holds only these, and reading another raises `AttributeError` |
 
-Each field read is a key of its own: a change to a column you did not read does not re-run the body.
+| On `Rows[T]` | Returns |
+|---|---|
+| `rows[key]` | The row. While it is absent the run ends **pending**, and the body runs again once the row appears |
+| `rows.get(key, default=None)` | The row, or `default` if there is none, at once |
+| `key in rows` | Whether the row exists. A premise on every field read |
+| `await rows.until(key, predicate, *, timeout, name)` | The row once it exists and matches. See [`rows.until`](#rowsuntil) |
 
-**Raises** `UsageError` if the view is not registered on the endpoint, a field is not a field of the row model, a key is missing for a keyed view, or a key is given for a single-row view.
+Each field read is a key of its own: a change to a column you did not read does not re-run the body. `Rows` cannot be iterated or measured, because a run depends only on the keys it reads: iterating raises `TypeError`.
+
+**Raises** `UsageError` if the view is not registered on the endpoint or a field is not a field of the row model.
 
 ```python
-order = ctx.read(orders, ticket.order_id)
-rules = ctx.read(policy, fields=("auto_limit_cents",))
+order = ctx.rows(orders)[ticket.order_id]          # waits for the order row
+refund = ctx.rows(refunds).get(ticket.order_id)    # None if there is none
+paid = ctx.rows(payments, fields=("refunded_cents",))[ticket.order_id]
+rules = ctx.rows(policy)["default"]            # a one-row policy table, keyed by policy_id
 ```
 
-### `ctx.get`
+### `rows.until`
 
 ```python
-def get(self, view: View[T], key: Any = None, *, fields: Sequence[str] | None = None) -> T
+def until(self, key: Any, predicate: Callable[[T], bool] | None = None, *, name: str | None = None) -> Pending[T]
+def until(
+    self, key: Any, predicate: Callable[[T], bool] | None = None, *, timeout: timedelta, name: str | None = None
+) -> Pending[T | None]
 ```
 
-Reads like [`ctx.read`](#ctxread), but waits while the row is absent: the run ends pending, and the body runs again once the row appears. Raises what `ctx.read` raises.
+A method of the `Rows` that [`ctx.rows`](#ctxrows) returns. Waits until the row `key` exists and, given `predicate`, `predicate(row)` holds, and returns the row. Without a predicate it waits only for the row to exist, as `rows[key]` does, but can take a deadline.
+
+| Parameter | Meaning |
+|---|---|
+| `key` | The row's key |
+| `predicate` | A function of the row. Default: none, so any row satisfies the wait |
+| `timeout` | A deadline. Once it passes first, the wait returns `None`. The deadline is fixed when the body first waits, as with `ctx.sleep` |
+| `name` | The deadline timer's name. Default: the relation and key |
+
+Only the fields the rows were bound with are read, so the wait wakes only when one of them changes, and the predicate sees a row holding just those. The row is read on every run, so a later run returns it once the predicate holds, even after a timeout returned `None`. In a check, raises `UsageError`.
 
 ```python
-order = ctx.get(orders, ticket.order_id)
+shipped = await ctx.rows(shipments, fields=("status",)).until(
+    tracking_no, lambda s: s.status == "delivered", timeout=timedelta(days=7)
+)
+order = await ctx.rows(orders).until(ticket.order_id, timeout=timedelta(hours=1))
 ```
 
 ### `ctx.events`
@@ -515,26 +537,6 @@ Waits until `when`, an absolute, timezone-aware time, usually taken from data. A
 
 ```python
 await ctx.sleep_until(order.promised_at, name="promised")
-```
-
-### `ctx.until`
-
-```python
-def until(
-    self,
-    view: View[T],
-    key: Any,
-    predicate: Callable[[T], bool],
-    *,
-    timeout: timedelta | None = None,
-    name: str | None = None,
-) -> Pending[T | None]
-```
-
-Waits until the row `key` of `view` exists and `predicate(row)` holds, and returns the row. With `timeout`, returns `None` once the deadline passes first. The deadline is fixed when the body first waits, and its timer is named `name`, by default after the view and key. The row is read on every run, so a later run returns the row once the predicate holds, even after a timeout returned `None`. **Raises** what `ctx.read` raises.
-
-```python
-shipped = await ctx.until(shipments, o.order_id, lambda r: r.tracking_no is not None, timeout=timedelta(days=2))
 ```
 
 ### `ctx.signal`

@@ -107,8 +107,7 @@ From `docs/protocol.md` (S1–S8):
 - S4: `valid_responses` loses the "later call with the same name" rule. Approval
   identity carries the material fields instead.
 - S5: every generated ID component is escaped
-  (`replace(replace(replace(x,'%','%25'),'/','%2F'),'|','%7C')`), and single-row
-  views use the ID `_`.
+  (`replace(replace(replace(x,'%','%25'),'/','%2F'),'|','%7C')`).
 - S6: timer, deadline and race keys gain a `<step>` component.
 - S7: the runtime computes `intents.ready_at` with carry-forward. No SQL change.
 - S8: a child result comes from the run that finished the case.
@@ -246,7 +245,7 @@ Steps and `ctx.each` iterations are cases of workflows the SDK derives.
 - **Events have a `since`.** The `events:` arm moved from `world` to
   `current_base` with `since = min(at)`. A race on it (`ctx.signal(timeout=)`) is
   decided by the first event, and a later event cannot turn a won race into a
-  timeout. `ctx.keep_open` and `ctx.until(timeout=)` are `after:` reads and need
+  timeout. `ctx.keep_open` and `rows.until(timeout=)` are `after:` reads and need
   no engine change: a done run that is not `finished` stays live, and its timer
   firing rolls it back.
 - **Raced calls are asked.** `awaited_results` lists the `result:` keys live runs

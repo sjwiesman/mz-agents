@@ -149,10 +149,10 @@ def test_withdraw_fails_closed_for_a_policy_it_does_not_know() -> None:
     assert out[0]["content"][0]["content"] == WITHDRAWN
 
 
-def test_guard_is_the_actions_gate_check_and_a_policy_needs_a_keyed_view() -> None:
+def test_guard_is_the_actions_gate_check_and_a_policy_takes_a_view() -> None:
     import pytest
 
     assert set_salary._hold_while is not None
-    with pytest.raises(UsageError, match="keyed view"):
-        Policy(view("t.single", key=None, row=Grant))
+    with pytest.raises(UsageError, match="Policy takes a view"):
+        Policy("hr.worker_authorization")  # type: ignore[arg-type]
     assert CAN.permit("maria", "View", "w-ana").key == "maria|View|w-ana"

@@ -65,7 +65,7 @@ wf = Workflow("quote")
 @wf.step
 async def lock_price(ctx: Ctx, req: QuoteRequest) -> LockedQuote:
     """Reads the price once. Fixed once it returns and is sealed."""
-    price = ctx.get(prices, req.sku)
+    price = ctx.rows(prices)[req.sku]
     return LockedQuote(sku=req.sku, quantity=req.quantity,
                        total_cents=price.unit_cents * req.quantity, quoted_at=ctx.now)
 

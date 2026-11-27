@@ -10,9 +10,6 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-# Single-row views (key=None) use this row ID.
-SINGLE_ROW_ID = "_"
-
 # Ordered so that the longer `result:case:` prefix is tried before `result:`.
 PREFIXES = (
     "result:case:",
@@ -94,8 +91,8 @@ def _build(prefix: str, *components: str) -> str:
     return prefix + "/".join(escape(p) for p in parts)
 
 
-def row_key(relation: str, row_id: str | None, field: str) -> str:
-    return _build("row:", relation, SINGLE_ROW_ID if row_id is None else row_id, field)
+def row_key(relation: str, row_id: str, field: str) -> str:
+    return _build("row:", relation, row_id, field)
 
 
 def input_key(workflow: str, case_id: str) -> str:

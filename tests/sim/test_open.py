@@ -1,5 +1,5 @@
 """Live cases and waiting with deadlines through the real engine and runtime:
-a body that returns without `ctx.end`, `ctx.until`, `ctx.signal` and tool
+a body that returns without `ctx.end`, `rows.until`, `ctx.signal` and tool
 timeouts.
 
 The module's Simulation compresses time 1800-fold, so one hour takes two
@@ -76,7 +76,7 @@ async def choose(ctx: Ctx, order: str) -> int:
 
 @chargeback.run
 async def chargeback_body(ctx: Ctx, inp: dict) -> str:
-    if ctx.get(pays, inp["order"]).open_chargeback:
+    if ctx.rows(pays)[inp["order"]].open_chargeback:
         return "chargeback"
     cents = await ctx.step(choose, inp["order"])
     await ctx.maintain(refund, Refund(order=inp["order"], cents=cents))
@@ -88,7 +88,7 @@ watcher = Workflow("watcher")
 
 @watcher.run
 async def watcher_body(ctx: Ctx, inp: dict) -> int:
-    n = ctx.get(flags, inp["flag"]).n
+    n = ctx.rows(flags)[inp["flag"]].n
     await ctx.sleep(HOUR, name="watch")
     return ctx.end(n)
 
@@ -99,7 +99,7 @@ raiser = Workflow("raiser")
 
 @raiser.run
 async def raiser_body(ctx: Ctx, inp: dict) -> str:
-    n = ctx.get(flags, inp["flag"]).n
+    n = ctx.rows(flags)[inp["flag"]].n
     if n == 2:
         raise ValueError("cannot decide")
     await ctx.maintain(mark, Mark(id=inp["flag"]))
@@ -111,7 +111,7 @@ waiter = Workflow("waiter")
 
 @waiter.run
 async def waiter_body(ctx: Ctx, inp: dict) -> int | None:
-    row = await ctx.until(flags, inp["flag"], lambda r: r.n > 5, timeout=HOUR)
+    row = await ctx.rows(flags).until(inp["flag"], lambda r: r.n > 5, timeout=HOUR)
     return ctx.end(None if row is None else row.n)
 
 

@@ -211,7 +211,7 @@ def over_total(total_cents: int):
 
 @wf.run
 async def handle(ctx: Ctx, t: Ticket) -> Outcome:
-    order = ctx.get(orders, t.order_id, fields=("total_cents",))
+    order = ctx.rows(orders, fields=("total_cents",))[t.order_id]
     result = await run_agent(
         ctx,
         LLM,

@@ -209,7 +209,7 @@ async def investigate(ctx: Ctx, account_id: str, week: int) -> Findings:
 
 @wf.run
 async def watch(ctx: Ctx, drop: Drop) -> str:
-    acct = ctx.get(accounts, ctx.key)
+    acct = ctx.rows(accounts)[ctx.key]
     found = await ctx.step(investigate, ctx.key, drop.week)
     ctx.maintain(open_task, Task(account_id=ctx.key, owner=acct.csm, text=f"Week {drop.week}: {found.cause}"))
     if found.bug_id is not None:

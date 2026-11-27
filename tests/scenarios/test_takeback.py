@@ -170,7 +170,7 @@ kid = Workflow("tb.kid")
 
 @kid.run
 async def kid_body(ctx: Ctx, inp: dict) -> str:
-    row = ctx.get(kid_tiers, ctx.key)
+    row = ctx.rows(kid_tiers)[ctx.key]
     ctx.maintain(set_tier, Tier(id=row.target, tier=row.tier))
     return row.tier
 
@@ -182,7 +182,7 @@ parent = Workflow("tb.parent", children=[kid])
 async def parent_body(ctx: Ctx, inp: dict) -> str:
     await ctx.first(
         ctx.child(kid, ctx.key, {}),
-        ctx.until(parent_rows, ctx.key, lambda r: r.state == "done"),
+        ctx.rows(parent_rows).until(ctx.key, lambda r: r.state == "done"),
         name="child_or_done",
     )
     return ctx.end("ended")

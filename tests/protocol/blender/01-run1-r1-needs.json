@@ -1,6 +1,6 @@
 {
   "kind": "invoke",
-  "description": "New case. Warm snapshot is the case row, the body's input. ctx.read(orders) misses: needs.",
+  "description": "New case. Warm snapshot is the case row, the body's input. The read of the order row misses: needs.",
   "request": {
     "protocol": 1,
     "invocation_id": "11cdc2a6-16a1-580c-a858-70f2d6445864",

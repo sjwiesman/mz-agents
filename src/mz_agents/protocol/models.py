@@ -69,7 +69,7 @@ class CasesDecl(_Model):
 
 class ViewDecl(_Model):
     relation: Name
-    key: Name | None = Field(description="Key column, or null for a single-row relation")
+    key: Name = Field(description="Key column")
     columns: Annotated[list[Name], Field(min_length=1)]
 
 
@@ -466,7 +466,7 @@ class InvokeResponse(_Model):
     be awaited through a `result:<fingerprint>` read or race ref. `suspended_on` goes with `pending` only
     and names at least one key: the keys read whose values made the body wait, each of them read. Most
     are absent keys whose appearance resumes it. A `row:` key there may be present, when the body waits
-    for a row to change (`ctx.until`)."""
+    for a row to change (`rows.until`)."""
 
     protocol: Version
     status: Status

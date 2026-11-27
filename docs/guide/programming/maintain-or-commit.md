@@ -61,8 +61,8 @@ A refund should be taken back if a chargeback arrives, but only until the refund
 ```python
 @wf.run
 async def handle(ctx: Ctx, req: RefundRequest) -> str:
-    order = ctx.get(orders, req.order_id)
-    if ctx.read(chargebacks, req.order_id) is not None:
+    order = ctx.rows(orders)[req.order_id]
+    if req.order_id in ctx.rows(chargebacks):
         return "chargeback open"
     ctx.maintain(refund, Refund(order_id=order.id, amount_cents=order.total_cents))
     ctx.commit(send_email, Email(order_id=order.id, purpose="refund"))
@@ -79,7 +79,7 @@ A fraud flag follows the model's score until an analyst rules. The ruling makes 
 ```python
 @wf.run
 async def review(ctx: Ctx, acct: Account) -> str:
-    ruling = ctx.read(rulings, acct.id)
+    ruling = ctx.rows(rulings).get(acct.id)
     if ruling is not None and ruling.verdict == "fraud":
         await ctx.commit(flag, Flag(account_id=acct.id))
         return ctx.end("confirmed")

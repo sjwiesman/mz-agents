@@ -326,7 +326,7 @@ def brief(ticket_id: str, t: Ticket) -> str:
 
 @wf.run
 async def handle(ctx: Ctx, t: Ticket) -> Resolution:
-    region = ctx.get(accounts, t.customer_id, fields=("region",)).region
+    region = ctx.rows(accounts, fields=("region",))[t.customer_id].region
     found: set[tuple[str | None, int | None]] = set()  # (invoice, cents) the billing specialist named, this run
 
     async def hand_off(ctx: Ctx, *, specialist: Specialist, question: str) -> dict[str, Any]:

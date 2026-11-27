@@ -183,7 +183,7 @@ When a run declares a maintained effect again after the engine undid it, the eng
 ```python
 @wf.run
 async def handle(ctx: Ctx, req: RefundRequest) -> str:
-    if ctx.read(chargebacks, req.order_id) is not None:
+    if req.order_id in ctx.rows(chargebacks):
         return "held for chargeback"          # the refund is undone
     ctx.maintain(refund, Refund(order_id=req.order_id, amount_cents=req.amount_cents))
     return "refunded"                         # a withdrawn chargeback refunds again
@@ -264,7 +264,7 @@ health = view("ops.service_health", key="service", row=Health)
 
 @refund.hold_while
 def provider_down(ctx: Ctx, args: Refund) -> bool:
-    row = ctx.read(health, "payments", fields=("healthy",))
+    row = ctx.rows(health, fields=("healthy",)).get("payments")
     return row is None or not row.healthy
 ```
 

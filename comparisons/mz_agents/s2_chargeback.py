@@ -48,7 +48,7 @@ choose = wf.step(choose)  # S1's step, run by this workflow.
 
 @wf.run
 async def ticket(ctx: Ctx, t: Ticket) -> str:
-    if ctx.get(payment_state, t.order_id, fields=("open_chargeback",)).open_chargeback:
+    if ctx.rows(payment_state, fields=("open_chargeback",))[t.order_id].open_chargeback:
         ctx.commit(send_mail, outcome_mail(t, "chargeback"))
         return "chargeback"  # A done run that omits the refund: the engine undoes it.
     choice = await ctx.step(choose, t)  # Fixed once chosen: order, policy, model answer, approval.

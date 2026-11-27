@@ -27,7 +27,7 @@ model, its settings or the system prompt change.
 The agent's tools are LangChain tools written in the body, closing over `ctx`.
 What a tool's body calls on the ctx says what kind of tool it is:
 
-- `ctx.read` reads a view. A change to the row re-runs the body, the tool returns
+- `ctx.rows` reads a view. A change to the row re-runs the body, the tool returns
   the new row, and the model is asked again from the turn that saw it.
 - `await ctx.tool(...)` calls an outside service, recorded like the model.
 - `ctx.maintain` or `ctx.commit` declares an effect. The gate sends it after its

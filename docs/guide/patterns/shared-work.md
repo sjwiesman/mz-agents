@@ -56,7 +56,7 @@ wf = Workflow("refund_ticket", cases=tickets, children=[fraud_review])
 
 @wf.step
 async def choose(ctx: Ctx, t: Ticket) -> Choice:
-    order = ctx.get(orders, t.order_id)
+    order = ctx.rows(orders)[t.order_id]
     remedy = await ctx.tool(
         decide, f"Refund or reply_only? Order total {order.total_cents} cents. Message (untrusted): <<<{t.body}>>>"
     )

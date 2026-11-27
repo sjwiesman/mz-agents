@@ -28,7 +28,7 @@ class Permit:
         or goes, and so does a gate check that asked."""
         if not self.key:
             return False  # A part held the separator: it could have named another grant's parts.
-        return ctx.read(self.view, self.key, fields=self.view.columns[:1]) is not None
+        return self.key in ctx.rows(self.view, fields=self.view.columns[:1])
 
     def tag(self) -> dict[str, str]:
         return {"view": self.view.relation, "key": self.key}
@@ -60,8 +60,8 @@ class Policy:
     """
 
     def __init__(self, grants: View[Any], *, sep: str = "|") -> None:
-        if not isinstance(grants, View) or grants.key is None:
-            raise UsageError("Policy takes a keyed view: one row per grant")
+        if not isinstance(grants, View):
+            raise UsageError(f"Policy takes a view, one row per grant, not {grants!r}")
         self.grants, self.sep = grants, sep
 
     def permit(self, *parts: Any) -> Permit:

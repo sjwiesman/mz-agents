@@ -266,7 +266,6 @@ version.
 - `views` has one entry per relation the endpoint reads, with the union of the
   columns any of its views reads. Every workflow's case relation is among them.
   A relation has one key.
-- A view's `key: null` binds a single-row relation. Its row ID in keys is `_` (§6).
 - `columns` is the full projection the endpoint may read. Reading any other field
   is an SDK error raised in user code, not a protocol error.
 - An action's `on_conflict` settles two versions of one (action, key) with
@@ -351,7 +350,7 @@ not given.
       "row:support.open_tickets/case-3/order_id": "o-3",
       "row:payments.payment_state/o-3/refunded_cents": 0,
       "row:payments.payment_state/o-3/open_chargeback": false,
-      "row:support.refund_policy/_/auto_limit_cents": 20000,
+      "row:support.refund_policy/default/auto_limit_cents": 20000,
       "result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f": {"result": {"kind": "refund", "amount_cents": 30000}, "error": null}
     },
     "absent": ["race:order_exception/case-3/refund"]
@@ -383,7 +382,7 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
     {"key": "row:support.open_tickets/case-3/order_id"},
     {"key": "row:payments.payment_state/o-3/refunded_cents"},
     {"key": "row:payments.payment_state/o-3/open_chargeback"},
-    {"key": "row:support.refund_policy/_/auto_limit_cents"},
+    {"key": "row:support.refund_policy/default/auto_limit_cents"},
     {"key": "result:5d0c2f9e8a7b6c5d4e3f2a1b0c9d8e7f"},
     {"key": "race:order_exception/case-3/refund",
      "fire_at": 1793919600000, "ref": "result:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"}
@@ -445,7 +444,7 @@ its children end the same way. A `stop` fact leaves a sealed case unchanged.
 | `finished` | (`done` only) True when the body returned `ctx.end(value)`. |
 | `error` | `{type, message, traceback}` for `failed`. |
 | `logs` | `ctx.log` entries. They are recorded only with a recorded run, so a `needs` round logs nothing and each emission logs once. |
-| `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `events:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.get` or `ctx.until`. A `row:` key of `ctx.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
+| `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `events:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.rows(view)[key]` or `rows.until`. A `row:` key of `rows.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
 
 ### 5.3 The round loop
 
@@ -475,7 +474,7 @@ runtime                                         endpoint
   this window.
 - **Batching.** In one round the SDK reports as many missing keys as it can before
   it has to stop. `ctx.all(...)` evaluates all its arguments, so independent reads
-  and calls cost one round together. A sync `ctx.read` that misses stops the round
+  and calls cost one round together. A sync row read that misses stops the round
   at once.
 
 ### 5.4 Determinism rules the SDK enforces or documents
@@ -600,13 +599,13 @@ live runs read with the inverse replacements.
 
 | Key | Value when present | Absent when | Read by |
 |---|---|---|---|
-| `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.read`, `ctx.get`; the body input of a case from a relation |
+| `row:<relation>/<id>/<field>` | The field's value (§3.1) | No such row | `ctx.rows`; the body input of a case from a relation |
 | `input:<wf>/<case>` | The `input` a parent or `client.start` gave, JSON null when none was given | No such case at `read_at` | The body input of child and started cases |
 | `result:<fp>` | `{"result": ..., "error": ...}` | No answer yet | `ctx.tool`, `ctx.approval` |
 | `result:case:<wf>/<case>` | `{"status": "done" \| "failed", "output": <json or null>, "error": <text or null>, "input": <json or null>}`. `done`: the output and input the child case was sealed with. `failed`: the error of the child's latest failed run and the case's current input | Child neither sealed nor failed, or its retained result expired (§7.4) | `ctx.child` |
 | `sealed:<wf>/<case>/<scope>` | `{"status": "done" \| "voided", "output": <json>, "input": <json>}`: the output and input of the scope's seal (§5.5). `voided` once an automatic undo voided it | Scope not sealed | `ctx.step`, `ctx.each`, `ctx.first` |
 | `checkpoint:<wf>/<case>/<loop>` | `{"status": "done" \| "voided", "index": <int>, "output": <json>, "input": <json>}`: the seal of the newest sealed iteration of `<loop>`, an iteration's scope without its index (`loop:<name>`, `each:<name>`, generation suffix included). `voided` once an automatic undo voided any iteration of the loop | No iteration sealed | `ctx.loop`, `ctx.each` over `ctx.events` |
-| `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `ctx.until(timeout=)` |
+| `after:<wf>/<case>/<name>` | `{"fired_at": <ms>}` | Before `fire_at` | `ctx.sleep`, `rows.until(timeout=)` |
 | `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.maintain(timeout=)`, `await ctx.commit(timeout=)`, `await ctx.child(timeout=)`, `await ctx.tool(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.maintain`, `await ctx.commit`. Both also read it to pick the issue of a maintained effect's ID, and `ctx.commit` to find a confirmed maintained effect it converts (§7.3) |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
@@ -627,7 +626,7 @@ Every live case has its input keys, so absent input keys mean the case is not
 visible at the run's `read_at`. The body then does not run: the run is `pending`
 with the input reads alone, so the keys appearing re-runs it.
 
-**Reading a row.** `ctx.read(view, id, fields=(f1, f2))` reads one key per field.
+**Reading a row.** `ctx.rows(view, fields=(f1, f2)).get(id)` reads one key per field.
 If every field is absent, it returns `None`. Otherwise it returns the view's row
 model holding exactly those fields.
 
@@ -643,7 +642,7 @@ model holding exactly those fields.
 - `ctx.sleep_until(t)` uses `t` and ignores `timers`. A run that records a
   different `t` replaces the timer seal, so the deadline moves with the data.
 
-`ctx.until(view, id, predicate, timeout=, name=n)` reads the row, and only when
+`ctx.rows(view).until(id, predicate, timeout=, name=n)` reads the row, and only when
 the predicate does not hold, `after:<wf>/<case>/until:<n>`. `n` defaults to
 `<relation>:<id>`.
 
@@ -956,7 +955,7 @@ These go into `docs/sql-deltas.md`.
 | S2 | `row:case/<wf>\|<case>/input` becomes `input:<wf>/<case>` | Uniform key grammar |
 | S3 | `row:event_log/…/events` becomes `events:<wf>/<case>/<name>` | Uniform key grammar |
 | S4 | `valid_responses` loses the "later call with the same name" rule. Approval identity carries the material fields instead. | §7.2 |
-| S5 | Every generated ID component goes through the escaping expression, and single-row views use the ID `_` | §6.1 |
+| S5 | Every generated ID component goes through the escaping expression | §6.1 |
 | S6 | Timer, deadline and race keys are `<wf>/<case>/<name>`, one per case | §6.3 |
 | S7 | The runtime computes `intents.ready_at` with carry-forward. The SQL doesn't change, but `versions.min(ready_at)` now measures continuous emission. | §8.1 |
 | S8 | A child result comes from the case seal, the output of the run that returned `ctx.end` | §5.2 |

@@ -55,7 +55,7 @@ wf = Workflow("s10_gold_perk")
 
 @wf.run
 async def track(ctx: Ctx, customer_id: str) -> str:
-    if ctx.get(customers, customer_id).tier != "gold":
+    if ctx.rows(customers)[customer_id].tier != "gold":
         return "standard"
     await ctx.maintain(grant, Perk(customer_id=customer_id))
     return "gold"

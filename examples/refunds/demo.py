@@ -17,9 +17,9 @@ CREATE SCHEMA risk;
 CREATE TABLE support.open_tickets (case_id text, order_id text, customer_id text, channel text, body text);
 CREATE TABLE support.orders (order_id text, total_cents int, tracking_no text);
 CREATE TABLE payments.payment_state (order_id text, refunded_cents int, open_chargeback bool);
-CREATE TABLE support.refund_policy (auto_limit_cents int, fraud_review_over_cents int);
+CREATE TABLE support.refund_policy (policy_id text, auto_limit_cents int, fraud_review_over_cents int);
 CREATE TABLE risk.customer_signals (customer_id text, chargebacks_90d int, account_age_days int);
-INSERT INTO support.refund_policy VALUES (20000, 100000);
+INSERT INTO support.refund_policy VALUES ('default', 20000, 100000);
 """
 
 

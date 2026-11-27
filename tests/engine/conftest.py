@@ -12,7 +12,7 @@ def engine(mz: str) -> Iterator[Engine]:
     """One deployed engine for the engine tests, dropped when they finish so its dataflows do not slow
     later tests. Tests keep apart by namespacing their rows with `ns`."""
     with fresh_deployed([manifest()], SETUP) as e:
-        e.execute("INSERT INTO support.refund_policy VALUES (20000)")
+        e.execute("INSERT INTO support.refund_policy VALUES ('default', 20000)")
         yield e
 
 

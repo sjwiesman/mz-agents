@@ -187,11 +187,11 @@ async def triage(ctx: Ctx, inc: Incident) -> str:
 
     summary = f"{found.severity}: {found.cause}"
     ctx.commit(post_status, Status(incident_id=ctx.key, kind="investigating", text=f"Investigating: {inc.title}."))
-    resolved = ctx.read(resolutions, ctx.key)
+    resolved = ctx.rows(resolutions).get(ctx.key)
     if resolved is not None:
         ctx.commit(post_status, Status(incident_id=ctx.key, kind="resolved", text=f"Resolved: {resolved.note}"))
         return ctx.end(summary)  # The page is not declared, so the engine resolves it.
-    who = ctx.get(oncall, found.team)
+    who = ctx.rows(oncall)[found.team]
     ctx.maintain(
         page,
         Page(incident_id=ctx.key, team=found.team, engineer=who.engineer, severity=found.severity, summary=summary),

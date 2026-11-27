@@ -40,7 +40,7 @@ alarm = Workflow("alarm")
 
 @alarm.run
 async def ring(ctx: Ctx, inp: dict) -> str:
-    when = datetime.fromtimestamp(ctx.get(alarm_times, ctx.key).at_ms / 1000, tz=UTC)
+    when = datetime.fromtimestamp(ctx.rows(alarm_times)[ctx.key].at_ms / 1000, tz=UTC)
     await ctx.sleep_until(when, name="ring")
     return ctx.end("rang")
 
@@ -111,7 +111,9 @@ def sim() -> Iterator[Simulation]:
         views=[app.orders, app.payments, app.policy, app.signals, alarm_times],
         time_scale=1800,
     ) as sim:
-        sim.table(app.policy).insert({"auto_limit_cents": 20000, "fraud_review_over_cents": 100000})
+        sim.table(app.policy).insert(
+            {"policy_id": "default", "auto_limit_cents": 20000, "fraud_review_over_cents": 100000}
+        )
         sim.tool(app.classify).returns(app.Intent(kind="damaged", claims=["broken"]))
         sim.tool(app.write_reply).returns("Thanks for writing in.")
         sim.tool(judge).raises(PermanentError("the model backend timed out"))
@@ -170,7 +172,7 @@ def test_a_rerun_keeps_the_approval_deadline(sim: Simulation) -> None:
     again, because something else it read changed, does not move it."""
     ask_for_approval(sim, "rerun", "o-rerun")
     sim.advance(timedelta(hours=2))
-    sim.table(app.policy).update(None, fraud_review_over_cents=200000)  # Read by the asking step.
+    sim.table(app.policy).update("default", fraud_review_over_cents=200000)  # Read by the asking step.
     sim.advance(timedelta(hours=2))
     assert remedy(sim, "rerun") == "reply_only"
 

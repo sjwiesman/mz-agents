@@ -205,7 +205,7 @@ def test_except_exception_cannot_swallow_suspension() -> None:
 
 def test_user_error_fails_with_reads_only() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.read(THINGS, "k1", fields=("a",))
+        ctx.rows(THINGS, fields=("a",)).get("k1")
         raise ValueError("boom")
 
     ep = build(root)
@@ -276,11 +276,11 @@ def test_read_projection_and_absence() -> None:
     seen: dict = {}
 
     async def root(ctx: Ctx, inp: Any) -> Any:
-        row = ctx.read(THINGS, "k1", fields=("a",))
+        row = ctx.rows(THINGS, fields=("a",)).get("k1")
         seen["a"] = row.a
         with pytest.raises(AttributeError):
             row.b  # noqa: B018
-        seen["missing"] = ctx.read(THINGS, "k2", fields=("a",))
+        seen["missing"] = ctx.rows(THINGS, fields=("a",)).get("k2")
         return None
 
     ep = build(root)
@@ -291,7 +291,7 @@ def test_read_projection_and_absence() -> None:
 
 def test_reading_an_undeclared_column_fails() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.read(THINGS, "k1", fields=("secret",))
+        ctx.rows(THINGS, fields=("secret",)).get("k1")
 
     ep = build(root)
     res = invoke(ep)
@@ -300,7 +300,7 @@ def test_reading_an_undeclared_column_fails() -> None:
 
 def test_bool_keys_render_like_sql_text() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.read(FLAGS, True, fields=("note",))
+        ctx.rows(FLAGS, fields=("note",)).get(True)
 
     ep = build(root)
     assert invoke(ep).missing == [row_key("s.flags", "true", "note")]
@@ -379,10 +379,10 @@ def test_approval_timeout_and_answer() -> None:
 
 def test_suspended_on_names_what_the_body_waits_for() -> None:
     """A pending run reports the keys whose values made it wait: every awaited answer of a gather, the race
-    key of a timed wait, and the row of a `get`, never the keys it merely read."""
+    key of a timed wait, and the row of a `rows[key]`, never the keys it merely read."""
 
     async def gathered(ctx: Ctx, inp: Any) -> Any:
-        ctx.read(THINGS, "k1")
+        ctx.rows(THINGS).get("k1")
         return await ctx.all(ctx.tool(look, "a"), ctx.approval("ok", show={"n": 1}, timeout=timedelta(hours=1)))
 
     ep = build(gathered)
@@ -394,7 +394,7 @@ def test_suspended_on_names_what_the_body_waits_for() -> None:
     assert res.suspended_on == [result_key(call.fingerprint), race_key("w", "c1", "ok")]
 
     async def getter(ctx: Ctx, inp: Any) -> Any:
-        return ctx.get(THINGS, "k1", fields=("a",))
+        return ctx.rows(THINGS, fields=("a",))["k1"]
 
     ep = build(getter)
     res = invoke(ep, absent=[row_key("s.things", "k1", "a")])
@@ -651,7 +651,7 @@ def test_materialize_timestamps_become_rfc3339() -> None:
     assert datetime.fromisoformat(normalize_world("2026-11-17 00:00:00+00")).utcoffset().total_seconds() == 0
 
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return ctx.read(THINGS, "k1", fields=("a",)).a
+        return ctx.rows(THINGS, fields=("a",)).get("k1").a
 
     ep = build(root)
     assert (
@@ -685,7 +685,7 @@ def _shared_relation_endpoint() -> Endpoint:
 
     @send.hold_while
     def unsent(ctx: Ctx, args: Ship) -> bool:
-        row = ctx.read(SHIP_A, args.id)  # Only carrier_ref, though the merged view also has eta.
+        row = ctx.rows(SHIP_A).get(args.id)  # Only carrier_ref, though the merged view also has eta.
         return row is None or row.carrier_ref is None
 
     w1, w2 = Workflow("w1"), Workflow("w2")
@@ -727,7 +727,7 @@ def test_unregistered_view_raises() -> None:
     stranger = view("s.things", key="id", row=Flag)
 
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return ctx.read(stranger, "k1")
+        return ctx.rows(stranger).get("k1")
 
     res = invoke(build(root))
     assert res.status == "failed" and res.error.type == "UsageError" and "not registered" in res.error.message
@@ -750,8 +750,8 @@ def test_view_row_must_be_a_model() -> None:
 
 def test_read_returns_model() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        thing = ctx.read(THINGS, "k1")
-        part = ctx.read(THINGS, "k1", fields=("a",))
+        thing = ctx.rows(THINGS).get("k1")
+        part = ctx.rows(THINGS, fields=("a",)).get("k1")
         assert isinstance(thing, Thing) and (thing.a, thing.b) == (7, None)
         assert isinstance(part, Thing) and part.a == 7
         with pytest.raises(AttributeError):
@@ -765,12 +765,36 @@ def test_read_returns_model() -> None:
 
 def test_get_suspends_when_absent() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        return ctx.get(THINGS, "k1", fields=("a",)).a
+        return ctx.rows(THINGS, fields=("a",))["k1"].a
 
     a = row_key("s.things", "k1", "a")
     res = invoke(build(root), absent=[a])
     assert res.status == "pending" and a in keys(res)
     assert invoke(build(root), values={a: 3}).output == 3
+
+
+def test_rows_get_takes_a_default_and_in_tells_whether_a_row_exists() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        things = ctx.rows(THINGS, fields=("a",))
+        return [things.get("k2", "none"), "k1" in things, "k2" in things]
+
+    a1, a2 = row_key("s.things", "k1", "a"), row_key("s.things", "k2", "a")
+    res = invoke(build(root), values={a1: 1}, absent=[a2])
+    assert res.status == "done" and res.output == ["none", True, False]
+    assert {a1, a2} <= set(keys(res))
+
+
+def test_rows_cannot_be_iterated() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return list(ctx.rows(THINGS))
+
+    res = invoke(build(root))
+    assert res.status == "failed" and res.error.type == "TypeError" and "read by key" in res.error.message
+
+
+def test_a_view_needs_a_key() -> None:
+    with pytest.raises(UsageError, match="key= must name the key column"):
+        view("s.policy", key=None, row=Flag)  # type: ignore[arg-type]
 
 
 def test_a_pending_that_is_never_awaited_fails_the_run() -> None:
@@ -1051,11 +1075,11 @@ def test_each_tags_reads_with_their_iteration() -> None:
     reads is the body's, so it never counts against an iteration's seal."""
 
     async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.read(THINGS, "outer")
+        ctx.rows(THINGS).get("outer")
         loop = ctx.each("turns", list(ctx.events("msg")), init=0)
         async for it in loop:
             assert ctx.key == "c1"
-            it.state = it.state + ctx.read(THINGS, it.item, fields=("a",)).a
+            it.state = it.state + ctx.rows(THINGS, fields=("a",)).get(it.item).a
             ctx.log("turn", n=it.index)
         ctx.log("after the loop")
         return loop.state
@@ -1080,8 +1104,8 @@ def test_each_tags_reads_with_their_iteration() -> None:
 def test_a_key_read_inside_and_outside_an_iteration_is_the_body_s() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         async for it in ctx.each("turns", ["k1"], init=0):
-            it.state = ctx.read(THINGS, "shared", fields=("a",)).a
-        return ctx.read(THINGS, "shared", fields=("a",)).a
+            it.state = ctx.rows(THINGS, fields=("a",)).get("shared").a
+        return ctx.rows(THINGS, fields=("a",)).get("shared").a
 
     shared = row_key("s.things", "shared", "a")
     res = invoke(_looping(root), values={shared: 2}, absent=[sealed_key("w", "c1", "each:turns:0")])
@@ -1164,7 +1188,7 @@ def _paging(stop_at: int) -> Endpoint:
     async def root(ctx: Ctx, inp: Any) -> Any:
         pages = ctx.loop("pages", init=0)
         async for it in pages:
-            it.state += ctx.read(THINGS, f"p{it.index}", fields=("a",)).a
+            it.state += ctx.rows(THINGS, fields=("a",)).get(f"p{it.index}").a
             if it.index == stop_at:
                 it.stop()
         return pages.state
@@ -1272,7 +1296,7 @@ def test_returning_keeps_the_case_live_and_end_finishes_it() -> None:
 
 def test_until_returns_the_row_or_none_at_the_deadline() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
-        row = await ctx.until(THINGS, "k1", lambda r: r.a > 5, timeout=timedelta(hours=1))
+        row = await ctx.rows(THINGS).until("k1", lambda r: r.a > 5, timeout=timedelta(hours=1))
         return None if row is None else row.a
 
     ep = build(root)
@@ -1283,6 +1307,31 @@ def test_until_returns_the_row_or_none_at_the_deadline() -> None:
     assert invoke(ep, values={a: 7, b: 0}).output == 7  # The deadline is not read once the predicate holds.
     assert invoke(ep, values={a: 1, b: 0, k: {"fired_at": T0}}).status == "done"
     assert invoke(ep, absent=[a, b, k]).status == "pending"
+
+
+def test_until_without_a_predicate_waits_for_the_row_to_exist() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        row = await ctx.rows(THINGS).until("k1", timeout=timedelta(hours=1))
+        return "missing" if row is None else row.a
+
+    ep = build(root)
+    a, b = row_key("s.things", "k1", "a"), row_key("s.things", "k1", "b")
+    k = after_key("w", "c1", "until:s.things:k1")
+    assert invoke(ep, absent=[a, b, k]).status == "pending"
+    assert invoke(ep, values={a: 0, b: 0}).output == 0  # Any row satisfies the wait, even a falsy one.
+    assert invoke(ep, absent=[a, b], values={k: {"fired_at": T0}}).output == "missing"
+
+
+def test_until_reads_and_waits_on_only_the_bound_fields() -> None:
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        row = await ctx.rows(THINGS, fields=("a",)).until("k1", lambda r: r.a > 5)
+        return row.a
+
+    ep = build(root)
+    a, b = row_key("s.things", "k1", "a"), row_key("s.things", "k1", "b")
+    waiting = invoke(ep, values={a: 1})
+    assert waiting.status == "pending" and waiting.suspended_on == [a] and b not in keys(waiting)
+    assert invoke(ep, values={a: 7}).output == 7
 
 
 def test_signal_returns_the_first_payload_or_times_out() -> None:
@@ -1324,7 +1373,7 @@ def test_iteration_waiting_outside_the_loop_records_what_it_read() -> None:
     body's, so the key appearing runs it again."""
 
     async def root(ctx: Ctx, inp: Any) -> Any:
-        ctx.get(THINGS, "gate")
+        ctx.rows(THINGS)["gate"]
         loop = ctx.each("turns", ["k1"], init=0)
         async for it in loop:
             it.state = 1
@@ -1428,13 +1477,13 @@ def test_changes_lint() -> None:
     @wf.step
     async def decide(ctx: Ctx, order: str) -> int:
         ctx.commit(refund_changes, RefundArgs(order_id=order, cents=300))
-        return ctx.get(PAYMENTS, order).refunded_cents
+        return ctx.rows(PAYMENTS)[order].refunded_cents
 
     @wf.run
     async def root(ctx: Ctx, inp: Any) -> Any:
         if inp["in_step"]:
             return await ctx.step(decide, "o1")
-        if ctx.get(PAYMENTS, inp["order"]).refunded_cents == 0:
+        if ctx.rows(PAYMENTS)[inp["order"]].refunded_cents == 0:
             ctx.commit(refund_changes, RefundArgs(order_id="o1", cents=300))
         return "ok"
 

@@ -129,7 +129,7 @@ order = Workflow("order")
 
 @order.run
 async def place(ctx: Ctx, inp: dict) -> int:
-    item = ctx.get(items, inp["item_id"])
+    item = ctx.rows(items)[inp["item_id"]]
     if inp["wait"]:
         await ctx.signal("go")
     return ctx.end(item.price)

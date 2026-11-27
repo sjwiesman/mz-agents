@@ -72,7 +72,7 @@ async def agent(ctx: Ctx, customer_id: str, history: list[dict]) -> str:
         if m.answer is not None:
             return m.answer
         if m.tool == "lookup_order" and m.tool_arg:
-            row = ctx.read(orders, m.tool_arg)
+            row = ctx.rows(orders).get(m.tool_arg)
             # Only the customer's own orders. Any other reads as not found.
             result = row.model_dump_json() if row and row.customer_id == customer_id else "no such order"
         elif m.tool == "track_shipment" and m.tool_arg:
