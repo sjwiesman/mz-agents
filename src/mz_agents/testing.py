@@ -74,6 +74,7 @@ from mz_agents.runtime.schema import DEFAULT_RETENTION, EngineSchema
 from mz_agents.runtime.sqltext import ident, relation
 from mz_agents.sdk import (
     Action,
+    ApprovalClosedError,
     Endpoint,
     Observable,
     OutcomeUnknownError,
@@ -927,13 +928,17 @@ class Simulation:
         edited: Any = None,
         shown: Any = None,
     ) -> None:
-        """Answers an approval request (as Client.respond, with approver "sim")."""
+        """Answers an approval request (as Client.respond, with approver "sim"). Raises
+        ApprovalClosedError for a request that is no longer asked."""
         check_response(outcome)
+        fp = fingerprint_of(approval)
+        if not self._query("SELECT 1 FROM asked_approvals WHERE fingerprint = %s LIMIT 1", [fp]):
+            raise ApprovalClosedError(fp)
         self._sql(
             "INSERT INTO approval_responses (fingerprint, outcome, note, approver, shown, edited, at) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s::text::mz_timestamp)",
             [
-                fingerprint_of(approval),
+                fp,
                 outcome,
                 note,
                 approver,

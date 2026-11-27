@@ -173,7 +173,9 @@ class StepRun:
     """What one in-memory run did. `status` is "done", "pending" (it waits on something no answer
     covers) or "failed". `output` is what a done run returned, and `error` why a failed one failed.
     `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the
-    keys the run itself read, in the engine's key grammar (docs/keys.abnf)."""
+    keys the run itself read, in the engine's key grammar (docs/keys.abnf). `holds` lists, for a pending
+    run, the effects its case's last done run declared that this run does not declare: a waiting run holds
+    them as they stand until it completes, so none is undone or updated meanwhile."""
 
     status: Literal["done", "pending", "failed"]
     output: Any = None
@@ -183,6 +185,7 @@ class StepRun:
     reads: list[str] = field(default_factory=list)
     logs: list[LogEntry] = field(default_factory=list)
     finished: bool = False
+    holds: list[LocalEffect] = field(default_factory=list)
     stands: Any = field(default=None, repr=False)  # What the run leaves standing, for `run_step(standing=)`.
 
     def effects_of(self, action: Action[Any, Any] | str) -> list[Any]:
@@ -424,10 +427,46 @@ class _Memory:
         self.ran[case] = res
         self.last[case] = res
         self.read_values[case] = {r.key: self.value(r.key) for r in res.reads}
+        if res.status == "pending":
+            self.check_not_self_blocked(case, res)
         if res.status == "done":
             # Set once the case has settled: a run does not see itself standing.
             self.standing[case] = self.stands(res)
         return res
+
+    def held_by_wait(self, case: tuple[str, str], res: InvokeResponse) -> list[dict[str, Any]]:
+        """The standing effects of `case` a pending run `res` does not declare, except those that failed or
+        were undone: what the waiting run holds as it stands."""
+        stood = self.standing.get(case)
+        if res.status != "pending" or stood is None:
+            return []
+        declared = {e.effect_id for e in self.parts(case, res).effects}
+        return [
+            e
+            for e in stood["effects"]
+            if e["effect_id"] not in declared and self.state(e) not in ("failed", "compensated")
+        ]
+
+    def state(self, standing_effect: dict[str, Any]) -> str | None:
+        return self.outcomes.get(standing_effect["effect_id"], {}).get("state", standing_effect.get("state"))
+
+    def check_not_self_blocked(self, case: tuple[str, str], res: InvokeResponse) -> None:
+        """Raises AssertionError when the pending run `res` waits on an effect whose business key a standing
+        effect of the same case holds with other args: the run holds that effect, so the key never frees
+        and the awaited effect is never sent."""
+        waits = {k.removeprefix("outcome:") for k in res.suspended_on if k.startswith("outcome:")}
+        holders = [e for e in self.held_by_wait(case, res) if self.state(e) in ("confirmed", "unknown")]
+        for e in self.parts(case, res).effects:
+            if e.effect_id not in waits:
+                continue
+            for h in holders:
+                if (h["action"], h["key"]) == (e.action, e.key):
+                    raise AssertionError(
+                        f"{case[0]}/{case[1]}: the run awaits effect {e.action} {e.key} ({e.effect_id}), which "
+                        f"replaces {h['effect_id']}, a version its own case holds. A waiting run holds what earlier "
+                        f"runs declared, so the key never frees and the awaited effect is never sent. Read the "
+                        f"handle's `confirmed` and let the run finish instead of awaiting it"
+                    )
 
     def stands(self, res: InvokeResponse) -> dict[str, Any]:
         """What a done run leaves standing, as the `standing:` key holds it."""
@@ -622,6 +661,19 @@ class _Memory:
                 )
         return out
 
+    def local_effect(self, e: dict[str, Any], case: tuple[str, str]) -> LocalEffect:
+        """A standing effect of `case` as a LocalEffect."""
+        a = self.endpoint.action(e["action"])
+        return LocalEffect(
+            action=e["action"],
+            args=e["args"] if a is None else a.decode_args(e["args"]),
+            effect_id=e["effect_id"],
+            key=e["key"],
+            workflow=case[0],
+            case_id=case[1],
+            issue=e.get("issue") or 0,
+        )
+
     def requests(self, root: tuple[str, str]) -> list[LocalRequest]:
         out = []
         for (wf, case), res in self.reached(root):
@@ -646,6 +698,7 @@ class _Memory:
             reads=[r.key for r in res.reads],
             logs=list(res.logs),
             finished=res.finished,
+            holds=[self.local_effect(e, case) for e in self.held_by_wait(case, res)],
             stands=self.stands(res) if res.status == "done" else None,
         )
 
@@ -742,7 +795,9 @@ def run_step(
     deadline is at or before `now` fires, and the case runs again to see it. A later one never fires.
 
     `standing` is an earlier done run of the case, as `run_step` returned it: what it returned and
-    declared is what `ctx.standing()` reads. Without it nothing stands.
+    declared is what `ctx.standing()` reads, and what a pending run holds (`StepRun.holds`). Without it
+    nothing stands. Raises AssertionError when a pending run awaits an effect whose business key a
+    standing effect of the case holds with other args: the engine would never send it.
 
     `endpoint` serves the code as in production: its views, its actions' `changes=` lint and `undo=`, and
     its workflows for `ctx.child`. By default it is the Endpoint defined at module level in the body's

@@ -6,9 +6,9 @@
 
 Each unpaid invoice is a case. `billing.unpaid_invoices` holds an invoice until
 its payment arrives, so paying is what ends the case: the row leaves the cases
-view. The body sleeps until each point of the dunning schedule, counted from the
-invoice's due date, and acts there. No model is involved: the same engine runs
-plain business logic.
+view. The body reads a timer for each point of the dunning schedule, counted
+from the invoice's due date, and acts on those that have fired. No model is
+involved: the same engine runs plain business logic.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 
@@ -21,16 +21,17 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
   the engine lifts the suspension with `undo=reinstate`. Nobody writes the code
   that remembers to reinstate a paying customer.
 
-Sleeping suits this body because nothing it maintains has to change while it
-waits: a run that waits holds what earlier runs declared, and the one thing that
-changes the outcome, a payment, ends the case rather than re-running it. Compare
-`examples/cloud_environments`, whose limits must change mid-trial, so its body
-never waits.
+The body never waits. It reads each timer's `fired`, which records the timer
+and lets the run finish: the engine runs the body again when the timer fires. A
+run that awaited the suspension's timer would hold the suspension while it
+waited, so a policy change that moved the deadline out would leave the account
+suspended. Here every run finishes, and a run that finds the deadline not yet
+passed stops declaring the suspension, which the engine lifts.
 
 The schedule is the `billing.dunning_policy` row, intervals finance can edit.
 `sleep_until` computes each deadline from data, so a changed due date or
 schedule moves the deadlines; a re-run never re-sends a reminder already sent,
-because a commit is once per case for each (action, business key).
+because a commit is never sent twice for its (action, business key).
 
 Serve it with `mz-agents serve examples.dunning.app:ENDPOINT`.
 """
@@ -109,14 +110,15 @@ async def suspend(args: Suspension, idempotency_key: str) -> None:
 async def dun(ctx: Ctx, inv: Invoice) -> str:
     p = ctx.rows(policy)["default"]
     for n, after in enumerate(p.reminders, start=1):
-        await ctx.sleep_until(inv.due_at + after, name=f"reminder-{n}")
-        ctx.commit(
-            send_reminder,
-            Reminder(invoice_id=ctx.key, n=n, customer_id=inv.customer_id, amount_cents=inv.amount_cents),
-        )
-    await ctx.sleep_until(inv.due_at + p.suspend_after, name="suspend")
-    ctx.maintain(suspend, Suspension(customer_id=inv.customer_id, invoice_id=ctx.key))
-    return "suspended"
+        if ctx.sleep_until(inv.due_at + after, name=f"reminder-{n}").fired:
+            ctx.commit(
+                send_reminder,
+                Reminder(invoice_id=ctx.key, n=n, customer_id=inv.customer_id, amount_cents=inv.amount_cents),
+            )
+    if ctx.sleep_until(inv.due_at + p.suspend_after, name="suspend").fired:
+        ctx.maintain(suspend, Suspension(customer_id=inv.customer_id, invoice_id=ctx.key))
+        return "suspended"
+    return "dunning"
 
 
 ENDPOINT = Endpoint(

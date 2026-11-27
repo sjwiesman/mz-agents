@@ -24,6 +24,7 @@ Exception
     ├── StepInputChangedError
     ├── SignalTimeoutError                (also TimeoutError)
     ├── NoDecision
+    ├── ApprovalClosedError
     ├── RetryableError
     ├── PermanentError
     └── OutcomeUnknownError
@@ -199,6 +200,15 @@ Raised by `await ctx.signal(name, timeout=)` when the deadline passed before the
 Raise it from a workflow body, or from a step or an iteration, when the code cannot decide this time. Left uncaught, the run decides nothing: it ends done, with every standing effect declared again and the output that stood, as `return ctx.keep().output` would have it. It is an ordinary exception and may be caught. In a check or an undo it fails the run.
 
 `mz_agents.agent.AgentTurnLimitError` is a `NoDecision`: `run_agent` raises it when a model reaches `max_turns`.
+
+## `ApprovalClosedError`
+
+```python
+class ApprovalClosedError(MzAgentsError):
+    fingerprint: str
+```
+
+Raised by `Client.respond` (and the simulations' `respond`) for a request that is no longer asked: its material changed, its case moved on or ended, or its timeout passed. Nothing is recorded. List the requests still open with `Client.approvals` and answer the current one.
 
 ## Errors an action or observable body raises
 

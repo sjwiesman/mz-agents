@@ -7,8 +7,9 @@ committed, and withdraws what is not sent.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -243,8 +244,27 @@ async def stepped_body(ctx: Ctx, inp: dict) -> str:
     return ctx.end(await ctx.step(fn, ctx.key))
 
 
-WORKFLOWS = [maintained, graced, withdrawn, converted, after, dips, noted, tiered, kid, parent, stepped]
-VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k, rows_p]
+class Due(BaseModel):
+    at_ms: int
+
+
+rows_s = view("rules.rows_s", key="id", row=Due)
+
+# Holds once its deadline, taken from the row, has passed. It reads the timer's `fired` and never waits, so a
+# deadline moved out withdraws the hold.
+deadline = Workflow("rules.deadline", cases=rows_s, grace=timedelta(0))
+
+
+@deadline.run
+async def deadline_body(ctx: Ctx, row: Due) -> str:
+    if ctx.sleep_until(datetime.fromtimestamp(row.at_ms / 1000, tz=UTC), name="due").fired:
+        ctx.maintain(hold, Order(id=ctx.key))
+        return "held"
+    return "waiting"
+
+
+WORKFLOWS = [maintained, graced, withdrawn, converted, after, dips, noted, tiered, kid, parent, stepped, deadline]
+VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k, rows_p, rows_s]
 ACTIONS = [hold, release, mail, slow, po, note, set_tier, unset, edit]
 
 
@@ -454,4 +474,19 @@ def test_a_commit_declared_again_with_new_args_is_a_notice(sim: Any) -> None:
         sim.settle()
     assert done(sim, note, "h1") == 1
     sim.cases(noted).delete("h1")
+    sim.settle()
+
+
+def test_a_deadline_moved_out_withdraws_what_its_timer_guarded(sim: Any) -> None:
+    """A body that reads a timer's `fired` finishes on every run: once the deadline passed it holds, and when
+    the data moves the deadline out the next run declares no hold, which is undone."""
+    now_ms = int(time.time() * 1000)
+    sim.cases(deadline).insert({"id": "s1", "at_ms": now_ms - 3_600_000})
+    sim.settle()
+    assert (sim.outcome(deadline, "s1"), done(sim, hold, "s1")) == ("held", 1)
+    sim.cases(deadline).update("s1", at_ms=now_ms + 30 * 24 * 3_600_000)
+    sim.settle()
+    assert sim.outcome(deadline, "s1") == "waiting"
+    assert done(sim, release, "s1") == 1
+    sim.cases(deadline).delete("s1")
     sim.settle()

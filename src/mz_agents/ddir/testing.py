@@ -43,7 +43,7 @@ from mz_agents.ddir.server import DdirServer
 from mz_agents.protocol.keys import row_id_text, stay_case_id
 from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.sdk import Action, Endpoint, Observable, StepFn, View, Workflow
+from mz_agents.sdk import Action, ApprovalClosedError, Endpoint, Observable, StepFn, View, Workflow
 from mz_agents.sdk._scopes import step_scope
 from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.timescale import scaled
@@ -491,6 +491,9 @@ class DdirSimulation:
         shown: Any = None,
     ) -> None:
         check_response(outcome)
+        fp = fingerprint_of(approval)
+        if not any(f == fp for f, _, _ in self._mirror("asked_approvals")):
+            raise ApprovalClosedError(fp)
         response = {
             "outcome": outcome,
             "note": note,
@@ -498,7 +501,7 @@ class DdirSimulation:
             "shown": to_json(shown),
             "edited": to_json(edited),
         }
-        self._write_with(lambda s: s.record_response(fingerprint_of(approval), response))
+        self._write_with(lambda s: s.record_response(fp, response))
 
     def close(self) -> None:
         try:

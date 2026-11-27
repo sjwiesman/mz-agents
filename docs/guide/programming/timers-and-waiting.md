@@ -25,6 +25,21 @@ await ctx.sleep_until(order.promised_at, name="promised")
 
 `when` must be a timezone-aware `datetime`. A naive one raises `UsageError`, because it would be read in each host's local zone. Use it for deadlines taken from data, such as a promised delivery date.
 
+## Act on a timer without waiting
+
+`ctx.sleep` and `ctx.sleep_until` return a `Timer`. Await it to wait, or read its `fired` to go on either way:
+
+```python
+if ctx.sleep_until(inv.due_at + p.suspend_after, name="suspend").fired:
+    ctx.maintain(suspend, Suspension(customer_id=inv.customer_id, invoice_id=ctx.key))
+    return "suspended"
+return "dunning"
+```
+
+Reading `fired` records the timer as a read of the run and does not wait. The run finishes, and the engine runs the body again when the timer fires, as for any read that changes. It counts as awaiting the timer.
+
+Choose it whenever what a run declares must be able to change while the deadline is ahead. A run that awaits a timer is pending, and a pending run holds what earlier runs declared: if the policy moves the suspension's deadline out after the suspension was sent, a body that awaited the timer keeps the account suspended until the new deadline, while a body that reads `fired` finishes, stops declaring the suspension, and the engine lifts it. `EffectHandle.confirmed`, `PendingApproval.answered` and `rows.get` are the same kind of read for an effect, an approval and a row. `mz-agents why` and `Client.held_by_wait` show what a waiting case holds.
+
 ## Wait until a row satisfies a condition
 
 `ctx.rows(view).until(key, predicate=None, *, timeout=None, name=None)` waits until the row exists and `predicate(row)` holds, then returns the row. With `timeout=`, it returns `None` once the deadline passes first, so its result is `T | None`. Without one it is just `T`.
@@ -94,7 +109,7 @@ if ctx.events("closed"):
     return ctx.end(turns.state)
 ```
 
-A body that changes its mind should return rather than wait: a pending run holds everything earlier runs declared, while a returning run lets the engine withdraw.
+A body that changes its mind should return rather than wait: a pending run holds everything earlier runs declared, while a returning run lets the engine withdraw. Read a timer's `fired` instead of awaiting it to return before the deadline.
 
 ## Timeouts on other waits
 

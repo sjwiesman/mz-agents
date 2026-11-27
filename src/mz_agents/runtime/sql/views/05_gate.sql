@@ -264,9 +264,23 @@ FROM candidates c
 JOIN blocked_admissions b ON b.effect_id = c.effect_id AND b.why = 'conflict'
 WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = c.action AND k.key = c.key);
 
+-- The confirmed effects a case owns only through runs before its latest, while
+-- its latest run is pending: a waiting run holds what earlier runs declared,
+-- so none of these is undone or updated until it completes. `waits_on` is what
+-- the latest run waits on (`runs.suspended_on`).
+CREATE VIEW held_by_wait AS
+SELECT o.workflow, o.case_id, o.ref AS effect_id, s.action, s.key, l.suspended_on AS waits_on
+FROM owned o
+JOIN latest l ON l.workflow = o.workflow AND l.case_id = o.case_id AND l.status = 'pending'
+JOIN effect_state s ON s.effect_id = o.ref AND s.state = 'confirmed'
+WHERE o.kind = 'effect' AND o.held;
+
 -- Every unclaimed wanted key (a key some version wants) with the first reason
 -- it is not admitted: no candidate left, a re-deciding owner, then the reasons
--- in `blocked_admissions`, else its settle window.
+-- in `blocked_admissions`, else its settle window. And every claimed key one of
+-- whose versions a case declares while its own waiting run holds the key's
+-- confirmed holder (`held_by_wait`): the holder is not undone while the run
+-- waits, so the version is never admitted if the run waits for it.
 CREATE VIEW held AS
 SELECT w.action, w.key, w.versions, w.emitters,
        CASE WHEN NOT EXISTS (SELECT FROM candidates c WHERE c.action = w.action AND c.key = w.key)
@@ -282,7 +296,17 @@ SELECT w.action, w.key, w.versions, w.emitters,
 FROM (SELECT action, key, count(*) AS versions, sum(emitters) AS emitters
       FROM versions
       GROUP BY action, key) w
-WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = w.action AND k.key = w.key);
+WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = w.action AND k.key = w.key)
+UNION ALL
+SELECT w.action, w.key, w.versions, w.emitters, 'replaces a version its own waiting case holds'
+FROM (SELECT action, key, count(*) AS versions, sum(emitters) AS emitters
+      FROM versions
+      GROUP BY action, key) w
+WHERE EXISTS (SELECT FROM held_by_wait h
+              JOIN owned o ON o.workflow = h.workflow AND o.case_id = h.case_id AND o.kind = 'effect'
+                          AND NOT o.held AND o.ref <> h.effect_id
+              JOIN versions v ON v.effect_id = o.ref
+              WHERE h.action = w.action AND h.key = w.key AND v.action = w.action AND v.key = w.key);
 
 -- Each budget partition with spend in its window or effects over it: what is
 -- used against each limit, and how many effects it holds back or refuses.

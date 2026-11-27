@@ -96,18 +96,21 @@ WHERE c.kind = 'observe'
   AND mz_now() >= r.expires_at
   AND EXISTS (SELECT FROM awaited_results a WHERE a.key = 'result:' || c.fingerprint);
 
--- The reviewers' queue: requests to a person that a live run awaits, directly
--- or through a timeout race that has not resolved, with no answer. A request
--- leaves it the moment its run is rolled back or its case becomes unsettled,
--- not when the re-run lands. `scope` is the step or iteration that asks it,
--- NULL for the body itself.
-CREATE VIEW approvals AS
+-- Requests to a person that are still asked, answered or not: a live read of
+-- a run that is not rolled back, of a settled case, names the request, directly
+-- or through a timeout race that has not timed out. An answer is accepted only
+-- for one of these (`Client.respond`): a request whose material changed, whose
+-- case moved on or ended, or that timed out is no longer asked. `answered`
+-- says whether an answer is already read. `scope` is the step or iteration
+-- that asks it, NULL for the body itself.
+CREATE VIEW asked_approvals AS
 SELECT DISTINCT i.workflow, i.case_id, q.request ->> 'scope' AS scope,
        q.request ->> 'name' AS name,
        q.request ->> 'queue' AS queue,
        q.fingerprint,
        q.request -> 'show' AS show,
-       q.request -> 'material' AS material
+       q.request -> 'material' AS material,
+       EXISTS (SELECT FROM current c WHERE c.key = i.awaited) AS answered
 FROM (SELECT DISTINCT ON (fingerprint) * FROM requests WHERE kind = 'person'
       ORDER BY fingerprint, at DESC) q
 JOIN (SELECT run_id, workflow, case_id, key, key AS awaited
@@ -118,8 +121,16 @@ JOIN (SELECT run_id, workflow, case_id, key, key AS awaited
   ON i.awaited = 'result:' || q.fingerprint AND i.workflow = q.workflow AND i.case_id = q.request ->> 'case'
 WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = i.run_id)
   AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = i.workflow AND u.case_id = i.case_id)
-  AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.awaited)
-  AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.key);
+  AND NOT EXISTS (SELECT FROM current c WHERE c.key = i.key AND i.key LIKE 'race:%'
+                    AND c.val = '{"timed_out": true}'::jsonb);
+
+-- The reviewers' queue: the requests still asked that have no answer. A
+-- request leaves it the moment its run is rolled back or its case becomes
+-- unsettled, not when the re-run lands.
+CREATE VIEW approvals AS
+SELECT workflow, case_id, scope, name, queue, fingerprint, show, material
+FROM asked_approvals
+WHERE NOT answered;
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
 -- case, and the latest done run, which `declarations` reads. It keeps a run

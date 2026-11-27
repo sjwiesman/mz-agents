@@ -34,6 +34,7 @@ from mz_agents.runtime.endpoints import EndpointClient
 from mz_agents.runtime.rollout import RolloutPlan
 from mz_agents.runtime.sqltext import ident, trusted
 from mz_agents.sdk.declarations import Workflow
+from mz_agents.sdk.errors import ApprovalClosedError
 from mz_agents.sdk.jsonable import to_json
 
 Response = Literal["approved", "rejected", "edited"]
@@ -101,6 +102,40 @@ class UnknownEffect:
     decided_by: str | None
 
 
+@dataclass(frozen=True)
+class HeldByWait:
+    """A confirmed effect a case holds only because its latest run waits, from `Client.held_by_wait`. An
+    earlier run declared it and the waiting run does not, so it would be undone or updated if the run
+    completed as it stands. `waits_on` is what the run waits on, as keys (docs/keys.abnf). A body that
+    reads a handle's `confirmed`, a timer's `fired` or an approval's `answered` finishes instead of
+    waiting."""
+
+    workflow: str
+    case_id: str
+    effect_id: str
+    action: str
+    key: str
+    waits_on: list[str]
+
+
+@dataclass(frozen=True)
+class Notice:
+    """A commit a live run declares again with other args than the ones it was sent with, from
+    `Client.notices`. Nothing is sent for the new args: a commit happens once for its obligation.
+
+    `key` is the business key as JSON text, `effect_id` the committed effect, `sent` the args it was
+    sent with and `declared` the args the run declares now. Usually the author meant a new obligation:
+    another key, or a `once_per` that gives each stay or case its own."""
+
+    workflow: str
+    case_id: str
+    action: str
+    key: str
+    effect_id: str
+    sent: Any
+    declared: Any
+
+
 Choice = Literal["done", "reissue", "abandon"]
 CHOICES: tuple[str, ...] = ("done", "reissue", "abandon")
 
@@ -151,11 +186,15 @@ class CaseDescription:
     `held_effects` lists (action, key, why) for the effects of the case and the cases under it that wait:
     held at the gate (`why` as the engine's `held` view gives it), or admitted, no longer declared by a
     newest run that waits or failed, and held by it until that run completes ("held by a waiting run",
-    "held by a failed run"). `undos` lists (action, effect ID, state) for the effects of the case and the
+    "held by a failed run"). A version the case declares under a key its own waiting run holds is
+    "replaces a version its own waiting case holds": it is never sent while the run waits. For a waiting
+    case, both say what the run waits on. `undos` lists (action, effect ID, state) for the effects of the case and the
     cases under it that an undo or `ctx.undo()` is compensating: "waiting" before its undo is declared,
     then the compensating effect's state, "confirmed" once undone. `voided` names the steps and
     iterations an automatic undo voided, as `<workflow>/<case>/<scope>`, which run afresh when reached
-    again.
+    again. `notices` lists (action, key, effect ID) for each commit of the case and the cases under it
+    that its newest run declares with other args than it was sent with, for which nothing is sent
+    (`Client.notices`).
 
     `children` describes what under the case has not finished: each step and iteration its newest run
     is in, with `case_id` `<case>/<scope>` ("sealing" once it ended and waits for its seal), and each
@@ -177,6 +216,7 @@ class CaseDescription:
     notes: dict[str, str] = field(default_factory=dict)
     undos: list[tuple[str, str, str]] = field(default_factory=list)
     voided: list[str] = field(default_factory=list)
+    notices: list[tuple[str, str, str]] = field(default_factory=list)
     children: list[CaseDescription] = field(default_factory=list)
     finished_children: int = 0
 
@@ -206,6 +246,10 @@ class CaseDescription:
             lines.append(f"{pad}  undo of {action} {eid}: {state}")
         for v in self.voided:
             lines.append(f"{pad}  voided by an undo, runs afresh when reached: {v}")
+        for action, key, eid in self.notices:
+            lines.append(
+                f"{pad}  commit {action} {key} ({eid}) declared with other args than it was sent with: nothing is sent"
+            )
         for c in self.children:
             lines += c._lines(depth + 1)
         if self.finished_children:
@@ -491,15 +535,24 @@ class Client:
         answered, and `note` is optional free text. `shown` is what the reviewer
         was actually shown, recorded for audit only.
 
-        A later answer to the same request replaces an earlier one. An answer to
-        a request the body has since replaced (its material changed) has no
-        effect."""
+        A later answer to a request that is still asked replaces an earlier one,
+        and the body runs again with it. Raises ApprovalClosedError, recording
+        nothing, for a request that is no longer asked (the engine's
+        `asked_approvals`): its material changed, its case moved on or ended, or
+        it timed out. The check reads before the insert, as Materialize runs no
+        write statement over a view with a temporal filter. An answer that lands
+        between the two changes nothing: its request is read by no run, or its
+        race already timed out."""
         check_response(outcome)
+        fp = fingerprint_of(approval)
+        asked = self.conn.execute("SELECT 1 FROM asked_approvals WHERE fingerprint = %s LIMIT 1", [fp]).fetchall()
+        if not asked:
+            raise ApprovalClosedError(fp)
         self.conn.execute(
             "INSERT INTO approval_responses (fingerprint, outcome, note, approver, shown, edited, at) "
             "VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::text::mz_timestamp)",
             [
-                fingerprint_of(approval),
+                fp,
                 outcome,
                 note,
                 approver,
@@ -629,6 +682,25 @@ class Client:
             [None if workflow is None else name_of(workflow), action],
         )
 
+    def notices(self, workflow: Workflow | str | None = None) -> list[Notice]:
+        """Every commit a live run declares again with other args than it was sent with, of every
+        workflow or of `workflow`, ordered by case. Nothing is sent for those args."""
+        where, params = ("", []) if workflow is None else (" WHERE workflow = %s", [name_of(workflow)])
+        with self.conn.cursor(row_factory=tuple_row) as cur:
+            q = "SELECT workflow, case_id, action, key, effect_id, sent::text, declared::text FROM notices"
+            rows = cur.execute(trusted(q + where + " ORDER BY workflow, case_id, action, key"), params).fetchall()
+        return [Notice(r[0], r[1], r[2], r[3], r[4], wire.loads(r[5]), wire.loads(r[6])) for r in rows]
+
+    def held_by_wait(self, workflow: Workflow | str | None = None) -> list[HeldByWait]:
+        """The confirmed effects each case holds only because its latest run waits, of every workflow or of
+        `workflow`, ordered by case: its newest done run declared them, the pending run does not, and none
+        is undone or updated until the run completes. The engine's `held_by_wait` view."""
+        where, params = ("", []) if workflow is None else (" WHERE workflow = %s", [name_of(workflow)])
+        with self.conn.cursor(row_factory=tuple_row) as cur:
+            q = "SELECT workflow, case_id, effect_id, action, key, waits_on::text FROM held_by_wait"
+            rows = cur.execute(trusted(q + where + " ORDER BY workflow, case_id, action, key"), params).fetchall()
+        return [HeldByWait(r[0], r[1], r[2], r[3], r[4], wire.loads(r[5]) or []) for r in rows]
+
     def unknown_effects(self) -> list[UnknownEffect]:
         """Every effect in state `unknown`, decided or not, oldest first. The ones that need an operator
         have `decision` None."""
@@ -708,6 +780,11 @@ class Client:
             "VALUES (%s, %s, %s, %s, %s::text::mz_timestamp)",
             [action, key, effect_id, resolver, self._now()],
         )
+
+
+HELD_BY_WAIT = "held by a waiting run"
+SELF_BLOCKED = "replaces a version its own waiting case holds"
+WAIT_HOLDS = (HELD_BY_WAIT, SELF_BLOCKED)
 
 
 def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescription:
@@ -822,11 +899,11 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
     held: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
     for w, c, action, key, why in mine(
         rows(
-            "SELECT o.workflow, o.case_id, h.action, h.key, h.why FROM owned o "
+            "SELECT DISTINCT o.workflow, o.case_id, h.action, h.key, h.why FROM owned o "
             "JOIN held h ON h.action = o.val ->> 'action' AND h.key = o.val ->> 'key' "
             "WHERE o.kind = 'effect' AND o.workflow = ANY(%s::text[]) AND o.case_id = ANY(%s::text[]) "
-            "ORDER BY 3, 4",
-            [ws, cs],
+            "AND NOT (o.held AND h.why = %s) ORDER BY 3, 4",
+            [ws, cs, SELF_BLOCKED],
         )
     ):
         held.setdefault((w, c), []).append((action, key, why))
@@ -840,7 +917,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         )
     ):
         run = runs.get((w, c))
-        why = "held by a failed run" if run is not None and run.status == "failed" else "held by a waiting run"
+        why = "held by a failed run" if run is not None and run.status == "failed" else HELD_BY_WAIT
         held.setdefault((w, c), []).append((action, key, why))
 
     # Undos of the effects this case declared, its steps and iterations included, whether or not it still exists.
@@ -873,6 +950,15 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         [effects],
     ):
         undos[e] = (originals.get(e, "?"), e, state)
+    notices = [
+        (a, k, e)
+        for _, _, a, k, e in mine(
+            rows(
+                f"SELECT DISTINCT workflow, case_id, action, key, effect_id FROM notices WHERE {family} ORDER BY 3, 4",
+                [ws, cs],
+            )
+        )
+    ]
     voided = [
         f"{workflow}/{case_id}/{scope}"
         for (scope,) in rows(
@@ -991,6 +1077,11 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
                 elif k.startswith(("row:", "undoable:")) or k not in present:  # Present, and still waited on.
                     waiting.append(k)
                     notes[k] = note(k, f)
+        waits = "; ".join(notes[k] for k in dict.fromkeys(waiting) if k in notes)
+        held_fx = [
+            (a, k, f"{why}, which waits on {waits}" if status == "waiting" and waits and why in WAIT_HOLDS else why)
+            for a, k, why in held.get(cell, [])
+        ]
         return CaseDescription(
             workflow=cell[0],
             case_id=cell[1],
@@ -998,7 +1089,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             sealed=is_sealed,
             latest_run=run,
             waiting_on=list(dict.fromkeys(waiting)),
-            held_effects=held.get(cell, []),
+            held_effects=held_fx,
             pending_requests=[name for name, _, _ in approvals.get(cell, [])],
             last_rerun_reason="" if run is None else run.reason,
             due=None if is_sealed else due.get(cell),
@@ -1056,6 +1147,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         held_effects=[*top.held_effects, *(h for k in kids for h in k.held_effects)],
         undos=list(undos.values()),
         voided=voided,
+        notices=notices,
         children=[*steps, *open_kids],
         finished_children=len(sealed_scopes) + len(kids) - len(open_kids),
     )

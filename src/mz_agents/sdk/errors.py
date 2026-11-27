@@ -177,6 +177,18 @@ class NoDecision(MzAgentsError):
     no decision to keep, and it fails the run like any other error."""
 
 
+class ApprovalClosedError(MzAgentsError):
+    """`Client.respond` was given a request that is no longer asked: its material changed, its case
+    moved on or ended, or it timed out. Nothing was recorded."""
+
+    def __init__(self, fingerprint: str) -> None:
+        super().__init__(
+            f"approval {fingerprint} is no longer asked: its material changed, its case moved on or ended, "
+            f"or it timed out"
+        )
+        self.fingerprint = fingerprint
+
+
 class RetryableError(MzAgentsError):
     """Raised by an observable or action body for a transient failure. From an action body it
     promises that this request wrote nothing, as a type listed in `@action(retryable=)` does. The

@@ -420,7 +420,19 @@ let in_flight = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((
 let compensating = ((live_compensators - dead_compensators) | map((_, (t)) -> ((t), ()))) + in_flight | distinct;
 let compensating_keys = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) ne)
                       | join(compensating, (e, (action, key, state, ok, ov, at, comp, auto), ()) -> ((action, key), ())) | distinct;
-let superseded = unstated_live | join(claimed_against, ((eff), (action, key, ok), ()) -> ((action, key), (ok)));
+-- owned: what each live case declares, held or not. A version whose key a holder that its own case owns
+-- claims (its waiting or failed run holds it) waits for the key and is not superseded.
+let owned = declarations | map(((wf, case, kind, id), v) -> ((wf, case), (kind, id, v)))
+            | join(case_keys, ((wf, case), (kind, id, v), ()) -> ((wf, case, kind, id), v));
+let owned_holders = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq)
+                  | map(((wf, case, _, h), _) -> ((h), (wf, case)))
+                  | join(claim_holders | map(((action, key), (h)) -> ((h), (action, key))),
+                         ((h), (wf, case), (action, key)) -> ((action, key, wf, case), (h)));
+let declared_by_case = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((action, key, wf, case), (eff))) | distinct;
+let self_held = declared_by_case | join(owned_holders, (k, (eff), (h)) -> ((eff), (h)))
+              | filter(((eff), (h)) -> (eff, h) ne) | map(((eff), _) -> ((eff), ())) | distinct;
+let superseded = (unstated_live - (unstated_live | join(self_held, (e, v, ()) -> (e, v))))
+               | join(claimed_against, ((eff), (action, key, ok), ()) -> ((action, key), (ok)));
 let superseded_free = superseded - (superseded | join(compensating_keys, (k, v, ()) -> (k, v)))
                     | map((_, (ok)) -> ((ok), (0, @SUPERSEDED@)));
 let failed_latest = latest | filter((_, (r, st, fin, at)) -> (st, 3) eq)
@@ -470,8 +482,6 @@ let rollback = stale | map(((run, _, _), _) -> ((run), ())) | distinct;
 output "rollback" = rollback;
 
 -- unsettled: cases whose producer is not settled.
-let owned = declarations | map(((wf, case, kind, id), v) -> ((wf, case), (kind, id, v)))
-            | join(case_keys, ((wf, case), (kind, id, v), ()) -> ((wf, case, kind, id), v));
 let owned_children = owned | filter(((_, _, kind, _), (held, _, _, _, _, _)) -> ((kind, 2) eq, (held, 0) eq) and)
                    | map(((pwf, pcase, _, _), (_, run, cwf, ccase, _, _)) -> ((run), (pwf, pcase, cwf, ccase)));
 let good_children = owned_children - (owned_children | join(rollback, (r, v, ()) -> (r, v)))
@@ -837,6 +847,17 @@ let queued_settled = queued | map(((wf, case, k), (fp)) -> ((wf, case), (k, fp))
                    | join(settled_open, (c, (k, fp), ()) -> ((k), (fp, c)));
 let unanswered_q = queued_settled - (queued_settled | join(current, (k, v, _) -> (k, v)));
 output "approvals" = unanswered_q | map((_, (fp, (wf, case))) -> ((fp), (wf, case)));
+-- asked_approvals: requests to a person still asked, answered or not: read directly, or through a race that
+-- has not timed out, by a run that holds in a settled case. Only these take an answer.
+let asking_live = asking_raced - (asking_raced | join(race_out, (k, v, _) -> (k, v)))
+                | map((_, (run, wf, case, ref)) -> ((run), (wf, case, ref)));
+let asked_all = asking_direct + asking_live;
+let asked_ok = asked_all - (asked_all | join(rollback, (r, v, ()) -> (r, v)))
+             | map((_, (wf, case, key)) -> ((wf, case, key), ())) | distinct;
+let asked_q = person | join(asked_ok, (k, (fp), ()) -> (k, (fp)))
+            | map(((wf, case, k), (fp)) -> ((wf, case), (k, fp)))
+            | join(settled_open, (c, (k, fp), ()) -> ((fp), (c)));
+output "asked_approvals" = asked_q | map(((fp), ((wf, case))) -> ((fp), (wf, case))) | distinct;
 
 -- case_outputs: (workflow, case) -> (run): the newest done run of a live unfinished case that holds, whose
 -- output is the case's current outcome.

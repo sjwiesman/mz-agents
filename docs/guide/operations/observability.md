@@ -96,7 +96,13 @@ For one case, `mz-agents why <workflow> <case>` reads all of these at once and e
 SELECT action, state, count(*) FROM effect_state GROUP BY action, state ORDER BY action, state;
 ```
 
-**`held`**: every wanted business key that no effect holds yet, with the first reason it waits (`settling`, `paused`, `conflict`, `over budget`, and so on). The reasons are listed in [the runbook](runbooks.md#effects-waiting-at-the-gate).
+**`held`**: every wanted business key that no effect holds yet, with the first reason it waits (`settling`, `paused`, `conflict`, `over budget`, and so on), and every key a case declares a new version of while its own waiting run holds the confirmed one (`replaces a version its own waiting case holds`). The reasons are listed in [the runbook](runbooks.md#effects-waiting-at-the-gate).
+
+**`held_by_wait`**: the confirmed effects a case owns only through runs before its latest, while its latest run is pending, with `waits_on`, the keys the run waits on. None of them is undone or updated until the run completes. `Client.held_by_wait()` reads it, and `mz-agents why` shows it for one case. A long list points to bodies that await a timer or an approval where reading `fired` or `answered` would let the run finish.
+
+```sql
+SELECT workflow, case_id, action, key, waits_on FROM held_by_wait ORDER BY workflow, case_id;
+```
 
 **`budget_usage`**: one row per budget partition that has spend in its window or effects over it: `action`, `budget`, `part` (the partition, the JSON array of the budget's `per` field values, `[]` for an unpartitioned budget), `on_exceed`, `rate_used` against `rate_count`, `value_used` against `value_limit`, and `over`, how many effects it holds back or is refusing.
 

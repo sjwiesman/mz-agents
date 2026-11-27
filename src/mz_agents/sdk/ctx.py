@@ -54,12 +54,12 @@ from mz_agents.sdk._pending import (
     EffectHandle,
     Pending,
     PendingApproval,
+    Timer,
     _All,
     _Call,
     _Child,
     _First,
     _Signal,
-    _Sleep,
     _Step,
     _Undo,
     _Until,
@@ -602,22 +602,32 @@ class Ctx:
             raise UsageError("ctx.first needs at least one wait")
         return _First(self, waits, name)
 
-    def sleep(self, duration: timedelta, *, name: str) -> Pending[None]:
+    def sleep(self, duration: timedelta, *, name: str) -> Timer:
         """Waits `duration`, counted from the first time the case reached the sleep
         named `name`. Re-runs do not push the deadline back. `name` must be unique
         within the case.
 
             await ctx.sleep(timedelta(days=3), name="follow-up")
-        """
-        self._no_check("sleep")
-        return _Sleep(self, name, None, duration)
 
-    def sleep_until(self, when: datetime, *, name: str) -> Pending[None]:
+        Await it to wait, or read its `fired` to go on either way: the body runs
+        again when it fires."""
+        self._no_check("sleep")
+        return Timer(self, name, None, duration)
+
+    def sleep_until(self, when: datetime, *, name: str) -> Timer:
         """Waits until `when`, an absolute, timezone-aware time, usually taken from
         data. Unlike `sleep`, a re-run that computes a different `when` moves the
-        deadline. Raises UsageError for a naive datetime."""
+        deadline. Raises UsageError for a naive datetime.
+
+            if ctx.sleep_until(inv.due_at + p.suspend_after, name="suspend").fired:
+                ctx.maintain(suspend, Suspension(customer_id=inv.customer_id, invoice_id=ctx.key))
+
+        Await it to wait, or read its `fired` to act once the time has passed
+        without waiting: a run that waits holds what earlier runs declared, and
+        one that reads `fired` finishes, so a moved deadline withdraws what it
+        guarded."""
         self._no_check("sleep")
-        return _Sleep(self, name, when, None)
+        return Timer(self, name, when, None)
 
     def undo(self) -> Pending[None]:
         """Undoes this case's maintained work: every confirmed effect this case

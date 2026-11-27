@@ -8,7 +8,7 @@ side) and `Simulation` (tests) live in `mz_agents.client` and `mz_agents.testing
 """
 
 from mz_agents.sdk._loops import Each, Events, Iteration, Loop
-from mz_agents.sdk._pending import ApprovalOutcome, Decision, EffectHandle, Pending, PendingApproval
+from mz_agents.sdk._pending import ApprovalOutcome, Decision, EffectHandle, Pending, PendingApproval, Timer
 from mz_agents.sdk._standing import Standing, StandingEffect
 from mz_agents.sdk.ctx import Ctx, End, LogLevel, Rows
 from mz_agents.sdk.declarations import (
@@ -29,6 +29,7 @@ from mz_agents.sdk.declarations import (
 )
 from mz_agents.sdk.endpoint import Endpoint, serve
 from mz_agents.sdk.errors import (
+    ApprovalClosedError,
     BudgetExceededError,
     ChildFailedError,
     ChildInputMismatchError,
@@ -74,6 +75,7 @@ __all__ = [
     "Rows",
     "Pending",
     "PendingApproval",
+    "Timer",
     "Decision",
     "Each",
     "Loop",
@@ -109,4 +111,5 @@ __all__ = [
     "RetryableError",
     "PermanentError",
     "OutcomeUnknownError",
+    "ApprovalClosedError",
 ]

@@ -133,8 +133,9 @@ CREATE INDEX key_holders_action_key ON key_holders (action, key);
 -- An emitted version that never got its key, because another version holds
 -- it, is superseded, unless the holder is being compensated (`compensating`: a
 -- live run declares an effect that compensates it, which has not failed, or one
--- is in flight). Then it waits for the key. A released effect has no status: it
--- never ran.
+-- is in flight), or the case that declares the version owns the holder too: its
+-- own waiting or failed run holds it. Then it waits for the key. A released
+-- effect has no status: it never ran.
 CREATE VIEW effect_status AS
 WITH compensating AS (
     SELECT DISTINCT i.val ->> 'compensates' AS effect_id
@@ -158,7 +159,11 @@ WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state h
                   JOIN compensating x ON x.effect_id = h.effect_id
                   WHERE h.action = i.val ->> 'action' AND h.key = i.val ->> 'key'
-                    AND h.state NOT IN ('released', 'compensated'));
+                    AND h.state NOT IN ('released', 'compensated'))
+  AND NOT EXISTS (SELECT FROM owned o
+                  JOIN claim_holders h ON h.effect_id = o.ref
+                  WHERE o.workflow = i.workflow AND o.case_id = i.case_id AND o.kind = 'effect'
+                    AND o.ref <> i.ref AND h.action = i.val ->> 'action' AND h.key = i.val ->> 'key');
 
 -- The newest rollout row of each workflow.
 CREATE VIEW rollouts AS

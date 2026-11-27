@@ -136,7 +136,27 @@ def respond(
 ) -> None
 ```
 
-Answers an approval request, given as an `ApprovalRequest` or its fingerprint. With `"edited"`, pass the replacement for `show` as `edited`. The body receives it as `Decision.edited`. `approver` names who answered. `note` is free text. `shown` is what the reviewer was actually shown, recorded for audit. A later answer to the same request replaces an earlier one. An answer to a request the body has replaced has no effect. **Raises** `ValueError` for another `outcome`.
+Answers an approval request, given as an `ApprovalRequest` or its fingerprint. With `"edited"`, pass the replacement for `show` as `edited`. The body receives it as `Decision.edited`. `approver` names who answered. `note` is free text. `shown` is what the reviewer was actually shown, recorded for audit. A later answer to a request that is still asked replaces an earlier one, and the body runs again with it. A request is asked while a live run of its case, settled and not rolled back, still names it and it has not timed out: the engine's `asked_approvals` view, of which `approvals` is the unanswered part. **Raises** `ValueError` for another `outcome`, and `ApprovalClosedError`, recording nothing, for a request that is no longer asked: its material changed, its case moved on or ended, or it timed out. The check reads `asked_approvals` before the insert, because Materialize runs no write statement over a view with a temporal filter. An answer that lands between the two changes nothing, since no run reads its request any more.
+
+### Holds
+
+#### `Client.held_by_wait`
+
+```python
+def held_by_wait(self, workflow: Workflow | str | None = None) -> list[HeldByWait]
+```
+
+The confirmed effects each case holds only because its latest run waits, of every workflow or of `workflow`, as [`HeldByWait`](#heldbywait): its newest done run declared them, the waiting run does not, and none is undone or updated until the run completes.
+
+### Notices
+
+#### `Client.notices`
+
+```python
+def notices(self, workflow: Workflow | str | None = None) -> list[Notice]
+```
+
+Every commit a live run declares again with other args than it was sent with, of every workflow or of `workflow`, as [`Notice`](#notice). Nothing is sent for those args: a commit is never sent again. `mz-agents why` shows the notices of a case.
 
 ### The gate
 
@@ -287,6 +307,7 @@ class CaseDescription:
     notes: dict[str, str] = {}
     undos: list[tuple[str, str, str]] = []
     voided: list[str] = []
+    notices: list[tuple[str, str, str]] = []
     children: list[CaseDescription] = []
     finished_children: int = 0
 
@@ -313,9 +334,10 @@ Where a case stands and what it waits for. `str()` renders it as `mz-agents why`
 | `waiting_on` | The keys the newest run waits on that are still absent. A live case waits on its timers. `notes` says what each one is, such as an approval or a timer, and the step or iteration that waits |
 | `due` | Why the engine is about to run the case again, if it is |
 | `pending_requests` | The open approvals of the case, its steps and iterations, and every child under it |
-| `held_effects` | `(action, key, why)` for effects of the case and the cases under it that wait: held at the gate (`why` as the engine's `held` view gives it), or admitted, not declared by a newest run that waits or failed, and held by it until that run completes |
+| `held_effects` | `(action, key, why)` for effects of the case and the cases under it that wait: held at the gate (`why` as the engine's `held` view gives it), or admitted, not declared by a newest run that waits or failed, and held by it until that run completes. For a waiting case, `held by a waiting run` and `replaces a version its own waiting case holds` also say what the run waits on |
 | `undos` | `(action, effect_id, state)` for effects an undo or `ctx.undo()` is compensating: `"waiting"` before its undo is declared, then the compensating effect's state, `"confirmed"` once undone |
 | `voided` | Steps and iterations an automatic undo voided, which run afresh when reached |
+| `notices` | `(action, key, effect_id)` for each commit of the case and the cases under it that a live run declares with other args than it was sent with. Nothing is sent for them |
 | `children` | What under the case has not finished: each step and iteration the newest run is in, and each child case |
 | `finished_children` | The count of sealed steps and iterations and finished children |
 | `latest_run` | The newest run, as a `RunSummary` |
@@ -372,6 +394,37 @@ class UnknownEffect:
 ```
 
 An effect in state `unknown`, from `Client.unknown_effects`. `workflow` and `case_id` name a case that declared it: other cases may own it too. `key` is the business key as JSON text and `args` the arguments. `error` is the last error recorded for it, and `at` when it became `unknown`, in epoch milliseconds. `decision` and `decided_by` are the recorded choice and who made it, None before a decision.
+
+## `HeldByWait`
+
+```python
+@dataclass(frozen=True)
+class HeldByWait:
+    workflow: str
+    case_id: str
+    effect_id: str
+    action: str
+    key: str
+    waits_on: list[str]
+```
+
+A confirmed effect a case holds only because its latest run waits, from `Client.held_by_wait`. `waits_on` is what the run waits on, as keys. A body that reads a handle's `confirmed`, a timer's `fired` or an approval's `answered` finishes instead of waiting, and holds nothing.
+
+## `Notice`
+
+```python
+@dataclass(frozen=True)
+class Notice:
+    workflow: str
+    case_id: str
+    action: str
+    key: str
+    effect_id: str
+    sent: Any
+    declared: Any
+```
+
+A commit a live run declares again with other args than it was sent with, from `Client.notices`. `key` is the business key as JSON text, `effect_id` the committed effect, `sent` the args it was sent with and `declared` the args the run declares now. Args that differ only in the action's `detail=` fields are no notice.
 
 ## `RolloutPlan`
 

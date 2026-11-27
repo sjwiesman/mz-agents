@@ -364,3 +364,82 @@ def test_undo_waits_for_an_unawaited_effect_then_undoes_it() -> None:
     ]
     answers = {charge_card: declined, reserve_seat: None, release_seat: None}
     assert run_step(saga, Ticket(order_id="o-1"), answers=answers).output == "unwound"
+
+
+def test_dunning_withdraws_the_suspension_when_the_deadline_moves_out() -> None:
+    """The dunning body reads its timers' `fired` and never waits, so a policy change that moves the
+    suspension's deadline out after it fired is a done run that declares no suspension."""
+    from examples.dunning import app as dunning
+
+    due = NOW - timedelta(days=20)
+    inv = dunning.Invoice(customer_id="acme", amount_cents=120000, due_at=due)
+
+    def run(suspend_after: timedelta, standing: Any = None) -> Any:
+        rule = dunning.Policy(reminders=[timedelta(days=1), timedelta(days=3)], suspend_after=suspend_after)
+        rows = {dunning.policy: {"default": rule}, dunning.unpaid: {}}
+        return run_step(dunning.wf, inv, rows=rows, now=NOW, case_id="inv-1", standing=standing)
+
+    suspended = run(timedelta(days=14))
+    assert (suspended.status, suspended.output) == ("done", "suspended")
+    assert suspended.effects_of(dunning.suspend) == [dunning.Suspension(customer_id="acme", invoice_id="inv-1")]
+    assert [r.n for r in suspended.effects_of(dunning.send_reminder)] == [1, 2]
+
+    moved = run(timedelta(days=30), standing=suspended)
+    assert (moved.status, moved.output) == ("done", "dunning")
+    assert moved.effects_of(dunning.suspend) == [] and moved.holds == []
+    assert [r.n for r in moved.effects_of(dunning.send_reminder)] == [1, 2]
+
+
+class Stay(BaseModel):
+    trip: str
+    hotel: str
+
+
+class Choice(BaseModel):
+    hotel: str
+
+
+choices = view("t.choices", key="trip", row=Choice)
+
+
+@action("t.unbook", key=("trip", "hotel"))
+async def release_hotel(args: Stay, idempotency_key: str) -> None: ...
+
+
+@action("t.book", key=("trip",), undo=release_hotel)
+async def book_hotel(args: Stay, idempotency_key: str) -> str:
+    raise NotImplementedError
+
+
+booker = Workflow("booker")
+
+
+@booker.run
+async def booker_body(ctx: Ctx, inp: dict) -> str:
+    choice = ctx.rows(choices)[ctx.key].hotel
+    booking = ctx.maintain(book_hotel, Stay(trip=ctx.key, hotel=choice))
+    if inp["await"]:
+        await booking
+    elif inp["ask"] and choice != "A":
+        await ctx.approval("switch", show={"hotel": choice})
+    return choice
+
+
+def test_a_pending_run_reports_what_it_holds_and_a_self_blocked_await_fails() -> None:
+    def run(hotel: str, standing: Any = None, **inp: bool) -> Any:
+        flags = {"await": False, "ask": False} | inp
+        rows = {choices: {"t-1": Choice(hotel=hotel)}}
+        return run_step(booker, flags, rows=rows, answers={book_hotel: "BK-A"}, standing=standing, case_id="t-1")
+
+    booked = run("A", **{"await": True})
+    assert booked.status == "done" and booked.stands["effects"][0]["state"] == "confirmed"
+
+    asking = run("B", standing=booked, ask=True)  # Declares B, then waits on a person: it holds A.
+    assert asking.status == "pending"
+    assert [(e.action, e.args.hotel) for e in asking.holds] == [("t.book", "A")]
+
+    with pytest.raises(AssertionError, match="a version its own case holds"):
+        rows = {choices: {"t-1": Choice(hotel="B")}}
+        run_step(booker, {"await": True, "ask": False}, rows=rows, standing=booked, case_id="t-1")
+    reading = run("B", standing=booked)  # Leaves the handle unawaited: the run finishes.
+    assert reading.status == "done" and reading.holds == []

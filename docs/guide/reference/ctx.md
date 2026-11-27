@@ -27,8 +27,8 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.loop(name, *, init)`](#ctxloop) | `Loop[S]` | sealed iterations |
 | [`ctx.first(*waits, name)`](#ctxfirst) | `Pending[tuple[int, Any]]` | sealed choice |
 | [`ctx.all(*items)`](#ctxall) | `Pending[tuple[...]]` | parallel wait |
-| [`ctx.sleep(duration, *, name)`](#ctxsleep) | `Pending[None]` | timer |
-| [`ctx.sleep_until(when, *, name)`](#ctxsleep_until) | `Pending[None]` | timer |
+| [`ctx.sleep(duration, *, name)`](#ctxsleep) | `Timer` | timer |
+| [`ctx.sleep_until(when, *, name)`](#ctxsleep_until) | `Timer` | timer |
 | [`ctx.signal(name, *, timeout)`](#ctxsignal) | `Pending[Any]` | event wait |
 | [`ctx.log(msg, *, level, **fields)`](#ctxlog) | `None` | log |
 
@@ -524,10 +524,10 @@ intent, tracking = await ctx.all(
 ### `ctx.sleep`
 
 ```python
-def sleep(self, duration: timedelta, *, name: str) -> Pending[None]
+def sleep(self, duration: timedelta, *, name: str) -> Timer
 ```
 
-Waits `duration`, counted from the first run that reached the sleep named `name`. Re-runs do not push the deadline back. `name` must be unique within the case.
+Waits `duration`, counted from the first run that reached the sleep named `name`. Re-runs do not push the deadline back. `name` must be unique within the case. Await the `Timer` to wait, or read its `fired` (see [`Timer`](#timer)).
 
 ```python
 await ctx.sleep(timedelta(days=3), name="follow-up")
@@ -536,14 +536,33 @@ await ctx.sleep(timedelta(days=3), name="follow-up")
 ### `ctx.sleep_until`
 
 ```python
-def sleep_until(self, when: datetime, *, name: str) -> Pending[None]
+def sleep_until(self, when: datetime, *, name: str) -> Timer
 ```
 
-Waits until `when`, an absolute, timezone-aware time, usually taken from data. A re-run that computes another `when` moves the deadline. **Raises** `UsageError` on await for a naive datetime.
+Waits until `when`, an absolute, timezone-aware time, usually taken from data. A re-run that computes another `when` moves the deadline. **Raises** `UsageError` on await, or on reading `fired`, for a naive datetime.
 
 ```python
 await ctx.sleep_until(order.promised_at, name="promised")
 ```
+
+### `Timer`
+
+```python
+class Timer(Pending[None]):
+    @property
+    def fired(self) -> bool
+```
+
+What `ctx.sleep` and `ctx.sleep_until` return. Await it to wait for the deadline. `fired` says whether the deadline has passed without waiting: the run goes on, and the body runs again when the timer fires. Reading it counts as awaiting the timer.
+
+```python
+if ctx.sleep_until(inv.due_at + p.suspend_after, name="suspend").fired:
+    ctx.maintain(suspend, Suspension(customer_id=inv.customer_id, invoice_id=ctx.key))
+    return "suspended"
+return "dunning"
+```
+
+A run that waits holds what earlier runs declared. A run that reads `fired` finishes, so a change that moves the deadline out withdraws what it guarded.
 
 ### `ctx.signal`
 

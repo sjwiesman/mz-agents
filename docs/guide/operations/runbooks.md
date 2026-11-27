@@ -149,6 +149,7 @@ SELECT action, key, versions, emitters, why FROM agents.held ORDER BY action, ke
 | `settling` | It waits out its action's settle window, the time an effect must stay declared before it is sent. | Nothing. It goes when the window ends. |
 | `chosen version no longer wanted` | An operator chose a version of this key that no case declares anymore. | Choose again among the versions in `conflicts`. |
 | `held by a re-deciding owner` | A case that owns the effect does not stand: its newest run waits, failed or is out of date, and the case holds what it had until that run completes. | Unblock the case's wait. See [ownership](../concepts/ownership.md). |
+| `replaces a version its own waiting case holds` | The key is claimed by a confirmed version that the case's own waiting run holds, and the case declares this version in its place. If the run waits for this version, it never completes: the held version keeps the key. | Change the body to read the handle's `confirmed` and return instead of awaiting it. To unstick a case now, `Client.stop` it or change what it waits on. |
 | `conflict` | Two versions compete. | [Conflicts](#conflicts-between-versions). |
 | `paused` | An operator paused it. | `Client.resume(...)` with the same arguments as the pause. |
 | `held by hold_while` | The action's `hold_while` check says hold. | Look at the data the check reads. It goes once the check clears. |

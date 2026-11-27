@@ -14,8 +14,8 @@ import pytest
 from pydantic import BaseModel
 
 from examples.refunds import app
-from mz_agents.client import CaseResult
-from mz_agents.sdk import Ctx, ObservableError, PermanentError, Workflow, observable, view
+from mz_agents.client import ApprovalRequest, CaseResult
+from mz_agents.sdk import ApprovalClosedError, Ctx, ObservableError, PermanentError, Workflow, observable, view
 from mz_agents.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -95,6 +95,22 @@ async def choose(ctx: Ctx, inp: dict) -> dict:
     return ctx.end({"winner": winner, "outcome": None if decision is None else decision.outcome})
 
 
+# Asks to pay the newest "amount" it was sent, for the hours its input gives (a week by default), and stays
+# live with the answer. A "close" event ends the case.
+payer = Workflow("payer")
+
+
+@payer.run
+async def pay_body(ctx: Ctx, inp: dict | None) -> str:
+    if ctx.events("close"):
+        return ctx.end("closed")
+    amounts = ctx.events("amount")
+    amount = amounts[-1] if amounts else 100
+    hours = 24 * 7 if inp is None else inp["hours"]
+    decision = await ctx.approval("pay", show={"amount": amount}, timeout=timedelta(hours=hours))
+    return f"{decision.outcome} {amount}"
+
+
 STATUS = {"T1": "in_transit"}
 
 
@@ -108,6 +124,7 @@ def sim() -> Iterator[Simulation]:
         watch,
         asker,
         chooser,
+        payer,
         actions=[app.refund, app.reship, app.send_email],
         observables=[app.track, app.classify, app.decide, app.risk_vote, app.write_reply, status, judge],
         views=[app.orders, app.payments, app.policy, app.signals, alarm_times],
@@ -274,7 +291,8 @@ def test_first_is_sealed(sim: Simulation) -> None:
     sim.advance(timedelta(hours=1))
     assert sim.output(chooser, "first-1", scope="first:go_or_wait") == {"index": 1, "value": None}
     assert asked(sim, "first-1") == []
-    sim.respond(request, "approved")
+    with pytest.raises(ApprovalClosedError):
+        sim.respond(request, "approved")
     sim.settle()
     sim.send(chooser, "first-1", "finish")
     assert sim.case(chooser, "first-1").result(timedelta(seconds=30)).output == {"winner": 1, "outcome": None}
@@ -339,3 +357,57 @@ def test_an_observable_failure_reaches_the_body(sim: Simulation) -> None:
     assert res is not None
     out = res.output
     assert out.startswith("observable failed:") and "timed out" in out
+
+
+def pay_request(sim: Simulation, case_id: str) -> ApprovalRequest:
+    (request,) = asked(sim, case_id)
+    return request
+
+
+def test_a_second_answer_to_a_request_still_asked_is_taken(sim: Simulation) -> None:
+    sim.start(payer, "pay-1")
+    sim.settle()
+    request = pay_request(sim, "pay-1")
+    sim.respond(request, "approved")
+    sim.settle()
+    assert sim.outcome(payer, "pay-1") == "approved 100"
+    assert asked(sim, "pay-1") == []  # Answered: out of the queue, and still asked.
+    sim.client.respond(request, "rejected", approver="ann")
+    sim.settle()
+    assert sim.outcome(payer, "pay-1") == "rejected 100"
+
+
+def test_an_answer_to_a_replaced_request_is_refused(sim: Simulation) -> None:
+    sim.start(payer, "pay-2")
+    sim.settle()
+    old = pay_request(sim, "pay-2")
+    sim.send(payer, "pay-2", "amount", 200)
+    sim.settle()
+    assert pay_request(sim, "pay-2").show == {"amount": 200}
+    with pytest.raises(ApprovalClosedError):
+        sim.respond(old, "approved")
+    with pytest.raises(ApprovalClosedError):
+        sim.client.respond(old, "approved", approver="ann")
+    sim.settle()
+    assert asked(sim, "pay-2") != []
+
+
+def test_an_answer_to_a_timed_out_request_is_refused(sim: Simulation) -> None:
+    sim.start(payer, "pay-3", {"hours": 1})
+    sim.settle()
+    request = pay_request(sim, "pay-3")
+    sim.advance(timedelta(hours=1))
+    assert sim.outcome(payer, "pay-3") == "timed_out 100"
+    with pytest.raises(ApprovalClosedError):
+        sim.respond(request, "approved")
+
+
+def test_an_answer_to_an_ended_case_is_refused(sim: Simulation) -> None:
+    sim.start(payer, "pay-4")
+    sim.settle()
+    request = pay_request(sim, "pay-4")
+    sim.send(payer, "pay-4", "close")
+    sim.settle()
+    assert sim.result(payer, "pay-4") == CaseResult("done", "closed")
+    with pytest.raises(ApprovalClosedError):
+        sim.respond(request, "approved")

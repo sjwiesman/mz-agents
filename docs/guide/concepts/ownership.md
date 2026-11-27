@@ -118,6 +118,8 @@ Holding is safe, and it is not free. A case that stays pending, failed or rolled
 
 A failed run holds until a later run succeeds. Fix the cause, or let the data that the failed run read change, and the case moves again.
 
+A pending run holds until what it waits on arrives. The engine's `held_by_wait` view, `Client.held_by_wait` and `mz-agents why` list the confirmed effects a case holds only because its latest run waits, with what it waits on. One case of it never resolves: a run that declares another version of a key the case holds, and then awaits it. The version it replaces is held, so it keeps the key, and the awaited version is never sent. `held` reports such a version as `replaces a version its own waiting case holds`, and `run_step` and `check_stable` fail on it. Read the handle's `confirmed`, or a timer's `fired`, and let the run finish instead.
+
 ## Next
 
 Read [Effects](effects.md) for how an effect the case wants reaches the outside world.

@@ -322,18 +322,37 @@ class EffectHandle(Pending[R]):
         raise EffectAbandonedError(eid, "unknown", message, issue=self.issue, decided_by=d.get("decided_by"))
 
 
-class _Sleep(Pending[None]):
-    """A wait until a set time."""
+class Timer(Pending[None]):
+    """A timer, from `ctx.sleep` or `ctx.sleep_until`. Await it to wait for its deadline, or read
+    `fired` to act on it without waiting."""
 
     def __init__(self, ctx: Ctx, name: str, until: datetime | None, duration: timedelta | None) -> None:
         super().__init__(ctx, "ctx.sleep")
         self.name, self.until, self.duration = name, until, duration
         self._type = None
 
+    def _key(self) -> str:
+        return after_key(self._ctx.workflow.name, self._ctx.case_id, self._round.scoped(self.name))
+
+    @property
+    def fired(self) -> bool:
+        """Whether the deadline has passed. Reading it does not wait: the run goes on, and the body runs
+        again when the timer fires. It counts as awaiting the timer.
+
+            if ctx.sleep_until(inv.due_at + p.suspend_after, name="suspend").fired:
+                ctx.maintain(suspend, Suspension(customer_id=inv.customer_id, invoice_id=ctx.key))
+                return "suspended"
+            return "dunning"
+
+        A body that awaits a timer waits, and a waiting run holds what earlier runs declared. A body that
+        reads `fired` finishes on every run, so a change that moves the deadline out withdraws what the
+        body declared once it fired."""
+        self._awaited = True  # Looked at on purpose: not "never awaited, so it did nothing".
+        return self._round.timer_fired(self._key(), after=self.duration, at=self.until)
+
     def _resolve(self) -> None:
-        ctx, rnd = self._ctx, self._round
-        key = after_key(ctx.workflow.name, ctx.case_id, rnd.scoped(self.name))
-        if not rnd.timer_fired(key, after=self.duration, at=self.until):
+        key = self._key()
+        if not self._round.timer_fired(key, after=self.duration, at=self.until):
             raise Suspend([key])
 
 

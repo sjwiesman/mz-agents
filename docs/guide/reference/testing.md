@@ -24,6 +24,7 @@ def run_step(
     events: Mapping[str, Sequence[Any]] = {},
     endpoint: Endpoint | None = None,
     case_id: str = "case",
+    standing: StepRun | None = None,
 ) -> StepRun
 ```
 
@@ -39,6 +40,7 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 | `events` | Event payloads by name, for `ctx.events` and `ctx.signal` |
 | `endpoint` | The endpoint that serves the code, for its views, `changes=` lint, `undo=` and children. Default: the one `Endpoint` at module level in the body's module that serves the workflow, else one built from that module's declarations |
 | `case_id` | The case ID |
+| `standing` | An earlier done run of the case, as `run_step` returned it: what `ctx.standing()` reads, and what a pending run holds (`StepRun.holds`). Default: nothing stands |
 
 **Answers**:
 
@@ -51,7 +53,7 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 
 An answer that is an exception is an error result: the observation raises, or the effect fails. An `OutcomeUnknownError` answer leaves the effect `unknown`. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
 
-**Raises** `TypeError` for something other than a `Workflow` or a step, and `RuntimeError` when the code reads more than 64 rounds of keys or nests children deeper than 16.
+**Raises** `TypeError` for something other than a `Workflow` or a step, `RuntimeError` when the code reads more than 64 rounds of keys or nests children deeper than 16, and `AssertionError` when a pending run awaits an effect whose business key a standing effect of its case holds with other args: the engine would hold the standing one while the run waits, and never send the awaited one. `check_stable` fails the same way.
 
 ```python
 run = run_step(triage, ticket, rows={orders: {"o-1": order}},
@@ -101,11 +103,12 @@ class StepRun:
     reads: list[str] = []
     logs: list[LogEntry] = []
     finished: bool = False
+    holds: list[LocalEffect] = []
 
     def effects_of(self, action: Action[Any, Any] | str) -> list[Any]
 ```
 
-What one in-memory run did. `output` is what a done run returned, as JSON. `error` is why a failed run failed. `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the keys the run itself read. `finished` is whether the run returned `ctx.end`. A run that returns without it leaves its case live, and `output` is the case's current outcome. `effects_of(action)` returns the args of the declared effects of one action.
+What one in-memory run did. `output` is what a done run returned, as JSON. `error` is why a failed run failed. `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the keys the run itself read. `holds` lists, for a pending run, the effects of its case's standing run that it does not declare: the engine holds them as they stand while the run waits. `finished` is whether the run returned `ctx.end`. A run that returns without it leaves its case live, and `output` is the case's current outcome. `effects_of(action)` returns the args of the declared effects of one action.
 
 ### `LocalEffect`
 
@@ -246,7 +249,7 @@ Writes (`table`, `cases`, `start`, `send`, `stop`, `respond`) return at once. Ca
 | `notices() -> list[tuple]` | The engine's notices: `(workflow, case_id, action, key)` of each commit a live run declares again with other args than the ones sent |
 | `output(workflow, case_id, step=None, *args, key=None, scope=None) -> Any` | What a case ended with, as JSON, once it is sealed, else `None`. With `step`, the sealed output of `ctx.step(step, *args, key=key)`. With `scope`, the sealed output of that scope, such as `"each:turns:0"` |
 | `approvals(queue=None) -> list[ApprovalRequest]` | As `Client.approvals`, ordered by case and name |
-| `respond(approval, outcome, *, approver="sim", note=None, edited=None, shown=None)` | As `Client.respond` |
+| `respond(approval, outcome, *, approver="sim", note=None, edited=None, shown=None)` | As `Client.respond`, `ApprovalClosedError` included |
 | `describe(workflow, case_id) -> CaseDescription` | As `Client.describe`. Settle first to describe a case at rest |
 | `effects(action) -> list[dict]` | Every effect of `action` ever declared, as `{"effect_id", "args", "status"}`. `status` is `"emitted"` (wanted, not yet admitted), `"dropped"` (not wanted, never admitted), or the effect's state: `"admitted"`, `"attempting"`, `"confirmed"`, `"failed"`, `"unknown"` or `"compensated"` |
 | `client` | A `Client` on the simulation's database, for `pause`, `resume` and `resolve_conflict` |

@@ -503,6 +503,7 @@ class DdirRuntime:
                 "open_calls": lambda k, v: (text(v[0]), text(k[0])),
                 "seals": lambda k, v: (text(k[0]), text(k[1]), text(k[2]), text(v[0]), v[1]),
                 "approvals": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
+                "asked_approvals": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
                 "case_results": lambda k, v: (text(k[0]), text(k[1]), v[0], text(v[1])),
                 "admitted": lambda k, v: (
                     text(k[0]),
