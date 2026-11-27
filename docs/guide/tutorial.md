@@ -12,6 +12,11 @@ Work in the project from [Getting started](getting-started.md). Clear the ticket
 uv run mz-agents reset --yes
 psql "$MZ_URL" <<'SQL'
 DELETE FROM support.open_tickets;
+CREATE TABLE support.tickets (case_id text, order_id text, customer_id text, body text, opened_at timestamptz);
+-- Every ticket of the refund window, open or closed: a ticket's case lasts as long as its refund may be reversed.
+CREATE VIEW support.tickets_in_window AS
+    SELECT case_id, order_id, customer_id, body FROM support.tickets
+    WHERE mz_now() <= opened_at + INTERVAL '121 days';
 CREATE SCHEMA IF NOT EXISTS payments;
 CREATE TABLE support.orders (order_id text, total_cents int);
 CREATE TABLE payments.payment_state (order_id text, open_chargeback bool);
@@ -19,6 +24,8 @@ CREATE TABLE support.refund_policy (policy_id text, auto_limit_cents int);
 INSERT INTO support.refund_policy VALUES ('default', 20000);
 SQL
 ```
+
+The workflow takes its cases from `support.tickets_in_window`, not from `support.open_tickets`. A case lasts while its row is in the cases view, and a refund it maintains is undone when the row leaves. Closing a ticket should not reverse its refund, so the view keeps every ticket for the 120 days a chargeback may arrive, and a day more.
 
 `payments.payment_state` stands for a table another team owns. In production it would be replicated into Materialize from the payments team's Postgres. Refunds up to $200 (20000 cents) need no approval.
 
@@ -36,7 +43,7 @@ A small helper for the second terminal opens a ticket for an order of a given si
 ticket() {  # ticket CASE ORDER TOTAL_CENTS "MESSAGE"
   psql "$MZ_URL" -c "INSERT INTO support.orders VALUES ('$2', $3)" \
                  -c "INSERT INTO payments.payment_state VALUES ('$2', false)" \
-                 -c "INSERT INTO support.open_tickets VALUES ('$1', '$2', 'cust-1', '$4')"
+                 -c "INSERT INTO support.tickets VALUES ('$1', '$2', 'cust-1', '$4', now())"
 }
 ```
 
@@ -78,7 +85,7 @@ class Remedy(BaseModel):
     rationale: str
 
 
-tickets = view("support.open_tickets", key="case_id", row=Ticket)
+tickets = view("support.tickets_in_window", key="case_id", row=Ticket)
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
 policy = view("support.refund_policy", key="policy_id", row=Policy)  # one row, policy_id 'default'
@@ -487,7 +494,7 @@ The body runs again and returns `reply_only` without the refund. Once that run i
 
 A live case has no row in `case_results` until it ends. `agents.case_outputs` and `client.outcome` show what it currently decides, and `why` shows the timer it waits on.
 
-The ticket's row matters too. This workflow's cases come from `support.open_tickets`, and a row that leaves the view ends its case: what the case maintains and has not committed is undone. A refund should not be reversed because someone closed the ticket, so in production take cases from a view whose rows stay for the window, such as every ticket of the last 120 days. [Choosing maintain or commit](programming/maintain-or-commit.md) discusses how to choose the cases view.
+The ticket's row matters too. A row that leaves the cases view ends its case: what the case maintains and has not committed is undone. This workflow's cases come from `support.tickets_in_window`, whose rows stay for the window whether the ticket is open or closed, so closing a ticket reverses nothing. The body ends the case when its 120 day timer fires, a day before the row leaves. [Choosing maintain or commit](programming/maintain-or-commit.md) discusses how to choose the cases view.
 
 Timers are rows that appear at their deadline in the database's own clock. No scheduler process runs them. `ctx.sleep(duration, name=)`, `ctx.sleep_until(when, name=)` and timeouts on `rows.until`, `ctx.signal`, `ctx.observe`, `ctx.maintain` and `ctx.commit` work the same way. [Time](concepts/time.md) explains them.
 

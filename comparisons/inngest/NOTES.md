@@ -6,7 +6,7 @@ Lines are counted without imports, blank lines, comments or docstrings.
 
 ## The route
 
-The Neon integration turns row changes into events with no pipeline the user runs (https://www.inngest.com/docs/features/events-triggers/neon). It needs logical replication on a Neon database, supports "a single database connection per-account", and only the production environment. The Neon guide names the events `db/<table>.<operation>` (https://neon.com/docs/guides/logical-replication-inngest).
+Unverified, read from the documentation and not checked in this repository: the Neon integration turns row changes into events with no pipeline the user runs (https://www.inngest.com/docs/features/events-triggers/neon). It needs logical replication on a Neon database, supports "a single database connection per-account", and only the production environment. The Neon guide names the events `db/<table>.<operation>` (https://neon.com/docs/guides/logical-replication-inngest). Whether Inngest offers the same for Postgres hosts other than Neon was not checked.
 
 ## S2c. React to a chargeback
 

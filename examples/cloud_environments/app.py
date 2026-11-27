@@ -3,7 +3,7 @@
     plan    -> limits (maintain, changed in place)
     ending  -> trial_ending email (commit)
     expired -> suspension (maintain) + trial_expired email (commit)
-    wipe    -> wipe (commit), ctx.end("wiped")
+    wipe    -> wipe (commit, awaited), ctx.end("wiped")
 
 Each environment is a case for as long as it exists. Its row in `cloud.lifecycle`
 joins the environment with its billing plan, its trial grant and any request to
@@ -26,7 +26,9 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
   does not unsend the warning, and a run that declares the warning again declares
   the same effect of the same case, so it is not sent twice.
 - **Wipe: no, commit, and end.** Deleting data cannot be taken back. The body
-  returns `ctx.end("wiped")`, which commits what the ending run maintains, so the
+  awaits the wipe, so the case's result "wiped" says the wipe happened, not only
+  that it was decided. Then it returns `ctx.end("wiped")`, which commits what the
+  ending run maintains, so the
   suspension of a lapsed trial stays. A customer's own deletion ends the case the
   same way; that run maintains nothing, so the case's limits are cleared as it ends.
 
@@ -143,7 +145,7 @@ async def send_email(args: Email, idempotency_key: str) -> None:
 @wf.run
 async def run_environment(ctx: Ctx, env: Environment) -> str:
     if env.wipe_requested:
-        ctx.commit(wipe, Wipe(env_id=ctx.key))
+        await ctx.commit(wipe, Wipe(env_id=ctx.key))
         return ctx.end("wiped")
 
     size, clusters = LIMITS[env.plan]
@@ -162,7 +164,7 @@ async def run_environment(ctx: Ctx, env: Environment) -> str:
     if env.phase == "expired":
         return "suspended"
 
-    ctx.commit(wipe, Wipe(env_id=ctx.key))
+    await ctx.commit(wipe, Wipe(env_id=ctx.key))
     return ctx.end("wiped")
 
 

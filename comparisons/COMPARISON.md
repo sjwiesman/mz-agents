@@ -6,19 +6,21 @@ Eight scenarios from one support-system domain (`README.md`), implemented in eac
 
 Two reviews of the paper found this comparison tilted toward mz-agents. Read the scores with these in mind.
 
-- **The scenario set favours mz-agents.** S2, S3 and S8 test what mz-agents was built for. Without them the difficulty sums are Temporal 8, Restate 6, DBOS 5, mz-agents 6.
+- **The scenario set favours mz-agents.** S2, S3 and S8 test what mz-agents was built for. This document gives no totals: a sum over scenarios weights them by how many favour one framework, and the S2 and S3 scores were given under the rule below.
 - **S2 and S3 give mz-agents a change-data-capture pipeline and forbid the others one.** mz-agents needs logical replication and a publication on the other team's database (https://materialize.com/docs/sql/create-source/postgres/), the same grant Debezium needs. `REACTIVITY.md` repeats S2 and S3 with every framework's best documented route (S2c, S3c), adds two reactive scenarios (S9, S10), and counts infrastructure the same way for all. With a feed allowed, S3 is a tie on lines and S2 is not.
-- **The mz-agents API was revised against these scenarios** (20 before, 11 after, `mz_agents/NOTES.md`). The other implementations were written once.
+- **The mz-agents API was revised against these scenarios** (its scores before and after are in `mz_agents/NOTES.md`). The other implementations were written once.
 - **Scores are one author's judgment**, on a scale where only 1 and 5 are defined.
 - **Verification is uneven**, as the next table says.
 - **Inngest is the closest neighbour on reacting to data** and appears only in `REACTIVITY.md`, unrun. Convex, Flink and Camunda are not compared.
+- **Flow control is not used.** No implementation here uses its framework's throttling, debouncing or concurrency limits. Inngest functions take `debounce=`, `throttle=`, `rate_limit=` and `concurrency=` (`create_function` in `inngest` 0.5.20). DBOS has `Debouncer`, and queues with `concurrency`, `worker_concurrency` and a rate `limiter` (`dbos` 3.4.0). Both were read from the installed package signatures and not run. mz-agents' settle windows play this part in its programs (`REACTIVITY.md`, I6).
+- **A competitor fact marked "unverified"** was read from documentation and not checked by a run or against the installed package in this repository.
 
 **Verification differs by framework.**
 
 | Framework | Version | Verified |
 |---|---|---|
 | Temporal | `temporalio` 1.35.0 | S1 to S7 ran against stubbed services, on the local dev server and the time-skipping test server. S8 was checked against the current documentation and not run. |
-| Restate | `restate-sdk` 1.5.0 | S1 to S7 import-checked and lint-clean, and the registration manifest builds. Not run against a server. S8 was checked against the current documentation and not run. |
+| Restate | `restate-sdk` 1.5.0 | Not run. S1 to S7 import-checked and lint-clean, and the registration manifest builds. No server was started. S8 was checked against the current documentation and not run. |
 | DBOS | `dbos` 3.4.0 | S1 to S7 import-checked and lint-clean. Not run against Postgres. S8 was checked against the current documentation and not run. |
 | mz-agents | this repo | S1 to S8 run in `Simulation`, the real engine and runtime on a local Materialize, as `tests/examples/test_comparisons.py`, which asserts each scenario's outcome. Source rows are written into Materialize tables. No Postgres source is created, so change data capture itself is not exercised. |
 
@@ -26,26 +28,26 @@ The reactive scenarios of `REACTIVITY.md` (S2c, S3c, S9, S10) were run for mz-ag
 
 ## Scores
 
-Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does not provide).
+Difficulty runs from 1 (trivial) to 5 (needs infrastructure the framework does not provide). Restate's scores are for programs that were not run.
 
-| Scenario | Temporal | Restate | DBOS | mz-agents |
+| Scenario | Temporal | Restate (not run) | DBOS | mz-agents |
 |---|---|---|---|---|
 | S1 refund with approval | 2 | 2 | **1** | **1** |
-| S2 react to a chargeback | 4 | 4 | 4 | **2** |
-| S3 wait for a data condition | 3 | 3 | 3 | **1** |
-| S4 shared review, deduplicated refund | 4 | 2 | 2 | **1** |
+| S2 react to a chargeback, scored with no change feed for the others | 4 | 4 | 4 | **2** |
+| S3 wait for a data condition, scored with no change feed for the others | 3 | 3 | 3 | **1** |
+| S4 shared review, deduplicated refund | 3 | 2 | 2 | **1** |
 | S5 agent loop with tools | 2 | **1** | 2 | 2 |
 | S6 200-page accumulation | 2 | **1** | **1** | 2 |
 | S7 saga across three bookings | 2 | 2 | **1** | **1** |
 | S8 code change under waiting cases (specified for 1,000, verified for 20) | 3 | 3 | 3 | **1** |
-| Sum | 22 | 18 | 17 | 11 |
-| Sum without S2, S3, S8 | 8 | 6 | 5 | 6 |
+
+S2 and S3 were not re-scored with a change feed. `REACTIVITY.md` compares S2c and S3c by lines, mechanisms and interleavings instead. The scores are not summed (see "Limits of this comparison").
 
 The scenarios score how hard each behavior is to write. They do not score running the system, where mz-agents loses on availability, footprint and latency (below).
 
-Lines of code, counted one way for every file: no imports, blank lines, comments or docstrings.
+Lines of code, counted one way for every file: no imports, blank lines, comments or docstrings. They show how much code each program in this repository needs per scenario, written by one author in what that author takes to be each framework's idiom. They do not show difficulty, what a program does not handle, or how long it takes to get right, and they are not summed: the S2 and S3 polling rows measure a route the S2c and S3c rows replace.
 
-| Scenario | Temporal | Restate | DBOS | mz-agents |
+| Scenario | Temporal | Restate (not run) | DBOS | mz-agents |
 |---|---|---|---|---|
 | S1 | 78 | 84 | 74 | 110 |
 | S2, polling | 145 | 155 | 127 | 23 |
@@ -60,7 +62,9 @@ Lines of code, counted one way for every file: no imports, blank lines, comments
 | S9 | 47 | not written | 36 | 38 |
 | S10 | 36 | not written | 40 | 33 |
 
-Shared wiring is not included: Temporal 81 (`activities.py`, `worker.py`), Restate 22, DBOS 43, mz-agents 39. mz-agents' S1 holds the views, actions, mail templates and helpers that S2, S4 and S8 reuse, which is why it is the longest S1 and why its S2 is the shortest. Ten of S1's lines, the reversal action and `undo=`, exist for S2. Temporal's S8 restates S1's whole workflow class, Restate's and DBOS's restate the workflow but reuse S1's helpers. Inngest's S2c is 98 lines and its S3c 22.
+Shared wiring is not included: Temporal 81 (`activities.py`, `worker.py`), Restate 22, DBOS 43, mz-agents 39. mz-agents' S1 holds the views, actions, mail templates and helpers that S2, S4 and S8 reuse, which is why it is the longest S1 and why its S2 is the shortest. Ten of S1's lines, the reversal action and `undo=`, exist for S2. Temporal's S8 restates S1's whole workflow class, Restate's and DBOS's restate the workflow but reuse S1's helpers. Inngest's S2c is 98 lines and its S3c 22, neither run.
+
+The S2 and S2c programs do not implement one contract. Temporal's hold a case for at most 7 days while a chargeback is open and reverse a refund for 60 days after it (`temporal/s2c_chargeback_signal.py`, `CHARGEBACK_HOLD` and `REVERSAL_WINDOW`). mz-agents keeps the refund reversible for 120 days, then commits it, and holds the case while the chargeback is open with no limit (`mz_agents/s2_chargeback.py`, `WINDOW`). DBOS and Restate watch for 120 days after the refund. Inngest's reversal function has no time limit.
 
 ## The shape of the result
 
@@ -69,7 +73,7 @@ Shared wiring is not included: Temporal 81 (`activities.py`, `worker.py`), Resta
 - **Restate:** a self-rescheduling watcher object per ticket, polling every 30 s and hourly after the refund.
 - **DBOS:** one scheduled poller every 15 s that messages the workflows whose value changed.
 
-Each has a documented push route, implemented as S2c and S3c in `REACTIVITY.md`: a consumer that sends Temporal signals, a Restate Kafka subscription (https://docs.restate.dev/services/invocation/kafka), and for DBOS a trigger on the source table that calls `dbos.send_message` (https://docs.dbos.dev/explanations/system-tables), which is DDL on the other team's table. Inngest turns row changes of a Neon database into events with no pipeline the user runs (https://www.inngest.com/docs/features/events-triggers/neon). mz-agents is a change-data-capture consumer too: it needs a Materialize Postgres source and logical replication on the other team's database.
+Each has a documented push route, implemented as S2c and S3c in `REACTIVITY.md`: a consumer that sends Temporal signals, a Restate Kafka subscription (https://docs.restate.dev/services/invocation/kafka, not run), and for DBOS a trigger on the source table that calls `dbos.send_message` (https://docs.dbos.dev/explanations/system-tables), which is DDL on the other team's table. Inngest turns row changes of a Neon database into events with no pipeline the user runs (https://www.inngest.com/docs/features/events-triggers/neon, unverified). mz-agents is a change-data-capture consumer too: it needs a Materialize Postgres source and logical replication on the other team's database.
 
 In mz-agents a read is the subscription, and no code routes a row change to a case. The chargeback reaches the body through CDC and the engine's views, on the order of a second, not measured against a real Postgres source. A body that reads the flag and returns `"chargeback"` withdraws the pending approval and a refund still in its settle window, and a refund already made is reversed by the undo its action declares, with no handler. `rows.until` makes S3 a read plus a deadline.
 
@@ -80,13 +84,13 @@ In mz-agents a read is the subscription, and no code routes a row change to a ca
 **S4 (shared work and deduplicated effects)** separates the frameworks with keyed single-writer state from the one without:
 - **Restate** (virtual objects) and **DBOS** (queue deduplication IDs and workflow IDs) do it in a few lines.
 - **mz-agents** gets both halves from identity. A child case is named by (workflow, key), and an effect's ID is its content, not scoped to a case, so two tickets declaring the same refund produce one effect. `retain=` expires the shared verdict after 30 days.
-- **Temporal scored 4.** A child workflow cannot attach to a running ID, so the get-or-create runs from an activity holding a `Client`. Refund deduplication across tickets is not a Temporal guarantee. It rests on the provider's 24-hour idempotency window.
+- **Temporal scored 3.** A child workflow cannot attach to a running ID, so the get-or-create runs from an activity holding a `Client`. Refund deduplication across tickets rests on the provider's 24-hour idempotency window. Temporal does not claim deduplication of effects across workflows, so the score does not count it.
 
 **S8 (a rule change under 1,000 waiting cases)** is where replay and re-execution differ most. A waiting case has already passed the line that decides whether to ask a person, so replay alone never applies the new rule to it:
-- **Temporal:** `workflow.patched` for new cases, plus a new signal that wakes the waiting cases to re-check, sent in one batch with `temporal workflow signal --query` after every worker runs the new code. A signal that reaches an old worker first fails replay later.
-- **Restate:** a new immutable deployment for new cases, plus a shared handler only the new deployment has, which a script calls per waiting case to resolve its approval promise. The old deployment serves the waiting invocations until they drain.
+- **Temporal:** `workflow.patched` for new cases, plus a new signal that wakes the waiting cases to re-check, sent in one batch with `temporal workflow signal --query` after every worker runs the new code. A signal that reaches an old worker first fails replay later. Temporal also documents Worker Versioning, which assigns workflows to worker deployment versions. The S8 here was written with patching, not with Worker Versioning, and whether Worker Versioning removes the patch, the signal or the ordering hazard was not checked (unverified).
+- **Restate (not run):** a new immutable deployment for new cases, plus a shared handler only the new deployment has, which a script calls per waiting case to resolve its approval promise. The old deployment serves the waiting invocations until they drain.
 - **DBOS:** `DBOS.patch` for new cases, plus a `recheck` message on the approval topic after a rolling restart recovers the waiting cases onto the new code. The second wait has no recorded deadline to resume from, so it counts from the workflow's start. `fork_workflow` would restart the four-hour wait.
-- **mz-agents:** change the rule in `choose`, serve the new version beside the old, `rollout plan` to see what changes for every waiting case, and `rollout apply`. Each case re-runs on the new code against what it recorded, with no replay rule, no signal and no script.
+- **mz-agents:** change the rule in `choose`, serve the new version beside the old, `rollout plan` to see what changes for every waiting case, and `rollout apply`. Each case re-runs on the new code against what it recorded, with no signal and no script. The rule the author keeps is stable identities: a step, effect, timer or approval the new code means to keep must have the identity the old code gave it, and `rollout plan` checks it by reporting what each waiting case would withdraw, re-ask or declare.
 
 All three established frameworks meet the scenario, at 3, with the same structure: a patch or new deployment for new cases, and a hand-written path to push the rule into waiting ones, whose ordering against the rollout the operator must get right. None previews the effect on the waiting cases.
 
@@ -105,10 +109,10 @@ All three established frameworks meet the scenario, at 3, with the same structur
 
 | | What the author writes beyond the rule | What the operator runs | Preview |
 |---|---|---|---|
-| Temporal | a patch, a signal handler and a deadline loop | rolling worker restart, then a batch signal | replay tests check determinism, not decisions |
+| Temporal | a patch, a signal handler and a deadline loop (Worker Versioning not tried) | rolling worker restart, then a batch signal | replay tests check determinism, not decisions |
 | Restate | a shared handler and a poke script | register the deployment, run the script, drain the old deployment | none |
 | DBOS | a patch, a recheck loop with a reconstructed deadline, and a poke function | rolling restart, then the poke | none |
-| mz-agents | nothing | `rollout plan`, then `rollout apply`, which refuses to undo committed work | `rollout plan` dry-runs every waiting case and writes nothing |
+| mz-agents | nothing, if the change keeps the identities of steps, effects, timers and approvals | `rollout plan`, then `rollout apply`, which refuses to undo committed work | `rollout plan` dry-runs every waiting case and writes nothing |
 
 The mz-agents cost is the flip side. A reworded prompt re-asks the model for every moved case, and any that return a new amount open new approval requests. The plan shows that before it happens. A single endpoint redeployed with a new code version moves its cases without a plan or the guard.
 
@@ -125,11 +129,11 @@ mz-agents sends at most once and surfaces doubt to an operator. The email action
 | Temporal | Workflow code must replay identically: a sandbox, pass-through imports, patches. |
 | Restate | Same steps in the same order. `try/finally` around awaits is unsafe. |
 | DBOS | Same checkpoints in the same order. Pickle serialization means renaming a dataclass breaks replay. |
-| mz-agents | Be a function of what you read. Returning withdraws what a run omits and waiting holds it, so a body that changed its mind should return. A decision that reads a field its own effect changes belongs in a step. `check_stable` and the `changes=` lint check the last rule. |
+| mz-agents | Be a function of what you read, and keep the identities of steps, effects, timers and approvals stable across versions (`rollout plan` reports what a change moves). Returning withdraws what a run omits and waiting holds it, so a body that changed its mind should return. A decision that reads a field its own effect changes belongs in a step. `check_stable` and the `changes=` lint check the last rule. |
 
 ### Running it
 
-These rows are not in the scenario sum. Each is scored on the same scale, for what a production deployment needs.
+These rows are scored apart from the scenarios. Each is scored on the same scale, for what a production deployment needs.
 
 | | Temporal | Restate | DBOS | mz-agents |
 |---|---|---|---|---|
@@ -138,15 +142,15 @@ These rows are not in the scenario sum. Each is scored on the same scale, for wh
 | Latency per awaited answer | a server round trip | a server round trip | a Postgres write and read | a pass through the dataflow, about 0.5 s on the emulator |
 | Maturity, ecosystem, UI | broad: many SDKs, a web UI, Cloud | growing | growing | Python SDK, CLI and SQL views |
 
-Sources for the availability row: the [Restate cluster documentation](https://docs.restate.dev/server/clusters) and [DBOS workflow recovery](https://docs.dbos.dev/production/workflow-recovery).
+Sources for the availability row: the [Restate cluster documentation](https://docs.restate.dev/server/clusters) and [DBOS workflow recovery](https://docs.dbos.dev/production/workflow-recovery). The competitor cells of this table are unverified: none was run here.
 
 ## Summary
 
 | Framework | Strengths in these scenarios | Pains in these scenarios |
 |---|---|---|
-| Temporal | Ordinary code is the durable state. Rich messaging: signals, updates with validators, search attributes. First-class timers and retry policies. | No ingestion of other systems' data: a consumer and a routing workflow are the user's. Determinism and patching are the author's burden, and S8 needs three mechanisms. Cross-workflow get-or-create and effect deduplication are not built in. |
-| Restate | Virtual objects make keyed coordination trivial. Durable promises race cleanly with timers. Cheap journaled steps. | Other systems' data arrives only through Kafka, and S2 is its longest file with or without it. Versioning is operational, and moving waiting cases means a script. Rough Python SDK edges. |
-| DBOS | Deduplication everywhere: workflow IDs, queue deduplication, partitioned queues. Queryable workflow state in Postgres. Plain Python. | Other teams' tables reach a workflow only through a trigger on them, which can miss a change that commits around a workflow's start (`REACTIVITY.md`, I8). Versioning is coarse, and S8 needs a hand-reconstructed deadline. One mailbox topic per wait. |
-| mz-agents | A read of another team's row is a subscription, with no polling, signal or routing code, given a Materialize source on that database. Effects identified by content, with deduplication, conflicts, settle windows, results and declared undo. New code reaches waiting cases with a preview and no replay rules. | One runtime with no failover. Every awaited answer is a pass through the dataflow, so S6 takes about 100 s and chat is slow. A Materialize cluster and CDC are a large footprint. On today's engine an undone effect needs `reissue=` to run again (`REACTIVITY.md`, F7 and S10). The model runs it again when a case declares it again (`formal/MODEL.md`, DD30), which is not yet implemented or run, and a revised decision does not recall a mail already sent. |
+| Temporal | Ordinary code is the durable state. Rich messaging: signals, updates with validators, search attributes. First-class timers and retry policies. | No ingestion of other systems' data: a consumer and a routing workflow are the user's. Determinism and patching are the author's burden, and S8 as written with patching needs three mechanisms. Cross-workflow get-or-create needs an activity holding a `Client`. |
+| Restate (not run) | Virtual objects make keyed coordination trivial. Durable promises race cleanly with timers. Cheap journaled steps. | No ingestion of other systems' data: a change reaches a handler over HTTP ingress or a Kafka subscription, and S2c uses Kafka behind Debezium. S2 is its longest file with or without a feed. Versioning is operational, and moving waiting cases means a script. Rough Python SDK edges. |
+| DBOS | Deduplication everywhere: workflow IDs, queue deduplication, partitioned queues. Queryable workflow state in Postgres. Plain Python. | In S2c other teams' tables reach a workflow through a trigger on them, which can miss a change that commits around a workflow's start (`REACTIVITY.md`, I8). `@DBOS.kafka_consumer` behind Debezium is the other route, not written here. Versioning is coarse, and S8 needs a hand-reconstructed deadline. One mailbox topic per wait. |
+| mz-agents | A read of another team's row is a subscription, with no polling, signal or routing code, given a Materialize source on that database. Effects identified by content, with deduplication, conflicts, settle windows, results and declared undo. New code reaches waiting cases with a preview. The rule is stable identities, and `rollout plan` checks it. | One runtime with no failover. Every awaited answer is a pass through the dataflow, so S6 takes about 100 s and chat is slow. A Materialize cluster and CDC are a large footprint. A revised decision does not recall a mail already sent. An effect the engine undid runs again under its next issue when a case declares it again (`REACTIVITY.md`, F7 and E3). A failed or undone effect the case asks to send again needs `reissue=` on `ctx.maintain`, and an `unknown` one is sent again only on an operator's `Client.decide(..., "reissue")`. |
 
 The established frameworks are durable *programs*: easy when the work is a sequence the code drives, hard when the trigger is a change in someone else's data, and careful work when the code changes under waiting cases. mz-agents is a durable *reaction to data*. `REACTIVITY.md` measures where that matters. It removes most of the program for a decision that must be revised in flight (S2). For waits, changing membership and tracked entitlements it removes a registration race and little code, once the others are allowed a change feed. For loops, sagas and agent turns it removes nothing, and it is slower per step, heavier to run, and without high availability.

@@ -121,7 +121,7 @@ An effect maintained before `await ctx.approval(...)` stays declared while the p
 
 ### A case that never ends reads forever
 
-A case whose body never returns `ctx.end`, and whose row never leaves, stays live: every change to what it reads runs it again, for as long as the row is there. That suits an entitlement maintained over all subscriptions, and it has a cost. Keep its reads narrow. A budget on the observations it makes is a good idea, so a churning input cannot run up model costs without bound.
+A case whose body never returns `ctx.end`, and whose row never leaves, stays live: every change to what it reads runs it again, for as long as the row is there. That suits an entitlement maintained over all subscriptions, and it has a cost. Keep its reads narrow, so a churning input that the decision does not depend on does not run it again, and with it the observations it makes.
 
 ### Confine widely read keys
 

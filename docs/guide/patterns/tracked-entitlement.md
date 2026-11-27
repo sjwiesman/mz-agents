@@ -77,7 +77,14 @@ Each customer is one case for as long as the row is in `loyalty.customers`. The 
 - **A move between gold and platinum maintains the same business key with other args.** The action declares `update=change`, so the engine calls `change` with the new args. Without `update=`, it would revoke the old perk and grant the new one.
 - **A customer deleted from the table ends the case.** The grant is undone.
 
-The grant is fire and forget: the body does not await it. A body that wants to report the grant's outcome can `await ctx.maintain(grant, ...)` and catch `EffectFailedError`.
+The grant is fire and forget: the body does not await it. A body that wants to report the grant's outcome reads the handle and returns:
+
+```python
+handle = ctx.maintain(grant, Perk(customer_id=ctx.key, speed=SPEED[c.tier]))
+return "granted" if handle.confirmed else "granting"
+```
+
+Do not await it. A grant that changes the speed replaces the one the case holds under the same business key, and a run that awaits it stays pending. A pending run holds what earlier runs declared, so the grant it replaces is never updated, and the await never returns. Reading `confirmed` lets the run finish, and the body runs again when the grant confirms.
 
 ## When the data changes
 

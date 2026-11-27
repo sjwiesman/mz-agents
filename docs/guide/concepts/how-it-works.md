@@ -16,7 +16,7 @@ For each action, the choice between maintain and commit comes down to one questi
 
 ## The example
 
-A ticket arrives about an order. The workflow classifies the ticket, chooses a remedy, asks a person to approve a large refund, pays the refund through a payment provider, and keeps the refund reversible while a chargeback could still arrive.
+A ticket arrives about an order. The workflow classifies the ticket, chooses a remedy, asks a person to approve a large refund, pays the refund through a payment provider, and keeps the refund reversible while a chargeback could still arrive. Its cases come from a view that keeps every ticket for that window, open or closed: `Workflow("order_exception", cases=tickets_in_window)`.
 
 ```python
 @wf.run
@@ -108,7 +108,7 @@ Each arrow back from the body is a recorded run. Each arrow into the engine from
 
 - **A chargeback appears while the reviewer is deciding.** The run that waits on the reviewer read `open_chargeback = false`. It stops being valid. The case no longer **stands** (see [Ownership](ownership.md)), so its approval request leaves the reviewer's queue at once. The next run ends the case with `reply_only` and never declares a refund.
 - **A chargeback appears after the refund was paid.** The next run returns `ctx.end(reply_only)` and does not maintain the refund. Once that run is accepted, the case ends, and the refund it maintained and the ending run omits is undone: the engine sends the reversal that the `refund` action declared as its `undo=`.
-- **The ticket's row leaves the view before the 120 days are up.** The case ends, and the refund it maintains is undone. A refund that must survive the ticket closing is committed, or kept by a view whose rows stay until the body ends the case. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
+- **The ticket is closed.** Nothing happens: the cases view keeps the ticket for the window. A row that leaves the cases view before the body ends the case ends it, and the refund it maintains is undone. That is why the view keeps the ticket until after the 120 day timer fires. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
 - **The flag flips and flips back within a few seconds.** The refund's action has a **settle window**: an effect must stay declared for that long before the gate sends it. A brief flap never reaches the payment provider. See [Reacting to change](reacting-to-change.md).
 - **The runtime crashes.** Nothing is lost. A run in flight recorded nothing and runs again. A refund whose request may have been sent is sent again with the same idempotency key, or marked `unknown` if that is not safe. See [Effects](effects.md).
 

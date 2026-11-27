@@ -139,6 +139,13 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 
 Until the window closes, the case keeps tracking the data, and a run that omits the refund undoes it. When the timer fires, `ctx.end` commits the refund and ends the case. The engine checks that the ending run's reads are still current, then **accepts** it and **seals** the case: `value` is the case's result, and nothing re-runs it. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
 
+A result states a decision unless the body awaited the effect behind it. `ctx.end("wiped")` after a `ctx.commit(wipe, ...)` that was not awaited says the wipe was decided, and the gate may not have sent it yet. To end with a fact, await the effect first:
+
+```python
+await ctx.commit(wipe, Wipe(env_id=ctx.key))
+return ctx.end("wiped")
+```
+
 `ctx.end` raises `UsageError` inside a step, an iteration, a check or an undo.
 
 A workflow without a cases view lives until its body returns `ctx.end` or it is stopped.

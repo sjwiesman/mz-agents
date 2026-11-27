@@ -94,7 +94,7 @@ S2 and S3 again, with one rule changed: every framework may use its best documen
 | Temporal | Debezium and Kafka, then a consumer that sends signals | `temporal/cdc_bridge.py`, `s2c_chargeback_signal.py`, `s3c_delivery_signal.py` |
 | Restate | Debezium and Kafka, then a Kafka subscription to a Virtual Object | `restate/s2c_chargeback_kafka.py`, `s3c_delivery_kafka.py` |
 | DBOS | a trigger on the source table that calls `dbos.send_message` | `dbos/s2c_chargeback_trigger.py`, `s3c_delivery_trigger.py` |
-| Inngest | the Neon integration, `cancel=` and `wait_for_event` | `inngest/s2c_chargeback.py`, `s3c_delivery.py` |
+| Inngest | the Neon integration (unverified), `cancel=` and `wait_for_event` | `inngest/s2c_chargeback.py`, `s3c_delivery.py` |
 | mz-agents | a Materialize Postgres source | `mz_agents/s2_chargeback.py`, `s3_delivery_wait.py`, unchanged |
 
 ### S9. Fan-out whose membership changes

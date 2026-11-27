@@ -17,9 +17,10 @@ The entries, built for each turn:
   that does not exist.
 - `search`, a `@observable`, bare.
 - `Commit(escalate, bind={"conversation": ..., "turn": ...})`. A hand-off to a
-  person, once per turn, with the model's reason. `Commit` is allowed in an
-  iteration. `Maintain` is not: a sealed iteration is never run again, so its
-  effect could not follow a later decision.
+  person, once per turn, with the model's reason. It is a commit because a
+  hand-off is a fact once sent. A `Maintain` entry is allowed in an iteration
+  too, and what the iteration declares is fixed once it seals: a sealed
+  iteration never runs again. `Maintain` is refused only in a step.
 
 The reply is the model's final text, and the body commits it. The model has no
 entry for sending: it can read, search and escalate, and whatever it ends with

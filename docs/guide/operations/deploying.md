@@ -117,6 +117,8 @@ The first point can reverse confirmed work, so a rollout is previewed first.
 
    It reports, per case, what the new code withdraws, newly declares, asks again, and would undo. Read the count `confirmed effects undone` first. Each is a maintained effect in the world that the rollout would reverse.
 
+   The plan follows each case only as far as recorded answers take it. Where the new code asks an observation or an approval that has no answer yet, such as a model turn whose prompt changed, the dry run stops there, and what the case would declare after that answer is not previewed. The engine keeps the actions equal to the latest decision only within the limits of [what the model does not guarantee](../../../formal/MODEL.md#11-what-the-model-does-not-guarantee).
+
 5. **Apply, optionally to a canary first.**
 
    ```

@@ -241,7 +241,7 @@ clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 - `ask` is any `(request) -> answer`, sync or async. For a test, pass a plain function. `mz_agents.agent.testing.scripted` builds one from a script.
 - A refusal, or an answer cut off at `max_tokens`, is an error answer, and `run_agent` raises `ObservableError`.
 
-**Editing a description, the instructions, an entry list or the output model asks every turn of every live case again when you deploy.** They are all part of the request. Treat a prompt change as a rollout.
+**Editing a description, the instructions, an entry list or the output model asks the model again.** They are all part of the request, so a recorded answer no longer matches. When this reaches a live case depends on its code version. Each case runs the version the workflow's rollout assigns it, and keeps it until a rollout moves it. Serve the new prompt as a new `code_version` beside the old one: `mz-agents rollout plan` invokes it for each live case and counts the turns it would ask again as `observations asked again` (`calls_reasked`), and `rollout apply`, optionally with `--canary` or `--drain`, moves the cases. Replacing the only endpoint of a workflow and restarting the runtime moves every live case at once, with no plan. See [Deploying](../operations/deploying.md).
 
 ## `run_agent`
 

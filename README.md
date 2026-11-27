@@ -2,9 +2,9 @@
 
 Materialized agents on Materialize.
 
-A materialized agent is an ordinary async Python function that reads live, consistent data from Materialize and declares the actions its decision calls for. When the data it read changes, it decides again, and the runtime brings its actions in line with the new decision: it places them, updates them, and undoes the ones whose reason went away.
+A materialized agent is an ordinary async Python function that reads live, consistent data from Materialize and declares the actions its decision calls for. When the data it read changes, it decides again, and the runtime brings its actions in line with the new decision: it places them, updates them, and undoes the ones whose reason went away. It does so within limits the execution model states, such as a decision that waits holding what earlier decisions placed, and an action whose outcome is unknown waiting for an operator: [what the model does not guarantee](formal/MODEL.md#11-what-the-model-does-not-guarantee) lists them.
 
-It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized agent keeps its actions current as its context changes. The decision can call a model, ask a person, or be a few lines of business logic. `mz_agents.agent` offers your views, tools and actions to a model as its tools. Agents built with LangChain, the OpenAI Agents SDK and MCP tools run on it too.
+It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized agent keeps its actions current as its context changes. The decision can call a model, ask a person, or be a few lines of business logic. `mz_agents.agent` offers your views, tools and actions to a model as its tools. A subset of LangChain, LangGraph and the OpenAI Agents SDK runs in a body too: function tools, handoffs and per-call approvals, with no persistent checkpointer, sessions, hosted tools or streaming. Those frameworks have durable execution and approvals of their own; what mz-agents adds is running the decision again when its data changes and bringing its actions in line. An MCP server's tools become observables, and its side-effecting tools are called from actions you write.
 
 ## Examples
 
@@ -35,7 +35,7 @@ uv sync
 uv run python -m examples.refunds.demo
 ```
 
-The examples' models are deterministic stand-ins, so no credentials are needed.
+The examples' models are deterministic stand-ins, so no credentials are needed. They show the lifecycle of decisions and actions, not how reliable a real model's decisions are.
 
 ## Learn more
 

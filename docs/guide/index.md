@@ -24,7 +24,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     return ctx.end(remedy)                                # the refund is committed
 ```
 
-If a chargeback opens while a person is deciding, the request leaves their queue. If it opens after the refund was paid, the ending run does not maintain the refund, so the refund's undo reverses it. After 120 days the case ends and the refund is permanent. Nothing in the code says "when the chargeback flag changes, do this". [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to decide which of the two an action wants.
+The cases come from a view that keeps every ticket for the 120 days a chargeback may arrive, open or closed, so closing a ticket does not end its case and undo its refund. If a chargeback opens while a person is deciding, the request leaves their queue. If it opens after the refund was paid, the ending run does not maintain the refund, so the refund's undo reverses it. After 120 days the case ends and the refund is permanent. Nothing in the code says "when the chargeback flag changes, do this". [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to decide which of the two an action wants.
 
 The agent keeps its own actions in line with its decision. It does not undo what other systems or people change, and it leaves committed actions alone.
 
