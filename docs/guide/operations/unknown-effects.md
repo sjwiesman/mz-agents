@@ -69,10 +69,10 @@ ORDER BY at;
 
 The ones that need you have no decision: `WHERE state = 'unknown' AND decision IS NULL`.
 
-Effects are shared by content, so more than one case may wait on one effect. To find every case behind an effect, look it up in `declared`:
+Effects are shared by content, so more than one case may wait on one effect. To find every case that declared an effect, look it up in `effect_declarers`:
 
 ```sql
-SELECT workflow, case_id FROM agents.declared WHERE kind = 'effect' AND ref = '4b1e0c2a9f3d...';
+SELECT workflow, case_id FROM agents.effect_declarers WHERE effect_id = '4b1e0c2a9f3d...';
 ```
 
 Then `mz-agents why <workflow> <case>` shows whether the case waits for the decision.
@@ -151,7 +151,7 @@ Check that the case moved:
 mz-agents why order_exception case-9
 ```
 
-The `waits on a decision` line is gone. After `reissue`, the new effect appears in `effect_state`, and in `held` while it waits out its settle window. The decided effect stays in `stuck_effects` with its decision, so the view is also your record of what was decided.
+The line naming `a decision on unknown effect ...` is gone. After `reissue`, the new effect appears in `effect_state`, and in `held` while it waits out its settle window. The decided effect stays in `stuck_effects` with its decision, so the view is also your record of what was decided.
 
 ## Unknown effects in a saga
 

@@ -98,7 +98,11 @@ def effect_id(action: str, key: str, args: Any, issue: int = 0) -> str:
     return identity_hash("effect", {"action": action, "key": key, "args": args, "issue": issue})
 
 
-def commit_effect_id(action: str, key: str, workflow: str, case_id: str) -> str:
+def commit_effect_id(action: str, key: str, workflow: str, case_id: str, issue: int = 0) -> str:
     """The ID of a committed effect a case declares: one per (action, business key) per case, whatever its
-    args. A case that commits the same key again with other args declares the same effect."""
-    return identity_hash("commit", {"action": action, "key": key, "workflow": workflow, "case": case_id})
+    args. A case that commits the same key again with other args declares the same effect. `issue` is bumped
+    for the reissue an operator chose of an `unknown` commit; issue 0 leaves it out of the hash."""
+    doc: dict[str, Any] = {"action": action, "key": key, "workflow": workflow, "case": case_id}
+    if issue:
+        doc["issue"] = issue
+    return identity_hash("commit", doc)

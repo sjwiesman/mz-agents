@@ -107,7 +107,7 @@ FROM budget_usage ORDER BY over DESC, action, budget, part;
 
 **`conflicts`**: business keys with competing versions and no operator choice. Each needs a person.
 
-**`stuck_effects`**: effects `admitted` or `attempting` for more than five minutes, which the sweep picks up. Its columns are `effect_id`, `workflow`, `action`, `key`, `args`, `compensates`, `state`, `owner` and `at`.
+**`stuck_effects`**: effects `admitted` or `attempting` for more than five minutes, which the sweep picks up (they are also in `resumable_effects`, the sweep's own view), and every `unknown` effect, which only an operator's decision moves. Its columns are `effect_id`, `workflow`, `case_id` (a case that declared it), `action`, `key`, `args`, `compensates`, `state`, `owner`, `issue`, `error`, `decision`, `decided_by` and `at`. `WHERE state = 'unknown' AND decision IS NULL` is the operators' queue: see [Unknown effects](unknown-effects.md).
 
 **`committed`**: the effects that are facts, by `effect_id`. An effect is committed once it is sent and a live run declared it with `ctx.commit`, or once a maintained effect's `commit_after=` or `commit_at=` time has passed. The maintained effects of a case that ended with `ctx.end` stay too, and are never orphans.
 

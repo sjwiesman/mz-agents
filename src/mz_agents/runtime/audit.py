@@ -1,10 +1,11 @@
-"""Audit export: the engine's runs, intents, outbox rows and seals, hot and archived, as JSON lines.
+"""Audit export: the engine's runs, intents, outbox rows and seals, hot and archived, and operators'
+decisions on unknown effects, as JSON lines.
 
 Each line is one row:
 
     {"table": "runs", "archived_at": null, "row": {"run_id": "...", "at": 1762876800000, ...}}
 
-`table` is `runs`, `intents`, `outbox` or `seals`, and `row` holds its columns, timestamps in epoch
+`table` is `runs`, `intents`, `outbox`, `seals` or `decisions`, and `row` holds its columns, timestamps in epoch
 milliseconds and jsonb columns as JSON. `archived_at` is when maintenance moved the row to the archive, null
 for a row still in the hot table. A row two maintenance passes both archived, or one left in both tables, is
 written once, with its hot or earliest archived copy.
@@ -32,7 +33,8 @@ from mz_agents.protocol import wire
 from mz_agents.runtime.db import exact_json
 from mz_agents.runtime.deploy import DEFAULT_SCHEMA
 
-TABLES = ("runs", "intents", "outbox", "seals")
+TABLES = ("runs", "intents", "outbox", "seals", "decisions")
+UNARCHIVED = ("decisions",)  # Never archived: an operator's decision is kept as long as the engine.
 
 
 def _columns(conn: psycopg.Connection, schema: str, table: str) -> list[tuple[str, str]]:
@@ -59,7 +61,8 @@ def _rows(conn: psycopg.Connection, schema: str, table: str, since: int) -> Iter
     )
     where = _where(schema, table, since)
     stamps = {name for name, kind in columns if kind == "mz_timestamp"}
-    for source, archived in ((table, False), (f"archive_{table}", True)):
+    sources = [(table, False)] if table in UNARCHIVED else [(table, False), (f"archive_{table}", True)]
+    for source, archived in sources:
         extra = sql.SQL(", t.archived_at::text") if archived else sql.SQL(", NULL::text")
         order = sql.SQL(" ORDER BY t.archived_at") if archived else sql.SQL("")
         query = sql.SQL("SELECT {cols}{extra} FROM {schema}.{source} t WHERE {where}{order}").format(

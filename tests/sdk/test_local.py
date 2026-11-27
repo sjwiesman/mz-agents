@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -292,12 +293,13 @@ def test_a_timer_already_due_fires() -> None:
 
 
 reshipper = Workflow("reshipper")
+ON_UNKNOWN: list[Any] = ["raise"]
 
 
 @reshipper.run
 async def reship_body(ctx: Ctx, t: Ticket) -> str:
     try:
-        await ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=1))
+        await ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=1), on_unknown=ON_UNKNOWN[0])
     except EffectUnknownError:
         return "ask an operator"
     except EffectFailedError:
@@ -306,9 +308,15 @@ async def reship_body(ctx: Ctx, t: Ticket) -> str:
 
 
 def test_an_unknown_answer_leaves_the_effect_unknown() -> None:
-    """An OutcomeUnknownError answer records the effect `unknown`, any other exception `failed`."""
-    run = run_step(reshipper, Ticket(order_id="o-1"), answers={refund: OutcomeUnknownError("timed out")})
-    assert run.output == "ask an operator"
+    """An OutcomeUnknownError answer records the effect `unknown`, any other exception `failed`. By
+    default awaiting an unknown effect waits for an operator's decision."""
+    unknown = {refund: OutcomeUnknownError("timed out")}
+    assert run_step(reshipper, Ticket(order_id="o-1"), answers=unknown).output == "ask an operator"
+    ON_UNKNOWN[0] = "wait"
+    try:
+        assert run_step(reshipper, Ticket(order_id="o-1"), answers=unknown).status == "pending"
+    finally:
+        ON_UNKNOWN[0] = "raise"
     assert run_step(reshipper, Ticket(order_id="o-1"), answers={refund: RuntimeError("declined")}).output == "failed"
 
 

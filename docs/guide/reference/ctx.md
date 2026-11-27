@@ -210,6 +210,7 @@ def maintain(
     commit_after: timedelta | None = None,
     commit_at: datetime | None = None,
     reissue: EffectFailedError | None = None,
+    on_unknown: Literal["wait", "raise"] = "wait",
 ) -> EffectHandle[R]
 ```
 
@@ -225,6 +226,7 @@ When a later run of the case stops declaring it, or the case ends because its ro
 | `commit_after` | Commits the effect this long after it confirmed. Until then it is maintained, and after that it stays whatever the case does |
 | `commit_at` | Commits the effect at this aware datetime, as `commit_after` does |
 | `reissue` | The `EffectFailedError` of a failed effect of this action and args, or the `EffectUndoneError` of one the case undid with `ctx.undo`. Declares the effect under its next issue: a new effect ID, which runs again |
+| `on_unknown` | What awaiting an `unknown` effect does: `"wait"` (the default) waits for an operator's decision and applies it, `"raise"` raises `EffectUnknownError` at once |
 
 The effect's identity is (action, args), leaving out the action's `detail=` fields: two cases declaring equal args under one key share one effect. Declaring the same effect on a later run is a no-op. A failed effect, or one `ctx.undo` undid, never runs again under its ID. To declare it again, pass the error as `reissue=`, which bumps the effect's issue. An effect the engine undid because a run stopped declaring it is declared under its next issue when a run declares it again, so it happens again.
 
@@ -236,13 +238,14 @@ The effect's identity is (action, args), leaving out the action's `detail=` fiel
 | `failed` | raises `EffectFailedError` |
 | `failed`, refused by a budget declared with `on_exceed="fail"` | raises `BudgetExceededError`, an `EffectFailedError` naming the budget |
 | `compensated` by `ctx.undo` | raises `EffectUndoneError`, an `EffectFailedError`, with the original `result` |
-| `unknown` | raises `EffectUnknownError` |
+| `unknown`, with `on_unknown="wait"` | waits for an operator's decision (`Client.decide`): `done` returns the result the operator recorded, `abandon` raises `EffectAbandonedError`, an `EffectFailedError`, and `reissue` declares the effect's next issue in place of this one and gives that issue's outcome |
+| `unknown`, with `on_unknown="raise"` | raises `EffectUnknownError` |
 | `superseded`: another version of its business key holds the key | raises `EffectSupersededError` |
 | not final by `timeout` | raises `EffectTimeoutError` |
 
 A handle left unawaited is fire and forget.
 
-**Raises** `UsageError` at once if the action has no `undo=`, inside a step (a step decides once: use `commit`), with both `commit_after` and `commit_at`, with a naive `commit_at`, if the args lack a `key=` field or do not serialize to an object, if `reissue` is the error of another effect, or if this run commits the same key with other args.
+**Raises** `UsageError` at once if the action has no `undo=`, inside a step (a step decides once: use `commit`), with both `commit_after` and `commit_at`, with a naive `commit_at`, if the args lack a `key=` field or do not serialize to an object, if `reissue` is the error of another effect, an `EffectUnknownError` or an `EffectAbandonedError` (only an operator's decision reissues an effect that may have written), or if this run commits the same key with other args.
 
 ```python
 await ctx.maintain(grant_access, Grant(user_id=u.id, plan=u.plan))
@@ -264,6 +267,7 @@ def commit(
     args: A | Mapping[str, Any],
     *,
     timeout: timedelta | None = None,
+    on_unknown: Literal["wait", "raise"] = "wait",
 ) -> EffectHandle[R]
 ```
 
@@ -274,6 +278,7 @@ Declares an effect of `action` on `args` that happens once for this case and is 
 | `action` | An action registered on the endpoint |
 | `args` | The action's args type, or a mapping validated into it |
 | `timeout` | A deadline for the await, fixed when the body first awaits. The effect itself keeps going |
+| `on_unknown` | As for [`ctx.maintain`](#ctxmaintain). The reissue of an `unknown` commit an operator chose is its next issue, a new effect ID |
 
 The effect is once per case for each (action, business key). Its effect ID is scoped to the case and does not depend on the args. A later run that commits the same key with other args after it was sent changes nothing, and the engine records a notice. A new case of the same row (the row left and came back) commits afresh.
 

@@ -160,7 +160,7 @@ FROM budget_claims q
 WHERE mz_now() >= q.ready_at
   AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = q.effect_id)
   AND NOT EXISTS (SELECT FROM gate_blocks g WHERE g.effect_id = q.effect_id)
-  AND NOT EXISTS (SELECT FROM claims k WHERE k.action = q.action AND k.key = q.key)
+  AND NOT EXISTS (SELECT FROM claimed_against k WHERE k.effect_id = q.effect_id)
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = q.effect_id AND s.state <> 'released')
   AND NOT EXISTS (SELECT FROM budget_alone a WHERE a.effect_id = q.effect_id);
 
@@ -232,18 +232,19 @@ GROUP BY c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates;
 CREATE INDEX refusable_effect_id ON refusable (effect_id);
 
 -- What the runtime may try to admit: admissible, past the gate never before
--- (or only released), and its key unclaimed. An ended case's effect frees its
--- key but is never admitted again.
+-- (or only released), and its key unclaimed, or claimed only by an `unknown`
+-- effect that yields it to this reissue. An ended case's effect frees its key
+-- but is never admitted again.
 -- A row whose `refuse` names a budget is one to refuse instead.
 CREATE VIEW eligible AS
 SELECT a.effect_id, a.action, a.key, a.args, a.workflow, a.compensates, NULL::text AS refuse
 FROM admissible a
-WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = a.action AND k.key = a.key)
+WHERE NOT EXISTS (SELECT FROM claimed_against k WHERE k.effect_id = a.effect_id)
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = a.effect_id AND s.state <> 'released')
 UNION ALL
 SELECT r.effect_id, r.action, r.key, r.args, r.workflow, r.compensates, r.budget
 FROM refusable r
-WHERE NOT EXISTS (SELECT FROM claims k WHERE k.action = r.action AND k.key = r.key);
+WHERE NOT EXISTS (SELECT FROM claimed_against k WHERE k.effect_id = r.effect_id);
 
 CREATE DEFAULT INDEX ON eligible;
 

@@ -76,12 +76,20 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         if key != e.key:
             problems.append(f"effect {e.effect_id}: key {e.key!r} != recomputed {key!r}")
         # The ID leaves out the action's detail fields: they are carried, and are no part of what the effect is.
-        ids = {effect_id(e.action, key, {k: v for k, v in e.args.items() if k not in action.detail}, e.issue)}
+        ident = {k: v for k, v in e.args.items() if k not in action.detail}
+        ids = {effect_id(e.action, key, ident, e.issue)}
         if e.mode == "commit" and e.compensates is None:
             # A commit of an effect the case maintains keeps the maintained effect's ID.
-            ids.add(commit_effect_id(e.action, key, request.workflow, request.case_id))
+            ids.add(commit_effect_id(e.action, key, request.workflow, request.case_id, e.issue))
         if e.effect_id not in ids:
             problems.append(f"effect id {e.effect_id} != recomputed {sorted(ids)}")
+        if e.reissue_of is not None:
+            # The reissue an operator chose of an `unknown` effect: the issue before this one.
+            prior = {effect_id(e.action, key, ident, e.issue - 1)}
+            if e.mode == "commit":
+                prior.add(commit_effect_id(e.action, key, request.workflow, request.case_id, e.issue - 1))
+            if e.issue == 0 or e.reissue_of not in prior:
+                problems.append(f"effect {e.effect_id}: reissue_of {e.reissue_of} is not its issue before")
         spend = {s.budget: s for s in e.spend}
         for b in action.budgets:
             s = spend.pop(b.name, None)

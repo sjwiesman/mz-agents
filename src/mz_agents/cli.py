@@ -6,7 +6,10 @@
     mz-agents export   [--url URL] [--schema agents] --since TIME [--out FILE]
     mz-agents reset    [--url URL] [--schema agents] --yes
     mz-agents stop     [--url URL] [--schema agents] WORKFLOW KEY
+    mz-agents decide   [--url URL] [--schema agents] EFFECT_ID reissue|done|abandon --by NAME
+                       [--result JSON] [--note TEXT]
     mz-agents why      [--url URL] [--schema agents] WORKFLOW CASE
+    mz-agents rollout  plan|apply [--url URL] [--schema agents] WORKFLOW --to VERSION ...
     mz-agents serve    module:ENDPOINT [--host H] [--port P]
     mz-agents run      [--url URL] [--schema agents] --endpoint URL... [--deploy]
     mz-agents dev      module:ENDPOINT [--url URL] [--schema agents] [--port P]
@@ -135,6 +138,23 @@ def cmd_stop(args: argparse.Namespace) -> None:
     with Client(args.url, args.schema) as client:
         client.stop(args.workflow, args.key)
     print(f"stopped {args.workflow}/{args.key}")
+
+
+def cmd_decide(args: argparse.Namespace) -> None:
+    from mz_agents.client import Client
+
+    if not args.url:
+        sys.exit("error: pass --url or set MZ_URL")
+    try:
+        result = None if args.result is None else json.loads(args.result)
+    except ValueError as e:
+        sys.exit(f"error: --result is not JSON: {e}")
+    with Client(args.url, args.schema) as client:
+        try:
+            client.decide(args.effect_id, args.choice, by=args.by, result=result, note=args.note)
+        except ValueError as e:
+            sys.exit(f"error: {e}")
+    print(f"decided {args.effect_id}: {args.choice}")
 
 
 def cmd_why(args: argparse.Namespace) -> None:
@@ -320,6 +340,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("workflow", metavar="WORKFLOW")
     p.add_argument("key", metavar="KEY")
     p.set_defaults(fn=cmd_stop)
+
+    p = sub.add_parser("decide", help="record an operator's decision on an unknown effect")
+    common(p, manifests=False)
+    p.add_argument("effect_id", metavar="EFFECT_ID")
+    p.add_argument("choice", choices=["reissue", "done", "abandon"])
+    p.add_argument("--by", required=True, metavar="NAME", help="who decides")
+    p.add_argument("--result", metavar="JSON", help="with done: what the action would have returned")
+    p.add_argument("--note", metavar="TEXT", help="what the target showed, for the record")
+    p.set_defaults(fn=cmd_decide)
 
     p = sub.add_parser("why", help="say where a case stands and what it, and the steps under it, wait for")
     common(p, manifests=False)

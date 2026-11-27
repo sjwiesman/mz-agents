@@ -14,6 +14,7 @@ from mz_agents.protocol.identity import effect_key
 from tests.sim.test_effects import (
     ACTIONS,
     OUTCOMES,
+    SHIPPED,
     claim,
     first,
     health as health_view,
@@ -27,6 +28,9 @@ from tests.sim.test_effects import (
     reship,
     reships,
     scripted,
+    ship_once,
+    ship_scripted,
+    shipper,
     slow,
     wf,
     window,
@@ -43,11 +47,17 @@ def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
         request.getfixturevalue("mz")
         from mz_agents.testing import Simulation as make
     with make(
-        wf, reships, actions=[*ACTIONS.values(), reship], observables=[lookup], views=[health_view, noise, ledger_view]
+        wf,
+        reships,
+        shipper,
+        actions=[*ACTIONS.values(), reship, ship_once],
+        observables=[lookup],
+        views=[health_view, noise, ledger_view],
     ) as s:
         for a in (idem, once_action, window):
             s.action(a).runs(scripted)
         s.action(reship).runs(lambda args, key: "TRK-1")
+        s.action(ship_once).runs(ship_scripted)
         s.observable(lookup).returns(lambda key: f"answer for {key}")
         yield s
 
@@ -189,3 +199,26 @@ def test_a_pause_of_another_workflow_holds_nothing(sim: Any) -> None:
     sim.settle()
     sim.client.resume(workflow="nobody", action="*")
     assert len(calls(sim, idem, "paused-2")) == 1
+
+
+@pytest.mark.parametrize(
+    "choice, outcomes, output, calls",
+    [
+        ("done", ["unknown"], "TRK-op", 1),
+        ("abandon", ["unknown"], "abandoned by ops", 1),
+        ("reissue", ["unknown", "TRK-2"], "TRK-2", 2),
+    ],
+)
+def test_an_unknown_effect_waits_for_an_operators_decision(
+    sim: Any, choice: str, outcomes: list[str], output: str, calls: int
+) -> None:
+    order = f"dd-{choice}-{type(sim).__name__}"
+    SHIPPED[order] = list(outcomes)
+    case = sim.start(shipper, order, {})
+    sim.settle()
+    (u,) = [u for u in sim.client.unknown_effects() if u.args.get("order_id") == order]
+    assert sim.result(shipper, order) is None
+    sim.client.decide(u.effect_id, choice, by="ops", result="TRK-op" if choice == "done" else None)
+    assert case.result(timedelta(seconds=60)).output == output
+    keys = [k for args, k, _ in sim.action(ship_once).log if args.order_id == order]
+    assert len(keys) == calls and len(set(keys)) == calls

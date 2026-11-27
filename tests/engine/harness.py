@@ -144,7 +144,11 @@ class Engine:
                 val = {"action": e["action"], "key": e["key"], "args": e["args"], "spend": e.get("spend")}
                 if val["spend"] is None:
                     val["spend"] = default_spend(e["action"], e["args"])
-                val |= {k: e[k] for k in ("mode", "commit_at_ms", "commit_after_ms", "compensates") if k in e}
+                val |= {
+                    k: e[k]
+                    for k in ("mode", "commit_at_ms", "commit_after_ms", "compensates", "issue", "reissue_of")
+                    if k in e
+                }
                 rows.append(
                     (
                         "effect",
@@ -389,6 +393,36 @@ def recover(e: Engine, *, concurrency: int = 32) -> list[dict]:
         try:
             await registry.load()
             await Effects(pool, registry, "recovering", concurrency=concurrency).recover()
+        finally:
+            await pool.close()
+            await registry.close()
+
+    asyncio.run(run())
+    return acts
+
+
+def sweep(e: Engine, *stuck: tuple[dict, str]) -> list[dict]:
+    """Runs Effects.sweep, then Effects._recover_one on each (effect, state) of `stuck` as a caller that
+    passes it regardless of its state would, against an endpoint that answers every /act with ok. Returns
+    the /act requests it received."""
+    acts: list[dict] = []
+    served = manifest().model_dump(mode="json", by_alias=True)
+
+    def endpoint(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/manifest":
+            return httpx.Response(200, content=wire.dumps(served))
+        acts.append(json.loads(req.content))
+        return httpx.Response(200, json={"status": "ok"})
+
+    async def run() -> None:
+        registry = Registry([EndpointClient("http://endpoint", transport=httpx.MockTransport(endpoint))])
+        pool = Pool(Database(e.url, e.schema), size=4)
+        try:
+            await registry.load()
+            effects = Effects(pool, registry, "sweeping")
+            await effects.sweep()
+            for eff, state in stuck:
+                await effects._recover_one({**eff, "workflow": WF, "compensates": None}, state, "gone")
         finally:
             await pool.close()
             await registry.close()

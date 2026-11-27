@@ -630,6 +630,13 @@
       "key": "outcome:0123456789abcdef0123456789abcdef"
     },
     {
+      "kind": "decision",
+      "components": [
+        "0123456789abcdef0123456789abcdef"
+      ],
+      "key": "decision:0123456789abcdef0123456789abcdef"
+    },
+    {
       "kind": "events",
       "components": [
         "assistant",

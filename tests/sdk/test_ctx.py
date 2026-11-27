@@ -36,6 +36,7 @@ from mz_agents.protocol.keys import (
     after_key,
     checkpoint_key,
     child_result_key,
+    decision_key,
     events_key,
     events_since_key,
     input_key,
@@ -50,9 +51,11 @@ from mz_agents.sdk import (
     BudgetExceededError,
     Changes,
     Ctx,
+    EffectAbandonedError,
     EffectError,
     EffectFailedError,
     EffectTimeoutError,
+    EffectUnknownError,
     Endpoint,
     Idempotent,
     MzAgentsError,
@@ -447,8 +450,54 @@ def test_awaiting_an_effect_returns_its_result() -> None:
     assert k in invoke(ep, values={base: 0}, outcomes=False).missing
     assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
     assert invoke(ep, values={base: 0, k: outcome("confirmed", {"ref": "r-1"})}).output == {"ref": "r-1"}
-    for state in ("failed", "unknown", "superseded"):
+    for state in ("failed", "superseded"):
         assert invoke(ep, values={base: 0, k: outcome(state, error="boom")}).output == state
+
+
+def test_an_unknown_effect_waits_for_an_operators_decision() -> None:
+    mode: list[Any] = ["wait"]
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        try:
+            return await ctx.commit(done, {"id": "k1", "n": 1}, on_unknown=mode[0])
+        except EffectAbandonedError as e:
+            return f"abandoned by {e.decided_by}"
+        except EffectError as e:
+            return e.state
+
+    ep = build(root)
+    base = row_key("s.things", "k1", "a")
+    args = {"id": "k1", "n": 1}
+    eid = commit_effect_id("act.done", effect_key(["id"], args), "w", "c1")
+    unknown = {base: 0, outcome_key(eid): outcome("unknown", error="boom")}
+    d = decision_key(eid)
+
+    waiting = invoke(ep, values=unknown, absent=[d])
+    assert waiting.status == "pending" and waiting.suspended_on == [d]
+    taken = invoke(ep, values={**unknown, d: {"choice": "done", "result": {"ref": "r-9"}, "decided_by": "ann"}})
+    assert taken.output == {"ref": "r-9"}
+    abandoned = invoke(ep, values={**unknown, d: {"choice": "abandon", "result": None, "decided_by": "ann"}})
+    assert abandoned.output == "abandoned by ann"
+
+    nxt = commit_effect_id("act.done", effect_key(["id"], args), "w", "c1", 1)
+    reissued = invoke(ep, values={**unknown, d: {"choice": "reissue", "decided_by": "ann"}}, absent=[outcome_key(nxt)])
+    assert reissued.status == "pending"
+    assert [(e.effect_id, e.issue, e.reissue_of) for e in reissued.effects] == [(nxt, 1, eid)]
+    again = {**unknown, d: {"choice": "reissue"}, outcome_key(nxt): outcome("confirmed", {"ref": "r-2"})}
+    assert invoke(ep, values=again).output == {"ref": "r-2"}
+
+    mode[0] = "raise"
+    assert invoke(ep, values=unknown).output == "unknown"
+
+
+def test_reissue_refuses_an_effect_that_may_have_written() -> None:
+    errors = [EffectUnknownError("e" * 32, "unknown"), EffectAbandonedError("e" * 32, "unknown")]
+    for error in errors:
+
+        async def root(ctx: Ctx, inp: Any, error: Any = error) -> Any:
+            ctx.maintain(book, {"id": "b", "n": 1}, reissue=error)
+
+        assert "only an operator reissues it" in _error(invoke(_with_book(root))).message
 
 
 def test_an_unawaited_effect_is_fire_and_forget() -> None:

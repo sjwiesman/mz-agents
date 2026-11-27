@@ -82,13 +82,38 @@ WHERE i.kind = 'effect' AND i.val ->> 'compensates' IS NULL
 -- retired rows included) or being updated. Only one effect
 -- can hold a key, and it keeps it until an effect that compensates it
 -- confirms, or its case ends.
-CREATE VIEW claims AS
-SELECT DISTINCT action, key
+-- `claim_holders` names the effect that holds each.
+CREATE VIEW claim_holders AS
+SELECT DISTINCT action, key, effect_id
 FROM effect_state s
 WHERE state NOT IN ('released', 'compensated') AND retired IS NOT TRUE
   AND NOT EXISTS (SELECT FROM ended_effects x WHERE x.effect_id = s.effect_id)
   AND NOT EXISTS (SELECT FROM updates x WHERE x.replaces = s.effect_id)
   AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = s.effect_id);
+
+CREATE VIEW claims AS
+SELECT DISTINCT action, key FROM claim_holders;
+
+-- An `unknown` effect an operator chose to reissue (`decisions`) yields its
+-- key to its reissue, the effect a live run declares with `reissue_of`
+-- naming it under the same action and key, and to nothing else. Each row is
+-- (the reissue, the holder that yields to it).
+CREATE VIEW reissue_yields AS
+SELECT DISTINCT i.ref AS effect_id, h.effect_id AS holder
+FROM live_intents i
+JOIN effect_state h ON h.effect_id = i.val ->> 'reissue_of' AND h.state = 'unknown'
+                   AND h.action = i.val ->> 'action' AND h.key = i.val ->> 'key'
+JOIN decisions d ON d.effect_id = h.effect_id AND d.choice = 'reissue'
+WHERE i.kind = 'effect';
+
+-- The effects whose key a holder claims against them: every effect of a
+-- claimed key, less the reissue its only holders yield to.
+CREATE VIEW claimed_against AS
+SELECT DISTINCT i.ref AS effect_id
+FROM live_intents i
+JOIN claim_holders k ON k.action = i.val ->> 'action' AND k.key = i.val ->> 'key'
+WHERE i.kind = 'effect'
+  AND NOT EXISTS (SELECT FROM reissue_yields y WHERE y.effect_id = i.ref AND y.holder = k.effect_id);
 
 -- Every runtime that reserves or holds each (action, key): its head for an
 -- effect, unless that head is `released`, the effect was compensated, or it
@@ -129,7 +154,7 @@ SELECT DISTINCT i.ref, 'superseded'
 FROM live_intents i
 WHERE i.kind = 'effect'
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = i.ref AND s.state <> 'released')
-  AND EXISTS (SELECT FROM claims c WHERE c.action = i.val ->> 'action' AND c.key = i.val ->> 'key')
+  AND EXISTS (SELECT FROM claimed_against c WHERE c.effect_id = i.ref)
   AND NOT EXISTS (SELECT FROM effect_state h
                   JOIN compensating x ON x.effect_id = h.effect_id
                   WHERE h.action = i.val ->> 'action' AND h.key = i.val ->> 'key'
@@ -264,11 +289,17 @@ UNION ALL SELECT 'sealed:' || ESC(s.workflow) || '/' || ESC(s.case_id) || '/' ||
           FROM seal_state s
           LEFT JOIN voided v ON v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope
           WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
+-- An operator's decision on an `unknown` effect (`Client.decide`): the first
+-- one recorded, as only the first is ever written.
+UNION ALL SELECT 'decision:' || ESC(d.effect_id),
+                 jsonb_build_object('choice', d.choice, 'result', d.result, 'decided_by', d.decided_by,
+                                    'note', d.note), d.at
+          FROM (SELECT DISTINCT ON (effect_id) * FROM decisions ORDER BY effect_id, at, choice) d
 -- What `ctx.undo()` reads for a case. `open`: the effects the case owns that
 -- compensate nothing and have no final state, each with the scopes it was
 -- declared in and its state: `unsent` (no outbox row, or a reservation, which
 -- the gate may still release), `in_flight` (an `attempting` row, which no
--- recheck releases), or `unknown`. A reservation does not change the key: the
+-- recheck releases), or `unknown` with no decision. A reservation does not change the key: the
 -- run that read it would be rolled back by its own effect's admission, which
 -- releases the reservation. `undoable`: the confirmed effects whose action
 -- declares an undo that the case owns and that are not committed, those of
@@ -290,7 +321,9 @@ UNION ALL SELECT 'undoable:' || ESC(y.workflow) || '/' || ESC(y.case_id),
                       JOIN intents i ON i.run_id = d.run_id AND i.kind = 'effect' AND i.ref = d.ref
                       LEFT JOIN effect_state s ON s.effect_id = d.ref
                       WHERE d.kind = 'effect' AND (d.val ->> 'compensates') IS NULL
-                        AND (s.state IS NULL OR s.state IN ('admitted', 'released', 'attempting', 'unknown'))) x
+                        AND (s.state IS NULL OR s.state IN ('admitted', 'released', 'attempting')
+                             OR (s.state = 'unknown'
+                                 AND NOT EXISTS (SELECT FROM decisions k WHERE k.effect_id = d.ref)))) x
                 GROUP BY x.workflow, x.case_id) o
           FULL OUTER JOIN
                (SELECT x.workflow, x.case_id,

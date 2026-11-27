@@ -1,7 +1,8 @@
 """The key grammar: building, escaping and parsing the keys a body can read.
 
 A key is `prefix:` followed by `/`-separated, escaped components. docs/keys.abnf is the normative grammar.
-Components are never empty, and the `result:` and `outcome:` components are 32 lowercase hex digits.
+Components are never empty, and the `result:`, `outcome:` and `decision:` components are 32 lowercase hex
+digits.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ PREFIXES = (
     "after:",
     "race:",
     "outcome:",
+    "decision:",
     "events:",
     "events_since:",
     "version:",
@@ -37,6 +39,7 @@ _ARITY = {
     "after:": 3,
     "race:": 3,
     "outcome:": 1,
+    "decision:": 1,
     "events:": 3,
     "events_since:": 4,
     "version:": 2,
@@ -71,7 +74,7 @@ def unescape(component: str) -> str:
 # and a fingerprint is 32 lowercase hex digits.
 _COMPONENT = re.compile(r"(?:[^%/|]|%25|%2F|%7C)+", re.DOTALL)
 _FINGERPRINT = re.compile(r"[0-9a-f]{32}")
-_FINGERPRINT_PREFIXES = ("result:", "outcome:")
+_FINGERPRINT_PREFIXES = ("result:", "outcome:", "decision:")
 
 
 def row_id_text(value: Any) -> str:
@@ -127,6 +130,11 @@ def child_race_name(workflow: str, case_id: str) -> str:
 
 def outcome_key(effect_id: str) -> str:
     return _build("outcome:", effect_id)
+
+
+def decision_key(effect_id: str) -> str:
+    """An operator's decision on an `unknown` effect: `{"choice", "result", "decided_by", "note"}`."""
+    return _build("decision:", effect_id)
 
 
 def events_key(workflow: str, case_id: str, name: str) -> str:

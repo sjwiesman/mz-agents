@@ -79,6 +79,33 @@ class ApprovalRequest:
 
 
 @dataclass(frozen=True)
+class UnknownEffect:
+    """An effect in state `unknown`, from `Client.unknown_effects`: the engine cannot tell whether it
+    happened, and only an operator's decision (`Client.decide`) moves it.
+
+    `workflow` and `case_id` name a case that declared it (others may own it too). `key` is the business
+    key as JSON text and `args` the arguments. `error` is the last error recorded for it, `at` when it
+    became `unknown`, and `decision` and `decided_by` the recorded choice and who made it, None before a
+    decision."""
+
+    effect_id: str
+    workflow: str
+    case_id: str | None
+    action: str
+    key: str
+    args: Any
+    issue: int
+    error: str | None
+    at: int
+    decision: str | None
+    decided_by: str | None
+
+
+Choice = Literal["done", "reissue", "abandon"]
+CHOICES: tuple[str, ...] = ("done", "reissue", "abandon")
+
+
+@dataclass(frozen=True)
 class RunSummary:
     """A case's newest run: its `version` (1, 2, ...), `status` ("done", "pending" or "failed"), the
     code version it ran, why it ran (`reason`), and `at`, the logical time it was recorded."""
@@ -600,6 +627,73 @@ class Client:
             [None if workflow is None else name_of(workflow), action],
         )
 
+    def unknown_effects(self) -> list[UnknownEffect]:
+        """Every effect in state `unknown`, decided or not, oldest first. The ones that need an operator
+        have `decision` None."""
+        with self.conn.cursor(row_factory=tuple_row) as cur:
+            rows = cur.execute(
+                "SELECT effect_id, workflow, case_id, action, key, args::text, issue, error, at::text, decision, "
+                "decided_by FROM stuck_effects WHERE state = 'unknown' ORDER BY at, effect_id"
+            ).fetchall()
+        return [
+            UnknownEffect(
+                effect_id=r[0],
+                workflow=r[1],
+                case_id=r[2],
+                action=r[3],
+                key=r[4],
+                args=wire.loads(r[5]),
+                issue=int(r[6]),
+                error=r[7],
+                at=int(r[8]),
+                decision=r[9],
+                decided_by=r[10],
+            )
+            for r in rows
+        ]
+
+    def decide(self, effect_id: str, choice: Choice, *, by: str, result: Any = None, note: str | None = None) -> None:
+        """Records an operator's decision on an `unknown` effect: `"done"` (the write is at the target, and
+        `result` is what the action would have returned), `"reissue"` (send it again under its next issue,
+        a new effect ID and idempotency key, which the `unknown` effect yields its business key to) or
+        `"abandon"` (give it up). A body that awaits the effect applies it. The effect stays `unknown`
+        whatever the choice, and is never undone.
+
+        The check and the insert are one statement, so two operators deciding at once cannot both win.
+        Raises ValueError, writing nothing, for another `choice`, a `result` with a choice other than
+        `"done"`, an effect that is not `unknown`, or one that already has a decision."""
+        if choice not in CHOICES:
+            raise ValueError(f"choice is one of {list(CHOICES)}, not {choice!r}")
+        if result is not None and choice != "done":
+            raise ValueError("result= is given only with the choice 'done'")
+        written = self.conn.execute(
+            "INSERT INTO decisions (effect_id, choice, result, decided_by, note, at) "
+            "SELECT %s, %s, %s::jsonb, %s, %s, %s::text::mz_timestamp "
+            "WHERE EXISTS (SELECT FROM effect_state WHERE effect_id = %s AND state = 'unknown') "
+            "AND NOT EXISTS (SELECT FROM decisions WHERE effect_id = %s)",
+            [
+                effect_id,
+                choice,
+                None if result is None else wire.dumps(to_json(result)),
+                by,
+                note,
+                self._now(),
+                effect_id,
+                effect_id,
+            ],
+        ).rowcount
+        if written == 1:
+            return
+        found = self.conn.execute(
+            "SELECT (SELECT state FROM effect_state WHERE effect_id = %s) AS state, "
+            "(SELECT min(choice) FROM decisions WHERE effect_id = %s) AS choice",
+            [effect_id, effect_id],
+        ).fetchone()
+        state, decided = (None, None) if found is None else (found["state"], found["choice"])
+        if decided is not None:
+            raise ValueError(f"effect {effect_id} already has a decision: {decided}")
+        raise ValueError(f"effect {effect_id} is not unknown: {state or 'no such effect'}")
+
     def resolve_conflict(self, action: str, key: str, effect_id: str, *, resolver: str) -> None:
         """Settles a conflict: effects of one action under one business key with
         different args, which the gate holds until a person chooses. `effect_id`
@@ -831,9 +925,14 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             state = states.get(eid)
             why = state if state not in (None, "released") else gate.get((action, ekey), "not yet admitted")
             return f"effect {action} {ekey}: {why}"
+        if key.startswith("decision:"):
+            eid = key.removeprefix("decision:")
+            action, ekey = declared.get(eid, ("?", "?"))
+            return f"a decision on unknown effect {action} {ekey} ({eid}): mz-agents decide {eid} ..."
         if key.startswith("undoable:"):
             waits = [
-                f"{' '.join(declared.get(e['effect_id'], ('?', '?')))} {e['state'].replace('_', ' ')}"
+                f"{' '.join(declared.get(e['effect_id'], ('?', '?')))} "
+                + ("unknown, awaiting a decision on " + e["effect_id"] if e["state"] == "unknown" else "in flight")
                 for e in in_flight.get(key, [])
                 if e["state"] != "unsent"
             ]

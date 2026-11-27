@@ -24,11 +24,14 @@ from typing import Any
 import httpx
 
 from mz_agents.client import (
+    CHOICES,
     ApprovalRequest,
     CaseDescription,
     CaseHandle,
     CaseResult,
+    Choice,
     Response,
+    UnknownEffect,
     check_case_id,
     check_response,
     fingerprint_of,
@@ -314,6 +317,48 @@ class DdirSimulation:
 
     def resolve_conflict(self, action: str, key: str, effect_id: str, *, resolver: str) -> None:
         self._write_with(lambda s: s.record_resolution(action, key, effect_id))
+
+    def unknown_effects(self) -> list[UnknownEffect]:
+        """Every effect in state `unknown`, decided or not, oldest first (as Client.unknown_effects)."""
+        store = self._store
+        out = []
+        for eff, rows in store.outbox.items():
+            last = rows[-1]
+            if last["state"] != "unknown":
+                continue
+            declared = store.declared(eff) or {}
+            decision = store.decisions.get(eff) or {}
+            out.append(
+                UnknownEffect(
+                    effect_id=eff,
+                    workflow=last["workflow"],
+                    case_id=declared.get("case_id"),
+                    action=last["action"],
+                    key=last["key"],
+                    args=last["args"],
+                    issue=int(declared.get("issue") or 0),
+                    error=last.get("error"),
+                    at=int(last["at"]),
+                    decision=decision.get("choice"),
+                    decided_by=decision.get("decided_by"),
+                )
+            )
+        return sorted(out, key=lambda e: (e.at, e.effect_id))
+
+    def decide(self, effect_id: str, choice: Choice, *, by: str, result: Any = None, note: str | None = None) -> None:
+        """Records an operator's decision on an `unknown` effect (as Client.decide)."""
+        if choice not in CHOICES:
+            raise ValueError(f"choice is one of {list(CHOICES)}, not {choice!r}")
+        if result is not None and choice != "done":
+            raise ValueError("result= is given only with the choice 'done'")
+        store = self._store
+        rows = store.outbox.get(effect_id)
+        state = rows[-1]["state"] if rows else None
+        if effect_id in store.decisions:
+            raise ValueError(f"effect {effect_id} already has a decision: {store.decisions[effect_id]['choice']}")
+        if state != "unknown":
+            raise ValueError(f"effect {effect_id} is not unknown: {state or 'no such effect'}")
+        self._write_with(lambda s: s.record_decision(effect_id, choice, to_json(result), by, note))
 
     def effects(self, action: Action) -> list[dict]:
         """Every effect of `action` ever declared, with its status: emitted (wanted, not yet admitted),

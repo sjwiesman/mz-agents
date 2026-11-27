@@ -24,6 +24,7 @@ from mz_agents.protocol import wire
 from mz_agents.protocol.keys import (
     checkpoint_key,
     child_result_key,
+    decision_key,
     events_key,
     events_since_key,
     events_since_source,
@@ -44,6 +45,7 @@ STATUS = {"done": 1, "pending": 2, "failed": 3}
 KIND = {"observe": 1, "person": 2}
 STATE = {"attempting": 2, "confirmed": 3, "failed": 4, "unknown": 5, "compensated": 6}
 STATE_NAME = {code: name for name, code in STATE.items()}
+CHOICE = {"done": 1, "reissue": 2, "abandon": 3}
 AUTO_UNDO = ("undo:",)  # Workflows whose compensations void the seals of the effects they undo.
 
 
@@ -116,6 +118,8 @@ class Store:
         self.voided: set[tuple[str, str, str]] = set()  # Seals an automatic undo voided, as the engine reports them.
         self.undo_actions: dict[str, str] = {}  # action -> its undo action
         self.resolutions: dict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
+        self.decisions: dict[str, dict[str, Any]] = {}  # effect ID -> its decision's `decision:` value.
+        self._reissues: set[str] = set()  # Effects whose `effect_reissues` row is written.
         self._declared: dict[str, dict] = {}  # effect -> its newest declaration, with the declaring case
         self._declarers: dict[str, set[tuple[str, str]]] = {}  # effect -> every case that declared it
         self._timers: dict[tuple[str, str], dict[str, int]] = {}  # case -> deadline by timed read key
@@ -211,6 +215,9 @@ class Store:
                     rows.append(("effect_spend", key, (self._n(sp["part"]), milli), 1))
             if e.get("compensates"):
                 rows.append(("effect_compensates", (self._n(e["effect_id"]),), (self._n(e["compensates"]),), 1))
+            if e.get("reissue_of") and e["effect_id"] not in self._reissues:
+                self._reissues.add(e["effect_id"])
+                rows.append(("effect_reissues", (self._n(e["effect_id"]),), (self._n(e["reissue_of"]),), 1))
             commit_at, commit_after = e.get("commit_at_ms"), e.get("commit_after_ms")
             if e.get("mode") == "commit" or commit_at is not None or commit_after is not None:
                 per = self.engine.epoch_ms
@@ -615,6 +622,17 @@ class Store:
         else:
             self.pauses.discard((workflow, action))
         return [("pauses", (self.names.opt(workflow), self._n(action)), (), 1 if paused else -1)]
+
+    def record_decision(self, effect_id: str, choice: str, result: Any, decided_by: str, note: str | None) -> list[Row]:
+        """An operator's decision on an `unknown` effect: its `decision:` key, and the program's `decisions`
+        row. The caller checked that the effect is `unknown` and undecided."""
+        self._log(
+            "record_decision", effect_id=effect_id, choice=choice, result=result, decided_by=decided_by, note=note
+        )
+        self.decisions[effect_id] = {"choice": choice, "result": result, "decided_by": decided_by, "note": note}
+        rows = self._set_value(decision_key(effect_id), 0, self.decisions[effect_id])
+        rows.append(("decisions", (self._n(effect_id),), (CHOICE[choice],), 1))
+        return rows
 
     def record_resolution(self, action: str, key: str, effect_id: str) -> list[Row]:
         """An operator's choice of the version of (action, key) that may run."""

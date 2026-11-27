@@ -164,7 +164,33 @@ def resolve_conflict(self, action: str, key: str, effect_id: str, *, resolver: s
 
 Settles a conflict: effects of one action under one business key with different args, which the gate holds until a person chooses. `effect_id` becomes the one version of (`action`, `key`) the gate may admit, and `resolver` names who chose. `key` is the effect's key text, as the engine's `conflicts` view shows it. Once a key has a resolution, only resolved versions of it are admitted.
 
-An effect whose outcome is `unknown` is reconciled by an operator. See [Operations](../operations/index.md).
+### Unknown effects
+
+#### `Client.unknown_effects`
+
+```python
+def unknown_effects(self) -> list[UnknownEffect]
+```
+
+Every effect in state `unknown`, decided or not, oldest first, as [`UnknownEffect`](#unknowneffect). The ones that need an operator have `decision` None.
+
+#### `Client.decide`
+
+```python
+def decide(
+    self,
+    effect_id: str,
+    choice: Literal["done", "reissue", "abandon"],
+    *,
+    by: str,
+    result: Any = None,
+    note: str | None = None,
+) -> None
+```
+
+Records an operator's decision on an `unknown` effect, which a body that awaits the effect applies: `"done"` (the write is at the target, and `result` is what the action would have returned), `"reissue"` (send it again under its next issue, a new effect ID and idempotency key, which the `unknown` effect yields its business key to) or `"abandon"` (give it up: the await raises `EffectAbandonedError`). The effect stays `unknown` whatever the choice, and is never undone. `by` names who decided, and `note` is free text for the audit trail.
+
+A decision is written once, only while the effect is `unknown`, and is never changed. The check and the insert are one statement, so two operators deciding at once cannot both win. Raises `ValueError`, writing nothing, for another `choice`, a `result` with a choice other than `"done"`, an effect that is not `unknown`, or one that already has a decision. See [Unknown effects](../operations/unknown-effects.md).
 
 ### Code versions
 
@@ -326,6 +352,26 @@ class ApprovalRequest:
 ```
 
 An open request for a person's decision. `case_id` is where it was asked: the case, followed by `/` and the step or iteration (`scope`) when one asked it. `name` and `queue` are those the body passed. `show` is what to show the reviewer, and `material` the part the answer binds to. `fingerprint` identifies the request: if the body changes the material, the request is replaced by one with another fingerprint, and answers to the old one are ignored.
+
+## `UnknownEffect`
+
+```python
+@dataclass(frozen=True)
+class UnknownEffect:
+    effect_id: str
+    workflow: str
+    case_id: str | None
+    action: str
+    key: str
+    args: Any
+    issue: int
+    error: str | None
+    at: int
+    decision: str | None
+    decided_by: str | None
+```
+
+An effect in state `unknown`, from `Client.unknown_effects`. `workflow` and `case_id` name a case that declared it: other cases may own it too. `key` is the business key as JSON text and `args` the arguments. `error` is the last error recorded for it, and `at` when it became `unknown`, in epoch milliseconds. `decision` and `decided_by` are the recorded choice and who made it, None before a decision.
 
 ## `RolloutPlan`
 

@@ -647,6 +647,19 @@
           "title": "Mode",
           "type": "string"
         },
+        "reissue_of": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reissue Of"
+        },
         "scope": {
           "anyOf": [
             {

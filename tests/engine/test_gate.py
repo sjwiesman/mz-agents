@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from mz_agents.client import Client
 from mz_agents.protocol.keys import undoable_key
 from tests.engine.conftest import hexid
@@ -23,6 +25,7 @@ from tests.engine.harness import (
     refund,
     refunded_key,
     set_payment,
+    sweep,
     ticket,
 )
 
@@ -212,3 +215,87 @@ def test_undoable_reports_an_attempting_effect_in_flight(engine: Engine, ns: str
     engine.wait_for(lambda: engine.current(key)["open"][0]["state"] == "in_flight")
     outbox(engine, eff, "unknown")
     engine.wait_for(lambda: engine.current(key)["open"][0]["state"] == "unknown")
+
+
+def test_sweeps_never_resend_an_unknown_effect(engine: Engine, ns: str) -> None:
+    """An `unknown` effect of an Idempotent action with attempts and window left: repeated sweeps, and a
+    recovery passed it directly, send nothing and write nothing, before a decision and after each one."""
+    effects = []
+    for name in ("done", "reissue", "abandon"):
+        case, order, eff = refund_case(engine, ns, name)
+        decide(engine, case, order, eff)
+        outbox(engine, eff, "attempting", at="now() - INTERVAL '10 minutes'")
+        outbox(engine, eff, "unknown")
+        effects.append((name, eff))
+    ids = [eff["effect_id"] for _, eff in effects]
+    engine.wait_for(
+        lambda: (
+            {
+                r[0]
+                for r in engine.query(
+                    "SELECT effect_id FROM stuck_effects WHERE state = 'unknown' AND effect_id = ANY(%s::text[])", [ids]
+                )
+            }
+            == set(ids)
+        )
+    )
+    before = {eid: outbox_states(engine, eid) for eid in ids}
+    with Client(engine.url, engine.schema) as client:
+        decisions: list[tuple[Any, Any]] = [(None, None), *effects]
+        for choice, eff in decisions:
+            if choice is not None:
+                client.decide(eff["effect_id"], choice, by="ops")
+            for _ in range(2):
+                assert sweep(engine, *((e, "attempting") for _, e in effects)) == []
+            assert {eid: outbox_states(engine, eid) for eid in ids} == before
+    assert not engine.query("SELECT 1 FROM resumable_effects WHERE effect_id = ANY(%s::text[])", [ids])
+
+
+def test_an_unknown_effect_yields_its_key_to_its_reissue_alone(engine: Engine, ns: str) -> None:
+    """After an operator chose `reissue`, the `unknown` holder yields its key to the effect declared as its
+    reissue. A plain version of the key, declared without `reissue_of`, still finds the key held."""
+    holders = []
+    for name in ("r", "p"):
+        case, order, held = refund_case(engine, ns, name)
+        decide(engine, case, order, held)
+        outbox(engine, held, "attempting")
+        outbox(engine, held, "unknown")
+        holders.append((case, order, held))
+    (case, order, held), (pcase, porder, pheld) = holders
+    reissue: dict[str, Any] = {**refund(order, hexid(ns, "reissue")), "issue": 1, "reissue_of": held["effect_id"]}
+    plain = refund(porder, hexid(ns, "plain"), amount=1)
+    decide(engine, case, order, reissue, version=2)
+    decide(engine, pcase, porder, plain, version=2)
+    engine.wait_for(lambda: admissible(engine, reissue["effect_id"], plain["effect_id"], view="admissible"))
+    assert admissible(engine, reissue["effect_id"], plain["effect_id"]) == set()  # No decision yet.
+
+    with Client(engine.url, engine.schema) as client:
+        client.decide(held["effect_id"], "reissue", by="ops", note="nothing at the provider")
+        client.decide(pheld["effect_id"], "reissue", by="ops")
+        with pytest.raises(ValueError, match="already has a decision"):
+            client.decide(held["effect_id"], "abandon", by="ops")
+    engine.wait_for(lambda: admissible(engine, reissue["effect_id"]))
+    assert admissible(engine, reissue["effect_id"], plain["effect_id"]) == {reissue["effect_id"]}
+    assert engine.query("SELECT 1 FROM effect_status WHERE effect_id = %s", [reissue["effect_id"]]) == []
+    assert len(admit(engine, eligible_row(engine, reissue["effect_id"]))) == 1
+    assert outbox_states(engine, reissue["effect_id"]) == ["admitted", "attempting", "confirmed"]
+    assert outbox_states(engine, held["effect_id"])[-1] == "unknown"
+    assert admissible(engine, plain["effect_id"]) == set()
+
+
+def test_decide_refuses_what_it_cannot_record(engine: Engine, ns: str) -> None:
+    case, order, eff = refund_case(engine, ns)
+    decide(engine, case, order, eff)
+    with Client(engine.url, engine.schema) as client:
+        with pytest.raises(ValueError, match="not unknown"):
+            client.decide(eff["effect_id"], "done", by="ops")
+        with pytest.raises(ValueError, match="choice"):
+            client.decide(eff["effect_id"], "retry", by="ops")  # ty: ignore[invalid-argument-type]
+        with pytest.raises(ValueError, match="only with the choice 'done'"):
+            client.decide(eff["effect_id"], "abandon", by="ops", result={"x": 1})
+        outbox(engine, eff, "attempting")
+        outbox(engine, eff, "unknown", at="now() + INTERVAL '1 millisecond'")
+        engine.wait_for(lambda: any(u.effect_id == eff["effect_id"] for u in client.unknown_effects()))
+        client.decide(eff["effect_id"], "done", by="ops", result={"refund_id": "re_1"})
+        (found,) = [u for u in client.unknown_effects() if u.effect_id == eff["effect_id"]]
+        assert (found.decision, found.decided_by, found.case_id) == ("done", "ops", case)

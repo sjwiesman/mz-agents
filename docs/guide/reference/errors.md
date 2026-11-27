@@ -13,6 +13,7 @@ Exception
     ├── EffectError
     │   ├── EffectFailedError
     │   │   ├── EffectUndoneError
+    │   │   ├── EffectAbandonedError
     │   │   └── BudgetExceededError
     │   ├── EffectUnknownError
     │   ├── EffectSupersededError
@@ -105,13 +106,22 @@ The effect was confirmed, then the case undid it with `ctx.undo`. `state` is `"c
 
 An effect the engine undid because a run stopped declaring it raises nothing: a run that declares it again declares its next issue, so it happens again, and the await follows that issue.
 
+### `EffectAbandonedError`
+
+```python
+class EffectAbandonedError(EffectFailedError):
+    decided_by: str | None
+```
+
+An operator decided to give up an `unknown` effect (`Client.decide(effect_id, "abandon", ...)`), and the body awaited it with `on_unknown="wait"`. `state` is `"unknown"`: the effect may still have written, keeps its business key and is never undone. `decided_by` names the operator. An `except EffectFailedError` that handles a refusal handles it too. It cannot be passed as `reissue=`. See [Unknown effects](../operations/unknown-effects.md).
+
 ### `EffectUnknownError`
 
 ```python
 class EffectUnknownError(EffectError)
 ```
 
-The effect's outcome cannot be known, so an operator must reconcile it. `state` is `"unknown"`. The effect may have written, and it keeps its business key.
+The effect's outcome cannot be known, and the body awaited it with `on_unknown="raise"`. `state` is `"unknown"`. The effect may have written, keeps its business key, and still awaits an operator's decision. It cannot be passed as `reissue=`.
 
 ### `EffectSupersededError`
 

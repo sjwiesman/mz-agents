@@ -164,6 +164,18 @@ _UPDATE_ACTION_SQL = "SELECT update FROM update_actions WHERE action = %s"
 _ENDED_SQL = "SELECT effect_id FROM ended_now WHERE action = %s AND key = %s"
 _COMMITS_SQL = "SELECT 1 FROM valid_intents WHERE kind = 'effect' AND ref = %s AND val ->> 'mode' = 'commit' LIMIT 1"
 _TARGET_KEY_SQL = "SELECT action, key FROM effect_state WHERE effect_id = %s"
+_YIELDS_SQL = "SELECT holder FROM reissue_yields WHERE effect_id = %s"
+
+
+_STATE_SQL = "SELECT state FROM effect_state WHERE effect_id = %s"
+FINAL_STATES = ("confirmed", "failed", "unknown", "compensated")
+
+
+async def _is_final(conn: psycopg.AsyncConnection, effect_id: str) -> bool:
+    """Whether the effect's state is final, so no attempt of it may start again."""
+    cur = await conn.execute(_STATE_SQL, [effect_id])
+    row = await cur.fetchone()
+    return row is not None and row[0] in FINAL_STATES
 
 
 def _effect(row: tuple) -> dict:
@@ -317,7 +329,8 @@ class Effects:
 
     async def _recheck(self, conn: psycopg.AsyncConnection, eff: dict) -> Admission:
         """Whether `eff` is admissible, the (state, owner) of everything other than this runtime's reservation
-        of it that reserves or holds its key, the effect it updates, the ended effects of its key, and whether
+        of it, and other than an `unknown` effect that yields its key to it as its reissue, that reserves or
+        holds its key, the effect it updates, the ended effects of its key, and whether
         a valid run commits it. Read in one transaction strictly after the reservation, so at one timestamp
         that sees every invalidation and reservation committed before it."""
         async with conn.transaction():
@@ -331,8 +344,14 @@ class Effects:
             ended = sorted(e for (e,) in await cur.fetchall() if e != eff["effect_id"])
             cur = await conn.execute(_COMMITS_SQL, [eff["effect_id"]])
             commits = await cur.fetchone() is not None
+            cur = await conn.execute(_YIELDS_SQL, [eff["effect_id"]])
+            yielding = {h for (h,) in await cur.fetchall()}
         mine = (eff["effect_id"], self.owner)
-        others = {(state, owner) for effect_id, owner, state in holders if (effect_id, owner) != mine}
+        others = {
+            (state, owner)
+            for effect_id, owner, state in holders
+            if (effect_id, owner) != mine and effect_id not in yielding
+        }
         return Admission(admissible, others, None if update is None else tuple(update), ended, commits)
 
     async def execute(self, eff: dict, *, first: int | None = None) -> None:
@@ -360,6 +379,8 @@ class Effects:
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
         async with self.pool.connection() as conn:
+            if await _is_final(conn, eff["effect_id"]):
+                return  # Nothing moves a final effect but an operator's decision, and that declares another.
             cur = await conn.execute(_ATTEMPTS_SQL, [eff["effect_id"]])
             rows = sorted((int(at), replaces) for at, replaces in await cur.fetchall())
             update = None
@@ -449,11 +470,12 @@ class Effects:
         )
 
     async def sweep(self) -> None:
-        """Adopts the effects in `stuck_effects` that no task of this runtime is working on, as `recover`
+        """Adopts the effects in `resumable_effects` that no task of this runtime is working on, as `recover`
         does. Call it periodically: it finishes an effect whose task failed after reserving or attempting,
-        and one whose runtime stopped, without waiting for a restart."""
+        and one whose runtime stopped, without waiting for a restart. It never adopts an `unknown` effect:
+        only an operator's decision moves one."""
         await self._adopt(
-            "SELECT effect_id, action, key, args::text, workflow, compensates, state, owner FROM stuck_effects"
+            "SELECT effect_id, action, key, args::text, workflow, compensates, state, owner FROM resumable_effects"
         )
 
     async def _adopt(self, query: LiteralString) -> None:
@@ -469,7 +491,7 @@ class Effects:
                     await self._recover_one(eff, state, owner)
                 except Exception:  # one effect must not stop the others
                     log.exception(
-                        "could not recover effect %s %s; stuck_effects will show it", eff["action"], eff["key"]
+                        "could not recover effect %s %s; resumable_effects will show it", eff["action"], eff["key"]
                     )
                 finally:
                     self._live.discard(eff["effect_id"])
@@ -486,8 +508,12 @@ class Effects:
     async def _recover_one(self, eff: dict, state: str, owner: str | None) -> None:
         """An `admitted` reservation is released in its owner's name and the effect reserved and rechecked
         afresh. An `attempting` effect may have run: an idempotent one is resumed with the same idempotency
-        key, within its window, and any other goes to `unknown` for an operator."""
+        key, within its window, and any other goes to `unknown` for an operator. An effect whose state is
+        final (`confirmed`, `failed`, `unknown`, `compensated`) is left as it is, whoever passes it."""
         action, key = eff["action"], eff["key"]
+        async with self.pool.connection() as conn:
+            if await _is_final(conn, eff["effect_id"]):
+                return
         if state == "admitted":
             async with self.pool.connection() as conn:
                 await _outbox(conn, eff, "released", owner)

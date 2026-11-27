@@ -139,7 +139,8 @@ The views are organized in layers. Each layer reads only the layers before it. Y
 | `case_results` **ops** | How each case ended: `done` with the value of `ctx.end`, or `failed` with the error of its latest run. |
 | `orphans` **ops** | Maintained effects past the gate that no live case declares, awaiting their undo. |
 | `notices` **ops** | Commits a live run declares again with other args than the ones sent. |
-| `stuck_effects` **ops** | Effects `admitted` or `attempting` for more than five minutes. |
+| `stuck_effects` **ops** | Effects `admitted` or `attempting` for more than five minutes, and every `unknown` effect with its decision. |
+| `resumable_effects` | Effects `admitted` or `attempting` for more than five minutes: the sweep's work. Never an `unknown` effect. |
 | `stuck_compensations` **ops** | Undos that ended `failed` or `unknown`. |
 | `open_calls`, `approvals` **ops** | Observations and approvals a live run waits for. |
 | `stale_runs`, `retired_runs` | Runs maintenance may delete, and runs of ended cases whose reads it may delete. |

@@ -13,7 +13,7 @@
 --
 -- Codes: run status 1 done, 2 pending, 3 failed. Request kind 1 observe, 2 person.
 -- Declaration kind 1 effect, 2 child. Outbox state 2 attempting, 3 confirmed, 4 failed, 5 unknown,
--- 6 compensated. @FALSE@ is the JSON value false, a hold check's verdict that clears its effect.
+-- 6 compensated. An operator's decision on an unknown effect 1 done, 2 reissue, 3 abandon. @FALSE@ is the JSON value false, a hold check's verdict that clears its effect.
 -- @STAR@ is the action `*` of a pause on every action. @CASE@ is the scope of a case seal, @SUPERSEDED@ the value of a superseded effect's
 -- `outcome:` key, and @TIMED_OUT@ the value of a race lost to its deadline.
 
@@ -83,6 +83,10 @@ let hold_actions = input "hold_actions" : ((int), (int));
 -- action -> (its update action), for each action that declares an update.
 let update_actions = input "update_actions" : ((int), (int));
 let effect_compensates = input "effect_compensates" : ((int), (int));
+-- Each effect a run declares as the reissue of an `unknown` effect -> (the effect it reissues).
+let effect_reissues = input "effect_reissues" : ((int), (int));
+-- Operators' decisions on `unknown` effects: effect -> (choice).
+let decisions = input "decisions" : ((int), (int));
 -- The commitments granted before a restart, from the runtime's log. The program keeps every commitment it
 -- grants after that itself.
 let commitments_restored = input "commitments_restored" : ((int), ());
@@ -377,8 +381,21 @@ let being_updated = ((updates | map((_, (old, upd)) -> ((old), ()))) + replaced_
 -- claims: the keys effects hold until compensated, except ended effects and those being updated.
 let holding = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) ne);
 let holding_free = holding | join((ended_effects + being_updated) | distinct, (e, v, ()) -> (e, v));
-let claims = (holding - holding_free)
-           | map((_, (action, key, state, ok, ov, at, comp, auto)) -> ((action, key), ())) | distinct;
+let claim_holders = (holding - holding_free)
+                  | map(((e), (action, key, state, ok, ov, at, comp, auto)) -> ((action, key), (e))) | distinct;
+let claims = claim_holders | map((k, _) -> (k, ())) | distinct;
+-- reissue_yields: (reissue, holder) for an `unknown` effect an operator chose to reissue, which yields its
+-- key to the effect declared as its reissue, and to nothing else.
+let unknown_effects = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 5) eq) | map((e, _) -> (e, ()));
+let reissue_decided = decisions | filter((_, (choice)) -> (choice, 2) eq) | map((e, _) -> (e, ())) | distinct;
+let reissue_yields = effect_reissues | map(((eff), (h)) -> ((h), (eff)))
+                   | join(unknown_effects, ((h), (eff), ()) -> ((h), (eff)))
+                   | join(reissue_decided, ((h), (eff), ()) -> ((eff, h), ())) | distinct;
+-- claimed_against: the effects of a claimed key, less a reissue whose key only its yielding holder claims.
+let declared_keys = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((action, key), (eff))) | distinct;
+let against_pairs = declared_keys | join(claim_holders, (k, (eff), (h)) -> ((eff, h), ()));
+let claimed_against = (against_pairs - (against_pairs | join(reissue_yields, (p, v, ()) -> (p, v))))
+                    | map(((eff, h), _) -> ((eff), ())) | distinct;
 
 
 -- current: every key's recorded value. A value of a key a run can race on has `since`, the epoch it
@@ -403,8 +420,7 @@ let in_flight = effect_state | filter((_, (_, _, state, _, _, _, comp, _)) -> ((
 let compensating = ((live_compensators - dead_compensators) | map((_, (t)) -> ((t), ()))) + in_flight | distinct;
 let compensating_keys = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 6) ne)
                       | join(compensating, (e, (action, key, state, ok, ov, at, comp, auto), ()) -> ((action, key), ())) | distinct;
-let superseded = unstated_live | map((_, (action, key, ok)) -> ((action, key), (ok)))
-               | join(claims, (k, (ok), ()) -> (k, (ok)));
+let superseded = unstated_live | join(claimed_against, ((eff), (action, key, ok), ()) -> ((action, key), (ok)));
 let superseded_free = superseded - (superseded | join(compensating_keys, (k, v, ()) -> (k, v)))
                     | map((_, (ok)) -> ((ok), (0, @SUPERSEDED@)));
 let failed_latest = latest | filter((_, (r, st, fin, at)) -> (st, 3) eq)
@@ -624,7 +640,11 @@ let admissible = by_key - (by_key | join(conflicted, (k, v, ()) -> (k, v)));
 var refusing : ((int), (int, int, int));
 let held_keys = (claims + (granted | map((_, (a, key, old, upd)) -> ((a, key), ())))
                  + (refusing | map((_, (a, key, b)) -> ((a, key), ())))) | distinct;
-let eligible_all = admissible - (admissible | join(held_keys, (k, v, ()) -> (k, v)));
+let in_flight_keys = ((granted | map((_, (a, key, old, upd)) -> ((a, key), ())))
+                      + (refusing | map((_, (a, key, b)) -> ((a, key), ())))) | distinct;
+let admissible_against = admissible | map((k, (eff)) -> ((eff), (k)))
+                       | join(claimed_against, ((eff), (k), ()) -> (k, (eff)));
+let eligible_all = (admissible - (admissible | join(in_flight_keys, (k, v, ()) -> (k, v)))) - admissible_against;
 -- An undo is not eligible while an admitted update replaces its target, nor in the epoch its target is
 -- due a commitment, so a commitment and an undo are never both granted.
 let undo_blocked = (replaced_now + commit_due) | distinct;
@@ -661,13 +681,16 @@ let confirmed_plain = (confirmed_all - (confirmed_all | join(committed, (e, v, (
 output "undoable" = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((eff), (wf, case))) | distinct
                   | join(confirmed_plain, ((eff), (wf, case), (at)) -> ((wf, case, eff), (at)));
 -- undo_open: what `ctx.undo()` waits for, before the runtime drops the effects that compensate another: the
--- effects a case owns with no outbox row (state 0), `attempting` (2) or `unknown` (5), as
+-- effects a case owns with no outbox row (state 0), `attempting` (2) or `unknown` (5) with no decision, as
 -- (workflow, case, effect) -> (state).
 let owned_effs = owned | filter(((_, _, kind, _), _) -> (kind, 1) eq) | map(((wf, case, _, eff), _) -> ((eff), (wf, case))) | distinct;
 let eff_states = effect_state | map(((e), (action, key, state, ok, ov, at, comp, auto)) -> ((e), (state)));
 let owned_unsent = owned_effs - (owned_effs | join(eff_states, (e, v, _) -> (e, v)));
-let owned_open = owned_effs | join(eff_states, ((eff), (wf, case), (state)) -> ((eff), (wf, case, state)))
-               | filter((_, (_, _, state)) -> ((state, 2) eq, (state, 5) eq) or);
+let owned_flight = owned_effs | join(eff_states, ((eff), (wf, case), (state)) -> ((eff), (wf, case, state)))
+                 | filter((_, (_, _, state)) -> ((state, 2) eq, (state, 5) eq) or);
+let decided_unknown = owned_flight | filter((_, (_, _, state)) -> (state, 5) eq)
+                    | join(decisions | map((e, _) -> (e, ())) | distinct, (e, v, ()) -> (e, v));
+let owned_open = owned_flight - decided_unknown;
 output "undo_open" = (owned_unsent | map(((eff), (wf, case)) -> ((wf, case, eff), (0))))
                    + (owned_open | map(((eff), (wf, case, state)) -> ((wf, case, eff), (state))));
 

@@ -38,9 +38,10 @@ SELECT effect_id, workflow, action, key, compensates, state, error, at
 FROM effect_state
 WHERE compensates IS NOT NULL AND state IN ('failed', 'unknown');
 
--- Effects whose latest outbox row has been admitted or attempting for five
--- minutes, with what the runtime's sweep needs to adopt them.
-CREATE VIEW stuck_effects AS
+-- The runtime sweep's work: effects whose latest outbox row has been
+-- admitted or attempting for five minutes, with what the sweep needs to adopt
+-- them. An `unknown` effect is never here: only an operator's decision moves it.
+CREATE VIEW resumable_effects AS
 SELECT effect_id, workflow, action, key, args, compensates, state, owner, at
 FROM effect_state
 WHERE state IN ('admitted', 'attempting')
@@ -48,7 +49,24 @@ WHERE state IN ('admitted', 'attempting')
 
 -- Indexed so the sweep, which reads it every minute, reads an index instead of
 -- building a dataflow.
-CREATE INDEX stuck_effects_effect_id ON stuck_effects (effect_id);
+CREATE INDEX resumable_effects_effect_id ON resumable_effects (effect_id);
+
+-- The operators' view of effects that need a look: those the sweep resumes,
+-- and every `unknown` effect, decided or not, with the decision and who made
+-- it. `case_id` is a case that declared the effect (others may own it too),
+-- `issue` its issue, and `error` the last error recorded for it.
+CREATE VIEW stuck_effects AS
+SELECT s.effect_id, s.workflow, x.case_id, s.action, s.key, s.args, s.compensates, s.state, s.owner,
+       coalesce(x.issue, 0) AS issue, s.error, d.choice AS decision, d.decided_by, s.at
+FROM effect_state s
+LEFT JOIN (SELECT DISTINCT ON (i.ref) i.ref, r.case_id, (i.val ->> 'issue')::int AS issue
+           FROM intents i JOIN runs r USING (run_id)
+           WHERE i.kind = 'effect'
+           ORDER BY i.ref, r.case_id) x ON x.ref = s.effect_id
+LEFT JOIN (SELECT DISTINCT ON (effect_id) * FROM decisions ORDER BY effect_id, at, choice) d
+       ON d.effect_id = s.effect_id
+WHERE s.state = 'unknown'
+   OR (s.state IN ('admitted', 'attempting') AND mz_now() >= s.at::timestamptz + INTERVAL '5 minutes');
 
 -- Observable requests a live run awaits that have no result, or whose
 -- result has expired. `awaited_results` is the `result:` keys live runs await:

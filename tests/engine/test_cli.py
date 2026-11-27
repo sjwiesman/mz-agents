@@ -1,4 +1,4 @@
-"""`mz-agents deploy`, `maintain`, `stop`, `rollout` and `dev` against a scratch database."""
+"""`mz-agents deploy`, `maintain`, `stop`, `decide`, `rollout` and `dev` against a scratch database."""
 
 from __future__ import annotations
 
@@ -82,6 +82,44 @@ def test_stop_writes_a_stop(tmp_path: Path) -> None:
             ]
             assert conn.execute("SELECT case_id FROM agents.cases").fetchall() == []
             assert conn.execute("SELECT * FROM agents.due").fetchall() == []
+    finally:
+        with psycopg.connect(MZ_URL, autocommit=True) as admin:
+            admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
+
+
+def test_decide_records_a_decision(tmp_path: Path, capsys) -> None:
+    wf = Workflow("w")
+
+    @wf.run
+    def go(ctx: Ctx, inp: dict) -> str:
+        return "ok"
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(Endpoint([wf], code_version="v").manifest().model_dump(mode="json", by_alias=True)))
+    db = f"cli_{uuid.uuid4().hex[:10]}"
+    with psycopg.connect(MZ_URL, autocommit=True) as admin:
+        admin.execute(trusted(f"CREATE DATABASE {db}"))
+    url = _url_for(MZ_URL, db)
+    eid = "a" * 32
+    try:
+        main(["deploy", "--url", url, str(manifest)])
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute(
+                "INSERT INTO agents.outbox (workflow, effect_id, action, key, args, state, at) "
+                "VALUES ('w', %s, 'pay', '[\"o-1\"]', '{}', 'unknown', now())",
+                [eid],
+            )
+            main(["decide", "--url", url, eid, "done", "--by", "ana", "--result", '{"ref": "re_1"}', "--note", "x"])
+            assert f"decided {eid}: done" in capsys.readouterr().out
+            assert conn.execute("SELECT choice, result, decided_by, note FROM agents.decisions").fetchall() == [
+                ("done", {"ref": "re_1"}, "ana", "x")
+            ]
+            with pytest.raises(SystemExit, match="already has a decision"):
+                main(["decide", "--url", url, eid, "abandon", "--by", "ana"])
+            with pytest.raises(SystemExit, match="only with the choice 'done'"):
+                main(["decide", "--url", url, "b" * 32, "reissue", "--by", "ana", "--result", "1"])
+            with pytest.raises(SystemExit, match="not JSON"):
+                main(["decide", "--url", url, eid, "done", "--by", "ana", "--result", "{"])
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
             admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))

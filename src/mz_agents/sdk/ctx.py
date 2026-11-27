@@ -67,7 +67,9 @@ from mz_agents.sdk._pending import (
 from mz_agents.sdk._round import ABSENT, Round
 from mz_agents.sdk._standing import Standing, StandingEffect
 from mz_agents.sdk.errors import (
+    EffectAbandonedError,
     EffectFailedError,
+    EffectUnknownError,
     ObservableError,
     Suspend,
     UsageError,
@@ -665,6 +667,7 @@ class Ctx:
         commit_after: timedelta | None = None,
         commit_at: datetime | None = None,
         reissue: EffectFailedError | None = None,
+        on_unknown: Literal["wait", "raise"] = "wait",
     ) -> EffectHandle[R]:
         """Declares that the effect of `action` on `args` should hold for as long
         as this case declares it, and returns its handle. Nothing runs here: the
@@ -687,11 +690,18 @@ class Ctx:
         maintained, and after that it stays whatever the case does.
 
         Await the handle for what the action body returned, validated into its
-        return annotation. Awaiting raises EffectFailedError, EffectUnknownError
-        or EffectSupersededError if the effect ends in that state instead,
+        return annotation. Awaiting raises EffectFailedError or
+        EffectSupersededError if the effect ends in that state instead,
         EffectUndoneError (an EffectFailedError) if the case undid it with
         `ctx.undo`, and, with `timeout`, EffectTimeoutError if the deadline
         passes first. A handle left unawaited is fire and forget.
+
+        Awaiting an `unknown` effect waits for an operator's decision
+        (`Client.decide`) with `on_unknown="wait"`, the default: `done` returns
+        the result the operator recorded, `abandon` raises EffectAbandonedError
+        (an EffectFailedError), and `reissue` declares the effect's next issue in
+        place of this one and gives that issue's outcome. With
+        `on_unknown="raise"` it raises EffectUnknownError at once.
 
         The effect's identity is (action, args): two cases declaring equal args
         under one key share one effect. A failed effect, or one `ctx.undo`
@@ -702,8 +712,10 @@ class Ctx:
         decides once: use `commit`), with both `commit_after` and `commit_at`,
         with a naive `commit_at`, if the args lack a `key=` field or do not
         serialize to an object, or if `reissue` is the error of another
-        effect."""
+        effect, an EffectUnknownError or an EffectAbandonedError: only an
+        operator's decision reissues an effect that may have written."""
         self._no_check("declare an effect")
+        _check_on_unknown(action, on_unknown)
         if action.undo is None:
             raise UsageError(f"ctx.maintain({action.name}): the action declares no undo=; use ctx.commit")
         if self._round.scope is not None and self._round.scope.split("/")[0].startswith("step:"):
@@ -733,7 +745,9 @@ class Ctx:
         if prior is not None and prior.mode == "commit":
             effect = prior  # This run already commits it.
         self._round.effects[eid] = effect if prior is None else self._round.tagged(effect, self._round.scope)
-        return EffectHandle(self, eid, action.name, issue, action.result_type, timeout, what="ctx.maintain")
+        return EffectHandle(
+            self, eid, action.name, issue, action.result_type, timeout, what="ctx.maintain", on_unknown=on_unknown
+        )
 
     def commit(
         self,
@@ -741,6 +755,7 @@ class Ctx:
         args: A | Mapping[str, Any],
         *,
         timeout: timedelta | None = None,
+        on_unknown: Literal["wait", "raise"] = "wait",
     ) -> EffectHandle[R]:
         """Declares an effect of `action` on `args` that happens once for this
         case and is never taken back, and returns its handle. Until it is sent
@@ -760,11 +775,12 @@ class Ctx:
         an earlier one), `commit` turns that effect into a committed one
         without sending anything again.
 
-        Await the handle as for `maintain`. Raises UsageError if this run
+        Await the handle as for `maintain`, `on_unknown` included. Raises UsageError if this run
         maintains the same key with other args, or commits it twice with
         different args, or if the args lack a `key=` field or do not serialize
         to an object."""
         self._no_check("declare an effect")
+        _check_on_unknown(action, on_unknown)
         args_obj, args_json = self._effect_args(action, args)
         key = effect_key(action.key, args_json)
         spend = self._budget_spend(action, args_obj, args_json)
@@ -796,7 +812,9 @@ class Ctx:
             scope=self._round.scope,
             mode="commit",
         )
-        return EffectHandle(self, eid, action.name, issue, action.result_type, timeout, what="ctx.commit")
+        return EffectHandle(
+            self, eid, action.name, issue, action.result_type, timeout, what="ctx.commit", on_unknown=on_unknown
+        )
 
     def standing(self) -> Standing:
         """What this case last decided: the output of its newest done run, and the effects that run
@@ -918,6 +936,39 @@ class Ctx:
             raise UsageError("ctx.end runs only in a workflow body, not in a step, an iteration, a check or an undo")
         return End(value)
 
+    def _reissue_unknown(self, handle: EffectHandle[R]) -> EffectHandle[R]:
+        """Declares, in place of the `unknown` effect `handle` names, its next issue with `reissue_of` naming
+        it: the effect an operator chose to send again. The `unknown` effect yields its key to it. Returns
+        the new effect's handle, awaited."""
+        prior = self._round.effects.pop(handle.effect_id, None)
+        if prior is None:
+            raise UsageError(f"effect {handle.effect_id} was not declared in this run")
+        issue = prior.issue + 1
+        action = self._actions.get(prior.action)
+        if prior.mode == "commit" and prior.effect_id == commit_effect_id(
+            prior.action, prior.key, self.workflow.name, self.case_id, prior.issue
+        ):
+            eid = commit_effect_id(prior.action, prior.key, self.workflow.name, self.case_id, issue)
+        else:
+            assert isinstance(prior.args, dict)  # Declared through _effect_args.
+            ident = prior.args if action is None else action.identity(prior.args)
+            eid = effect_id(prior.action, prior.key, ident, issue)
+        self._round.effects[eid] = prior.model_copy(
+            update={"effect_id": eid, "issue": issue, "reissue_of": prior.effect_id}
+        )
+        h: EffectHandle[R] = EffectHandle(
+            self,
+            eid,
+            prior.action,
+            issue,
+            handle.result_type,
+            handle.timeout,
+            what=handle._what,
+            on_unknown=handle.on_unknown,
+        )
+        h._awaited = True
+        return h
+
     def _declare(self, action: Action[A, R], args: A | Mapping[str, Any], *, compensates: str) -> EffectHandle[R]:
         """Declares the effect that undoes the effect `compensates`. When it
         confirms, that effect becomes `compensated` and frees its key."""
@@ -989,6 +1040,11 @@ class Ctx:
         automatic undo redoes what was undone."""
         issue = 0
         ident = action.identity(args_json)  # The ID leaves the action's detail= fields out.
+        if isinstance(reissue, (EffectUnknownError, EffectAbandonedError)):
+            raise UsageError(
+                f"{action.name}: reissue= takes a failed or undone effect, not an {type(reissue).__name__}: the "
+                f"effect may have written, so only an operator reissues it (Client.decide)"
+            )
         if reissue is not None:
             if reissue.effect_id != effect_id(action.name, key, ident, reissue.issue):
                 raise UsageError(
@@ -1027,3 +1083,8 @@ class Ctx:
                 raise UsageError(f"{action.name}: budget {name} per field {e} is not in the args") from None
             spend.append(Spend(budget=name, part=part, value=value))
         return spend
+
+
+def _check_on_unknown(action: Action[Any, Any], on_unknown: str) -> None:
+    if on_unknown not in ("wait", "raise"):
+        raise UsageError(f"{action.name}: on_unknown= is 'wait' or 'raise', not {on_unknown!r}")

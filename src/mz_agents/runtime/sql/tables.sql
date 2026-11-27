@@ -163,6 +163,19 @@ CREATE TABLE IF NOT EXISTS conflict_resolutions (
     at        mz_timestamp
 );
 
+-- Operators' decisions on `unknown` effects, written once by `Client.decide`
+-- while the effect is `unknown`. `choice` is `done` (the write is at the
+-- target, with the `result` the action would have returned), `reissue` (send
+-- it again under its next issue, which the key is yielded to) or `abandon`.
+CREATE TABLE IF NOT EXISTS decisions (
+    effect_id  text,
+    choice     text,           -- done | reissue | abandon
+    result     jsonb,
+    decided_by text,
+    note       text,
+    at         mz_timestamp
+);
+
 CREATE TABLE IF NOT EXISTS approval_responses (
     fingerprint text,
     outcome     text,           -- approved | rejected | edited

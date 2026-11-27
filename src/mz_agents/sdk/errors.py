@@ -5,7 +5,7 @@ Every exception workflow code can see derives from `MzAgentsError`:
 - `UsageError`: the SDK was used wrongly (an undeclared column, a set in a value).
 - `ObservableError`: an observation's recorded answer is an error.
 - `EffectError` and its subclasses: awaiting an effect did not end in
-  `confirmed`.
+  `confirmed`, or an operator abandoned it.
 - `ChildFailedError`, `ChildInputMismatchError`, `ChildTimeoutError`: `await
   ctx.child(...)` did not return the child's output, or `await ctx.step(...,
   timeout=)` waited past its deadline.
@@ -86,8 +86,21 @@ class BudgetExceededError(EffectFailedError):
         self.budget = budget
 
 
+class EffectAbandonedError(EffectFailedError):
+    """An operator decided to give up an `unknown` effect (`Client.decide(..., "abandon")`). It may
+    still have written: it stays `unknown`, keeps its business key and is never undone.
+    `decided_by` names the operator. It cannot be passed as `reissue=`."""
+
+    def __init__(
+        self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0, decided_by: str | None = None
+    ) -> None:
+        super().__init__(effect_id, state, message, issue=issue)
+        self.decided_by = decided_by
+
+
 class EffectUnknownError(EffectError):
-    """The effect's outcome cannot be known, so an operator must reconcile it."""
+    """The effect's outcome cannot be known, so an operator must decide it. Raised by awaiting an
+    `unknown` effect declared with `on_unknown="raise"`. It cannot be passed as `reissue=`."""
 
 
 class EffectSupersededError(EffectError):
@@ -165,8 +178,9 @@ class NoDecision(MzAgentsError):
 
 
 class RetryableError(MzAgentsError):
-    """Raised by an observable or action body for a transient failure. The runtime retries
-    up to the Retry policy's `max_attempts`, an action with the same idempotency
+    """Raised by an observable or action body for a transient failure. From an action body it
+    promises that this request wrote nothing, as a type listed in `@action(retryable=)` does. The
+    runtime retries up to the Retry policy's `max_attempts`, an action with the same idempotency
     key."""
 
 
@@ -179,9 +193,11 @@ class PermanentError(MzAgentsError):
 
 class OutcomeUnknownError(MzAgentsError):
     """Raised by an action body when the request may or may not have taken effect,
-    for example on a timeout. An Idempotent action is retried with the same key
-    within its `ttl`. Otherwise the effect becomes `unknown` and goes to an
-    operator. An observable body raising it is retried like RetryableError."""
+    for example on a timeout. Any exception an action body does not classify, and
+    whose type `@action(permanent=, retryable=)` does not list, is answered the
+    same way. An Idempotent action is retried with the same key within its `ttl`.
+    Otherwise the effect becomes `unknown` and goes to an operator. An observable
+    body raising it is retried like RetryableError."""
 
 
 class Interrupt(BaseException):

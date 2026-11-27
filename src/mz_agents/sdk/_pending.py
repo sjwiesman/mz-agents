@@ -20,6 +20,7 @@ from mz_agents.protocol.keys import (
     child_race_name,
     child_result_key,
     confirm_race_name,
+    decision_key,
     events_key,
     loop_of,
     outcome_key,
@@ -43,6 +44,7 @@ from mz_agents.sdk.errors import (
     ChildFailedError,
     ChildInputMismatchError,
     ChildTimeoutError,
+    EffectAbandonedError,
     EffectFailedError,
     EffectSupersededError,
     EffectTimeoutError,
@@ -238,10 +240,12 @@ class EffectHandle(Pending[R]):
         timeout: timedelta | None,
         *,
         what: str = "ctx.maintain",
+        on_unknown: Literal["wait", "raise"] = "wait",
     ) -> None:
         super().__init__(ctx, what)
         self.effect_id, self.action, self.issue = effect_id, action, issue
         self.result_type, self.timeout = result_type, timeout
+        self.on_unknown = on_unknown
         self._type = result_type
 
     @property
@@ -289,12 +293,33 @@ class EffectHandle(Pending[R]):
                 issue=self.issue,
                 result=from_json(self.result_type, val.get("result")),
             )
+        if state == "unknown" and self.on_unknown == "wait":
+            return self._decided()
         cls = {"unknown": EffectUnknownError, "superseded": EffectSupersededError}.get(state, EffectFailedError)
         error = val.get("error")
         message = None if error is None else f"effect {eid} is {state}: {error}"
         if state == "failed" and isinstance(error, str) and error.startswith(BUDGET_EXCEEDED):
             raise BudgetExceededError(eid, state, message, issue=self.issue, budget=error[len(BUDGET_EXCEEDED) :])
         raise cls(eid, state, message, issue=self.issue)
+
+    def _decided(self) -> R:
+        """What awaiting an `unknown` effect gives once an operator decided it: `done` returns the recorded
+        result, `abandon` raises EffectAbandonedError, and `reissue` declares the effect's next issue in
+        place of this one and gives that effect's outcome. Ends the round pending until there is a
+        decision."""
+        rnd, eid = self._round, self.effect_id
+        key = decision_key(eid)
+        d = rnd.get(key)
+        if d is ABSENT:
+            raise Suspend([key])
+        choice = d.get("choice")
+        if choice == "done":
+            return from_json(self.result_type, d.get("result"))
+        if choice == "reissue":
+            return self._ctx._reissue_unknown(self)._resolve()
+        note = d.get("note")
+        message = f"effect {eid} was abandoned by {d.get('decided_by')}" + (f": {note}" if note else "")
+        raise EffectAbandonedError(eid, "unknown", message, issue=self.issue, decided_by=d.get("decided_by"))
 
 
 class _Sleep(Pending[None]):

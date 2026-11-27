@@ -182,7 +182,7 @@ Runs one pass of maintenance: deletes stale runs and old answers, and archives e
 mz-agents export [--url URL] [--schema agents] --since TIME [--out FILE]
 ```
 
-Writes the runs, intents, outbox rows and deadline rows stamped at or after `TIME`, from the hot tables and the archive tables, as JSON lines `{"table", "archived_at", "row"}`. `archived_at` is null for a row that has not been archived. `TIME` is epoch milliseconds or an ISO 8601 time, UTC when it names no zone. Writes to standard output unless `--out` is given, and prints the row count to standard error.
+Writes the runs, intents, outbox rows, deadline rows and operators' decisions on unknown effects stamped at or after `TIME`, from the hot tables and the archive tables, as JSON lines `{"table", "archived_at", "row"}`. `archived_at` is null for a row that has not been archived. `TIME` is epoch milliseconds or an ISO 8601 time, UTC when it names no zone. Writes to standard output unless `--out` is given, and prints the row count to standard error.
 
 ```
 $ mz-agents export --since 2026-11-01 --out audit.jsonl

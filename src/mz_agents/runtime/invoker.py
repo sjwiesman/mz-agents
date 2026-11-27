@@ -383,6 +383,7 @@ class Invoker:
                     "issue": e.issue,
                     "spend": [sp.model_dump(exclude_none=True) for sp in e.spend],
                     "compensates": e.compensates,
+                    "reissue_of": e.reissue_of,
                     "mode": e.mode,
                     "commit_after_ms": e.commit_after_ms,
                     "commit_at_ms": e.commit_at_ms,

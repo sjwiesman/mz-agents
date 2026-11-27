@@ -216,6 +216,7 @@ class Invoker:
                     "ready_at": prev_ready.get(e.effect_id, req.read_at + settle),
                     "spend": [sp.model_dump() for sp in e.spend],
                     "compensates": e.compensates,
+                    "reissue_of": e.reissue_of,
                     "scope": e.scope,
                     "workflow": req.workflow,
                     "mode": e.mode,

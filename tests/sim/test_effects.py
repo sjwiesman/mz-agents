@@ -21,6 +21,7 @@ from mz_agents.sdk import (
     Action,
     Budget,
     Ctx,
+    EffectAbandonedError,
     EffectError,
     Idempotent,
     OutcomeUnknownError,
@@ -124,6 +125,33 @@ def reship(args: Reship, idempotency_key: str) -> str:
 reships = Workflow("reships")
 
 
+@action("t.ship_once", key=("order_id",))
+def ship_once(args: Reship, idempotency_key: str) -> str:
+    raise NotImplementedError
+
+
+SHIPPED: dict[str, list[str]] = {}  # order -> the outcome of each call: a tracking number, or "unknown".
+
+
+def ship_scripted(args: Reship, idempotency_key: str) -> str:
+    plan = SHIPPED[args.order_id]
+    outcome = plan.pop(0) if len(plan) > 1 else plan[0]
+    if outcome == "unknown":
+        raise OutcomeUnknownError("the carrier timed out")
+    return outcome
+
+
+shipper = Workflow("shipper")
+
+
+@shipper.run
+async def ship_body(ctx: Ctx, inp: dict) -> str:
+    try:
+        return ctx.end(await ctx.commit(ship_once, Reship(order_id=ctx.key)))
+    except EffectAbandonedError as e:
+        return ctx.end(f"abandoned by {e.decided_by}")
+
+
 @reships.run
 async def resend(ctx: Ctx, inp: dict) -> str:
     return await ctx.commit(reship, Reship(order_id=ctx.key))
@@ -174,7 +202,8 @@ async def go(ctx: Ctx, job: Job) -> object:
         SEEN.append(row.balance)
     key = SHARED.get(job.mode, ctx.key)
     try:
-        await ctx.commit(ACTIONS[job.mode], Args(id=key, amount=job.amount))
+        # Raise on unknown: these cases test how outcomes are classified, not operators' decisions.
+        await ctx.commit(ACTIONS[job.mode], Args(id=key, amount=job.amount), on_unknown="raise")
     except EffectError as e:
         return e.state
     return "confirmed"
@@ -201,13 +230,19 @@ def scripted(args: Args, idempotency_key: str) -> None:
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(
-        wf, reships, actions=[*ACTIONS.values(), reship], observables=[lookup], views=[health, noise, ledger]
+        wf,
+        reships,
+        shipper,
+        actions=[*ACTIONS.values(), reship, ship_once],
+        observables=[lookup],
+        views=[health, noise, ledger],
     ) as sim:
         for a in (idem, once, window):
             sim.action(a).runs(scripted)
         for a in (lost, lostonce):
             sim.action(a).lost_response()
         sim.action(reship).runs(lambda args, key: "TRK-1")
+        sim.action(ship_once).runs(ship_scripted)
         sim.observable(lookup).returns(lambda key: f"answer for {key}")
         yield sim
 
@@ -513,3 +548,57 @@ def test_two_runtimes_admit_once(mz: str) -> None:
         ids = [a.id for a in sim.action(twin_act).calls()]
         assert sorted(ids) == [f"t{i}" for i in range(8)]
         assert all((r := sim.result(twin, f"t{i}")) is not None and r.output == "ok" for i in range(8))
+
+
+def shipped(sim: Simulation, order: str) -> list[str]:
+    """The idempotency keys of every call of `t.ship_once` for `order`."""
+    return [k for args, k, _ in sim.action(ship_once).log if args.order_id == order]
+
+
+def unknown_of(sim: Simulation, order: str) -> str:
+    """The `unknown` effect of `order`, once there is one."""
+    deadline = time.monotonic() + 30
+    while True:
+        found = [u for u in sim.client.unknown_effects() if u.args.get("order_id") == order and u.decision is None]
+        if found:
+            return found[0].effect_id
+        assert time.monotonic() < deadline, f"no unknown effect for {order}"
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    "order, choice, result, outcomes, output, calls",
+    [
+        ("d-done", "done", "TRK-op", ["unknown"], "TRK-op", 1),
+        ("d-abandon", "abandon", None, ["unknown"], "abandoned by ops", 1),
+        ("d-reissue", "reissue", None, ["unknown", "TRK-2"], "TRK-2", 2),
+    ],
+)
+def test_an_unknown_effect_waits_for_an_operators_decision(
+    sim: Simulation, order: str, choice: str, result: str | None, outcomes: list[str], output: str, calls: int
+) -> None:
+    """Awaiting an `unknown` effect waits for a decision: `done` returns the recorded result, `abandon`
+    raises EffectAbandonedError, and `reissue` sends the next issue under a new idempotency key."""
+    SHIPPED[order] = list(outcomes)
+    case = sim.start(shipper, order, {})
+    eid = unknown_of(sim, order)
+    sim.settle()
+    desc = case.describe()
+    assert desc.status == "waiting" and any("decision" in n for n in desc.notes.values()), desc.notes
+    assert sim.result(shipper, order) is None
+    sim.client.decide(eid, choice, by="ops", result=result, note="checked the carrier")  # ty: ignore[invalid-argument-type]
+    assert case.result(timedelta(seconds=60)).output == output
+    keys = shipped(sim, order)
+    assert len(keys) == calls and len(set(keys)) == calls
+    (decided,) = [u for u in sim.client.unknown_effects() if u.effect_id == eid]
+    assert (decided.decision, decided.decided_by) == (choice, "ops")
+    with pytest.raises(ValueError, match="already has a decision"):
+        sim.client.decide(eid, "abandon", by="ops")
+
+
+def test_decide_refuses_an_effect_that_is_not_unknown(sim: Simulation) -> None:
+    SHIPPED["d-ok"] = ["TRK-ok"]
+    assert sim.start(shipper, "d-ok", {}).result(timedelta(seconds=60)).output == "TRK-ok"
+    eid = sim._query("SELECT effect_id FROM effect_state WHERE args ->> 'order_id' = 'd-ok'")[0][0]
+    with pytest.raises(ValueError, match="not unknown: confirmed"):
+        sim.client.decide(eid, "done", by="ops")

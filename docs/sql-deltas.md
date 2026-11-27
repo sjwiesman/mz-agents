@@ -654,3 +654,26 @@ ever ran or every row of the user relations.
   the API installed and no tracer provider configured, measured 0.501 and
   0.523 s against 0.501 and 0.500 s a hop, so the hop is unchanged within the
   emulator's noise.
+
+### D23. `ctx.undo()` waits, and operators decide unknown effects (done)
+
+- **`undoable:`.** The arm of `current` now holds `{"open", "undoable"}`.
+  `open` lists the effects a case owns that compensate nothing and have no
+  final state, with their scopes and `unsent`, `in_flight` or undecided
+  `unknown`. An `admitted` or `released` row reads as `unsent`, so the key
+  does not change at a reservation and roll back the run that read it (DD29).
+- **`decisions`.** A new insert-only table of operators' choices on
+  `unknown` effects, written by `Client.decide` with one `INSERT ... SELECT`
+  that checks the effect is `unknown` and undecided. `current` serves it as
+  `decision:<effect_id>`.
+- **Key yield.** `claims` is now the distinct keys of `claim_holders`, which
+  names the effect holding each. `reissue_yields` pairs an `unknown` holder
+  an operator chose to reissue with the effect a live run declares with
+  `reissue_of` naming it. `claimed_against` is every declared effect whose
+  key a holder that does not yield to it claims. `eligible`, `refusable`,
+  `budget_contenders` and the `superseded` arm of `effect_status` read it in
+  place of `claims`, and the admission recheck drops yielding holders from
+  `key_holders` (DD13, H9).
+- **Sweep.** `resumable_effects` is the former `stuck_effects`, and the
+  sweep reads it. `stuck_effects` is the operators' view: it adds every
+  `unknown` effect with its case, issue, error and decision.
