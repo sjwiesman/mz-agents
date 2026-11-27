@@ -67,7 +67,7 @@ class Toolbox:
                 raise UsageError(f"two entries are named {entry.name!r}: pass name= to one of them")
             self.entries[entry.name] = entry
         self._requests: dict[tuple[str, str], Request] = {}
-        self._asked: dict[tuple[str, str], int] = {}
+        self._refused: dict[str, int] = {}  # Approval name -> how often a person turned it down this invocation.
 
     def specs(self) -> list[dict[str, Any]]:
         """The tool specs, `{"name", "description", "input_schema"}` each, in entry order, with each
@@ -171,8 +171,3 @@ class Toolbox:
         replaced = self._requests.pop(ident, None) is not None
         self._requests[ident] = request
         return replaced
-
-    def _ask(self, name: str, key: str) -> int:
-        n = self._asked.get((name, key), 0) + 1
-        self._asked[(name, key)] = n
-        return n

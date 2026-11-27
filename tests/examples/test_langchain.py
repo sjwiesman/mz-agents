@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -13,7 +14,6 @@ from examples.langchain_invoices import app
 from mz_agents.testing_local import run_step
 
 INVOICE = app.Invoice(vendor_id="V-1", po_id="PO-2", qty=10, amount_cents=12500, clerk=None)
-EMAIL = "email_vendor:call-2-0"  # The approval of the model's third turn's first call.
 
 
 def rows(received: int) -> dict:
@@ -40,13 +40,26 @@ def run(received: int, answers: dict) -> Any:
     return run_step(app.wf, INVOICE, rows=rows(received), answers=answers, case_id="INV-2")
 
 
+def email_request(answers: dict) -> str:
+    """The name of the approval the email asks, from a run that waits for it."""
+    (request,) = run(6, answers).requests
+    assert request.name.startswith("email_vendor:")
+    return request.name
+
+
+def resampled(answer: Any) -> Any:
+    """The same model turns with other call IDs, as a model sampled again would give them."""
+
+    def turn(*args: Any) -> Any:
+        return json.loads(json.dumps(answer(*args)).replace('"call-', '"resampled-'))
+
+    return turn
+
+
 def test_replay_asks_only_from_the_changed_turn() -> None:
     app.PROMPTS.clear()
-    answers = {
-        app.LLM: recording(app.LLM, {}),
-        app.vendor_directory: recording(app.vendor_directory, {}),
-        EMAIL: "approved",
-    }
+    answers: dict = {app.LLM: recording(app.LLM, {}), app.vendor_directory: recording(app.vendor_directory, {})}
+    answers[email_request(answers)] = "approved"
 
     first = run(6, answers)
     assert first.status == "done" and first.output["decision"] == "hold"
@@ -65,11 +78,21 @@ def test_email_waits_for_a_person() -> None:
     answers = {app.LLM: recording(app.LLM, {}), app.vendor_directory: recording(app.vendor_directory, {})}
     waiting = run(6, answers)
     assert waiting.status == "pending"
-    assert [r.name for r in waiting.requests] == [EMAIL]
+    assert [r.name for r in waiting.requests] == [email_request(answers)]
     assert [e.action for e in waiting.effects] == ["payments.hold"]  # Held while the email waits.
 
-    rejected = run(6, {**answers, EMAIL: "rejected"})
+    rejected = run(6, {**answers, email_request(answers): "rejected"})
     assert rejected.output["decision"] == "hold" and [e.action for e in rejected.effects] == ["payments.hold"]
+
+
+def test_a_resampled_call_with_equal_args_reuses_the_answer() -> None:
+    """An approval is named by what it asks, not by the framework's call ID."""
+    answers: dict = {app.LLM: recording(app.LLM, {}), app.vendor_directory: recording(app.vendor_directory, {})}
+    name = email_request(answers)
+    again = {**answers, app.LLM: resampled(recording(app.LLM, {}))}
+    assert email_request(again) == name
+    done = run(6, {**again, name: "approved"})
+    assert done.status == "done" and [e.action for e in done.effects] == ["payments.hold", "vendor.email"]
 
 
 def test_run_agent_supplies_a_fresh_checkpointer() -> None:

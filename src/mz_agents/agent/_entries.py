@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import inspect
 import json
 import re
@@ -51,6 +52,14 @@ class Approval:
     queue: str = "default"
     timeout: timedelta | None = None
     when: Callable[[Any], bool] | None = None
+
+
+def approval_name(tool: str, material: Any, label: str | None = None) -> str:
+    """The name of the approval a tool call asks: the tool, the business key's `label` when there is
+    one, and a digest of the material the answer binds to. Equal material is one request, asked once
+    however often the model makes the call. Other material is another request."""
+    digest = hashlib.sha256(json.dumps(to_json(material), sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return f"{tool}:{digest}" if label is None else f"{tool}:{label}:{digest}"
 
 
 def model_name(declared: str) -> str:
@@ -372,6 +381,10 @@ class _Effect(Entry):
                 raise UsageError(f"{type(self).__name__}({self.action.name}): a bound value is invalid: {e}") from e
             raise ModelError(_errors(e)) from e
 
+    def _key(self, args: Any) -> str:
+        dumped = to_json(args)
+        return json.dumps([dumped[k] for k in self.action.key], sort_keys=True, default=str)
+
     async def run(self, kit: Toolbox, ctx: Ctx, arguments: Any) -> Any:
         try:
             chosen = self._model.model_validate(arguments)
@@ -380,13 +393,11 @@ class _Effect(Entry):
         args = self._full({f: getattr(chosen, f) for f in self.chosen})
         if self.check is not None and (refusal := self.check(ctx, args)):
             raise ModelError(refusal)
-        dumped = to_json(args)
-        key = json.dumps([dumped[k] for k in self.action.key], sort_keys=True, default=str)
         used: Any = None
         ask = self.approval
         if ask is not None and (ask.when is None or ask.when(args)):
-            args, used = await self._approved(kit, ctx, ask, args, dumped, key)
-        replaced = kit._record(Request(self, args, key))
+            args, used = await self._approved(kit, ctx, ask, args)
+        replaced = kit._record(Request(self, args, self._key(args)))
         # What the model is told never depends on whether the effect has happened: a result that
         # changed when it did would ask the model again for every turn after this one.
         told = {"status": "queued", "note": self.told}
@@ -396,18 +407,33 @@ class _Effect(Entry):
             told["edited_by_reviewer"] = used
         return told
 
-    async def _approved(
-        self, kit: Toolbox, ctx: Ctx, ask: Approval, args: Any, dumped: dict[str, Any], key: str
-    ) -> tuple[Any, Any]:
-        """Asks a person. Returns the args to use, and what a reviewer's edit changed them to."""
-        # The ordinal tells a revised call after a rejection from the call that was rejected: one
-        # run may not ask one name with different material. It is the same on every replay.
-        n = kit._ask(self.name, key)
+    def _show(self, args: Any) -> dict[str, Any]:
+        """What a reviewer is shown: the args the effect is identified by under `args`, its `detail=`
+        fields under `detail`, and which fields the model chose. The answer binds to the tool and
+        `args`, so a reworded detail field reuses an answer already given."""
+        dumped = to_json(args)
+        show: dict[str, Any] = {"tool": self.name, "args": self.action.identity(dumped)}
+        detail = {f: dumped[f] for f in self.action.detail if f in dumped}
+        if detail:
+            show["detail"] = detail
+        show["chosen_by_model"] = sorted(self.chosen)
+        return show
+
+    async def _approved(self, kit: Toolbox, ctx: Ctx, ask: Approval, args: Any) -> tuple[Any, Any]:
+        """Asks a person. Returns the args to use, and what a reviewer's edit changed them to. An edit
+        is validated as the model's request is: its fields, then `check=`.
+
+        A call after a person turned down equal material in this invocation is a new request: the
+        model was told why and revised, perhaps only a `detail=` field, and a person reads the
+        revision. Every replay turns down the same calls, so it names them the same."""
+        show = self._show(args)
+        dumped = to_json(args)
         label = "/".join(str(dumped[k]) for k in self.action.key)
-        name = f"{self.name}:{label}:{n}"
+        base = approval_name(self.name, {"tool": show["tool"], "args": show["args"]}, label)
+        refused = kit._refused.get(base, 0)
         request = ctx.approval(
-            name,
-            show={"tool": self.name, "args": dumped, "chosen_by_model": sorted(self.chosen)},
+            base if refused == 0 else f"{base}:{refused + 1}",
+            show=show,
             material=("tool", "args"),
             queue=ask.queue,
             timeout=ask.timeout,
@@ -421,19 +447,27 @@ class _Effect(Entry):
         if decision.outcome == "approved":
             return args, None
         note = f" The reviewer wrote: {decision.note}" if decision.note else ""
+        kit._refused[base] = refused + 1  # Undone below for an edit that is used.
         if decision.outcome != "edited":
             raise ModelError(f"The call was not made: a reviewer answered {decision.outcome}.{note}")
         # An edit replaces all of what was shown. Only what the model chose may differ: an edit to a
         # bound field would move the effect to another object.
-        edited = decision.edited.get("args", decision.edited) if isinstance(decision.edited, dict) else None
-        moved = None if edited is None else [b for b in self.bind if edited.get(b) != dumped.get(b)]
+        edited = None
+        if isinstance(decision.edited, dict):
+            shown = decision.edited.get("args", decision.edited)
+            if isinstance(shown, dict):
+                edited = {**shown, **(decision.edited.get("detail") or {})}
+        moved = None if edited is None else [b for b in self.bind if b in edited and edited[b] != dumped.get(b)]
         try:
             if edited is None or moved:
                 raise ModelError("the edit changed a field the case fixes")
-            revised = self._full({f: edited[f] for f in self.chosen if f in edited})
+            revised = self._full({f: edited.get(f, dumped.get(f)) for f in self.chosen})
+            if self.check is not None and (refusal := self.check(ctx, revised)):
+                raise ModelError(refusal)
         except ModelError as e:
             ctx.log(f"{self.name}: a reviewer's edit was refused", level="warning", reason=str(e), fields=moved)
             raise ModelError(f"The call was not made: a reviewer's edit could not be used.{note}") from e
+        kit._refused[base] = refused
         return revised, {f: to_json(revised)[f] for f in self.chosen}
 
     def declare(self, ctx: Ctx, args: Any) -> Any:
@@ -441,7 +475,6 @@ class _Effect(Entry):
 
     def _settled(self, ctx: Ctx, args: Any) -> bool:
         """Whether the effect these args ask for can no longer be sent for this case."""
-        return False
         return False
 
 
@@ -475,7 +508,7 @@ class Maintain(_Effect):
 
     mode = "maintain"
     sentence = MAINTAINED
-    told = "Not confirmed: it is sent after this conversation ends."
+    told = "Not confirmed: it is sent once you are done deciding."
 
     def __init__(
         self,
@@ -526,7 +559,7 @@ class Commit(_Effect):
 
     mode = "commit"
     sentence = COMMITTED
-    told = "Not confirmed: it is sent once, after this conversation ends. If one was already sent, nothing changes."
+    told = "Not confirmed: it is sent once, when you are done deciding. If one was already sent, nothing changes."
 
     def __init__(
         self,
@@ -572,7 +605,7 @@ class Function(Entry):
         if not params:
             raise UsageError(f"{what}: its first parameter must be the ctx")
         try:
-            hints = typing.get_type_hints(fn)
+            hints = typing.get_type_hints(fn, include_extras=True)
         except Exception as e:
             raise UsageError(f"{what}: cannot resolve its annotations ({e})") from e
         self.fn = fn

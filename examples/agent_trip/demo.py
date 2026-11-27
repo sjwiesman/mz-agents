@@ -134,7 +134,7 @@ async def new_dates(demo: Demo, time_scale: float) -> None:
     (ask,) = await demo.until(
         lambda: demo.client.approvals("travel-desk"), "the fare to wait for the desk", timeout=WAIT
     )
-    assert ask.name == "book_flight:T-1:1", ask.name
+    assert ask.name.startswith("book_flight:T-1:"), ask.name
     assert ask.show["args"] == {"trip_id": "T-1", "flight_no": "TP-105", "fare_cents": 69000}, ask.show
     assert ask.show["chosen_by_model"] == ["fare_cents", "flight_no"]
     await settled(time_scale)

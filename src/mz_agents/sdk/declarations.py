@@ -49,11 +49,12 @@ _UNTYPED: Any = inspect.Parameter.empty
 
 
 def _hints(fn: Callable) -> dict[str, Any]:
-    """The function's resolved annotations. Called when a type is first needed,
-    so annotations may name types defined later in the module. One that still
+    """The function's resolved annotations, `Annotated` metadata such as
+    `Field(gt=0)` kept so it reaches the schema and the validation. Called when a
+    type is first needed, so annotations may name types defined later in the module. One that still
     cannot be resolved is an error, not a silently untyped parameter."""
     try:
-        return typing.get_type_hints(fn)
+        return typing.get_type_hints(fn, include_extras=True)
     except Exception as e:
         name = getattr(fn, "__qualname__", None) or repr(fn)
         raise UsageError(

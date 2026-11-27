@@ -36,8 +36,9 @@ What a tool's body calls on the ctx says what kind of tool it is:
   and is undone when a later run stops calling it.
 
 A tool gated by `HumanInTheLoopMiddleware` in `per_call` mode is asked as
-`ctx.approval` in `approval_queue`, named after the tool and its call ID.
-Approved, the call runs. Anything else, the model is told the call was not made.
+`ctx.approval` in `approval_queue`, named after the tool and a digest of its
+arguments: a call made again with equal arguments reads the answer already
+given. Approved, the call runs. Anything else, the model is told the call was not made.
 
 The agent's graph state lives for one run. `run_agent` gives the graph a fresh
 `InMemorySaver` of its own, which it needs to pause at an interrupt and resume,
@@ -64,6 +65,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import ConfigDict, Field
 
+from mz_agents.agent._entries import approval_name
 from mz_agents.sdk import Ctx, Observable, UsageError, observable
 
 __all__ = ["chat_model", "model", "run_agent"]
@@ -156,13 +158,16 @@ async def run_agent(ctx: Ctx, agent: Any, input: Any, *, approval_queue: str = "
     config = {"configurable": {"thread_id": ctx.case_id}}
     state = asyncio.run(agent.ainvoke(input, config))
     while interrupts := state.get("__interrupt__"):
+        # A request is named by what it asks, not by the call ID: a re-sampled call with equal
+        # arguments reuses the answer already given.
         asks = [
             ctx.approval(
-                f"{i.value['name']}:{i.value['tool_call_id']}",
-                show={"tool": i.value["name"], "arguments": i.value["args"]},
+                approval_name(i.value["name"], show),
+                show=show,
                 queue=approval_queue,
             )
             for i in interrupts
+            for show in [{"tool": i.value["name"], "arguments": i.value["args"]}]
         ]
         decisions = await ctx.all(*asks)
         answers = {

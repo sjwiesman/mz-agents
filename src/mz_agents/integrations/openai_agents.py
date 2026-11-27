@@ -28,7 +28,8 @@ tool's body calls on the ctx says what kind of tool it is:
   while the agent keeps calling the tool, and is undone when a later run stops calling it.
 
 A function tool with `needs_approval` is asked as `ctx.approval` in `approval_queue`, named after
-the tool and its call ID. Approved, the call runs. Anything else, the model is told the call was
+the tool and a digest of its arguments: a call made again with equal arguments reads the answer
+already given. Approved, the call runs. Anything else, the model is told the call was
 not made.
 
 Only function tools and handoffs are supported, and every agent names its model by string, so the
@@ -62,6 +63,7 @@ from agents import (
 from agents.items import TResponseOutputItem
 from pydantic import TypeAdapter
 
+from mz_agents.agent._entries import approval_name
 from mz_agents.sdk import Ctx, Observable, UsageError, observable
 
 __all__ = ["model", "run_agent"]
@@ -117,13 +119,12 @@ async def run_agent(
         result = await Runner.run(agent, input, context=context, run_config=config)
         while result.interruptions:
             state = result.to_state()
+            # A request is named by what it asks, not by the call ID: a re-sampled call with equal
+            # arguments reuses the answer already given.
             asks = [
-                ctx.approval(
-                    f"{i.tool_name}:{i.call_id}",
-                    show={"tool": i.tool_name, "arguments": json.loads(i.arguments or "{}")},
-                    queue=approval_queue,
-                )
+                ctx.approval(approval_name(i.tool_name or "", show), show=show, queue=approval_queue)
                 for i in result.interruptions
+                for show in [{"tool": i.tool_name, "arguments": json.loads(i.arguments or "{}")}]
             ]
             decisions = await ctx.all(*asks)
             for i, d in zip(result.interruptions, decisions, strict=True):

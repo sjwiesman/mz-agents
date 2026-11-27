@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import pytest
 from pydantic import BaseModel, Field
@@ -131,6 +131,27 @@ async def plain_note(args: Note, idempotency_key: str) -> None: ...
 async def flag(args: Hold, idempotency_key: str) -> None: ...
 
 
+class Credit(BaseModel):
+    invoice_id: str
+    cents: int
+    reason: str = ""
+
+
+@action(
+    "payments.credit",
+    key=("invoice_id",),
+    idempotency=ONCE,
+    detail=("reason",),
+    description="Credit the vendor against this invoice.",
+)
+async def credit(args: Credit, idempotency_key: str) -> None: ...
+
+
+@observable("vendor.quote", description="A quote for some units.")
+async def quote(units: Annotated[int, Field(gt=0)]) -> int:
+    return units * 100
+
+
 ASKED: list[dict] = []
 MOVES: list[Any] = [None]  # The script the model plays, set by each test.
 LLM = model("llm.clerk", scripted(lambda turn: MOVES[0](turn), asked=ASKED), version="t")
@@ -159,8 +180,8 @@ async def review(ctx: Ctx, inv: Invoice) -> Any:
 
 ENDPOINT = Endpoint(
     [wf],
-    actions=[hold, release, retitle, email, note, plain_note, flag],
-    observables=[LLM, directory],
+    actions=[hold, release, retitle, email, note, plain_note, flag, credit],
+    observables=[LLM, directory, quote],
     views=[invoices, orders, receipts],
     code_version="t",
 )
@@ -185,6 +206,30 @@ def fresh() -> None:
     ENTRIES[0] = default_entries
 
 
+def answering(run: Any, answers: dict | None) -> Any:
+    """Runs `run(answers)` and answers what it asks. A key ending in `:` names the approvals whose
+    name starts with it, and its value lists the answers to give them, one per distinct request in
+    the order they are asked: approvals are named by their tool, key and a digest of what they ask.
+    Any other key is an exact name or an answer key of `run_step`."""
+    given: dict = {}
+    queues: dict[str, list] = {}
+    for k, v in (answers or {}).items():
+        if isinstance(k, str) and k.endswith(":"):
+            queues[k] = list(v)
+        else:
+            given[k] = v
+    while True:
+        result = run(given)
+        new = False
+        for r in result.requests:
+            prefix = next((p for p in queues if r.kind == "person" and r.name.startswith(p)), None)
+            if prefix is not None and r.name not in given and queues[prefix]:
+                given[r.name] = queues[prefix].pop(0)
+                new = True
+        if not new:
+            return result
+
+
 def play(moves: Any, *, received: int | None = 6, answers: dict | None = None, llm: Any = None) -> Any:
     MOVES[0] = moves
     rows: dict = {
@@ -192,8 +237,11 @@ def play(moves: Any, *, received: int | None = 6, answers: dict | None = None, l
         orders: {"PO-2": PurchaseOrder(qty=10)},
         receipts: {} if received is None else {"PO-2": Receipt(received_qty=received)},
     }
-    given = {LLM: llm or recorded(LLM), directory: recorded(directory), **(answers or {})}
-    return run_step(wf, INVOICE, rows=rows, answers=given, case_id="INV-2", endpoint=ENDPOINT)
+    base = {LLM: llm or recorded(LLM), directory: recorded(directory)}
+    return answering(
+        lambda given: run_step(wf, INVOICE, rows=rows, answers={**base, **given}, case_id="INV-2", endpoint=ENDPOINT),
+        answers,
+    )
 
 
 def clerk(turn: Turn) -> Any:
@@ -267,7 +315,7 @@ def test_maintain_lets_a_model_choose_an_identity_field() -> None:
 
 
 def test_effects_are_declared_when_the_loop_ends() -> None:
-    run = play(clerk, answers={"email_vendor:INV-2:1": "approved"})
+    run = play(clerk, answers={"email_vendor:INV-2:": ["approved"]})
     assert run.status == "done" and run.output["output"] == "hold"
     assert [e.action for e in run.effects] == ["payments.hold", "vendor.email"]
     assert run.effects[0].args == Hold(invoice_id="INV-2", reason="received 6 of 10")
@@ -279,7 +327,7 @@ def test_a_waiting_run_declares_nothing() -> None:
     waiting = play(clerk)  # The email's approval has no answer.
     assert waiting.status == "pending" and waiting.effects == []
     (request,) = waiting.requests
-    assert request.name == "email_vendor:INV-2:1"
+    assert request.name.startswith("email_vendor:INV-2:")
     assert request.detail == {
         "tool": "email_vendor",
         "args": {"invoice_id": "INV-2", "vendor_id": "V-1", "to": "ar@acme.example", "body": "credit note please"},
@@ -307,7 +355,7 @@ def test_the_last_request_for_a_key_wins() -> None:
             return [("hold_payment", {"reason": "second"}), ("email_vendor", {"to": "a@x.example", "body": "two"})]
         return "done"
 
-    run = play(twice, answers={"email_vendor:INV-2:1": "approved", "email_vendor:INV-2:2": "approved"})
+    run = play(twice, answers={"email_vendor:INV-2:": ["approved", "approved"]})
     assert run.status == "done", run.error
     assert [(e.action, e.args.model_dump().get("reason") or e.args.body) for e in run.effects] == [
         ("payments.hold", "second"),
@@ -328,15 +376,17 @@ def test_a_rejection_is_told_and_a_revised_call_asks_again() -> None:
         return "sent" if "email_vendor" not in turn.errors else "gave up"
 
     no = Decision(outcome="rejected", note="too harsh")
-    asked_again = play(revises, answers={"email_vendor:INV-2:1": no})
+    asked_again = play(revises, answers={"email_vendor:INV-2:": [no]})
     assert asked_again.status == "pending"
-    assert [r.name for r in asked_again.requests] == ["email_vendor:INV-2:2"]
+    (first_ask,) = play(revises).requests
+    (second_ask,) = asked_again.requests
+    assert second_ask.name.startswith("email_vendor:INV-2:") and second_ask.name != first_ask.name
 
-    done = play(revises, answers={"email_vendor:INV-2:1": no, "email_vendor:INV-2:2": "approved"})
+    done = play(revises, answers={"email_vendor:INV-2:": [no, "approved"]})
     assert done.output["output"] == "sent"
     assert [e.args.body for e in done.effects] == ["could you send a credit note?"]
 
-    refused = play(revises, answers={"email_vendor:INV-2:1": no, "email_vendor:INV-2:2": "rejected"})
+    refused = play(revises, answers={"email_vendor:INV-2:": [no, "rejected"]})
     assert refused.output["output"] == "gave up" and refused.effects == []
 
 
@@ -348,17 +398,17 @@ def test_an_edit_may_change_only_what_the_model_chose() -> None:
 
     shown = {"invoice_id": "INV-2", "vendor_id": "V-1", "to": "ar@acme.example", "body": "pay up"}
     softer = Decision(outcome="edited", edited={"tool": "email_vendor", "args": {**shown, "body": "please pay"}})
-    run = play(mails, answers={"email_vendor:INV-2:1": softer})
+    run = play(mails, answers={"email_vendor:INV-2:": [softer]})
     assert [e.args.body for e in run.effects] == ["please pay"]
     assert "please pay" in ASKED[-1]["messages"][-1]["content"][0]["content"]
 
     moved = Decision(outcome="edited", edited={"args": {**shown, "invoice_id": "INV-9"}})
-    run = play(mails, answers={"email_vendor:INV-2:1": moved})
+    run = play(mails, answers={"email_vendor:INV-2:": [moved]})
     assert run.output["output"] == "refused" and run.effects == []
     assert any("edit was refused" in log.msg for log in run.logs)
 
     broken = Decision(outcome="edited", edited={"args": {**shown, "to": 7}})
-    assert play(mails, answers={"email_vendor:INV-2:1": broken}).effects == []
+    assert play(mails, answers={"email_vendor:INV-2:": [broken]}).effects == []
 
 
 def test_what_the_model_cannot_do_is_an_error_result() -> None:
@@ -431,7 +481,7 @@ def test_read_where_missing_and_fields() -> None:
 
 
 def test_replay_asks_only_from_the_turn_that_saw_the_change() -> None:
-    llm, answers = recorded(LLM), {"email_vendor:INV-2:1": "approved"}
+    llm, answers = recorded(LLM), {"email_vendor:INV-2:": ["approved"]}
     first = play(clerk, answers=answers, llm=llm)
     assert first.output["output"] == "hold" and len(ASKED) == 4
     again = play(clerk, answers=answers, llm=llm)
@@ -453,8 +503,13 @@ def play_after(first: Any, moves: Any, **kwargs: Any) -> Any:
     """A later run of the case `first` ran: what `first` returned and declared stands."""
     MOVES[0] = moves
     rows: dict = {invoices: {"INV-2": INVOICE}, orders: {"PO-2": PurchaseOrder(qty=10)}, receipts: {}}
-    given = {LLM: recorded(LLM), directory: recorded(directory), **kwargs.pop("answers", {})}
-    return run_step(wf, INVOICE, rows=rows, answers=given, case_id="INV-2", endpoint=ENDPOINT, standing=first)
+    base = {LLM: recorded(LLM), directory: recorded(directory)}
+    return answering(
+        lambda given: run_step(
+            wf, INVOICE, rows=rows, answers={**base, **given}, case_id="INV-2", endpoint=ENDPOINT, standing=first
+        ),
+        kwargs.pop("answers", {}),
+    )
 
 
 def test_a_model_that_does_not_finish_keeps_what_stood() -> None:
@@ -621,7 +676,7 @@ def test_approval_only_when_asked_for() -> None:
     quiet = play(lambda t: [("email", {"to": "a@x.example", "body": "hello"})] if t.number == 0 else "done")
     assert quiet.status == "done" and len(quiet.effects) == 1
     loud = play(lambda t: [("email", {"to": "a@x.example", "body": "refund"})] if t.number == 0 else "done")
-    assert loud.status == "pending" and [r.name for r in loud.requests] == ["email:INV-2:1"]
+    assert loud.status == "pending" and [r.name.rsplit(":", 1)[0] for r in loud.requests] == ["email:INV-2"]
 
 
 by_hand = Workflow("by_hand", cases=invoices)
@@ -757,11 +812,12 @@ def test_an_unsent_commit_with_other_args_asks_again() -> None:
             return [("email_vendor", {"to": "ar@acme.example", "body": wording[0]})]
         return "sent"
 
-    first = play(mails, answers={"email_vendor:INV-2:1": "approved"})
+    first = play(mails, answers={"email_vendor:INV-2:": ["approved"]})
     assert first.status == "done" and [e.args.body for e in first.effects] == ["first wording"]
     wording[0] = "second wording"
     unsent = play(mails)
-    assert unsent.status == "pending" and [r.name for r in unsent.requests] == ["email_vendor:INV-2:1"]
+    assert unsent.status == "pending" and [r.name for r in unsent.requests] != [r.name for r in first.requests]
+    assert unsent.requests[0].name.startswith("email_vendor:INV-2:")
     assert unsent.requests[0].detail["args"]["body"] == "second wording"
 
 
@@ -848,3 +904,126 @@ def test_an_exact_number_in_a_tool_result_stays_a_number() -> None:
     assert (
         refused["content"] == "no such row" and refused["is_error"] and refused["permit"] == {"view": "v", "key": "k"}
     )
+
+
+def at_most_100(ctx: Ctx, args: Credit) -> str | None:
+    return None if args.cents <= 100 else "a credit is at most 100 cents"
+
+
+def credits(cents: int, reason: str = "short delivery") -> Any:
+    """A model that asks for one credit, then finishes."""
+
+    def moves(turn: Turn) -> Any:
+        if "credit" not in turn.seen:
+            return [("credit", {"cents": cents, "reason": reason})]
+        return "refused" if "credit" in turn.errors else "credited"
+
+    return moves
+
+
+def credit_entries(ctx: Ctx, inv: Invoice) -> list[Any]:
+    return [Commit(credit, bind={"invoice_id": ctx.key}, approval="ap", check=at_most_100)]
+
+
+def test_a_reviewers_edit_is_checked_like_the_models_request() -> None:
+    ENTRIES[0] = credit_entries
+    shown = {"invoice_id": "INV-2", "cents": 50}
+    bigger = Decision(outcome="edited", edited={"tool": "credit", "args": {**shown, "cents": 10_000}})
+    run = play(credits(50), answers={"credit:INV-2:": [bigger]})
+    assert run.output["output"] == "refused" and run.effects == []
+    assert any("edit was refused" in log.msg for log in run.logs)
+    smaller = Decision(outcome="edited", edited={"tool": "credit", "args": {**shown, "cents": 40}})
+    run = play(credits(50), answers={"credit:INV-2:": [smaller]})
+    assert [e.args.cents for e in run.effects] == [40]
+
+
+def test_an_edit_to_a_key_the_model_chose_records_under_the_new_key() -> None:
+    ENTRIES[0] = lambda ctx, inv: [
+        Commit(note, bind={"invoice_id": ctx.key}, model_chooses_key=("topic",), approval="ap")
+    ]
+    moved = Decision(
+        outcome="edited", edited={"args": {"invoice_id": "INV-2", "topic": "price", "text": "wrong price"}}
+    )
+    run = play(
+        lambda t: [("note", {"topic": "qty", "text": "short"})] if t.number == 0 else "done",
+        answers={"note:INV-2/qty:": [moved]},
+    )
+    assert run.status == "done", run.error
+    assert [(e.args.topic, e.args.text) for e in run.effects] == [("price", "wrong price")]
+    assert "price" in run.effects[0].key and "qty" not in run.effects[0].key
+
+
+def test_annotated_constraints_reach_the_schema_and_the_validation() -> None:
+    async def refund_some(ctx: Ctx, *, cents: Annotated[int, Field(gt=0)]) -> str:
+        """Refund some cents."""
+        return f"refunded {cents}"
+
+    specs = {s["name"]: s for s in Toolbox([refund_some, quote]).specs()}
+    assert specs["refund_some"]["input_schema"]["properties"]["cents"]["exclusiveMinimum"] == 0
+    assert specs["quote"]["input_schema"]["properties"]["units"]["exclusiveMinimum"] == 0
+    ENTRIES[0] = lambda ctx, inv: [refund_some, quote]
+    seen: list[Any] = []
+
+    def moves(turn: Turn) -> Any:
+        if turn.number == 0:
+            return [("refund_some", {"cents": -2}), ("quote", {"units": -2})]
+        seen.extend(turn.results)
+        return "done"
+
+    run = play(moves)
+    assert run.status == "done", run.error
+    assert [(name, is_error) for name, _, _, is_error in seen] == [("refund_some", True), ("quote", True)]
+    assert all("greater than 0" in str(content) for _, _, content, _ in seen)
+
+
+def test_a_reworded_detail_field_reuses_the_answer() -> None:
+    ENTRIES[0] = credit_entries
+    first = play(credits(50, "short delivery"), answers={"credit:INV-2:": ["approved"]})
+    assert first.status == "done" and [e.args.reason for e in first.effects] == ["short delivery"]
+    reworded = play(
+        credits(50, "six of ten units arrived"),
+        answers={name: "approved" for name in approved_names(credits(50, "short delivery"))},
+    )
+    assert reworded.status == "done" and reworded.requests == []
+    assert [e.args.reason for e in reworded.effects] == ["six of ten units arrived"]
+    assert play(credits(60, "short delivery")).status == "pending"  # Other material asks again.
+
+
+def approved_names(moves: Any) -> list[str]:
+    """The names of the approvals `moves` asks, from a run that waits for them."""
+    return [r.name for r in play(moves).requests]
+
+
+def test_a_repeated_identical_call_asks_once() -> None:
+    ENTRIES[0] = credit_entries
+
+    def twice(turn: Turn) -> Any:
+        if turn.number < 2:
+            return [("credit", {"cents": 50, "reason": "short"})]
+        return "credited"
+
+    waiting = play(twice)
+    assert waiting.status == "pending" and len(waiting.requests) == 1
+    done = play(twice, answers={"credit:INV-2:": ["approved"]})
+    assert done.status == "done", done.error
+    assert done.output["output"] == "credited" and [e.args.cents for e in done.effects] == [50]
+
+
+def test_a_rejected_wording_asks_again_when_revised() -> None:
+    """The answer binds to the args without `detail=`, so a revision of the wording alone after a
+    rejection is still a new request: a person reads it."""
+    ENTRIES[0] = credit_entries
+
+    def rewords(turn: Turn) -> Any:
+        if "credit" not in turn.seen:
+            return [("credit", {"cents": 50, "reason": "you shorted us"})]
+        if "credit" in turn.errors and len(turn.calls) == 1:
+            return [("credit", {"cents": 50, "reason": "six of ten units arrived"})]
+        return "gave up" if "credit" in turn.errors else "credited"
+
+    no = Decision(outcome="rejected", note="too blunt")
+    asked_again = play(rewords, answers={"credit:INV-2:": [no]})
+    assert asked_again.status == "pending" and len(asked_again.requests) == 1
+    done = play(rewords, answers={"credit:INV-2:": [no, "approved"]})
+    assert done.output["output"] == "credited"
+    assert [e.args.reason for e in done.effects] == ["six of ten units arrived"]

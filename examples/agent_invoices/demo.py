@@ -82,21 +82,24 @@ async def short(demo: Demo, time_scale: float) -> None:
     before = len(app.PROMPTS)
     invoice(demo, "INV-2", "PO-2", ordered=10, received=6, billed=10)
     (first,) = await demo.until(lambda: demo.client.approvals("ap"), "the email to wait for a person", timeout=WAIT)
-    assert first.name == "email_vendor:INV-2:1" and first.show["chosen_by_model"] == ["body"]
+    assert first.name.startswith("email_vendor:INV-2:") and first.show["chosen_by_model"] == ["body"]
     assert first.show["args"]["to"] == "ar@acme.example"
     await asyncio.sleep(3 / time_scale)  # Three settle windows: a hold declared mid-loop would be placed by now.
     assert "INV-2" not in app.HOLDS and not app.EMAILS
     demo.say("   the model asked for a hold and an email. The email waits for a person in the 'ap' queue,")
     demo.say("   and the hold is not placed yet: nothing is declared while the model is still deciding")
-    demo.say(f"   maria reads {first.show['args']['body']!r} and rejects it")
+    demo.say(f"   maria reads {first.show['detail']['body']!r} and rejects it")
     demo.client.respond(first, "rejected", approver="maria", note="Too blunt. State the quantities.", shown=first.show)
 
     def revised() -> list:
-        return [r for r in demo.client.approvals("ap") if r.name == "email_vendor:INV-2:2"]
+        # A revised email is other material, so it is another request with another name.
+        return [
+            r for r in demo.client.approvals("ap") if r.name.startswith("email_vendor:INV-2:") and r.name != first.name
+        ]
 
     (second,) = await demo.until(revised, "the model's revised email", timeout=WAIT)
-    assert "We received 6 of the 10" in second.show["args"]["body"]
-    demo.say(f"   the model was told, and asks again: {second.show['args']['body']!r}")
+    assert "We received 6 of the 10" in second.show["detail"]["body"]
+    demo.say(f"   the model was told, and asks again: {second.show['detail']['body']!r}")
     demo.client.respond(second, "approved", approver="maria", shown=second.show)
     await demo.until(lambda: emails("INV-2") and "INV-2" in app.HOLDS, "the email and the hold", timeout=WAIT)
     v = await demo.until(lambda: verdict(demo, "INV-2"), "the verdict on INV-2", timeout=WAIT)
@@ -126,13 +129,18 @@ async def partial(demo: Demo, time_scale: float) -> None:
         lambda: (o := verdict(demo, "INV-2")) and "received 8" in o["reason"] and o, "the new verdict", timeout=WAIT
     )
     await asyncio.sleep(3 / time_scale)  # Three settle windows: anything newly declared would be sent by now.
-    assert len(app.PROMPTS) - prompts == 3  # The lookups replayed. Hold, email and verdict were asked again.
+    # The lookups replayed. Hold, email, email again and verdict were asked: the new wording of the email
+    # is the same email, so it reads maria's first answer, the rejection, and the model revises once more,
+    # which reads her approval. Nobody is asked.
+    assert len(app.PROMPTS) - prompts == 4
     assert app.LOG == ["hold INV-2"] and app.HOLDS["INV-2"] == "billed 10 units, received 6"
     assert len(emails("INV-2")) == 1 and not demo.client.approvals("ap")
     assert not demo.query("SELECT 1 FROM notices WHERE case_id = 'INV-2'")
     demo.say(f"   the model was asked again from the turn that saw the receipts: {v['reason']!r}")
     demo.say("   it asked for the hold again with that new reason, and wrote the email anew. Both are the")
     demo.say("   effects that already happened: the reason and the body are detail=, not identity.")
+    demo.say("   An answer binds to the email, not its wording: the new wording read maria's rejection, the")
+    demo.say("   model revised once more, and that read her approval.")
     demo.say("   Nothing reached the payments system or the vendor, nobody was asked, no notice was recorded")
 
 

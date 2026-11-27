@@ -162,13 +162,13 @@ Commit(email, bind={...}, approval="ap")
 Commit(pay, bind={...}, approval=Approval("ap", timeout=timedelta(hours=4), when=lambda a: a.amount_cents > LIMIT))
 ```
 
-The request is asked with `ctx.approval` when the model calls the entry. It shows the full args and which of them the model chose.
+The request is asked with `ctx.approval` when the model calls the entry. It shows the args the effect is identified by under `args`, the action's `detail=` fields under `detail`, and which fields the model chose.
 
 - **Approved:** the request is recorded.
-- **Edited:** the reviewer may change the fields the model chose. An edit that changes a bound field is refused, and the call is treated as not approved.
+- **Edited:** the reviewer may change the fields the model chose. The edit is validated as the model's call is: the args' types and constraints, then `check=`, and the business key is computed from the edited args. An edit that changes a bound field, or that does not validate, is refused, and the call is treated as not approved.
 - **Anything else:** nothing is recorded. The model is told the call was not made, with the reviewer's note, and may try again.
 
-A request is named `<entry>:<business key>:<n>`. `n` counts the model's calls to that entry in the run, so a revised call after a rejection is a new request, and every replay names them the same.
+The answer binds to the entry and the args without their `detail=` fields. A request is named `<entry>:<business key>:<digest of those>`. So the same call made twice, or made again by a model sampled again, is one request and asks once. A call that only rewords a `detail=` field reads the answer already given. A call made after a person turned down equal args in the same run is a new request, named with a count after the digest, so a model that revises only the wording after a rejection asks a person again. A later run's first call of those args reads the first answer, a rejection included, and its revision reads the next.
 
 An approval answers for the args, not for the reasons. The same args reached on a later run, for other reasons, read the answer already given.
 
