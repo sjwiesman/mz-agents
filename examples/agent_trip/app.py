@@ -135,7 +135,7 @@ trip_hotels = view(
     description="The hotels in this trip's city that still have rooms, with the price for all the trip's nights.",
 )
 
-wf = Workflow("trip_plan", cases=trips)
+wf = Workflow("trip_plan", cases=trips, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 BOOKED: dict[str, dict] = {}  # confirmation -> booking args, as the providers hold them

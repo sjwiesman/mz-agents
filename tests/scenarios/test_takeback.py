@@ -13,6 +13,7 @@ import asyncio
 import threading
 import time
 from collections.abc import Iterator
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -105,7 +106,7 @@ async def note(args: Note, idempotency_key: str) -> None: ...
 
 
 # Maintains the row's tier on the row's target. Rows of one target share its business key.
-tiered = Workflow("tb.tiered", cases=tiers)
+tiered = Workflow("tb.tiered", cases=tiers, grace=timedelta(0))
 
 
 @tiered.run
@@ -115,7 +116,7 @@ async def tiered_body(ctx: Ctx, row: Assign) -> str:
 
 
 # Maintains a hold on the row's target while "on".
-holder = Workflow("tb.holder", cases=holds)
+holder = Workflow("tb.holder", cases=holds, grace=timedelta(0))
 
 
 @holder.run
@@ -127,7 +128,7 @@ async def holder_body(ctx: Ctx, row: Mark) -> str:
 
 # Commits the hold on the row's target that another case maintains, while "commit". The body waits at
 # `CONVERT_GATE` when one is set, so a test can change the row before the run is recorded.
-converter = Workflow("tb.converter", cases=converts)
+converter = Workflow("tb.converter", cases=converts, grace=timedelta(0))
 CONVERT_GATE: Gate | None = None
 
 
@@ -142,7 +143,7 @@ async def converter_body(ctx: Ctx, row: Mark) -> str:
 
 
 # Commits a hold on the row's target while "on".
-committer = Workflow("tb.committer", cases=commits)
+committer = Workflow("tb.committer", cases=commits, grace=timedelta(0))
 
 
 @committer.run
@@ -153,7 +154,7 @@ async def committer_body(ctx: Ctx, row: Mark) -> str:
 
 
 # Commits a note with the row's text on the row's target while "on".
-noter = Workflow("tb.noter", cases=lines)
+noter = Workflow("tb.noter", cases=lines, grace=timedelta(0))
 
 
 @noter.run

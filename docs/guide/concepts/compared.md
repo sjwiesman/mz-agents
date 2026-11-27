@@ -28,7 +28,7 @@ A durable workflow can do this. It needs:
 A materialized agent needs a cases view over the recall table and one maintained action:
 
 ```python
-recall = Workflow("recall_hold", cases=recalled_orders)
+recall = Workflow("recall_hold", cases=recalled_orders, grace=timedelta(0))
 
 @recall.run
 async def hold_order(ctx: Ctx, r: Recalled) -> str:

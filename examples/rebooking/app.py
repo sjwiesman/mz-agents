@@ -89,7 +89,7 @@ sailings = view("logistics.sailings", key="sailing_id", row=Sailing)
 routes = view("logistics.routes", key="route", row=Route)
 policy = view("logistics.rebook_policy", key="policy_id", row=Policy)
 
-wf = Workflow("container_exception", cases=alerts)
+wf = Workflow("container_exception", cases=alerts, grace=timedelta(0))
 
 QUOTES: dict[str, int] = {}  # sailing -> quoted cost, steered by the demo
 BOOKINGS: list[dict] = []

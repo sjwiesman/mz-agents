@@ -62,7 +62,7 @@ async def dequeue(args: AccountRef, idempotency_key: str) -> None: ...
 async def enqueue(args: AccountRef, idempotency_key: str) -> None: ...
 
 
-reviewer = Workflow("fraud.reviewer", cases=accounts)
+reviewer = Workflow("fraud.reviewer", cases=accounts, grace=timedelta(0))
 
 
 @reviewer.run
@@ -123,7 +123,7 @@ async def refund(args: Refund, idempotency_key: str) -> None: ...
 async def send_mail(args: Mail, idempotency_key: str) -> None: ...
 
 
-refunds = Workflow("refunds.window", cases=refund_requests)
+refunds = Workflow("refunds.window", cases=refund_requests, grace=timedelta(0))
 
 
 @refunds.step
@@ -171,7 +171,7 @@ async def recall(args: Release, idempotency_key: str) -> None: ...
 async def release(args: Release, idempotency_key: str) -> None: ...
 
 
-releaser = Workflow("orders.releaser", cases=fulfilment)
+releaser = Workflow("orders.releaser", cases=fulfilment, grace=timedelta(0))
 
 
 @releaser.run
@@ -204,7 +204,7 @@ low_stock = view("stock.low", key="sku", row=Low)
 async def create_po(args: PurchaseOrder, idempotency_key: str) -> None: ...
 
 
-reorder = Workflow("stock.reorder", cases=low_stock)
+reorder = Workflow("stock.reorder", cases=low_stock, grace=timedelta(0))
 
 
 @reorder.run
@@ -280,7 +280,7 @@ open_incidents = view("sla.open", key="id", row=Incident)
 async def page(args: Page, idempotency_key: str) -> None: ...
 
 
-pager = Workflow("sla.pager", cases=open_incidents)
+pager = Workflow("sla.pager", cases=open_incidents, grace=timedelta(0))
 
 
 @pager.run
@@ -320,7 +320,7 @@ async def change_plan(args: Grant, idempotency_key: str) -> None: ...
 async def grant_access(args: Grant, idempotency_key: str) -> None: ...
 
 
-entitlement = Workflow("subs.entitlement", cases=subscriptions)
+entitlement = Workflow("subs.entitlement", cases=subscriptions, grace=timedelta(0))
 
 
 @entitlement.run

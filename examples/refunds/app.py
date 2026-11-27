@@ -131,7 +131,7 @@ payments = view("payments.payment_state", key="order_id", row=Payment)
 policy = view("support.refund_policy", key="policy_id", row=Policy)
 signals = view("risk.customer_signals", key="customer_id", row=Signals)
 
-wf = Workflow("order_exception", cases=tickets)
+wf = Workflow("order_exception", cases=tickets, grace=timedelta(0))
 fraud_review = Workflow("fraud_review")
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.

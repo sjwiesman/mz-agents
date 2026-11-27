@@ -731,7 +731,11 @@ class Workflow:
     ends when its row leaves the view (after `grace`), when `Client.stop` is
     called, or when the body returns `ctx.end(value)`. A row that comes back
     within `grace` resumes the same case, and one that comes back later starts
-    a new case. `children` names the workflows this one may start with
+    a new case.
+
+    `grace` is required with `cases=`: a case that ends because its row left
+    undoes everything it maintains, so how long a row may be gone first is a
+    choice the author writes, `timedelta(0)` included. `children` names the workflows this one may start with
     `ctx.child`. By default it is every other workflow served by the same
     endpoint.
     """
@@ -741,11 +745,18 @@ class Workflow:
         name: str,
         *,
         cases: View[Any] | None = None,
-        grace: timedelta = timedelta(0),
+        grace: timedelta | None = None,
         children: Sequence[str | Workflow] | None = None,
     ) -> None:
         if grace and cases is None:
             raise UsageError(f"{name}: grace= needs cases=")
+        if grace is None and cases is not None:
+            raise UsageError(
+                f"{name}: cases= needs grace=, how long a row may be gone before its case ends and undoes "
+                f"what it maintains; write grace=timedelta(0) to end it at once"
+            )
+        if grace is None:
+            grace = timedelta(0)
         if grace < timedelta(0):
             raise UsageError(f"{name}: grace= must not be negative")
         self.name = name

@@ -56,7 +56,7 @@ async def grant(args: Perk, idempotency_key: str) -> None:
     await perks.grant(args.customer_id, args.speed, idempotency_key=idempotency_key)
 
 
-wf = Workflow("shipping_perk", cases=customers)
+wf = Workflow("shipping_perk", cases=customers, grace=timedelta(0))
 
 
 @wf.run

@@ -94,7 +94,7 @@ incidents = view("ops.incidents_opened", key="incident_id", row=Incident)
 oncall = view("ops.oncall", key="team", row=OnCall)
 resolutions = view("ops.resolutions", key="incident_id", row=Resolution)
 
-wf = Workflow("incident_triage", cases=incidents)
+wf = Workflow("incident_triage", cases=incidents, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 DATABASE_URL: str = ""  # Where run_query reads the telemetry. The demo sets it.

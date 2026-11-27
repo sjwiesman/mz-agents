@@ -84,7 +84,7 @@ def refunded(world, r: Refund) -> str:
 WORLD = {orders: {"o-1": Order(total_cents=4000)}, payments: {"o-1": Payment(refunded_cents=0)}}
 
 # Reads refunded_cents in the body: the refund it declares changes the amount it decides on.
-unstable = Workflow("unstable", cases=tickets)
+unstable = Workflow("unstable", cases=tickets, grace=timedelta(0))
 
 
 @unstable.run
@@ -98,7 +98,7 @@ async def unstable_body(ctx: Ctx, t: Ticket) -> str:
 
 
 # The same decision inside a step, which is fixed once it returns.
-stable = Workflow("stable", cases=tickets)
+stable = Workflow("stable", cases=tickets, grace=timedelta(0))
 
 
 @stable.step
@@ -138,7 +138,7 @@ def test_run_step_runs_one_step() -> None:
     }
 
 
-pager = Workflow("pager", cases=tickets)
+pager = Workflow("pager", cases=tickets, grace=timedelta(0))
 
 
 @observable("pages.get")
@@ -242,7 +242,7 @@ def test_endpoint_lints_changes() -> None:
     async def refund2(args: Refund, idempotency_key: str) -> None:
         return None
 
-    linted = Workflow("linted", cases=tickets)
+    linted = Workflow("linted", cases=tickets, grace=timedelta(0))
 
     @linted.run
     async def body(ctx: Ctx, t: Ticket) -> None:

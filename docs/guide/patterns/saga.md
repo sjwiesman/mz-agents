@@ -73,7 +73,7 @@ BOOK = {
     "car": booking("car", travel.book_car, travel.cancel_car),
 }
 
-wf = Workflow("trip", cases=trips)
+wf = Workflow("trip", cases=trips, grace=timedelta(0))
 
 
 @wf.run

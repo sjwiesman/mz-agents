@@ -43,7 +43,7 @@ A run that sees the subscription paused declares nothing, so the engine revokes 
 A purchase order placed because stock dipped stands after the stock recovers. Taking it back because the order arrived would be wrong.
 
 ```python
-reorder = Workflow("reorder", cases=below_reorder_point)
+reorder = Workflow("reorder", cases=below_reorder_point, grace=timedelta(0))
 
 
 @reorder.run

@@ -22,6 +22,8 @@ current data:
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from pydantic import BaseModel
 
 from mz_agents.sdk import Ctx, Endpoint, Workflow, action, view
@@ -41,7 +43,7 @@ class Ticket(BaseModel):
 
 
 failing_checks = view("dq.failing_checks", key="check_name", row=Failing)
-wf = Workflow("dq_tickets", cases=failing_checks)
+wf = Workflow("dq_tickets", cases=failing_checks, grace=timedelta(0))
 
 # A stand-in issue tracker, so the demo can inspect it. One open ticket per check.
 TICKETS: dict[str, dict] = {}  # ticket id -> ticket, with its state

@@ -72,7 +72,7 @@ async def setup_body(ctx: Ctx, inp: dict) -> str:
     return ctx.end(f"set up {inp['merchant']}")
 
 
-onboarding = Workflow("onboard.merchant", cases=applicants, children=[setup])
+onboarding = Workflow("onboard.merchant", cases=applicants, grace=timedelta(0), children=[setup])
 
 
 @onboarding.step
@@ -127,7 +127,7 @@ async def hold_order(args: Order, idempotency_key: str) -> None: ...
 async def recall_mail(args: Order, idempotency_key: str) -> None: ...
 
 
-recall_hold = Workflow("recall.hold", cases=recalled)
+recall_hold = Workflow("recall.hold", cases=recalled, grace=timedelta(0))
 
 
 @recall_hold.run
@@ -167,7 +167,7 @@ async def edit_issue(args: Issue, idempotency_key: str) -> None: ...
 async def dq_ticket(args: Issue, idempotency_key: str) -> None: ...
 
 
-dq = Workflow("dq.tickets", cases=failing_checks)
+dq = Workflow("dq.tickets", cases=failing_checks, grace=timedelta(0))
 
 
 @dq.run
@@ -248,7 +248,7 @@ async def unsuspend(args: Suspension, idempotency_key: str) -> None: ...
 async def suspend(args: Suspension, idempotency_key: str) -> None: ...
 
 
-dunning = Workflow("billing.dunning", cases=past_due)
+dunning = Workflow("billing.dunning", cases=past_due, grace=timedelta(0))
 
 
 @dunning.run
@@ -300,7 +300,7 @@ async def book_hotel(args: Booking, idempotency_key: str) -> None: ...
 async def book_car(args: Booking, idempotency_key: str) -> None: ...
 
 
-saga = Workflow("travel.saga", cases=trips)
+saga = Workflow("travel.saga", cases=trips, grace=timedelta(0))
 
 
 @saga.run
@@ -345,7 +345,7 @@ async def edit_comment(args: Comment, idempotency_key: str) -> None: ...
 async def bot_comment(args: Comment, idempotency_key: str) -> None: ...
 
 
-issue_bot = Workflow("gh.bot", cases=issues)
+issue_bot = Workflow("gh.bot", cases=issues, grace=timedelta(0))
 
 
 @issue_bot.run

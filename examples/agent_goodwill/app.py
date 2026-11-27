@@ -140,7 +140,7 @@ tickets = view("care.open_tickets", key="ticket_id", row=Ticket)
 orders = view("care.orders", key="order_id", row=Order)
 parcels = view("care.parcels", key="order_id", row=Parcel)
 
-wf = Workflow("goodwill", cases=tickets)
+wf = Workflow("goodwill", cases=tickets, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 WALLET: dict[str, int] = {}  # ticket_id -> cents of store credit, as the wallet service sees it

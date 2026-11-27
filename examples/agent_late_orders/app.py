@@ -112,7 +112,7 @@ late_orders = view("shipping.late_orders", key="order_id", row=LateOrder)
 orders = view("shipping.orders", key="order_id", row=Order)
 shipments = view("shipping.shipments", key="order_id", row=Shipment)
 
-wf = Workflow("late_order", cases=late_orders)
+wf = Workflow("late_order", cases=late_orders, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 PARCELS: dict[str, str] = {}  # tracking_no -> last scan

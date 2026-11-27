@@ -55,7 +55,10 @@ WHERE o.kind = 'effect'
 
 -- Gate predicates other than budgets that stop a candidate being admitted, each
 -- with why: a conflict with another candidate of its key, a pause, or a
--- hold_while check that has not cleared it. `hold_clear` is the effects whose
+-- hold_while check that has not cleared it. A pause matches an effect by the
+-- workflow that declares it, and an undo also by the workflow whose cases
+-- declared the effect it undoes, so pausing a workflow holds the undos its
+-- departing cases leave. `hold_clear` is the effects whose
 -- check returned false on current data. It fails closed: an effect whose check
 -- has not run, failed, or is being re-evaluated is held.
 CREATE VIEW gate_blocks AS
@@ -73,6 +76,12 @@ SELECT DISTINCT c.effect_id, 'paused'
 FROM candidates c
 JOIN valid_intents i ON i.kind = 'effect' AND i.ref = c.effect_id
 JOIN pauses p ON (p.action = c.action OR p.action = '*') AND (p.workflow IS NULL OR p.workflow = i.workflow)
+UNION ALL
+SELECT DISTINCT c.effect_id, 'paused'
+FROM candidates c
+JOIN effect_declarers d ON d.effect_id = c.compensates
+JOIN effect_state t ON t.effect_id = c.compensates
+JOIN pauses p ON (p.action = c.action OR p.action = t.action OR p.action = '*') AND p.workflow = d.workflow
 UNION ALL
 SELECT c.effect_id, 'held by hold_while'
 FROM candidates c

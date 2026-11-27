@@ -207,6 +207,22 @@ def test_stop_undoes_a_live_case(sim: Any) -> None:
     assert len(ships(sim, "k1")) == 1
 
 
+def test_a_workflow_pause_holds_the_undos_of_its_ended_cases(sim: Any) -> None:
+    sim.table(flags).insert({"id": "k7", "n": 1})
+    h = sim.start(watch, "k7", {"order": "k7"})
+    sim.settle()
+    assert len(ships(sim, "k7")) == 1
+    sim.client.pause(workflow=watch)
+    try:
+        h.stop()
+        sim.settle()
+        assert recalls(sim, "k7") == []
+    finally:
+        sim.client.resume(workflow=watch)
+    sim.settle()
+    assert len(recalls(sim, "k7")) == 1
+
+
 def test_stop_unwinds_a_live_case_newest_first(sim: Any) -> None:
     sim.start(trip, "t9", {"trip": "t9"})
     sim.settle()

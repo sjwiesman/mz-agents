@@ -90,7 +90,7 @@ orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
 policy = view("support.refund_policy", key="policy_id", row=Policy)  # one row, policy_id 'default'
 
-wf = Workflow("order_exception", cases=tickets)
+wf = Workflow("order_exception", cases=tickets, grace=timedelta(0))
 
 
 @observable("llm.decide", version="fake-1")

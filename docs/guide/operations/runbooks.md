@@ -278,6 +278,19 @@ order_exception/case-9: stopped, run 3 on refunds-1 (...)
 
 An email sent with `ctx.commit` stays sent. An undo that fails is a [stuck compensation](#stuck-compensations).
 
+### Before a truncate and reload
+
+A case of a cases view ends when its row has been gone for the workflow's `grace`, and its maintained effects are undone. A reload that empties the relation for longer than `grace` undoes them all, and the reload then does them again as new cases. Pause the workflow first:
+
+```python
+with Client(MZ_URL) as client:
+    client.pause(workflow="recall_hold")
+    ...  # truncate and reload
+    client.resume(workflow="recall_hold")
+```
+
+While the workflow is paused, the undos of its departed cases wait at the gate, and so do the new cases' effects. A row that is back before `resume` starts a new case, which declares the same effect again and so owns it again: its undo is withdrawn before it is sent. Only the effects of rows that did not come back are undone on `resume`.
+
 ### Archiving a case
 
 Cases that ended with `ctx.end`, by departure or by stop are archived by maintenance once their effects are final. There is no command to archive one case. See [maintenance and archiving](maintenance.md).
@@ -294,5 +307,7 @@ with Client(MZ_URL) as client:
     client.resume(action="payments.refund")
     client.resume(workflow="order_exception", action="*")
 ```
+
+A pause of a workflow also holds the undos of the effects that workflow's cases declared, so it holds what their rows leaving would undo.
 
 Paused effects show in `held` as `paused`. Bodies keep running and declaring. Effects already past the gate are not stopped. `resume` lifts only the pause with exactly the same `workflow` and `action`, so `resume()` with no arguments does not lift a narrower pause. List active pauses with `SELECT * FROM agents.pauses`.

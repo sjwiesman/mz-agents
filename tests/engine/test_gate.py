@@ -25,6 +25,7 @@ from tests.engine.harness import (
     refund,
     refunded_key,
     set_payment,
+    stay,
     sweep,
     ticket,
 )
@@ -144,6 +145,50 @@ def test_pauses_match_by_workflow_and_action(engine: Engine, ns: str) -> None:
             assert not admissible(engine, eid)
             assert engine.query("SELECT why FROM blocked_admissions WHERE effect_id = %s", [eid]) == [("paused",)]
             assert engine.query("SELECT why FROM held WHERE key = %s", [eff["key"]]) == [("paused",)]
+    finally:
+        engine.execute("DELETE FROM pauses")
+
+
+def test_a_workflow_pause_holds_the_undos_its_departed_cases_leave(engine: Engine, ns: str) -> None:
+    """Rows leave while their workflow is paused: the undo of what their cases maintained is declared by an
+    `undo:` case, and the workflow's pause holds it until `resume`. The test manifest declares no `undo=`,
+    so the undo case the engine would start for the orphan is started here by a `start` fact."""
+    case, order, eff = refund_case(engine, ns)
+    eid = eff["effect_id"]
+    decide(engine, case, order, eff, status="done")
+    outbox(engine, eff, "confirmed", result={"refund_id": "r-1"})
+    undo_wf = "undo:payments.refund"
+    undo = {
+        "effect_id": hexid(eid, "undo"),
+        "action": "payments.refund",
+        "key": json.dumps([order, eid]),
+        "args": {"order_id": order, "amount_cents": -4000},
+        "ready_at": 0,
+        "compensates": eid,
+        "mode": "commit",
+    }
+    try:
+        with Client(engine.url, engine.schema) as client:
+            client.pause(workflow=WF)
+            engine.execute("DELETE FROM support.open_tickets WHERE case_id = %s", [case])
+            stay(engine, case, 0, "leave")
+            stay(engine, case, 0, "depart")
+            engine.wait_for(lambda: engine.query("SELECT 1 FROM orphans WHERE effect_id = %s", [eid]))
+            engine.execute(
+                "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES (%s, %s, 'start', NULL, now())",
+                [undo_wf, eid],
+            )
+            engine.record_run(f"{ns}-undo-r1", eid, workflow=undo_wf, status="done", effects=[undo])
+            assert engine.query("SELECT 1 FROM candidates WHERE effect_id = %s", [undo["effect_id"]])
+            assert not admissible(engine, undo["effect_id"])
+            assert engine.query("SELECT why FROM blocked_admissions WHERE effect_id = %s", [undo["effect_id"]]) == [
+                ("paused",)
+            ]
+            client.pause(workflow="price_check")
+            client.resume(workflow=WF)
+            assert admissible(engine, undo["effect_id"])
+            client.pause(workflow=WF, action="payments.refund")  # By the undone effect's action.
+            assert not admissible(engine, undo["effect_id"])
     finally:
         engine.execute("DELETE FROM pauses")
 

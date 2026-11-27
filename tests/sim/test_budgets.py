@@ -46,7 +46,7 @@ class Ship(BaseModel):
 
 
 jobs = view("b.jobs", key="id", row=Job)
-wf = Workflow("budget_jobs", cases=jobs)
+wf = Workflow("budget_jobs", cases=jobs, grace=timedelta(0))
 
 MONTH = timedelta(days=30)
 # The shared value budget's window. Simulations compress time 600 times, so this is 24 seconds of real time:

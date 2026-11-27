@@ -106,7 +106,7 @@ last_change = view(
     description="The most recent entry in the change calendar for this alert's service.",
 )
 
-wf = Workflow("oncall_triage", cases=firing_alerts)
+wf = Workflow("oncall_triage", cases=firing_alerts, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 ERROR_RATE: dict[str, float] = {}  # service -> percent of requests failing now

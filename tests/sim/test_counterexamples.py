@@ -106,7 +106,7 @@ async def decide(ctx: Ctx, inp: dict) -> dict:
 
 
 # T2: a case from a relation ends, then its row is deleted.
-fin = Workflow("fin", cases=fin_cases)
+fin = Workflow("fin", cases=fin_cases, grace=timedelta(0))
 
 
 @fin.run

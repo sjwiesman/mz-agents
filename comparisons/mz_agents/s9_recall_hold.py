@@ -53,7 +53,7 @@ async def hold(args: Hold, idempotency_key: str) -> None:
     await warehouse.hold(args.order_id, idempotency_key)
 
 
-wf = Workflow("s9_recall_hold", cases=recalled_orders)
+wf = Workflow("s9_recall_hold", cases=recalled_orders, grace=timedelta(0))
 
 
 @wf.run

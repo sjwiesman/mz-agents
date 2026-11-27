@@ -115,7 +115,7 @@ class Message(BaseModel):
 
 
 late_orders = view("logistics.late_orders", key="order_id", row=LateOrder)
-wf = Workflow("late_order_support", cases=late_orders)
+wf = Workflow("late_order_support", cases=late_orders, grace=timedelta(0))
 
 helpdesk = McpServer("helpdesk", os.environ.get("HELPDESK_MCP_URL", "http://127.0.0.1:8931/mcp"))
 READS = helpdesk.observables(retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))

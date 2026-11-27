@@ -112,7 +112,7 @@ invoices = view("ap.open_invoices", key="invoice_id", row=Invoice)
 purchase_orders = view("ap.purchase_orders", key="po_id", row=PurchaseOrder)
 receipts = view("ap.receipts", key="po_id", row=Receipt)
 
-wf = Workflow("invoice_review", cases=invoices)
+wf = Workflow("invoice_review", cases=invoices, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 VENDORS = {"V-1": "ar@acme.example"}

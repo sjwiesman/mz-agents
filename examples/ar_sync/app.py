@@ -76,7 +76,7 @@ class Posting(BaseModel):
 payments = view("mastermind.pull_ar_payments", key="payment_number", row=Payment)
 periods = view("mastermind.ar_periods", key="period", row=Period)
 
-ar_sync = Workflow("ar_sync", cases=payments)
+ar_sync = Workflow("ar_sync", cases=payments, grace=timedelta(0))
 
 # A stand-in for the accounting system, so the demo can inspect it.
 LEDGER: dict[str, dict] = {}  # payment number -> the posted payment

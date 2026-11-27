@@ -64,7 +64,7 @@ async def suspend(args: Hold, idempotency_key: str) -> None:
     await accounts.suspend(args.customer_id, args.invoice_id, idempotency_key)
 
 
-wf = Workflow("s11_dunning", cases=unpaid)
+wf = Workflow("s11_dunning", cases=unpaid, grace=timedelta(0))
 
 
 @wf.run

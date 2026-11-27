@@ -70,7 +70,7 @@ class Suspension(BaseModel):
 unpaid = view("billing.unpaid_invoices", key="invoice_id", row=Invoice)
 policy = view("billing.dunning_policy", key="policy_id", row=Policy)
 
-wf = Workflow("dunning", cases=unpaid)
+wf = Workflow("dunning", cases=unpaid, grace=timedelta(0))
 
 # Stand-ins for the mailer and the account service, so the demo can inspect what was done.
 SENT: list[tuple[str, dict]] = []  # (action, args), in the order they ran.

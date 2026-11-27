@@ -27,7 +27,7 @@ class Remedy(BaseModel):
 
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
 
-wf = Workflow("order_exception", cases=tickets)
+wf = Workflow("order_exception", cases=tickets, grace=timedelta(0))
 
 
 @wf.run
@@ -47,7 +47,7 @@ A case starts in one of three ways.
 **From a relation.** Pass `cases=` a [view](reading-data.md) keyed by a row key column. A row entering the relation starts a case, and the row is the body's input. Your application inserts a row into `support.open_tickets`, and the case exists. You do not call the engine at all.
 
 ```python
-wf = Workflow("order_exception", cases=tickets)    # tickets is keyed by case_id
+wf = Workflow("order_exception", cases=tickets, grace=timedelta(0))    # tickets is keyed by case_id
 ```
 
 A case of a relation is one **stay** of its row: it starts when the row enters the relation and ends when the row leaves. What the row leaving should mean decides which relation to use. See [Choosing the cases view](maintain-or-commit.md#choosing-the-cases-view).
@@ -84,7 +84,7 @@ A row that leaves the cases view and comes back starts a new case, with no memor
 tickets_wf = Workflow("support_chat", cases=open_tickets, grace=timedelta(minutes=10))
 ```
 
-A row that comes back within `grace` resumes the same case, and nothing is undone. A row that stays away longer ends the case when `grace` has passed, counted from when it left. `grace=` needs `cases=`. The default is no grace.
+A row that comes back within `grace` resumes the same case, and nothing is undone. A row that stays away longer ends the case when `grace` has passed, counted from when it left. `grace=` is required with `cases=` and refused without it. A case that ends because its row left undoes what it maintains, so there is no default: `grace=timedelta(0)` ends the case as soon as the row leaves, and is a choice to write.
 
 `Client.stays(workflow, key)` lists the case IDs of a row's stays, oldest first.
 

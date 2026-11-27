@@ -83,7 +83,7 @@ class SoldOut(Exception):
 
 trips = view("travel.booked_trips", key="trip_id", row=Trip)
 departures = view("travel.departed_trips", key="trip_id", row=Departure)  # Rows appear at departs_at.
-wf = Workflow("trip", cases=trips)
+wf = Workflow("trip", cases=trips, grace=timedelta(0))
 
 # Stand-ins for the providers and the mailer, so the demo can steer and inspect them.
 SOLD_OUT: set[str] = set()  # Items the providers refuse.

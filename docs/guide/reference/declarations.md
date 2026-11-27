@@ -13,7 +13,7 @@ class Workflow:
         name: str,
         *,
         cases: View[Any] | None = None,
-        grace: timedelta = timedelta(0),
+        grace: timedelta | None = None,
         children: Sequence[str | Workflow] | None = None,
     ) -> None
 ```
@@ -26,17 +26,17 @@ Cases come from a relation (`cases=`, a view keyed by the row key: one case for 
 |---|---|
 | `name` | A stable name, unique within the endpoint. It appears in every key of the workflow's cases |
 | `cases` | A [view](#view-function) keyed by the row key column. Each stay of a row is a case, and the row is its input. Without it, cases come from `Client.start` or from a parent's `ctx.child`, and live until `ctx.end` or `Client.stop` |
-| `grace` | How long a row may be gone from `cases` before its case ends. A row back within it resumes the same case, and nothing is undone. Default: `timedelta(0)`. Needs `cases` |
+| `grace` | How long a row may be gone from `cases` before its case ends. A row back within it resumes the same case, and nothing is undone. Required with `cases`, and `timedelta(0)` ends the case at once. Needs `cases` |
 | `children` | The workflows this one may start with `ctx.child`, as names or `Workflow` objects. `None`, the default, allows every other workflow the endpoint serves. `()` allows none |
 
-Raises `UsageError` if `grace` is given without `cases`, or if `grace` is negative.
+Raises `UsageError` if `cases` is given without `grace`, if `grace` is given without `cases`, or if `grace` is negative.
 
 Attributes: `name`, `cases`, `grace`, `steps` (a `dict[str, StepFn]` of the declared steps).
 
 ```python
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
 low_stock = view("inventory.low_stock", key="sku", row=StockLevel)
-wf = Workflow("order_exception", cases=tickets)
+wf = Workflow("order_exception", cases=tickets, grace=timedelta(0))
 stock = Workflow("low_stock", cases=low_stock, grace=timedelta(minutes=5))
 fraud_review = Workflow("fraud_review")
 ```

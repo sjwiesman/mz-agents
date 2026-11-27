@@ -54,7 +54,7 @@ CAN.guard(set_salary, lambda change: CAN.permit(change.by, "Modify", change.work
 MOVES: list[Any] = [None]
 ASKED: list[dict] = []
 LLM = model("llm.t", scripted(lambda turn: MOVES[0](turn), asked=ASKED, latest=True), version="t")
-wf = Workflow("ask", cases=requests)
+wf = Workflow("ask", cases=requests, grace=timedelta(0))
 
 
 @wf.run

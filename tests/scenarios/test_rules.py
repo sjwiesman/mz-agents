@@ -104,7 +104,7 @@ async def set_tier(args: Tier, idempotency_key: str) -> None: ...
 
 
 # Maintains a hold and commits a mail while the row is "on" or "end", and ends on "end".
-maintained = Workflow("rules.maintained", cases=rows_a)
+maintained = Workflow("rules.maintained", cases=rows_a, grace=timedelta(0))
 
 
 @maintained.run
@@ -133,7 +133,7 @@ async def graced_body(ctx: Ctx, row: Row) -> str:
 
 
 # Commits an action with a 3 hour settle window while the row is "on".
-withdrawn = Workflow("rules.withdrawn", cases=rows_c)
+withdrawn = Workflow("rules.withdrawn", cases=rows_c, grace=timedelta(0))
 
 
 @withdrawn.run
@@ -144,7 +144,7 @@ async def withdrawn_body(ctx: Ctx, row: Row) -> str:
 
 
 # Maintains a hold while "flag", and commits it and ends on "confirm".
-converted = Workflow("rules.converted", cases=rows_d)
+converted = Workflow("rules.converted", cases=rows_d, grace=timedelta(0))
 
 
 @converted.run
@@ -159,7 +159,7 @@ async def converted_body(ctx: Ctx, row: Row) -> str:
 
 
 # Maintains a hold that commits four hours after it confirmed.
-after = Workflow("rules.after", cases=rows_e)
+after = Workflow("rules.after", cases=rows_e, grace=timedelta(0))
 
 
 @after.run
@@ -169,7 +169,7 @@ async def after_body(ctx: Ctx, row: Row) -> str:
 
 
 # Orders stock for each dip of a SKU below its reorder point.
-dips = Workflow("rules.dips", cases=rows_g)
+dips = Workflow("rules.dips", cases=rows_g, grace=timedelta(0))
 
 
 @dips.run
@@ -179,7 +179,7 @@ async def dips_body(ctx: Ctx, row: Stock) -> str:
 
 
 # Commits a note with the row's text.
-noted = Workflow("rules.noted", cases=rows_h)
+noted = Workflow("rules.noted", cases=rows_h, grace=timedelta(0))
 
 
 @noted.run
@@ -189,7 +189,7 @@ async def noted_body(ctx: Ctx, row: Text) -> str:
 
 
 # Maintains the row's tier, changed in place through the action's update.
-tiered = Workflow("rules.tiered", cases=rows_t)
+tiered = Workflow("rules.tiered", cases=rows_t, grace=timedelta(0))
 
 
 @tiered.run

@@ -89,7 +89,7 @@ class Ack(BaseModel):
 
 # Each row of support.open_tickets is one case, identified by its case_id column.
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
-wf = Workflow("acknowledge", cases=tickets)
+wf = Workflow("acknowledge", cases=tickets, grace=timedelta(0))
 
 
 @action("support.ack", key=("case_id",), settle=timedelta(seconds=5), idempotency=NotIdempotent())

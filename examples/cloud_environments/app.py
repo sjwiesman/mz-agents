@@ -89,7 +89,7 @@ LIMITS: dict[Plan, tuple[str, int]] = {"trial_small": ("25cc", 1), "trial_large"
 
 lifecycle = view("cloud.lifecycle", key="env_id", row=Environment)
 
-wf = Workflow("environment", cases=lifecycle)
+wf = Workflow("environment", cases=lifecycle, grace=timedelta(0))
 
 # Stand-in for the cloud control plane and the mailer, so the demo can inspect what was done.
 SENT: list[tuple[str, dict]] = []  # (action, args), in the order they ran.

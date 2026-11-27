@@ -79,7 +79,7 @@ tickets = view("support.open_tickets", key="case_id", row=Ticket)
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
 policy = view("support.refund_policy", key="policy_id", row=Policy)
-wf = Workflow("order_exception", cases=tickets)
+wf = Workflow("order_exception", cases=tickets, grace=timedelta(0))
 
 # What the fake providers received, for endpoint tests.
 SENT: list[tuple[str, dict, str]] = []

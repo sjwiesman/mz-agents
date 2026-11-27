@@ -74,7 +74,7 @@ class Draft(BaseModel):
 usage_drops = view("cs.usage_drops", key="account_id", row=Drop)
 accounts = view("cs.accounts", key="account_id", row=Account)
 
-wf = Workflow("account_health", cases=usage_drops)
+wf = Workflow("account_health", cases=usage_drops, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 FEATURES: dict[tuple[str, int], dict[str, list[int]]] = {}  # (account, week) -> feature -> [last week, this week]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from pydantic import BaseModel
 
 from mz_agents.sdk import Ctx, Endpoint, NoDecision, UsageError, Workflow, action, view
@@ -37,7 +39,7 @@ async def freeze(args: Freeze, idempotency_key: str) -> None: ...
 async def notify(args: Notice, idempotency_key: str) -> None: ...
 
 
-wf = Workflow("watch", cases=accounts)
+wf = Workflow("watch", cases=accounts, grace=timedelta(0))
 
 
 @wf.step
@@ -174,7 +176,7 @@ async def unhold(args: Hold, idempotency_key: str) -> None: ...
 async def hold(args: Hold, idempotency_key: str) -> None: ...
 
 
-held = Workflow("held", cases=accounts)
+held = Workflow("held", cases=accounts, grace=timedelta(0))
 
 
 @held.run
@@ -218,7 +220,7 @@ def test_the_runtime_verifies_an_id_without_its_detail_fields() -> None:
     assert effect.effect_id == effect_id("bank.hold", effect_key(["account_id"], args), args)
 
 
-peek = Workflow("peek", cases=accounts)
+peek = Workflow("peek", cases=accounts, grace=timedelta(0))
 
 
 @peek.run
@@ -252,7 +254,7 @@ def test_keep_leaves_out_what_failed_or_was_undone() -> None:
 
 
 def test_a_reworded_detail_field_is_the_same_effect_within_one_run() -> None:
-    both = Workflow("both", cases=accounts)
+    both = Workflow("both", cases=accounts, grace=timedelta(0))
 
     @both.run
     async def hold_then_commit(ctx: Ctx, account: Account) -> None:

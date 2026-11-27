@@ -158,7 +158,7 @@ accounts = view("support.accounts", key="customer_id", row=Account)
 statements = view("billing.statements", key="customer_id", row=Statement)
 region_status = view("ops.region_status", key="region", row=RegionStatus)
 
-wf = Workflow("ticket", cases=tickets)
+wf = Workflow("ticket", cases=tickets, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 ERRORS: dict[str, list[str]] = {}  # customer_id -> recent API errors

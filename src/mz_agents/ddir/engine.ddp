@@ -556,9 +556,18 @@ let firm = (owned_effects - unsettled_owned) | filter((_, (eff, held)) -> (held,
 let all_owned = owned_effects | map((_, (eff, held)) -> ((eff), ())) | distinct;
 let held_effects = all_owned - (all_owned | join(firm, (e, (), ()) -> (e, ())));
 -- paused: candidates a valid declaration of which a pause matches, by workflow (or any) and action (or any).
+-- An undo is also matched by a workflow whose cases declared the effect it undoes, and by that effect's
+-- action.
 let declared_by = valid | map((_, (fixed, eff, action, key, ready, wf)) -> ((eff), (action, wf))) | distinct;
+let undo_declared_by = declared_by | join(compensates_of, ((eff), (action, wf), (target)) -> ((target), (eff, action)))
+                     | join(effect_keys, ((target), (eff, action), (taction, tkey)) -> ((target), (eff, action, taction)))
+                     | join(effect_declarers, ((target), (eff, action, taction), (owf, ocase)) -> ((eff), (action, taction, owf)))
+                     | distinct;
 let pause_targets = (declared_by | map(((eff), (action, wf)) -> ((action), (eff, wf))))
-                  + (declared_by | map(((eff), (action, wf)) -> ((@STAR@), (eff, wf))));
+                  + (declared_by | map(((eff), (action, wf)) -> ((@STAR@), (eff, wf))))
+                  + (undo_declared_by | map(((eff), (action, taction, owf)) -> ((action), (eff, owf))))
+                  + (undo_declared_by | map(((eff), (action, taction, owf)) -> ((taction), (eff, owf))))
+                  + (undo_declared_by | map(((eff), (action, taction, owf)) -> ((@STAR@), (eff, owf))));
 let by_pause = pauses | map(((pwf, action), ()) -> ((action), (pwf)));
 let paused = pause_targets | join(by_pause, ((action), (eff, wf), (pwf)) -> ((eff), (wf, pwf)))
            | filter((_, (wf, pwf)) -> ((pwf, 0) eq, (pwf, wf) eq) or) | map((e, _) -> (e, ())) | distinct;

@@ -51,7 +51,7 @@ async def assess(ctx: Ctx, inp: FraudInput) -> FraudVerdict:
     return ctx.end(await ctx.observe(assess_risk, inp.customer_id))  # Ending delivers the verdict.
 
 
-wf = Workflow("refund_ticket", cases=tickets, children=[fraud_review])
+wf = Workflow("refund_ticket", cases=tickets, grace=timedelta(0), children=[fraud_review])
 
 
 @wf.step

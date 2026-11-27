@@ -127,7 +127,7 @@ receipts = view("ap.receipts", key="po_id", row=Receipt)
 vendors = view("ap.vendors", key="vendor_id", row=Vendor)
 policy = view("ap.policy", key="policy_id", row=Policy)
 
-wf = Workflow("payables", cases=invoices)
+wf = Workflow("payables", cases=invoices, grace=timedelta(0))
 
 # Stand-ins for the outside world, so the demo can steer and inspect them.
 REGISTRY: dict[str, str] = {}  # vendor_id -> registration status

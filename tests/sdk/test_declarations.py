@@ -249,3 +249,19 @@ def test_only_end_finishes_the_case() -> None:
     returned = invoke(ENDPOINT, "live")
     assert (returned.status, returned.output, returned.finished) == ("done", "watching", False)
     assert invoke(ENDPOINT, "hold:g.pay").finished is False  # A check re-runs for as long as its case exists.
+
+
+class Row(BaseModel):
+    id: str
+
+
+def test_grace_is_required_with_cases() -> None:
+    rows = view("s.rows", key="id", row=Row)
+    with pytest.raises(UsageError, match="cases= needs grace="):
+        Workflow("departs", cases=rows)
+    assert Workflow("departs", cases=rows, grace=timedelta(0)).grace == timedelta(0)
+    assert Workflow("departs", cases=rows, grace=timedelta(minutes=5)).grace == timedelta(minutes=5)
+    with pytest.raises(UsageError, match="grace= needs cases="):
+        Workflow("started", grace=timedelta(minutes=5))
+    with pytest.raises(UsageError, match="must not be negative"):
+        Workflow("departs", cases=rows, grace=timedelta(seconds=-1))

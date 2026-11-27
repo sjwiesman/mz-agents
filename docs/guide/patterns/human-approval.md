@@ -33,7 +33,7 @@ class Proposal(BaseModel):
     model_rationale: str
 
 
-wf = Workflow("refund_ticket", cases=tickets)
+wf = Workflow("refund_ticket", cases=tickets, grace=timedelta(0))
 
 
 def approved_amount(d: Decision, proposal: Proposal, total_cents: int) -> int | None:

@@ -71,8 +71,8 @@ class Hold(BaseModel):
 subscriptions = view("billing.subscriptions", key="sub_id", row=Subscription)
 recalled_orders = view("quality.recalled_orders", key="order_id", row=RecalledOrder)
 
-subscription = Workflow("subscription", cases=subscriptions)
-recall_hold = Workflow("recall_hold", cases=recalled_orders)
+subscription = Workflow("subscription", cases=subscriptions, grace=timedelta(0))
+recall_hold = Workflow("recall_hold", cases=recalled_orders, grace=timedelta(0))
 
 # Stand-ins for the access service, the mailer and the warehouse, so the demo can inspect what was done.
 SENT: list[tuple[str, dict]] = []  # (action, args), in the order they ran.

@@ -158,7 +158,7 @@ LLM = model("llm.clerk", scripted(lambda turn: MOVES[0](turn), asked=ASKED), ver
 ENTRIES: list[Any] = [None]  # (ctx, inv) -> the entries, set by each test.
 OPTIONS: dict[str, Any] = {}
 
-wf = Workflow("review", cases=invoices)
+wf = Workflow("review", cases=invoices, grace=timedelta(0))
 
 
 @wf.step
@@ -679,7 +679,7 @@ def test_approval_only_when_asked_for() -> None:
     assert loud.status == "pending" and [r.name.rsplit(":", 1)[0] for r in loud.requests] == ["email:INV-2"]
 
 
-by_hand = Workflow("by_hand", cases=invoices)
+by_hand = Workflow("by_hand", cases=invoices, grace=timedelta(0))
 
 
 @by_hand.run

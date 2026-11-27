@@ -106,7 +106,7 @@ suppliers = view("inventory.suppliers", key="supplier_id", row=Supplier)
 sales = view("inventory.sales_28d", key="sku", row=Sales)
 policy = view("inventory.reorder_policy", key="policy_id", row=Policy)
 
-wf = Workflow("reorder", cases=below)
+wf = Workflow("reorder", cases=below, grace=timedelta(0))
 
 COVER_DAYS = 14  # Stock to hold beyond the supplier's lead time.
 

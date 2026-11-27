@@ -146,7 +146,7 @@ Answers an approval request, given as an `ApprovalRequest` or its fingerprint. W
 def pause(self, *, workflow: Workflow | str | None = None, action: str = "*") -> None
 ```
 
-Holds matching effects at the gate until `resume`. `workflow=None` matches every workflow, and `action="*"` every action. Effects already admitted are not affected, and bodies keep running.
+Holds matching effects at the gate until `resume`. `workflow=None` matches every workflow, and `action="*"` every action. A pause of a workflow also holds the undos of the effects its cases declared, matched by the undo action or the undone effect's action, so a workflow paused before its rows leave undoes nothing until `resume`. Effects already admitted are not affected, and bodies keep running.
 
 #### `Client.resume`
 

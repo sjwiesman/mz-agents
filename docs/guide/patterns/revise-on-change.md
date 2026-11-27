@@ -46,7 +46,7 @@ def remedy_prompt(t: Ticket, order: Order, paid: Payment) -> str:
     )
 
 
-wf = Workflow("refund_ticket", cases=refund_requests)
+wf = Workflow("refund_ticket", cases=refund_requests, grace=timedelta(0))
 
 
 @wf.step

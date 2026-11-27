@@ -65,7 +65,7 @@ jobs = view("s.jobs", key="id", row=Job)
 health = view("s.health", key="provider", row=Health)
 noise = view("s.noise", key="id", row=Noise)
 ledger = view("s.ledger", key="id", row=Ledger)
-wf = Workflow("jobs", cases=jobs)
+wf = Workflow("jobs", cases=jobs, grace=timedelta(0))
 
 RETRY = Retry(max_attempts=3, backoff=timedelta(seconds=1))
 

@@ -37,6 +37,7 @@ copy is edited in place. With two code versions served side by side,
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 from pydantic import BaseModel
 
@@ -72,7 +73,7 @@ listed = view("catalog.listed_products", key="sku", row=Listed)
 products = view("catalog.products", key="sku", row=Product)
 voices = view("catalog.brand_voice", key="brand", row=Voice)
 
-wf = Workflow("product_copy", cases=listed)
+wf = Workflow("product_copy", cases=listed, grace=timedelta(0))
 
 # Stand-ins for the storefront and the model, so the demo can inspect them.
 STOREFRONT: dict[str, dict] = {}  # sku -> the live copy

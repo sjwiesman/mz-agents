@@ -39,7 +39,7 @@ Workflows read relations by name. In the support example:
 tickets = view("support.open_tickets", key="case_id", row=Ticket)
 orders = view("support.orders", key="order_id", row=Order)
 payments = view("payments.payment_state", key="order_id", row=Payment)
-wf = Workflow("order_exception", cases=tickets)
+wf = Workflow("order_exception", cases=tickets, grace=timedelta(0))
 ```
 
 Each name is a relation in Materialize: a table, a view, or a source table that replicates a table of another system's database. `key` is the column that identifies a row. A workflow with `cases=` gets one case per stay of a row in that relation. The case starts when the row enters and ends when it leaves, after the workflow's `grace`, unless the body ends it first with `ctx.end`. The case ID is the row's key for its first stay, and `KEY~n` when the row comes back later.

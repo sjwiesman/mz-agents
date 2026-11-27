@@ -62,7 +62,7 @@ flags = view("f.flags", key="id", row=Flag)
 pool_wants = view("pool.wants", key="case_id", row=Decision)
 dispatch_flags = view("d.flags", key="id", row=Flag)
 
-shipping = Workflow("shipping", cases=ship_orders)
+shipping = Workflow("shipping", cases=ship_orders, grace=timedelta(0))
 
 
 @action("wh.recall", key=("order_id",), idempotency=Idempotent(ttl=timedelta(hours=1)))

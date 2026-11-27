@@ -60,7 +60,7 @@ The cases view holds the trips a traveller has booked and not cancelled. The bod
 
 ```python
 trips = view("travel.booked_trips", key="trip_id", row=Trip)
-trip = Workflow("trip", cases=trips)
+trip = Workflow("trip", cases=trips, grace=timedelta(0))
 BOOK = {"flight": book_flight, "hotel": book_hotel, "car": book_car}
 
 
@@ -112,7 +112,7 @@ Effects are shared across cases by their ID. If another case also owns the fligh
 Most workflows never call `ctx.undo()`. They maintain what the data justifies, and the engine undoes what a later accepted run omits:
 
 ```python
-refunds = Workflow("refunds", cases=refund_requests)
+refunds = Workflow("refunds", cases=refund_requests, grace=timedelta(0))
 
 
 @refunds.run

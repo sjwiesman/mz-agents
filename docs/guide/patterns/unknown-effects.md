@@ -32,7 +32,7 @@ class Finding(BaseModel):
 
 findings = view("ops.refund_findings", key="order_id", row=Finding)  # Written by operators.
 
-wf = Workflow("refund_ticket", cases=tickets)
+wf = Workflow("refund_ticket", cases=tickets, grace=timedelta(0))
 
 
 @wf.step

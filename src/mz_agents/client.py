@@ -612,8 +612,10 @@ class Client:
 
     def pause(self, *, workflow: Workflow | str | None = None, action: str = "*") -> None:
         """Holds matching effects at the gate until `resume`. `workflow=None`
-        matches every workflow, and `action="*"` every action. Effects already
-        admitted are not affected, and bodies keep running."""
+        matches every workflow, and `action="*"` every action. A pause of a
+        workflow also holds the undos of the effects its cases declared,
+        matched by the undo action or the undone effect's action. Effects
+        already admitted are not affected, and bodies keep running."""
         self.conn.execute(
             "INSERT INTO pauses (workflow, action) VALUES (%s, %s)",
             [None if workflow is None else name_of(workflow), action],
