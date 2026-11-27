@@ -6,7 +6,7 @@ This page shows how to see what the engine is doing: the operator views you can 
 
 Every decision the engine makes is a SQL view, exact as of one moment. What is due and why, what waits at the gate and why, what conflicts, what is maintained and what is committed, which undos are stuck, what each case returned: each is a `SELECT`. Nothing is sampled or aggregated away, and nothing lives only in the runtime's memory.
 
-Connect with `psql`, a BI observable or `Client`, and set the search path or qualify names with the engine schema:
+Connect with `psql`, a BI tool or `Client`, and set the search path or qualify names with the engine schema:
 
 ```sql
 SET search_path = agents;
