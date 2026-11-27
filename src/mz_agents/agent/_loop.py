@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from pydantic import TypeAdapter, ValidationError
 
-from mz_agents.agent._entries import NESTED, _errors
+from mz_agents.agent._entries import _UNSET, _errors
 from mz_agents.agent._policy import withdraw
 from mz_agents.agent._toolbox import Toolbox, as_text, tool_result
 from mz_agents.sdk._pending import EffectHandle
 from mz_agents.sdk.declarations import Retry, Tool, tool
-from mz_agents.sdk.errors import MzAgentsError, PermanentError, UsageError
+from mz_agents.sdk.errors import NoDecision, PermanentError, UsageError
 from mz_agents.sdk.jsonable import json_schema, to_json
 
 if TYPE_CHECKING:
@@ -27,30 +27,11 @@ FINAL = "final_result"  # The tool a model calls with its answer when `output=` 
 _MAX_SAFE = 2**53  # Beyond it an integer has no canonical JSON form, and a request holding one cannot be hashed.
 
 
-class _Fail:
-    def __repr__(self) -> str:
-        return "FAIL"
-
-
-FAIL: Any = _Fail()
-"""`on_limit=FAIL`: a loop that reaches `max_turns` raises AgentTurnLimitError."""
-
-
-class _Keep:
-    def __repr__(self) -> str:
-        return "KEEP"
-
-
-KEEP: Any = _Keep()
-"""`on_limit=KEEP`: a loop that reaches `max_turns` decides nothing. What the case last decided
-stands: its effects are declared again as they were, and its last output is the output."""
-
-
-class AgentTurnLimitError(MzAgentsError):
-    """`run_agent` reached `max_turns` before the model finished, with `on_limit=FAIL`, or in a step
-    or an iteration with the default: nothing stands there to keep. Nothing the model asked for in
-    this run was declared. Left uncaught, the run fails: the case's effects are frozen as they
-    are until something the run read changes."""
+class AgentTurnLimitError(NoDecision):
+    """`run_agent` reached `max_turns` before the model finished. Nothing the model asked for in this
+    run was declared. It is a NoDecision: left uncaught, the run decides nothing, and what the
+    case last decided stands, its effects and its output. Catch it to decide something else, or
+    pass `on_limit=` a value to return."""
 
 
 @dataclass
@@ -58,8 +39,7 @@ class AgentResult(Generic[T]):
     """What `run_agent` returns.
 
     output     the validated `output=` instance, or the model's final text. When the loop reached
-               `max_turns`: the case's last output with `on_limit=KEEP` (None if it has none),
-               else `on_limit`'s value.
+               `max_turns`: `on_limit`'s value.
     messages   the transcript. Pass it back as `input` to continue the conversation.
     effects    the handles of the effects declared, in the order the model asked for them. To act
                on their outcomes, read `confirmed` on them and return: do not await them, or
@@ -170,7 +150,7 @@ async def run_agent(
     instructions: str | None = None,
     output: Any = None,
     max_turns: int = 8,
-    on_limit: Any = KEEP,
+    on_limit: Any = _UNSET,
 ) -> AgentResult[Any]:
     """Lets a model work with a list of entries until it answers, then declares the effects it
     asked for. Returns an AgentResult.
@@ -194,19 +174,16 @@ async def run_agent(
     output        the type of the answer. The model finishes by calling `final_result` with it.
                   Without it the answer is the text of the first turn that calls no tool.
     max_turns     model turns, at most.
-    on_limit      what reaching `max_turns` does. KEEP (the default) decides nothing: what the
-                  case last decided stands (`ctx.keep`), its last output is the output, and
-                  `completed` is False. In a step, an iteration, or an agent run from another
-                  agent's function entry, nothing stands to keep, and KEEP raises
-                  AgentTurnLimitError there. FAIL always raises it, which fails the
-                  run and freezes the case's effects. Any other value is returned as the output:
-                  the run then declares nothing, so what an earlier run maintained is taken
-                  back, subject to the entries' `retract=` guards.
+    on_limit      a value to return as the output when the model has not finished in
+                  `max_turns`, with `completed` False. The run then declares nothing the model
+                  asked for, so what an earlier run maintained is taken back, subject to the
+                  entries' `retract=` guards. Without it the loop raises AgentTurnLimitError,
+                  a NoDecision: left uncaught, what the case last decided stands.
 
     Reads and `@tool` calls happen as the model makes them. `Maintain` and `Commit` calls are
     recorded and declared when the loop ends, so nothing is sent while the model is deciding.
-    Raises ToolError when the model tool's answer is an error, and UsageError for a `Maintain`
-    entry inside a step or an iteration."""
+    Raises ToolError when the model tool's answer is an error, and UsageError when a `Maintain`
+    entry's effect is declared inside a step."""
     kit = tools if isinstance(tools, Toolbox) else Toolbox(tools)
     specs = kit.specs()
     final: TypeAdapter[Any] | None = None
@@ -248,7 +225,7 @@ async def run_agent(
         others = [c for c in calls if c not in answers]
         ran = iter(await kit.call_all(ctx, [(c.get("name", ""), c.get("input")) for c in others]))
         results: list[dict[str, Any]] = []
-        value: Any = FAIL
+        value: Any = _UNSET
         for c in calls:
             if c in answers:
                 assert final is not None
@@ -263,27 +240,10 @@ async def run_agent(
             block = tool_result(c.get("id"), out)
             results.append(block)
         messages = [*messages, {"role": "user", "content": results}]
-        if value is not FAIL:
+        if value is not _UNSET:
             return await done(value, turn)
-    # What stands is the case's last decision. A step, an iteration, or an agent run from inside
-    # another agent's function entry has no decision of its own to keep.
-    if on_limit is FAIL or (on_limit is KEEP and (ctx._round.scope is not None or NESTED.get())):
-        raise AgentTurnLimitError(
-            f"the model did not finish in {max_turns} turns"
-            + (
-                ""
-                if on_limit is FAIL
-                else ". Pass on_limit= a value to return: a step, an iteration or an agent inside another keeps nothing"
-            )
-        )
-    if on_limit is not KEEP:
-        await kit.declare(ctx, nothing=True)
-        return AgentResult(on_limit, messages, [], usage, max_turns, completed=False)
-    stood = ctx.keep().output
-    ctx.log("the model did not finish: kept what the case last decided", level="warning", turns=max_turns)
-    if final is not None and stood is not None:
-        try:
-            stood = final.validate_python(stood)
-        except ValidationError:
-            pass  # An output of another shape, from before the code changed: returned as it is.
-    return AgentResult(stood, messages, [], usage, max_turns, completed=False)
+    if on_limit is _UNSET:
+        raise AgentTurnLimitError(f"the model did not finish in {max_turns} turns")
+    kit.discard()
+    await kit.declare(ctx)
+    return AgentResult(on_limit, messages, [], usage, max_turns, completed=False)

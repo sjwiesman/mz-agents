@@ -11,6 +11,7 @@ from mz_agents.agent._policy import Guarded
 from mz_agents.protocol import wire
 from mz_agents.sdk._pending import EffectHandle
 from mz_agents.sdk.errors import NeedKeys, Suspend, UsageError
+from mz_agents.sdk.jsonable import to_json
 
 if TYPE_CHECKING:
     from mz_agents.sdk.ctx import Ctx
@@ -89,12 +90,6 @@ class Toolbox:
         entry = self.entries.get(name)
         if entry is None:
             return {"content": f"There is no tool named {name!r}.", "is_error": True}
-        if isinstance(entry, Maintain) and ctx._round.scope is not None:
-            raise UsageError(
-                f"Maintain({entry.action.name}) inside a step or an iteration: it is decided once and never "
-                f"run again, so its effect could not follow the model's later decisions. Use Commit there, "
-                f"or return a plan from the step and maintain from the body"
-            )
         try:
             told = await entry.run(self, ctx, arguments)
             if isinstance(told, Guarded):  # Read under a grant: the result carries which, to withdraw it later.
@@ -123,7 +118,12 @@ class Toolbox:
             raise Suspend(waiting)
         return results
 
-    async def declare(self, ctx: Ctx, *, nothing: bool = False) -> list[EffectHandle[Any]]:
+    def discard(self) -> None:
+        """Forgets the effects the model asked for, for a model that did not finish. A `declare`
+        after it declares none of them, and still guards what that takes back."""
+        self._requests.clear()
+
+    async def declare(self, ctx: Ctx) -> list[EffectHandle[Any]]:
         """Declares the effects the model asked for, with `ctx.maintain` or `ctx.commit`, and returns
         their handles. Await it once the model is done. A body that acts on an effect's outcome
         reads `confirmed` on its handle and returns. Awaiting a handle keeps
@@ -134,9 +134,9 @@ class Toolbox:
         effect happened and is not among the requests is kept unless its guard lets it go: a rule
         decides at once, and an approval is asked and holds the run while a person decides.
 
-        With `nothing=True` it declares none of the requests, for a model that did not finish, and
-        still guards what that takes back."""
-        handles = [] if nothing else [r.entry.declare(ctx, r.args) for r in self._requests.values()]
+        A `Maintain` entry's effect is declared with `ctx.maintain`, which raises UsageError in a
+        step: a step decides once, so its effect could not follow the model's later decisions."""
+        handles = [r.entry.declare(ctx, r.args) for r in self._requests.values()]
         guards = [e for e in self.entries.values() if isinstance(e, Maintain) and e.retract is not None]
         if not guards:
             return handles
@@ -151,7 +151,7 @@ class Toolbox:
                 if not guard(dropped.args):
                     keep.append(dropped)
             elif guard.when is None or guard.when(dropped.args):
-                shown = {"tool": entry.name, "release": dropped._declared["args"]}
+                shown = {"tool": entry.name, "release": to_json(dropped.args)}
                 label = "/".join(str(shown["release"][k]) for k in entry.action.key)
                 name = f"{entry.name}:release:{label}"
                 asked.append((dropped, ctx.approval(name, show=shown, queue=guard.queue, timeout=guard.timeout)))

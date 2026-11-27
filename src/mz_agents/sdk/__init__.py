@@ -40,6 +40,7 @@ from mz_agents.sdk.errors import (
     EffectUndoneError,
     EffectUnknownError,
     MzAgentsError,
+    NoDecision,
     OutcomeUnknownError,
     PermanentError,
     RetryableError,
@@ -85,6 +86,7 @@ __all__ = [
     "serve",
     # Errors
     "MzAgentsError",
+    "NoDecision",
     "UsageError",
     "ToolError",
     "EffectError",

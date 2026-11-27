@@ -182,7 +182,7 @@ can = Policy(grants)
 
 Read(compensation, permit=lambda worker: can.permit(user, DOMAIN, "View", worker), description=...)
 Commit(set_salary, bind={"requested_by": user}, model_chooses_key=("worker_id",),
-       permit=lambda change: can.permit(user, DOMAIN, "Modify", change.worker_id))
+       check=can.check(lambda change: can.permit(user, DOMAIN, "Modify", change.worker_id)))
 
 can.guard(set_salary, lambda change: can.permit(change.requested_by, DOMAIN, "Modify", change.worker_id))
 ```
@@ -190,7 +190,7 @@ can.guard(set_salary, lambda change: can.permit(change.requested_by, DOMAIN, "Mo
 The view can be as involved as SQL allows. In [`agent_hr`](../../../examples/agent_hr/demo.py) a `WITH MUTUALLY RECURSIVE` view closes an organization tree, and the access list joins it with role assignments, security groups and domain policies: a manager may view the pay of the workers in their organization and every organization under it.
 
 - **`permit=` on a `Read`** needs the grant before the row is read. Without it the model is told `missing`, as for a row that is not there, and the row is not a dependency of the run.
-- **`permit=` on `Maintain` and `Commit`** needs the grant when the model asks. Without it the model is told it is not permitted.
+- **`check=can.check(...)` on `Maintain` and `Commit`** needs the grant when the model asks. Without it the model is told it is not permitted. It is an ordinary `check=`, which gets the `ctx` and so may read.
 - **`Policy.guard(action, ...)`** needs the grant again when the effect would be sent. It is the action's [`hold_while`](actions.md#hold-effects-while-a-check-fails) check, so it applies to every effect of the action, whoever declared it, and fails closed.
 
 A grant is read like any row, so the policy is live:
@@ -219,7 +219,7 @@ async def quote(ctx: Ctx, *, warehouse: str) -> str:
 
 A function over `ctx` is the escape hatch: two reads merged into one answer, a result shaped by code, a rule checked before a call. Its arguments are the parameters after `ctx`. Raise `Refused` to tell the model why a call was not made.
 
-It gets the real `ctx`. An effect it declares is declared at once, not when the loop ends, so deciding before maintaining is yours to keep. For a rule on an effect entry, `check=` is simpler: `Maintain(pay, ..., check=lambda a: "Refused: not the invoiced amount." if a.amount != owed else None)`.
+It gets the real `ctx`. An effect it declares is declared at once, not when the loop ends, so deciding before maintaining is yours to keep. For a rule on an effect entry, `check=` is simpler: `Maintain(pay, ..., check=lambda ctx, a: "Refused: not the invoiced amount." if a.amount != owed else None)`.
 
 ## What the model can get wrong
 
@@ -246,7 +246,7 @@ clerk = model_tool("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
 ```python
 result = await run_agent(ctx, model, input, tools=[...], instructions=None, output=None,
-                         max_turns=8, on_limit=KEEP)
+                         max_turns=8, on_limit=...)
 ```
 
 | Field | Is |
@@ -262,18 +262,19 @@ result = await run_agent(ctx, model, input, tools=[...], instructions=None, outp
 Where it may be called:
 
 - **A workflow body:** any entry.
-- **A step:** every entry but `Maintain`, which raises `UsageError`. A step decides once. Give the step `output=Plan` and maintain from the plan in the body.
-- **An iteration of `ctx.each`:** every entry but `Maintain`, for the same reason. One call per user message, with the earlier messages as input, is a conversation.
+- **A step:** every entry but `Maintain`: `ctx.maintain` raises `UsageError` in a step, which decides once. Give the step `output=Plan` and maintain from the plan in the body.
+- **An iteration of `ctx.each`:** any entry, as `ctx.maintain` allows there. One call per user message, with the earlier messages as input, is a conversation.
 
 ### When the model does not finish
 
-A model can loop. At `max_turns`, `on_limit` decides:
+A model can loop. At `max_turns` the loop raises `AgentTurnLimitError`, and nothing the model asked for in this run is declared.
 
-- **`on_limit=KEEP`**, the default, decides nothing. What the case last decided stands: its effects are declared again as they were, and `result.output` is its last output, or `None` for a case that had none. `result.completed` is False, and a warning is logged. The case stays live.
-- **`on_limit=value`** returns `value` as the output, with `completed` False. The run declares nothing, so what an earlier run maintained is taken back, subject to the entries' `retract=` guards.
-- **`on_limit=FAIL`** raises `AgentTurnLimitError`. Left uncaught, the run fails, which freezes the case's effects and marks the case failed until something the run read changes.
+`AgentTurnLimitError` is a [`NoDecision`](standing.md#decide-nothing). Left uncaught, the run decides nothing: what the case last decided stands, its effects and its output, a warning is logged, and the case stays live. That is so wherever the loop ran. From a step, an iteration or another agent's function entry, the error goes on to the body, and the whole run decides nothing.
 
-A step or an iteration has nothing standing, and neither has an agent run from another agent's function entry, so `KEEP` raises `AgentTurnLimitError` there. Pass a value: a fallback plan, or a reply to send.
+To decide something else:
+
+- **`on_limit=value`** returns `value` as the output, with `completed` False. The run declares nothing the model asked for, so what an earlier run maintained is taken back, subject to the entries' `retract=` guards. Use it for a step that should seal with a fallback plan, a conversation turn that owes a reply, or a specialist whose failure the supervisor should read.
+- **Catch it** and return or raise what you want. A run that raises another error fails, which freezes the case's effects and marks the case failed until something the run read changes.
 
 ## Take a decision away from the model
 

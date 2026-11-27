@@ -40,9 +40,9 @@ be sealed and never follow the incident. A child case ends with its result
 and is fixed too.
 
 A specialist that never finishes returns a fallback finding (`on_limit=`) the
-supervisor reads like any other: it escalates to a person. The default,
-`KEEP`, would be wrong here: inside a function entry the loop runs in the
-body, and KEEP would keep what the whole case last decided.
+supervisor reads like any other: it escalates to a person. Without it the
+specialist's loop would raise AgentTurnLimitError, a NoDecision, through the
+supervisor's loop and out of the body, and the whole case would decide nothing.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 
@@ -341,7 +341,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Resolution:
                 instructions=BILLING,
                 output=BillingFinding,
                 max_turns=SPECIALIST_TURNS,
-                on_limit=BILLING_GAVE_UP,  # Not KEEP: in the body, KEEP keeps what the whole case decided.
+                on_limit=BILLING_GAVE_UP,  # Without it the whole case would decide nothing.
                 tools=[
                     Read(
                         statements,
@@ -376,7 +376,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Resolution:
             finding = result.output
         return {"specialist": specialist, **finding.model_dump()}
 
-    def only_found(r: Refund) -> str | None:
+    def only_found(ctx: Ctx, r: Refund) -> str | None:
         if (r.invoice_id, r.amount_cents) in found:
             return None
         return "Refused: refund only an overcharge the billing specialist found, for the amount it found."

@@ -27,36 +27,29 @@ An entry is one item of a model's tool list, named after what a call does on the
 
 The model's effect requests are recorded and declared when the loop ends, the last request for each
 business key. So nothing is sent while the model is still deciding, and a model that asks twice does
-not conflict with itself. A loop that does not finish asks for nothing new: by default what the case
-last decided stands.
+not conflict with itself. A loop that does not finish asks for nothing new: it raises
+AgentTurnLimitError, a NoDecision, and left uncaught what the case last decided stands.
 
 `run_agent(tools=...)` registers nothing: the views, `@tool`s and actions its entries use are
 registered on the endpoint as always. A hand-written loop uses a `Toolbox` directly: `specs()`,
 `call()` for each tool call, and `await declare()` when the model is done.
 """
 
-from mz_agents.agent._entries import Approval, Call, Commit, Entry, Function, Maintain, Read, Refused, Request
-from mz_agents.agent._loop import FAIL, FINAL, KEEP, AgentResult, AgentTurnLimitError, model_tool, run_agent
-from mz_agents.agent._policy import Permit, Policy, withdraw
+from mz_agents.agent._entries import Approval, Call, Commit, Maintain, Read, Refused
+from mz_agents.agent._loop import AgentResult, AgentTurnLimitError, model_tool, run_agent
+from mz_agents.agent._policy import Policy, withdraw
 from mz_agents.agent._toolbox import Toolbox, tool_result
 
 __all__ = [
-    "FAIL",
-    "FINAL",
-    "KEEP",
     "AgentResult",
     "AgentTurnLimitError",
     "Approval",
     "Call",
     "Commit",
-    "Entry",
-    "Function",
     "Maintain",
-    "Permit",
     "Policy",
     "Read",
     "Refused",
-    "Request",
     "Toolbox",
     "model_tool",
     "run_agent",

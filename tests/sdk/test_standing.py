@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, UsageError, Workflow, action, view
+from mz_agents.sdk import Ctx, Endpoint, NoDecision, UsageError, Workflow, action, view
 from mz_agents.testing import run_step
 
 
@@ -45,12 +45,29 @@ async def nested(ctx: Ctx) -> None:
     ctx.keep()
 
 
+@wf.step
+async def undecided(ctx: Ctx) -> None:
+    raise NoDecision("the step could not tell")
+
+
 @wf.run
 async def watch(ctx: Ctx, account: Account) -> dict:
     if account.note == "keep":
         return ctx.keep().output
     if account.note == "step":
         await ctx.step(nested)
+    if account.note == "undecided":
+        ctx.commit(notify, Notice(account_id=ctx.key))  # Declared before giving up: left as declared.
+        raise NoDecision("could not tell")
+    if account.note == "undecided step":
+        await ctx.step(undecided)
+    if account.note.startswith("peek"):
+        request = ctx.approval("peek", show="x", queue="risk")
+        answered = request.answered
+        if account.note == "peek and ask":
+            ctx.commit(notify, Notice(account_id=ctx.key))
+            await request
+        return {"answered": answered, "notified": ctx.committed(notify, Notice(account_id=ctx.key))}
     if account.risky:
         ctx.maintain(freeze, Freeze(account_id=ctx.key, why="risky"))
         ctx.commit(notify, Notice(account_id=ctx.key))
@@ -113,6 +130,26 @@ def test_keep_declares_what_stood_and_returns_its_output() -> None:
 
     nothing = run(Account(risky=False, note="keep"))
     assert nothing.output is None and nothing.effects == []
+
+
+def test_a_body_that_raises_no_decision_keeps_what_stood() -> None:
+    frozen = run(Account(risky=True), answers={freeze: None})
+    for note in ("undecided", "undecided step"):
+        kept = run(Account(risky=False, note=note), standing=frozen)
+        assert kept.status == "done" and kept.output == frozen.output, note
+        assert sorted(e.effect_id for e in kept.effects) == sorted(e.effect_id for e in frozen.effects), note
+        assert any("no decision" in log.msg for log in kept.logs)
+
+    first = run(Account(risky=False, note="undecided"))  # Nothing stood: what it declared itself is all.
+    assert first.status == "done" and first.output is None and [e.action for e in first.effects] == ["bank.notify"]
+
+
+def test_reading_whether_an_approval_is_answered_asks_nobody() -> None:
+    unasked = run(Account(risky=False, note="peek"))
+    assert unasked.status == "done" and unasked.requests == []
+    assert unasked.output == {"answered": False, "notified": False}
+    answered = run(Account(risky=False, note="peek and ask"), answers={"peek": "approved", notify: None})
+    assert answered.output == {"answered": True, "notified": True}
 
 
 def test_keep_is_refused_in_a_step() -> None:

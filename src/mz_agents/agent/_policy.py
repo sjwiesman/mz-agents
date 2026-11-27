@@ -41,7 +41,8 @@ class Policy:
         can = Policy(grants)                      # grant_id is user|domain|permission|worker
 
         Read(pay, permit=lambda worker: can.permit(user, "Compensation", "View", worker))
-        Commit(set_salary, bind={"by": user}, permit=lambda a: can.permit(user, "Compensation", "Modify", a.worker))
+        Commit(set_salary, bind={"by": user},
+               check=can.check(lambda a: can.permit(user, "Compensation", "Modify", a.worker)))
         can.guard(set_salary, lambda a: can.permit(a.by, "Compensation", "Modify", a.worker))
 
     The policy itself is SQL, and may be as involved as SQL allows: a recursive org hierarchy,
@@ -71,6 +72,15 @@ class Policy:
             return Permit(self.grants, "")
         return Permit(self.grants, self.sep.join(texts))
 
+    def check(self, permit: Callable[[Any], Permit]) -> Callable[[Ctx, Any], str | None]:
+        """A `check=` for a `Maintain` or `Commit` entry: refuses the model's request unless
+        `permit(args)` holds when the model asks. The model is told it is not permitted."""
+
+        def not_permitted(ctx: Ctx, args: Any) -> str | None:
+            return None if permit(args).granted(ctx) else "You are not permitted to do that."
+
+        return not_permitted
+
     def guard(self, action: Action[Any, Any], permit: Callable[[Any], Permit]) -> None:
         """Holds every effect of `action` at the gate unless `permit(args)` holds when it would be
         sent, whoever declared it. It is the action's `hold_while` check: it fails closed, and it is
@@ -95,7 +105,7 @@ def withdraw(ctx: Ctx, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`messages` as a model may be shown them now. A tool result read under a grant that no longer
     holds is withdrawn, and so is every answer the model gave after it in that exchange, since the
     answer may repeat it. Each grant checked is a read of the run."""
-    views = {v.relation: v for v in ctx._views}
+    views = {v.relation: v for v in ctx.views}
     out: list[dict[str, Any]] = []
     tainted = False
     for m in messages:

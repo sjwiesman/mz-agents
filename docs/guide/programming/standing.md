@@ -28,7 +28,15 @@ if not ready:
 
 Compare the alternatives. A run that returns without declaring withdraws everything the case maintained. A run that raises fails, which freezes the case's effects and marks it failed until something it read changes.
 
-`run_agent` does this when a model reaches `max_turns`. See [Giving a model tools](agents.md#when-the-model-does-not-finish).
+Deep in the code, where there is nothing to return from, raise instead:
+
+```python
+raise NoDecision("the feed is stale")
+```
+
+A body that lets a `NoDecision` escape ends as if it had returned `ctx.keep().output`: the run is done, not failed, and a warning is logged. It may be raised in a step or an iteration, which then does not seal. It is an ordinary exception, so code above it may catch it and decide something else. In a check or an undo there is no decision to keep, and it fails the run.
+
+`run_agent` raises one, `AgentTurnLimitError`, when a model reaches `max_turns`. See [Giving a model tools](agents.md#when-the-model-does-not-finish).
 
 `ctx.keep` raises `UsageError` inside a step or an iteration: what stands is the body's.
 

@@ -88,7 +88,7 @@ A step, as `@wf.step` returns it. Pass it to `ctx.step`. Calling it directly run
 ## `view` function
 
 ```python
-def view(relation: str, *, key: str | None, row: type[T]) -> View[T]
+def view(relation: str, *, key: str | None, row: type[T], description: str | None = None, key_type: Any = str) -> View[T]
 ```
 
 Declares a relation that workflows read with `ctx.read`, `ctx.get` and `ctx.until`.
@@ -98,6 +98,8 @@ Declares a relation that workflows read with `ctx.read`, `ctx.get` and `ctx.unti
 | `relation` | The relation's name in Materialize, optionally schema-qualified |
 | `key` | The column a row is read by. `None` declares a relation of exactly one row |
 | `row` | A pydantic model with at least one field. Its field names are the columns read. Do not include the key column |
+| `description` | What a row is, for a model offered the view with `mz_agents.agent.Read` |
+| `key_type` | The type of the key, which is not in the row model. A model that supplies the key through `Read` is given this type |
 
 Returns a [`View`](#view-class). Raises `UsageError` if `row` is not a pydantic model with at least one field.
 

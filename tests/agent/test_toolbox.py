@@ -9,7 +9,6 @@ import pytest
 from pydantic import BaseModel, Field
 
 from mz_agents.agent import (
-    FAIL,
     Approval,
     Call,
     Commit,
@@ -466,31 +465,27 @@ def test_a_model_that_does_not_finish_keeps_what_stood() -> None:
     kept = play_after(first, loops)
     assert kept.status == "done"
     assert [(e.effect_id, e.args.reason) for e in kept.effects] == [(first.effects[0].effect_id, "short")]
-    assert kept.output == {"output": first.output, "completed": False, "turns": 3, "usage": {}}
+    assert kept.output == first.output  # The run's output is the one that stood: the body did not return.
     assert any("kept what the case last decided" in log.msg for log in kept.logs)
 
     nothing_stood = play(loops)  # A first run: there is no earlier decision to keep.
-    assert nothing_stood.status == "done" and nothing_stood.effects == []
-    assert nothing_stood.output["output"] is None and not nothing_stood.output["completed"]
+    assert nothing_stood.status == "done" and nothing_stood.effects == [] and nothing_stood.output is None
 
 
-def test_turn_limit_fails_or_returns_a_fallback_when_told_to() -> None:
+def test_turn_limit_returns_a_fallback_when_told_to() -> None:
     first = play(holds)
-    OPTIONS.update(max_turns=3, on_limit=FAIL)
-    failed = play_after(first, loops)
-    assert failed.status == "failed" and "AgentTurnLimitError" in failed.error and failed.effects == []
-
-    OPTIONS.update(on_limit="no decision")
+    OPTIONS.update(max_turns=3, on_limit="no decision")
     gave_up = play_after(first, loops)
     assert gave_up.status == "done" and gave_up.effects == []  # Nothing declared: the hold is taken back.
     assert gave_up.output == {"output": "no decision", "completed": False, "turns": 3, "usage": {}}
 
 
-def test_keep_raises_in_a_step() -> None:
+def test_a_turn_limit_in_a_step_decides_nothing_for_the_run() -> None:
     OPTIONS.update(in_step=True, max_turns=2)
     ENTRIES[0] = lambda ctx, inv: [directory]
     run = play(lambda turn: [("directory", {"vendor_id": "V-1"})])
-    assert run.status == "failed" and "keeps nothing" in run.error
+    assert run.status == "done" and run.output is None and run.effects == []
+    assert any("kept what the case last decided" in log.msg for log in run.logs)
 
 
 def guarded(retract: Any) -> None:
@@ -588,7 +583,7 @@ def test_function_entries_and_checks_refuse() -> None:
     ENTRIES[0] = lambda ctx, inv: [
         check_vendor,
         Maintain(
-            hold, bind={"invoice_id": ctx.key}, check=lambda a: "Refused: say why." if len(a.reason) < 3 else None
+            hold, bind={"invoice_id": ctx.key}, check=lambda ctx, a: "Refused: say why." if len(a.reason) < 3 else None
         ),
     ]
     seen: list[Any] = []
@@ -664,9 +659,9 @@ def test_a_hand_written_loop_uses_specs_call_all_and_declare() -> None:
     assert [e.args.reason for e in run.effects] == ["short"]
 
 
-def test_an_agent_inside_another_keeps_nothing() -> None:
-    """KEEP is the case's last decision. An agent run from another's function entry has none of its
-    own, so its turn limit raises unless it names a fallback."""
+def test_an_agent_inside_another_that_does_not_finish_decides_nothing_for_the_run() -> None:
+    """A turn limit is a NoDecision wherever it is raised: from another agent's function entry it
+    goes through that agent's loop and out of the body, unless the inner agent names a fallback."""
 
     async def specialist(ctx: Ctx, *, question: str) -> str:
         """Ask the specialist."""
@@ -680,8 +675,8 @@ def test_an_agent_inside_another_keeps_nothing() -> None:
 
     ENTRIES[0] = lambda ctx, inv: [specialist]
     INNER.clear()
-    failed = play(both)
-    assert failed.status == "failed" and "an agent inside another keeps nothing" in failed.error
+    undecided = play(both)
+    assert undecided.status == "done" and undecided.output is None and undecided.effects == []
     INNER.update(on_limit="no finding")
     assert play(both).output["output"] == "told: no finding"
 

@@ -263,14 +263,14 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
     rooms = ctx.read(trip_hotels, ctx.key)
     hotels = {o["hotel_id"] for o in (rooms.listed if rooms else [])}
 
-    def fare_listed(b: FlightBooking) -> str | None:
+    def fare_listed(ctx: Ctx, b: FlightBooking) -> str | None:
         if b.flight_no not in fares:
             return f"{b.flight_no} is not one of this trip's fares with seats left: {', '.join(sorted(fares))}"
         if fares[b.flight_no] != b.fare_cents:
             return f"{b.flight_no} is listed at {fares[b.flight_no]} cents, not {b.fare_cents}"
         return None
 
-    def hotel_listed(b: HotelBooking) -> str | None:
+    def hotel_listed(ctx: Ctx, b: HotelBooking) -> str | None:
         return None if b.hotel_id in hotels else f"{b.hotel_id} is not one of this trip's hotels with rooms left"
 
     result = await run_agent(

@@ -39,7 +39,8 @@ One more thing a model can do is not finish. At 99 days late the stand-in
 checks the SLA over and over. The body's loop gives up after `MAX_TURNS` and
 returns `ctx.keep().output`: the case decides nothing, the ticket an earlier
 run opened stays open, and the outcome stays what it was. `run_agent` does the
-same by default (`on_limit=KEEP`).
+same by default: it raises a NoDecision, and a body that raises one decides
+nothing.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 

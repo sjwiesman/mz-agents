@@ -32,9 +32,9 @@ What the step's entries show:
   email differently, it is the email that was already sent.
 - `on_limit=GAVE_UP`. One SKU makes the stand-in model quote warehouse after
   warehouse without ever planning. At `max_turns` the step returns a fallback
-  plan, "wait", and declares nothing. In a body the default, `KEEP`, would
-  keep what the case last decided. A step has no earlier decision to keep, so
-  there `KEEP` raises, and a step that runs a model names its fallback.
+  plan, "wait", and declares nothing. Without `on_limit=` the loop raises
+  AgentTurnLimitError, a NoDecision: the step would not seal, and the run
+  would decide nothing. A step that should finish names its fallback.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 

@@ -8,7 +8,6 @@ import json
 import re
 import typing
 from collections.abc import Callable, Mapping, Sequence
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -16,11 +15,8 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
 from mz_agents.agent._policy import Guarded, Permit
-from mz_agents.protocol.identity import commit_effect_id, effect_key
-from mz_agents.protocol.keys import outcome_key
-from mz_agents.sdk._round import ABSENT
 from mz_agents.sdk.declarations import Action, Tool, View
-from mz_agents.sdk.errors import Suspend, ToolError, UsageError
+from mz_agents.sdk.errors import ToolError, UsageError
 from mz_agents.sdk.jsonable import json_schema, to_json
 
 if TYPE_CHECKING:
@@ -28,7 +24,6 @@ if TYPE_CHECKING:
     from mz_agents.sdk.ctx import Ctx
 
 _UNSET: Any = object()
-NESTED: ContextVar[bool] = ContextVar("mz_agents_nested_agent", default=False)
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 MAINTAINED = "Call once. It is undone automatically if the facts change and you would no longer choose it."
@@ -131,7 +126,6 @@ class Read(Entry):
                  needs. Without the grant the model is told `missing`, as for an absent row, and
                  the row is not read. A policy change re-runs the body, and in a conversation
                  what was read under a grant that has gone is withdrawn from later turns.
-    key_type     the type of the key the model supplies. A view's key is not in its row model.
     name         the tool's name to the model. Default: the relation's last part, `orders` for
                  `support.orders`.
     description  what a row is. Default: the view's `description=`.
@@ -147,7 +141,6 @@ class Read(Entry):
         missing: Any = "no such row",
         result: Callable[[Any], Any] | None = None,
         permit: Callable[[Any], Permit] | None = None,
-        key_type: Any = str,
         name: str | None = None,
         description: str | None = None,
     ) -> None:
@@ -166,8 +159,8 @@ class Read(Entry):
             raise UsageError(f"{what}: a single-row view takes no key")
         self.key = key
         self._bound = view.key is None or key is not _UNSET
-        self._key_type: TypeAdapter[Any] = TypeAdapter(key_type)
-        self._key_schema = json_schema(key_type)
+        self._key_type: TypeAdapter[Any] = TypeAdapter(view.key_type)
+        self._key_schema = json_schema(view.key_type)
         self.permit = permit
 
     def input_schema(self) -> dict[str, Any]:
@@ -323,12 +316,10 @@ class _Effect(Entry):
         bind: Mapping[str, Any] | None,
         model_chooses_key: Sequence[str],
         approval: Approval | str | None,
-        check: Callable[[Any], str | None] | None,
-        permit: Callable[[Any], Permit] | None,
+        check: Callable[[Ctx, Any], str | None] | None,
         name: str | None,
         description: str | None,
     ) -> None:
-        self.permit = permit
         kind = type(self).__name__
         if not isinstance(action, Action):
             raise UsageError(f"{kind} takes an action, not {action!r}")
@@ -388,10 +379,8 @@ class _Effect(Entry):
         except ValidationError as e:
             raise ModelError(_errors(e)) from e
         args = self._full({f: getattr(chosen, f) for f in self.chosen})
-        if self.check is not None and (refusal := self.check(args)):
+        if self.check is not None and (refusal := self.check(ctx, args)):
             raise ModelError(refusal)
-        if self.permit is not None and not self.permit(args).granted(ctx):
-            raise ModelError("You are not permitted to do that.")
         dumped = to_json(args)
         key = json.dumps([dumped[k] for k in self.action.key], sort_keys=True, default=str)
         used: Any = None
@@ -417,7 +406,6 @@ class _Effect(Entry):
         n = kit._ask(self.name, key)
         label = "/".join(str(dumped[k]) for k in self.action.key)
         name = f"{self.name}:{label}:{n}"
-        settled = self._settled(ctx, args)
         request = ctx.approval(
             name,
             show={"tool": self.name, "args": dumped, "chosen_by_model": sorted(self.chosen)},
@@ -425,16 +413,12 @@ class _Effect(Entry):
             queue=ask.queue,
             timeout=ask.timeout,
         )
-        try:
-            decision = await request
-        except Suspend:
-            if not settled:
-                raise
+        if not request.answered and self._settled(ctx, args):
             # The effect already happened for this case, so the engine sends nothing for other args.
             # An answer already given is read as always. A new question would ask a person to
             # approve something that will never be sent, so it is not asked.
-            ctx._round.approvals.pop((ctx._round.scope, name), None)
             return args, None
+        decision = await request
         if decision.outcome == "approved":
             return args, None
         note = f" The reviewer wrote: {decision.note}" if decision.note else ""
@@ -459,6 +443,7 @@ class _Effect(Entry):
     def _settled(self, ctx: Ctx, args: Any) -> bool:
         """Whether the effect these args ask for can no longer be sent for this case."""
         return False
+        return False
 
 
 class Maintain(_Effect):
@@ -471,10 +456,10 @@ class Maintain(_Effect):
                        the action's `key=` must be bound, or listed in `model_chooses_key`.
     model_chooses_key  key fields the model supplies. The action must declare a `budget=`.
     approval           an Approval, or a queue name: ask a person before the request is recorded.
-    check              `(args) -> str | None`: a message refuses the call, and the model is told it.
-    permit             `(args) -> Permit`: the grant of a `Policy` the request needs. Without it the
-                       model is told it is not permitted. This is asked when the model asks:
-                       `Policy.guard` on the action asks again when the effect would be sent.
+    check              `(ctx, args) -> str | None`: a message refuses the call, and the model is
+                       told it. It gets the ctx, so it may read: `Policy.check` makes one that
+                       needs a grant. It is asked when the model asks: `Policy.guard` on the
+                       action asks again when the effect would be sent.
     retract            guards taking the effect back. Without it, an effect that happened is undone
                        as soon as a run's model no longer asks for it. An Approval, or a queue name,
                        asks a person first: the effect stands while they decide, and unless they
@@ -500,8 +485,7 @@ class Maintain(_Effect):
         bind: Mapping[str, Any] | None = None,
         model_chooses_key: Sequence[str] = (),
         approval: Approval | str | None = None,
-        check: Callable[[Any], str | None] | None = None,
-        permit: Callable[[Any], Permit] | None = None,
+        check: Callable[[Ctx, Any], str | None] | None = None,
         retract: Approval | str | Callable[[Any], bool] | None = None,
         commit_after: timedelta | None = None,
         commit_at: datetime | None = None,
@@ -514,7 +498,6 @@ class Maintain(_Effect):
             model_chooses_key=model_chooses_key,
             approval=approval,
             check=check,
-            permit=permit,
             name=name,
             description=description,
         )
@@ -531,8 +514,8 @@ class Maintain(_Effect):
         """Whether a standing effect is one this entry asked for: its action, with the entry's bound values."""
         if standing.action != self.action.name:
             return False
-        was = standing._declared.get("args") or {}
-        return all(was.get(f) == v for f, v in to_json(self.bind).items())
+        was = to_json(standing.args)
+        return isinstance(was, dict) and all(was.get(f) == v for f, v in to_json(self.bind).items())
 
 
 class Commit(_Effect):
@@ -553,8 +536,7 @@ class Commit(_Effect):
         bind: Mapping[str, Any] | None = None,
         model_chooses_key: Sequence[str] = (),
         approval: Approval | str | None = None,
-        check: Callable[[Any], str | None] | None = None,
-        permit: Callable[[Any], Permit] | None = None,
+        check: Callable[[Ctx, Any], str | None] | None = None,
         name: str | None = None,
         description: str | None = None,
     ) -> None:
@@ -564,7 +546,6 @@ class Commit(_Effect):
             model_chooses_key=model_chooses_key,
             approval=approval,
             check=check,
-            permit=permit,
             name=name,
             description=description,
         )
@@ -573,12 +554,9 @@ class Commit(_Effect):
         return ctx.commit(self.action, args)
 
     def _settled(self, ctx: Ctx, args: Any) -> bool:
-        # A committed effect has one ID per case and business key, whatever its args, and once it has
-        # an outcome it is never sent again. Reading the outcome re-runs the body when the effect
-        # confirms: a replay that asks the model nothing.
-        _, args_json = ctx._effect_args(self.action, args)
-        eid = commit_effect_id(self.action.name, effect_key(self.action.key, args_json), ctx.workflow.name, ctx.case_id)
-        return ctx._round.probe([outcome_key(eid)])[0] is not ABSENT
+        # A committed effect is sent once per case and business key, whatever its args. Reading
+        # this re-runs the body when the effect confirms: a replay that asks the model nothing.
+        return ctx.committed(self.action, args)
 
 
 class Function(Entry):
@@ -615,7 +593,6 @@ class Function(Entry):
             chosen = self._model.model_validate(arguments)
         except ValidationError as e:
             raise ModelError(_errors(e)) from e
-        nested = NESTED.set(True)  # A run_agent the function calls is one agent inside another.
         try:
             out = self.fn(ctx, **{f: getattr(chosen, f) for f in self._chosen})
             if inspect.isawaitable(out):
@@ -625,8 +602,6 @@ class Function(Entry):
         except ToolError as e:
             ctx.log(f"{self.name} failed", level="warning", error=str(e))
             raise ModelError("the call failed") from e
-        finally:
-            NESTED.reset(nested)
         return to_json(out, allow_sets=True)
 
 

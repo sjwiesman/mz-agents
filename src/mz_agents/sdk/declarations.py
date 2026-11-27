@@ -237,6 +237,7 @@ class View(Generic[T]):
     key: str | None
     row: type[T]
     description: str | None = field(default=None, compare=False)
+    key_type: Any = field(default=str, compare=False)
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -246,7 +247,9 @@ class View(Generic[T]):
         return ViewDecl(relation=self.relation, key=self.key, columns=list(self.columns))
 
 
-def view(relation: str, *, key: str | None, row: type[T], description: str | None = None) -> View[T]:
+def view(
+    relation: str, *, key: str | None, row: type[T], description: str | None = None, key_type: Any = str
+) -> View[T]:
     """Declares a relation that workflows read with `ctx.read` and `ctx.get`, keyed
     by the column `key`, or with `key=None` a relation of one row. `row` is a
     pydantic model whose field names are the columns read. Declare views once, at
@@ -266,7 +269,7 @@ def view(relation: str, *, key: str | None, row: type[T], description: str | Non
     least one field."""
     if not (isinstance(row, type) and issubclass(row, BaseModel) and row.model_fields):
         raise UsageError(f"view {relation}: row= must be a pydantic model with at least one field, not {row!r}")
-    return View(relation, key, row, description)
+    return View(relation, key, row, description, key_type)
 
 
 @dataclass(frozen=True)

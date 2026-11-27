@@ -17,7 +17,7 @@ into an access list. Nothing in this file evaluates the policy. It reads whether
 - `Read(compensation, permit=...)`. The model supplies a worker, and may read their pay only when
   the person in the conversation holds View on them. Otherwise it is told "no such row", as for
   a worker who does not exist, and the row is not read.
-- `Commit(set_salary, ..., permit=...)`. Asking for a change needs Modify, when the model asks.
+- `Commit(set_salary, ..., check=CAN.check(...))`. Asking for a change needs Modify, when the model asks.
 - `CAN.guard(set_salary, ...)`. The change needs Modify again when it would be sent. It is the
   action's gate check, so it is asked again when the policy changes: a change whose grant was
   revoked while it waited is held, and goes when the grant returns.
@@ -188,7 +188,7 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
                     set_salary,
                     bind={"conversation": ctx.key, "turn": turn.index, "requested_by": user},
                     model_chooses_key=("worker_id",),
-                    permit=lambda change: CAN.permit(user, DOMAIN, "Modify", change.worker_id),
+                    check=CAN.check(lambda change: CAN.permit(user, DOMAIN, "Modify", change.worker_id)),
                     approval="comp",
                 ),
             ],

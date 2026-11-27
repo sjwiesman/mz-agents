@@ -182,7 +182,7 @@ role assignments, security groups and domain policies.
 ### What it shows
 
 - `Policy(grants)`: the access list, read as a view, decides what the model may
-  read (`permit=` on a `Read`) and ask for (`permit=` on a `Commit`).
+  read (`permit=` on a `Read`) and ask for (`check=` on a `Commit`).
 - A manager is told the pay of a worker two organizations down, and "no such
   row" for a worker elsewhere. The refused row is never read.
 - One `UPDATE` moves an organization. The pay the model read earlier in the

@@ -763,6 +763,23 @@ class Ctx:
             )
         return Standing(val.get("output"), tuple(effects))
 
+    @property
+    def views(self) -> tuple[View[Any], ...]:
+        """The views the endpoint registers, which are the views a body may read."""
+        return tuple(self._views)
+
+    def committed(self, action: Action[A, Any], args: A | Mapping[str, Any]) -> bool:
+        """Whether this case's `ctx.commit` of `action` for these args' business key has an outcome,
+        so that nothing more is ever sent for it, whatever the args.
+
+            if not ctx.committed(email, mail):
+                decision = await ctx.approval("send", show=mail, queue="ap")
+
+        It is a read and does not wait: the body runs again when the effect gets its outcome."""
+        _, args_json = self._effect_args(action, args)
+        eid = commit_effect_id(action.name, effect_key(action.key, args_json), self.workflow.name, self.case_id)
+        return self._round.probe([outcome_key(eid)])[0] is not ABSENT
+
     def retracting(self) -> tuple[StandingEffect, ...]:
         """The maintained effects that stand and that this run has not declared: what the engine
         undoes if the run returns as it is. Call it after declaring what the run wants.

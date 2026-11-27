@@ -20,6 +20,7 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.standing()`](#ctxstanding) | `Standing` | read |
 | [`ctx.retracting()`](#ctxretracting) | `tuple[StandingEffect, ...]` | read |
 | [`ctx.keep(effects=None)`](#ctxkeep) | `Standing` | declares effects |
+| [`ctx.committed(action, args)`](#ctxcommitted) | `bool` | read |
 | [`ctx.step(step, *args, key, timeout)`](#ctxstep) | `Pending[T]` | sealed scope |
 | [`ctx.child(workflow, key, input, *, output, timeout, retain)`](#ctxchild) | `Pending[T]` | declares a child |
 | [`ctx.each(name, items, *, init)`](#ctxeach) | `Each[T, S]` | sealed iterations |
@@ -335,6 +336,28 @@ ctx.keep(effects=None) -> Standing
 Declares standing effects again, exactly as they were declared, and returns what stands. With no argument it keeps every standing effect, so `return ctx.keep().output` decides nothing. An effect whose action and business key the run already declared is left to the run's declaration.
 
 Raises `UsageError` inside a step or an iteration.
+
+A body that raises [`NoDecision`](errors.md#nodecision) and does not catch it ends the same way: the SDK keeps every standing effect and the run's output is the one that stood.
+
+### `ctx.committed`
+
+```python
+ctx.committed(action, args) -> bool
+```
+
+Whether this case's `ctx.commit` of `action` for these args' business key has an outcome, so that nothing more is ever sent for it, whatever the args. It does not wait: the body runs again when the effect gets its outcome.
+
+```python
+request = ctx.approval("send", show=mail, queue="ap")
+if request.answered or not ctx.committed(email, mail):
+    decision = await request      # Asks a person only for a mail that can still be sent.
+```
+
+`request.answered` on an approval says whether awaiting it returns at once: a person has answered, or its `timeout` has passed. Reading it asks nobody. Only awaiting asks.
+
+### `ctx.views`
+
+The views the endpoint registers, as a tuple.
 
 ## Scopes
 

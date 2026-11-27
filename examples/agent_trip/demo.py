@@ -206,7 +206,7 @@ async def undecided(demo: Demo, time_scale: float) -> None:
     assert itinerary(demo, "T-2") == before
     assert booked("T-2") == [("flight", "TP-201"), ("hotel", "H-RIBEIRA")] and app.LOG[calls:] == []
     assert len(mails("T-2")) == 1
-    demo.say(f"   after {app.MAX_TURNS} turns run_agent kept what the case last decided (on_limit=KEEP):")
+    demo.say(f"   after {app.MAX_TURNS} turns the run decided nothing, and what the case last decided stands:")
     demo.say("   the bookings stand, the itinerary is unchanged, nothing is mailed, and the case is live")
 
 

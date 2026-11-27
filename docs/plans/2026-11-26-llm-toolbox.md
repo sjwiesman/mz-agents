@@ -133,7 +133,7 @@ Read(shipments, key=ctx.key, description="This order's shipment.")
 - `missing=` is what the model is told for an absent or refused row. It defaults to `"no such row"`. `langchain_invoices` needs `{"received_qty": 0}`.
 - `result=lambda row: ...` shapes what the model is told.
 - A key the model sends that is empty, null or not a valid key is an error result, not the `UsageError` or `InvalidKey` that `ctx.read` raises.
-- A view's key column is not in its row model, so the key's schema is a string unless `key_type=` says otherwise.
+- A view's key column is not in its row model, so the key's schema is a string unless the view says otherwise: `view(..., key_type=)`.
 
 A row that `where` refuses is still read. Its changes re-run the body, which replays without asking the model.
 
@@ -211,7 +211,7 @@ A model is a `@tool` whose body asks for one turn. `model_tool(name, ask, *, ver
 
 ```python
 result = await run_agent(ctx, model, input, *, tools, instructions=None, output=None,
-                         max_turns=8, on_limit=KEEP)
+                         max_turns=8, on_limit=...)
 result.output     # the validated `output` instance, or the final text
 result.messages   # the transcript
 result.effects    # handles of what was declared
@@ -235,9 +235,9 @@ Moving a `run_agent` call into or out of a step changes the scope its model turn
 
 Three things a body can do when the model does not finish:
 
-- **Keep.** `on_limit=KEEP`, the default. `ctx.keep()` declares what the case last decided again, and its last output is the output. Nothing in the world changes, and the case is live, not failed. In a step or an iteration nothing stands, so `KEEP` raises there.
+- **Keep.** The default. The loop raises `AgentTurnLimitError`, a `NoDecision`, and the SDK ends a body that lets one escape as `return ctx.keep().output` would: what the case last decided is declared again, and its last output is the output. Nothing in the world changes, and the case is live, not failed. It is the same from a step, an iteration or a nested agent: the error goes on to the body.
 - **Return a fallback.** `on_limit=value`. The run declares nothing, so what an earlier run maintained is taken back, subject to the entries' `retract=` guards. Right for a chat reply or a plan made in a step.
-- **Fail.** `on_limit=FAIL` raises `AgentTurnLimitError`. A failed run freezes the case and marks it failed until something it read changes.
+- **Fail.** Catch `AgentTurnLimitError` and raise another error. A failed run freezes the case and marks it failed until something it read changes.
 
 No requests the unfinished loop recorded are ever declared.
 
@@ -308,7 +308,7 @@ Additions to the SDK. The engine and protocol changes are listed under [Engine c
 
 ## Open questions
 
-0. **Settled since:** question 2 is `detail=`, and the turn-limit and retraction questions are `KEEP` and `retract=`. See [Engine changes for the user experience](#engine-changes-for-the-user-experience).
+0. **Settled since:** question 2 is `detail=`, and the turn-limit and retraction questions are `NoDecision` and `retract=`. See [Engine changes for the user experience](#engine-changes-for-the-user-experience).
 1. **Should every effect entry need a guard?** The safety review's position: an effect entry must carry `approval=`, or its action a budget, or an explicit `unguarded=True`. This doc requires a budget only for model-chosen keys. Requiring it everywhere adds a word to most entries and makes "a model can do this with no limit and no person" visible.
 2. **A non-identity field on actions.** Settled: `detail=`.
 3. **Telling the model a commit was already sent.** The toolbox cannot see that a key was committed earlier in the case. A public read of that would let it answer "already sent, not changed" instead of "queued".
@@ -379,7 +379,7 @@ What is built from them:
 | You want | Composition |
 |---|---|
 | A reworded reason changes nothing | `detail=("reason",)` |
-| A model that does not finish changes nothing | `on_limit=KEEP`, the default: `ctx.keep()` |
+| A model that does not finish changes nothing | `AgentTurnLimitError` is a `NoDecision`: the SDK keeps what stood |
 | A person agrees before a hold is released | `Maintain(retract="ap")`: `ctx.retracting()`, an approval, `ctx.keep(dropped)` |
 | A rule decides whether a hold is released | `Maintain(retract=lambda held: ...)` |
 | The same in a body with no model | `ctx.standing()`, `ctx.retracting()`, `ctx.keep()` |
@@ -402,8 +402,8 @@ What building them found:
 Decisions taken, with the alternatives:
 
 - A changed detail field is ignored: the value sent stands. Calling `update=` for it would bring back the churn a rewording model causes.
-- `KEEP` is the default at the turn limit. `FAIL` was, and it marked the case failed.
-- In a step or an iteration nothing stands, so `KEEP` raises there and the author passes a fallback.
+- Deciding nothing is the default at the turn limit. Failing was, and it marked the case failed.
+- The default lives in the SDK (`NoDecision`), not in `run_agent`, so it is the same in a step, an iteration and a hand-written loop.
 
 Not done:
 
@@ -427,7 +427,7 @@ The question: can a security policy written as a `WITH MUTUALLY RECURSIVE` query
 
 | Gap | Change |
 |---|---|
-| `where=` compares a row's own fields. It cannot consult another view. | `Policy(grants)` and `permit=` on `Read`, `Maintain` and `Commit`: the grant is read before the row is. |
+| `where=` compares a row's own fields. It cannot consult another view. | `Policy(grants)` and `permit=` on `Read`, and `check=can.check(...)` on `Maintain` and `Commit`: the grant is read before the row is. |
 | Nothing connected an action's gate check to the policy. | `Policy.guard(action, ...)` registers the check. |
 | **A conversation outlived its grants.** Each turn carries the transcript, and a finished turn never runs again. After a manager lost access to a worker, the worker's pay was still in the transcript the model was shown, and the stand-in repeated it. | A tool result read under a grant carries the grant. `run_agent` checks each one in the messages it is given, and withdraws those whose grant has gone, with the answers given from them. |
 | The Anthropic adapter passed tool results through as they were, and the API rejects fields it does not know. | The adapter keeps the fields the API knows. |

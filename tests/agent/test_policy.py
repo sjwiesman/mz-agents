@@ -69,7 +69,7 @@ async def ask(ctx: Ctx, request: Request) -> dict:
                 set_salary,
                 bind={"by": request.user},
                 model_chooses_key=("worker",),
-                permit=lambda c: CAN.permit(request.user, "Modify", c.worker),
+                check=CAN.check(lambda c: CAN.permit(request.user, "Modify", c.worker)),
             ),
         ],
     )
@@ -145,7 +145,7 @@ def test_what_was_read_under_a_grant_is_withdrawn_when_the_grant_goes() -> None:
 
 def test_withdraw_fails_closed_for_a_policy_it_does_not_know() -> None:
     tagged = {"type": "tool_result", "tool_use_id": "c", "content": "secret", "permit": {"view": "x.y", "key": "k"}}
-    out = withdraw(SimpleNamespace(_views=set()), [{"role": "user", "content": [tagged]}])  # type: ignore[arg-type]
+    out = withdraw(SimpleNamespace(views=()), [{"role": "user", "content": [tagged]}])  # type: ignore[arg-type]
     assert out[0]["content"][0]["content"] == WITHDRAWN
 
 

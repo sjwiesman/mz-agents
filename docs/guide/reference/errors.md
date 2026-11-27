@@ -22,12 +22,13 @@ Exception
     ├── ChildTimeoutError                 (also TimeoutError)
     ├── StepInputChangedError
     ├── SignalTimeoutError                (also TimeoutError)
+    ├── NoDecision
     ├── RetryableError
     ├── PermanentError
     └── OutcomeUnknownError
 ```
 
-Exceptions the SDK raises to a body come from awaiting a `Pending`, or at once from a `ctx` method called wrongly. An exception a body does not catch fails its run. A failed run is not final: the case runs again when anything that run read changes.
+Exceptions the SDK raises to a body come from awaiting a `Pending`, or at once from a `ctx` method called wrongly. An exception a body does not catch fails its run, except [`NoDecision`](#nodecision), which ends it with what stood. A failed run is not final: the case runs again when anything that run read changes.
 
 The SDK also ends rounds with internal exceptions derived from `BaseException`. They are not part of the API. Never catch `BaseException` in a body.
 
@@ -182,6 +183,12 @@ class SignalTimeoutError(MzAgentsError, TimeoutError):
 ```
 
 Raised by `await ctx.signal(name, timeout=)` when the deadline passed before the first event of that name arrived. An event arriving after the deadline is ignored.
+
+## `NoDecision`
+
+Raise it from a workflow body, or from a step or an iteration, when the code cannot decide this time. Left uncaught, the run decides nothing: it ends done, with every standing effect declared again and the output that stood, as `return ctx.keep().output` would have it. It is an ordinary exception and may be caught. In a check or an undo it fails the run.
+
+`mz_agents.agent.AgentTurnLimitError` is a `NoDecision`: `run_agent` raises it when a model reaches `max_turns`.
 
 ## Errors an action or tool body raises
 

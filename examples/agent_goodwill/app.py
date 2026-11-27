@@ -201,7 +201,7 @@ async def grant_credit(args: Credit, idempotency_key: str) -> None:
 
 
 def over_total(total_cents: int):
-    def check(credit: Credit) -> str | None:
+    def check(ctx: Ctx, credit: Credit) -> str | None:
         if credit.amount_cents > total_cents:
             return f"Refused: the credit may not exceed the order's total of {total_cents} cents."
         return None
