@@ -100,6 +100,12 @@ def ident(name: str) -> str:
     return name if _IDENT.match(name) and name not in _RESERVED else '"' + name.replace('"', '""') + '"'
 
 
+def column(name: str) -> str:
+    """A column reference in an expression. Always quoted: a column may be named by a keyword that is
+    no identifier unquoted there, such as `options`. A lower-case name means the same quoted."""
+    return ident(name) if name != name.lower() else '"' + name.replace('"', '""') + '"'
+
+
 def relation(name: str) -> str:
     """A possibly qualified relation name from a manifest, such as `support.orders`.
 

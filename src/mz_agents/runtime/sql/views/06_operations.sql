@@ -16,12 +16,20 @@ WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NU
 -- Committed effects a live run declares again with other args than the ones
 -- sent. Nothing is sent for them: a commit is once per case and key. Usually
 -- the author meant a new case, which a cases view whose rows leave gives.
+-- Args that differ only in the action's detail fields are the same effect, and
+-- no notice.
 CREATE VIEW notices AS
 SELECT DISTINCT i.workflow, i.case_id, s.action, s.key, s.effect_id, s.args AS sent, i.val -> 'args' AS declared
 FROM live_intents i
 JOIN effect_state s ON s.effect_id = i.ref
 WHERE i.kind = 'effect' AND i.val ->> 'mode' = 'commit' AND i.val ->> 'compensates' IS NULL
-  AND s.state NOT IN ('released', 'compensated') AND s.args <> i.val -> 'args';
+  AND s.state NOT IN ('released', 'compensated') AND s.args <> i.val -> 'args'
+  AND (EXISTS (SELECT FROM jsonb_each(s.args) a
+               WHERE NOT EXISTS (SELECT FROM detail_fields f WHERE f.action = s.action AND f.field = a.key)
+                 AND (i.val -> 'args' -> a.key) IS DISTINCT FROM a.value)
+       OR EXISTS (SELECT FROM jsonb_each(i.val -> 'args') b
+                  WHERE NOT EXISTS (SELECT FROM detail_fields f WHERE f.action = s.action AND f.field = b.key)
+                    AND (s.args -> b.key) IS NULL));
 
 -- Compensating effects that ended failed or unknown. The effect each one
 -- compensates stays confirmed and keeps its key, and nothing retries it.

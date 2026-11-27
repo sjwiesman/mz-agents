@@ -153,6 +153,17 @@ class SignalTimeoutError(MzAgentsError, TimeoutError):
         self.name = name
 
 
+class NoDecision(MzAgentsError):
+    """Raise from a workflow body when it cannot decide this time: a model that did not finish, an
+    answer that makes no sense. Left uncaught, the run decides nothing: what the case last decided
+    stands, its effects and its output, as `return ctx.keep().output` would have it. The body runs
+    again when something it read changes.
+
+    It is an ordinary exception. Catch it to decide something else instead. Raised in a step or an
+    iteration, it ends that scope unsealed and goes on to the body. In a check or an undo there is
+    no decision to keep, and it fails the run like any other error."""
+
+
 class RetryableError(MzAgentsError):
     """Raised by a tool or action body for a transient failure. The runtime retries
     up to the Retry policy's `max_attempts`, an action with the same idempotency

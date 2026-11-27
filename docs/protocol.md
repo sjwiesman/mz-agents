@@ -612,6 +612,7 @@ live runs read with the inverse replacements.
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `events_since:<wf>/<case>/<name>/<n>` | The payloads of `events:<wf>/<case>/<name>` after the first `n`, oldest first. `current` holds the keys live runs read, and the runtime slices any other from the `events:` key | Fewer than `n + 1` events | `ctx.each` over `ctx.events` |
 | `version:<wf>/<case>` | The assigned code version (§4.3) | No rollout row assigns the case | runtime only |
+| `standing:<wf>/<case>` | `{"output": <json>, "effects": [...]}`: the output of the case's newest done run, and the effects that run declared outside steps and iterations, compensating effects left out, ordered by action, key and effect ID. Each effect is the object the run declared (`action`, `key`, `args`, `issue`, `spend`, `compensates`, which is null, `mode`, `commit_after_ms`, `commit_at_ms`) with `effect_id` and `state`. `state` is `confirmed`, `failed`, `unknown` or `compensated`, and null until the effect has one of those: a state on the way there is not reported, because a run that read it would be rolled back by its own effect's admission. Once `state` is set, `args` are the args the effect was sent with | The case is not live, or has no done run | `ctx.standing`, `ctx.retracting`, `ctx.keep` |
 | `undoable:<wf>/<case>` | Array of `{"effect_id", "action", "args", "result"}`, newest confirmed first: the confirmed effects whose action declares `undo`, owned by the case, those of the steps and iterations it still reaches included. Compensating and committed effects are not listed | No such effect | `ctx.undo` |
 
 **Body input.** The SDK derives the body's input reads from its manifest, so the
@@ -716,8 +717,9 @@ The answer value at `result:<fp>` is
 ```
 key       = JCS([args[f] for f in action.key])        -- the business key, as text
 key       = JCS([args[f] for f in action.key] + [compensates])   -- a compensating effect's key
-effect_id = H("effect", {"action": action, "key": key, "args": args, "issue": issue})
+effect_id = H("effect", {"action": action, "key": key, "args": identity, "issue": issue})
                                                        -- a maintained or compensating effect
+identity  = args without the fields in action.detail  -- the effect carries them; they are no part of its ID
 effect_id = H("commit", {"action": action, "key": key, "workflow": wf, "case": case_id})
                                                        -- a committed effect (commit_effect_id)
 idempotency_key = effect_id

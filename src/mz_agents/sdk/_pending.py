@@ -169,11 +169,35 @@ class _Approval(Pending[Decision]):
         self.name, self.show, self.material, self.queue, self.timeout = name, show, material, queue, timeout
         self._type = Decision
 
-    def _resolve(self) -> Decision:
+    def _fingerprint(self) -> tuple[str, Any, Any]:
         ctx, rnd = self._ctx, self._round
         show = to_identity_json(self.show)
         material = material_of(show, self.material)
-        fp = approval_fingerprint(ctx.workflow.name, ctx.case_id, self.name, material, rnd.scope)
+        return approval_fingerprint(ctx.workflow.name, ctx.case_id, self.name, material, rnd.scope), show, material
+
+    @property
+    def answered(self) -> bool:
+        """Whether awaiting it returns at once: a person has answered, or its `timeout` has passed.
+        Reading it does not ask: only awaiting does. A body that reads it and does not await asks
+        nobody.
+
+            request = ctx.approval("send", show=mail, queue="ap")
+            if request.answered or not ctx.committed(email, mail):
+                decision = await request
+
+        It is a read: the body runs again when an answer arrives."""
+        self._awaited = True  # Looked at on purpose: not "never awaited, so it did nothing".
+        try:
+            self._round.await_key(
+                result_key(self._fingerprint()[0]), timeout=self.timeout, race=self._round.scoped(self.name)
+            )
+        except Suspend:
+            return False
+        return True
+
+    def _resolve(self) -> Decision:
+        rnd = self._round
+        fp, show, material = self._fingerprint()
         prior = rnd.approvals.get((rnd.scope, self.name))
         if prior is not None and prior.fingerprint != fp:
             raise UsageError(
@@ -216,6 +240,32 @@ class EffectHandle(Pending[R]):
         self.effect_id, self.action, self.issue = effect_id, action, issue
         self.result_type, self.timeout = result_type, timeout
         self._type = result_type
+
+    @property
+    def state(self) -> str | None:
+        """The effect's final state, such as "confirmed" or "failed", or None while it has none.
+        Reading it does not wait: the body goes on, and runs again when the effect gets a state."""
+        val = self._round.probe([outcome_key(self.effect_id)])[0]
+        return None if val is ABSENT else val.get("state")
+
+    @property
+    def confirmed(self) -> bool:
+        """Whether the effect happened. Use it to act on an outcome without waiting for it:
+
+            booking = ctx.maintain(book_hotel, Hotel(trip_id=ctx.key, hotel_id=choice))
+            if booking.confirmed:
+                ctx.commit(send_confirmation, ...)
+            return choice
+
+        `await booking` keeps the run pending, and a pending run holds what earlier runs declared.
+        An effect that takes another's place under the same business key is then never sent,
+        because the one it replaces is never undone. Reading `confirmed` lets the run finish."""
+        return self.state == "confirmed"
+
+    @property
+    def settled(self) -> bool:
+        """Whether the effect has a final state, so that awaiting it returns or raises at once."""
+        return self.state is not None
 
     def _resolve(self) -> R:
         rnd = self._round

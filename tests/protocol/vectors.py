@@ -38,6 +38,7 @@ from mz_agents.protocol.keys import (
     result_key,
     row_key,
     sealed_key,
+    standing_key,
     undoable_key,
     version_key,
 )
@@ -165,6 +166,7 @@ KEYS = [
     ("events", ["assistant", "conv-1", "message"]),
     ("version", ["order_exception", "case-3"]),
     ("undoable", ["trip", "t-1"]),
+    ("standing", ["invoice_review", "INV-2"]),
     ("sealed", ["order_exception", "case-3", SCOPE]),
     ("sealed", ["assistant", "conv-1", f"each:turns~1:4/step:look:{'o%2F3'}"]),
     ("checkpoint", ["s6_statement", "cust-1:2026-10", "loop:pages"]),
@@ -181,6 +183,7 @@ BUILDERS = {
     "events": events_key,
     "version": version_key,
     "undoable": undoable_key,
+    "standing": standing_key,
     "sealed": sealed_key,
     "checkpoint": checkpoint_key,
     "events_since": events_since_key,

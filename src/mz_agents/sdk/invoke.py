@@ -40,7 +40,15 @@ from mz_agents.sdk._pending import drive
 from mz_agents.sdk._round import ABSENT
 from mz_agents.sdk.ctx import Ctx, End
 from mz_agents.sdk.declarations import Idempotent, Workflow
-from mz_agents.sdk.errors import NeedKeys, OutcomeUnknownError, PermanentError, RetryableError, Suspend, UsageError
+from mz_agents.sdk.errors import (
+    NeedKeys,
+    NoDecision,
+    OutcomeUnknownError,
+    PermanentError,
+    RetryableError,
+    Suspend,
+    UsageError,
+)
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
 
 if TYPE_CHECKING:
@@ -133,7 +141,7 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
     status, output, error, ended = "done", None, None, False
     waits: list[str] = []
     try:
-        output, ended = _run_body(ctx, wf)
+        output, ended = _decide(ctx, wf)
     except NeedKeys as e:
         return _needs([*ctx._round.deferred, *e.keys])
     except Suspend as e:
@@ -149,6 +157,27 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
             status, error, output = "failed", _error(e), None
 
     return _invoke_response(ctx, status, output, error, waits, ended)
+
+
+def _decide(ctx: Ctx, wf: Workflow) -> tuple[Any, bool]:
+    """Runs the body. A body that raises NoDecision ends as a run that decided nothing."""
+    try:
+        return _run_body(ctx, wf)
+    except NoDecision as e:
+        if not wf.seals:
+            raise  # A check or an undo has no decision to keep.
+        return _keep(ctx, e), False
+
+
+def _keep(ctx: Ctx, why: NoDecision) -> Any:
+    """Ends a body that raised NoDecision as a run that decided nothing: what stands is declared
+    again, and its output is the run's. Returns the output."""
+    rnd = ctx._round
+    while rnd.scope is not None:  # Raised in a step or an iteration: the body is where it ends.
+        rnd.leave()
+    stood = ctx.keep().output
+    ctx.log("no decision: kept what the case last decided", level="warning", reason=str(why))
+    return stood
 
 
 def _needs(keys: list[str]) -> InvokeResponse:

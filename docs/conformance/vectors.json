@@ -655,6 +655,14 @@
       "key": "undoable:trip/t-1"
     },
     {
+      "kind": "standing",
+      "components": [
+        "invoice_review",
+        "INV-2"
+      ],
+      "key": "standing:invoice_review/INV-2"
+    },
+    {
       "kind": "sealed",
       "components": [
         "order_exception",

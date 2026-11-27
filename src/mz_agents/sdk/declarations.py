@@ -12,8 +12,8 @@ import copy
 import functools
 import inspect
 import typing
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, ParamSpec, Protocol, TypeVar, overload
 
@@ -207,6 +207,24 @@ def _budgets(action: str, budget: Budget | Sequence[Budget] | None) -> tuple[tup
     return named
 
 
+def _detail(
+    action: str, detail: Sequence[str], key: Sequence[str], budgets: Sequence[tuple[str, Budget]]
+) -> tuple[str, ...]:
+    """An action's detail= fields, checked: none is part of the effect's identity some other way."""
+    if isinstance(detail, str):
+        raise UsageError(f"action {action}: detail= takes a tuple of args fields, not the string {detail!r}")
+    in_key = [f for f in detail if f in key]
+    if in_key:
+        raise UsageError(f"action {action}: {in_key} are key fields and cannot be detail=: the key is the identity")
+    spent = [f for f in detail for _, b in budgets if f in b.per]
+    if spent:
+        raise UsageError(
+            f"action {action}: {spent} partition a budget (per=) and cannot be detail=: one effect would "
+            f"spend in two partitions"
+        )
+    return tuple(detail)
+
+
 @dataclass(frozen=True)
 class View(Generic[T]):
     """A table or view a workflow reads by key.
@@ -218,6 +236,8 @@ class View(Generic[T]):
     relation: str
     key: str | None
     row: type[T]
+    description: str | None = field(default=None, compare=False)
+    key_type: Any = field(default=str, compare=False)
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -227,7 +247,9 @@ class View(Generic[T]):
         return ViewDecl(relation=self.relation, key=self.key, columns=list(self.columns))
 
 
-def view(relation: str, *, key: str | None, row: type[T]) -> View[T]:
+def view(
+    relation: str, *, key: str | None, row: type[T], description: str | None = None, key_type: Any = str
+) -> View[T]:
     """Declares a relation that workflows read with `ctx.read` and `ctx.get`, keyed
     by the column `key`, or with `key=None` a relation of one row. `row` is a
     pydantic model whose field names are the columns read. Declare views once, at
@@ -239,12 +261,15 @@ def view(relation: str, *, key: str | None, row: type[T]) -> View[T]:
 
         orders = view("support.orders", key="order_id", row=Order)
 
+    `description` says what a row is, for a model that is offered the view
+    (`mz_agents.agent.Read`).
+
     Several views may read one relation with different models, but a relation
     has one key. Raises UsageError if `row` is not a pydantic model with at
     least one field."""
     if not (isinstance(row, type) and issubclass(row, BaseModel) and row.model_fields):
         raise UsageError(f"view {relation}: row= must be a pydantic model with at least one field, not {row!r}")
-    return View(relation, key, row)
+    return View(relation, key, row, description, key_type)
 
 
 @dataclass(frozen=True)
@@ -293,16 +318,20 @@ class Action(Generic[A, R]):
         undo_args: Callable[[A, R], Any] | None = None,
         update: Action[Any, Any] | None = None,
         changes: Sequence[Changes] = (),
+        description: str | None = None,
+        detail: Sequence[str] = (),
     ) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self._args = args
         self.name = name
+        self.description = description
         self.key = tuple(key)
         self.settle = settle
         self.idempotency = idempotency
         self.retry = retry
         self.budgets = _budgets(name, budget)  # ((name, Budget), ...)
+        self.detail = _detail(name, detail, self.key, self.budgets)
         self.permanent = tuple(permanent)
         if on_conflict not in ("hold", "first"):
             raise UsageError(f"action {name}: on_conflict must be 'hold' or 'first', not {on_conflict!r}")
@@ -378,6 +407,10 @@ class Action(Generic[A, R]):
         return fn
 
     def decl(self) -> ActionDecl:
+        fields = getattr(self.args_type, "model_fields", None)
+        unknown = [] if fields is None else [f for f in self.detail if f not in fields]
+        if unknown:
+            raise UsageError(f"action {self.name}: detail= names {unknown}, which are not fields of its args")
         return ActionDecl(
             name=self.name,
             key=list(self.key),
@@ -389,7 +422,12 @@ class Action(Generic[A, R]):
             on_conflict=self.on_conflict,
             undo=None if self.undo is None else self.undo.name,
             update=None if self.update is None else self.update.name,
+            detail=list(self.detail),
         )
+
+    def identity(self, args_json: Mapping[str, Any]) -> dict[str, Any]:
+        """The part of an effect's JSON args that says which effect it is: all but the `detail=` fields."""
+        return {k: v for k, v in args_json.items() if k not in self.detail}
 
     def __repr__(self) -> str:
         return f"<action {self.name}>"
@@ -419,6 +457,8 @@ def action(
     undo_args: Callable[[Any, Any], Any] | None = None,
     update: Action[Any, Any] | None = None,
     changes: Sequence[Changes] = (),
+    description: str | None = None,
+    detail: Sequence[str] = (),
 ) -> _ActionDecorator:
     """Declares an action: a side effect a body asks for with `ctx.maintain` or
     `ctx.commit`.
@@ -464,6 +504,17 @@ def action(
                  Metadata only, nothing is predicted: a workflow body that reads
                  one of them outside a step or iteration, in a run that declares
                  an effect changing it for the same row, fails with UsageError.
+    description  what the effect does, for a model that is offered the action
+                 (`mz_agents.agent.Maintain`, `Commit`).
+    detail       args fields the effect carries that are no part of what it is: a
+                 reason, a note, the wording of a message. Two declarations that
+                 differ only in detail fields are one effect. The value it is
+                 sent with stands: a later run that words a detail field
+                 differently sends nothing, undoes nothing and updates nothing.
+                 A key field cannot be detail, nor a budget's `per` field.
+                 Adding or removing a detail field changes the ID of every
+                 effect of the action, so the engine undoes and redoes the
+                 ones live cases maintain: roll it out like a code change.
 
         @action("payments.refund", key=("order_id",), settle=timedelta(seconds=30),
                 idempotency=Idempotent(ttl=timedelta(hours=24)), retry=Retry(max_attempts=5),
@@ -490,6 +541,8 @@ def action(
             undo_args=undo_args,
             update=update,
             changes=changes,
+            description=description,
+            detail=detail,
         )
 
     return wrap  # type: ignore[return-value]
@@ -502,12 +555,15 @@ class Tool(Generic[P, R]):
     body runs in the endpoint only when the case has no recorded answer for the
     call. Calling the tool runs its body directly, for tests."""
 
-    def __init__(self, fn: Callable[P, Any], name: str, *, version: str, retry: Retry) -> None:
+    def __init__(
+        self, fn: Callable[P, Any], name: str, *, version: str, retry: Retry, description: str | None = None
+    ) -> None:
         functools.update_wrapper(self, fn)
         self._fn = fn
         self.name = name
         self.version = version
         self.retry = retry
+        self.description = description
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Any:
         return self._fn(*args, **kwargs)
@@ -550,7 +606,9 @@ class _ToolDecorator(Protocol):
     def __call__(self, fn: Callable[P, R], /) -> Tool[P, R]: ...
 
 
-def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolDecorator:
+def tool(
+    name: str, *, version: str = "1", retry: Retry | None = None, description: str | None = None
+) -> _ToolDecorator:
     """Declares a tool: an external read a step makes with `ctx.tool`.
 
     The body is sync or async. Its parameters and return annotation define the
@@ -558,7 +616,8 @@ def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolD
     the body is retried on any exception except PermanentError, which records
     the error at once. Bump `version` when the body's behavior changes, so
     answers recorded by the old version stop being reused. `retry` defaults to
-    Retry(), a single attempt.
+    Retry(), a single attempt. `description` says what the tool looks up, for a
+    model that is offered it (`mz_agents.agent`).
 
         @tool("carrier.track", version="1", retry=Retry(max_attempts=3, backoff=timedelta(milliseconds=200)))
         async def track(tracking_no: str) -> Tracking:
@@ -566,7 +625,7 @@ def tool(name: str, *, version: str = "1", retry: Retry | None = None) -> _ToolD
     """
 
     def wrap(fn: Callable[..., Any]) -> Tool[Any, Any]:
-        return Tool(fn, name, version=version, retry=Retry() if retry is None else retry)
+        return Tool(fn, name, version=version, retry=Retry() if retry is None else retry, description=description)
 
     return wrap  # type: ignore[return-value]
 

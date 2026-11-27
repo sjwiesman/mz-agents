@@ -38,6 +38,7 @@ from mz_agents.protocol.keys import (
     row_id_text,
     row_key,
     split_stay,
+    standing_key,
 )
 from mz_agents.protocol.models import (
     Effect,
@@ -63,6 +64,7 @@ from mz_agents.sdk._pending import (
     _Until,
 )
 from mz_agents.sdk._round import ABSENT, Round
+from mz_agents.sdk._standing import Standing, StandingEffect
 from mz_agents.sdk.errors import (
     EffectFailedError,
     Suspend,
@@ -705,9 +707,11 @@ class Ctx:
         spend = self._budget_spend(action, args_obj, args_json)
         maintained = [e for e in self._round.effects.values() if e.action == action.name and e.key == key]
         for e in maintained:
-            if e.mode == "maintain" and e.args != args_json:
+            # Args that differ only in the action's detail= fields are the same effect.
+            same = action.identity(e.args) == action.identity(args_json)
+            if e.mode == "maintain" and not same:
                 raise UsageError(f"ctx.commit({action.name}): this run maintains the same key with other args")
-            if e.mode == "commit" and e.args != args_json:
+            if e.mode == "commit" and not same:
                 raise UsageError(f"ctx.commit({action.name}): committed twice in one run with different args")
         # Only an action with an undo can be maintained, so only its commit can convert one.
         eid, issue = self._effect_issue(action, key, args_json, None, None) if action.undo else ("", 0)
@@ -729,6 +733,102 @@ class Ctx:
             mode="commit",
         )
         return EffectHandle(self, eid, action.name, issue, action.result_type, timeout, what="ctx.commit")
+
+    def standing(self) -> Standing:
+        """What this case last decided: the output of its newest done run, and the effects that run
+        declared in the body, each with the state it has reached. Empty for a case with no done
+        run yet.
+
+            held = ctx.standing().of(hold)
+            if held and held[0].happened: ...
+
+        A body is a function of what it reads, and this lets it read its own last decision: to
+        keep it (`keep`), or to see what a new decision would take back (`retracting`). Effects
+        declared in a step or iteration belong to that scope and are not listed.
+
+        Reading it re-runs the body when the decision or an effect's state changes. Such a run
+        replays recorded answers and decides the same, so it settles after one more run."""
+        self._no_check("read what stands")
+        val = self._round.probe([standing_key(self.workflow.name, self.case_id)])[0]
+        if val is ABSENT:
+            return Standing()
+        effects = []
+        for e in val.get("effects") or []:
+            action = self._actions.get(e["action"])
+            args = e["args"] if action is None else action.decode_args(e["args"])
+            effects.append(
+                StandingEffect(
+                    e["action"], e["key"], args, e.get("mode") or "maintain", e.get("state"), e["effect_id"], e
+                )
+            )
+        return Standing(val.get("output"), tuple(effects))
+
+    @property
+    def views(self) -> tuple[View[Any], ...]:
+        """The views the endpoint registers, which are the views a body may read."""
+        return tuple(self._views)
+
+    def committed(self, action: Action[A, Any], args: A | Mapping[str, Any]) -> bool:
+        """Whether this case's `ctx.commit` of `action` for these args' business key has an outcome,
+        so that nothing more is ever sent for it, whatever the args.
+
+            if not ctx.committed(email, mail):
+                decision = await ctx.approval("send", show=mail, queue="ap")
+
+        It is a read and does not wait: the body runs again when the effect gets its outcome."""
+        _, args_json = self._effect_args(action, args)
+        eid = commit_effect_id(action.name, effect_key(action.key, args_json), self.workflow.name, self.case_id)
+        return self._round.probe([outcome_key(eid)])[0] is not ABSENT
+
+    def retracting(self) -> tuple[StandingEffect, ...]:
+        """The maintained effects that stand and that this run has not declared: what the engine
+        undoes if the run returns as it is. Call it after declaring what the run wants.
+
+            dropped = [e for e in ctx.retracting() if e.happened]
+            if dropped:
+                d = await ctx.approval("release", show=[e.args for e in dropped], queue="ap")
+                if d.outcome != "approved":
+                    ctx.keep(dropped)
+
+        An effect counts as declared when the run declares its action and business key, with any
+        args: a change of args is an update, not a retraction. While the body waits, here on the
+        approval, the run is pending and everything that stands is held as it is."""
+        declared = {(e.action, e.key) for e in self._round.effects.values() if e.compensates is None}
+        standing = self.standing().effects
+        return tuple(e for e in standing if e.mode == "maintain" and (e.action, e.key) not in declared)
+
+    def keep(self, effects: Sequence[StandingEffect] | None = None) -> Standing:
+        """Declares standing effects again, as they stand, and returns what stands. With no argument
+        it keeps every standing effect: the run makes no new decision.
+
+            return ctx.keep().output      # decide nothing: what stood stands, and so does the outcome
+
+        An effect is declared with the args it was sent with, or as the newest done run declared it
+        if it has not been sent. One whose action and business key this run already declared is
+        left to the run's own declaration. One that failed or was undone is not kept: it never runs
+        again under its ID, and declaring it again would only hide that. Raises UsageError inside a
+        step or an iteration: what stands is the body's."""
+        self._no_check("declare an effect")
+        if self._round.scope is not None:
+            raise UsageError("ctx.keep runs only in a workflow body: a step or an iteration has nothing standing")
+        standing = self.standing()
+        declared = {(e.action, e.key) for e in self._round.effects.values() if e.compensates is None}
+        for e in standing.effects if effects is None else effects:
+            if (e.action, e.key) in declared or e.state in ("failed", "compensated"):
+                continue
+            d = e._declared
+            self._round.effects[e.effect_id] = Effect(
+                effect_id=e.effect_id,
+                action=e.action,
+                key=e.key,
+                args=d["args"],
+                issue=d.get("issue") or 0,
+                spend=[Spend.model_validate(s) for s in d.get("spend") or []],
+                mode=e.mode,
+                commit_after_ms=d.get("commit_after_ms"),
+                commit_at_ms=d.get("commit_at_ms"),
+            )
+        return standing
 
     def end(self, value: Any = None) -> End:
         """Ends the case: return what this returns from the body.
@@ -817,13 +917,14 @@ class Ctx:
         In a step or iteration, issues are skipped only up to its generation: a scope run afresh after an
         automatic undo redoes what was undone."""
         issue = 0
+        ident = action.identity(args_json)  # The ID leaves the action's detail= fields out.
         if reissue is not None:
-            if reissue.effect_id != effect_id(action.name, key, args_json, reissue.issue):
+            if reissue.effect_id != effect_id(action.name, key, ident, reissue.issue):
                 raise UsageError(
                     f"{action.name}: reissue= is the error of effect {reissue.effect_id}, not of this action and args"
                 )
             issue = reissue.issue + 1
-        eid = effect_id(action.name, key, args_json, issue)
+        eid = effect_id(action.name, key, ident, issue)
         if reissue is None and compensates is None:
             in_body = self._round.scope is None
             while in_body or issue < self._round.generation:
@@ -836,7 +937,7 @@ class Ctx:
                 if in_body and not outcome.get("auto"):
                     break
                 issue += 1
-                eid = effect_id(action.name, key, args_json, issue)
+                eid = effect_id(action.name, key, ident, issue)
         return eid, issue
 
     @staticmethod

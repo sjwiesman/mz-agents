@@ -34,7 +34,7 @@ from typing import Any
 
 from mz_agents.protocol.keys import SINGLE_ROW_ID, escape
 from mz_agents.protocol.models import Manifest, WorkflowDecl
-from mz_agents.runtime.sqltext import esc, ident, lit, relation
+from mz_agents.runtime.sqltext import column, esc, ident, lit, relation
 
 DEFAULT_RETENTION = timedelta(days=7)
 
@@ -192,6 +192,13 @@ class EngineSchema:
                 undo[a.name] = a.undo
         return self._pairs("undo", ("action", "undo"), [(a, u) for a, u in undo.items() if u is not None])
 
+    def _detail_fields(self) -> str:
+        detail: dict[str, list[str]] = {}
+        for m in self.manifests:
+            for a in m.actions:
+                detail[a.name] = a.detail
+        return self._pairs("detail", ("action", "field"), [(a, f) for a, fields in detail.items() for f in fields])
+
     def _update_actions(self) -> str:
         update: dict[str, str | None] = {}
         for m in self.manifests:
@@ -228,7 +235,7 @@ class EngineSchema:
         prefix = lit(f"row:{escape(name)}/")
         return [
             f"          SELECT {prefix} || {row_id} || {lit(f'/{escape(col)}')} AS key,\n"
-            f"                 coalesce(to_jsonb({ident(col)}), 'null'::jsonb) AS val\n"
+            f"                 coalesce(to_jsonb({column(col)}), 'null'::jsonb) AS val\n"
             f"          FROM {source}"
             for col in rel.columns
         ]
@@ -292,6 +299,7 @@ class EngineSchema:
             ("FIRST_ACTIONS", self._first_actions()),
             ("UNDO_ACTIONS", self._undo_actions()),
             ("UPDATE_ACTIONS", self._update_actions()),
+            ("DETAIL_FIELDS", self._detail_fields()),
             ("WORLD_ROWS", self._world_rows()),
             ("WORLD_ARMS", self._world_arms()),
         ):

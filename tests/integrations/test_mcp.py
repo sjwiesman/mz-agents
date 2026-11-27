@@ -83,3 +83,18 @@ def test_calls_return_structured_content_and_raise_on_error_results() -> None:
             await get_stock({"sku": "missing"})
 
     asyncio.run(go())
+
+
+def test_an_mcp_tool_is_an_entry_whose_arguments_can_be_bound() -> None:
+    from mz_agents.agent import Call, Toolbox
+
+    reads = McpServer("inventory", inventory()).read_tools()
+    bare, bound = Call(reads["get_stock"]), Call(reads["get_stock"], bind={"sku": "blender"}, name="this_stock")
+    specs = {s["name"]: s for s in Toolbox([bare, bound]).specs()}
+    assert specs["get_stock"]["description"] == "Units on hand."
+    assert specs["get_stock"]["input_schema"]["required"] == ["sku"]
+    assert specs["this_stock"]["input_schema"]["properties"] == {}
+    assert specs["this_stock"]["input_schema"]["required"] == []
+    assert reads["get_stock"].spec.input_schema["required"] == ["sku"]  # The server's listing is left as it was.
+    with pytest.raises(UsageError, match="not arguments of the MCP tool"):
+        Call(reads["get_stock"], bind={"warehouse": "DEN"})

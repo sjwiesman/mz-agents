@@ -13,6 +13,7 @@
 key              = row-key / input-key / result-key / child-result-key
                  / after-key / race-key / outcome-key
                  / events-key / events-since-key / version-key / undoable-key
+                 / standing-key
                  / sealed-key / checkpoint-key
 
 ; One field of one row of a relation a workflow declares.
@@ -47,6 +48,9 @@ version-key      = %s"version:" workflow "/" case-id
 
 ; A case's confirmed effects that declare an undo (ctx.undo).
 undoable-key     = %s"undoable:" workflow "/" case-id
+
+; What a case last decided: the output and the effects of its newest done run (ctx.standing).
+standing-key     = %s"standing:" workflow "/" case-id
 
 ; The seal of a step or iteration of a case (protocol §6.4). The scope is one
 ; component, so the "/" between nested scopes is escaped.

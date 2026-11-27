@@ -125,7 +125,7 @@ def decide_prompt(ev: Evidence) -> str:
     return f"Pick a remedy for {ev.model_dump_json()}"
 ```
 
-Without `expire_after=`, an answer is kept for the life of the case, so reading it never causes a re-run. Changing the arguments or the version asks again.
+Without `expire_after=`, an answer is kept for the life of the case, so reading it never causes a re-run. Changing the arguments or the version asks again. An error answer is the exception: it is asked again after five minutes while a live case still reads it, also when the body raised `PermanentError`.
 
 ### Ask the same thing several times
 
@@ -221,6 +221,8 @@ async def agent(ctx: Ctx, customer_id: str, history: list[dict]) -> str:
         history = [*history, {"role": "tool", "content": result}]
     return FALLBACK
 ```
+
+`mz_agents.agent` writes this loop and its tool list for you, from the views, tools and actions you already declared. See [Giving a model tools](agents.md).
 
 Each awaited call is at least one pass through the engine, so a long chain of dependent calls takes many passes. The system is built for processes that run for minutes to days, and a fast interactive agent loop is a poor fit. Run each user turn as one iteration of [`ctx.each`](loops.md) so a long conversation does not replay its history on every message. See [An agent loop with tools](../patterns/agent-loop.md).
 

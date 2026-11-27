@@ -22,6 +22,10 @@ langchain = ["langchain>=1.0", "langgraph>=1.0"]
 openai-agents = [
     "openai-agents>=0.26",
 ]
+# mz_agents.agent.anthropic: ask Claude for the model turns of mz_agents.agent.run_agent.
+anthropic = ["anthropic>=2.14"]
+# mz_agents.agent.openai: ask an OpenAI model for the model turns of mz_agents.agent.run_agent.
+openai = ["openai>=2"]
 
 [project.scripts]
 mz-agents = "mz_agents.cli:main"
@@ -35,6 +39,7 @@ dev = [
     "openai-agents>=0.26",
     "opentelemetry-sdk>=1.27",
     "pytest>=8",
+    "anthropic>=2.14",
 ]
 
 [build-system]

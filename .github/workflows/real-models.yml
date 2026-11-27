@@ -1,0 +1,69 @@
+# Plays the agent examples against a real model, one job per example, each with its own Materialize.
+# It spends the OPEN_AI key, so it runs when asked for (workflow_dispatch) or when a story, the
+# runner or this file changes, not on every push. A commit message with [skip ci] skips it.
+name: real-models
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "The model, as MZ_AGENTS_MODEL takes it"
+        default: "openai:auto"
+  push:
+    branches: ["claude/eloquent-mccarthy-70stgx"]
+    paths:
+      - "examples/real_models.py"
+      - "examples/agent_*/real.py"
+      - ".github/workflows/real-models.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  story:
+    name: ${{ matrix.story }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        story: [invoices, late_orders, assistant, helpdesk, hr, trip, supervisor, oncall, goodwill]
+    services:
+      materialize:
+        image: materialize/materialized:v26.47.0
+        ports:
+          - 16875:6875
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync
+      - name: Wait for Materialize
+        run: |
+          for i in $(seq 1 90); do
+            uv run python -c "import psycopg; psycopg.connect('postgresql://materialize@localhost:16875/materialize', connect_timeout=3).close()" 2>/dev/null && exit 0
+            sleep 2
+          done
+          echo "Materialize did not start" && exit 1
+      - name: Play the story
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPEN_AI }}
+          MZ_AGENTS_MODEL: ${{ inputs.model || 'openai:auto' }}
+        run: |
+          set -o pipefail
+          uv run python -m examples.real_models ${{ matrix.story }} 2>&1 | tee story.log
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo '### ${{ matrix.story }}'
+            echo '```'
+            grep -v 'UV_NATIVE_TLS' story.log | cut -c1-400 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: story-${{ matrix.story }}
+          path: story.log

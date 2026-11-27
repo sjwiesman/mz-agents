@@ -97,6 +97,16 @@
           "title": "Budgets",
           "type": "array"
         },
+        "detail": {
+          "default": [],
+          "description": "Args fields an effect carries that are no part of its identity: its ID leaves them out",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Detail",
+          "type": "array"
+        },
         "idempotency": {
           "discriminator": {
             "mapping": {
@@ -165,6 +175,20 @@
           "default": null,
           "description": "The action that reverses a confirmed effect of this one",
           "title": "Undo"
+        },
+        "update": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The action that changes a confirmed effect of this one to new args in place",
+          "title": "Update"
         }
       },
       "required": [
@@ -548,6 +572,7 @@
     },
     "Effect": {
       "additionalProperties": false,
+      "description": "An effect a run declares. `maintain` holds while declared: a run of the case that stops declaring\nit has it undone. `commit` is a fact once sent. A maintained effect becomes committed at\n`commit_at_ms`, or `commit_after_ms` after it confirmed.",
       "properties": {
         "action": {
           "minLength": 1,
@@ -556,6 +581,34 @@
         },
         "args": {
           "$ref": "#/$defs/JsonValue"
+        },
+        "commit_after_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit After Ms"
+        },
+        "commit_at_ms": {
+          "anyOf": [
+            {
+              "description": "Milliseconds, or an mz_timestamp in epoch ms",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit At Ms"
         },
         "compensates": {
           "anyOf": [
@@ -583,6 +636,15 @@
         },
         "key": {
           "title": "Key",
+          "type": "string"
+        },
+        "mode": {
+          "default": "maintain",
+          "enum": [
+            "maintain",
+            "commit"
+          ],
+          "title": "Mode",
           "type": "string"
         },
         "scope": {
@@ -1191,22 +1253,6 @@
       "title": "RetryPolicy",
       "type": "object"
     },
-    "RevisitDecl": {
-      "additionalProperties": false,
-      "description": "Marks `revisit:<workflow>`: one case per case of `workflow` that stopped\ndeclaring effects that were already admitted.",
-      "properties": {
-        "workflow": {
-          "minLength": 1,
-          "title": "Workflow",
-          "type": "string"
-        }
-      },
-      "required": [
-        "workflow"
-      ],
-      "title": "RevisitDecl",
-      "type": "object"
-    },
     "ScopeDone": {
       "additionalProperties": false,
       "description": "A step or iteration that ended in this run: its `output`, and the `input` its identity was checked\nagainst (`{\"args\": [...]}` for a step, `{\"chain\", \"prev\"}` for an iteration). The runtime seals it once\na strictly later recheck finds the reads made in it still current.",
@@ -1573,7 +1619,7 @@
     },
     "WorkflowDecl": {
       "additionalProperties": false,
-      "description": "One workflow: one body, invoked once per run of a case. A virtual workflow carries\n`check`, `revisit` or `undo`.",
+      "description": "One workflow: one body, invoked once per run of a case. A virtual workflow carries\n`check` or `undo`. `grace_ms` is how long a row may be gone from the case relation before its\nstay ends: a row back within it resumes the same case.",
       "properties": {
         "cases": {
           "anyOf": [
@@ -1597,21 +1643,17 @@
           ],
           "default": null
         },
+        "grace_ms": {
+          "default": 0,
+          "description": "Milliseconds, or an mz_timestamp in epoch ms",
+          "minimum": 0,
+          "title": "Grace Ms",
+          "type": "integer"
+        },
         "name": {
           "minLength": 1,
           "title": "Name",
           "type": "string"
-        },
-        "revisit": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RevisitDecl"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
         },
         "undo": {
           "anyOf": [
