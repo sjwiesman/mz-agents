@@ -180,7 +180,6 @@ The guide describes the execution model in `formal/MODEL.md`. The engine differs
 - **No `declared` table.** What each case declared is derived from `intents` joined to `runs`. The model records it in `declared` when the run is recorded (K1).
 - **Connections do not ask for strict serializability.** The runtime and `Client` rely on Materialize's defaults: they do not set `transaction_isolation = 'strict serializable'`, and the runtime does not refuse to start without it (K8).
 - **`Client.resolve_conflict` checks nothing.** It inserts the operator's choice as given. The model accepts a key whose holder is `failed` and refuses one whose holder is `unknown` (DD24).
-- **A `failed` effect keeps its key against its reissue.** The model lets a `failed` effect yield its key to the effect a valid run declares as its reissue (K5.3). Today only an `unknown` effect an operator chose to reissue yields its key.
 - **A start recovers before the loops.** A starting runtime adopts the effects left `admitted` or `attempting` and the seals left `reserved` before it starts its loops. The model has no recovery pass: the loops alone pick the work up (K5.7, K7).
 - **The runtime keeps no set of fresh effects.** An effect this process is sending is tracked by the task sending it, not by a set the gate's `attempt` reads (K5.4).
 - **No `issue:` key.** The SDK finds the next issue of an effect the engine undid by reading `outcome:` keys. The model serves it as `issue:<workflow>/<case>/<effect_id>` (DD30).

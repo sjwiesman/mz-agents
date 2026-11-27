@@ -256,9 +256,9 @@ except EffectFailedError as e:
     receipt = await ctx.maintain(refund, args, reissue=e)   # a new issue, a new effect ID
 ```
 
-`reissue=` takes the `EffectFailedError` of a `failed` effect, or the `EffectUndoneError` of a `compensated` one. It declares the effect under its next issue: a different effect ID, so a different idempotency key and a fresh `max_attempts` count. A failed effect yields its key to that reissue and to no other effect. The engine does not do this yet for a `failed` effect: see [Not yet in the engine](../operations/architecture.md#not-yet-in-the-engine). The original stays `failed`.
+`reissue=` takes the `EffectFailedError` of a `failed` effect, or the `EffectUndoneError` of a `compensated` one, of the same action and business key, with the same or other args. It declares the effect under its next issue: a different effect ID, so a different idempotency key and a fresh `max_attempts` count. A failed effect yields its key to that reissue and to no other effect. The original stays `failed`.
 
-`reissue=` is a parameter of `ctx.maintain`. A committed effect has one ID per case and business key, so it has no next issue. An `unknown` effect is never reissued by your body.
+`ctx.commit` takes `reissue=` for a `failed` effect only: a commit is never redone after it was sent, and a failed one did not write. An `unknown` effect is never reissued by your body: an operator's decision `reissue` is, and every declaration of the effect follows it, awaited or not.
 
 ## An undone effect declared again
 
@@ -281,7 +281,7 @@ A brief flap of the data sends nothing extra:
 - A case that declares it again while the undo is in flight keeps the issue until the undo confirms, then moves to the next one. That is one undo and one new request, and the end state matches the data.
 - A case that declares the next issue and drops it again before the gate sends it sends nothing.
 
-A `failed` or `unknown` effect never moves to a next issue this way. Its next issue comes only from `reissue=`.
+A `failed` or `unknown` effect never moves to a next issue this way. A failed one's next issue comes only from `reissue=`, and an unknown one's only from an operator's decision.
 
 When a write must not happen again once undone, do not maintain it. `ctx.commit` it, or end the case with `ctx.end` once the write should be permanent. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
 

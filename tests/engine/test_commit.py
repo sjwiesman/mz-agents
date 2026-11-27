@@ -3,6 +3,8 @@ mutations found (formal/MODEL.md, "Where the engine differs from this model").""
 
 from __future__ import annotations
 
+from typing import Any
+
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
     Engine,
@@ -123,3 +125,24 @@ def test_an_admitted_update_excludes_an_undo_of_what_it_replaces(engine: Engine,
     outbox(engine, update, "attempting", replaces=eff["effect_id"])
     assert holders(engine, eff) == {update["effect_id"]}
     assert not admissible(engine, undo["effect_id"], view="admissible")
+
+
+def test_a_failed_commit_is_reissued_once_the_target_accepts(engine: Engine, ns: str) -> None:
+    """E6: a `failed` commit did not write. Its reissue, declared with `reissue_of` naming it, takes its key
+    and is committed at its admission, while the failed commit stays failed."""
+    case, order, first = setup(engine, ns)
+    decide(engine, case, order, {**first, "mode": "commit"})
+    assert admit(engine, eligible_row(engine, first["effect_id"]))
+    outbox(engine, first, "failed")  # The target refused: nothing was written.
+    assert holders(engine, first) == {first["effect_id"]}
+
+    again: dict[str, Any] = {
+        **refund(order, hexid(ns, "again"), amount=3000),
+        "issue": 1,
+        "reissue_of": first["effect_id"],
+    }
+    decide(engine, case, order, {**again, "mode": "commit"}, version=2)  # The reissue replaces the failed commit.
+    engine.wait_for(lambda: admissible(engine, again["effect_id"]))
+    assert admit(engine, eligible_row(engine, again["effect_id"]))
+    assert committed(engine, again["effect_id"])
+    assert again["effect_id"] in holders(engine, first)

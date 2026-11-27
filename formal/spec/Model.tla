@@ -184,6 +184,7 @@ CONSTANTS
 \* "UK":  an `unknown` answer is not a refusal: the effect stays uncertain
 \* "UC":  an `unknown` answer with no attempt left ends the effect `unknown`
 \* "H9":  a body declares the reissue of an unknown effect only on the decision "reissue"
+\* "DL":  a declaration of an unknown effect reads the operator's decision, awaited or not
 \* "E7":  `ctx.undo()` waits while the case has an effect in flight
 \* "E8":  `ctx.undo()` waits while an unknown effect the case owns has no decision
 \* "AR":  a declaration of a compensated effect declares its next issue
@@ -359,17 +360,26 @@ Outcome(e) == IF State(e) \in Final \cup {"compensated"} THEN State(e) ELSE "abs
 
 \* The issue key of "e" for a case: "1" once the engine compensated "e": by
 \* the undo of an orphan or by an update, not by an undo the case itself
-\* declared. `Released` is the rule. A commit reads no issue key.
+\* declared. `Released` is the rule, and only a maintained declaration
+\* reads it. "1" also once "e" is `unknown` and an operator chose to
+\* reissue it: a declaration of "e", maintained or committed, awaited or
+\* not, reads the decision and declares "r" (DD28). A case that awaits
+\* with on_unknown="raise" reads no decision.
 Undone(c) == Compensated("e") /\ <<UndoOf("e"), c>> \notin decl
 Released(c) == Undone(c)
+ChoseReissue(c) == st["e"] = "unknown" /\ Dec("e") = "reissue" /\ c \notin RaiseUnknown
 Issue(c) ==
-    IF ~On("AR") \/ {"e", "r"} \ Effects # {} THEN "0"
-    ELSE IF \/ Released(c)
-            \/ ~On("R1") /\ "e" \in HasUndo /\ st[UndoOf("e")] = "attempting"
-            \/ ~On("R2") /\ Compensated("e")
-            \/ ~On("R3") /\ st["e"] \in {"failed", "unknown"}
+    IF {"e", "r"} \ Effects # {} THEN "0"
+    ELSE IF \/ On("DL") /\ ChoseReissue(c)
+            \/ /\ On("AR") /\ ~IsCommit(c, "e")
+               /\ \/ Released(c)
+                  \/ ~On("R1") /\ "e" \in HasUndo /\ st[UndoOf("e")] = "attempting"
+                  \/ ~On("R2") /\ Compensated("e")
+                  \/ ~On("R3") /\ st["e"] \in {"failed", "unknown"}
          THEN "1" ELSE "0"
-TrueIssue(c) == IF {"e", "r"} \subseteq Effects /\ ~IsCommit(c, "e") /\ Released(c) THEN "1" ELSE "0"
+TrueIssue(c) ==
+    IF {"e", "r"} \subseteq Effects /\ ((~IsCommit(c, "e") /\ Released(c)) \/ (On("DL") /\ ChoseReissue(c)))
+    THEN "1" ELSE "0"
 
 ----------------------------------------------------------------------------
 \* The derived relations of MODEL.md.
@@ -901,7 +911,7 @@ Begin(c) ==
        \E ss \in {IF ~HasStep(c) THEN "none" ELSE IF SSealRun # 0 THEN SSealOut ELSE "absent"} :
        \E r0 \in {[IdleInv EXCEPT !.st = "run", !.v = v, !.ss = ss,
                                    !.y = IF ss = "absent" THEN world["y"] ELSE "none",
-                                   !.ai = IF "e" \in BodyEff(c, v) /\ ~IsCommit(c, "e") THEN Issue(c) ELSE "-"]} :
+                                   !.ai = IF "e" \in BodyEff(c, v) THEN Issue(c) ELSE "-"]} :
        \E r1 \in {[r0 EXCEPT !.oc = IF AwEff(c, r0) = "none" THEN "-" ELSE Outcome(AwEff(c, r0))]} :
        \E r2 \in {[r1 EXCEPT !.d = IF Asks(c, r1) THEN Dec(AwEff(c, r1)) ELSE "-"]} :
        \E r3 \in {[r2 EXCEPT !.ro = IF Asks(c, r2) /\ Reissues(c, r2) THEN Outcome("r") ELSE "-"]} :
@@ -1311,11 +1321,14 @@ SagaLeavesNothing ==
 \* U4. The next issue is declared in place of an effect only by a run that
 \* read the effect compensated, so a run recorded after the undo confirmed,
 \* only for a case that did not declare that undo, and only by a run that
-\* maintains the effect: a commit is never redone.
+\* maintains the effect: an engine undo never redoes a commit. Or by a run
+\* that read the effect `unknown` and the operator's decision to reissue it,
+\* maintained or committed (H9).
 IssueAfterUndo ==
     \A c \in Cases : \A i \in Kept(c) :
         runs[c][i].ai = "1" =>
-            Compensated("e") /\ <<UndoOf("e"), c>> \notin decl /\ ~IsCommit(c, "e")
+            \/ Compensated("e") /\ <<UndoOf("e"), c>> \notin decl /\ ~IsCommit(c, "e")
+            \/ ChoseReissue(c)
 
 \* M1. Maintenance is invisible: deleting a stale run changes no derived relation.
 Derived ==
@@ -1409,6 +1422,14 @@ UndoneIsReissued ==
     \A c \in Cases :
         <>[]~(/\ Live(c) /\ ~Finished(c) /\ RunsLeft(c) /\ Top(c) # 0
               /\ runs[c][Top(c)].ai = "0" /\ TrueIssue(c) = "1")
+
+\* L10. A declaration of an effect an operator chose to reissue gets the
+\* next issue, awaited or not: a case does not stay on a run that names the
+\* `unknown` effect once the decision is there.
+DecisionFollowed ==
+    \A c \in Cases :
+        <>[]~(/\ Live(c) /\ ~Finished(c) /\ RunsLeft(c) /\ Top(c) # 0
+              /\ runs[c][Top(c)].ai = "0" /\ ChoseReissue(c))
 
 ----------------------------------------------------------------------------
 \* Witnesses. Each is the negation of a behavior the model must be able to

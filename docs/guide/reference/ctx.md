@@ -14,13 +14,13 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.observe(observable, *args, expire_after, timeout)`](#ctxobserve) | `Pending[T]` | call |
 | [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `PendingApproval` | request to a person |
 | [`ctx.maintain(action, args, *, timeout, commit_after, commit_at, reissue)`](#ctxmaintain) | `EffectHandle[R]` | declares a maintained effect |
-| [`ctx.commit(action, args, *, timeout)`](#ctxcommit) | `EffectHandle[R]` | declares a committed effect |
+| [`ctx.commit(action, args, *, reissue, timeout)`](#ctxcommit) | `EffectHandle[R]` | declares a committed effect |
 | [`ctx.end(value)`](#ctxend) | `value`'s type (an `End` marker) | ends the case |
 | [`ctx.undo()`](#ctxundo) | `Pending[None]` | declares undos |
 | [`ctx.standing()`](#ctxstanding) | `Standing` | read |
 | [`ctx.retracting()`](#ctxretracting) | `tuple[StandingEffect, ...]` | read |
 | [`ctx.keep(effects=None)`](#ctxkeep) | `Standing` | declares effects |
-| [`ctx.committed(action, args)`](#ctxcommitted) | `bool` | read |
+| [`ctx.outcome(action, args, *, reissue, once_per)`](#ctxoutcome) | `EffectOutcome \| None` | read |
 | [`ctx.step(step, *args, key, timeout)`](#ctxstep) | `Pending[T]` | sealed scope |
 | [`ctx.child(workflow, key, input, *, output, timeout, retain)`](#ctxchild) | `Pending[T]` | declares a child |
 | [`ctx.each(name, items, *, init)`](#ctxeach) | `Each[T, S]` | sealed iterations |
@@ -209,7 +209,7 @@ def maintain(
     timeout: timedelta | None = None,
     commit_after: timedelta | None = None,
     commit_at: datetime | None = None,
-    reissue: EffectFailedError | None = None,
+    reissue: EffectError | None = None,
     on_unknown: Literal["wait", "raise"] = "wait",
 ) -> EffectHandle[R]
 ```
@@ -266,6 +266,7 @@ def commit(
     action: Action[A, R],
     args: A | Mapping[str, Any],
     *,
+    reissue: EffectError | None = None,
     timeout: timedelta | None = None,
     on_unknown: Literal["wait", "raise"] = "wait",
 ) -> EffectHandle[R]
@@ -277,8 +278,9 @@ Declares an effect of `action` on `args` that happens once for this case and is 
 |---|---|
 | `action` | An action registered on the endpoint |
 | `args` | The action's args type, or a mapping validated into it |
+| `reissue` | The `EffectFailedError` of a `failed` effect of this action and business key: declares the commit under its next issue, with these args. A commit is never redone after it was sent, and a failed one did not write |
 | `timeout` | A deadline for the await, fixed when the body first awaits. The effect itself keeps going |
-| `on_unknown` | As for [`ctx.maintain`](#ctxmaintain). The reissue of an `unknown` commit an operator chose is its next issue, a new effect ID |
+| `on_unknown` | As for [`ctx.maintain`](#ctxmaintain). The reissue of an `unknown` commit an operator chose is its next issue, a new effect ID, which the declaration follows awaited or not |
 
 The effect is once per case for each (action, business key). Its effect ID is scoped to the case and does not depend on the args. A later run that commits the same key with other args after it was sent changes nothing, and the engine records a notice. A new case of the same row (the row left and came back) commits afresh.
 
@@ -288,7 +290,7 @@ When this case maintains the same args (in this run, or confirmed by an earlier 
 
 Await the handle as for [`ctx.maintain`](#ctxmaintain), or leave it unawaited to fire and forget.
 
-**Raises** `UsageError` at once if this run maintains the same key with other args, or commits it twice with different args, or if the args lack a `key=` field or do not serialize to an object.
+**Raises** `UsageError` at once if this run maintains the same key with other args, or commits it twice with different args, if the args lack a `key=` field or do not serialize to an object, or if `reissue` is not the error of a `failed` effect of this action and business key.
 
 ```python
 await ctx.commit(create_po, PurchaseOrder(sku=row.sku, qty=row.reorder_qty))
@@ -367,19 +369,28 @@ Raises `UsageError` inside a step or an iteration.
 
 A body that raises [`NoDecision`](errors.md#nodecision) and does not catch it ends the same way: the SDK keeps every standing effect and the run's output is the one that stood.
 
-### `ctx.committed`
+### `ctx.outcome`
 
 ```python
-ctx.committed(action, args) -> bool
+def outcome(
+    self,
+    action: Action[A, R],
+    args: A | Mapping[str, Any],
+    *,
+    reissue: EffectError | None = None,
+    once_per: Literal["row", "case", "key"] | None = None,
+) -> EffectOutcome | None
 ```
 
-Whether this case's `ctx.commit` of `action` for these args' business key has an outcome, so that nothing more is ever sent for it, whatever the args. It does not wait: the body runs again when the effect gets its outcome.
+What became of exactly the effect `ctx.maintain(action, args, reissue=reissue)` would declare, or with `once_per`, the one `ctx.commit(action, args, reissue=reissue, once_per=once_per)` would. It declares nothing and does not wait: None while the effect has no final state, or is `unknown` with no operator's decision. The body runs again when the outcome appears. The read and the declaration share one resolution of the effect ID and issue: after an issue the engine undid, the next one, and after an operator's `reissue`, the next issue. An `unknown` effect taken as `done` reads `EffectOutcome("unknown", result=...)`, and an abandoned one carries `EffectAbandonedError`. See [`EffectOutcome`](#effectoutcome).
 
 ```python
 request = ctx.approval("send", show=mail, queue="ap")
-if request.answered or not ctx.committed(email, mail):
+if request.answered or ctx.outcome(email, mail, once_per="case") is None:
     decision = await request      # Asks a person only for a mail that can still be sent.
 ```
+
+**Raises** `UsageError` as the declaration would for its `reissue`, and without `once_per` for an action with no `undo=`.
 
 `request.answered` on an approval says whether awaiting it returns at once: a person has answered, or its `timeout` has passed. Reading it asks nobody. Only awaiting asks.
 
@@ -607,11 +618,26 @@ class EffectHandle(Pending[R]):
     state: str | None      # read
     confirmed: bool        # read
     settled: bool          # read
+    outcome: EffectOutcome | None  # read
 ```
 
 One declared effect, as `ctx.maintain` and `ctx.commit` return it. `effect_id`, `action` and `issue` name it. Await it for the result, or leave it unawaited to fire and forget. `effect_id` is also the idempotency key the action body receives.
 
-`state` is the effect's final state, such as `"confirmed"` or `"failed"`, or None while it has none. `confirmed` is whether it happened, and `settled` whether it has any final state. Reading them does not wait: the body goes on, and runs again when the effect settles. Prefer them to awaiting when the effect may take another's place under its business key. See [Keeping and retracting a decision](../programming/standing.md#act-on-outcomes-without-waiting).
+`state` is the effect's final state, such as `"confirmed"` or `"failed"`, or None while it has none. `confirmed` is whether it happened, and `settled` whether it has any final state. Reading them does not wait: the body goes on, and runs again when the effect settles. Prefer them to awaiting when the effect may take another's place under its business key. See [Keeping and retracting a decision](../programming/standing.md#act-on-outcomes-without-waiting). `outcome` is the read of [`ctx.outcome`](#ctxoutcome) on this effect.
+
+### `EffectOutcome`
+
+```python
+@dataclass(frozen=True)
+class EffectOutcome:
+    state: str                      # "confirmed", "failed", "unknown", "compensated" or "superseded"
+    result: Any = None
+    error: EffectError | None = None
+    stored_failure: bool            # property
+    reissuable: bool                # property
+```
+
+What became of an effect, from `ctx.outcome` or `EffectHandle.outcome`. `result` is what the action body returned, or the result an operator recorded for an `unknown` effect taken as `done`. `error` is the error an await would raise, None for a confirmed effect and for one taken as `done`. `stored_failure` is true for a `failed` effect and for an `unknown` one an operator abandoned: each is stored and never changes, though only the first is known not to have written. `reissuable` is true when `error` may be passed as `reissue=`: a `failed` effect, and a `compensated` one. It is false for `superseded`, `unknown` and abandoned.
 
 ### `Decision`
 

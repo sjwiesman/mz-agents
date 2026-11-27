@@ -22,6 +22,7 @@ BaseException, so `except Exception` in workflow code cannot swallow them.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 
 class MzAgentsError(Exception):
@@ -46,19 +47,32 @@ class ObservableTimeoutError(ObservableError, TimeoutError):
 class EffectError(MzAgentsError):
     """Raised by awaiting an effect (`ctx.maintain`, `ctx.commit`) when it did not end confirmed.
     `state` is the state it ended in, `effect_id` names it and `issue` is its
-    issue. Catch this to handle every subclass."""
+    issue. `action` and `key` are its action's name and business key, None when
+    not known. Catch this to handle every subclass."""
 
-    def __init__(self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0) -> None:
+    def __init__(
+        self,
+        effect_id: str,
+        state: str,
+        message: str | None = None,
+        *,
+        issue: int = 0,
+        action: str | None = None,
+        key: str | None = None,
+    ) -> None:
         super().__init__(message or f"effect {effect_id} is {state}")
         self.effect_id = effect_id
         self.state = state
         self.issue = issue
+        self.action = action
+        self.key = key
 
 
 class EffectFailedError(EffectError):
     """The effect failed: its body raised PermanentError, or ran out of retries.
-    Pass it as `ctx.maintain(..., reissue=e)` to declare the effect again under a
-    new issue."""
+    It did not write. Pass it as `ctx.maintain(..., reissue=e)` or
+    `ctx.commit(..., reissue=e)` to declare the effect again under a new issue,
+    with the same or other args under the same business key."""
 
 
 class EffectUndoneError(EffectFailedError):
@@ -67,9 +81,9 @@ class EffectUndoneError(EffectFailedError):
     again: `ctx.maintain(..., reissue=e)` declares it anew."""
 
     def __init__(
-        self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0, result: object = None
+        self, effect_id: str, state: str, message: str | None = None, *, result: object = None, **kw: Any
     ) -> None:
-        super().__init__(effect_id, state, message, issue=issue)
+        super().__init__(effect_id, state, message, **kw)
         self.result = result
 
 
@@ -80,9 +94,9 @@ class BudgetExceededError(EffectFailedError):
     new issue, for example once a read shows the budget has room."""
 
     def __init__(
-        self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0, budget: str | None = None
+        self, effect_id: str, state: str, message: str | None = None, *, budget: str | None = None, **kw: Any
     ) -> None:
-        super().__init__(effect_id, state, message, issue=issue)
+        super().__init__(effect_id, state, message, **kw)
         self.budget = budget
 
 
@@ -92,9 +106,9 @@ class EffectAbandonedError(EffectFailedError):
     `decided_by` names the operator. It cannot be passed as `reissue=`."""
 
     def __init__(
-        self, effect_id: str, state: str, message: str | None = None, *, issue: int = 0, decided_by: str | None = None
+        self, effect_id: str, state: str, message: str | None = None, *, decided_by: str | None = None, **kw: Any
     ) -> None:
-        super().__init__(effect_id, state, message, issue=issue)
+        super().__init__(effect_id, state, message, **kw)
         self.decided_by = decided_by
 
 

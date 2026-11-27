@@ -53,7 +53,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **owned** | Declared by an owning run of a case: a run from the case's base to its latest run. | [Ownership](ownership.md#what-a-case-owns) |
 | **pending** | A run that awaited a key that is absent. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **read** | The body looking up one key in its snapshot. Recorded with the value seen. | [Runs and reads](runs-and-reads.md#keys-and-reads) |
-| **reissue** | Declaring a `failed` or `compensated` effect again under its next issue with `ctx.maintain(..., reissue=)`. | [Effects](effects.md#reissue) |
+| **reissue** | Declaring a `failed` or `compensated` effect again under its next issue with `ctx.maintain(..., reissue=)`, or a `failed` commit with `ctx.commit(..., reissue=)`. | [Effects](effects.md#reissue) |
 | **result** | How a case ended: the value it passed to `ctx.end`, or the error of its failed run. `client.result` reads it. | [Acceptance and seals](acceptance-and-seals.md#ending-with-ctxend) |
 | **rolled back** | A run some of whose recorded values have changed. Nothing is reversed: the case runs again. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **root** | A case that comes from a view row, `client.start` or the engine, not from a parent. | [Runs and reads](runs-and-reads.md#cases) |

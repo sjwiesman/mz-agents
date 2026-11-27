@@ -83,13 +83,10 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
             ids.add(commit_effect_id(e.action, key, request.workflow, request.case_id, e.issue))
         if e.effect_id not in ids:
             problems.append(f"effect id {e.effect_id} != recomputed {sorted(ids)}")
-        if e.reissue_of is not None:
-            # The reissue an operator chose of an `unknown` effect: the issue before this one.
-            prior = {effect_id(e.action, key, ident, e.issue - 1)}
-            if e.mode == "commit":
-                prior.add(commit_effect_id(e.action, key, request.workflow, request.case_id, e.issue - 1))
-            if e.issue == 0 or e.reissue_of not in prior:
-                problems.append(f"effect {e.effect_id}: reissue_of {e.reissue_of} is not its issue before")
+        if e.reissue_of is not None and (e.issue == 0 or e.reissue_of == e.effect_id):
+            # The reissue of a `failed` effect, or the one an operator chose of an `unknown` effect: an
+            # earlier issue of the key, possibly with other args, which the engine checks against its state.
+            problems.append(f"effect {e.effect_id}: reissue_of {e.reissue_of} is not an earlier issue")
         spend = {s.budget: s for s in e.spend}
         for b in action.budgets:
             s = spend.pop(b.name, None)

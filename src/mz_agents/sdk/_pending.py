@@ -45,6 +45,7 @@ from mz_agents.sdk.errors import (
     ChildInputMismatchError,
     ChildTimeoutError,
     EffectAbandonedError,
+    EffectError,
     EffectFailedError,
     EffectSupersededError,
     EffectTimeoutError,
@@ -187,7 +188,7 @@ class PendingApproval(Pending[Decision]):
         nobody.
 
             request = ctx.approval("send", show=mail, queue="ap")
-            if request.answered or not ctx.committed(email, mail):
+            if request.answered or ctx.outcome(email, mail, once_per="case") is None:
                 decision = await request
 
         It is a read: the body runs again when an answer arrives."""
@@ -219,6 +220,72 @@ class PendingApproval(Pending[Decision]):
         return Decision(
             outcome=outcome, note=answer.get("note"), approver=answer.get("approver"), edited=answer.get("edited")
         )
+
+
+@dataclass(frozen=True)
+class EffectOutcome:
+    """What became of an effect, from `ctx.outcome` or `EffectHandle.outcome`.
+
+    state   the final state: "confirmed", "failed", "unknown", "compensated" or "superseded".
+    result  what the action body returned for a confirmed or compensated effect, or the result an
+            operator recorded for an `unknown` effect taken as `done`.
+    error   the EffectError an await would raise, or None for a confirmed effect and an `unknown`
+            one taken as `done`.
+    """
+
+    state: str
+    result: Any = None
+    error: EffectError | None = None
+
+    @property
+    def stored_failure(self) -> bool:
+        """Whether the effect is `failed`, or `unknown` and abandoned by an operator. Each is stored and
+        never changes, which makes it fit to report. They are different facts: a `failed` effect is known
+        not to have written, while an abandoned one may have written and keeps its key."""
+        return self.state == "failed" or isinstance(self.error, EffectAbandonedError)
+
+    @property
+    def reissuable(self) -> bool:
+        """Whether `error` may be passed as `reissue=`: a `failed` effect, and a `compensated` one, which
+        only a maintained effect becomes. False for `superseded`, `unknown` and abandoned."""
+        return self.state in ("failed", "compensated")
+
+
+def effect_outcome(
+    val: Any, eid: str, issue: int, result_type: Any, *, action: str | None = None, key: str | None = None
+) -> EffectOutcome:
+    """The outcome an `outcome:` value states, with the error an await raises for it. An `unknown`
+    effect's outcome carries EffectUnknownError: its decision is read apart."""
+    state = val.get("state")
+    ids = {"issue": issue, "action": action, "key": key}
+    if state == "confirmed":
+        return EffectOutcome(state, from_json(result_type, val.get("result")))
+    if state == "compensated":
+        result = from_json(result_type, val.get("result"))
+        return EffectOutcome(
+            state, result, EffectUndoneError(eid, state, f"effect {eid} was undone", result=result, **ids)
+        )
+    error = val.get("error")
+    message = None if error is None else f"effect {eid} is {state}: {error}"
+    if state == "failed" and isinstance(error, str) and error.startswith(BUDGET_EXCEEDED):
+        budget = error[len(BUDGET_EXCEEDED) :]
+        return EffectOutcome(state, None, BudgetExceededError(eid, state, message, budget=budget, **ids))
+    cls = {"unknown": EffectUnknownError, "superseded": EffectSupersededError}.get(state, EffectFailedError)
+    return EffectOutcome(state, None, cls(eid, state, message, **ids))
+
+
+def decided_outcome(
+    d: Any, eid: str, issue: int, result_type: Any, *, action: str | None = None, key: str | None = None
+) -> EffectOutcome:
+    """The outcome of an `unknown` effect an operator decided `done` or `abandon`."""
+    if d.get("choice") == "done":
+        return EffectOutcome("unknown", from_json(result_type, d.get("result")))
+    note = d.get("note")
+    message = f"effect {eid} was abandoned by {d.get('decided_by')}" + (f": {note}" if note else "")
+    error = EffectAbandonedError(
+        eid, "unknown", message, issue=issue, action=action, key=key, decided_by=d.get("decided_by")
+    )
+    return EffectOutcome("unknown", None, error)
 
 
 class EffectHandle(Pending[R]):
@@ -274,33 +341,36 @@ class EffectHandle(Pending[R]):
         """Whether the effect has a final state, so that awaiting it returns or raises at once."""
         return self.state is not None
 
+    @property
+    def outcome(self) -> EffectOutcome | None:
+        """What became of the effect, read without waiting, as `ctx.outcome` reads it: None while it has
+        no final state, or is `unknown` with no operator's decision. After the decision `reissue` it is
+        the outcome of the next issue. The body runs again when it changes."""
+        return self._ctx._outcome_from(self.effect_id, self.issue, self.result_type)
+
+    def _key(self) -> str | None:
+        e = self._round.effects.get(self.effect_id)
+        return None if e is None else e.key
+
     def _resolve(self) -> R:
         rnd = self._round
         eid = self.effect_id
         val = rnd.await_key(outcome_key(eid), timeout=self.timeout, race=confirm_race_name(eid))
         if val is TIMED_OUT:
             raise EffectTimeoutError(
-                eid, "timed_out", f"effect {eid} not confirmed in {self.timeout}", issue=self.issue
-            )
-        state = val.get("state")
-        if state == "confirmed":
-            return from_json(self.result_type, val.get("result"))
-        if state == "compensated":
-            raise EffectUndoneError(
                 eid,
-                state,
-                f"effect {eid} was undone",
+                "timed_out",
+                f"effect {eid} not confirmed in {self.timeout}",
                 issue=self.issue,
-                result=from_json(self.result_type, val.get("result")),
+                action=self.action,
+                key=self._key(),
             )
-        if state == "unknown" and self.on_unknown == "wait":
+        if val.get("state") == "unknown" and self.on_unknown == "wait":
             return self._decided()
-        cls = {"unknown": EffectUnknownError, "superseded": EffectSupersededError}.get(state, EffectFailedError)
-        error = val.get("error")
-        message = None if error is None else f"effect {eid} is {state}: {error}"
-        if state == "failed" and isinstance(error, str) and error.startswith(BUDGET_EXCEEDED):
-            raise BudgetExceededError(eid, state, message, issue=self.issue, budget=error[len(BUDGET_EXCEEDED) :])
-        raise cls(eid, state, message, issue=self.issue)
+        out = effect_outcome(val, eid, self.issue, self.result_type, action=self.action, key=self._key())
+        if out.error is not None:
+            raise out.error
+        return out.result
 
     def _decided(self) -> R:
         """What awaiting an `unknown` effect gives once an operator decided it: `done` returns the recorded
@@ -312,14 +382,12 @@ class EffectHandle(Pending[R]):
         d = rnd.get(key)
         if d is ABSENT:
             raise Suspend([key])
-        choice = d.get("choice")
-        if choice == "done":
-            return from_json(self.result_type, d.get("result"))
-        if choice == "reissue":
+        if d.get("choice") == "reissue":
             return self._ctx._reissue_unknown(self)._resolve()
-        note = d.get("note")
-        message = f"effect {eid} was abandoned by {d.get('decided_by')}" + (f": {note}" if note else "")
-        raise EffectAbandonedError(eid, "unknown", message, issue=self.issue, decided_by=d.get("decided_by"))
+        out = decided_outcome(d, eid, self.issue, self.result_type, action=self.action, key=self._key())
+        if out.error is not None:
+            raise out.error
+        return out.result
 
 
 class Timer(Pending[None]):

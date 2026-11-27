@@ -14,6 +14,8 @@ UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnl
 NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo TakenBackOnce CommittedKept ChildOfEndedKept NoHeldCommit ReplacedNotUndone"
 ACTION="SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
 LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds UndoWaitEnds UndoneIsReissued"
+# Liveness checked only by the configs that name it.
+DECIDE="DecisionFollowed"
 
 cfg() {
     name=$1; spec=$2; over=$3; props=$4
@@ -35,7 +37,7 @@ cfg() {
         if [ -n "$props" ]; then
             inv=""; act=""
             for p in $props; do
-                case " $ACTION $LIVE " in *" $p "*) act="$act $p";; *) inv="$inv $p";; esac
+                case " $ACTION $LIVE $DECIDE " in *" $p "*) act="$act $p";; *) inv="$inv $p";; esac
             done
             [ -n "$inv" ] && { echo "INVARIANTS"; for p in $inv; do echo "    $p"; done; }
             [ -n "$act" ] && { echo "PROPERTIES"; for p in $act; do echo "    $p"; done; }
@@ -182,6 +184,14 @@ FlipKeys = {"x"}'
 cfg Tree LiveSpec "$TREE
 MaxUndoFails = 1"
 cfg Await LiveSpec "$AWAIT"
+# A body that declares "e" and does not await it, and stays live: the declaration follows the decision.
+cfg DecideUnawaited LiveSpec "$AWAIT
+AwaitC = \"none\"
+UseReissue = FALSE
+NoEnd = {\"P\", \"C\"}" "$SAFETY $ACTION $LIVE $DECIDE"
+# A failed commit reissued, and an unknown commit reissued on the decision.
+cfg CommitReissue LiveSpec "$AWAIT
+CommitC = {\"e\", \"r\"}" "$SAFETY $ACTION $LIVE $DECIDE"
 cfg Order LiveSpec "$ORDER
 MaxLost = 0
 MaxUndoFails = 1"
@@ -505,6 +515,11 @@ Off = {\"UC\"}" "UnknownIsCounted"
 cfg Mut_H9 Spec "$AWAIT
 MaxFlips = 0
 Off = {\"H9\"}" "UnknownReissueIsChosen"
+cfg Mut_DL LiveSpec "$AWAIT
+AwaitC = \"none\"
+UseReissue = FALSE
+NoEnd = {\"P\", \"C\"}
+Off = {\"DL\"}" "$DECIDE"
 # `ctx.undo()` and the effects in flight.
 cfg Mut_E7 Spec "$SAGA
 MaxCrashes = 0

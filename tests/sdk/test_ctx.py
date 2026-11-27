@@ -54,7 +54,9 @@ from mz_agents.sdk import (
     EffectAbandonedError,
     EffectError,
     EffectFailedError,
+    EffectSupersededError,
     EffectTimeoutError,
+    EffectUndoneError,
     EffectUnknownError,
     Endpoint,
     Idempotent,
@@ -1792,3 +1794,125 @@ def test_a_budget_refusal_raises_budget_exceeded() -> None:
     eid = _payout_effect(Payout(order_id="o1", customer_id="c7", cents=900)).effect_id
     res = invoke(ep, values={outcome_key(eid): outcome("failed", error="budget exceeded: customer")})
     assert res.status == "done" and res.output == {"budget": "customer", "failed": True}
+
+
+def _report(o: Any) -> Any:
+    if o is None:
+        return None
+    return [o.state, o.result, type(o.error).__name__ if o.error else None, o.reissuable, o.stored_failure]
+
+
+def test_outcome_declares_nothing_and_reads_without_waiting() -> None:
+    args = {"id": "b", "n": 1}
+    e0 = effect_id("act.book", effect_key(["id"], args), args, 0)
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return _report(ctx.outcome(book, args))
+
+    ep = _with_book(root)
+    res = invoke(ep)
+    assert (res.status, res.output, res.effects) == ("done", None, [])
+    res = invoke(ep, values={outcome_key(e0): outcome("failed", error="no rooms")})
+    assert res.output == ["failed", None, "EffectFailedError", True, True] and res.effects == []
+    res = invoke(ep, values={outcome_key(e0): outcome("confirmed", {"n": 1})})
+    assert res.output == ["confirmed", {"n": 1}, None, False, False]
+    res = invoke(ep, values={outcome_key(e0): outcome("superseded")})
+    assert res.output == ["superseded", None, "EffectSupersededError", False, False]
+
+
+def test_outcome_and_maintain_name_one_effect_after_a_reissue_and_an_engine_undo() -> None:
+    first, other = {"id": "b", "n": 1}, {"id": "b", "n": 2}
+    key = effect_key(["id"], first)
+    e0 = effect_id("act.book", key, first, 0)
+    e1, e2 = (effect_id("act.book", key, other, i) for i in (1, 2))
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        try:
+            await ctx.maintain(book, first)
+        except EffectFailedError as e:
+            read = ctx.outcome(book, other, reissue=e)
+            h = ctx.maintain(book, other, reissue=e)
+            return [h.effect_id, h.issue, _report(read)]
+        return "booked"
+
+    ep = _with_book(root)
+    failed = {outcome_key(e0): outcome("failed", error="no rooms")}
+    res = invoke(ep, values=failed)
+    assert res.output == [e1, 1, None]
+    assert [(e.effect_id, e.reissue_of) for e in res.effects] == [(e1, e0)]  # The reissue replaces e0.
+
+    # Issue 1 was undone by the engine: the declaration and the read both move on to issue 2.
+    undone = {**failed, outcome_key(e1): {**outcome("compensated", {"n": 2}), "auto": True}}
+    res = invoke(ep, values=undone)
+    assert res.output == [e2, 2, None]
+    assert [(e.effect_id, e.issue, e.reissue_of) for e in res.effects] == [(e2, 2, e0)]
+
+
+def test_reissue_refuses_superseded_unknown_abandoned_and_other_keys() -> None:
+    args = {"id": "b", "n": 1}
+    key = effect_key(["id"], args)
+    errors = [
+        EffectSupersededError("e" * 32, "superseded"),
+        EffectUnknownError("e" * 32, "unknown"),
+        EffectAbandonedError("e" * 32, "unknown"),
+        EffectFailedError("e" * 32, "failed", action="act.book", key=effect_key(["id"], {"id": "other"})),
+    ]
+    for error in errors:
+
+        async def root(ctx: Ctx, inp: Any, error: Any = error) -> Any:
+            ctx.maintain(book, args, reissue=error)
+
+        assert _error(invoke(_with_book(root))).type == "UsageError"
+
+        async def read(ctx: Ctx, inp: Any, error: Any = error) -> Any:
+            ctx.outcome(book, args, reissue=error)
+
+        assert _error(invoke(_with_book(read))).type == "UsageError"
+
+    undone = EffectUndoneError("e" * 32, "compensated", action="act.book", key=key)
+
+    async def commit(ctx: Ctx, inp: Any) -> Any:
+        ctx.commit(book, args, reissue=undone)
+
+    assert "failed effect only" in _error(invoke(_with_book(commit))).message
+
+
+def test_a_failed_commit_is_reissued_with_other_args() -> None:
+    args, other = {"id": "k1", "n": 1}, {"id": "k1", "n": 2}
+    key = effect_key(["id"], args)
+    c0, c1 = (commit_effect_id("act.do", key, "w", "c1", i) for i in (0, 1))
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        sent = ctx.outcome(do, args, once_per="case")
+        if sent is not None and sent.stored_failure:
+            return ctx.commit(do, other, reissue=sent.error).effect_id
+        return ctx.commit(do, args).effect_id
+
+    ep = build(root)
+    assert invoke(ep).output == c0
+    res = invoke(ep, values={outcome_key(c0): outcome("failed", error="refused")})
+    assert res.output == c1 and [(e.effect_id, e.issue, e.reissue_of) for e in res.effects] == [(c1, 1, c0)]
+
+
+def test_a_declaration_follows_the_decision_on_an_unknown_effect_unawaited() -> None:
+    args = {"id": "b", "n": 1}
+    key = effect_key(["id"], args)
+    e0, e1 = (effect_id("act.book", key, args, i) for i in (0, 1))
+    d = decision_key(e0)
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        h = ctx.maintain(book, args)
+        return [h.effect_id, _report(ctx.outcome(book, args)), _report(h.outcome)]
+
+    ep = _with_book(root)
+    unknown = {outcome_key(e0): outcome("unknown", error="timeout")}
+    res = invoke(ep, values=unknown, absent=[d])
+    assert res.status == "done" and res.output == [e0, None, None]  # Undecided: nothing waits.
+    res = invoke(ep, values={**unknown, d: {"choice": "done", "result": {"n": 7}, "decided_by": "ann"}})
+    taken = ["unknown", {"n": 7}, None, False, False]
+    assert res.output == [e0, taken, taken]
+    res = invoke(ep, values={**unknown, d: {"choice": "abandon", "decided_by": "ann"}})
+    assert isinstance(res.output, list) and res.output[1] == ["unknown", None, "EffectAbandonedError", False, True]
+    res = invoke(ep, values={**unknown, d: {"choice": "reissue", "decided_by": "ann"}})
+    assert res.output == [e1, None, None]
+    assert [(e.effect_id, e.issue, e.reissue_of) for e in res.effects] == [(e1, 1, e0)]

@@ -36,6 +36,7 @@ from mz_agents.protocol.identity import (
     effect_key,
 )
 from mz_agents.protocol.keys import (
+    decision_key,
     outcome_key,
     row_id_text,
     row_key,
@@ -52,6 +53,7 @@ from mz_agents.protocol.models import (
 from mz_agents.sdk._loops import Each, Events, Loop
 from mz_agents.sdk._pending import (
     EffectHandle,
+    EffectOutcome,
     Pending,
     PendingApproval,
     Timer,
@@ -63,12 +65,17 @@ from mz_agents.sdk._pending import (
     _Step,
     _Undo,
     _Until,
+    decided_outcome,
+    effect_outcome,
 )
 from mz_agents.sdk._round import ABSENT, Round
 from mz_agents.sdk._standing import Standing, StandingEffect
 from mz_agents.sdk.errors import (
     EffectAbandonedError,
+    EffectError,
     EffectFailedError,
+    EffectSupersededError,
+    EffectUndoneError,
     EffectUnknownError,
     ObservableError,
     Suspend,
@@ -676,7 +683,7 @@ class Ctx:
         timeout: timedelta | None = None,
         commit_after: timedelta | None = None,
         commit_at: datetime | None = None,
-        reissue: EffectFailedError | None = None,
+        reissue: EffectError | None = None,
         on_unknown: Literal["wait", "raise"] = "wait",
     ) -> EffectHandle[R]:
         """Declares that the effect of `action` on `args` should hold for as long
@@ -713,17 +720,24 @@ class Ctx:
         place of this one and gives that issue's outcome. With
         `on_unknown="raise"` it raises EffectUnknownError at once.
 
+        The declaration follows an operator's decision on an `unknown` effect
+        whether or not the handle is awaited: after `reissue` it declares the
+        next issue (with `on_unknown="wait"`).
+
         The effect's identity is (action, args): two cases declaring equal args
         under one key share one effect. A failed effect, or one `ctx.undo`
         undid, never runs again under its ID. To declare it again, pass the
-        error as `reissue=`, which bumps the effect's issue.
+        error as `reissue=`: the effect is declared under the issue after the
+        error's, with these args, which may differ from the failed effect's
+        under the same business key. The failed effect yields its key to it.
 
         Raises UsageError if the action has no `undo=`, inside a step (a step
         decides once: use `commit`), with both `commit_after` and `commit_at`,
         with a naive `commit_at`, if the args lack a `key=` field or do not
-        serialize to an object, or if `reissue` is the error of another
-        effect, an EffectUnknownError or an EffectAbandonedError: only an
-        operator's decision reissues an effect that may have written."""
+        serialize to an object, or if `reissue` is the error of an effect of
+        another action or business key, an EffectUnknownError, an
+        EffectAbandonedError or an EffectSupersededError: only an operator's
+        decision reissues an effect that may have written."""
         self._no_check("declare an effect")
         _check_on_unknown(action, on_unknown)
         if action.undo is None:
@@ -736,7 +750,7 @@ class Ctx:
             raise UsageError(f"ctx.maintain({action.name}): commit_at= must be timezone-aware")
         args_obj, args_json = self._effect_args(action, args)
         key = effect_key(action.key, args_json)
-        eid, issue = self._effect_issue(action, key, args_json, reissue, None)
+        eid, issue, reissue_of = self._effect_issue(action, key, args_json, reissue, on_unknown == "wait")
         for e in self._round.effects.values():
             if e.action == action.name and e.key == key and e.effect_id != eid and e.mode == "commit":
                 raise UsageError(f"ctx.maintain({action.name}): this run commits the same key with other args")
@@ -750,7 +764,9 @@ class Ctx:
             scope=self._round.scope,
             commit_after_ms=None if commit_after is None else ms(commit_after),
             commit_at_ms=None if commit_at is None else int(commit_at.timestamp() * 1000),
+            reissue_of=reissue_of,
         )
+        self._replace_reissued(reissue_of)
         prior = self._round.effects.get(eid)
         if prior is not None and prior.mode == "commit":
             effect = prior  # This run already commits it.
@@ -764,6 +780,7 @@ class Ctx:
         action: Action[A, R],
         args: A | Mapping[str, Any],
         *,
+        reissue: EffectError | None = None,
         timeout: timedelta | None = None,
         on_unknown: Literal["wait", "raise"] = "wait",
     ) -> EffectHandle[R]:
@@ -785,10 +802,17 @@ class Ctx:
         an earlier one), `commit` turns that effect into a committed one
         without sending anything again.
 
+        A commit is never redone after it was sent. A `failed` one did not
+        write: pass its error as `reissue=` to declare it again under its next
+        issue, with the same or other args under the same business key. An
+        `unknown` one is reissued only on an operator's decision, which the
+        declaration follows as `maintain` does.
+
         Await the handle as for `maintain`, `on_unknown` included. Raises UsageError if this run
         maintains the same key with other args, or commits it twice with
-        different args, or if the args lack a `key=` field or do not serialize
-        to an object."""
+        different args, if the args lack a `key=` field or do not serialize
+        to an object, or if `reissue` is not the error of a `failed` effect of
+        this action and business key."""
         self._no_check("declare an effect")
         _check_on_unknown(action, on_unknown)
         args_obj, args_json = self._effect_args(action, args)
@@ -803,15 +827,8 @@ class Ctx:
                 raise UsageError(f"ctx.commit({action.name}): this run maintains the same key with other args")
             if e.mode == "commit" and not same:
                 raise UsageError(f"ctx.commit({action.name}): committed twice in one run with different args")
-        # Only an action with an undo can be maintained, so only its commit can convert one.
-        eid, issue = self._effect_issue(action, key, args_json, None, None) if action.undo else ("", 0)
-        convert = eid in self._round.effects
-        if not convert and action.undo is not None and self._round.scope is None:
-            # A maintained effect an earlier run made happen keeps its ID.
-            outcome: Any = self._round.get(outcome_key(eid)) if self._round.knows(outcome_key(eid)) else ABSENT
-            convert = outcome is not ABSENT and outcome.get("state") == "confirmed"
-        if not convert:
-            eid, issue = commit_effect_id(action.name, key, self.workflow.name, self.case_id), 0
+        eid, issue, reissue_of = self._commit_target(action, key, args_json, reissue, on_unknown == "wait")
+        self._replace_reissued(reissue_of)
         self._round.effects[eid] = Effect(
             effect_id=eid,
             action=action.name,
@@ -821,6 +838,7 @@ class Ctx:
             spend=spend,
             scope=self._round.scope,
             mode="commit",
+            reissue_of=reissue_of,
         )
         return EffectHandle(
             self, eid, action.name, issue, action.result_type, timeout, what="ctx.commit", on_unknown=on_unknown
@@ -860,17 +878,42 @@ class Ctx:
         """The views the endpoint registers, which are the views a body may read."""
         return tuple(self._views)
 
-    def committed(self, action: Action[A, Any], args: A | Mapping[str, Any]) -> bool:
-        """Whether this case's `ctx.commit` of `action` for these args' business key has an outcome,
-        so that nothing more is ever sent for it, whatever the args.
+    def outcome(
+        self,
+        action: Action[A, R],
+        args: A | Mapping[str, Any],
+        *,
+        reissue: EffectError | None = None,
+        once_per: Literal["row", "case", "key"] | None = None,
+    ) -> EffectOutcome | None:
+        """What became of the effect `ctx.maintain(action, args, reissue=reissue)` would declare, or with
+        `once_per`, the one `ctx.commit(action, args, reissue=reissue, once_per=once_per)` would. It
+        declares nothing and does not wait: None while the effect has no final state, or is `unknown`
+        with no operator's decision. The body runs again when the outcome appears.
 
-            if not ctx.committed(email, mail):
+            sent = ctx.outcome(email, mail, once_per="case")
+            if sent is None:
                 decision = await ctx.approval("send", show=mail, queue="ap")
+            elif sent.stored_failure:
+                ctx.commit(email, mail, reissue=sent.error)
 
-        It is a read and does not wait: the body runs again when the effect gets its outcome."""
+        The declaration and this read share one resolution of the effect ID and issue, so they name
+        one effect: after an issue the engine undid, the next one, and after an operator's `reissue`,
+        the next issue. An `unknown` effect taken as `done` is `EffectOutcome("unknown", result=...)`,
+        and an abandoned one carries EffectAbandonedError. Raises UsageError as the declaration would
+        for its `reissue`, and without `once_per` for an action with no `undo=`."""
         _, args_json = self._effect_args(action, args)
-        eid = commit_effect_id(action.name, effect_key(action.key, args_json), self.workflow.name, self.case_id)
-        return self._round.probe([outcome_key(eid)])[0] is not ABSENT
+        key = effect_key(action.key, args_json)
+        if once_per is None:
+            if action.undo is None:
+                raise UsageError(
+                    f"ctx.outcome({action.name}): the action declares no undo=, so it is only committed; pass once_per="
+                )
+            eid, issue, _ = self._effect_issue(action, key, args_json, reissue, True)
+        else:
+            _check_once_per(action, once_per)
+            eid, issue, _ = self._commit_target(action, key, args_json, reissue, True)
+        return self._outcome_from(eid, issue, action.result_type, action.name, key)
 
     def retracting(self) -> tuple[StandingEffect, ...]:
         """The maintained effects that stand and that this run has not declared: what the engine
@@ -954,15 +997,7 @@ class Ctx:
         if prior is None:
             raise UsageError(f"effect {handle.effect_id} was not declared in this run")
         issue = prior.issue + 1
-        action = self._actions.get(prior.action)
-        if prior.mode == "commit" and prior.effect_id == commit_effect_id(
-            prior.action, prior.key, self.workflow.name, self.case_id, prior.issue
-        ):
-            eid = commit_effect_id(prior.action, prior.key, self.workflow.name, self.case_id, issue)
-        else:
-            assert isinstance(prior.args, dict)  # Declared through _effect_args.
-            ident = prior.args if action is None else action.identity(prior.args)
-            eid = effect_id(prior.action, prior.key, ident, issue)
+        eid = self._id_of(prior)(issue)
         self._round.effects[eid] = prior.model_copy(
             update={"effect_id": eid, "issue": issue, "reissue_of": prior.effect_id}
         )
@@ -984,7 +1019,7 @@ class Ctx:
         confirms, that effect becomes `compensated` and frees its key."""
         args_obj, args_json = self._effect_args(action, args)
         key = effect_key(action.key, args_json, compensates)
-        eid, issue = self._effect_issue(action, key, args_json, None, compensates)
+        eid, issue = effect_id(action.name, key, action.identity(args_json), 0), 0
         self._round.effects[eid] = Effect(
             effect_id=eid,
             action=action.name,
@@ -1034,48 +1069,157 @@ class Ctx:
             raise UsageError(f"{action.name}: args lack key fields {missing}")
         return args_obj, args_json
 
+    def _reissue_start(
+        self, action: Action[Any, Any], key: str, reissue: EffectError | None, *, commit: bool
+    ) -> tuple[int, str | None]:
+        """The first issue a declaration with `reissue=` may take, and the effect it reissues. Raises
+        UsageError for an error `reissue=` does not take."""
+        if reissue is None:
+            return 0, None
+        if isinstance(reissue, (EffectUnknownError, EffectAbandonedError, EffectSupersededError)):
+            raise UsageError(
+                f"{action.name}: reissue= takes a failed or undone effect, not an {type(reissue).__name__}: "
+                f"only an operator reissues it (Client.decide): it may have written, and a superseded "
+                f"one never ran"
+            )
+        if commit and isinstance(reissue, EffectUndoneError):
+            raise UsageError(f"{action.name}: ctx.commit takes reissue= for a failed effect only")
+        if not isinstance(reissue, EffectFailedError):
+            raise UsageError(f"{action.name}: reissue= takes an EffectFailedError, not {type(reissue).__name__}")
+        if reissue.action is not None and (reissue.action, reissue.key) != (action.name, key):
+            raise UsageError(
+                f"{action.name}: reissue= is the error of effect {reissue.effect_id} of {reissue.action} "
+                f"{reissue.key}, not of this action and business key"
+            )
+        return reissue.issue + 1, reissue.effect_id
+
+    def _resolve_issue(
+        self, id_of: Callable[[int], str], issue: int, reissue_of: str | None, *, maintained: bool, follow: bool
+    ) -> tuple[str, int, str | None]:
+        """The effect a declaration names, from `issue` on: past an issue the engine undid by itself (a
+        maintained effect only), and past an `unknown` issue an operator chose to reissue (with
+        `follow`), which the next issue then names in `reissue_of`.
+
+        In the body, an issue an undo case compensated is skipped: the case declares the effect again, so
+        the engine does it again. An issue undone at the case's own request (`ctx.undo`) stays undone. In
+        a step or iteration, compensated issues are skipped only up to its generation: a scope run afresh
+        after an automatic undo redoes what was undone. A key the snapshot lacks is deferred, and the
+        issue reached so far is named until the round learns it."""
+        rnd = self._round
+        eid = id_of(issue)
+        in_body = rnd.scope is None
+        while in_body or issue < rnd.generation:
+            key = outcome_key(eid)
+            if in_body and not rnd.knows(key):
+                rnd.defer(key)
+                break
+            outcome = rnd.get(key)
+            if outcome is ABSENT:
+                break
+            state = outcome.get("state")
+            if state == "compensated" and maintained and (not in_body or outcome.get("auto")):
+                issue += 1
+                eid = id_of(issue)
+                continue
+            if state == "unknown" and follow and in_body:
+                dkey = decision_key(eid)
+                if not rnd.knows(dkey):
+                    rnd.defer(dkey)
+                    break
+                d = rnd.get(dkey)
+                if d is not ABSENT and d.get("choice") == "reissue":
+                    reissue_of = eid
+                    issue += 1
+                    eid = id_of(issue)
+                    continue
+            break
+        return eid, issue, reissue_of
+
     def _effect_issue(
         self,
         action: Action[Any, Any],
         key: str,
         args_json: dict[str, Any],
-        reissue: EffectFailedError | None,
-        compensates: str | None,
-    ) -> tuple[str, int]:
-        """Choose the effect's issue: one past `reissue`, or the first issue not undone by the engine.
-
-        In the body, an issue an undo case compensated is skipped: the case declares the effect again,
-        so the engine does it again. An issue undone at the case's own request (`ctx.undo`) stays undone.
-        In a step or iteration, issues are skipped only up to its generation: a scope run afresh after an
-        automatic undo redoes what was undone."""
-        issue = 0
+        reissue: EffectError | None,
+        follow: bool,
+    ) -> tuple[str, int, str | None]:
+        """The ID, issue and `reissue_of` of the maintained effect of `action` on these args: one past
+        `reissue`, else the first issue, then past what `_resolve_issue` skips."""
         ident = action.identity(args_json)  # The ID leaves the action's detail= fields out.
-        if isinstance(reissue, (EffectUnknownError, EffectAbandonedError)):
-            raise UsageError(
-                f"{action.name}: reissue= takes a failed or undone effect, not an {type(reissue).__name__}: the "
-                f"effect may have written, so only an operator reissues it (Client.decide)"
-            )
-        if reissue is not None:
-            if reissue.effect_id != effect_id(action.name, key, ident, reissue.issue):
-                raise UsageError(
-                    f"{action.name}: reissue= is the error of effect {reissue.effect_id}, not of this action and args"
-                )
-            issue = reissue.issue + 1
-        eid = effect_id(action.name, key, ident, issue)
-        if reissue is None and compensates is None:
-            in_body = self._round.scope is None
-            while in_body or issue < self._round.generation:
-                if in_body and not self._round.knows(outcome_key(eid)):
-                    self._round.defer(outcome_key(eid))
-                    break
-                outcome = self._round.get(outcome_key(eid))
-                if outcome is ABSENT or outcome.get("state") != "compensated":
-                    break
-                if in_body and not outcome.get("auto"):
-                    break
-                issue += 1
-                eid = effect_id(action.name, key, ident, issue)
-        return eid, issue
+        start, reissue_of = self._reissue_start(action, key, reissue, commit=False)
+        return self._resolve_issue(
+            lambda i: effect_id(action.name, key, ident, i), start, reissue_of, maintained=True, follow=follow
+        )
+
+    def _commit_target(
+        self,
+        action: Action[Any, Any],
+        key: str,
+        args_json: dict[str, Any],
+        reissue: EffectError | None,
+        follow: bool,
+    ) -> tuple[str, int, str | None]:
+        """The ID, issue and `reissue_of` of the effect `ctx.commit` declares: a maintained effect with the
+        same identity that this run declares, or that an earlier run made happen, which it converts;
+        else the case's commit of the business key, from its first issue or one past `reissue`."""
+        if reissue is None and action.undo is not None:
+            # Only an action with an undo can be maintained, so only its commit can convert one.
+            eid, issue, reissue_of = self._effect_issue(action, key, args_json, None, follow)
+            convert = eid in self._round.effects
+            if not convert and self._round.scope is None:
+                # A maintained effect an earlier run made happen keeps its ID.
+                known = self._round.knows(outcome_key(eid))
+                outcome: Any = self._round.get(outcome_key(eid)) if known else ABSENT
+                convert = outcome is not ABSENT and outcome.get("state") == "confirmed"
+            if convert:
+                return eid, issue, reissue_of
+        start, reissue_of = self._reissue_start(action, key, reissue, commit=True)
+        wf, case = self.workflow.name, self.case_id
+        return self._resolve_issue(
+            lambda i: commit_effect_id(action.name, key, wf, case, i),
+            start,
+            reissue_of,
+            maintained=False,
+            follow=follow,
+        )
+
+    def _replace_reissued(self, reissue_of: str | None) -> None:
+        """Drops the effect a reissue reissues from this run's declarations: the reissue takes its place,
+        so the two are not two versions of one key."""
+        if reissue_of is not None:
+            self._round.effects.pop(reissue_of, None)
+
+    def _id_of(self, e: Effect) -> Callable[[int], str]:
+        """The ID of each issue of the declared effect `e`: its case's commit, or its content."""
+        wf, case = self.workflow.name, self.case_id
+        if e.mode == "commit" and e.effect_id == commit_effect_id(e.action, e.key, wf, case, e.issue):
+            return lambda i: commit_effect_id(e.action, e.key, wf, case, i)
+        action = self._actions.get(e.action)
+        assert isinstance(e.args, dict)  # Declared through _effect_args.
+        ident = e.args if action is None else action.identity(e.args)
+        return lambda i: effect_id(e.action, e.key, ident, i)
+
+    def _outcome_from(
+        self, eid: str, issue: int, result_type: Any, action: str | None = None, key: str | None = None
+    ) -> EffectOutcome | None:
+        """The outcome of effect `eid` at `issue`, read without waiting, following an operator's decision
+        on an `unknown` effect: None while undecided, the next issue's outcome after `reissue`."""
+        rnd = self._round
+        while True:
+            val = rnd.probe([outcome_key(eid)])[0]
+            if val is ABSENT:
+                return None
+            if val.get("state") != "unknown":
+                return effect_outcome(val, eid, issue, result_type, action=action, key=key)
+            d = rnd.probe([decision_key(eid)])[0]
+            if d is ABSENT:
+                return None
+            if d.get("choice") != "reissue":
+                return decided_outcome(d, eid, issue, result_type, action=action, key=key)
+            e = rnd.effects.get(eid)
+            if e is None:
+                return None  # Declared elsewhere: its next issue is named by the declaration that follows it.
+            issue, eid = issue + 1, self._id_of(e)(issue + 1)
 
     @staticmethod
     def _budget_spend(action: Action[A, Any], args_obj: A, args_json: dict[str, Any]) -> list[Spend]:
@@ -1093,6 +1237,11 @@ class Ctx:
                 raise UsageError(f"{action.name}: budget {name} per field {e} is not in the args") from None
             spend.append(Spend(budget=name, part=part, value=value))
         return spend
+
+
+def _check_once_per(action: Action[Any, Any], once_per: str) -> None:
+    if once_per not in ("row", "case", "key"):
+        raise UsageError(f"{action.name}: once_per= is 'row', 'case' or 'key', not {once_per!r}")
 
 
 def _check_on_unknown(action: Action[Any, Any], on_unknown: str) -> None:

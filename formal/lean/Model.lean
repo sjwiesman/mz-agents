@@ -1214,13 +1214,46 @@ def issue (rel : Nat → Bool) : List Nat → Nat
   | [] => 0
   | e :: rest => if rel e then issue rel rest + 1 else 0
 
-/-- The issue a declaration gets: a maintained one reads the key `issue:`, and a commit, whose
-ID names its case and no issue, reads none. -/
+/-- The issue a declaration without `reissue=` gets: a maintained one reads the key `issue:`, and
+a commit reads none of the engine's undos. -/
 def declIssue (commit : Bool) (rel : Nat → Bool) (chain : List Nat) : Nat :=
   if commit then 0 else issue rel chain
 
-/-- A commit is never redone: it declares its first issue, whatever happened to it. -/
+/-- A commit is never redone by the engine: a commit declares its first issue unless it passes
+`reissue=`, whatever the engine did to its effects. -/
 theorem commit_not_redone (rel : Nat → Bool) (chain : List Nat) : declIssue true rel chain = 0 := rfl
+
+/-- `ctx.commit` takes as `reissue=` the error of a `failed` effect, and nothing else: a commit is
+never compensated, and an `unknown` or abandoned one may have written. -/
+def commitReissueArg : EffectError → Bool
+  | .failed => true
+  | .undone | .abandoned | .unknown => false
+
+/-- Only the error of a `failed` effect reissues a commit. -/
+theorem commit_reissue_arg_failed_only (e : EffectError) (h : commitReissueArg e = true) :
+    e = .failed := by
+  cases e <;> simp [commitReissueArg] at h ⊢
+
+/-- A `failed` commit did not write, and may be reissued (E6): `ctx.commit` accepts its error as
+`reissue=`, and the reissue a valid run declares is admissible against it, since the `failed`
+effect yields its key to its reissue. Every other effect of the key must be idle or compensated,
+as for any admission. -/
+theorem failed_commit_reissue (wanted : Nat → Bool) (st : Nat → Outbox)
+    (undoOf reissueOf : Nat → Option Nat) (valid chosen : Nat → Bool) (keyOf : Nat → Nat)
+    (es : List Nat) (f r : Nat) (hs : st f = .failed) (hr : reissueOf r = some f)
+    (hw : wanted r = true) (hv : valid r = true) (ho : (st r).isIdle = true)
+    (hfree : ∀ g ∈ es, g ≠ f → keyOf g = keyOf r →
+      (st g).isIdle = true ∨ compensated st undoOf g = true) :
+    commitReissueArg .failed = true ∧
+      admissible wanted st undoOf reissueOf valid chosen keyOf es r = true := by
+  refine ⟨rfl, reissue_admissible wanted st undoOf reissueOf valid chosen keyOf es r hw hv ho ?_⟩
+  intro g hg hk
+  by_cases hgf : g = f
+  · subst hgf
+    exact Or.inr (Or.inr (Or.inl ⟨by simp [hs, Outbox.gaveUp], hr⟩))
+  · rcases hfree g hg hgf hk with h | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
 
 /-- A declaration moves to the next issue only past a compensated effect, and only in a case
 that did not declare the undo. -/

@@ -344,3 +344,27 @@ def test_decide_refuses_what_it_cannot_record(engine: Engine, ns: str) -> None:
         client.decide(eff["effect_id"], "done", by="ops", result={"refund_id": "re_1"})
         (found,) = [u for u in client.unknown_effects() if u.effect_id == eff["effect_id"]]
         assert (found.decision, found.decided_by, found.case_id) == ("done", "ops", case)
+
+
+def test_a_failed_effect_yields_its_key_to_its_reissue_alone(engine: Engine, ns: str) -> None:
+    """Hotel A fails: it did not write, and yields its key to B declared as its reissue, with other args.
+    A version declared plainly, without `reissue_of`, still finds the key held by its failed holder."""
+    holders = []
+    for name in ("a", "p"):
+        case, order, held = refund_case(engine, ns, name)
+        decide(engine, case, order, held)
+        outbox(engine, held, "attempting")
+        outbox(engine, held, "failed")
+        holders.append((case, order, held))
+    (case, order, a), (pcase, porder, _) = holders
+    b: dict[str, Any] = {**refund(order, hexid(ns, "b"), amount=3000), "issue": 1, "reissue_of": a["effect_id"]}
+    plain = refund(porder, hexid(ns, "plain"), amount=3000)
+    decide(engine, case, order, b, version=2)
+    decide(engine, pcase, porder, plain, version=2)
+    engine.wait_for(lambda: admissible(engine, plain["effect_id"], view="admissible"))
+    engine.wait_for(lambda: admissible(engine, b["effect_id"]))
+    assert admissible(engine, b["effect_id"], plain["effect_id"]) == {b["effect_id"]}
+    assert len(admit(engine, eligible_row(engine, b["effect_id"]))) == 1
+    assert outbox_states(engine, b["effect_id"]) == ["admitted", "attempting", "confirmed"]
+    assert outbox_states(engine, a["effect_id"])[-1] == "failed"
+    assert admissible(engine, plain["effect_id"]) == set()

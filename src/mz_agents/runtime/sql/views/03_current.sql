@@ -94,17 +94,19 @@ WHERE state NOT IN ('released', 'compensated') AND retired IS NOT TRUE
 CREATE VIEW claims AS
 SELECT DISTINCT action, key FROM claim_holders;
 
--- An `unknown` effect an operator chose to reissue (`decisions`) yields its
--- key to its reissue, the effect a live run declares with `reissue_of`
--- naming it under the same action and key, and to nothing else. Each row is
--- (the reissue, the holder that yields to it).
+-- A `failed` effect, and an `unknown` effect an operator chose to reissue
+-- (`decisions`), yield their key to their reissue, the effect a live run
+-- declares with `reissue_of` naming them under the same action and key, and
+-- to nothing else. Each row is (the reissue, the holder that yields to it).
 CREATE VIEW reissue_yields AS
 SELECT DISTINCT i.ref AS effect_id, h.effect_id AS holder
 FROM live_intents i
-JOIN effect_state h ON h.effect_id = i.val ->> 'reissue_of' AND h.state = 'unknown'
+JOIN effect_state h ON h.effect_id = i.val ->> 'reissue_of'
                    AND h.action = i.val ->> 'action' AND h.key = i.val ->> 'key'
-JOIN decisions d ON d.effect_id = h.effect_id AND d.choice = 'reissue'
-WHERE i.kind = 'effect';
+WHERE i.kind = 'effect'
+  AND (h.state = 'failed'
+       OR (h.state = 'unknown'
+           AND EXISTS (SELECT FROM decisions d WHERE d.effect_id = h.effect_id AND d.choice = 'reissue')));
 
 -- The effects whose key a holder claims against them: every effect of a
 -- claimed key, less the reissue its only holders yield to.

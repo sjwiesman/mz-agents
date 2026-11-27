@@ -673,7 +673,8 @@ ever ran or every row of the user relations.
   key a holder that does not yield to it claims. `eligible`, `refusable`,
   `budget_contenders` and the `superseded` arm of `effect_status` read it in
   place of `claims`, and the admission recheck drops yielding holders from
-  `key_holders` (DD13, H9).
+  `key_holders` (DD13, H9). A `failed` holder yields the same way to the
+  effect declared with `reissue_of` naming it, with no decision (DD24, K5.3).
 - **Sweep.** `resumable_effects` is the former `stuck_effects`, and the
   sweep reads it. `stuck_effects` is the operators' view: it adds every
   `unknown` effect with its case, issue, error and decision.

@@ -128,3 +128,5 @@ UpdateChild W_Updated an orphan of one case updated in place by a version of ano
 UpdateChild W_UpdateWaitsUndo a version that waits because an undo of the effect it would replace is in flight
 UpdateChild W_Compensated a compensated effect
 UpdateCrash W_UpdateWaitsUndo a version that waits because an undo of the effect it would replace is in flight or `unknown`
+DecideUnawaited W_ReissueConfirmed a reissue confirmed for a body that never awaited the `unknown` effect
+CommitReissue W_ReissueConfirmed a confirmed reissue of a commit

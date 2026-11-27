@@ -44,7 +44,7 @@ A failed effect keeps its business key against other versions. If your body decl
 
 ## Reissue a failed effect
 
-A failed effect is never sent again under its ID. To try a maintained effect again, pass the error to `ctx.maintain` as `reissue=`. That declares the effect under its next **issue**, which is a different effect ID, a different idempotency key and a fresh attempt budget. The failed effect yields its business key to that reissue alone.
+A failed effect is never sent again under its ID. To try it again, pass the error to `ctx.maintain` or `ctx.commit` as `reissue=`. That declares the effect under its next **issue**, which is a different effect ID, a different idempotency key and a fresh attempt budget. The args may differ from the failed effect's, under the same action and business key: a refused booking of hotel A may be reissued as hotel B. The failed effect yields its business key to that reissue alone, and the reissue takes its place among the run's declarations.
 
 ```python
 try:
@@ -56,7 +56,7 @@ except EffectFailedError as e:
         raise
 ```
 
-`reissue=` takes the error of a `failed` effect, `EffectFailedError`, or of a `compensated` one, `EffectUndoneError`, for the same action and arguments. It raises `UsageError` for an error of another effect, for an `EffectUnknownError`, and for an `EffectAbandonedError`. An effect whose outcome is unknown is reissued only on an operator's decision, as the next section shows.
+`reissue=` on `ctx.maintain` takes the error of a `failed` effect, `EffectFailedError`, or of a `compensated` one, `EffectUndoneError`, of the same action and business key. It raises `UsageError` for an error of another action or key, for an `EffectUnknownError`, an `EffectAbandonedError` and an `EffectSupersededError`. An effect whose outcome is unknown is reissued only on an operator's decision, as the next section shows.
 
 Passing an `EffectUndoneError` as `reissue=` declares a compensated effect anew. A body sees that error only for an effect its own case undid with `ctx.undo()`:
 
@@ -67,7 +67,21 @@ except EffectUndoneError as e:
     await ctx.maintain(ship, shipment, reissue=e)
 ```
 
-`ctx.commit` takes no `reissue=`. A committed effect is once per case for its business key, so a failed commit stays failed for the rest of the case.
+`ctx.commit` takes `reissue=` for a `failed` effect only: a commit is never redone after it was sent, but a failed one did not write.
+
+```python
+sent = ctx.outcome(send_invoice, mail, once_per="case")
+if sent is not None and sent.reissuable:
+    ctx.commit(send_invoice, mail, reissue=sent.error)
+else:
+    ctx.commit(send_invoice, mail)
+```
+
+## Read an outcome without declaring
+
+`ctx.outcome(action, args, *, reissue=None, once_per=None)` reads what became of the effect `ctx.maintain(action, args, reissue=reissue)` would declare, or with `once_per`, the one `ctx.commit` would. It declares nothing and does not wait: it returns None while the effect has no final state, and the body runs again when the outcome appears. `EffectHandle.outcome` is the same read on a handle. Both name exactly the effect the declaration names, the next issue after an engine undo or an operator's `reissue` included.
+
+The `EffectOutcome` has `state`, `result` and `error`, the error an await would raise. `stored_failure` is true for a `failed` effect and for one an operator abandoned: facts that are stored and never change. `reissuable` is true when `error` may be passed as `reissue=`: a `failed` effect, and a `compensated` one.
 
 A reissue is a decision, so make it on a condition that cannot loop forever. Each reissue that fails raises again, and your body reaches the `except` again on the next run.
 

@@ -384,13 +384,15 @@ let holding_free = holding | join((ended_effects + being_updated) | distinct, (e
 let claim_holders = (holding - holding_free)
                   | map(((e), (action, key, state, ok, ov, at, comp, auto)) -> ((action, key), (e))) | distinct;
 let claims = claim_holders | map((k, _) -> (k, ())) | distinct;
--- reissue_yields: (reissue, holder) for an `unknown` effect an operator chose to reissue, which yields its
--- key to the effect declared as its reissue, and to nothing else.
+-- reissue_yields: (reissue, holder) for a `failed` effect, and an `unknown` effect an operator chose to
+-- reissue, each of which yields its key to the effect declared as its reissue, and to nothing else.
 let unknown_effects = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 5) eq) | map((e, _) -> (e, ()));
+let failed_holders = effect_state | filter((_, (_, _, state, _, _, _, _, _)) -> (state, 4) eq) | map((e, _) -> (e, ()));
 let reissue_decided = decisions | filter((_, (choice)) -> (choice, 2) eq) | map((e, _) -> (e, ())) | distinct;
-let reissue_yields = effect_reissues | map(((eff), (h)) -> ((h), (eff)))
-                   | join(unknown_effects, ((h), (eff), ()) -> ((h), (eff)))
-                   | join(reissue_decided, ((h), (eff), ()) -> ((eff, h), ())) | distinct;
+let reissue_of_holder = effect_reissues | map(((eff), (h)) -> ((h), (eff)));
+let reissue_yields = ((reissue_of_holder | join(unknown_effects, ((h), (eff), ()) -> ((h), (eff)))
+                                         | join(reissue_decided, ((h), (eff), ()) -> ((eff, h), ())))
+                      + (reissue_of_holder | join(failed_holders, ((h), (eff), ()) -> ((eff, h), ())))) | distinct;
 -- claimed_against: the effects of a claimed key, less a reissue whose key only its yielding holder claims.
 let declared_keys = live_effects | map(((run, kind, eff), (wf, case, fixed, action, key, ready, ok)) -> ((action, key), (eff))) | distinct;
 let against_pairs = declared_keys | join(claim_holders, (k, (eff), (h)) -> ((eff, h), ()));

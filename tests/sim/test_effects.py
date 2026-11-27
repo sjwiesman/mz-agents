@@ -152,6 +152,17 @@ async def ship_body(ctx: Ctx, inp: dict) -> str:
         return ctx.end(f"abandoned by {e.decided_by}")
 
 
+# Commits a shipment without awaiting it and stays live, reporting its outcome: the declaration itself
+# follows an operator's decision on an `unknown` shipment.
+forgetter = Workflow("forgetter")
+
+
+@forgetter.run
+async def forget_body(ctx: Ctx, inp: dict) -> object:
+    o = ctx.commit(ship_once, Reship(order_id=ctx.key)).outcome
+    return None if o is None else [o.state, o.result]
+
+
 @reships.run
 async def resend(ctx: Ctx, inp: dict) -> str:
     return await ctx.commit(reship, Reship(order_id=ctx.key))
@@ -233,6 +244,7 @@ def sim() -> Iterator[Simulation]:
         wf,
         reships,
         shipper,
+        forgetter,
         actions=[*ACTIONS.values(), reship, ship_once],
         observables=[lookup],
         views=[health, noise, ledger],
@@ -602,3 +614,19 @@ def test_decide_refuses_an_effect_that_is_not_unknown(sim: Simulation) -> None:
     eid = sim._query("SELECT effect_id FROM effect_state WHERE args ->> 'order_id' = 'd-ok'")[0][0]
     with pytest.raises(ValueError, match="not unknown: confirmed"):
         sim.client.decide(eid, "done", by="ops")
+
+
+def test_an_unawaited_unknown_effect_follows_a_reissue_decision(sim: Simulation) -> None:
+    """A body that never awaits its commit: the shipment ends `unknown`, the run is done and waits for
+    nothing, and once an operator chooses `reissue` the declaration names the next issue, which is sent
+    under a new idempotency key."""
+    SHIPPED["u-reissue"] = ["unknown", "TRK-9"]
+    case = sim.start(forgetter, "u-reissue", {})
+    eid = unknown_of(sim, "u-reissue")
+    sim.settle()
+    assert case.describe().status == "live" and sim.outcome(forgetter, "u-reissue") is None
+    sim.client.decide(eid, "reissue", by="ops")
+    sim.settle()
+    assert sim.outcome(forgetter, "u-reissue") == ["confirmed", "TRK-9"]
+    keys = shipped(sim, "u-reissue")
+    assert len(keys) == 2 and len(set(keys)) == 2

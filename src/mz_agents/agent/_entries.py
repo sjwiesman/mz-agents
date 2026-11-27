@@ -588,7 +588,7 @@ class Commit(_Effect):
     def _settled(self, ctx: Ctx, args: Any) -> bool:
         # A committed effect is sent once per case and business key, whatever its args. Reading
         # this re-runs the body when the effect confirms: a replay that asks the model nothing.
-        return ctx.committed(self.action, args)
+        return ctx.outcome(self.action, args, once_per="case") is not None
 
 
 class Function(Entry):

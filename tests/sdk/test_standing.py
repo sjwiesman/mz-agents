@@ -69,7 +69,10 @@ async def watch(ctx: Ctx, account: Account) -> dict:
         if account.note == "peek and ask":
             ctx.commit(notify, Notice(account_id=ctx.key))
             await request
-        return {"answered": answered, "notified": ctx.committed(notify, Notice(account_id=ctx.key))}
+        return {
+            "answered": answered,
+            "notified": ctx.outcome(notify, Notice(account_id=ctx.key), once_per="case") is not None,
+        }
     if account.risky:
         ctx.maintain(freeze, Freeze(account_id=ctx.key, why="risky"))
         ctx.commit(notify, Notice(account_id=ctx.key))

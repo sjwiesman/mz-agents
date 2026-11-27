@@ -407,8 +407,9 @@ class Effect(_Model):
     issue: Annotated[int, Field(ge=0)] = 0
     spend: list[Spend] = []  # One entry per budget of its action: the partition it spends in, and how much.
     compensates: Fingerprint | None = None  # The effect this one undoes. Its confirmation compensates that one.
-    # The `unknown` effect this one reissues after an operator chose `reissue`: its issue before. That effect
-    # yields its business key to this one, and to nothing else.
+    # The effect this one reissues, an earlier issue of its action and business key: a `failed` effect the
+    # body passed as `reissue=`, or an `unknown` one an operator chose to reissue. That effect yields its
+    # business key to this one, and to nothing else.
     reissue_of: Fingerprint | None = None
     scope: Scope | None = None  # The innermost step or iteration every declaration of it was made in.
     mode: Literal["maintain", "commit"] = "maintain"

@@ -748,7 +748,12 @@ idempotency_key = effect_id
   effect's ID and issue and declares it with `mode: "commit"`. The effect is
   committed without being sent again.
 - `issue` is 0, unless the body re-issues a failed or compensated effect
-  (`ctx.maintain(..., reissue=e)`), which declares issue `e.issue + 1`. In the
+  (`ctx.maintain(..., reissue=e)`, or `ctx.commit(..., reissue=e)` for a
+  failed one), which declares issue `e.issue + 1` with `reissue_of` naming the
+  effect of `e`, or an operator chose to reissue an `unknown` effect, which a
+  declaration of it follows by declaring its next issue with `reissue_of`
+  naming it. `reissue_of` names an earlier issue of the same action and key,
+  possibly with other args; the runtime refuses it on issue 0. In the
   body, a maintained effect whose outcome at issue `i` is `compensated` by an
   automatic undo is declared at issue `i + 1`, so declaring it again does it
   again. One the case compensated with `ctx.undo()` keeps its issue, and
