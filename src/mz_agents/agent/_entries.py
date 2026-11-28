@@ -119,35 +119,20 @@ class Entry:
         return {"name": self.name, "description": self.description, "input_schema": self.input_schema()}
 
 
-class Read(Entry):
-    """Offers a view to a model: the model supplies a row's key and is told the row.
+class _RowEntry(Entry):
+    """What `Read` and `Peek` share: the model supplies a row's key and is told the row. `_peek` says which
+    read it makes, `Rows.get` (a premise) or `Rows.peek` (no premise)."""
 
-        Read(orders, where={"customer_id": ticket.customer_id}, fields=("status", "total_cents"))
-        Read(shipments, key=ctx.key)
-
-    key          binds the key: the model supplies nothing.
-    where        field values a row must have. A row that does not match reads as absent.
-    fields       the fields the model is told. Default: every field of the row model. Only these
-                 and the `where` fields are read, so only they re-run the body.
-    missing      what the model is told for an absent or refused row.
-    result       `(row) -> value`: shapes what the model is told. With `fields`, the row holds
-                 only those and the `where` fields.
-    permit       `(key) -> Permit`: the grant of a `Policy` that reading the row with this key
-                 needs. Without the grant the model is told `missing`, as for an absent row, and
-                 the row is not read. A policy change re-runs the body, and in a conversation
-                 what was read under a grant that has gone is withdrawn from later turns.
-    name         the tool's name to the model. Default: the relation's last part, `orders` for
-                 `support.orders`.
-    description  what a row is. Default: the view's `description=`.
-    """
+    _peek = False
+    _kind = "Read"
 
     def __init__(
         self,
         view: View[Any],
         *,
+        fields: Sequence[str],
         key: Any = _UNSET,
         where: Mapping[str, Any] | None = None,
-        fields: Sequence[str] | None = None,
         missing: Any = "no such row",
         result: Callable[[Any], Any] | None = None,
         permit: Callable[[Any], Permit] | None = None,
@@ -155,12 +140,20 @@ class Read(Entry):
         description: str | None = None,
     ) -> None:
         if not isinstance(view, View):
-            raise UsageError(f"Read takes a view, not {view!r}")
-        what = f"Read({view.relation})"
+            raise UsageError(f"{self._kind} takes a view, not {view!r}")
+        what = f"{self._kind}({view.relation})"
+        if isinstance(fields, str) or not fields:
+            raise UsageError(f"{what}: fields= names the fields the model is told, as a sequence of at least one")
         self.view, self.where, self.missing, self.result = view, dict(where or {}), missing, result
-        self._named(name, view.relation.rsplit(".", 1)[-1], description or view.description, what)
+        described = description or view.description
+        if self._peek and described:
+            described = (
+                f"{described.strip()} The row may be out of date: it is read when the case runs for another "
+                f"reason, and a change to it alone does not run the case again."
+            )
+        self._named(name, view.relation.rsplit(".", 1)[-1], described, what)
         columns = view.columns
-        self.fields = columns if fields is None else tuple(fields)
+        self.fields = tuple(fields)
         unknown = [f for f in (*self.fields, *self.where) if f not in columns]
         if unknown:
             raise UsageError(f"{what}: {unknown} are not fields of {view.row.__name__} {list(columns)}")
@@ -197,7 +190,8 @@ class Read(Entry):
         permit = None if self.permit is None else self.permit(key)
         if permit is not None and not permit.granted(ctx):
             return self.missing  # Before the row is read: a row the model may not see is no dependency.
-        row = ctx.rows(self.view, fields=self._read).get(key)
+        rows = ctx.rows(self.view, fields=self._read)
+        row = rows.peek(key) if self._peek else rows.get(key)
         if row is None or any(getattr(row, f) != v for f, v in self.where.items()):
             return self.missing
         if self.result is not None:
@@ -206,6 +200,50 @@ class Read(Entry):
             # Every field, also one at its default: the model must see `open_chargeback: false`.
             told = to_json({f: getattr(row, f) for f in self.fields})
         return told if permit is None else Guarded(told, permit)
+
+
+class Read(_RowEntry):
+    """Offers a view to a model: the model supplies a row's key and is told the row, read with
+    `Rows.get`, so a change to it runs the case again and the model is asked again.
+
+        Read(orders, where={"customer_id": ticket.customer_id}, fields=("status", "total_cents"))
+        Read(shipments, key=ctx.key, fields=("status",))
+
+    fields       the fields the model is told, required: more reach for a model is written at the entry.
+                 Only these and the `where` fields are read, so only they run the body again. To keep a
+                 noisy field from asking again, bucket it in `result`.
+    key          binds the key: the model supplies nothing.
+    where        field values a row must have. A row that does not match reads as absent.
+    missing      what the model is told for an absent or refused row.
+    result       `(row) -> value`: shapes what the model is told. The row holds only the `fields` and
+                 the `where` fields.
+    permit       `(key) -> Permit`: the grant of a `Policy` that reading the row with this key
+                 needs. Without the grant the model is told `missing`, as for an absent row, and
+                 the row is not read. A policy change re-runs the body, and in a conversation
+                 what was read under a grant that has gone is withdrawn from later turns.
+    name         the tool's name to the model. Default: the relation's last part, `orders` for
+                 `support.orders`.
+    description  what a row is. Default: the view's `description=`.
+
+    One view may be offered as a `Read` for the fields the case follows and a `Peek` for those it does
+    not, under two names.
+    """
+
+
+class Peek(_RowEntry):
+    """Offers a view to a model as `Read` does, with the same arguments, but reads the row with
+    `Rows.peek`: the model is told the row, and a change to it does not run the case again. The next run
+    for another reason sends the changed row, and the model is asked again then. The description the
+    model is given says the row may be out of date.
+
+        Peek(customers, key=ctx.key, fields=("last_seen",), name="last_seen")
+
+    Use it for a field the decision may lag on, such as a memory the case writes itself or a noisy
+    timestamp, never for one it must follow (`Rows.peek`).
+    """
+
+    _peek = True
+    _kind = "Peek"
 
 
 class Observe(Entry):

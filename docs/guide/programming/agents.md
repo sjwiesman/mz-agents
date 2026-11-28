@@ -21,8 +21,9 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
         instructions=SYSTEM,
         output=Verdict,
         tools=[
-            Read(purchase_orders, key=inv.po_id, description="This invoice's purchase order."),
-            Read(receipts, key=inv.po_id, missing={"received_qty": 0},
+            Read(purchase_orders, key=inv.po_id, fields=("qty", "unit_price_cents"),
+                 description="This invoice's purchase order."),
+            Read(receipts, key=inv.po_id, fields=("received_qty",), missing={"received_qty": 0},
                  description="The goods received so far against it."),
             Maintain(hold, bind={"invoice_id": ctx.key}, retract="ap"),
             Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id, "to": contact},
@@ -41,7 +42,8 @@ ENDPOINT = Endpoint([wf], observables=[clerk, vendor_directory], actions=[hold, 
 
 | Entry | The model supplies | A call does | The model is told |
 |---|---|---|---|
-| `Read(view, ...)` | the row's key | `ctx.rows(view).get(key)`, at once | the row, or `missing` |
+| `Read(view, fields=..., ...)` | the row's key | `ctx.rows(view).get(key)`, at once | the row, or `missing` |
+| `Peek(view, fields=..., ...)` | the row's key | `ctx.rows(view).peek(key)`, at once | the row, or `missing`, and that it may be out of date |
 | an `@observable`, or `Observe(observable, ...)` | the `@observable`'s arguments | `await ctx.observe`, at once | the recorded answer |
 | `Maintain(action, ...)` | the fields you did not bind | records the request | that it is queued |
 | `Commit(action, ...)` | the fields you did not bind | records the request | that it is queued |
@@ -73,16 +75,27 @@ Maintain(hold, bind={"invoice_id": ctx.key})
 ```python
 Read(orders, where={"customer_id": convo.customer_id}, fields=("status", "tracking_no"),
      description="One of this customer's orders.")
-Read(shipments, key=ctx.key, description="This order's shipment.")
+Read(shipments, key=ctx.key, fields=("status",), description="This order's shipment.")
 ```
 
 - `key=` binds the key. The model calls the entry with no arguments.
 - `where=` names field values a row must have. A row that does not match reads as absent: the model is told the same thing for another customer's order as for one that does not exist.
-- `fields=` lists what the model is told. Only those and the `where` fields are read, so only they re-run the body. A column that changes often and that the model sees asks the model again each time.
+- `fields=` lists what the model is told, and is required: more reach for a model is written at the entry. Only those and the `where` fields are read, so only they re-run the body. A column that changes often and that the model sees asks the model again each time. To keep a noisy field from asking again, bucket it in `result=`: `result=lambda row: {"stock": "low" if row.qty < 10 else "ok"}` asks again only when the bucket changes.
 - `missing=` is what the model is told for an absent row. The default is `"no such row"`.
 - `result=` shapes what the model is told: `result=lambda row: f"ordered={row.qty}"`.
 
-`Read(orders, description=...)` with neither `key=` nor `where=` lets the model read every row. That suits shared reference data and nothing else.
+`Read(orders, fields=..., description=...)` with neither `key=` nor `where=` lets the model read every row. That suits shared reference data and nothing else.
+
+### Peek: shown, not followed
+
+`Peek(view, fields=..., ...)` takes the same arguments as `Read` and reads with `Rows.peek`: the model is told the row, and a change to it alone does not run the case again. The next run for another reason sends the changed row in the request, so the model is asked again then. The description the model is given says the row may be out of date.
+
+```python
+Read(customers, key=ctx.key, fields=("status",), name="customer_status"),
+Peek(customers, key=ctx.key, fields=("last_seen",), name="customer_last_seen"),
+```
+
+One view may be offered through both, under different names: `Read` for the fields the case follows, `Peek` for the ones it does not. `result=` is the other tool for a noisy field: it changes what the model is told. With `Peek` the model is told everything and the case does not follow it. Peek what the decision may lag on, such as a memory the case writes itself, never what it must follow (see [Runs and reads](../concepts/runs-and-reads.md#keys-and-reads)).
 
 ## Effects are declared when the model is done
 
@@ -180,7 +193,8 @@ A policy can live in SQL, as a view that lists its conclusions: one row for each
 grants = view("hr.worker_authorization", key="grant_id", row=Grant)   # user|domain|permission|worker
 can = Policy(grants)
 
-Read(compensation, permit=lambda worker: can.permit(user, DOMAIN, "View", worker), description=...)
+Read(compensation, fields=("salary", "currency"),
+     permit=lambda worker: can.permit(user, DOMAIN, "View", worker), description=...)
 Commit(set_salary, bind={"requested_by": user}, model_chooses_key=("worker_id",),
        check=can.check(lambda change: can.permit(user, DOMAIN, "Modify", change.worker_id)))
 

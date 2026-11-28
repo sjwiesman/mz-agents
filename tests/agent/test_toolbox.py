@@ -13,6 +13,7 @@ from mz_agents.agent import (
     Commit,
     Maintain,
     Observe,
+    Peek,
     Read,
     Refused,
     Toolbox,
@@ -192,7 +193,7 @@ INVOICE = Invoice(vendor_id="V-1", po_id="PO-2", qty=10)
 def default_entries(ctx: Ctx, inv: Invoice) -> list[Any]:
     return [
         Read(orders, fields=("qty", "rush")),
-        Read(receipts, missing={"received_qty": 0}),
+        Read(receipts, fields=("received_qty",), missing={"received_qty": 0}),
         directory,
         Maintain(hold, bind={"invoice_id": ctx.key}, name="hold_payment"),
         Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap", name="email_vendor"),
@@ -261,8 +262,8 @@ def clerk(turn: Turn) -> Any:
 def test_specs_hide_what_the_case_binds() -> None:
     kit = Toolbox(
         [
-            Read(orders),
-            Read(receipts, key="PO-2"),
+            Read(orders, fields=("qty", "owner", "rush")),
+            Read(receipts, key="PO-2", fields=("received_qty",)),
             directory,
             Observe(directory, bind={"region": "eu"}, name="eu_directory"),
             Maintain(hold, bind={"invoice_id": "INV-2"}),
@@ -292,7 +293,7 @@ def test_specs_hide_what_the_case_binds() -> None:
     [
         (lambda: Toolbox([orders]), "a bare view is not an entry"),
         (lambda: Toolbox([hold]), "a bare action is not an entry"),
-        (lambda: Read(invoices), "no description"),
+        (lambda: Read(invoices, fields=("vendor_id",)), "no description"),
         (lambda: Read(orders, fields=("nope",)), "not fields of PurchaseOrder"),
         (lambda: Maintain(hold), "key fields \\['invoice_id'\\] are not bound"),
         (lambda: Maintain(hold, bind={"invoice": 1}), "not fields of Hold"),
@@ -457,9 +458,9 @@ def test_show_errors_tells_the_model_the_tools_text() -> None:
 def test_read_where_missing_and_fields() -> None:
     ENTRIES[0] = lambda ctx, inv: [
         Read(orders, where={"owner": "ops"}, fields=("qty", "rush"), name="mine"),
-        Read(orders, where={"owner": "finance"}, name="theirs"),
-        Read(receipts, key=inv.po_id, missing={"received_qty": 0}),
-        Read(orders, key=inv.po_id, result=lambda row: f"ordered={row.qty}", name="ordered"),
+        Read(orders, where={"owner": "finance"}, fields=("qty", "owner", "rush"), name="theirs"),
+        Read(receipts, key=inv.po_id, fields=("received_qty",), missing={"received_qty": 0}),
+        Read(orders, key=inv.po_id, fields=("qty",), result=lambda row: f"ordered={row.qty}", name="ordered"),
     ]
     seen: dict[str, Any] = {}
 
@@ -795,10 +796,13 @@ def test_anthropic_adapter_maps_the_request() -> None:
 
 
 def test_entries_are_named_after_their_functions() -> None:
-    names = [s["name"] for s in Toolbox([Read(orders), directory, Maintain(hold, bind={"invoice_id": "i"})]).specs()]
+    names = [
+        s["name"]
+        for s in Toolbox([Read(orders, fields=("qty",)), directory, Maintain(hold, bind={"invoice_id": "i"})]).specs()
+    ]
     assert names == ["purchase_orders", "directory", "hold"]
     with pytest.raises(UsageError, match="not a tool name"):
-        Read(orders, name="purchase orders")
+        Read(orders, fields=("qty",), name="purchase orders")
 
 
 def test_an_unsent_commit_with_other_args_asks_again() -> None:
@@ -1027,3 +1031,40 @@ def test_a_rejected_wording_asks_again_when_revised() -> None:
     done = play(rewords, answers={"credit:INV-2:": [no, "approved"]})
     assert done.output["output"] == "credited"
     assert [e.args.reason for e in done.effects] == ["six of ten units arrived"]
+
+
+def test_peek_takes_reads_arguments_and_says_the_row_may_be_out_of_date() -> None:
+    read, peek = Read(orders, fields=("qty",), name="r"), Peek(orders, fields=("qty",), name="p")
+    specs = {s["name"]: s for s in Toolbox([read, peek]).specs()}
+    assert specs["r"]["input_schema"] == specs["p"]["input_schema"]
+    assert specs["p"]["description"].startswith(specs["r"]["description"])
+    assert "may be out of date" in specs["p"]["description"]
+    for make in (Read, Peek):
+        with pytest.raises(UsageError, match="not fields of PurchaseOrder"):
+            make(orders, fields=("nope",))
+        with pytest.raises(UsageError, match="fields="):
+            make(orders, fields=())
+
+
+def test_one_view_as_a_read_and_a_peek_follows_the_read_fields_only() -> None:
+    ENTRIES[0] = lambda ctx, inv: [
+        Read(orders, key=inv.po_id, fields=("qty",), name="ordered"),
+        Peek(orders, key=inv.po_id, fields=("rush",), name="rush"),
+    ]
+    seen: dict[str, Any] = {}
+
+    def reads(turn: Turn) -> Any:
+        if turn.number == 0:
+            return [("ordered", {}), ("rush", {})]
+        seen.update(turn.seen)
+        return "done"
+
+    llm = recorded(LLM)
+    run = play(reads, llm=llm)
+    assert seen == {"ordered": {"qty": 10}, "rush": {"rush": False}}
+    premises = {k.rsplit("/", 1)[-1] for k in run.reads if k.startswith("row:ap.purchase_orders")}
+    peeked = {k.rsplit("/", 1)[-1] for k in run.peeks if k.startswith("row:ap.purchase_orders")}
+    assert (premises, peeked) == ({"qty"}, {"rush"})  # A change to `rush` alone runs nothing.
+    asked = len(ASKED)
+    again = play(reads, llm=llm)  # A later run with the same rows: replayed, nothing asked again.
+    assert again.output == run.output and len(ASKED) == asked

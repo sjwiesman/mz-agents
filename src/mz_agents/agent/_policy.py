@@ -40,7 +40,7 @@ class Policy:
         grants = view("hr.worker_authorization", key="grant_id", row=Grant)
         can = Policy(grants)                      # grant_id is user|domain|permission|worker
 
-        Read(pay, permit=lambda worker: can.permit(user, "Compensation", "View", worker))
+        Read(pay, fields=("salary",), permit=lambda worker: can.permit(user, "Compensation", "View", worker))
         Commit(set_salary, bind={"by": user},
                check=can.check(lambda a: can.permit(user, "Compensation", "Modify", a.worker)))
         can.guard(set_salary, lambda a: can.permit(a.by, "Compensation", "Modify", a.worker))

@@ -156,7 +156,7 @@ async def run_agent(
     asked for. Returns an AgentResult.
 
         result = await run_agent(ctx, clerk, brief(inv), instructions=SYSTEM, output=Verdict, tools=[
-            Read(purchase_orders, description="A purchase order."),
+            Read(purchase_orders, fields=("qty",), description="A purchase order."),
             vendor_directory,
             Maintain(hold, bind={"invoice_id": ctx.key}),
             Commit(email, bind={"invoice_id": ctx.key}, approval="ap"),

@@ -46,7 +46,8 @@ def tool_result(tool_use_id: Any, result: dict[str, Any]) -> dict[str, Any]:
 class Toolbox:
     """The entries one run of a body offers a model.
 
-        kit = Toolbox([Read(orders, key=ctx.key), track, Maintain(hold, bind={"order_id": ctx.key})])
+        kit = Toolbox([Read(orders, key=ctx.key, fields=("status",)), track,
+                       Maintain(hold, bind={"order_id": ctx.key})])
         kit.specs()                               # what to show the model
         result = await kit.call(ctx, name, args)  # one tool call the model made
         await kit.declare(ctx)                    # once the model is done

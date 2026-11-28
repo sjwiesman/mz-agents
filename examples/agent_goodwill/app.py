@@ -229,6 +229,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Outcome:
             Read(
                 parcels,
                 key=t.order_id,
+                fields=("carrier_status",),
                 missing={"carrier_status": "no scan yet"},
                 name="get_parcel",
                 description="The carrier's latest status for this order's parcel.",

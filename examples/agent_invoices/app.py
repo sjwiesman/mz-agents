@@ -6,7 +6,7 @@
 The same clerk as `langchain_invoices`, written on `mz_agents.agent`. Each open
 invoice is a case. The body offers the model four entries and runs it:
 
-- `Read(purchase_orders, key=inv.po_id)` and `Read(receipts, key=inv.po_id)`.
+- `Read(purchase_orders, key=inv.po_id, fields=...)` and `Read(receipts, key=inv.po_id, fields=...)`.
   The case binds the key, so the model can read this invoice's purchase order
   and no other. A receipt arriving re-runs the body, and the model is asked
   again from the turn that saw it.
@@ -206,12 +206,14 @@ async def review(ctx: Ctx, inv: Invoice) -> Verdict:
             Read(
                 purchase_orders,
                 key=inv.po_id,
+                fields=("qty", "unit_price_cents"),
                 name="get_purchase_order",
                 description="This invoice's purchase order: quantity ordered and unit price.",
             ),
             Read(
                 receipts,
                 key=inv.po_id,
+                fields=("received_qty",),
                 missing={"received_qty": 0},
                 name="get_receipts",
                 description="The goods received so far against this invoice's purchase order.",

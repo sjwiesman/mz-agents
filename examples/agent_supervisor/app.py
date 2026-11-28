@@ -346,6 +346,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Resolution:
                     Read(
                         statements,
                         key=t.customer_id,
+                        fields=("invoices",),
                         missing={"invoices": []},
                         name="statement",
                         description="This customer's invoices: period, amount in cents and status.",
@@ -368,6 +369,7 @@ async def handle(ctx: Ctx, t: Ticket) -> Resolution:
                     Read(
                         region_status,
                         key=region,
+                        fields=("status", "incident_id", "title"),
                         description="The service status of this customer's region, with any open incident.",
                     ),
                     Observe(error_log, bind={"customer_id": t.customer_id}),

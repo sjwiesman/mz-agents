@@ -7,7 +7,7 @@
     @wf.run
     async def review(ctx: Ctx, inv: Invoice) -> Verdict:
         result = await run_agent(ctx, clerk, brief(ctx.key, inv), instructions=SYSTEM, output=Verdict, tools=[
-            Read(purchase_orders, description="The purchase order: quantity ordered and unit price."),
+            Read(purchase_orders, fields=("qty", "unit_cents"), description="The purchase order."),
             vendor_directory,
             Maintain(hold, bind={"invoice_id": ctx.key}),
             Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap"),
@@ -18,8 +18,10 @@
 
 An entry is one item of a model's tool list, named after what a call does on the ctx:
 
-- `Read(view)` reads a row. A change to it re-runs the body, and the model is asked again from the
-  turn that saw it.
+- `Read(view, fields=...)` reads a row. A change to those fields re-runs the body, and the model is
+  asked again from the turn that saw it.
+- `Peek(view, fields=...)` reads a row the model is told and the case does not follow: a change to it
+  alone runs nothing, and the next run for another reason tells the model the new row.
 - An `@observable`, or `Observe(observable)`, observes an outside service, recorded like the model.
 - `Maintain(action)` and `Commit(action)` ask for an effect. `bind=` fixes the fields the case
   decides, such as the business key, and the model never sees them.
@@ -35,7 +37,7 @@ registered on the endpoint as always. A hand-written loop uses a `Toolbox` direc
 `call()` for each tool call, and `await declare()` when the model is done.
 """
 
-from mz_agents.agent._entries import Approval, Commit, Maintain, Observe, Read, Refused
+from mz_agents.agent._entries import Approval, Commit, Maintain, Observe, Peek, Read, Refused
 from mz_agents.agent._loop import AgentResult, AgentTurnLimitError, model, run_agent
 from mz_agents.agent._policy import Policy, withdraw
 from mz_agents.agent._toolbox import Toolbox, tool_result
@@ -47,6 +49,7 @@ __all__ = [
     "Commit",
     "Maintain",
     "Observe",
+    "Peek",
     "Policy",
     "Read",
     "Refused",

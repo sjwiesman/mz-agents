@@ -14,7 +14,7 @@ into an access list. Nothing in this file evaluates the policy. It reads whether
 
 `CAN = Policy(grants)` turns that access list into guards:
 
-- `Read(compensation, permit=...)`. The model supplies a worker, and may read their pay only when
+- `Read(compensation, fields=..., permit=...)`. The model supplies a worker, and may read their pay only when
   the person in the conversation holds View on them. Otherwise it is told "no such row", as for
   a worker who does not exist, and the row is not read.
 - `Commit(set_salary, ..., check=CAN.check(...))`. Asking for a change needs Modify, when the model asks.
@@ -177,11 +177,13 @@ async def converse(ctx: Ctx, convo: Conversation) -> dict:
             tools=[
                 Read(
                     directory,
+                    fields=("worker_id", "name", "sup_org_id", "location"),
                     name="find_worker",
                     description="Find a worker by first name, in lower case: their ID, organization and location.",
                 ),
                 Read(
                     compensation,
+                    fields=("salary", "currency"),
                     name="get_compensation",
                     permit=lambda worker: CAN.permit(user, DOMAIN, "View", worker),
                     description="A worker's salary and its currency.",

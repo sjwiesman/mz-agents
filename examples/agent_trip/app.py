@@ -15,7 +15,7 @@ engine cancels.
 
 Each open trip is a case. The model is offered:
 
-- `Read(trip_flights, key=ctx.key)` and `Read(trip_hotels, key=ctx.key)`. Each
+- `Read(trip_flights, key=ctx.key, fields=("listed",))` and the same for `trip_hotels`. Each
   is one row per trip, a view that joins the trip with the fares and hotels
   that still have seats and rooms. The model cannot list a table, so the
   options a trip has are a view. A fare that sells out leaves the row, the
@@ -287,6 +287,7 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
             Read(
                 trip_flights,
                 key=ctx.key,
+                fields=("listed",),
                 name="flights",
                 missing="no fares with seats left",
                 result=lambda row: sorted(row.listed, key=lambda o: o["flight_no"]),
@@ -294,6 +295,7 @@ async def plan(ctx: Ctx, t: Trip) -> Itinerary | None:
             Read(
                 trip_hotels,
                 key=ctx.key,
+                fields=("listed",),
                 name="hotels",
                 missing="no hotels with rooms left",
                 result=lambda row: sorted(row.listed, key=lambda o: o["hotel_id"]),

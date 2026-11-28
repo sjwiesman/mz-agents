@@ -64,7 +64,7 @@ async def ask(ctx: Ctx, request: Request) -> dict:
         LLM,
         [*request.history, {"role": "user", "content": "go"}],
         tools=[
-            Read(pay, permit=lambda worker: CAN.permit(request.user, "View", worker)),
+            Read(pay, fields=("salary",), permit=lambda worker: CAN.permit(request.user, "View", worker)),
             Commit(
                 set_salary,
                 bind={"by": request.user},

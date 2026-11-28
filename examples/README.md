@@ -152,7 +152,7 @@ plan, and the body reserves stock and books the shipment from the plan.
   and another delay is another investigation.
 - Maintained effects declared by the body from the plan, so no model decision
   can take them back.
-- `Read(orders, where={...})`: the model asks for another customer's order and
+- `Read(orders, where={...}, fields=...)`: the model asks for another customer's order and
   is told there is no such row.
 - A function over `ctx` as an entry, refusing a warehouse the model made up.
 - `on_limit=`: an investigation that never finishes returns a fallback plan

@@ -238,7 +238,7 @@ async def triage(ctx: Ctx, alert: Alert) -> Assessment:
             Observe(error_rate, bind={"service": alert.service}, expire_after=REFRESH),
             Observe(recent_deploys, bind={"service": alert.service}, show_errors=True),
             Observe(cloud_status, bind={"region": alert.region}, timeout=VENDOR_TIMEOUT, show_errors=True),
-            Read(last_change, key=alert.service, missing="no change recorded"),
+            Read(last_change, key=alert.service, fields=("summary", "at"), missing="no change recorded"),
             Maintain(page, bind={"alert_id": ctx.key, "team": alert.team}, name="page_oncall"),
         ],
     )
