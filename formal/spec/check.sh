@@ -6,8 +6,10 @@
 #   ./check.sh               every config
 #   ./check.sh Tree Full     Tree.cfg and Full.cfg
 #
-# A config whose name starts with Mut_ switches one rule off and is expected
-# to be violated.
+# A config whose name starts with Mut_ switches one rule off, and one whose
+# name contains _Witness, or Peek_Lag, checks a property that is false of
+# the model. Both are expected to be violated. The last column says whether the verdict is
+# the expected one: ok, or UNEXPECTED.
 #
 # JOBS configs run at once (default 4), each with WORKERS TLC workers
 # (default 4) and a Java heap of HEAP (default 8g). Keep JOBS * WORKERS at or
@@ -52,7 +54,9 @@ run() {
     fi
     states=$(sed -n 's/.* \([0-9]*\) distinct states found.*/\1/p' "$log" | tail -1)
     depth=$(sed -n 's/.*depth of the complete state graph search is \([0-9]*\).*/\1/p' "$log" | tail -1)
-    printf '%-18s %-34s %11s states  depth %-4s %5ss\n' "$n" "$verdict" "$states" "$depth" "$secs"
+    case "$n" in Mut_*|*_Witness*|Peek_Lag) want=VIOLATED;; *) want=holds;; esac
+    case "$verdict" in "$want"*) ok=ok;; *) ok=UNEXPECTED;; esac
+    printf '%-24s %-34s %11s states  depth %-4s %5ss  %s\n' "$n" "$verdict" "$states" "$depth" "$secs" "$ok"
     rm -rf "$meta"
 }
 export -f run

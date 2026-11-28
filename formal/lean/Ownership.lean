@@ -31,11 +31,14 @@ inductive Status where
 `rolledBack`: the run is in `rollback` (views/03_current.sql:231-235). Only the newest run of a
 live case can be, since `rollback` reads `live_intents`.
 `accepted`: the run has a row in the proposed table `accepted_runs`. No view as written reads
-it. The rule `fix` does. -/
+it. The rule `fix` does.
+`timedWait`: the run is pending on timers alone, each read with a deadline after the run's
+`read_at` (formal/MODEL.md, DD38). No view as written reads it. The rule `fix` does. -/
 structure Run where
   status : Status
   rolledBack : Bool := false
   accepted : Bool := true
+  timedWait : Bool := false
   effects : List Nat := []
   fixed : List Nat := []
   children : List Nat := []
@@ -63,9 +66,10 @@ newest runs only, so a superseded done run counts as completed whatever it was. 
 def viewsOnly : Rule :=
   ⟨fun r => r.isDone && !r.rolledBack, fun r => r.status == .failed || r.rolledBack⟩
 
-/-- The fixed rule. A run is completed when it is done and accepted. A newest run that is
-failed or rolled back holds its declarations. -/
-def fix : Rule := ⟨fun r => r.isDone && r.accepted, fun r => r.status == .failed || r.rolledBack⟩
+/-- The fixed rule. A run is completed when it is accepted and is done or a timed wait. A
+newest run that is failed or rolled back holds its declarations. -/
+def fix : Rule :=
+  ⟨fun r => r.accepted && (r.isDone || r.timedWait), fun r => r.status == .failed || r.rolledBack⟩
 
 /-! ## One case: `owning_runs`, `declarations` -/
 
@@ -169,7 +173,7 @@ theorem unowned_iff (ρ : Rule) (f : Run → Bool) (rs : List Run) :
 
 /-- Finding 1, the property, for one case and any rule: if a retained run makes a declaration
 the case no longer has, a completed run newer than it omitted the declaration, and so did
-every run after that one. Under `fix`, "completed" is "done and accepted". -/
+every run after that one. Under `fix`, "completed" is "accepted, and done or a timed wait". -/
 theorem unowned_only_if_overridden (ρ : Rule) (f : Run → Bool) (rs : List Run)
     (h : ownAny ρ f rs = false) (r : Run) (hr : r ∈ rs) (hf : f r = true) :
     ∃ pre d post, rs = pre ++ d :: post ∧ ρ.completed d = true ∧ f d = false ∧
@@ -633,20 +637,20 @@ theorem fix_unaccepted_holds (f : Run → Bool) (r : Run) (rs : List Run)
   simp [hold fix f r rs hc, ho]
 
 /-- Finding 1, the property, across the tree: under the fixed rule, if an effect is an orphan
-and a retained run of a found case names it, then a newer run of that case that is done and
-accepted omits it, and so does every run after that one. An orphan has no owner, held ones
+and a retained run of a found case names it, then a newer run of that case that is accepted,
+and done or a timed wait, omits it, and so does every run after that one. An orphan has no owner, held ones
 included, that an accepted decision has not overridden. -/
 theorem fix_orphan_only_if_decided (w : World) (e : Nat)
     (h : Orphaned w (childRel fix w) (ownRel fix w) e)
     (c : Nat) (hc : c ∈ w.ids) (hl : Live w (childRel fix w) c)
     (r : Run) (hr : r ∈ w.runs c) (hn : r.names e = true) :
-    ∃ pre d post, w.runs c = pre ++ d :: post ∧ d.isDone = true ∧ d.accepted = true ∧
-      d.names e = false ∧ (∀ x ∈ pre, x.names e = false) ∧ r ∈ post := by
+    ∃ pre d post, w.runs c = pre ++ d :: post ∧ (d.isDone = true ∨ d.timedWait = true) ∧
+      d.accepted = true ∧ d.names e = false ∧ (∀ x ∈ pre, x.names e = false) ∧ r ∈ post := by
   have hu : ownAny fix (·.names e) (w.runs c) = false := h.2 c hc hl
   obtain ⟨pre, d, post, he, hd, hfd, hpre, hin⟩ :=
     unowned_only_if_overridden fix (·.names e) (w.runs c) hu r hr hn
-  simp [fix] at hd
-  exact ⟨pre, d, post, he, hd.1, hd.2, hfd, hpre, hin⟩
+  simp only [fix, Bool.and_eq_true, Bool.or_eq_true] at hd
+  exact ⟨pre, d, post, he, hd.2, hd.1, hfd, hpre, hin⟩
 
 /-- One root case whose only run is done, rolled back, and reaches a sealed step that declared
 effect 7. -/
@@ -759,7 +763,7 @@ theorem views_only_fix_forgets :
 (views/06_operations.sql:101-104). Under the fixed rule a done run that is not accepted bounds
 nothing, so the run before it still owns: here the older run is stale as written, and
 deleting it withdraws effect 7. `older_runs_irrelevant` gives the bound that is safe: the
-newest completed run, which under `fix` is the newest done and accepted run. -/
+newest completed run, which under `fix` is the newest accepted run that is done or a timed wait. -/
 theorem stale_runs_must_follow_rule :
     ∃ (newer older : Run), newer.isDone = true ∧
       owns fix [newer, older] 7 = true ∧ owns fix [newer] 7 = false :=

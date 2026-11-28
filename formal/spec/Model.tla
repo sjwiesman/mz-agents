@@ -75,6 +75,30 @@
 (* the run is pending. Final: the run failed. A confirmed undo takes its       *)
 (* target off the list, so a run never reads it.                               *)
 (*                                                                             *)
+(* With UseTimer the spec has a clock, `now`, that the environment moves up   *)
+(* to MaxNow, and the bodies of the cases in Sleepers wait for a timer:        *)
+(*                                                                             *)
+(*   P:  x = read x, declare PreP0 or PreP1 by x                               *)
+(*       t2 = read timer2 with `fired`     (only if FiredP; when fired, skip)  *)
+(*       await timer, or race it with w    (only if x is in SleepOn)           *)
+(*       ... the rest of P from "declare PE0 or PE1" on                        *)
+(*   C:  z = read z                                                            *)
+(*       await timer                       (only if z is in SleepOn)           *)
+(*       ... the rest of C from "declare CE0 or CE1" on                        *)
+(*                                                                             *)
+(* The deadline of P's timer is Dl0 or Dl1 by x, of C's DlC, of timer2 Dl2. A  *)
+(* timer key is present exactly when the latest run of the case read it and   *)
+(* `now` has reached that run's deadline, as `current` serves an `after:` key. *)
+(* An absent timer ends the round pending. With RaceP the wait also ends when  *)
+(* the input w is "1": w stands for a `race:` key. With FiredForm the body     *)
+(* reads the timer with `fired` and returns plainly when it has not fired.     *)
+(*                                                                             *)
+(* With PeekP P also peeks the input q, `rows.peek`: the run records the      *)
+(* value, and P declares PE0 or PE1 by the value of q in place of x. A peek is *)
+(* no premise: no rule compares it with the current value. With a step S the  *)
+(* peek is made inside S, and a run that reads the seal of S gets the peeked   *)
+(* value with it.                                                              *)
+(*                                                                             *)
 (* Effects are "f", "e" and "r" on key "k" and "e2" on key "k2". "r" is the    *)
 (* next issue of "e": its reissue, declared by `reissue=`, by an operator's    *)
 (* decision, or in place of "e" once "e" is compensated and its action redoes  *)
@@ -100,8 +124,9 @@
 (*  - The undo case of an orphan is not a case of the model. Its one effect,   *)
 (*    the undo, is: it takes both steps of the gate, and `UndoAdmissible` is   *)
 (*    what makes it wanted.                                                    *)
-(*  - No clock. The settle window, pauses, budgets, timers, loops, voiding     *)
-(*    and requests to models and people are not modelled. A commit time that   *)
+(*  - No clock but the one of UseTimer, which only timers read. The settle    *)
+(*    window, pauses, budgets, loops, voiding and requests to models and       *)
+(*    people are not modelled. A commit time that                              *)
 (*    passes is a step of the environment, and so is the end of a stay's       *)
 (*    grace. A row that returns after its grace is a new case, which the       *)
 (*    model does not have: a stopped case never returns.                       *)
@@ -138,6 +163,19 @@ CONSTANTS
     Choices,        \* what the operator may decide: "reissue", "done", "abandon"
     Saga,           \* the cases whose body calls `ctx.undo()`
     UndoVals,       \* the input values on which a Saga body only calls `ctx.undo()`
+    UseTimer,       \* TRUE: the clock `now` exists and the cases in Sleepers read a timer
+    MaxNow,         \* the last value of `now`
+    Sleepers,       \* the cases whose body waits for its timer
+    SleepOn,        \* the input values on which a body reads its timer
+    Dl0, Dl1,       \* the deadline of P's timer when x is "0", "1"
+    DlC,            \* the deadline of C's timer
+    PreP0, PreP1,   \* the effects P declares before its timer when x is "0", "1"
+    RaceP,          \* TRUE: P's wait also ends when the input w is "1"
+    FiredForm,      \* TRUE: the body reads its timer with `fired` and returns when it has not
+    FiredP,         \* TRUE: P first reads a second timer with `fired` and skips the wait once it fired
+    Dl2,            \* the deadline of that second timer
+    PeekP,          \* TRUE: P peeks the input q and declares PE0 or PE1 by it in place of x
+    Obl,            \* the effects that share the one commit obligation "o"; each other effect is its own
     Off             \* the rules switched off, a set of the names below
 
 \* "A1":  the latest run of a finished case is its sealed run
@@ -209,7 +247,18 @@ CONSTANTS
 \* "UA":  no undo is admitted for an effect while an admitted update replaces it
 \* "KL":  a finished parent keeps what the latest accepted run of its child
 \*        declares, not every effect the child ever declared
+\* "OR":  a commit reads its obligation and declares the effect recorded for its issue
+\* "OG":  the gate admits no commit while another effect recorded for its obligation is
+\*        `attempting`, `confirmed` or `unknown`
+\* "OU":  an `unknown` effect of an obligation yields to the reissue an operator chose
+\* "TN":  a timed wait waits on its timer alone, not on a race with another key
+\* "TP":  a timed wait read its timer with a deadline after its `read_at`
+\* "TR":  a timed wait is accepted by a recheck, never at its record
+\* "TO":  maintenance keeps the newest done run of a case, which its outcome reads
 On(n) == n \notin Off
+
+\* The effects before the wait read no issue key.
+ASSUME (PreP0 \cup PreP1) \cap {"e", "r"} = {}
 
 VARIABLES
     world,      \* input key -> value
@@ -241,13 +290,19 @@ VARIABLES
     wasValid,   \* history: case -> runs that were, at some instant after their record,
                 \*   the latest run, done, current and of a live settled case
     bad,        \* history: names of the rule violations seen, see the properties
-    flips, crashes, losts, ufails, resolves
+    flips, crashes, losts, ufails, resolves,
+    now,        \* the logical clock, which timers read
+    waitChecked, \* history: <<case, run, now>> of each recheck that passed for a pending
+                \*   run that was then the latest run, current, of a live settled case
+    waits       \* history: one record per acceptance of a pending run: the case, the run,
+                \*   the keys it waited on, its deadline, and the effects that left `owned`
 
 durable == <<runs, base, sseal, decl>>
 outbox == <<st, natt, expired, conf, cmts, upd, repl, ended, cadm>>
 memory == <<inv, slr, fresh>>
 counts == <<flips, crashes, losts, ufails, resolves>>
-vars == <<world, durable, outbox, res, stopped, up, memory, applied, sent, dirty, wasValid, bad, counts>>
+timer == <<now, waitChecked, waits>>
+vars == <<world, durable, outbox, res, stopped, up, memory, applied, sent, dirty, wasValid, bad, counts, timer>>
 
 Cases == {"P", "C"}
 Vals == {"0", "1"}
@@ -273,7 +328,8 @@ Final == {"confirmed", "failed", "unknown"}
 States == {"idle", "attempting"} \cup Final
 
 IdleInv == [st |-> "idle", v |-> "-", ss |-> "-", y |-> "-", ai |-> "-", oc |-> "-", d |-> "-",
-            ro |-> "-", fl |-> {}, ul |-> <<>>, uo |-> "-"]
+            ro |-> "-", fl |-> {}, ul |-> <<>>, uo |-> "-",
+            ra |-> 0, dl |-> 0, tk |-> "-", t2 |-> "-", rw |-> "-", pk |-> "-", ob |-> "-"]
 \* The scopes of the Settler: the body of a run, and step S.
 Scopes == {"", "S"}
 
@@ -294,18 +350,75 @@ Scopes == {"", "S"}
 \*       not called
 \*   ul  what `undoable:` held, <<>> when the body did not read it
 \*   uo  the outcome of the undo the body awaited, "-" when it awaited none
+\*   ra  the clock at the read transaction, the run's `read_at`
+\*   dl  the deadline the run's timer read carries, 0 when it read no timer
+\*   tk  the timer as the run saw it: "absent", "present", or "-" unread
+\*   t2  the second timer, read with `fired`, the same way
+\*   rw  the race input w, "-" when the run did not wait on it
+\*   ob  the obligation key a plain commit of the obligation read: the effect
+\*       recorded for it at issue 0, "none" when there is none, "-" when the
+\*       body commits no effect of the obligation
+\*   pk  the peeked input q, "-" when the run peeked nothing. No rule reads it
+\*       against the current value
 
 InKey(c) == IF c = "P" THEN "x" ELSE "z"
 HasStep(c) == UseStep /\ c = "P"
+\* The timer. A case in Sleepers reads it on the input values in SleepOn.
+TimerRead(c, v) == UseTimer /\ c \in Sleepers /\ v \in SleepOn
+DlOf(c, v) == IF c = "C" THEN DlC ELSE IF v = "0" THEN Dl0 ELSE Dl1
+PreEff(c, v) == IF UseTimer /\ c = "P" THEN (IF v = "0" THEN PreP0 ELSE PreP1) ELSE {}
+\* The run waits on its timer, alone or in a race with w. It is pending.
+Waits(r) == r.tk = "absent" /\ r.rw # "1" /\ ~FiredForm
+\* The body went past the timer: it read none, it fired, or w ended the race.
+Reached(r) == ~(r.tk = "absent" /\ r.rw # "1")
+\* The keys the run waits on: the timer, and w in a race.
+Raced(r) == r.rw # "-"
+WaitKeys(r) == {"t"} \cup (IF Raced(r) THEN {"w"} ELSE {})
 BodyEff(c, v) ==
     IF c \in Saga /\ v \in UndoVals THEN {}
     ELSE IF c = "P" THEN (IF v = "0" THEN PE0 ELSE PE1) ELSE (IF v = "0" THEN CE0 ELSE CE1)
 Aw(c) == IF c = "P" THEN AwaitP ELSE AwaitC
 Awaited(c, v) == IF Aw(c) \in BodyEff(c, v) THEN Aw(c) ELSE "none"
+\* The value P's effects depend on: x, or with PeekP the peeked q.
+EffVal(c, r) == IF PeekP /\ c = "P" THEN r.pk ELSE r.v
+\* The declaration of e by case c is a commit.
+IsCommit(c, e) == e \in (IF c = "P" THEN CommitP ELSE CommitC)
+
+\* Commit obligations (DD37). The effects in Obl share the obligation "o", and
+\* each other effect is its own. Two effects of one obligation are two IDs for
+\* one thing to do once: a conversion keeps the maintained effect's ID, and the
+\* stays, cases or workflows of the scope may declare another. An effect is
+\* recorded for its obligation by the row of `commitments` that commits it at
+\* admission or at a conversion. A commit time records no obligation, and no
+\* config with Obl has one.
+Obligation(e) == IF e \in Obl THEN "o" ELSE e
+Iss(e) == IF e = "r" THEN 1 ELSE 0
+Recorded(o) == {g \in cmts : Obligation(g) = o}
+\* The key `obligation:`: the effect recorded for the obligation of x at the
+\* issue of x, or "none".
+OblEntry(x) ==
+    LET R == {g \in Recorded(Obligation(x)) : Iss(g) = Iss(x)}
+    IN  IF R = {} THEN "none" ELSE CHOOSE g \in R : TRUE
+\* The plain commit of the obligation the body declares on value v, which
+\* reads the key, or "none".
+OblRead(c, v) ==
+    LET X == {x \in BodyEff(c, v) \cap Obl : IsCommit(c, x) /\ Iss(x) = 0}
+    IN  IF X = {} THEN "none" ELSE CHOOSE x \in X : TRUE
+\* What the body declares after its timer and before the issue key of "e": a
+\* plain commit of the obligation whose key names another effect declares
+\* that effect, with the args it was sent with, in its place (OR).
+Subst(c, r) ==
+    LET x == OblRead(c, EffVal(c, r))
+    IN  IF On("OR") /\ x # "none" /\ r.ob \notin {"-", "none", x}
+        THEN (BodyEff(c, EffVal(c, r)) \ {x}) \cup {r.ob} ELSE BodyEff(c, EffVal(c, r))
 \* What the body declares and awaits under the issue it read for "e".
 Decl(c, r) ==
-    IF r.ai = "1" THEN (BodyEff(c, r.v) \ {"e"}) \cup {"r"} ELSE BodyEff(c, r.v)
-AwEff(c, r) == IF Awaited(c, r.v) = "e" /\ r.ai = "1" THEN "r" ELSE Awaited(c, r.v)
+    PreEff(c, r.v)
+    \cup (IF ~Reached(r) THEN {}
+          ELSE IF r.ai = "1" THEN (Subst(c, r) \ {"e"}) \cup {"r"} ELSE Subst(c, r))
+AwEff(c, r) ==
+    IF ~Reached(r) THEN "none"
+    ELSE IF Awaited(c, EffVal(c, r)) = "e" /\ r.ai = "1" THEN "r" ELSE Awaited(c, EffVal(c, r))
 \* The operator's decision on an effect. The model has one, for "e".
 Dec(e) == IF e = "e" THEN world["u"] ELSE "0"
 \* `ctx.maintain` reads the decision when it sees the awaited effect unknown.
@@ -325,12 +438,13 @@ Fails(c, r) ==
     \/ r.oc = "failed" /\ ~Reissues(c, r)
     \/ Asks(c, r) /\ (IF Reissues(c, r) THEN r.ro \in {"failed", "compensated"} ELSE r.d = "abandon")
 \* The body calls `ctx.undo()`.
-Undoes(c, r) == c \in Saga /\ (r.v \in UndoVals \/ Fails(c, r))
+Undoes(c, r) == Reached(r) /\ c \in Saga /\ (r.v \in UndoVals \/ Fails(c, r))
 
 Executed(c, r) == HasStep(c) /\ r.ss = "absent"
 Sout(c, r) == IF ~HasStep(c) THEN "none" ELSE IF r.ss = "absent" THEN r.y ELSE r.ss
 Status(c, r) ==
-    IF Undoes(c, r)
+    IF Waits(r) THEN "pending"
+    ELSE IF Undoes(c, r)
     THEN (IF r.fl # {} THEN "pending" ELSE IF r.ul = <<>> THEN "done"
           ELSE IF r.uo = "absent" THEN "pending" ELSE "failed")
     ELSE IF r.oc \in {"-", "confirmed"} THEN "done"
@@ -346,10 +460,8 @@ UndoNames(c, r) == IF Undoes(c, r) /\ r.ul # <<>> THEN {UndoOf(Head(r.ul))} ELSE
 \* declares the child.
 Fwd(c, r) == (Decl(c, r) \cup (IF Reissues(c, r) THEN {"r"} ELSE {})) \cap Effects
 Names(c, r) == Fwd(c, r) \cup UndoNames(c, r)
-Spawns(c, r) == c = "P" /\ r.v \in KidOn
+Spawns(c, r) == c = "P" /\ r.v \in KidOn /\ Reached(r)
 Ends(c, r) == Status(c, r) = "done" /\ c \notin NoEnd
-\* The declaration of e by case c is a commit.
-IsCommit(c, e) == e \in (IF c = "P" THEN CommitP ELSE CommitC)
 
 \* An effect is compensated when its undo is confirmed, or when the update
 \* that replaced it is. The outcome key and every relation that asks for
@@ -390,10 +502,20 @@ Top(c) ==
     LET n == Len(runs[c])
     IN  IF n = 0 \/ ~runs[c][n].gone THEN n ELSE IF Kept(c) = {} THEN 0 ELSE Max(Kept(c))
 
+\* The timer keys of a case, as `current` serves them: present once the clock
+\* reached the deadline of the newest run's read. Only the reads of an
+\* unfinished case are live, and its latest run is its newest.
+TimerKey(c) ==
+    IF Top(c) # 0 /\ runs[c][Top(c)].tk # "-" /\ now >= runs[c][Top(c)].dl THEN "present" ELSE "absent"
+Timer2Key(c) ==
+    IF Top(c) # 0 /\ runs[c][Top(c)].t2 # "-" /\ now >= Dl2 THEN "present" ELSE "absent"
+
 \* The seal of step S is the acceptance of a run's execution of S. Its output
 \* is the output that run recorded for S.
 SSealRun == IF UseStep /\ sseal # 0 /\ ~runs["P"][sseal].gone THEN sseal ELSE 0
 SSealOut == IF SSealRun = 0 THEN "-" ELSE runs["P"][SSealRun].y
+\* The value the sealed execution of S peeked, read with the seal.
+SSealPk == IF SSealRun = 0 THEN "-" ELSE runs["P"][SSealRun].pk
 
 \* A read of run i, other than the reads of its `ctx.undo()`, differs from
 \* the key's current value. A read made in a sealed
@@ -402,12 +524,16 @@ SSealOut == IF SSealRun = 0 THEN "-" ELSE runs["P"][SSealRun].y
 ChangedIn(c, i) ==
     LET l == runs[c][i]
     IN  \/ l.v # world[InKey(c)]
+        \/ l.ob # "-" /\ l.ob # OblEntry(OblRead(c, EffVal(c, l)))
         \/ l.ai # "-" /\ l.ai # Issue(c)
         \/ l.oc # "-" /\ l.oc # Outcome(AwEff(c, l))
         \/ l.d # "-" /\ l.d # Dec(AwEff(c, l))
         \/ l.ro # "-" /\ l.ro # Outcome("r")
         \/ Executed(c, l) /\ SSealRun = 0 /\ l.y # world["y"]
         \/ On("B1") /\ Executed(c, l) /\ SSealRun \notin {0, i}
+        \/ l.tk # "-" /\ l.tk # TimerKey(c)
+        \/ l.t2 # "-" /\ l.t2 # Timer2Key(c)
+        \/ l.rw # "-" /\ l.rw # world["w"]
 
 \* base: the newest accepted run. With A2V off acceptance is read from a view:
 \* the newest done run that is not the newest run with a changed read.
@@ -418,6 +544,13 @@ Base(c) ==
 
 \* The case seal is the acceptance of a run that asked to end the case.
 Finished(c) == Base(c) # 0 /\ Ends(c, runs[c][Base(c)])
+
+\* The newest done run, whose output is the outcome of the case. For a
+\* finished case its sealed run.
+NewestDone(c) ==
+    IF Finished(c) THEN Base(c)
+    ELSE LET D == {i \in Kept(c) : Status(c, runs[c][i]) = "done"}
+         IN  IF D = {} THEN 0 ELSE Max(D)
 
 \* The runs the engine reads. A finished case shows its base run.
 Vis(c) == IF Finished(c) /\ On("A1") THEN {Base(c)} ELSE Kept(c)
@@ -531,8 +664,8 @@ ValidDecl(e) == \E c \in Cases : Admits(c) /\ e \in Names(c, LRun(c))
 \* what it still holds. `WantsOf(c, k, TRUE)` is the rule.
 WantsOf(c, k, held) ==
     IF ~Live(c) \/ Latest(c) = 0 THEN {}
-    ELSE LET now == {e \in Names(c, LRun(c)) : KeyOf(e) = k}
-         IN  IF now # {} \/ ~held THEN now ELSE {e \in Owned(c) : KeyOf(e) = k}
+    ELSE LET named == {e \in Names(c, LRun(c)) : KeyOf(e) = k}
+         IN  IF named # {} \/ ~held THEN named ELSE {e \in Owned(c) : KeyOf(e) = k}
 
 \* A version contends for its key while it is idle.
 ContendedBy(e, held) ==
@@ -669,7 +802,17 @@ Wanted(a) ==
          /\ On("UA") => ~UpdateAdmitted(Target(a))
     ELSE (On("H") => ValidDecl(a)) /\ ~Conflict(a)
 Ready(a) == st[a] = "idle" \/ (~On("F9") /\ GaveUp(a) /\ Reissued(a))
-Admissible(a) == Ready(a) /\ Wanted(a) /\ KeyFree(a)
+\* The gate condition of an obligation (DD37): no commit of an obligation is
+\* admitted while another effect recorded for it is `attempting` or
+\* `confirmed`, or `unknown` unless the commit is the reissue of that effect an
+\* operator chose. A `failed` effect did not write and blocks nothing.
+CommitsNow(a) == \E c \in Cases : Admits(c) /\ a \in Names(c, LRun(c)) /\ IsCommit(c, a)
+OblHolds(g, a) ==
+    /\ g # a
+    /\ \/ st[g] \in {"attempting", "confirmed"}
+       \/ st[g] = "unknown" /\ ~(On("OU") /\ ReissueOf(a) = g /\ Dec(g) = "reissue")
+OblBlocked(a) == On("OG") /\ a \in Obl /\ CommitsNow(a) /\ \E g \in Recorded("o") : OblHolds(g, a)
+Admissible(a) == Ready(a) /\ Wanted(a) /\ KeyFree(a) /\ ~OblBlocked(a)
 
 \* An attempt whose request this process did not send or did not see answered.
 Uncertain(a) == st[a] = "attempting" /\ a \notin fresh
@@ -679,15 +822,24 @@ InWindow(a) == a \notin NonIdem /\ a \notin expired
 \* The agenda. A finished case is decided, so only an unfinished case is
 \* acceptable. The conjunct is stated for the config with A1 off.
 Due(c) == Live(c) /\ ~Finished(c) /\ (Latest(c) = 0 \/ RolledBack(c))
-Acceptable(c) == Stands(c) /\ ~Decided(c) /\ ~Finished(c) /\ Status(c, LRun(c)) = "done"
+\* A timed wait: pending on its timer alone, read with a deadline after its
+\* `read_at`. `TimedWaitIs` spells it out for the properties.
+TimedWait(r) == Waits(r) /\ (On("TN") => ~Raced(r)) /\ (On("TP") => r.dl > r.ra)
+TimedWaitIs(r) == Waits(r) /\ ~Raced(r) /\ r.dl > r.ra
+Acceptable(c) ==
+    /\ Stands(c) /\ ~Decided(c) /\ ~Finished(c)
+    /\ Status(c, LRun(c)) = "done" \/ TimedWait(LRun(c))
 SealableStep(c) ==
     /\ HasStep(c) /\ Settled(c) /\ ~Finished(c) /\ Latest(c) # 0
     /\ SSealRun = 0 /\ Executed(c, LRun(c)) /\ LRun(c).y = world["y"]
 Offered(c, s) == IF s = "" THEN Acceptable(c) ELSE SealableStep(c)
 
 \* stale_runs: the kept runs that are not owning runs. The run a scope
-\* acceptance names is kept: the seal's output is read from it (M2).
-Stale(c, i) == i \in Kept(c) \ OwningRuns(c) /\ (On("M2") => ~(c = "P" /\ i = sseal))
+\* acceptance names is kept: the seal's output is read from it (M2). So is
+\* the newest done run, which the outcome of the case reads (M3).
+Stale(c, i) ==
+    /\ i \in Kept(c) \ OwningRuns(c) /\ (On("M2") => ~(c = "P" /\ i = sseal))
+    /\ On("TO") => i # NewestDone(c)
 
 \* What the runtime may record in `commitments`: a commit time that passed,
 \* and a conversion.
@@ -708,6 +860,7 @@ Convertible(e) ==
 \* Every read the run made matches now, and its step output is the sealed one.
 Current(c, r) ==
     /\ r.v = world[InKey(c)]
+    /\ r.ob = "-" \/ r.ob = OblEntry(OblRead(c, EffVal(c, r)))
     /\ r.ai = "-" \/ r.ai = TrueIssue(c)
     /\ r.oc = "-" \/ r.oc = Outcome(AwEff(c, r))
     /\ r.d = "-" \/ r.d = Dec(AwEff(c, r))
@@ -716,9 +869,16 @@ Current(c, r) ==
     /\ Undoes(c, r) => r.fl = InFlight(c, r)
     /\ (Undoes(c, r) /\ r.fl = {}) => r.ul = Undoable(c)
     /\ r.uo = "-" \/ r.uo = Outcome(UndoOf(Head(r.ul)))
+    /\ r.tk = "-" \/ r.tk = TimerKey(c)
+    /\ r.t2 = "-" \/ r.t2 = Timer2Key(c)
+    /\ r.rw = "-" \/ r.rw = world["w"]
+\* The newest run of a live settled unfinished case is current.
+CurrentNow(c) ==
+    /\ Top(c) # 0 /\ ~Finished(c) /\ Live(c) /\ Settled(c) /\ Current(c, runs[c][Top(c)])
+\* ... and it is done or a timed wait.
 ValidNow(c) ==
-    /\ Top(c) # 0 /\ ~Finished(c) /\ Live(c) /\ Settled(c)
-    /\ Status(c, runs[c][Top(c)]) = "done" /\ Current(c, runs[c][Top(c)])
+    /\ CurrentNow(c)
+    /\ Status(c, runs[c][Top(c)]) = "done" \/ TimedWaitIs(runs[c][Top(c)])
 \* The newest run of a live settled case names the effect, is current and did
 \* not fail. For a finished case the sealed run names it.
 NamedNow(c, a) ==
@@ -728,6 +888,21 @@ NamedNow(c, a) ==
          /\ Status(c, runs[c][Top(c)]) # "failed"
          /\ a \in Names(c, runs[c][Top(c)])
 TrulyWanted(e) == \E c \in Cases : NamedNow(c, e)
+\* Run r read what run q read, outside the keys W. A run that waits reads
+\* nothing after its wait, so the reads before it are compared.
+SameOutside(r, q, W) ==
+    /\ r.v = q.v /\ r.ss = q.ss /\ r.y = q.y /\ r.t2 = q.t2 /\ r.pk = q.pk
+    /\ "t" \notin W => r.tk = q.tk
+    /\ "w" \notin W => r.rw = q.rw
+\* An effect, or the next issue of one, that left `owned` at the acceptance
+\* of a pending run is attempted before that run's deadline, on the word of
+\* the latest run of its case, which read what the accepted run read
+\* outside the keys it waited on.
+WaitResent(a) ==
+    \E w \in waits :
+        /\ now < w.d /\ (a \in w.e \/ ReissueOf(a) \in w.e)
+        /\ Admits(w.c) /\ a \in Names(w.c, LRun(w.c))
+        /\ SameOutside(LRun(w.c), w.r, w.w)
 \* The cases whose newest run asks for the undo of e, in that sense.
 Askings(e) == {c \in Cases : NamedNow(c, UndoOf(e))}
 \* Every asker of e that still exists is decided, except a case that asks for
@@ -775,10 +950,11 @@ Breaks(a) ==
                     /\ KeyOf(f) = KeyOf(a) /\ st[f] = "failed" /\ ~Ended(f)
                     /\ ReissueOf(a) # f /\ res[KeyOf(a)] # a
                THEN {"failedKey"} ELSE {})
+         \cup (IF WaitResent(a) THEN {"waitResent"} ELSE {})
 
 ----------------------------------------------------------------------------
 Init ==
-    /\ world = [k \in {"x", "y", "z", "u"} |-> "0"]
+    /\ world = [k \in {"x", "y", "z", "u", "w", "q"} |-> "0"]
     /\ runs = [c \in Cases |-> <<>>]
     /\ base = [c \in Cases |-> 0]
     /\ sseal = 0
@@ -799,6 +975,7 @@ Init ==
     /\ wasValid = [c \in Cases |-> {}]
     /\ bad = {}
     /\ flips = 0 /\ crashes = 0 /\ losts = 0 /\ ufails = 0 /\ resolves = 0
+    /\ now = 0 /\ waitChecked = {} /\ waits = {}
 
 ----------------------------------------------------------------------------
 \* The environment.
@@ -813,6 +990,7 @@ Flip(k) ==
     /\ flips' = flips + 1
     /\ UNCHANGED <<durable, outbox, res, stopped, up, memory, applied, sent, dirty, bad,
                    crashes, losts, ufails, resolves>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* The window of e closes. It opens at the first `attempting` row after the
@@ -824,6 +1002,15 @@ Expire(e) ==
     /\ expired' = expired \cup {e}
     /\ UNCHANGED <<world, durable, st, natt, conf, cmts, upd, repl, ended, cadm, res, stopped, up, memory, applied, sent,
                    dirty, bad, counts>>
+    /\ UNCHANGED timer
+    /\ Hist
+
+\* The clock moves. Not fair: it may stop anywhere up to MaxNow.
+Tick ==
+    /\ UseTimer /\ now < MaxNow
+    /\ now' = now + 1
+    /\ UNCHANGED <<world, durable, outbox, res, stopped, up, memory, applied, sent, dirty, bad, counts,
+                   waitChecked, waits>>
     /\ Hist
 
 \* An operator decides on "e", which is `unknown`: reissue it, take it as
@@ -835,6 +1022,7 @@ Decide(ch) ==
     /\ ch = "reissue" => "r" \in Effects
     /\ world' = [world EXCEPT !["u"] = ch]
     /\ UNCHANGED <<durable, outbox, res, stopped, up, memory, applied, sent, dirty, bad, counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* An operator resolves a conflict on a key.
@@ -845,6 +1033,7 @@ Resolve(k, e) ==
     /\ resolves' = resolves + 1
     /\ UNCHANGED <<world, durable, outbox, stopped, up, memory, applied, sent, dirty, bad,
                    flips, crashes, losts, ufails>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* A case departs (its row left and its grace passed) or an operator stops
@@ -853,6 +1042,7 @@ Stop(c) ==
     /\ c \in Leavers /\ c \notin stopped
     /\ stopped' = stopped \cup {c}
     /\ UNCHANGED <<world, durable, outbox, res, up, memory, applied, sent, dirty, bad, counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* The commit time of a maintained effect passes, and the runtime records it
@@ -864,6 +1054,7 @@ CommitDue(e) ==
     /\ cmts' = cmts \cup {e}
     /\ UNCHANGED <<world, durable, st, natt, expired, conf, upd, repl, ended, cadm, res, stopped, up, memory, applied,
                    sent, dirty, bad, counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* A conversion: an effect already past the gate that the latest run of a
@@ -876,6 +1067,7 @@ Convert(e) ==
     /\ bad' = bad \cup (IF \E c \in Cases : NamedNow(c, e) /\ IsCommit(c, e) THEN {} ELSE {"heldCommit"})
     /\ UNCHANGED <<world, durable, st, natt, expired, conf, upd, repl, ended, cadm, res, stopped, up, memory, applied,
                    sent, dirty, counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* The process dies. What it held in memory is gone. An attempt it had
@@ -889,6 +1081,7 @@ Crash ==
     /\ dirty' = dirty \cup fresh
     /\ fresh' = {}
     /\ UNCHANGED <<world, durable, outbox, res, stopped, applied, sent, bad, flips, losts, ufails, resolves>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* A new process starts. Recovery is the loops themselves: every loop reads
@@ -897,6 +1090,7 @@ Start ==
     /\ ~up
     /\ up' = TRUE
     /\ UNCHANGED <<world, durable, outbox, res, stopped, memory, applied, sent, dirty, bad, counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 ----------------------------------------------------------------------------
@@ -909,9 +1103,18 @@ Begin(c) ==
     \* Each read is bound to its value by a quantifier over a set of one.
     /\ \E v \in {world[InKey(c)]} :
        \E ss \in {IF ~HasStep(c) THEN "none" ELSE IF SSealRun # 0 THEN SSealOut ELSE "absent"} :
-       \E r0 \in {[IdleInv EXCEPT !.st = "run", !.v = v, !.ss = ss,
+       \E t2 \in {IF TimerRead(c, v) /\ FiredP /\ c = "P" THEN Timer2Key(c) ELSE "-"} :
+       \E tk \in {IF TimerRead(c, v) /\ t2 # "present" THEN TimerKey(c) ELSE "-"} :
+       \E rt \in {[IdleInv EXCEPT !.st = "run", !.v = v, !.ss = ss,
                                    !.y = IF ss = "absent" THEN world["y"] ELSE "none",
-                                   !.ai = IF "e" \in BodyEff(c, v) THEN Issue(c) ELSE "-"]} :
+                                   !.ra = now, !.dl = IF tk # "-" THEN DlOf(c, v) ELSE 0,
+                                   !.tk = tk, !.t2 = t2,
+                                   !.rw = IF tk # "-" /\ RaceP /\ c = "P" THEN world["w"] ELSE "-"]} :
+       \E rp \in {[rt EXCEPT !.pk = IF ~(PeekP /\ c = "P") THEN "-"
+                                   ELSE IF HasStep(c) /\ ss # "absent" THEN SSealPk ELSE world["q"]]} :
+       \E rb \in {[rp EXCEPT !.ob = IF ~Reached(rp) \/ OblRead(c, EffVal(c, rp)) = "none" THEN "-"
+                                   ELSE OblEntry(OblRead(c, EffVal(c, rp)))]} :
+       \E r0 \in {[rb EXCEPT !.ai = IF Reached(rb) /\ "e" \in Subst(c, rb) THEN Issue(c) ELSE "-"]} :
        \E r1 \in {[r0 EXCEPT !.oc = IF AwEff(c, r0) = "none" THEN "-" ELSE Outcome(AwEff(c, r0))]} :
        \E r2 \in {[r1 EXCEPT !.d = IF Asks(c, r1) THEN Dec(AwEff(c, r1)) ELSE "-"]} :
        \E r3 \in {[r2 EXCEPT !.ro = IF Asks(c, r2) /\ Reissues(c, r2) THEN Outcome("r") ELSE "-"]} :
@@ -922,6 +1125,7 @@ Begin(c) ==
                                  !.uo = IF ul = <<>> THEN "-" ELSE Outcome(UndoOf(Head(ul)))]]
     /\ UNCHANGED <<world, durable, outbox, res, stopped, up, slr, fresh, applied, sent, dirty,
                    bad, counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* The write transaction: the run, its intents, and one row of `declared` per
@@ -933,15 +1137,19 @@ Record(c) ==
     /\ LET t == inv[c]
            r == [v |-> t.v, ss |-> t.ss, y |-> t.y, ai |-> t.ai, oc |-> t.oc, d |-> t.d,
                  ro |-> t.ro, fl |-> t.fl, ul |-> t.ul, uo |-> t.uo,
+                 ra |-> t.ra, dl |-> t.dl, tk |-> t.tk, t2 |-> t.t2, rw |-> t.rw, pk |-> t.pk, ob |-> t.ob,
                  gone |-> FALSE, late |-> FALSE]
            late == Finished(c) \/ (HasStep(c) /\ SSealRun # 0 /\ Sout(c, r) # SSealOut)
        IN  /\ runs' = [runs EXCEPT ![c] = Append(@, [r EXCEPT !.late = late])]
            /\ decl' = decl \cup {<<e, c>> : e \in Names(c, r)}
                            \cup (IF Spawns(c, r) THEN {<<"C", c>>} ELSE {})
-           /\ base' = IF ~On("A2") /\ ~Finished(c) /\ Status(c, r) = "done"
+           /\ base' = IF /\ ~Finished(c)
+                          /\ \/ ~On("A2") /\ Status(c, r) = "done"
+                             \/ ~On("TR") /\ TimedWait(r)
                        THEN [base EXCEPT ![c] = Len(runs[c]) + 1] ELSE base
     /\ inv' = [inv EXCEPT ![c] = IdleInv]
     /\ UNCHANGED <<world, sseal, outbox, res, stopped, up, slr, fresh, applied, sent, dirty, bad, counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 ----------------------------------------------------------------------------
@@ -956,6 +1164,9 @@ Check(c, s) ==
     /\ slr' = [slr EXCEPT ![c][s] = Latest(c)]
     /\ UNCHANGED <<world, durable, outbox, res, stopped, up, inv, fresh, applied, sent, dirty,
                    bad, counts>>
+    /\ waitChecked' = IF s = "" /\ Status(c, LRun(c)) = "pending" /\ Latest(c) = Top(c) /\ CurrentNow(c)
+                     THEN waitChecked \cup {<<c, Latest(c), now>>} ELSE waitChecked
+    /\ UNCHANGED <<now, waits>>
     /\ Hist
 
 \* The write: one row of `accepted`. It reads nothing. The acceptance of the
@@ -967,6 +1178,13 @@ Write(c, s) ==
     /\ slr' = [slr EXCEPT ![c][s] = 0]
     /\ UNCHANGED <<world, runs, decl, outbox, res, stopped, up, inv, fresh, applied, sent, dirty,
                    bad, counts>>
+    /\ UNCHANGED <<now, waitChecked>>
+    \* History for O8, read after the write: what the acceptance of a pending run withdrew.
+    /\ waits' = IF s = "" /\ Status(c, runs[c][slr[c][s]]) = "pending"
+                THEN LET r == runs[c][slr[c][s]]
+                     IN  waits \cup {[c |-> c, r |-> r, w |-> WaitKeys(r), d |-> r.dl,
+                                       e |-> (Owned(c) \ Owned(c)') \cap Effects]}
+                ELSE waits
     /\ Hist
 
 \* Maintenance deletes one stale run.
@@ -975,6 +1193,7 @@ Maintain(c, i) ==
     /\ runs' = [runs EXCEPT ![c][i].gone = TRUE]
     /\ UNCHANGED <<world, base, sseal, decl, outbox, res, stopped, up, memory, applied, sent,
                    dirty, bad, counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 ----------------------------------------------------------------------------
@@ -1016,6 +1235,7 @@ Attempt(a) ==
                   /\ UNCHANGED <<natt, fresh, bad, repl, ended, cmts, cadm>>
     /\ UNCHANGED <<world, durable, expired, conf, upd, res, stopped, up, inv, slr, applied, sent, dirty,
                    counts>>
+    /\ UNCHANGED timer
     /\ Hist
 
 \* Send: the request reaches the target and its answer is recorded, or is
@@ -1078,6 +1298,7 @@ Send(a) ==
               /\ UNCHANGED <<conf, upd, ufails>>
     /\ expired' = IF st'[a] = "idle" THEN expired \ {a} ELSE expired
     /\ UNCHANGED <<world, durable, natt, cmts, repl, ended, cadm, res, stopped, up, inv, slr, flips, crashes, resolves>>
+    /\ UNCHANGED timer
     /\ Hist
 
 ----
@@ -1087,6 +1308,7 @@ GateStep(e) == Attempt(e) \/ Send(e)
 
 Next ==
     \/ \E k \in FlipKeys : Flip(k)
+    \/ Tick
     \/ \E a \in All : Expire(a) \/ GateStep(a)
     \/ \E e \in Effects : Resolve(KeyOf(e), e)
     \/ (\E ch \in Choices : Decide(ch)) \/ Crash \/ Start
@@ -1109,7 +1331,8 @@ LiveSpec == Spec /\ Fair
 \* Safety.
 
 TypeOK ==
-    /\ world \in [{"x", "y", "z", "u"} -> Vals \cup Choices] /\ world["u"] \in {"0"} \cup Choices
+    /\ world \in [{"x", "y", "z", "u", "w", "q"} -> Vals \cup Choices] /\ world["u"] \in {"0"} \cup Choices
+    /\ now \in 0..MaxNow
     /\ \A c \in Cases : Len(runs[c]) <= MaxRuns /\ base[c] \in 0..Len(runs[c])
     /\ sseal \in 0..Len(runs["P"])
     /\ st \in [All -> States] /\ natt \in [All -> 0..MaxAttempts]
@@ -1158,7 +1381,8 @@ StepSealRespected ==
 \* S7. A case seal names a run that was valid, done, latest and settled.
 SealedWasValid == \A c \in Cases : Finished(c) => Base(c) \in wasValid[c]
 
-\* O1. An accepted run was valid, done, latest and settled at some instant.
+\* O1. An accepted run was valid, done or a timed wait, latest and settled at
+\* some instant.
 \* Every accepted run is the base when it is accepted, and `wasValid` only
 \* grows, so the invariant covers every acceptance.
 AcceptedWasValid == \A c \in Cases : base[c] # 0 => base[c] \in wasValid[c]
@@ -1186,6 +1410,23 @@ NoHeldAdmission == "heldAdmission" \notin bad
 \* whose newest run asks for the undo, is current and did not fail does not
 \* count, nor does a parent counted only through such a case.
 NoUndoWhileUndecided == "undoUndecided" \notin bad
+
+\* O7. A pending run is accepted only if it waits on its timer alone and, at
+\* the instant of its recheck, it was the latest run, current, of a live
+\* settled case, and the clock was before its deadline. Stated at the recheck:
+\* the write reads nothing, and the clock may pass the deadline before it.
+WaitRecheckedBeforeDeadline ==
+    \A c \in Cases :
+        (base[c] # 0 /\ Status(c, runs[c][base[c]]) = "pending") =>
+            LET r == runs[c][base[c]]
+            IN  /\ Waits(r) /\ ~Raced(r)
+                /\ \E t \in 0..MaxNow : <<c, base[c], t>> \in waitChecked /\ t < r.dl
+
+\* O8. Before the deadline of an accepted pending run, no `attempting` row is
+\* written for an idle effect that left `owned` at its acceptance, or for the
+\* next issue of one, on the word of a run of its case that read what the
+\* accepted run read outside the keys it waited on.
+WaitWithdrawalHolds == "waitResent" \notin bad
 
 \* O6 (K4). No `attempting` row is written for an idle undo while a live case
 \* owns its target, unless the newest run of every such case names the undo,
@@ -1330,10 +1571,19 @@ IssueAfterUndo ==
             \/ Compensated("e") /\ <<UndoOf("e"), c>> \notin decl /\ ~IsCommit(c, "e")
             \/ ChoseReissue(c)
 
+\* M3. Maintenance never deletes the newest done run of an unfinished case
+\* that exists: the outcome of the case is read from it.
+OutcomeKept ==
+    \A c \in Cases :
+        (Live(c) /\ ~Finished(c)) =>
+            LET D == {i \in 1..Len(runs[c]) : Status(c, runs[c][i]) = "done"}
+            IN  D # {} => ~runs[c][Max(D)].gone
+
 \* M1. Maintenance is invisible: deleting a stale run changes no derived relation.
+\* `NewestDone` is the outcome: the outcome of a case is that run's output.
 Derived ==
     <<[c \in Cases |-> <<Live(c), Settled(c), Stands(c), Decided(c), Owned(c), RolledBack(c), Due(c),
-                         Acceptable(c), SealableStep(c), Latest(c), Base(c), Finished(c)>>],
+                         Acceptable(c), SealableStep(c), Latest(c), Base(c), Finished(c), NewestDone(c)>>],
       [e \in Effects |-> <<Orphaned(e), UndoAdmissible(e), ValidDecl(e), Committed(e), Ended(e),
                             UpdatedAway(e), KeptByParent(e), TimeDue(e), Convertible(e)>>],
       [a \in All |-> Admissible(a)],
@@ -1348,7 +1598,7 @@ RunsLeft(c) == Len(runs[c]) < MaxRuns
 \* Spelled out from `Stands`, so that no switch on `ValidDecl` weakens it.
 Entitled(e) ==
     /\ \E c \in Cases : Stands(c) /\ e \in Names(c, LRun(c))
-    /\ ~Conflict(e) /\ st[e] = "idle"
+    /\ ~Conflict(e) /\ st[e] = "idle" /\ ~OblBlocked(e)
     /\ \A f \in Effects \ {e} : KeyOf(f) = KeyOf(e) =>
           \/ State(f) \in {"idle", "compensated"} \/ Ended(f) \/ UpdatedAway(f)
           \/ st[f] \in {"failed", "unknown"} /\ ReissueOf(e) = f
@@ -1365,13 +1615,14 @@ Stable ==
 \* L1. Once the environment is quiet, every loop runs out of work.
 Converges == <>[]Stable
 
-\* L2. Reactivity: the newest run of every live unfinished case becomes current.
+\* L2. Reactivity: the newest run of every live unfinished case becomes current
+\* in its premises. `Current` reads no peek.
 Reactive ==
     \A c \in Cases :
         <>[]((Live(c) /\ ~Finished(c) /\ RunsLeft(c)) => (Top(c) # 0 /\ Current(c, runs[c][Top(c)])))
 
 \* L3. A done, current run of a settled case is accepted, and its case ends
-\* if it asked to. A run that executed a step afresh and agrees with the seal
+\* if it asked to. So is a current timed wait of a settled case. A run that executed a step afresh and agrees with the seal
 \* another run's execution got is re-run once first (B1), so the property
 \* speaks of cases that have a run left.
 DoneIsDecided ==
@@ -1423,6 +1674,25 @@ UndoneIsReissued ==
         <>[]~(/\ Live(c) /\ ~Finished(c) /\ RunsLeft(c) /\ Top(c) # 0
               /\ runs[c][Top(c)].ai = "0" /\ TrueIssue(c) = "1")
 
+\* G17. One write per obligation: at most one effect recorded for an
+\* obligation is `attempting`, `confirmed` or `unknown`, not counting an
+\* `unknown` effect whose reissue an operator chose, which the model accepts
+\* may have written beside its reissue (as `KeyExclusive` does). A `failed`
+\* effect did not write and is not counted.
+MayWrite(g) == st[g] \in {"attempting", "confirmed"} \/ (st[g] = "unknown" /\ Dec(g) # "reissue")
+OnceObligation ==
+    \A o \in {Obligation(e) : e \in Effects} : Cardinality({g \in Recorded(o) : MayWrite(g)}) <= 1
+
+\* L11. A commit a standing run declares gets an outcome once the other
+\* effects recorded for its obligation have theirs: the run declares the
+\* recorded effect, or the gate admits the commit.
+ObligationIsAnswered ==
+    \A c \in Cases : \A x \in Obl :
+        <>[]~(/\ Live(c) /\ ~Finished(c) /\ RunsLeft(c) /\ Stands(c)
+              /\ x \in Names(c, LRun(c)) /\ IsCommit(c, x) /\ st[x] = "idle"
+              /\ Recorded("o") \ {x} # {}
+              /\ \A g \in Recorded("o") \ {x} : st[g] \in Final)
+
 \* L10. A declaration of an effect an operator chose to reissue gets the
 \* next issue, awaited or not: a case does not stay on a run that names the
 \* `unknown` effect once the decision is there.
@@ -1437,6 +1707,9 @@ DecisionFollowed ==
 \* does, from the list in witnesses.txt.
 
 W_Compensated == \A e \in Effects : ~Compensated(e)
+\* A commit that read its obligation and declares the effect another stay or
+\* case committed, on a run that stands.
+W_OblFound == \A c \in Cases : ~(Top(c) # 0 /\ runs[c][Top(c)].ob \notin {"-", "none"} /\ Stands(c))
 W_ChildSealed == ~Finished("C")
 W_ParentSealed == ~Finished("P")
 W_StepSealed == SSealRun = 0
@@ -1634,4 +1907,21 @@ W_KeptWithdrawn ==
     ~\E e \in Effects \cap HasUndo :
         /\ ParentEnded /\ "C" \notin stopped /\ <<e, "C">> \in decl /\ Compensated(e)
         /\ applied[UndoOf(e)] > 0
+\* The guarantee a peek gives up: the peeked value of the standing run of P
+\* is the current one. It is false of the model (`Peek_Lag`).
+FollowsPeek == (Stands("P") /\ LRun("P").pk # "-") => LRun("P").pk = world["q"]
+\* A timed wait. Its acceptance removes an effect from `owned`.
+W_WaitWithdrew == \A w \in waits : w.e = {}
+\* The next issue of the effect it withdrew is attempted.
+W_NextIssueSent == natt["r"] = 0
+\* A base that is a pending run whose deadline the clock has reached: the
+\* clock passed it between the recheck and the write.
+W_WaitPastDeadline ==
+    \A c \in Cases : ~(base[c] # 0 /\ Status(c, runs[c][base[c]]) = "pending" /\ now >= runs[c][base[c]].dl)
+\* An effect a wait withdrew is attempted before the deadline, on another
+\* snapshot.
+W_SentBeforeDeadline ==
+    [][\A a \in Effects :
+          ~(st[a] = "idle" /\ st'[a] = "attempting"
+            /\ \E w \in waits : now < w.d /\ (a \in w.e \/ ReissueOf(a) \in w.e))]_vars
 =============================================================================

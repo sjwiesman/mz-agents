@@ -11,11 +11,14 @@ SealedWasValid AcceptedWasValid WithdrawalDecided ChildDropDecided NoHeldAdmissi
 AppliedIsRecorded NonIdemAppliedOnce IdemAppliedOnce KeyExclusive RetryKeepsKey OneWritePerKey
 OutcomeTruth UnknownIsHonest IdemFinalWasSent NoStaleRetry NoStaleResume NoContestedCommit
 UnknownReissueIsChosen RetryableIsRetried FailedKeepsKey UndoNewestFirst UndoOnlyConfirmed LevelsNest
-NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo TakenBackOnce CommittedKept ChildOfEndedKept NoHeldCommit ReplacedNotUndone"
+NoUnaskedUndo UnknownIsCounted SagaLeavesNothing IssueAfterUndo TakenBackOnce CommittedKept ChildOfEndedKept NoHeldCommit ReplacedNotUndone
+WaitRecheckedBeforeDeadline WaitWithdrawalHolds OutcomeKept OnceObligation"
 ACTION="SealFinal BaseAdvances FinalIsStable GivenUpIsDead MaintenanceInvisible"
-LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds UndoWaitEnds UndoneIsReissued"
+LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone SagaEnds UndoWaitEnds UndoneIsReissued ObligationIsAnswered"
 # Liveness checked only by the configs that name it.
 DECIDE="DecisionFollowed"
+# Witnesses that are action properties.
+WITACT="W_SentBeforeDeadline"
 
 cfg() {
     name=$1; spec=$2; over=$3; props=$4
@@ -29,6 +32,9 @@ cfg() {
                  'StaleDispatch = FALSE' 'MaxFlips = 2' 'MaxRuns = 3' 'MaxCrashes = 1' \
                  'MaxAttempts = 2' 'MaxLost = 1' 'MaxUndoFails = 0' 'MaxResolves = 0' 'MaxPermits = 0' \
                  'Choices = {"reissue", "done", "abandon"}' 'Saga = {}' 'UndoVals = {}' \
+                 'UseTimer = FALSE' 'MaxNow = 0' 'Sleepers = {"P"}' 'SleepOn = {"0", "1"}' \
+                 'Dl0 = 1' 'Dl1 = 1' 'DlC = 1' 'PreP0 = {}' 'PreP1 = {}' 'RaceP = FALSE' \
+                 'FiredForm = FALSE' 'FiredP = FALSE' 'Dl2 = 1' 'PeekP = FALSE' 'Obl = {}' \
                  'Off = {}'; do
             key=${d%% =*}
             val=$(printf '%s\n' "$over" | sed -n "s/^ *$key = //p" | tail -1)
@@ -37,7 +43,7 @@ cfg() {
         if [ -n "$props" ]; then
             inv=""; act=""
             for p in $props; do
-                case " $ACTION $LIVE $DECIDE " in *" $p "*) act="$act $p";; *) inv="$inv $p";; esac
+                case " $ACTION $LIVE $DECIDE $WITACT " in *" $p "*) act="$act $p";; *) inv="$inv $p";; esac
             done
             [ -n "$inv" ] && { echo "INVARIANTS"; for p in $inv; do echo "    $p"; done; }
             [ -n "$act" ] && { echo "PROPERTIES"; for p in $act; do echo "    $p"; done; }
@@ -191,7 +197,8 @@ UseReissue = FALSE
 NoEnd = {\"P\", \"C\"}" "$SAFETY $ACTION $LIVE $DECIDE"
 # A failed commit reissued, and an unknown commit reissued on the decision.
 cfg CommitReissue LiveSpec "$AWAIT
-CommitC = {\"e\", \"r\"}" "$SAFETY $ACTION $LIVE $DECIDE"
+CommitC = {\"e\", \"r\"}
+Obl = {\"e\", \"r\"}" "$SAFETY $ACTION $LIVE $DECIDE"
 cfg Order LiveSpec "$ORDER
 MaxLost = 0
 MaxUndoFails = 1"
@@ -590,4 +597,247 @@ Off = {\"ES\"}" "KeyExclusive OneWritePerKey"
 cfg Mut_CS Spec "$COMMIT
 MaxFlips = 3
 Off = {\"CS\"}" "NoHeldCommit"
+# A commit is an obligation with a scope (DD37). The effects in Obl are one
+# obligation. A row that returns after its grace is a case that exists again
+# or another case that commits another effect of the obligation.
+# Respawn where P commits f once x is 1: the second stay commits other args.
+RETURN="$RESPAWN
+CommitP = {\"f\", \"e\"}
+Obl = {\"f\", \"e\"}"
+# C maintains e, and P commits it while x is 0, which converts it.
+RETURNCONVERT="$RESPAWN
+PE0 = {\"e\"}
+CommitP = {\"f\", \"e\"}
+CommitC = {}
+HasUndo = {\"f\", \"e\"}
+Obl = {\"f\", \"e\"}"
+# Two live cases, scope "key": P commits f, C commits e.
+SHAREKEY='Effects = {"f", "e"}
+PE0 = {"f"}
+PE1 = {"f"}
+KidOn = {"0", "1"}
+CE0 = {"e"}
+CE1 = {"e"}
+CommitP = {"f", "e"}
+CommitC = {"f", "e"}
+NoEnd = {"P", "C"}
+HasUndo = {"f"}
+NonIdem = {}
+FlipKeys = {"x", "z"}
+MaxFlips = 1
+MaxResolves = 1
+Obl = {"f", "e"}'
+# C commits e, which may end unknown, and an operator may choose reissue.
+# Then the row returns: P commits f of the same obligation.
+DECIDERETURN="$RESPAWN
+Effects = {\"f\", \"e\", \"r\"}
+CommitP = {\"f\", \"e\", \"r\"}
+CommitC = {\"e\", \"r\"}
+NonIdem = {\"e\"}
+HasUndo = {\"f\", \"e\", \"e2\"}
+MaxCrashes = 0
+MaxPermits = 1
+Obl = {\"f\", \"e\", \"r\"}"
+cfg Return LiveSpec "$RETURN"
+cfg ReturnConvert LiveSpec "$RETURNCONVERT"
+cfg ShareKey LiveSpec "$SHAREKEY"
+cfg DecideReturn LiveSpec "$DECIDERETURN" "$SAFETY $ACTION $LIVE $DECIDE"
+# Mutations of DD37. In Return the resolution alone stops a second
+# admission, so Mut_OG turns off the gate condition and the resolution.
+cfg Mut_OG Spec "$RETURN
+Off = {\"OG\", \"OR\"}" "OnceObligation"
+cfg Mut_OR LiveSpec "$RETURN
+Off = {\"OR\"}" "ObligationIsAnswered"
+cfg Mut_OU LiveSpec "$DECIDERETURN
+Off = {\"OU\"}" "ObligationIsAnswered"
+
+# A run that waits only for time is a decision (DD38). P's timer is read on
+# the values in SleepOn, with the deadline Dl0 or Dl1 by x.
+
+# The deadline does not move. With x at 0 P declares e2, waits, then
+# declares e. With x at 1 it declares e and does not wait. e, declared by a
+# done run, is withdrawn by a timed wait. No crash and no lost response, so
+# that the liveness check stays small.
+SLEEP='Effects = {"e", "e2"}
+PE0 = {"e"}
+PE1 = {"e"}
+PreP0 = {"e2"}
+SleepOn = {"0"}
+UseTimer = TRUE
+Dl0 = 2
+Dl1 = 2
+MaxNow = 2
+NoEnd = {"P"}
+NonIdem = {}
+FlipKeys = {"x"}
+MaxRuns = 4
+MaxCrashes = 0
+MaxLost = 0'
+
+# Dunning: P waits, then maintains e, with an undo. r is the next issue of e.
+# x moves the deadline from 1 to 2, after it fired.
+SLEEPLATER='Effects = {"e", "r"}
+PE0 = {"e"}
+PE1 = {"e"}
+UseTimer = TRUE
+Dl0 = 1
+Dl1 = 2
+MaxNow = 2
+NoEnd = {"P"}
+NonIdem = {}
+HasUndo = {"e", "r"}
+FlipKeys = {"x"}
+MaxFlips = 1
+MaxRuns = 5'
+
+# x moves the deadline from 3 to 2, and what P declares before the wait. No
+# crash and no lost response, so that the liveness check stays small.
+SLEEPEARLIER='Effects = {"e", "e2"}
+PE0 = {"e"}
+PE1 = {"e"}
+PreP0 = {"e2"}
+UseTimer = TRUE
+Dl0 = 3
+Dl1 = 2
+MaxNow = 3
+NoEnd = {"P"}
+NonIdem = {}
+FlipKeys = {"x"}
+MaxFlips = 1
+MaxRuns = 4
+MaxCrashes = 0
+MaxLost = 0'
+
+# x moves the deadline from 1 to 0, behind the clock, which never moves.
+SLEEPPAST='Effects = {"e", "e2"}
+PE0 = {"e"}
+PE1 = {"e"}
+PreP0 = {"e2"}
+UseTimer = TRUE
+Dl0 = 1
+Dl1 = 0
+MaxNow = 0
+NoEnd = {"P"}
+NonIdem = {}
+FlipKeys = {"x"}
+MaxFlips = 1'
+
+# With x at 0 P maintains e and does not wait. With x at 1 it waits until
+# 1, then maintains e. The clock may pass the deadline at any step.
+SLEEPFLIGHT='Effects = {"e"}
+PE0 = {"e"}
+PE1 = {"e"}
+SleepOn = {"1"}
+UseTimer = TRUE
+Dl1 = 1
+MaxNow = 1
+NoEnd = {"P"}
+NonIdem = {}
+HasUndo = {"e"}
+FlipKeys = {"x"}
+MaxFlips = 1'
+
+# P reads a second timer, deadline 1, with `fired` and skips the wait on the
+# first, deadline 2, once it fired. With x at 1 P maintains e and does not wait.
+SLEEPTWO='Effects = {"e", "r"}
+PE0 = {"e"}
+PE1 = {"e"}
+SleepOn = {"0"}
+UseTimer = TRUE
+FiredP = TRUE
+Dl0 = 2
+Dl1 = 2
+Dl2 = 1
+MaxNow = 2
+NoEnd = {"P"}
+NonIdem = {}
+HasUndo = {"e", "r"}
+FlipKeys = {"x"}
+MaxRuns = 4'
+
+# With x at 1 P waits on its timer or on w. With x at 0 it maintains e and
+# does not wait.
+SLEEPMIXED='Effects = {"e"}
+PE0 = {"e"}
+PE1 = {"e"}
+SleepOn = {"1"}
+UseTimer = TRUE
+RaceP = TRUE
+Dl1 = 1
+MaxNow = 1
+NoEnd = {"P"}
+NonIdem = {}
+HasUndo = {"e"}
+FlipKeys = {"x", "w"}
+MaxRuns = 4'
+
+# P waits, then declares C and ends. x moves its deadline from 1 to 3. C
+# waits until 2, then maintains e2, and stays live. No crash and no lost
+# response, so that the liveness check stays small.
+SLEEPCHILD='Effects = {"e2"}
+PE0 = {}
+PE1 = {}
+KidOn = {"0", "1"}
+CE0 = {"e2"}
+Sleepers = {"P", "C"}
+UseTimer = TRUE
+Dl0 = 1
+Dl1 = 3
+DlC = 2
+MaxNow = 3
+NoEnd = {"C"}
+NonIdem = {}
+FlipKeys = {"x"}
+MaxFlips = 1
+MaxRuns = 4
+MaxCrashes = 0
+MaxLost = 0'
+
+cfg Sleep LiveSpec "$SLEEP"
+cfg SleepLater LiveSpec "$SLEEPLATER"
+cfg SleepEarlier LiveSpec "$SLEEPEARLIER"
+cfg SleepPast LiveSpec "$SLEEPPAST"
+# The test of the deadline against `read_at` off, with the recheck in place.
+cfg SleepPastNoTP LiveSpec "$SLEEPPAST
+Off = {\"TP\"}"
+cfg SleepFlight LiveSpec "$SLEEPFLIGHT"
+cfg SleepTwo LiveSpec "$SLEEPTWO"
+cfg SleepMixed LiveSpec "$SLEEPMIXED"
+cfg SleepChild LiveSpec "$SLEEPCHILD"
+# The body that reads the timer with `fired` and returns.
+cfg Fired LiveSpec "$SLEEP
+FiredForm = TRUE"
+cfg FiredLater LiveSpec "$SLEEPLATER
+FiredForm = TRUE"
+
+# A read that is no premise (DD39). P peeks q and declares by it.
+cfg Peek LiveSpec "$TREE
+PeekP = TRUE
+FlipKeys = {\"x\", \"z\", \"q\"}
+MaxUndoFails = 1"
+# The peek inside step S.
+cfg PeekStep LiveSpec "$STEP
+PeekP = TRUE
+FlipKeys = {\"x\", \"y\", \"q\"}
+MaxFlips = 3"
+# The guarantee a peek gives up, false of the model: must be violated.
+cfg Peek_Lag Spec "$TREE
+PeekP = TRUE
+FlipKeys = {\"x\", \"z\", \"q\"}" "FollowsPeek"
+
+# Mutations of DD38.
+cfg Mut_TN Spec "$SLEEPMIXED
+Off = {\"TN\"}" "WaitWithdrawalHolds WaitRecheckedBeforeDeadline"
+cfg Mut_TO Spec "$SLEEPLATER
+Off = {\"TO\"}" "OutcomeKept"
+cfg Mut_TR Spec "$SLEEPFLIGHT
+Off = {\"TR\"}" "AcceptedWasValid WaitRecheckedBeforeDeadline"
+cfg Mut_TP Spec "$SLEEPPAST
+Off = {\"TR\", \"TP\"}" "AcceptedWasValid WaitRecheckedBeforeDeadline"
+
+# Witnesses of DD38: each property is false of the spec, and must be violated.
+cfg Sleep_WitnessWithdrew Spec "$SLEEPLATER" "W_WaitWithdrew"
+cfg Sleep_WitnessNextIssue Spec "$SLEEPLATER" "W_NextIssueSent"
+cfg Sleep_WitnessCrossed Spec "$SLEEPFLIGHT" "W_WaitPastDeadline"
+cfg Sleep_WitnessTwo Spec "$SLEEPTWO" "W_SentBeforeDeadline"
 exit 0

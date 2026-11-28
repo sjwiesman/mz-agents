@@ -10,8 +10,8 @@ Check with:  ./check.sh          (compiles the five record files, then this one,
 
 What this file adds to the record files:
 * `base`, `sealedRun`: the one deciding fact is the acceptance of a run. The base of a case is
-  its newest accepted run. The case is finished when its base asked to end the case, and that
-  run is the sealed run. No seal row for a case exists.
+  its newest accepted run. The case is finished when its base is done and asked to end the
+  case, and that run is the sealed run. No seal row for a case exists.
 * `caseRuns`: a finished case shows only its sealed run (A1 with A2).
 * `Stands`, `Decided`: the levels of certainty, each a conjunct on the one before.
 * `Declared`, `Asker`, `UndoAdmissible`: one stored table of declarations. An undo waits for
@@ -39,7 +39,12 @@ What this file adds to the record files:
   effect never claims the key again.
 * `updatable`, `undoWanted`: an effect is taken back once, by an undo or by an update.
 * `Converts`: a conversion is recorded for a case that stands.
-* `prune`: maintenance deletes the runs that are not owning runs and changes no relation.
+* `Acceptable`, `isTimedWait`: a run that waits only for time is accepted as a done run is, and
+  a finished case still needs a done run.
+* `outcome`: the output of the newest done run, which may be older than the base.
+* `ReadRow`, `rolledBackOf`: a peek is a read that is no premise, and no rule compares it.
+* `prune`: maintenance deletes the runs that are not owning runs, less the newest done run,
+  and changes no relation.
 * `Accept`, `sealOf`: a seal is a row of `accepted`, and its output is read from its run.
 -/
 import Kernel
@@ -53,10 +58,12 @@ open MzAgents.Ownership
 
 /-! ## State -/
 
-/-- A recorded run. `run.accepted`: the Settler accepted it. `ends`: it asked to end its case. -/
+/-- A recorded run. `run.accepted`: the Settler accepted it. `ends`: it asked to end its case.
+`output`: what its body returned. -/
 structure Rec where
   run : Ownership.Run
   ends : Bool := false
+  output : Nat := 0
 
 /-- The rows the static rules read.
 `runs c`: the recorded runs of case `c`, newest first, runs recorded after it finished included.
@@ -77,10 +84,11 @@ structure State where
 /-- The base of a case: its newest accepted run. -/
 def base (rs : List Rec) : Option Rec := rs.find? fun r => fix.completed r.run
 
-/-- The case seal is the acceptance of a run that asked to end the case. -/
+/-- The case seal is the acceptance of a done run that asked to end the case. A timed wait is
+accepted and never ends its case. -/
 def sealedRun (s : State) (c : Nat) : Option Ownership.Run :=
   match base (s.runs c) with
-  | some r => if r.ends then some r.run else none
+  | some r => if r.ends && r.run.isDone then some r.run else none
   | none => none
 
 /-- The reads of a finished case are not live. -/
@@ -131,16 +139,18 @@ theorem levels_nest (s : State) (c : Nat) :
     (Decided s c → Stands s c) ∧ (Stands s c → Settled s c) ∧ (Settled s c → Cases s c) :=
   ⟨fun h => h.1, fun h => h.1, fun h => settled_live fix (world s) c h⟩
 
-/-- `Decided` is "settled, and the latest run is done, accepted and not rolled back". -/
+/-- `Decided` is "settled, and the latest run is accepted, done or a timed wait, did not fail
+and is not rolled back". -/
 theorem decided_iff (s : State) (c : Nat) :
     Decided s c ↔
-      Settled s c ∧ newest (world s) c (fun n => n.isDone && n.accepted && !n.rolledBack) = true := by
+      Settled s c ∧ newest (world s) c (fun n => n.accepted && (n.isDone || n.timedWait) &&
+        n.status != .failed && !n.rolledBack) = true := by
   unfold Decided Stands newest
   cases (world s).runs c with
   | nil => simp
   | cons n rest =>
     simp only [fix, Ownership.Run.isDone]
-    cases n.status <;> cases n.rolledBack <;> cases n.accepted <;> simp
+    cases n.status <;> cases n.rolledBack <;> cases n.accepted <;> cases n.timedWait <;> simp
 
 /-! ## A finished case is its sealed run (A1, A2) -/
 
@@ -149,7 +159,7 @@ theorem asSealed_names (r : Ownership.Run) (e : Nat) : (asSealed r).names e = r.
 theorem asSealed_completed (r : Ownership.Run) (h : fix.completed r = true) :
     fix.completed (asSealed r) = true := h
 
-/-- The sealed run is done and accepted: the case seal is an acceptance. -/
+/-- The sealed run is accepted: the case seal is an acceptance. -/
 theorem sealed_accepted (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRun s c = some r) :
     fix.completed r = true := by
   unfold sealedRun at hs
@@ -161,6 +171,21 @@ theorem sealed_accepted (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRu
     have hq := List.find?_some hb
     split at hs
     · cases hs; exact hq
+    · cases hs
+
+/-- The sealed run is done: a finished case needs a done run. -/
+theorem sealed_done (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRun s c = some r) :
+    r.isDone = true := by
+  unfold sealedRun at hs
+  cases hb : base (s.runs c) with
+  | none => simp [hb] at hs
+  | some q =>
+    simp only [hb] at hs
+    split at hs
+    · rename_i h
+      cases hs
+      simp only [Bool.and_eq_true] at h
+      exact h.2
     · cases hs
 
 /-- The owning run of a finished case is its sealed run, and no other. -/
@@ -190,11 +215,12 @@ theorem stopped_not_base (s : State) (c : Nat) (hx : s.stopped c = true) (hs : s
 theorem finished_decided (s : State) (c : Nat) (r : Ownership.Run) (hs : sealedRun s c = some r) :
     Decided s c := by
   have hc := sealed_accepted s c r hs
+  have hdone := sealed_done s c r hs
   have hset : Settled s c := ⟨0, by simp [liveN, World.base, world, hs]⟩
   refine ⟨⟨hset, ?_⟩, ?_⟩
-  · simp only [fix, Ownership.Run.isDone] at hc
+  · simp only [Ownership.Run.isDone] at hdone
     simp only [newest, world, caseRuns, hs, asSealed]
-    cases hst : r.status <;> simp [hst] at hc ⊢
+    cases hst : r.status <;> simp [hst] at hdone ⊢
   · simpa [newest, world, caseRuns, hs] using asSealed_completed r hc
 
 /-- No effect of a sealed run is an orphan, whatever was recorded after the seal. -/
@@ -269,12 +295,13 @@ theorem unaccepted_orphans_nothing (s : State) (c : Nat) (r : Rec) (ha : r.run.a
     exact ⟨tree_hold fix (world s) c r.run hc e h1, h.2⟩
 
 /-- Withdrawal is a decision. If an effect is an orphan and a run the engine reads names it,
-a newer run of that case that is done and accepted omits it, and so does every run after. -/
+a newer run of that case that is accepted, and done or a timed wait, omits it, and so does
+every run after. -/
 theorem orphan_only_if_decided (s : State) (e : Nat) (h : Orphaned s e)
     (c : Nat) (hc : c ∈ s.ids) (hl : Cases s c) (r : Ownership.Run) (hr : r ∈ caseRuns s c)
     (hn : r.names e = true) :
-    ∃ pre d post, caseRuns s c = pre ++ d :: post ∧ d.isDone = true ∧ d.accepted = true ∧
-      d.names e = false ∧ (∀ x ∈ pre, x.names e = false) ∧ r ∈ post :=
+    ∃ pre d post, caseRuns s c = pre ++ d :: post ∧ (d.isDone = true ∨ d.timedWait = true) ∧
+      d.accepted = true ∧ d.names e = false ∧ (∀ x ∈ pre, x.names e = false) ∧ r ∈ post :=
   fix_orphan_only_if_decided (world s) e h.1 c hc hl r hr hn
 
 /-! ## The gate's ownership conjuncts (A3, K4) -/
@@ -339,18 +366,19 @@ theorem no_undo_while_asker_undecided (d : Declared) (s : State)
     (hl : Cases s c) (hu : ¬ Decided s c) : ¬ UndoAdmissible d s os o :=
   fun h => hu (h.2.2 c hc ha hl)
 
-/-- A decided case has a latest run that is done, accepted and not rolled back. -/
+/-- A decided case has a latest run that is accepted, done or a timed wait, did not fail and
+is not rolled back. -/
 theorem decided_latest (s : State) (c : Nat) (h : Decided s c) :
-    ∃ n rest, caseRuns s c = n :: rest ∧ n.isDone = true ∧ n.accepted = true ∧
-      n.rolledBack = false := by
+    ∃ n rest, caseRuns s c = n :: rest ∧ (n.isDone = true ∨ n.timedWait = true) ∧
+      n.accepted = true ∧ n.status ≠ .failed ∧ n.rolledBack = false := by
   obtain ⟨_, hn⟩ := (decided_iff s c).mp h
   unfold newest at hn
   simp only [world] at hn
   cases hr : caseRuns s c with
   | nil => simp [hr] at hn
   | cons n rest =>
-    simp [hr] at hn
-    exact ⟨n, rest, rfl, hn.1.1, hn.1.2, hn.2⟩
+    simp only [hr, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at hn
+    exact ⟨n, rest, rfl, hn.1.1.2, hn.1.1.1, hn.1.2, hn.2⟩
 
 /-- Newest first: an orphan waits for every orphan one case declared with it that is in flight
 or was confirmed later. -/
@@ -407,23 +435,27 @@ theorem head_append_cons (pre : List Ownership.Run) (d : Ownership.Run) (post : 
     (pre ++ d :: post).head? = (pre ++ [d]).head? := by
   cases pre <;> rfl
 
-/-- What every relation reads of a case's runs: its owning runs and its latest run. -/
-theorem prune_runs (s : State) (c : Nat) (pre post : List Rec) (d : Rec)
+/-- What every relation reads of a case's runs: its owning runs and its latest run. Maintenance
+keeps the runs from the latest to the base, and any runs `k` older than the base. -/
+theorem prune_runs (s : State) (c : Nat) (pre post k : List Rec) (d : Rec)
     (hr : s.runs c = pre ++ d :: post) (hd : fix.completed d.run = true) (x : Nat) :
-    sealedRun (s.prune c (pre ++ [d])) x = sealedRun s x ∧
-    Ownership.owning fix (caseRuns (s.prune c (pre ++ [d])) x) = Ownership.owning fix (caseRuns s x) ∧
-    (caseRuns (s.prune c (pre ++ [d])) x).head? = (caseRuns s x).head? := by
+    sealedRun (s.prune c (pre ++ d :: k)) x = sealedRun s x ∧
+    Ownership.owning fix (caseRuns (s.prune c (pre ++ d :: k)) x) =
+      Ownership.owning fix (caseRuns s x) ∧
+    (caseRuns (s.prune c (pre ++ d :: k)) x).head? = (caseRuns s x).head? := by
   by_cases hx : x = c
   · subst hx
-    have h1 : sealedRun (s.prune x (pre ++ [d])) x = sealedRun s x := by
-      simp [sealedRun, State.prune, hr, base_older pre post d hd]
+    have h1 : sealedRun (s.prune x (pre ++ d :: k)) x = sealedRun s x := by
+      simp [sealedRun, State.prune, hr, base_older pre post d hd, base_older pre k d hd]
     refine ⟨h1, ?_⟩
     simp only [caseRuns, h1]
     cases hs : sealedRun s x with
     | some q => simp
     | none =>
-      simp only [State.prune, if_true, hr, List.map_append, List.map_cons, List.map_nil]
-      exact ⟨(older_runs_irrelevant fix _ _ d.run hd).symm, (head_append_cons _ d.run _).symm⟩
+      simp only [State.prune, if_true, hr, List.map_append, List.map_cons]
+      rw [older_runs_irrelevant fix _ (k.map (·.run)) d.run hd,
+        older_runs_irrelevant fix _ (post.map (·.run)) d.run hd]
+      exact ⟨rfl, by cases pre <;> rfl⟩
   · simp [caseRuns, sealedRun, State.prune, hx]
 
 theorem newest_eq_head (w : World) (c : Nat) (f : Ownership.Run → Bool) :
@@ -442,9 +474,9 @@ theorem commitsChild_eq_head (w : World) (p c : Nat) :
 and are decided, what each owns and which effects are orphans not at all. With
 `Undo.maintenance_keeps_cases` for the undo order, which reads a stored table, maintenance
 changes no outcome. -/
-theorem maintenance_invisible (s : State) (c : Nat) (pre post : List Rec) (d : Rec)
+theorem prune_invisible (s : State) (c : Nat) (pre post k : List Rec) (d : Rec)
     (hr : s.runs c = pre ++ d :: post) (hd : fix.completed d.run = true) :
-    let s' := s.prune c (pre ++ [d])
+    let s' := s.prune c (pre ++ d :: k)
     (∀ x e, owned s' x e = owned s x e) ∧
     (∀ x, Cases s' x ↔ Cases s x) ∧
     (∀ x, Settled s' x ↔ Settled s x) ∧
@@ -452,15 +484,15 @@ theorem maintenance_invisible (s : State) (c : Nat) (pre post : List Rec) (d : R
     (∀ x, Stands s' x ↔ Stands s x) ∧
     (∀ x, Decided s' x ↔ Decided s x) := by
   intro s'
-  have hp := fun x => (prune_runs s c pre post d hr hd x).2
+  have hp := fun x => (prune_runs s c pre post k d hr hd x).2
   have hfin : ∀ x, (world s').finished x = (world s).finished x := by
     intro x
     simp only [world]
-    rw [(prune_runs s c pre post d hr hd x).1]
+    rw [(prune_runs s c pre post k d hr hd x).1]
   have hcan : ∀ x, (world s').cancelled x = (world s).cancelled x := by
     intro x
     simp only [world]
-    rw [(prune_runs s c pre post d hr hd x).1]
+    rw [(prune_runs s c pre post k d hr hd x).1]
     rfl
   have hown : ∀ (f : Ownership.Run → Bool) x, ownAny fix f ((world s').runs x) = ownAny fix f ((world s).runs x) := by
     intro f x
@@ -501,10 +533,327 @@ theorem maintenance_invisible (s : State) (c : Nat) (pre post : List Rec) (d : R
   · intro x
     simp only [Decided, Stands, hSettled, hN]
 
+/-! ## The outcome of a case -/
+
+/-- The output of the newest done run. -/
+def outcomeOf (rs : List Rec) : Option Nat := (rs.find? (·.run.isDone)).map (·.output)
+
+/-- `outcome(c)`: the result of a finished case, else the output of its newest done run, which
+may be older than its base. -/
+def outcome (s : State) (c : Nat) : Option Nat :=
+  match base (s.runs c) with
+  | some r => if r.ends && r.run.isDone then some r.output else outcomeOf (s.runs c)
+  | none => outcomeOf (s.runs c)
+
+/-- The runs older than the base that `stale` keeps: the newest done run, when no run from the
+latest to the base is done. -/
+def keepDone (pre : List Rec) (d : Rec) (post : List Rec) : List Rec :=
+  if (pre ++ [d]).any (·.run.isDone) then [] else (post.find? (·.run.isDone)).toList
+
+theorem find_append_none {α : Type} (p : α → Bool) (l m : List α) (h : l.find? p = none) :
+    (l ++ m).find? p = m.find? p := by
+  simp [List.find?_append, h]
+
+theorem find_append_some {α : Type} (p : α → Bool) (l m : List α) (y : α) (h : l.find? p = some y) :
+    (l ++ m).find? p = some y := by
+  simp [List.find?_append, h]
+
+theorem find_keepDone (pre post : List Rec) (d : Rec) :
+    (pre ++ d :: keepDone pre d post).find? (·.run.isDone) =
+      (pre ++ d :: post).find? (·.run.isDone) := by
+  have e1 : pre ++ d :: keepDone pre d post = (pre ++ [d]) ++ keepDone pre d post := by simp
+  have e2 : pre ++ d :: post = (pre ++ [d]) ++ post := by simp
+  rw [e1, e2]
+  cases ha : (pre ++ [d]).any (·.run.isDone)
+  · have hn : (pre ++ [d]).find? (·.run.isDone) = none := by
+      rw [List.find?_eq_none]
+      intro x hx
+      have := List.any_eq_false.mp ha x hx
+      simpa using this
+    rw [find_append_none _ _ _ hn, find_append_none _ _ _ hn]
+    simp only [keepDone, ha, Bool.false_eq_true, if_false]
+    cases hf : post.find? (·.run.isDone) with
+    | none => rfl
+    | some y =>
+      have hy : y.run.isDone = true := by simpa using List.find?_some hf
+      simp [hy]
+  · obtain ⟨x, hx, hxd⟩ := List.any_eq_true.mp ha
+    cases hf : (pre ++ [d]).find? (·.run.isDone) with
+    | none =>
+      rw [List.find?_eq_none] at hf
+      exact absurd hxd (hf x hx)
+    | some y => rw [find_append_some _ _ _ _ hf, find_append_some _ _ _ _ hf]
+
+/-- Deleting the stale runs changes which cases exist, which are settled, stand and are
+decided, what each owns, which effects are orphans, and the outcome of every case not at all.
+The stale runs are the runs older than the base, less the newest done run, which the outcome
+reads. With `Undo.maintenance_keeps_cases` for the undo order, which reads a stored table,
+maintenance changes no outcome. -/
+theorem maintenance_invisible (s : State) (c : Nat) (pre post : List Rec) (d : Rec)
+    (hr : s.runs c = pre ++ d :: post) (hd : fix.completed d.run = true) :
+    let s' := s.prune c (pre ++ d :: keepDone pre d post)
+    (∀ x e, owned s' x e = owned s x e) ∧
+    (∀ x, Cases s' x ↔ Cases s x) ∧
+    (∀ x, Settled s' x ↔ Settled s x) ∧
+    (∀ e, Orphaned s' e ↔ Orphaned s e) ∧
+    (∀ x, Stands s' x ↔ Stands s x) ∧
+    (∀ x, Decided s' x ↔ Decided s x) ∧
+    (∀ x, outcome s' x = outcome s x) := by
+  intro s'
+  refine ⟨?_, ?_⟩
+  · exact (prune_invisible s c pre post (keepDone pre d post) d hr hd).1
+  refine ⟨(prune_invisible s c pre post (keepDone pre d post) d hr hd).2.1,
+    (prune_invisible s c pre post (keepDone pre d post) d hr hd).2.2.1,
+    (prune_invisible s c pre post (keepDone pre d post) d hr hd).2.2.2.1,
+    (prune_invisible s c pre post (keepDone pre d post) d hr hd).2.2.2.2.1,
+    (prune_invisible s c pre post (keepDone pre d post) d hr hd).2.2.2.2.2, ?_⟩
+  intro x
+  by_cases hx : x = c
+  · subst hx
+    have hb : base (pre ++ d :: keepDone pre d post) = base (pre ++ d :: post) := by
+      rw [base_older pre _ d hd, base_older pre post d hd]
+    have ho : outcomeOf (pre ++ d :: keepDone pre d post) = outcomeOf (pre ++ d :: post) := by
+      simp only [outcomeOf, find_keepDone]
+    simp only [outcome, s', State.prune, if_true, hr, hb, ho]
+  · simp [outcome, s', State.prune, hx]
+
+/-! ## A run that waits only for time (DD38) -/
+
+/-- A key of a pending run's `suspended_on`: an `after:` key, read with its `fire_at`, or any
+other key. -/
+inductive WaitKey where
+  | timer (fireAt : Nat)
+  | other
+  deriving DecidableEq
+
+/-- What a pending run waits on: the keys of `suspended_on`, and its `read_at`. -/
+structure Suspension where
+  keys : List WaitKey
+  readAt : Nat
+
+/-- The key is a timer whose deadline is after `read_at`. -/
+def WaitKey.ahead (readAt : Nat) : WaitKey → Bool
+  | .timer d => decide (readAt < d)
+  | .other => false
+
+/-- A timed wait: a pending run whose `suspended_on` holds only timers, each read with a
+deadline after the run's `read_at`. A run's field `timedWait` is this test (`WaitsAs`). -/
+def isTimedWait (st : Ownership.Status) (sp : Suspension) : Bool :=
+  st == .pending && !sp.keys.isEmpty && sp.keys.all (·.ahead sp.readAt)
+
+/-- The field `timedWait` of a run is the rule applied to what the run waits on. -/
+def WaitsAs (r : Ownership.Run) (sp : Suspension) : Prop := r.timedWait = isTimedWait r.status sp
+
+/-- `acceptable(c, '')`: `c` stands, is not decided and not finished, and its latest run is
+done or a timed wait. -/
+def Acceptable (s : State) (c : Nat) : Prop :=
+  Stands s c ∧ ¬ Decided s c ∧ sealedRun s c = none ∧
+    newest (world s) c (fun n => n.isDone || n.timedWait) = true
+
+/-- The recheck of the Settler: the case is settled and not finished, and its latest run is done
+or a timed wait, has no acceptance, did not fail and is not rolled back. -/
+theorem acceptable_iff (s : State) (c : Nat) :
+    Acceptable s c ↔
+      Settled s c ∧ sealedRun s c = none ∧
+        newest (world s) c (fun n => (n.isDone || n.timedWait) && !n.accepted &&
+          n.status != .failed && !n.rolledBack) = true := by
+  unfold Acceptable Decided Stands newest
+  cases (world s).runs c with
+  | nil => simp
+  | cons n rest =>
+    simp only [fix, Ownership.Run.isDone]
+    rcases n with ⟨st, rb, acc, tw, ef, fx, ch⟩
+    cases st <;> cases rb <;> cases acc <;> cases tw <;> simp_all
+
+/-- A wait on anything but timers is no timed wait. -/
+theorem mixed_wait_not_timed (st : Ownership.Status) (sp : Suspension) (h : WaitKey.other ∈ sp.keys) :
+    isTimedWait st sp = false := by
+  unfold isTimedWait
+  have : sp.keys.all (·.ahead sp.readAt) = false :=
+    List.all_eq_false.mpr ⟨.other, h, by simp [WaitKey.ahead]⟩
+  simp [this]
+
+/-- A wait on a timer whose deadline is at or before `read_at` is no timed wait. -/
+theorem past_due_not_timed (st : Ownership.Status) (sp : Suspension) (d : Nat)
+    (h : WaitKey.timer d ∈ sp.keys) (hd : d ≤ sp.readAt) : isTimedWait st sp = false := by
+  unfold isTimedWait
+  have : sp.keys.all (·.ahead sp.readAt) = false :=
+    List.all_eq_false.mpr ⟨.timer d, h, by simp [WaitKey.ahead]; omega⟩
+  simp [this]
+
+/-- A latest run pending on a timer and on another key, an observation, an approval or a
+`race:` key, is not acceptable: it holds what earlier runs declared. -/
+theorem mixed_wait_not_acceptable (s : State) (c : Nat) (n : Ownership.Run)
+    (rest : List Ownership.Run) (sp : Suspension) (hr : caseRuns s c = n :: rest)
+    (hp : n.status = .pending) (hw : WaitsAs n sp) (hm : WaitKey.other ∈ sp.keys) :
+    ¬ Acceptable s c := by
+  intro ⟨_, _, _, h⟩
+  simp only [newest, world, hr, Ownership.Run.isDone, hp] at h
+  rw [hw, mixed_wait_not_timed _ sp hm] at h
+  simp at h
+
+/-- `current` of an `after:` key, as both engines serve it: present once the clock reached
+the deadline of the latest run's read of it. -/
+def timerPresent (fireAt now : Nat) : Bool := decide (fireAt ≤ now)
+
+/-- A read of a timer: whether it was present, and the deadline it carries. -/
+structure TimerRead where
+  present : Bool
+  fireAt : Nat
+
+/-- The read differs from `current` at `now`, once its run is the latest run. -/
+def timerChanged (rd : TimerRead) (now : Nat) : Bool := rd.present != timerPresent rd.fireAt now
+
+/-- A latest run that read its timer absent with a deadline at or before its `read_at` is
+rolled back at every instant from its read on: its record makes the key present. It is never
+accepted, and its re-run reads the timer present. -/
+theorem past_due_wait_rolled_back (rd : TimerRead) (readAt now : Nat) (ha : rd.present = false)
+    (hd : rd.fireAt ≤ readAt) (hn : readAt ≤ now) : timerChanged rd now = true := by
+  simp [timerChanged, timerPresent, ha]
+  omega
+
+/-- What a body declares: effects and children. -/
+structure Decls where
+  effects : List Nat := []
+  children : List Nat := []
+  deriving DecidableEq
+
+def Decls.append (a b : Decls) : Decls := ⟨a.effects ++ b.effects, a.children ++ b.children⟩
+
+/-- A body around one timer, as functions of the snapshot: what it declares before the timer
+and after it, and whether the timer is present. -/
+structure TimerBody (Snap : Type) where
+  pre : Snap → Decls
+  post : Snap → Decls
+  fired : Snap → Bool
+
+/-- The body that awaits the timer: on an absent timer the round ends pending. -/
+def awaited {Snap : Type} (b : TimerBody Snap) (σ : Snap) : Status × Decls :=
+  if b.fired σ then (.done, (b.pre σ).append (b.post σ)) else (.pending, b.pre σ)
+
+/-- The body that reads the timer with `fired` and returns when it has not fired. -/
+def firedForm {Snap : Type} (b : TimerBody Snap) (σ : Snap) : Status × Decls :=
+  if b.fired σ then (.done, (b.pre σ).append (b.post σ)) else (.done, b.pre σ)
+
+/-- On every snapshot in which the timer is absent, the awaited body and the body that reads
+`fired` and returns declare the same effects and children. They differ in the status alone,
+and a timed wait is accepted as the done run is. -/
+theorem wait_declares_as_fired {Snap : Type} (b : TimerBody Snap) (σ : Snap)
+    (h : b.fired σ = false) : (awaited b σ).2 = (firedForm b σ).2 := by
+  simp [awaited, firedForm, h]
+
+/-- A case decided on its latest run, a timed wait included, owns exactly what that run
+declares and reaches. -/
+theorem wait_base_owns_run (s : State) (c : Nat) (n : Ownership.Run) (rest : List Ownership.Run)
+    (h : Decided s c) (hr : caseRuns s c = n :: rest) (e : Nat) : owned s c e = n.names e := by
+  have hc : fix.completed n = true := by
+    have := h.2
+    simpa [newest, world, hr] using this
+  simp [owned, ownRel, owns, ownAny, world, hr, Ownership.owning, hc]
+
+/-- The Settler accepts the latest run of case `c`. -/
+def State.accept (s : State) (c : Nat) : State :=
+  { s with runs := fun x =>
+      if x = c then
+        match s.runs x with
+        | [] => []
+        | r :: rest => { r with run := { r.run with accepted := true } } :: rest
+      else s.runs x }
+
+/-- Accepting a timed wait changes no outcome: the outcome is the output of the newest done
+run, and a waiting body returned nothing. -/
+theorem outcome_survives_wait (s : State) (c : Nat) (n : Rec) (rest : List Rec)
+    (hr : s.runs c = n :: rest) (hs : sealedRun s c = none) (hw : n.run.timedWait = true)
+    (hd : n.run.isDone = false) (x : Nat) : outcome (s.accept c) x = outcome s x := by
+  by_cases hx : x = c
+  · subst hx
+    have hacc : (s.accept x).runs x = { n with run := { n.run with accepted := true } } :: rest := by
+      simp [State.accept, hr]
+    have hb' : base ((s.accept x).runs x) = some { n with run := { n.run with accepted := true } } := by
+      rw [hacc]
+      simp [base, fix, hw]
+    have hof : outcomeOf ((s.accept x).runs x) = outcomeOf (s.runs x) := by
+      rw [hacc, hr]
+      have hd' : ({ n.run with accepted := true } : Ownership.Run).isDone = false := hd
+      simp only [outcomeOf, List.find?, hd', hd]
+    have hold : outcome s x = outcomeOf (s.runs x) := by
+      unfold outcome
+      unfold sealedRun at hs
+      cases hb : base (s.runs x) with
+      | none => rfl
+      | some r =>
+        rw [hb] at hs
+        simp only at hs ⊢
+        split at hs
+        · cases hs
+        · rename_i h
+          simp [h]
+    rw [hold, ← hof]
+    have hd' : ({ n.run with accepted := true } : Ownership.Run).isDone = false := hd
+    simp only [outcome, hb', hd', Bool.and_false, Bool.false_eq_true, if_false]
+  · simp [outcome, State.accept, hx]
+
+/-! ## A read that is no premise (DD39) -/
+
+/-- One read of a run: the key, the value seen, and whether it is a premise. A peek is a read
+that is no premise. -/
+structure ReadRow where
+  key : Nat
+  seen : Nat
+  premise : Bool
+
+/-- `rollback`: some premise of the run differs from `current`. A peek is never compared. -/
+def rolledBackOf (reads : List ReadRow) (cur : Nat → Nat) : Bool :=
+  reads.any fun r => r.premise && r.seen != cur r.key
+
+/-- The latest run of each case is validated against `current`: its flag `rolledBack` is
+computed from its reads. -/
+def State.validate (s : State) (rd : Nat → List ReadRow) (cur : Nat → Nat) : State :=
+  { s with runs := fun c =>
+      match s.runs c with
+      | [] => []
+      | r :: rest => { r with run := { r.run with rolledBack := rolledBackOf (rd c) cur } } :: rest }
+
+/-- `due(c)`: the case exists, is unfinished, and has no run or a rolled back latest run. -/
+def Due (s : State) (c : Nat) : Prop :=
+  Cases s c ∧ sealedRun s c = none ∧ (caseRuns s c = [] ∨ newest (world s) c (·.rolledBack) = true)
+
+theorem rolledBackOf_peek (reads : List ReadRow) (cur : Nat → Nat) (k v : Nat)
+    (hk : ∀ r ∈ reads, r.key = k → r.premise = false) :
+    rolledBackOf reads (fun x => if x = k then v else cur x) = rolledBackOf reads cur := by
+  unfold rolledBackOf
+  induction reads with
+  | nil => rfl
+  | cons r t ih =>
+    have ht := ih (fun x hx => hk x (by simp [hx]))
+    simp only [List.any_cons, ht]
+    by_cases hr : r.key = k
+    · have hp := hk r (by simp) hr
+      simp [hp]
+    · simp [hr]
+
+/-- Changing the current value of a key that the latest run of every case only peeked changes
+none of `rolled_back`, `stands`, `decided`, `valid`, `acceptable` and `due`. -/
+theorem peek_not_live (s : State) (rd : Nat → List ReadRow) (cur : Nat → Nat) (k v : Nat)
+    (hk : ∀ c, ∀ r ∈ rd c, r.key = k → r.premise = false) :
+    let s₁ := s.validate rd cur
+    let s₂ := s.validate rd (fun x => if x = k then v else cur x)
+    (∀ c f, newest (world s₂) c f = newest (world s₁) c f) ∧
+    (∀ c, Stands s₂ c ↔ Stands s₁ c) ∧ (∀ c, Decided s₂ c ↔ Decided s₁ c) ∧
+    (∀ e, Wanted s₂ e ↔ Wanted s₁ e) ∧ (∀ c, Acceptable s₂ c ↔ Acceptable s₁ c) ∧
+    (∀ c, Due s₂ c ↔ Due s₁ c) := by
+  intro s₁ s₂
+  have h : s₂ = s₁ := by
+    simp only [s₁, s₂, State.validate, rolledBackOf_peek _ cur k v (hk _)]
+  rw [h]
+  exact ⟨fun _ _ => rfl, fun _ => Iff.rfl, fun _ => Iff.rfl, fun _ => Iff.rfl, fun _ => Iff.rfl,
+    fun _ => Iff.rfl⟩
+
 /-- Deleting the runs recorded after the case seal changes nothing the engine reads. With
 `maintenance_invisible`: the stale runs are the recorded runs that are not owning runs. -/
 theorem late_maintenance_invisible (s : State) (c : Nat) (pre post : List Rec) (d : Rec)
     (hr : s.runs c = pre ++ d :: post) (hd : fix.completed d.run = true) (he : d.ends = true)
+    (hdn : d.run.isDone = true)
     (hp : ∀ x ∈ pre, fix.completed x.run = false) : world (s.prune c (d :: post)) = world s := by
   have hb : base (d :: post) = some d := base_newer [] post d hd (by simp)
   have h1 : sealedRun (s.prune c (d :: post)) = sealedRun s := by
@@ -518,7 +867,7 @@ theorem late_maintenance_invisible (s : State) (c : Nat) (pre post : List Rec) (
     by_cases hx : x = c
     · subst hx
       have : sealedRun s x = some d.run := by
-        simp [sealedRun, hr, base_newer pre post d hd hp, he]
+        simp [sealedRun, hr, base_newer pre post d hd hp, he, hdn]
       simp [this]
     · cases hs : sealedRun s x <;> simp [State.prune, hx]
   simp only [world, h1, h2]
@@ -1213,6 +1562,64 @@ A declaration of the first effect of `chain` declares the issue at that index. -
 def issue (rel : Nat → Bool) : List Nat → Nat
   | [] => 0
   | e :: rest => if rel e then issue rel rest + 1 else 0
+
+/-! ## Commit obligations (DD37) -/
+
+/-- `g`, another effect recorded for the obligation of the commit `e`, holds the obligation
+against it: it is `attempting` or `confirmed`, or `unknown` unless `e` is the reissue of `g` an
+operator chose (`decided g`). A `failed` effect did not write and holds nothing. -/
+def oblHolds (st : Nat → Outbox) (reissueOf : Nat → Option Nat) (decided : Nat → Bool) (g e : Nat) :
+    Bool :=
+  g != e && (st g == .attempting || st g == .confirmed ||
+    (st g == .unknown && !(reissueOf e == some g && decided g)))
+
+/-- The gate condition of an obligation: a commit `e` the gate otherwise admits (`adm`) is
+admitted only while no effect `recorded` for its obligation holds the obligation against it. -/
+def commitAdmissible (adm : Bool) (st : Nat → Outbox) (reissueOf : Nat → Option Nat)
+    (decided : Nat → Bool) (recorded : List Nat) (e : Nat) : Bool :=
+  adm && recorded.all fun g => !oblHolds st reissueOf decided g e
+
+/-- An effect admissible in commit mode has no other effect of its obligation that is
+`attempting` or `confirmed`, and none that is `unknown` unless the effect is its operator-chosen
+reissue. -/
+theorem commit_admissible_obligation_free (adm : Bool) (st : Nat → Outbox)
+    (reissueOf : Nat → Option Nat) (decided : Nat → Bool) (recorded : List Nat) (e : Nat)
+    (h : commitAdmissible adm st reissueOf decided recorded e = true) (g : Nat) (hg : g ∈ recorded)
+    (hne : g ≠ e) :
+    st g ≠ .attempting ∧ st g ≠ .confirmed ∧
+      (st g = .unknown → reissueOf e = some g ∧ decided g = true) := by
+  simp only [commitAdmissible, Bool.and_eq_true, List.all_eq_true] at h
+  have hx := h.2 g hg
+  have hne' : (g != e) = true := by simp [hne]
+  refine ⟨fun ha => ?_, fun hc => ?_, fun hu => ?_⟩
+  · simp [oblHolds, hne', ha] at hx
+  · simp [oblHolds, hne', hc] at hx
+  · simp [oblHolds, hne', hu] at hx
+    exact ⟨hx.1, hx.2⟩
+
+/-- A `failed` effect of the obligation never holds it: the reissue of a failed commit is not
+held by it. -/
+theorem failed_holds_no_obligation (st : Nat → Outbox) (reissueOf : Nat → Option Nat)
+    (decided : Nat → Bool) (g e : Nat) (hs : st g = .failed) :
+    oblHolds st reissueOf decided g e = false := by
+  simp [oblHolds, hs]
+
+/-- What a `ctx.commit` declares: the effect the key `obligation:` records for its issue, else
+the effect it converts, else the obligation's own effect for the issue (`own issue`). The
+inputs are the key, the issue and what the case maintains, and nothing of the case or stay. -/
+def resolveCommit (entries : List (Nat × Nat)) (convert : Option Nat) (own : Nat → Nat)
+    (issue : Nat) : Nat :=
+  match entries.find? (·.1 == issue) with
+  | some (_, eff) => eff
+  | none => convert.getD (own issue)
+
+/-- A commit of an obligation that has an entry for its issue declares that entry, in every stay
+and every case of its scope, whatever the case maintains: a returning row, or another case of a
+`"key"` obligation, declares the effect already recorded and sends nothing more. -/
+theorem commit_resolves_across_stays (entries : List (Nat × Nat)) (c₁ c₂ : Option Nat)
+    (own : Nat → Nat) (issue eff : Nat) (h : entries.find? (·.1 == issue) = some (issue, eff)) :
+    resolveCommit entries c₁ own issue = eff ∧ resolveCommit entries c₂ own issue = eff := by
+  simp [resolveCommit, h]
 
 /-- The issue a declaration without `reissue=` gets: a maintained one reads the key `issue:`, and
 a commit reads none of the engine's undos. -/

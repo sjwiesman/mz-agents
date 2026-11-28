@@ -22,7 +22,7 @@ In the tables, **CE** is a counterexample against the SQL as written (or against
 |---|---|---|---|
 | `sql` | `status = 'done'` | `status = 'failed'` | `views/02_cases.sql:61-65`, `:72-80` as written |
 | `viewsOnly` | done and not in `rollback` | failed or in `rollback` | a candidate that adds no table |
-| `fix` | done and has an `accepted_runs` row | failed or in `rollback` | the proposal below |
+| `fix` | has an `accepted_runs` row, and is done or a timed wait (a run pending on timers alone, `formal/MODEL.md` DD38) | failed or in `rollback` | the proposal below |
 
 Abstractions, stated in the file header: `Run.fixed` flattens `reached` into the effects of the sealed scopes a run reaches. The gate is its ownership conjuncts only (`valid_intents`, `held_effects`). `found` is the union of the rounds of its recursion, and the loop from `orphaned` back into `sourced` is left to `Recursion.lean`.
 
@@ -60,7 +60,7 @@ Abstractions, stated in the file header: `Run.fixed` flattens `reached` into the
 | `stale_runs_must_follow_rule` | CE, against `fix` with `stale_runs` unchanged | `stale_runs` deletes the run before a done run that is not accepted, and that withdraws its effect. | `06_operations.sql:101-104` |
 | `fix_invalid_done_run_holds`, `fix_invalid_parent_run_keeps_child`, `fix_fixed_effect_waits` | P, on the CE databases | Under `fix` the effect stays owned, the child stays alive, the gate stays closed. | |
 | `fix_unaccepted_holds` | P | Under `fix` a run with no `accepted_runs` row withdraws nothing. | |
-| `fix_orphan_only_if_decided` | P | Under `fix`, if an effect is an orphan and a retained run of a found case names it, a newer run of that case that is done and accepted omits it, and so does every run after. | |
+| `fix_orphan_only_if_decided` | P | Under `fix`, if an effect is an orphan and a retained run of a found case names it, a newer run of that case that is accepted, and done or a timed wait, omits it, and so does every run after. | |
 | `fix_gate_needs_valid_owner` | P | Under `fix`, an effect that passes the gate has a settled owner whose newest run names it, did not fail and is not rolled back. | |
 
 ### Finding 2: K4, no undo for an unsettled cell
