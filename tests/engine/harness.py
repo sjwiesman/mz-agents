@@ -174,7 +174,16 @@ class Engine:
                     val["spend"] = default_spend(e["action"], e["args"])
                 val |= {
                     k: e[k]
-                    for k in ("mode", "commit_at_ms", "commit_after_ms", "compensates", "issue", "reissue_of")
+                    for k in (
+                        "mode",
+                        "commit_at_ms",
+                        "commit_after_ms",
+                        "compensates",
+                        "issue",
+                        "reissue_of",
+                        "obligation",
+                        "asked",
+                    )
                     if k in e
                 }
                 rows.append(

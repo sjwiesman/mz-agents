@@ -129,7 +129,7 @@ FROM budget_usage ORDER BY over DESC, action, budget, part;
 
 **`updates`**: maintained effects being updated in place. `effect_id` is the effect with the new args, `replaces` the one it replaces, and `update` the action that changes it. Once the update confirms, the replaced effect is compensated.
 
-**`notices`**: commits a live run declares again with other args than the ones sent, with `workflow`, `case_id`, `action`, `key`, `effect_id`, `sent` and `declared`. Nothing is sent for them: a commit is once per case and business key. A notice usually means a cases view whose rows never leave, where the author meant a new case for each episode. The test harness fails on any notice.
+**`notices`**: commits a live run declares again with other args than the ones sent, with `workflow`, `case_id`, `action`, `key`, `effect_id`, `sent` and `declared`. Nothing is sent for them: a commit is once for its obligation. A notice usually means an episode the author meant to commit again, which `once_per="case"` with a cases view whose rows leave gives, or a business key that does not name what is new. The test harness fails on any notice.
 
 ```sql
 SELECT workflow, case_id, action, key, sent, declared FROM notices;

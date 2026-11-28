@@ -5,8 +5,8 @@
     "protocol": 1,
     "workflow": "order_exception",
     "action": "email.send",
-    "effect_id": "311d6367bee7773ed2428fab78145e4a",
-    "idempotency_key": "311d6367bee7773ed2428fab78145e4a",
+    "effect_id": "044cb826d733b6ec44a5c6e69d22f0ee",
+    "idempotency_key": "044cb826d733b6ec44a5c6e69d22f0ee",
     "args": {
       "case_id": "case-3",
       "purpose": "resolution",

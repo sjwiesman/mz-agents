@@ -11,7 +11,7 @@
 ; (protocol §6.1), so a component never contains a bare "/" and is never empty.
 
 key              = row-key / input-key / result-key / child-result-key
-                 / after-key / race-key / outcome-key / decision-key / released-key
+                 / after-key / race-key / outcome-key / decision-key / released-key / obligation-key
                  / events-key / events-since-key / version-key / undoable-key
                  / standing-key
                  / sealed-key / checkpoint-key
@@ -36,6 +36,7 @@ race-key         = %s"race:" workflow "/" case-id "/" name
 ; An effect's final state.
 outcome-key      = %s"outcome:" fingerprint
 decision-key     = %s"decision:" fingerprint
+obligation-key   = %s"obligation:" fingerprint
 
 ; Present while the engine released an effect's issue: undone by an undo case,
 ; replaced by an update, or reissued by an operator's decision.

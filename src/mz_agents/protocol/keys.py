@@ -1,8 +1,8 @@
 """The key grammar: building, escaping and parsing the keys a body can read.
 
 A key is `prefix:` followed by `/`-separated, escaped components. docs/keys.abnf is the normative grammar.
-Components are never empty, and the `result:`, `outcome:`, `decision:` and `released:` components are 32 lowercase hex
-digits.
+Components are never empty, and the `result:`, `outcome:`, `decision:`, `released:` and `obligation:` components
+are 32 lowercase hex digits.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ PREFIXES = (
     "outcome:",
     "decision:",
     "released:",
+    "obligation:",
     "events:",
     "events_since:",
     "version:",
@@ -42,6 +43,7 @@ _ARITY = {
     "outcome:": 1,
     "decision:": 1,
     "released:": 1,
+    "obligation:": 1,
     "events:": 3,
     "events_since:": 4,
     "version:": 2,
@@ -77,6 +79,7 @@ def unescape(component: str) -> str:
 _COMPONENT = re.compile(r"(?:[^%/|]|%25|%2F|%7C)+", re.DOTALL)
 _FINGERPRINT = re.compile(r"[0-9a-f]{32}")
 _FINGERPRINT_PREFIXES = ("result:", "outcome:", "decision:", "released:")
+_FINGERPRINT_PREFIXES = ("result:", "outcome:", "decision:", "obligation:")
 
 
 def row_id_text(value: Any) -> str:
@@ -144,6 +147,12 @@ def released_key(effect_id: str) -> str:
     engine (an undo case or an update) or is `unknown` with an operator's decision `reissue`: a declaration
     of it then names its next issue. Absent otherwise."""
     return _build("released:", effect_id)
+
+
+def obligation_key(obligation: str) -> str:
+    """The effects `commitments` records for a commit obligation: a list of `{"issue", "effect_id",
+    "args"}`, oldest issue first, `args` being what each was sent with. Absent while none is recorded."""
+    return _build("obligation:", obligation)
 
 
 def events_key(workflow: str, case_id: str, name: str) -> str:

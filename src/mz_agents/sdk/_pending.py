@@ -188,7 +188,7 @@ class PendingApproval(Pending[Decision]):
         nobody.
 
             request = ctx.approval("send", show=mail, queue="ap")
-            if request.answered or ctx.outcome(email, mail, once_per="case") is None:
+            if request.answered or ctx.outcome(email, mail, once_per="row") is None:
                 decision = await request
 
         It is a read: the body runs again when an answer arrives."""

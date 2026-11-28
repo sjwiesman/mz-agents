@@ -316,6 +316,16 @@ UNION ALL SELECT 'sealed:' || ESC(s.workflow) || '/' || ESC(s.case_id) || '/' ||
           FROM seal_state s
           LEFT JOIN voided v ON v.workflow = s.workflow AND v.case_id = s.case_id AND v.scope = s.scope
           WHERE s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%'
+-- The effects `commitments` records for each commit obligation, oldest issue
+-- first, each with the args it was sent with and its own issue.
+UNION ALL SELECT 'obligation:' || ESC(c.obligation),
+                 jsonb_agg(jsonb_build_object('issue', c.issue, 'effect_id', c.effect_id, 'args', s.args,
+                                              'effect_issue', c.effect_issue) ORDER BY c.issue, c.effect_id),
+                 min(c.at)
+          FROM (SELECT DISTINCT ON (effect_id) * FROM commitments WHERE obligation IS NOT NULL
+                ORDER BY effect_id, at) c
+          JOIN effect_state s ON s.effect_id = c.effect_id
+          GROUP BY c.obligation
 -- An operator's decision on an `unknown` effect (`Client.decide`): the first
 -- one recorded, as only the first is ever written.
 UNION ALL SELECT 'decision:' || ESC(d.effect_id),
@@ -453,7 +463,8 @@ CREATE DEFAULT INDEX ON unsettled;
 
 -- Effects to record in `commitments`, which the runtime writes for each row.
 -- A conversion: an effect past the gate that the latest run of a settled case
--- declares with `ctx.commit`, as `valid_intents` has it. A commit time: a
+-- declares with `ctx.commit`, as `valid_intents` has it, with the obligation
+-- and issue of that commit. A commit time: a
 -- maintained effect, `attempting` or `confirmed`, that an owning done or
 -- pending run of a live case declares with a `commit_at_ms` that passed, or a
 -- `commit_after_ms` that passed since it confirmed. Neither is due once an
@@ -471,18 +482,18 @@ WITH owned_times AS (
     JOIN runs r ON r.run_id = i.run_id AND r.status IN ('done', 'pending')
     WHERE s.state IN ('attempting', 'confirmed') AND s.compensates IS NULL
 )
-SELECT DISTINCT d.effect_id, d.action, d.key
-FROM (SELECT s.effect_id, s.action, s.key
+SELECT DISTINCT ON (d.effect_id) d.effect_id, d.action, d.key, d.obligation, d.issue
+FROM (SELECT s.effect_id, s.action, s.key, i.val ->> 'obligation' AS obligation, (i.val ->> 'issue')::int AS issue
       FROM effect_state s
       JOIN valid_intents i ON i.kind = 'effect' AND i.ref = s.effect_id AND i.val ->> 'mode' = 'commit'
       WHERE s.state IN ('attempting', 'confirmed', 'failed', 'unknown') AND s.compensates IS NULL
         AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = i.workflow AND u.case_id = i.case_id)
       UNION ALL
-      SELECT effect_id, action, key
+      SELECT effect_id, action, key, NULL::text, NULL::int
       FROM owned_times
       WHERE commit_at_ms IS NOT NULL AND mz_now() >= commit_at_ms::mz_timestamp
       UNION ALL
-      SELECT effect_id, action, key
+      SELECT effect_id, action, key, NULL::text, NULL::int
       FROM owned_times
       WHERE state = 'confirmed' AND commit_after_ms IS NOT NULL
         AND mz_now() >= at::timestamptz + commit_after_ms::bigint * INTERVAL '1 millisecond') d
@@ -491,6 +502,7 @@ WHERE NOT EXISTS (SELECT FROM commitments c WHERE c.effect_id = d.effect_id)
   AND NOT EXISTS (SELECT FROM update_admitted x WHERE x.replaces = d.effect_id)
   AND NOT EXISTS (SELECT FROM updates x
                   JOIN effect_state a ON a.effect_id = x.effect_id AND a.state = 'admitted'
-                  WHERE x.replaces = d.effect_id);
+                  WHERE x.replaces = d.effect_id)
+ORDER BY d.effect_id, d.obligation NULLS LAST, d.issue;
 
 CREATE INDEX commit_due_effect_id ON commit_due (effect_id);

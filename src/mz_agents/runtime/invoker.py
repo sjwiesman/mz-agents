@@ -389,6 +389,8 @@ class Invoker:
                     "mode": e.mode,
                     "commit_after_ms": e.commit_after_ms,
                     "commit_at_ms": e.commit_at_ms,
+                    "obligation": e.obligation,
+                    **({} if e.asked is None else {"asked": e.asked}),
                 }
             )
             rows.append(("effect", f"effect:{e.effect_id}", val, e.effect_id, None, ready_at, e.scope))

@@ -52,7 +52,7 @@ async def order_stock(ctx: Ctx, row: Stock) -> str:
     return "ordered"
 ```
 
-A commit is sent once per case for each (action, business key). Each dip below the reorder point is a new case, so each dip orders once. A row that leaves before the commit is sent withdraws it, so a wobble inside the action's settle window orders nothing.
+A commit is sent once for its obligation: each (action, business key) in the scope `once_per` names. The default, `"row"`, sends it once for the row across its stays, so a row that comes back after its grace sends nothing again. Each dip below the reorder point is an episode, so the reorder commits `once_per="case"` and each dip orders once. A row that leaves before the commit is sent withdraws it, so a wobble inside the action's settle window orders nothing.
 
 ## Reversible for a while, then not
 

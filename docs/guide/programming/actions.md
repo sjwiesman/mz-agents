@@ -5,7 +5,7 @@ This page shows how to declare an action, the external write a workflow requests
 An **action** is the declaration of a kind of write. An **effect** is one declared write of that action with specific arguments. A body declares an effect with `ctx.maintain` or `ctx.commit`. Nothing runs at that point. The effect waits at the **gate**, which sends it once the effect has been declared long enough and nothing blocks it, and admits it at most once under its business key.
 
 - A **maintained** effect holds while the case declares it. If a later accepted run omits it, it is **withdrawn** before it is sent, or **undone** after.
-- A **committed** effect is sent once per case. Before it is sent, a run that omits it withdraws it. Once sent, it is a fact.
+- A **committed** effect is sent once for its obligation: by default, once for the row across its stays (`once_per=`). Before it is sent, a run that omits it withdraws it. Once sent, it is a fact.
 
 [Choosing maintain or commit](maintain-or-commit.md) shows which to use. See [Effects](../concepts/effects.md).
 
@@ -65,7 +65,7 @@ Pass every action to `Endpoint(actions=[...])`, including the undo and update ac
 
 A maintained effect's ID is a hash of its action, business key, arguments and issue number. It is not scoped to a case. Two tickets about one order that both maintain a $40 refund declare the same effect, and it is admitted once.
 
-A committed effect's ID is a hash of its action, business key, workflow and case. It does not depend on the arguments, so a case commits each business key once. Two live cases that commit the same key declare two effects of that key.
+A committed effect's ID is a hash of its obligation, the action and business key in the scope `once_per` names, and its issue. It does not depend on the arguments, so each business key is committed once in that scope: by default once for the row across its stays.
 
 Two distinct effects with the same business key are two **versions** of that key. If cases want both before either is sent, they are in **conflict**. `on_conflict=` decides:
 

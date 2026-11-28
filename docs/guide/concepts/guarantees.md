@@ -30,7 +30,7 @@ The guarantees hold when these are true. Some are yours to keep.
 - **A committed effect, once sent, is never undone by the engine.** No run, departure or stop takes it back. Only an operator can.
 - **A maintained effect is undone when its reason goes away:** an accepted run stops declaring it, or its case ends because its row left or it was stopped. It is done again when a run declares it again, unless the case undid it itself with `ctx.undo()`.
 - **Ending commits.** Every effect the run that returned `ctx.end` maintains is committed, sent or not.
-- **A commit is once per case and business key.** Declared again with other args after it was sent, it sends nothing and is listed in `notices`.
+- **A commit is once for its obligation**: (action, business key) in the scope `once_per` names, the row by default. Declared again with other args after it was sent, it sends nothing and is listed in `notices`. A returning row finds its commit made.
 
 ## Ownership and hold
 

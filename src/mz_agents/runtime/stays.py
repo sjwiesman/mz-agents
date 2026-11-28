@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 
 from mz_agents.runtime.db import Pool, logical_now
-from mz_agents.runtime.effects import KeyLocks
+from mz_agents.runtime.effects import COMMITMENT_SQL, KeyLocks, commitment
 
 log = logging.getLogger("mz_agents.runtime")
 
@@ -39,22 +39,21 @@ class StayWriter:
 
 
 class CommitWriter:
-    """Writes one `commit_due` row `(effect_id, action, key)` into `commitments`. Under the lock of the
-    effect's key it reads `commit_due` again and writes only if the row is still there, so a commitment and
-    the first `attempting` row of an undo or update of the effect never both stand."""
+    """Writes one `commit_due` row `(effect_id, action, key, obligation, issue)` into `commitments`.
+    Under the lock of the effect's key it reads `commit_due` again and writes only if the row is still
+    there, so a commitment and the first `attempting` row of an undo or update of the effect never both
+    stand."""
 
     def __init__(self, pool: Pool, keys: KeyLocks) -> None:
         self.pool = pool
         self.keys = keys
 
     async def handle(self, row: tuple) -> None:
-        effect_id, action, key = row
+        effect_id, action, key, obligation, issue = row
         async with self.keys.hold((action, key)), self.pool.connection() as conn:
             cur = await conn.execute("SELECT 1 FROM commit_due WHERE effect_id = %s", [effect_id])
             if await cur.fetchone() is None:
                 return
             at = await logical_now(conn)
-            await conn.execute(
-                "INSERT INTO commitments (effect_id, at) VALUES (%s, %s::text::mz_timestamp)", [effect_id, str(at)]
-            )
+            await conn.execute(COMMITMENT_SQL, [*commitment(effect_id, obligation, issue), str(at)])
         log.debug("effect %s committed", effect_id)

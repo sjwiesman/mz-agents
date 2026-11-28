@@ -40,8 +40,9 @@
         }
       },
       "absent": [
-        "released:805bd1256eb75a310bd5cb4382811152",
-        "outcome:805bd1256eb75a310bd5cb4382811152"
+        "obligation:184ac1efda2945825932e1f5f3750dc8",
+        "released:6f9798d8a90053873f43014581cb7f4b",
+        "outcome:6f9798d8a90053873f43014581cb7f4b"
       ]
     }
   },
@@ -83,22 +84,26 @@
         "key": "result:ed8cfaa022fd4a4b65cc04c1cc81092b"
       },
       {
-        "key": "released:805bd1256eb75a310bd5cb4382811152"
+        "key": "obligation:184ac1efda2945825932e1f5f3750dc8"
       },
       {
-        "key": "outcome:805bd1256eb75a310bd5cb4382811152"
+        "key": "released:6f9798d8a90053873f43014581cb7f4b"
+      },
+      {
+        "key": "outcome:6f9798d8a90053873f43014581cb7f4b"
       }
     ],
     "effects": [
       {
-        "effect_id": "805bd1256eb75a310bd5cb4382811152",
+        "effect_id": "6f9798d8a90053873f43014581cb7f4b",
         "action": "payments.refund",
         "key": "[\"o-4\"]",
         "args": {
           "order_id": "o-4",
           "amount_cents": 4000
         },
-        "mode": "commit"
+        "mode": "commit",
+        "obligation": "184ac1efda2945825932e1f5f3750dc8"
       }
     ],
     "logs": [
@@ -110,7 +115,7 @@
       }
     ],
     "suspended_on": [
-      "outcome:805bd1256eb75a310bd5cb4382811152"
+      "outcome:6f9798d8a90053873f43014581cb7f4b"
     ]
   }
 }

@@ -3,10 +3,19 @@ mutations found (formal/MODEL.md, "Where the engine differs from this model").""
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any
 
+from mz_agents.client import Client
+from mz_agents.protocol.identity import commit_effect_id, obligation_id
+from mz_agents.protocol.keys import obligation_key
+from mz_agents.runtime.db import Database, Pool
+from mz_agents.runtime.effects import KeyLocks
+from mz_agents.runtime.stays import CommitWriter
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
+    WF,
     Engine,
     admissible,
     admit,
@@ -17,6 +26,7 @@ from tests.engine.harness import (
     refund,
     refunded_key,
     set_payment,
+    stay,
     ticket,
 )
 
@@ -46,6 +56,19 @@ def committed(e: Engine, eid: str) -> bool:
 
 def due(e: Engine, eid: str) -> bool:
     return bool(e.query("SELECT 1 FROM commit_due WHERE effect_id = %s", [eid]))
+
+
+def write_commitment(e: Engine, row: tuple) -> None:
+    """Runs the runtime's CommitWriter on one `commit_due` row."""
+
+    async def run() -> None:
+        pool = Pool(Database(e.url, e.schema), size=1)
+        try:
+            await CommitWriter(pool, KeyLocks()).handle(row)
+        finally:
+            await pool.close()
+
+    asyncio.run(run())
 
 
 def holders(e: Engine, eff: dict) -> set[str]:
@@ -146,3 +169,151 @@ def test_a_failed_commit_is_reissued_once_the_target_accepts(engine: Engine, ns:
     assert admit(engine, eligible_row(engine, again["effect_id"]))
     assert committed(engine, again["effect_id"])
     assert again["effect_id"] in holders(engine, first)
+
+
+def commit_of(order: str, obligation: str, issue: int = 0, amount: int = 4000, **extra: Any) -> dict:
+    """The commit of a refund of `order` under `obligation`: the obligation's own effect for `issue`."""
+    return {
+        **refund(order, commit_effect_id(obligation, issue), amount=amount),
+        "mode": "commit",
+        "obligation": obligation,
+        "issue": issue,
+        **extra,
+    }
+
+
+def row_obligation(order: str, case: str) -> str:
+    return obligation_id("payments.refund", json.dumps([order]), {"workflow": WF, "row": case})
+
+
+def recorded(e: Engine, obligation: str) -> list[tuple[int, str]]:
+    """The `obligation:` value: (issue, effect) of each effect recorded for the obligation."""
+    rows = e.query("SELECT val FROM current WHERE key = %s", [obligation_key(obligation)])
+    return [(x["issue"], x["effect_id"]) for x in rows[0][0]] if rows else []
+
+
+def leave_and_return(e: Engine, case: str, order: str) -> str:
+    """The row of `case` leaves, its grace passes, and it comes back: the case ID of the new stay."""
+    e.execute("DELETE FROM support.open_tickets WHERE case_id = %s", [case])
+    stay(e, case, 0, "leave")
+    stay(e, case, 0, "depart")
+    e.execute("INSERT INTO support.open_tickets VALUES (%s, %s, 'cust-9', 'email', 'back')", [case, order])
+    stay(e, case, 1, "arrive")
+    return f"{case}~1"
+
+
+def why(e: Engine, eid: str) -> set[str]:
+    return {r[0] for r in e.query("SELECT why FROM blocked_admissions WHERE effect_id = %s", [eid])}
+
+
+def test_a_returning_row_finds_its_commit_made(engine: Engine, ns: str) -> None:
+    """DD37, once_per="row": the commitment records the obligation, which a returning stay reads. Declaring
+    the recorded effect sends nothing, with other args a notice. A fresh effect of the obligation is held by
+    the gate. Under once_per="case" the new stay has its own obligation and commits afresh."""
+    case, order, _ = setup(engine, ns)
+    obl = row_obligation(order, case)
+    first = commit_of(order, obl)
+    decide(engine, case, order, first)
+    assert len(admit(engine, eligible_row(engine, first["effect_id"]))) == 1
+    engine.wait_for(lambda: recorded(engine, obl) == [(0, first["effect_id"])])
+
+    back = leave_and_return(engine, case, order)
+    asked = {"order_id": order, "amount_cents": 2500}
+    decide(engine, back, order, {**first, "asked": asked})
+    engine.wait_for(lambda: engine.query("SELECT 1 FROM notices WHERE case_id = %s", [back]))
+    assert admissible(engine, first["effect_id"]) == set()
+
+    fresh = {**commit_of(order, obl, amount=2500), "effect_id": hexid(ns, "fresh")}
+    decide(engine, back, order, fresh, version=2)
+    engine.wait_for(lambda: "obligation" in why(engine, fresh["effect_id"]))
+    assert admissible(engine, fresh["effect_id"]) == set()
+
+    own = commit_of(order, obligation_id("payments.refund", first["key"], {"workflow": WF, "case": back}))
+    decide(engine, back, order, own, version=3)
+    engine.wait_for(lambda: admissible(engine, own["effect_id"]))
+
+
+def test_a_conversion_records_its_obligation_for_the_next_stay(engine: Engine, ns: str) -> None:
+    """A maintained effect the first stay converts is recorded for the commit's obligation at issue 0, under
+    its own ID. The second stay's fresh commit of the obligation is held."""
+    case, order, maintained = setup(engine, ns)
+    obl = row_obligation(order, case)
+    decide(engine, case, order, maintained)
+    outbox(engine, maintained, "attempting")
+    outbox(engine, maintained, "confirmed", result={})
+    decide(engine, case, order, {**maintained, "mode": "commit", "obligation": obl}, version=2)
+    engine.wait_for(lambda: due(engine, maintained["effect_id"]))
+    (row,) = engine.query(
+        "SELECT effect_id, action, key, obligation, issue FROM commit_due WHERE effect_id = %s",
+        [maintained["effect_id"]],
+    )
+    write_commitment(engine, row)
+    engine.wait_for(lambda: recorded(engine, obl) == [(0, maintained["effect_id"])])
+
+    back = leave_and_return(engine, case, order)
+    fresh = commit_of(order, obl, amount=2500)
+    decide(engine, back, order, fresh)
+    engine.wait_for(lambda: "obligation" in why(engine, fresh["effect_id"]))
+
+
+def test_two_cases_share_one_commit_once_per_key(engine: Engine, ns: str) -> None:
+    """once_per="key": two cases commit one obligation, and so one effect. It is sent once, and the case
+    that asked for other args has a notice."""
+    case, order, _ = setup(engine, ns, "a")
+    other = f"{ns}-b"
+    ticket(engine, other, order)
+    obl = obligation_id("payments.refund", json.dumps([order]), None)
+    x = commit_of(order, obl)
+    decide(engine, case, order, x)
+    decide(engine, other, order, {**x, "args": {"order_id": order, "amount_cents": 9000}})
+    assert len(admit(engine, eligible_row(engine, x["effect_id"]))) == 1
+    assert admissible(engine, x["effect_id"]) == set()
+    engine.wait_for(lambda: engine.query("SELECT case_id FROM notices WHERE effect_id = %s", [x["effect_id"]]))
+    assert engine.query("SELECT case_id FROM notices WHERE effect_id = %s", [x["effect_id"]]) == [(other,)]
+
+
+def test_a_failed_commit_reissued_then_a_returning_row_sends_nothing(engine: Engine, ns: str) -> None:
+    """A failed commit and its reissue are issues 0 and 1 of the obligation. A failed one blocks nothing.
+    The returning stay declares the reissue that was sent, and nothing more is sent."""
+    case, order, _ = setup(engine, ns)
+    obl = row_obligation(order, case)
+    x = commit_of(order, obl)
+    decide(engine, case, order, x)
+    assert admit(engine, eligible_row(engine, x["effect_id"]))
+    outbox(engine, x, "failed")
+    x1 = commit_of(order, obl, issue=1, amount=3000, reissue_of=x["effect_id"])
+    decide(engine, case, order, x1, version=2)
+    engine.wait_for(lambda: admissible(engine, x1["effect_id"]))
+    assert admit(engine, eligible_row(engine, x1["effect_id"]))
+    engine.wait_for(lambda: recorded(engine, obl) == [(0, x["effect_id"]), (1, x1["effect_id"])])
+
+    back = leave_and_return(engine, case, order)
+    decide(engine, back, order, x1)
+    fresh = {**commit_of(order, obl, issue=2), "effect_id": hexid(ns, "fresh")}
+    decide(engine, back, order, fresh, version=2)
+    engine.wait_for(lambda: "obligation" in why(engine, fresh["effect_id"]))
+    assert admissible(engine, x1["effect_id"], fresh["effect_id"]) == set()
+
+
+def test_an_unknown_commit_reissued_by_decision_then_a_returning_row_sends_nothing(engine: Engine, ns: str) -> None:
+    """An `unknown` commit yields its obligation to the reissue an operator chose, and to nothing else. Once
+    the reissue confirmed, a returning stay declares it and nothing more is sent."""
+    case, order, _ = setup(engine, ns)
+    obl = row_obligation(order, case)
+    x = commit_of(order, obl)
+    decide(engine, case, order, x)
+    assert admit(engine, eligible_row(engine, x["effect_id"]))
+    outbox(engine, x, "unknown")
+    x1 = commit_of(order, obl, issue=1, reissue_of=x["effect_id"])
+    decide(engine, case, order, x1, version=2)
+    engine.wait_for(lambda: "obligation" in why(engine, x1["effect_id"]))  # No decision yet.
+    with Client(engine.url, engine.schema) as client:
+        client.decide(x["effect_id"], "reissue", by="ops")
+    engine.wait_for(lambda: admissible(engine, x1["effect_id"]))
+    assert admit(engine, eligible_row(engine, x1["effect_id"]))
+
+    back = leave_and_return(engine, case, order)
+    decide(engine, back, order, x1)
+    fresh = {**commit_of(order, obl), "effect_id": hexid(ns, "fresh")}
+    decide(engine, back, order, fresh, version=2)
+    engine.wait_for(lambda: "obligation" in why(engine, fresh["effect_id"]))

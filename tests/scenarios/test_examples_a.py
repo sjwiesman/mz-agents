@@ -209,7 +209,7 @@ reorder = Workflow("stock.reorder", cases=low_stock, grace=timedelta(0))
 
 @reorder.run
 async def reorder_body(ctx: Ctx, s: Low) -> str:
-    await ctx.commit(create_po, PurchaseOrder(sku=ctx.key, qty=100 - s.on_hand))
+    await ctx.commit(create_po, PurchaseOrder(sku=ctx.key, qty=100 - s.on_hand), once_per="case")  # Per dip.
     return "ordered"
 
 

@@ -17,7 +17,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **case seal** | The acceptance of a run that returned `ctx.end`. It ends the case. | [Acceptance and seals](acceptance-and-seals.md#ending-with-ctxend) |
 | **child** | A case declared by another case with `ctx.child`. | [Parents and children](parents-and-children.md) |
 | **clean refusal** | A refusal of an effect whose earlier requests were all refused. Only a clean refusal can make an effect idle or `failed`. | [Effects](effects.md#refusals) |
-| **commit** | To declare an effect with `ctx.commit`: do this one time. Sent once per case and business key, and a fact once sent. Until sent, withdrawn if a run stops declaring it or the row leaves. | [Effects](effects.md#maintained-and-committed) |
+| **commit** | To declare an effect with `ctx.commit`: do this one time. Sent once for its obligation (action, business key and `once_per` scope, the row by default), and a fact once sent. Until sent, withdrawn if a run stops declaring it or the row leaves. | [Effects](effects.md#maintained-and-committed) |
 | **committed** | An effect that is permanent: committed with `ctx.commit`, or maintained and then committed by `ctx.end`, `commit_after=` or `commit_at=`. The engine's `committed` view lists them. | [Effects](effects.md#maintained-and-committed) |
 | **compensated** | The state of a confirmed effect whose undo confirmed. Its business key is free. A case that did not ask for the undo declares the next issue in its place. | [Undo](undo.md) |
 | **confirmed** | The state of an effect the target wrote. Final. | [Effects](effects.md#the-life-of-an-effect) |

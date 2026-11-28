@@ -98,11 +98,26 @@ def effect_id(action: str, key: str, args: Any, issue: int = 0) -> str:
     return identity_hash("effect", {"action": action, "key": key, "args": args, "issue": issue})
 
 
-def commit_effect_id(action: str, key: str, workflow: str, case_id: str, issue: int = 0) -> str:
-    """The ID of a committed effect a case declares: one per (action, business key) per case, whatever its
-    args. A case that commits the same key again with other args declares the same effect. `issue` is bumped
-    for the reissue an operator chose of an `unknown` commit; issue 0 leaves it out of the hash."""
-    doc: dict[str, Any] = {"action": action, "key": key, "workflow": workflow, "case": case_id}
-    if issue:
-        doc["issue"] = issue
-    return identity_hash("commit", doc)
+def obligation_id(action: str, key: str, scope: dict[str, str] | None) -> str:
+    """The commit obligation of (action, business key) in `scope`: what `ctx.commit` does once.
+
+    `scope` is `{"workflow", "row"}` for `once_per="row"` (every stay of a row; for a case started by
+    `Client.start` or `ctx.child`, the row is the case), `{"workflow", "case"}` for `once_per="case"` (one
+    stay), or None for `once_per="key"` (every case of every workflow)."""
+    return identity_hash("obligation", {"action": action, "key": key, "scope": scope})
+
+
+def obligation_scope(once_per: str, workflow: str, row: str, case_id: str) -> dict[str, str] | None:
+    """The scope `obligation_id` hashes for `once_per` ("row", "case" or "key")."""
+    if once_per == "row":
+        return {"workflow": workflow, "row": row}
+    if once_per == "case":
+        return {"workflow": workflow, "case": case_id}
+    return None
+
+
+def commit_effect_id(obligation: str, issue: int = 0) -> str:
+    """The ID of a committed effect a case declares fresh for its obligation: one per obligation and issue,
+    whatever its args. A commit declared again with other args declares the same effect. `issue` is bumped
+    for the reissue of a failed commit, and for the reissue an operator chose of an `unknown` one."""
+    return identity_hash("commit", {"obligation": obligation, "issue": issue})

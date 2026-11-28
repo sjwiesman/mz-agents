@@ -551,6 +551,7 @@ class _Memory:
                 "compensates": None,
                 "commit_after_ms": e.commit_after_ms,
                 "commit_at_ms": e.commit_at_ms,
+                "obligation": e.obligation,
                 "effect_id": e.effect_id,
                 "state": self.outcomes.get(e.effect_id, {}).get("state"),
             }

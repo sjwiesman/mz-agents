@@ -21,6 +21,7 @@ from typing import Any
 from mz_agents.ddir.codec import NULL, Names
 from mz_agents.ddir.engine import CASE_SCOPE, Engine
 from mz_agents.protocol import wire
+from mz_agents.protocol.identity import commit_effect_id
 from mz_agents.protocol.keys import (
     checkpoint_key,
     child_result_key,
@@ -30,6 +31,7 @@ from mz_agents.protocol.keys import (
     events_since_source,
     input_key,
     loop_of,
+    obligation_key,
     outcome_key,
     parse_key,
     released_key,
@@ -105,6 +107,9 @@ class Store:
         self.seals: dict[tuple[str, str, str], dict] = {}  # Sealed rows, timers included.
         self.commitments: set[str] = set()  # Committed effects, as the program granted them.
         self.accepted: set[str] = set()  # Timed waits accepted as their case's decision, as the program granted them.
+        # effect -> (obligation, issue) of the first declaration that commits it under an obligation.
+        self._obligation_of: dict[str, tuple[str, int]] = {}
+        self._obligations: dict[str, dict[str, dict]] = defaultdict(dict)  # obligation -> effect -> entry
         self.starts: dict[tuple[str, str], Any] = {}
         self.stops: set[tuple[str, str]] = set()
         # The stays of each row of a case relation, by (workflow, row key), oldest first: the ms its row
@@ -223,6 +228,9 @@ class Store:
             if e.get("reissue_of") and e["effect_id"] not in self._reissues:
                 self._reissues.add(e["effect_id"])
                 rows.append(("effect_reissues", (self._n(e["effect_id"]),), (self._n(e["reissue_of"]),), 1))
+            if e.get("mode") == "commit" and e.get("obligation") and e["effect_id"] not in self._obligation_of:
+                self._obligation_of[e["effect_id"]] = (e["obligation"], e.get("issue") or 0)
+                rows.append(("obligations", (self._n(e["effect_id"]),), (self._n(e["obligation"]),), 1))
             commit_at, commit_after = e.get("commit_at_ms"), e.get("commit_after_ms")
             if e.get("mode") == "commit" or commit_at is not None or commit_after is not None:
                 per = self.engine.epoch_ms
@@ -376,13 +384,15 @@ class Store:
                 return row["result"]
         return None
 
-    def granted_commitment(self, effect_id: str) -> None:
-        """Keeps a commitment the program granted, and logs it so a restart restores it."""
+    def granted_commitment(self, effect_id: str) -> list[Row]:
+        """Keeps a commitment the program granted, and logs it so a restart restores it. Returns the rows
+        of the `obligation:` value it adds to, for the runtime to write."""
         if effect_id in self.commitments:
-            return
+            return []
         self.commitments.add(effect_id)
         if self.wal is not None:
             self.wal.append({"op": "record_commitment", "at": self._now(), "args": {"effect_id": effect_id}})
+        return self._obligation_rows(effect_id)
 
     def granted_wait(self, run_id: str) -> None:
         """Keeps the acceptance of a timed wait the program granted, and logs it so a restart restores it."""
@@ -402,11 +412,27 @@ class Store:
 
     def record_commitment(self, effect_id: str) -> list[Row]:
         """A commitment granted before a restart, as its log record restores it: its `commitments_restored`
-        row. Only `replay` calls it; the program grants every other commitment."""
+        row, and its `obligation:` value. Only `replay` calls it; the program grants every other
+        commitment."""
         if effect_id in self.commitments:
             return []
         self.commitments.add(effect_id)
-        return [("commitments_restored", (self._n(effect_id),), (), 1)]
+        return [("commitments_restored", (self._n(effect_id),), (), 1), *self._obligation_rows(effect_id)]
+
+    def _obligation_rows(self, effect_id: str) -> list[Row]:
+        """The `obligation:` value of the obligation a commitment is recorded for: every effect committed
+        under it, oldest issue first, each with its issue for the obligation, the args it was declared with
+        and its own issue. A conversion, or an effect recorded under another ID, is issue 0."""
+        found = self._obligation_of.get(effect_id)
+        if found is None:
+            return []
+        obligation, issue = found
+        own = commit_effect_id(obligation, issue) == effect_id
+        args = (self._declared.get(effect_id) or {}).get("args")
+        entries = self._obligations[obligation]
+        entries[effect_id] = {"issue": issue if own else 0, "effect_id": effect_id, "args": args, "effect_issue": issue}
+        value = sorted(entries.values(), key=lambda x: (x["issue"], x["effect_id"]))
+        return self._set_value(obligation_key(obligation), self._stamp(), value)
 
     def _seal_values(self, workflow: str, case_id: str, scope: str, output: Any, input: Any) -> tuple:
         """The `seal_values` columns of sealing `scope` (CASE_SCOPE: the case) with `output` and `input`. A case

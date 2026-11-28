@@ -135,7 +135,7 @@ class Runtime:
         sealing = Watcher(self.db, "sealing", "SELECT DISTINCT workflow, case_id FROM sealing")
         stays = Watcher(self.db, "stay_changes", "SELECT workflow, row_key, n, event FROM stay_changes")
         stay_writer = StayWriter(self.pool)
-        commits = Watcher(self.db, "commit_due", "SELECT effect_id, action, key FROM commit_due")
+        commits = Watcher(self.db, "commit_due", "SELECT effect_id, action, key, obligation, issue FROM commit_due")
         commit_writer = CommitWriter(self.pool, effects.keys)
         queues = [
             # One task per case, whatever reasons `due` gives for it.

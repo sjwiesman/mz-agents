@@ -37,7 +37,7 @@ The two declarations differ in what happens when the reason for the effect goes 
 | The row leaves, or `client.stop` | undone | stays if sent, withdrawn if not |
 | Needs | `undo=` on the action | nothing |
 | In a step | `UsageError` | allowed |
-| Identity | the action, business key, args and issue, shared by every case | the action, business key, workflow and case, whatever the args |
+| Identity | the action, business key, args and issue, shared by every case | its obligation (action, business key, and the row, case or nothing `once_per` names), whatever the args |
 
 `maintain` can turn into `commit` in three ways: the case ends with `ctx.end`, the declaration passes `commit_after=` or `commit_at=` (see [Time](time.md#commit-times)), or a later run calls `ctx.commit` with the same args. In the last case the commit keeps the maintained effect's ID and commits it without sending again. [Choosing maintain or commit](../programming/maintain-or-commit.md) says which to use when.
 
@@ -68,7 +68,11 @@ A maintained effect's ID is a hash of its action, its business key, its argument
 - **Two cases can share an effect.** Two tickets about the same order that both maintain a $40 refund declare one effect, and it is sent once. Both cases own it.
 - **The ID is the idempotency key** passed to the action body. A retry of the same effect carries the same key.
 
-A committed effect's ID is a hash of its action, its business key, the workflow and the case. It does not depend on the args. So a case commits once per (action, business key): a re-run that commits the same key is the same effect, and a re-run that commits it with other args after it was sent sends nothing and records a notice in the engine's `notices` view. A new case of the same row commits afresh. Within one run, committing one key twice with different args, or committing a key the run maintains with other args, raises `UsageError`.
+A commit is an **obligation**: its action and business key in a scope, `once_per=`. `"row"` (the default) is once for the row across its stays, and for a case started by `Client.start` or `ctx.child` the row is the case. `"case"` is once for each stay, for work that belongs to an episode. `"key"` is once for the business key, across cases and workflows. A committed effect's ID is a hash of its obligation and its issue, and does not depend on the args. The commitment that records it, at admission or at a conversion, records it for the obligation, and `ctx.commit` reads that record without waiting: when an effect is recorded for its issue, the run declares that effect, with the args it was sent with. So a re-run, a returning row, or another case of a `"key"` obligation, commits nothing more: with other args it sends nothing and records a notice in the engine's `notices` view. The gate never admits a second effect of an obligation while one is in flight, confirmed or `unknown`. Within one run, committing one key twice with different args, or committing a key the run maintains with other args, raises `UsageError`.
+
+### Choosing a key
+
+The business key says what one write is about. One effect per key is the gate's rule among live cases, for maintained effects whatever their IDs, so a workflow that needs two effects on one object puts what tells them apart into `key=`: two refunds of one order for two tickets key on the ticket as well as the order. For a commit, the key and `once_per` together say what happens once.
 
 Arguments equal to their declared default are left out of the identity, so adding a field with a default to `Refund` changes no existing effect's ID.
 

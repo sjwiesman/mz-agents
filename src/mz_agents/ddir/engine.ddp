@@ -87,6 +87,9 @@ let effect_compensates = input "effect_compensates" : ((int), (int));
 let effect_reissues = input "effect_reissues" : ((int), (int));
 -- Operators' decisions on `unknown` effects: effect -> (choice).
 let decisions = input "decisions" : ((int), (int));
+-- Commit obligations (DD37): each effect a run declares with mode commit -> its obligation, from the first such
+-- declaration.
+let obligations = input "obligations" : ((int), (int));
 -- The commitments granted before a restart, from the runtime's log. The program keeps every commitment it
 -- grants after that itself.
 let commitments_restored = input "commitments_restored" : ((int), ());
@@ -660,7 +663,21 @@ let hold_clear = latest_runs | map(((run), (wf, case, st, fin)) -> ((wf), (run, 
 let cleared = (hold_clear - (hold_clear | join(rollback, (r, v, ()) -> (r, v)))) | map((_, (case, st, out)) -> ((case), ()));
 let checked = candidates | map(((eff, action, key), _) -> ((action), (eff))) | join(hold_actions, ((action), (eff), _) -> ((eff), ()));
 let on_hold = checked - (checked | join(cleared, (e, (), ()) -> (e, ())));
-let blocked_other = (paused + on_hold) | distinct;
+-- obligation: a candidate a valid run commits under an obligation, while another effect recorded for the
+-- obligation (committed) is `attempting`, `confirmed`, or `unknown` and not yielding to it as the reissue an
+-- operator chose. A `failed` one did not write and holds nothing.
+let obl_of = obligations | min;
+let obl_recorded = committed | join(obl_of, ((g), (), (o)) -> ((g), (o)))
+                 | join(effect_state, ((g), (o), (a, k, state, ok, ov, at, comp, auto)) -> ((o), (g, state)))
+                 | filter((_, (g, state)) -> (((state, 2) eq, (state, 3) eq) or, (state, 5) eq) or);
+let obl_cands = candidates | map(((eff, action, key), _) -> ((eff), ()))
+              | join(valid_commit_effs, ((eff), (), ()) -> ((eff), ()))
+              | join(obl_of, ((eff), (), (o)) -> ((o), (eff)));
+let obl_pairs = obl_cands | join(obl_recorded, ((o), (eff), (g, state)) -> ((eff, g), (state)))
+              | filter(((eff, g), _) -> (eff, g) ne);
+let obl_yield = obl_pairs | filter((_, (state)) -> (state, 5) eq) | join(reissue_yields, (p, v, ()) -> (p, v));
+let obl_blocked = (obl_pairs - obl_yield) | map(((eff, g), _) -> ((eff), ())) | distinct;
+let blocked_other = (paused + on_hold + obl_blocked) | distinct;
 let blocked = (blocked_other + over_budget) | distinct;
 let ripened = candidates | delay((_, (ready)) -> (ready));
 let ripe_all = ripened | map(((eff, action, key), _) -> ((eff), (action, key)));

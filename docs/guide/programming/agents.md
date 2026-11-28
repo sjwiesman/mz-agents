@@ -49,6 +49,8 @@ ENDPOINT = Endpoint([wf], observables=[clerk, vendor_directory], actions=[hold, 
 | `Commit(action, ...)` | the fields you did not bind | records the request | that it is queued |
 | `async def f(ctx, *, ...)` | its keyword arguments | runs it, at once | what it returns |
 
+`Commit` takes `once_per=` as `ctx.commit` does: `"row"` (the default), `"case"` or `"key"`.
+
 A bare `@observable` is an entry. A bare view or action raises `UsageError`: which rows a model may read, and whether an effect is taken back, are choices you write down.
 
 Every entry needs a description. Pass `description=` to the entry, or to the declaration: `view(...)`, `@observable(...)` and `@action(...)` take one. A body's docstring is not used: it is written for the next engineer, not for a model. A function entry is the exception, and its docstring is its description.

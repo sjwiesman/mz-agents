@@ -79,7 +79,7 @@ How it works:
 - **The refund is committed.** In this recipe paying is a decision at a moment, a fact once sent. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
 - **`EffectUnknownError` is raised as soon as the refund is `unknown`.** The body commits the "checking" mail and reads the operator's finding.
 - **The finding is data.** An operator who has checked the provider writes a row to `ops.refund_findings`. The body read that row, so the engine runs it again, and the body mails the outcome and ends the case.
-- **Every later run takes the same path.** The refund stays `unknown`, so awaiting it raises again on every run. The "checking" mail is committed once per case and is sent once.
+- **Every later run takes the same path.** The refund stays `unknown`, so awaiting it raises again on every run. The "checking" mail is committed once for the row and is sent once.
 - **The case stays live while it waits.** The run that returns `"checking"` does not end the case, so the case keeps reading `ops.refund_findings`.
 
 ## The operator's side

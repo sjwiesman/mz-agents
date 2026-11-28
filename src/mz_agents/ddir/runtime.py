@@ -231,6 +231,8 @@ class Invoker:
                     "mode": e.mode,
                     "commit_after_ms": e.commit_after_ms,
                     "commit_at_ms": e.commit_at_ms,
+                    "obligation": e.obligation,
+                    "asked": e.asked,
                 }
             )
         for c in res.children:
@@ -434,7 +436,7 @@ class Effects:
 
 class Seals:
     """Follows the seals the program grants: logs each one as it appears, ahead of any later write, and
-    writes the `checkpoint:` value an iteration's seal moves."""
+    writes the `checkpoint:` value an iteration's seal moves, and the rows `push` gives it for other grants."""
 
     def __init__(self, engine: Engine, store: Store) -> None:
         self.engine = engine
@@ -447,6 +449,12 @@ class Seals:
         returns, so it is logged before the runtime writes anything after seeing it."""
         if present:
             self._rows += self.store.granted_seal(*row)
+            self._more.set()
+
+    def push(self, rows: list) -> None:
+        """Rows to write after a grant the program made, such as the `obligation:` value of a commitment."""
+        if rows:
+            self._rows += rows
             self._more.set()
 
     def busy(self) -> bool:
@@ -543,7 +551,7 @@ class DdirRuntime:
         seals = Seals(engine, store)
         engine.mirrors["seals"].listeners.append(seals.appeared)
         engine.mirrors["commitments"].listeners.append(
-            lambda row, present: store.granted_commitment(row[0]) if present else None
+            lambda row, present: seals.push(store.granted_commitment(row[0])) if present else None
         )
         engine.mirrors["waits"].listeners.append(lambda row, present: store.granted_wait(row[0]) if present else None)
         self.seals = seals

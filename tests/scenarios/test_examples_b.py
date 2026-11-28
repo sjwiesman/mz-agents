@@ -213,7 +213,7 @@ loyalty = Workflow("loyalty.tier", cases=over_threshold, grace=timedelta(days=14
 @loyalty.run
 async def loyalty_body(ctx: Ctx, s: Spender) -> str:
     ctx.maintain(set_tier, TierSet(customer=ctx.key, tier="gold"))
-    ctx.commit(welcome, Welcome(customer=ctx.key))
+    ctx.commit(welcome, Welcome(customer=ctx.key), once_per="case")  # Each promotion is welcomed.
     return "gold"
 
 

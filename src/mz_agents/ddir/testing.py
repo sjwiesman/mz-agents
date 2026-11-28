@@ -307,7 +307,8 @@ class DdirSimulation:
                 if e.get("mode") != "commit" or e.get("compensates"):
                     continue
                 rows = self._store.outbox.get(e["effect_id"])
-                if rows and rows[-1]["state"] not in ("released", "compensated") and rows[-1]["args"] != e["args"]:
+                asked = e["args"] if e.get("asked") is None else e["asked"]
+                if rows and rows[-1]["state"] not in ("released", "compensated") and rows[-1]["args"] != asked:
                     out.append((wf, case, e["action"], e["key"]))
         return sorted(out)
 

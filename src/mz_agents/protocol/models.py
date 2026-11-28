@@ -418,6 +418,12 @@ class Effect(_Model):
     reissue_of: Fingerprint | None = None
     scope: Scope | None = None  # The innermost step or iteration every declaration of it was made in.
     mode: Literal["maintain", "commit"] = "maintain"
+    # A commit's obligation (`obligation_id`): what it does once, for its row, case or business key. The
+    # admission or conversion that commits it records it for the obligation.
+    obligation: Fingerprint | None = None
+    # The args the body asked for, when it declares an effect already recorded for the obligation with the
+    # args that effect was sent with and they differ. Nothing is sent for them.
+    asked: JsonValue = None
     commit_after_ms: Ms | None = None
     commit_at_ms: Ms | None = None
 

@@ -97,8 +97,12 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         ident = {k: v for k, v in e.args.items() if k not in action.detail}
         ids = {effect_id(e.action, key, ident, e.issue)}
         if e.mode == "commit" and e.compensates is None:
-            # A commit of an effect the case maintains keeps the maintained effect's ID.
-            ids.add(commit_effect_id(e.action, key, request.workflow, request.case_id, e.issue))
+            # A commit declares its obligation's effect for its issue, or keeps the ID of a maintained
+            # effect it converts or of the effect already recorded for its obligation.
+            if e.obligation is None:
+                problems.append(f"effect {e.effect_id}: a commit names no obligation")
+            else:
+                ids.add(commit_effect_id(e.obligation, e.issue))
         if e.effect_id not in ids:
             problems.append(f"effect id {e.effect_id} != recomputed {sorted(ids)}")
         if e.reissue_of is not None and (e.issue == 0 or e.reissue_of == e.effect_id):

@@ -11,7 +11,7 @@ import typing
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
@@ -589,8 +589,9 @@ class Maintain(_Effect):
 
 
 class Commit(_Effect):
-    """Offers an action to a model as a committed effect: it happens once for the case and is never
-    taken back. Arguments as for `Maintain`, without the commit times.
+    """Offers an action to a model as a committed effect: it happens once for its obligation and is
+    never taken back. Arguments as for `Maintain`, without the commit times, and `once_per`, the scope
+    of the obligation as `ctx.commit` takes it ("row" by default).
 
         Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap")
     """
@@ -609,6 +610,7 @@ class Commit(_Effect):
         check: Callable[[Ctx, Any], str | None] | None = None,
         name: str | None = None,
         description: str | None = None,
+        once_per: Literal["row", "case", "key"] = "row",
     ) -> None:
         super().__init__(
             action,
@@ -619,14 +621,17 @@ class Commit(_Effect):
             name=name,
             description=description,
         )
+        if once_per not in ("row", "case", "key"):
+            raise UsageError(f"Commit({action.name}): once_per= is 'row', 'case' or 'key', not {once_per!r}")
+        self.once_per = once_per
 
     def declare(self, ctx: Ctx, args: Any) -> Any:
-        return ctx.commit(self.action, args)
+        return ctx.commit(self.action, args, once_per=self.once_per)
 
     def _settled(self, ctx: Ctx, args: Any) -> bool:
-        # A committed effect is sent once per case and business key, whatever its args. Reading
-        # this re-runs the body when the effect confirms: a replay that asks the model nothing.
-        return ctx.outcome(self.action, args, once_per="case") is not None
+        # A committed effect is sent once for its obligation, whatever its args. Reading this re-runs
+        # the body when the effect confirms: a replay that asks the model nothing.
+        return ctx.outcome(self.action, args, once_per=self.once_per) is not None
 
 
 class Function(Entry):

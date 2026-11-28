@@ -14,7 +14,7 @@ A body runs from the top on every run, and every `ctx` read or await looks one k
 | [`ctx.observe(observable, *args, expire_after, timeout)`](#ctxobserve) | `Pending[T]` | call |
 | [`ctx.approval(name, *, show, material, queue, timeout)`](#ctxapproval) | `PendingApproval` | request to a person |
 | [`ctx.maintain(action, args, *, timeout, commit_after, commit_at, reissue)`](#ctxmaintain) | `EffectHandle[R]` | declares a maintained effect |
-| [`ctx.commit(action, args, *, reissue, timeout)`](#ctxcommit) | `EffectHandle[R]` | declares a committed effect |
+| [`ctx.commit(action, args, *, once_per, reissue, timeout)`](#ctxcommit) | `EffectHandle[R]` | declares a committed effect |
 | [`ctx.end(value)`](#ctxend) | `value`'s type (an `End` marker) | ends the case |
 | [`ctx.undo()`](#ctxundo) | `Pending[None]` | declares undos |
 | [`ctx.standing()`](#ctxstanding) | `Standing` | read |
@@ -267,23 +267,25 @@ def commit(
     action: Action[A, R],
     args: A | Mapping[str, Any],
     *,
+    once_per: Literal["row", "case", "key"] = "row",
     reissue: EffectError | None = None,
     timeout: timedelta | None = None,
     on_unknown: Literal["wait", "raise"] = "wait",
 ) -> EffectHandle[R]
 ```
 
-Declares an effect of `action` on `args` that happens once for this case and is never taken back, and returns its [handle](#effecthandle). Until it is sent it can still be withdrawn: a run that stops declaring it within the action's settle window, or the case's row leaving before it is sent, withdraws it. Once sent it is a fact: no later run, departure or `Client.stop` undoes it. Only an operator can reverse it.
+Declares an effect of `action` on `args` that happens once for its obligation and is never taken back, and returns its [handle](#effecthandle). Until it is sent it can still be withdrawn: a run that stops declaring it within the action's settle window, or the case's row leaving before it is sent, withdraws it. Once sent it is a fact: no later run, departure or `Client.stop` undoes it. Only an operator can reverse it.
 
 | Parameter | Meaning |
 |---|---|
 | `action` | An action registered on the endpoint |
 | `args` | The action's args type, or a mapping validated into it |
+| `once_per` | The scope of the obligation: `"row"`, `"case"` or `"key"` (see below) |
 | `reissue` | The `EffectFailedError` of a `failed` effect of this action and business key: declares the commit under its next issue, with these args. A commit is never redone after it was sent, and a failed one did not write |
 | `timeout` | A deadline for the await, fixed when the body first awaits. The effect itself keeps going |
 | `on_unknown` | As for [`ctx.maintain`](#ctxmaintain). The reissue of an `unknown` commit an operator chose is its next issue, a new effect ID, which the declaration follows awaited or not |
 
-The effect is once per case for each (action, business key). Its effect ID is scoped to the case and does not depend on the args. A later run that commits the same key with other args after it was sent changes nothing, and the engine records a notice. A new case of the same row (the row left and came back) commits afresh.
+The effect is once for its obligation: (action, business key) in the scope `once_per` names. `"row"` (the default) is once for the row across its stays, and for a case started by `Client.start` or `ctx.child` the row is the case. `"case"` is once for each stay. `"key"` is once for the business key across cases and workflows. Its effect ID is the obligation's for its issue and does not depend on the args. The commit reads its obligation without waiting: when an effect is recorded for it at this issue, the run declares that effect with the args it was sent with, so nothing more is sent, and other args are listed in the engine's `notices`. The gate never admits a second effect of an obligation while one is `attempting`, `confirmed` or `unknown`.
 
 When this case maintains the same args (in this run, or confirmed by an earlier one), `commit` turns that effect into a committed one without sending anything again. It keeps that effect's ID.
 
@@ -387,7 +389,7 @@ What became of exactly the effect `ctx.maintain(action, args, reissue=reissue)` 
 
 ```python
 request = ctx.approval("send", show=mail, queue="ap")
-if request.answered or ctx.outcome(email, mail, once_per="case") is None:
+if request.answered or ctx.outcome(email, mail, once_per="row") is None:
     decision = await request      # Asks a person only for a mail that can still be sent.
 ```
 

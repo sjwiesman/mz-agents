@@ -55,7 +55,10 @@ WHERE o.kind = 'effect'
 
 -- Gate predicates other than budgets that stop a candidate being admitted, each
 -- with why: a conflict with another candidate of its key, a pause, or a
--- hold_while check that has not cleared it. A pause matches an effect by the
+-- hold_while check that has not cleared it, or a commit whose obligation another
+-- effect recorded for it holds: `admitted`, `attempting`, `confirmed`, or
+-- `unknown` unless the commit is the reissue an operator chose of it (DD37). A
+-- `failed` one did not write and holds nothing. A pause matches an effect by the
 -- workflow that declares it, and an undo also by the workflow whose cases
 -- declared the effect it undoes, so pausing a workflow holds the undos its
 -- departing cases leave. `hold_clear` is the effects whose
@@ -82,6 +85,16 @@ FROM candidates c
 JOIN effect_declarers d ON d.effect_id = c.compensates
 JOIN effect_state t ON t.effect_id = c.compensates
 JOIN pauses p ON (p.action = c.action OR p.action = t.action OR p.action = '*') AND p.workflow = d.workflow
+UNION ALL
+SELECT DISTINCT c.effect_id, 'obligation'
+FROM candidates c
+JOIN valid_intents i ON i.kind = 'effect' AND i.ref = c.effect_id AND i.val ->> 'mode' = 'commit'
+JOIN commitments k ON k.obligation = i.val ->> 'obligation' AND k.effect_id <> c.effect_id
+JOIN effect_state s ON s.effect_id = k.effect_id
+WHERE s.state IN ('admitted', 'attempting', 'confirmed')
+   OR (s.state = 'unknown'
+       AND NOT (i.val ->> 'reissue_of' = k.effect_id
+                AND EXISTS (SELECT FROM decisions d WHERE d.effect_id = k.effect_id AND d.choice = 'reissue')))
 UNION ALL
 SELECT c.effect_id, 'held by hold_while'
 FROM candidates c

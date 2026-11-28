@@ -64,7 +64,7 @@ async def hold_order(ctx: Ctx, r: Recalled) -> str:
         customer_id=r.customer_id,
         subject="Your order is on hold",
         body="A product in your order was recalled. We are holding the shipment.",
-    ))
+    ), once_per="case")                  # one notice per recall: a recall again tells the customer again
     if order_id in ctx.rows(destructions):
         return ctx.end("destroyed")
     return "held"
@@ -80,7 +80,7 @@ ENDPOINT = Endpoint(
 The two effects answer the question in [Choosing maintain or commit](../programming/maintain-or-commit.md) differently:
 
 - **The hold is a picture of current data**, so the body maintains it. When the row leaves, the case ends and the engine undoes what the case maintains and did not commit: the hold's declared `undo=release` releases it. There is no code for "the order left the list".
-- **The notice is a decision at a moment**, so the body commits it. It is sent once per case and stays sent when the row leaves.
+- **The notice is a decision at a moment**, so the body commits it. It is sent once per recall, `once_per="case"`, and stays sent when the row leaves.
 
 When a destruction order exists, the body returns `ctx.end("destroyed")`. Every effect that run maintains is committed, so the hold stays in force after the row leaves.
 

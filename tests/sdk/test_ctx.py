@@ -31,6 +31,7 @@ from mz_agents.protocol.identity import (
     each_seed,
     effect_id,
     effect_key,
+    obligation_id,
 )
 from mz_agents.protocol.keys import (
     after_key,
@@ -40,6 +41,7 @@ from mz_agents.protocol.keys import (
     events_key,
     events_since_key,
     input_key,
+    obligation_key,
     outcome_key,
     race_key,
     released_key,
@@ -71,6 +73,12 @@ from mz_agents.sdk import (
 )
 from mz_agents.sdk._scopes import step_scope
 from mz_agents.sdk.invoke import handle_invoke, run_act
+
+
+def row_commit_id(action: str, key: str, workflow: str, row: str, issue: int = 0) -> str:
+    """The ID of the commit of `action` on `key` with `once_per="row"`, the default, for the row `row`."""
+    return commit_effect_id(obligation_id(action, key, {"workflow": workflow, "row": row}), issue)
+
 
 T0 = 1_793_905_200_000
 CODE = "test"
@@ -145,9 +153,9 @@ def invoke(
     read_at: int = T0,
     outcomes: bool = True,
 ) -> InvokeResponse:
-    """One invocation of workflow "w". With `outcomes`, an `outcome:` or `released:` key the test does not give
-    is absent, as for an effect never sent: the round that asks for it is answered and the body invoked
-    again."""
+    """One invocation of workflow "w". With `outcomes`, an `outcome:`, `released:` or `obligation:` key the test
+    does not give is absent, as for an effect never sent: the round that asks for it is answered and the body
+    invoked again."""
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
     absent = list(absent)
     while True:
@@ -165,7 +173,7 @@ def invoke(
         )
         res = handle_invoke(endpoint, req)
         assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
-        unsent = [k for k in res.missing if k.startswith(("outcome:", "released:"))]
+        unsent = [k for k in res.missing if k.startswith(("outcome:", "released:", "obligation:"))]
         if res.status != "needs" or not outcomes or not unsent:
             return res
         absent += unsent
@@ -450,7 +458,7 @@ def test_awaiting_an_effect_returns_its_result() -> None:
     ep = build(root)
     base = row_key("s.things", "k1", "a")
     args = {"id": "k1", "n": 1}
-    k = outcome_key(commit_effect_id("act.done", effect_key(["id"], args), "w", "c1"))
+    k = outcome_key(row_commit_id("act.done", effect_key(["id"], args), "w", "c1"))
     assert k in invoke(ep, values={base: 0}, outcomes=False).missing
     assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
     assert invoke(ep, values={base: 0, k: outcome("confirmed", {"ref": "r-1"})}).output == {"ref": "r-1"}
@@ -472,7 +480,7 @@ def test_an_unknown_effect_waits_for_an_operators_decision() -> None:
     ep = build(root)
     base = row_key("s.things", "k1", "a")
     args = {"id": "k1", "n": 1}
-    eid = commit_effect_id("act.done", effect_key(["id"], args), "w", "c1")
+    eid = row_commit_id("act.done", effect_key(["id"], args), "w", "c1")
     unknown = {base: 0, outcome_key(eid): outcome("unknown", error="boom")}
     d = decision_key(eid)
 
@@ -483,7 +491,7 @@ def test_an_unknown_effect_waits_for_an_operators_decision() -> None:
     abandoned = invoke(ep, values={**unknown, d: {"choice": "abandon", "result": None, "decided_by": "ann"}})
     assert abandoned.output == "abandoned by ann"
 
-    nxt = commit_effect_id("act.done", effect_key(["id"], args), "w", "c1", 1)
+    nxt = row_commit_id("act.done", effect_key(["id"], args), "w", "c1", 1)
     reissued = invoke(ep, values={**unknown, d: {"choice": "reissue", "decided_by": "ann"}}, absent=[outcome_key(nxt)])
     assert reissued.status == "pending"
     assert [(e.effect_id, e.issue, e.reissue_of) for e in reissued.effects] == [(nxt, 1, eid)]
@@ -538,7 +546,7 @@ def test_commit_is_once_per_case_and_key() -> None:
 
     (eff,) = invoke(build(root)).effects
     key = effect_key(["id"], {"id": "k1", "n": 1})
-    assert (eff.effect_id, eff.mode) == (commit_effect_id("act.do", key, "w", "c1"), "commit")
+    assert (eff.effect_id, eff.mode) == (row_commit_id("act.do", key, "w", "c1"), "commit")
 
 
 def test_commit_converts_the_effect_the_run_maintains() -> None:
@@ -1886,10 +1894,10 @@ def test_reissue_refuses_superseded_unknown_abandoned_and_other_keys() -> None:
 def test_a_failed_commit_is_reissued_with_other_args() -> None:
     args, other = {"id": "k1", "n": 1}, {"id": "k1", "n": 2}
     key = effect_key(["id"], args)
-    c0, c1 = (commit_effect_id("act.do", key, "w", "c1", i) for i in (0, 1))
+    c0, c1 = (row_commit_id("act.do", key, "w", "c1", i) for i in (0, 1))
 
     async def root(ctx: Ctx, inp: Any) -> Any:
-        sent = ctx.outcome(do, args, once_per="case")
+        sent = ctx.outcome(do, args, once_per="row")
         if sent is not None and sent.stored_failure:
             return ctx.commit(do, other, reissue=sent.error).effect_id
         return ctx.commit(do, args).effect_id
@@ -1986,7 +1994,7 @@ def test_a_commit_reads_the_outcome_of_the_maintained_effect_it_would_convert() 
     converted = invoke(ep, values={outcome_key(maintained): outcome("confirmed", {"n": 1})})
     assert converted.output == maintained and outcome_key(maintained) in keys(converted)
     fresh = invoke(ep)
-    assert fresh.output == commit_effect_id("act.book", key, "w", "c1")
+    assert fresh.output == row_commit_id("act.book", key, "w", "c1")
 
 
 def test_a_peek_of_a_field_an_action_changes_passes_the_lint() -> None:
@@ -2001,3 +2009,74 @@ def test_a_peek_of_a_field_an_action_changes_passes_the_lint() -> None:
     ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
     res = invoke(ep, values={row_key("s.payments", "o1", "refunded_cents"): 0})
     assert res.status == "done"
+
+
+def test_commit_names_its_obligation_by_once_per() -> None:
+    args = {"id": "k1", "n": 1}
+    key = effect_key(["id"], args)
+    seen: dict[str, Any] = {}
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        for scope in ("row", "case", "key"):
+            h = ctx.commit(do, args, once_per=scope)
+            seen[scope] = h.effect_id
+            ctx._round.effects.clear()  # One commit per scope, each judged alone.
+        return "ok"
+
+    invoke(build(root))
+    assert seen == {
+        "row": commit_effect_id(obligation_id("act.do", key, {"workflow": "w", "row": "c1"})),
+        "case": commit_effect_id(obligation_id("act.do", key, {"workflow": "w", "case": "c1"})),
+        "key": commit_effect_id(obligation_id("act.do", key, None)),
+    }
+
+
+def test_commit_declares_the_effect_recorded_for_its_obligation() -> None:
+    """A recorded effect for the issue is declared with the args it was sent with, the args asked for kept
+    apart: nothing is sent for them. A recorded effect under another ID, such as a converted maintained
+    effect, is declared under that ID and its own issue."""
+    args, sent = {"id": "k1", "n": 2}, {"id": "k1", "n": 1}
+    key = effect_key(["id"], args)
+    obl = obligation_id("act.do", key, {"workflow": "w", "row": "c1"})
+    other = effect_id("act.do", key, sent, 3)
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        h = ctx.commit(do, args)
+        return [h.effect_id, h.issue]
+
+    entry = {"issue": 0, "effect_id": other, "args": sent, "effect_issue": 3}
+    res = invoke(build(root), values={obligation_key(obl): [entry]})
+    assert res.output == [other, 0]
+    (e,) = res.effects
+    assert (e.effect_id, e.args, e.asked, e.issue, e.obligation) == (other, sent, args, 3, obl)
+
+    own = commit_effect_id(obl)
+    res = invoke(build(root), values={obligation_key(obl): [{**entry, "effect_id": own, "effect_issue": 0}]})
+    (e,) = res.effects
+    assert (e.effect_id, e.args, e.asked) == (own, sent, args)
+    res = invoke(
+        build(root), values={obligation_key(obl): [{**entry, "effect_id": own, "args": args, "effect_issue": 0}]}
+    )
+    assert res.effects[0].asked is None
+
+
+def test_a_failed_commit_and_its_reissue_follow_one_chain_of_the_obligation() -> None:
+    """The plain commit reads issue 0 as failed, the reissue names issue 1, which the obligation records,
+    and a later run of the same body follows the same chain."""
+    args = {"id": "k1", "n": 1}
+    key = effect_key(["id"], args)
+    obl = obligation_id("act.do", key, {"workflow": "w", "row": "c1"})
+    c0, c1 = commit_effect_id(obl, 0), commit_effect_id(obl, 1)
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        sent = ctx.outcome(do, args, once_per="row")
+        if sent is not None and sent.reissuable:
+            return ctx.commit(do, args, reissue=sent.error).effect_id
+        return ctx.commit(do, args).effect_id
+
+    entries = [
+        {"issue": 0, "effect_id": c0, "args": args, "effect_issue": 0},
+        {"issue": 1, "effect_id": c1, "args": args, "effect_issue": 1},
+    ]
+    values = {obligation_key(obl): entries, outcome_key(c0): outcome("failed", error="refused")}
+    assert invoke(build(root), values=values).output == c1

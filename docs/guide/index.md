@@ -51,7 +51,7 @@ mz-agents is built for decisions that must track data other teams write, and for
 - **A wait on a data condition.** Send a survey when a shipment is marked delivered. `rows.until` waits on the row, with no feed or poller to write.
 - **Work whose membership changes.** Hold every order while it is on a recall list. A case per row starts when the row appears and ends, with its maintained effects undone, when the row leaves.
 - **A long-lived entitlement that tracks a policy.** A perk maintained while a customer is gold, and revoked when they are not.
-- **Effects that must not repeat.** A maintained effect is identified by its action and arguments, not by the case that declared it, so equal effects from two cases are sent once. A committed effect is sent once per case and business key. An action whose target cannot deduplicate is attempted at most once, and doubt goes to an operator.
+- **Effects that must not repeat.** A maintained effect is identified by its action and arguments, not by the case that declared it, so equal effects from two cases are sent once. A committed effect is sent once for its obligation: by default once for the row, across its stays. An action whose target cannot deduplicate is attempted at most once, and doubt goes to an operator.
 - **Many cases that wait for a long time.** A waiting case is a few rows and a timer in the database, with no process, poller or timer service.
 
 ## When it does not fit

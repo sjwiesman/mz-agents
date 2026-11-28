@@ -14,20 +14,26 @@ WHERE s.state IN ('admitted', 'attempting', 'confirmed') AND s.compensates IS NU
   AND NOT EXISTS (SELECT FROM owned o WHERE o.kind = 'effect' AND o.ref = s.effect_id);
 
 -- Committed effects a live run declares again with other args than the ones
--- sent. Nothing is sent for them: a commit is once per case and key. Usually
+-- sent: the args it declares, or the args it asked for when it declares an
+-- effect already recorded for its obligation. Nothing is sent for them: a
+-- commit is once per obligation. Usually
 -- the author meant a new case, which a cases view whose rows leave gives.
 -- Args that differ only in the action's detail fields are the same effect, and
 -- no notice.
 CREATE VIEW notices AS
-SELECT DISTINCT i.workflow, i.case_id, s.action, s.key, s.effect_id, s.args AS sent, i.val -> 'args' AS declared
-FROM live_intents i
+WITH asked AS (
+    SELECT i.workflow, i.case_id, i.ref, coalesce(i.val -> 'asked', i.val -> 'args') AS args
+    FROM live_intents i
+    WHERE i.kind = 'effect' AND i.val ->> 'mode' = 'commit' AND i.val ->> 'compensates' IS NULL
+)
+SELECT DISTINCT i.workflow, i.case_id, s.action, s.key, s.effect_id, s.args AS sent, i.args AS declared
+FROM asked i
 JOIN effect_state s ON s.effect_id = i.ref
-WHERE i.kind = 'effect' AND i.val ->> 'mode' = 'commit' AND i.val ->> 'compensates' IS NULL
-  AND s.state NOT IN ('released', 'compensated') AND s.args <> i.val -> 'args'
+WHERE s.state NOT IN ('released', 'compensated') AND s.args <> i.args
   AND (EXISTS (SELECT FROM jsonb_each(s.args) a
                WHERE NOT EXISTS (SELECT FROM detail_fields f WHERE f.action = s.action AND f.field = a.key)
-                 AND (i.val -> 'args' -> a.key) IS DISTINCT FROM a.value)
-       OR EXISTS (SELECT FROM jsonb_each(i.val -> 'args') b
+                 AND (i.args -> a.key) IS DISTINCT FROM a.value)
+       OR EXISTS (SELECT FROM jsonb_each(i.args) b
                   WHERE NOT EXISTS (SELECT FROM detail_fields f WHERE f.action = s.action AND f.field = b.key)
                     AND (s.args -> b.key) IS NULL));
 

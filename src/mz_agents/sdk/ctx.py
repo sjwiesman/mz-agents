@@ -24,6 +24,7 @@ from __future__ import annotations
 import inspect
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Generic, Literal, NoReturn, TypeVar, overload
 
@@ -34,9 +35,12 @@ from mz_agents.protocol.identity import (
     commit_effect_id,
     effect_id,
     effect_key,
+    obligation_id,
+    obligation_scope,
 )
 from mz_agents.protocol.keys import (
     decision_key,
+    obligation_key,
     outcome_key,
     released_key,
     row_id_text,
@@ -799,27 +803,38 @@ class Ctx:
         action: Action[A, R],
         args: A | Mapping[str, Any],
         *,
+        once_per: Literal["row", "case", "key"] = "row",
         reissue: EffectError | None = None,
         timeout: timedelta | None = None,
         on_unknown: Literal["wait", "raise"] = "wait",
     ) -> EffectHandle[R]:
-        """Declares an effect of `action` on `args` that happens once for this
-        case and is never taken back, and returns its handle. Until it is sent
-        it can still be withdrawn: a run that stops declaring it within the
-        action's settle window, or the case's row leaving before it is sent,
-        withdraws it. Once sent it is a fact: no later run, departure or
-        `Client.stop` undoes it. Only an operator can reverse it.
+        """Declares an effect of `action` on `args` that happens once and is
+        never taken back, and returns its handle. Until it is sent it can
+        still be withdrawn: a run that stops declaring it within the action's
+        settle window, or the case's row leaving before it is sent, withdraws
+        it. Once sent it is a fact: no later run, departure or `Client.stop`
+        undoes it. Only an operator can reverse it.
 
-            await ctx.commit(create_po, PurchaseOrder(sku=row.sku, qty=row.reorder_qty))
+            await ctx.commit(create_po, PurchaseOrder(sku=row.sku, qty=row.reorder_qty), once_per="case")
 
-        The effect is once per case for each (action, business key): a later
-        run that commits the same key with other args after it was sent
-        changes nothing, and the engine records a notice. A new case of the
-        same row (the row left and came back) commits afresh.
+        A commit is an obligation of (action, business key) in a scope,
+        `once_per`:
+
+        - "row" (the default): once for the row, across its stays. A row that
+          returns after its grace finds the commit made and sends nothing. For
+          a case started by `Client.start` or `ctx.child`, the row is the case.
+        - "case": once for each stay. For work that belongs to an episode.
+        - "key": once for the business key, across cases and workflows.
+
+        The commit reads its obligation without waiting. When an effect is
+        already recorded for it at this issue, the run declares that effect,
+        with the args it was sent with: nothing is sent for other args, and
+        the engine records a notice. The gate never admits a second effect of
+        an obligation while one is in flight, confirmed or `unknown`.
 
         When this case maintains the same args (in this run, or confirmed by
         an earlier one), `commit` turns that effect into a committed one
-        without sending anything again.
+        without sending anything again, and records it for the obligation.
 
         A commit is never redone after it was sent. A `failed` one did not
         write: pass its error as `reissue=` to declare it again under its next
@@ -830,37 +845,50 @@ class Ctx:
         Await the handle as for `maintain`, `on_unknown` included. Raises UsageError if this run
         maintains the same key with other args, or commits it twice with
         different args, if the args lack a `key=` field or do not serialize
-        to an object, or if `reissue` is not the error of a `failed` effect of
-        this action and business key."""
+        to an object, if `once_per` is not one of the three, or if `reissue`
+        is not the error of a `failed` effect of this action and business
+        key."""
         self._no_check("declare an effect")
         _check_on_unknown(action, on_unknown)
+        _check_once_per(action, once_per)
         args_obj, args_json = self._effect_args(action, args)
         key = effect_key(action.key, args_json)
-        spend = self._budget_spend(action, args_obj, args_json)
-        maintained = [e for e in self._round.effects.values() if e.action == action.name and e.key == key]
-        for e in maintained:
+        for e in self._round.effects.values():
+            if e.action != action.name or e.key != key or e.compensates is not None:
+                continue
+            asked = e.asked if e.asked is not None else e.args
+            assert isinstance(asked, dict)  # This round declared it, through _effect_args, as an object.
             # Args that differ only in the action's detail= fields are the same effect.
-            assert isinstance(e.args, dict)  # This round declared it, through _effect_args, as an object.
-            same = action.identity(e.args) == action.identity(args_json)
-            if e.mode == "maintain" and not same:
-                raise UsageError(f"ctx.commit({action.name}): this run maintains the same key with other args")
-            if e.mode == "commit" and not same:
+            if action.identity(asked) != action.identity(args_json):
+                if e.mode == "maintain":
+                    raise UsageError(f"ctx.commit({action.name}): this run maintains the same key with other args")
                 raise UsageError(f"ctx.commit({action.name}): committed twice in one run with different args")
-        eid, issue, reissue_of = self._commit_target(action, key, args_json, reissue, on_unknown == "wait")
-        self._replace_reissued(reissue_of)
-        self._round.effects[eid] = Effect(
-            effect_id=eid,
+        t = self._commit_target(action, key, args_json, reissue, on_unknown == "wait", once_per)
+        self._replace_reissued(t.reissue_of)
+        sent = t.args
+        spend = self._budget_spend(action, args_obj if sent is args_json else action.decode_args(sent), sent)
+        self._round.effects[t.effect_id] = Effect(
+            effect_id=t.effect_id,
             action=action.name,
             key=key,
-            args=args_json,
-            issue=issue,
+            args=sent,
+            issue=t.effect_issue,
             spend=spend,
             scope=self._round.scope,
             mode="commit",
-            reissue_of=reissue_of,
+            reissue_of=t.reissue_of,
+            obligation=t.obligation,
+            asked=None if sent is args_json or sent == args_json else args_json,
         )
         return EffectHandle(
-            self, eid, action.name, issue, action.result_type, timeout, what="ctx.commit", on_unknown=on_unknown
+            self,
+            t.effect_id,
+            action.name,
+            t.issue,
+            action.result_type,
+            timeout,
+            what="ctx.commit",
+            on_unknown=on_unknown,
         )
 
     def standing(self) -> Standing:
@@ -910,7 +938,7 @@ class Ctx:
         declares nothing and does not wait: None while the effect has no final state, or is `unknown`
         with no operator's decision. The body runs again when the outcome appears.
 
-            sent = ctx.outcome(email, mail, once_per="case")
+            sent = ctx.outcome(email, mail, once_per="row")
             if sent is None:
                 decision = await ctx.approval("send", show=mail, queue="ap")
             elif sent.stored_failure:
@@ -931,7 +959,8 @@ class Ctx:
             eid, issue, _ = self._effect_issue(action, key, args_json, reissue, True)
         else:
             _check_once_per(action, once_per)
-            eid, issue, _ = self._commit_target(action, key, args_json, reissue, True)
+            t = self._commit_target(action, key, args_json, reissue, True, once_per)
+            eid, issue = t.effect_id, t.issue
         return self._outcome_from(eid, issue, action.result_type, action.name, key)
 
     def retracting(self) -> tuple[StandingEffect, ...]:
@@ -981,6 +1010,7 @@ class Ctx:
                 mode=e.mode,
                 commit_after_ms=d.get("commit_after_ms"),
                 commit_at_ms=d.get("commit_at_ms"),
+                obligation=d.get("obligation"),
             )
         return standing
 
@@ -1015,10 +1045,11 @@ class Ctx:
         prior = self._round.effects.pop(handle.effect_id, None)
         if prior is None:
             raise UsageError(f"effect {handle.effect_id} was not declared in this run")
-        issue = prior.issue + 1
+        issue = handle.issue + 1
         eid = self._id_of(prior)(issue)
+        args = prior.args if prior.asked is None else prior.asked  # The next issue is sent with what was asked.
         self._round.effects[eid] = prior.model_copy(
-            update={"effect_id": eid, "issue": issue, "reissue_of": prior.effect_id}
+            update={"effect_id": eid, "issue": issue, "reissue_of": prior.effect_id, "args": args, "asked": None}
         )
         h: EffectHandle[R] = EffectHandle(
             self,
@@ -1186,13 +1217,20 @@ class Ctx:
         args_json: dict[str, Any],
         reissue: EffectError | None,
         follow: bool,
-    ) -> tuple[str, int, str | None]:
-        """The ID, issue and `reissue_of` of the effect `ctx.commit` declares: a maintained effect with the
-        same identity that this run declares, or that an earlier run made happen, which it converts;
-        else the case's commit of the business key, from its first issue or one past `reissue`."""
-        if reissue is None and action.undo is not None:
+        once_per: str,
+    ) -> _CommitTarget:
+        """The effect `ctx.commit` declares, for its obligation and issue: the effect recorded for that issue
+        (`obligation:`), with the args it was sent with; else at issue 0, a maintained effect with the same
+        identity that this run declares or an earlier run made happen, which it converts; else the
+        obligation's own effect for the issue. The issue is 0, or one past `reissue`, then past an
+        `unknown` issue an operator chose to reissue (with `follow`)."""
+        wf = self.workflow.name
+        obligation = obligation_id(action.name, key, obligation_scope(once_per, wf, self.key, self.case_id))
+        entries = self._obligation_entries(obligation)
+        start, reissue_of = self._reissue_start(action, key, reissue, commit=True)
+        if reissue is None and 0 not in entries and action.undo is not None:
             # Only an action with an undo can be maintained, so only its commit can convert one.
-            eid, issue, reissue_of = self._effect_issue(action, key, args_json, None, follow)
+            eid, issue, rof = self._effect_issue(action, key, args_json, None, follow)
             convert = eid in self._round.effects
             if not convert and self._round.scope is None:
                 # A maintained effect an earlier run made happen keeps its ID. The outcome is read here, as a
@@ -1203,16 +1241,30 @@ class Ctx:
                 outcome: Any = self._round.get(okey) if self._round.knows(okey) else ABSENT
                 convert = outcome is not ABSENT and outcome.get("state") == "confirmed"
             if convert:
-                return eid, issue, reissue_of
-        start, reissue_of = self._reissue_start(action, key, reissue, commit=True)
-        wf, case = self.workflow.name, self.case_id
-        return self._resolve_issue(
-            lambda i: commit_effect_id(action.name, key, wf, case, i),
-            start,
-            reissue_of,
-            maintained=False,
-            follow=follow,
-        )
+                return _CommitTarget(eid, 0, issue, args_json, rof, obligation)
+
+        def id_of(i: int) -> str:
+            entry = entries.get(i)
+            return commit_effect_id(obligation, i) if entry is None else entry["effect_id"]
+
+        eid, issue, reissue_of = self._resolve_issue(id_of, start, reissue_of, maintained=False, follow=follow)
+        entry = entries.get(issue)
+        if entry is not None and entry["effect_id"] == eid:
+            effect_issue = entry.get("effect_issue")
+            return _CommitTarget(
+                eid, issue, issue if effect_issue is None else effect_issue, entry["args"], reissue_of, obligation
+            )
+        return _CommitTarget(eid, issue, issue, args_json, reissue_of, obligation)
+
+    def _obligation_entries(self, obligation: str) -> dict[int, dict[str, Any]]:
+        """The effects recorded for `obligation`, by issue. Read without waiting: in the body, a key the
+        snapshot lacks is deferred and counts as none for now."""
+        k = obligation_key(obligation)
+        if self._round.scope is None and not self._round.knows(k):
+            self._round.defer(k)
+            return {}
+        val = self._round.get(k)
+        return {} if val is ABSENT else {e["issue"]: e for e in val}
 
     def _replace_reissued(self, reissue_of: str | None) -> None:
         """Drops the effect a reissue reissues from this run's declarations: the reissue takes its place,
@@ -1221,10 +1273,10 @@ class Ctx:
             self._round.effects.pop(reissue_of, None)
 
     def _id_of(self, e: Effect) -> Callable[[int], str]:
-        """The ID of each issue of the declared effect `e`: its case's commit, or its content."""
-        wf, case = self.workflow.name, self.case_id
-        if e.mode == "commit" and e.effect_id == commit_effect_id(e.action, e.key, wf, case, e.issue):
-            return lambda i: commit_effect_id(e.action, e.key, wf, case, i)
+        """The ID of each issue of the declared effect `e`: its obligation's commit, or its content."""
+        if e.mode == "commit" and e.obligation is not None:
+            obligation = e.obligation
+            return lambda i: commit_effect_id(obligation, i)
         action = self._actions.get(e.action)
         assert isinstance(e.args, dict)  # Declared through _effect_args.
         ident = e.args if action is None else action.identity(e.args)
@@ -1268,6 +1320,19 @@ class Ctx:
                 raise UsageError(f"{action.name}: budget {name} per field {e} is not in the args") from None
             spend.append(Spend(budget=name, part=part, value=value))
         return spend
+
+
+@dataclass(frozen=True)
+class _CommitTarget:
+    """The effect a commit declares: its ID, its issue for the obligation, its own issue (which its ID
+    was computed with), the args to declare, the effect it reissues, and the obligation."""
+
+    effect_id: str
+    issue: int
+    effect_issue: int
+    args: Any
+    reissue_of: str | None
+    obligation: str
 
 
 def _check_once_per(action: Action[Any, Any], once_per: str) -> None:

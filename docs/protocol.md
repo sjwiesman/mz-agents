@@ -610,6 +610,8 @@ live runs read with the inverse replacements.
 | `race:<wf>/<case>/<name>` | The raced key's value if it appeared before `fire_at`, else `{"timed_out": true}` | Neither yet | `ctx.approval(timeout=)`, `await ctx.maintain(timeout=)`, `await ctx.commit(timeout=)`, `await ctx.child(timeout=)`, `await ctx.observe(timeout=)`, `await ctx.signal(timeout=)` |
 | `outcome:<effect_id>` | `{"state": "confirmed" \| "failed" \| "unknown" \| "superseded" \| "compensated", "result": <json or null>, "error": <text or null>}`. `result` is the action body's return value when confirmed or compensated. `superseded` is not reported while the effect holding the key is being compensated | No final state yet | `await ctx.maintain`, `await ctx.commit`, `EffectHandle.outcome`, `ctx.outcome`, and `ctx.commit` to find a confirmed maintained effect it converts (§7.3). A declaration does not read it to pick its issue: it reads `released:` |
 | `released:<effect_id>` | `{"by": "undo" \| "update" \| "decision"}`: the engine compensated the effect by an undo case or an update, or it is `unknown` and an operator chose `reissue` | The engine released nothing | `ctx.maintain` and `ctx.commit` in the body, to name the next issue (§7.3) |
+| `decision:<effect_id>` | `{"choice": "done" \| "reissue" \| "abandon", "result": <json or null>, "decided_by": <text>, "note": <text or null>}`: an operator's decision on an `unknown` effect | No decision | `ctx.maintain`, `ctx.commit` and their awaits, `ctx.outcome`, `EffectHandle.outcome` |
+| `obligation:<obligation>` | `[{"issue": <int>, "effect_id": <fp>, "args": <json>, "effect_issue": <int>}, ...]`: the effects `commitments` records for a commit obligation, oldest issue first (§7.3) | None recorded | `ctx.commit`, `ctx.outcome(once_per=)` |
 | `events:<wf>/<case>/<name>` | Array of payloads, oldest first. It appears with the first event, so a race on it is decided by the first event | No events | `ctx.events`, `ctx.signal` |
 | `events_since:<wf>/<case>/<name>/<n>` | The payloads of `events:<wf>/<case>/<name>` after the first `n`, oldest first. `current` holds the keys live runs read, and the runtime slices any other from the `events:` key | Fewer than `n + 1` events | `ctx.each` over `ctx.events` |
 | `version:<wf>/<case>` | The assigned code version (§4.3) | No rollout row assigns the case | runtime only |
@@ -721,7 +723,12 @@ key       = JCS([args[f] for f in action.key] + [compensates])   -- a compensati
 effect_id = H("effect", {"action": action, "key": key, "args": identity, "issue": issue})
                                                        -- a maintained or compensating effect
 identity  = args without the fields in action.detail  -- the effect carries them; they are no part of its ID
-effect_id = H("commit", {"action": action, "key": key, "workflow": wf, "case": case_id})
+obligation = H("obligation", {"action": action, "key": key, "scope": scope})
+                                                       -- a commit's obligation (obligation_id)
+scope     = {"workflow": wf, "row": row_key}           -- once_per "row" (row_key: the case ID of a started case)
+          | {"workflow": wf, "case": case_id}          -- once_per "case"
+          | null                                       -- once_per "key"
+effect_id = H("commit", {"obligation": obligation, "issue": issue})
                                                        -- a committed effect (commit_effect_id)
 idempotency_key = effect_id
 ```
@@ -729,7 +736,7 @@ idempotency_key = effect_id
 - `mode` is `"maintain"` (the default) or `"commit"`. A maintained effect
   (`ctx.maintain`) holds while the case declares it: once an accepted run stops
   declaring it, it is withdrawn before it is sent and undone after. A committed
-  effect (`ctx.commit`) is sent once per case and business key, and is a fact
+  effect (`ctx.commit`) is sent once for its obligation, and is a fact
   once sent. Compensating effects are committed.
 - `commit_after_ms` and `commit_at_ms` go with `mode: "maintain"` only, and
   exclude each other. The runtime commits the effect `commit_after_ms` after it
@@ -740,15 +747,25 @@ idempotency_key = effect_id
   emitters). Unequal arguments under one key are two versions, and the gate
   sees a conflict, unless one case maintains both in turn and the action has
   `update` (§4.1).
-- A committed effect's ID is scoped to the case and does not depend on `args`.
-  A later run of the case that commits the same key with other args declares
-  the same effect. Once it was sent, nothing is sent again, and the engine
-  lists the declaration in its `notices` view. A new stay of
-  the row (§4.1) is another case, so it commits afresh.
+- A committed effect names its `obligation`, and its ID is the obligation's
+  for its issue: it does not depend on `args`. The engine records it for the
+  obligation when it commits it, at admission or at a conversion, and serves
+  `obligation:<id>` as the list of `{"issue", "effect_id", "args",
+  "effect_issue"}` recorded for it, oldest issue first (`args` as it was sent,
+  `effect_issue` the issue its ID was computed with). A commit reads that key
+  without waiting: when an effect is recorded for its issue, it declares that
+  effect, with those args, `effect_issue` as its `issue`, and the args it asked
+  for as `asked` when they differ. Nothing is sent for them, and the engine
+  lists the declaration in its `notices` view. So a later run, a new stay of
+  the row (§4.1) under `once_per="row"`, or another case of a `"key"`
+  obligation, sends nothing again. The gate admits no commit while another
+  effect recorded for its obligation is `admitted`, `attempting`,
+  `confirmed`, or `unknown` and not its reissue an operator chose.
 - **Conversion.** When a run commits args the case maintains under the same
   key, in this run or confirmed by an earlier one, the SDK keeps the maintained
-  effect's ID and issue and declares it with `mode: "commit"`. The effect is
-  committed without being sent again.
+  effect's ID and issue and declares it with `mode: "commit"` and the commit's
+  `obligation`. The effect is committed without being sent again, and recorded
+  for the obligation as its issue 0.
 - `issue` is 0, unless the body re-issues a failed or compensated effect
   (`ctx.maintain(..., reissue=e)`, or `ctx.commit(..., reissue=e)` for a
   failed one), which declares issue `e.issue + 1` with `reissue_of` naming the
@@ -936,8 +953,9 @@ appears.
    `ctx.commit(send_email, {case_id: "case-3", purpose: "resolution", …})` and
    `await`s it. Response: `pending` with
    `effects = [{effect_id: e51, action: "email.send", key: "[\"case-3\",\"resolution\"]", mode: "commit", …}]`,
-   where `e51` is `commit_effect_id` of the action, key, workflow and case,
-   and a read of `outcome:e51`. The runtime sets `ready_at = read_at + 2 s`.
+   where `e51` is `commit_effect_id` of the commit's obligation (the action,
+   key, workflow and row) at issue 0, reads of `obligation:<id>` (absent) and
+   `outcome:e51`. The runtime sets `ready_at = read_at + 2 s`.
 9. **The gate.** After the settle window, `e51` is in `eligible`. The runtime
    admits it and writes `attempting`, then `POST /act` returns `ok` and it writes
    `confirmed` with the body's result. `outcome:e51 = {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": null}`

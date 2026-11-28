@@ -73,3 +73,18 @@ def test_an_edited_schedule_moves_the_waiting_invoices(sim: Simulation) -> None:
     sim.advance(SETTLE)
     assert reminders(sim, "d3") == ["reminder-1", "reminder-2"]
     sim.table(s11.policy).update("default", reminder_days=[1, 3, 7])
+
+
+def test_a_suspension_deadline_moved_out_lifts_the_suspension(sim: Simulation) -> None:
+    """Finance moves the suspension from day 14 to day 30 after an invoice 15 days overdue was suspended: the
+    next run waits for day 30, a run that waits only for time is the case's decision, and the engine lifts
+    the suspension."""
+    invoice(sim, "d4", 15)
+    sim.advance(SETTLE)
+    assert account(sim, "d4") == (1, 0)
+    sim.table(s11.policy).update("default", suspend_after_days=30)
+    sim.advance(SETTLE)
+    assert account(sim, "d4") == (1, 1) and len(reminders(sim, "d4")) == 3
+    sim.table(s11.policy).update("default", suspend_after_days=14)
+    sim.cases(s11.wf).delete("d4")
+    sim.advance(SETTLE)

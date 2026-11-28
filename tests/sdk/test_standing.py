@@ -71,7 +71,7 @@ async def watch(ctx: Ctx, account: Account) -> dict:
             await request
         return {
             "answered": answered,
-            "notified": ctx.outcome(notify, Notice(account_id=ctx.key), once_per="case") is not None,
+            "notified": ctx.outcome(notify, Notice(account_id=ctx.key), once_per="row") is not None,
         }
     if account.risky:
         ctx.maintain(freeze, Freeze(account_id=ctx.key, why="risky"))

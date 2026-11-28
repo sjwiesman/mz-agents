@@ -27,6 +27,7 @@ import psycopg
 
 from mz_agents.protocol import ActRequest, Ok, budget_part, wire
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
+from mz_agents.protocol.identity import commit_effect_id
 from mz_agents.protocol.models import BUDGET_EXCEEDED, ActionDecl, Idempotent
 from mz_agents.runtime.db import Pool, logical_now
 from mz_agents.runtime.endpoints import Registry
@@ -52,6 +53,24 @@ class KeyLocks:
             yield
 
 
+COMMITMENT_SQL = (
+    "INSERT INTO commitments (effect_id, obligation, issue, effect_issue, at) "
+    "VALUES (%s, %s, %s, %s, %s::text::mz_timestamp)"
+)
+
+
+def commitment(
+    effect_id: str, obligation: str | None, issue: int | None
+) -> tuple[str, str | None, int | None, int | None]:
+    """The `commitments` row of a commit intent: its effect, its obligation, the issue it is for the
+    obligation, and the effect's own issue. A commit that converts a maintained effect, or declares one
+    recorded under another ID, is issue 0 of its obligation unless the ID is the obligation's own."""
+    if obligation is None:
+        return effect_id, None, None, issue
+    own = issue is not None and commit_effect_id(obligation, issue) == effect_id
+    return effect_id, obligation, issue if own else 0, issue
+
+
 @dataclass
 class Admission:
     """What the recheck read at one timestamp, which the admission writes and never reads again."""
@@ -61,6 +80,8 @@ class Admission:
     update: tuple[str, str] | None = None  # (replaced effect, update action), from `updates`
     ended: list[str] = field(default_factory=list)  # the ended effects of its (action, key), from `ended_now`
     commits: bool = False  # a valid intent declares it with mode commit
+    # The `commitments` row of that commit: (effect, obligation, obligation issue, effect issue).
+    commitment: tuple[str, str | None, int | None, int | None] | None = None
 
     @property
     def stands(self) -> bool:
@@ -162,7 +183,10 @@ _ATTEMPTS_SQL = "SELECT at::text, replaces FROM outbox WHERE effect_id = %s AND 
 _UPDATES_SQL = "SELECT replaces, update FROM updates WHERE effect_id = %s ORDER BY replaces LIMIT 1"
 _UPDATE_ACTION_SQL = "SELECT update FROM update_actions WHERE action = %s"
 _ENDED_SQL = "SELECT effect_id FROM ended_now WHERE action = %s AND key = %s"
-_COMMITS_SQL = "SELECT 1 FROM valid_intents WHERE kind = 'effect' AND ref = %s AND val ->> 'mode' = 'commit' LIMIT 1"
+_COMMITS_SQL = (
+    "SELECT val ->> 'obligation', (val ->> 'issue')::int FROM valid_intents "
+    "WHERE kind = 'effect' AND ref = %s AND val ->> 'mode' = 'commit' ORDER BY 1 LIMIT 1"
+)
 _TARGET_KEY_SQL = "SELECT action, key FROM effect_state WHERE effect_id = %s"
 _YIELDS_SQL = "SELECT holder FROM reissue_yields WHERE effect_id = %s"
 
@@ -298,8 +322,7 @@ class Effects:
                 if adm.commits:
                     at = await logical_now(conn)
                     await conn.execute(
-                        "INSERT INTO commitments (effect_id, at) VALUES (%s, %s::text::mz_timestamp)",
-                        [eff["effect_id"], str(at)],
+                        COMMITMENT_SQL, [*(adm.commitment or (eff["effect_id"], None, None, None)), str(at)]
                     )
                 if adm.update is not None:
                     eff = {**eff, "replaces": adm.update[0]}
@@ -343,7 +366,7 @@ class Effects:
             cur = await conn.execute(_ENDED_SQL, [eff["action"], eff["key"]])
             ended = sorted(e for (e,) in await cur.fetchall() if e != eff["effect_id"])
             cur = await conn.execute(_COMMITS_SQL, [eff["effect_id"]])
-            commits = await cur.fetchone() is not None
+            commit = await cur.fetchone()
             cur = await conn.execute(_YIELDS_SQL, [eff["effect_id"]])
             yielding = {h for (h,) in await cur.fetchall()}
         mine = (eff["effect_id"], self.owner)
@@ -352,7 +375,14 @@ class Effects:
             for effect_id, owner, state in holders
             if (effect_id, owner) != mine and effect_id not in yielding
         }
-        return Admission(admissible, others, None if update is None else tuple(update), ended, commits)
+        return Admission(
+            admissible,
+            others,
+            None if update is None else tuple(update),
+            ended,
+            commit is not None,
+            None if commit is None else commitment(eff["effect_id"], commit[0], commit[1]),
+        )
 
     async def execute(self, eff: dict, *, first: int | None = None) -> None:
         """Calls the action for an admitted effect until it reaches a final outbox state.

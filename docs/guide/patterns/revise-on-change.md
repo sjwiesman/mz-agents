@@ -101,7 +101,7 @@ Nothing in this code says "when the chargeback flag changes, do this". Five thin
 
 1. **The read is the subscription.** The body reads `open_chargeback`, so the engine re-runs it whenever that field changes. The data reaches the engine through a Materialize source on the payments database. Nothing polls.
 2. **The refund is maintained.** It is reversible for the chargeback window, then final: the "reversible for a while, then not" row of [Choosing maintain or commit](../programming/maintain-or-commit.md). The run that returns `"chargeback"` does not declare it. Once that run is accepted, a refund that has not been sent is withdrawn, and a confirmed one is undone through `undo=reverse_refund`. When a later run maintains it again, the engine pays it again. See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
-3. **The mails are committed.** Each is a decision at a moment: sent once per case, and never taken back.
+3. **The mails are committed.** Each is a decision at a moment: sent once for the row, and never taken back.
 4. **`ctx.end` makes the refund final.** The body sleeps until 120 days after the request, then returns `ctx.end("refunded")`. Every effect that run maintains is committed, so a later chargeback changes nothing. A run that returns `"chargeback"` without `end` keeps the case live, so the body runs again when the flag clears.
 5. **`choose` is a step.** It is fixed once it returns. A later change to the policy or to `refunded_cents` does not re-ask the model or the reviewer about a refund already made. The model sees `refunded_cents`, which the refund itself changes, and that is safe only because the read is inside the step. See [Runs and reads](../concepts/runs-and-reads.md).
 

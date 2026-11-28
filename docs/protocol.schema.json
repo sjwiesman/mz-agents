@@ -582,6 +582,10 @@
         "args": {
           "$ref": "#/$defs/JsonValue"
         },
+        "asked": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
         "commit_after_ms": {
           "anyOf": [
             {
@@ -646,6 +650,19 @@
           ],
           "title": "Mode",
           "type": "string"
+        },
+        "obligation": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Obligation"
         },
         "reissue_of": {
           "anyOf": [

@@ -118,8 +118,11 @@ CREATE TABLE IF NOT EXISTS stays (
 -- `ctx.commit`, and for each `commit_due` row: a conversion, or a maintained
 -- effect whose commit time passed.
 CREATE TABLE IF NOT EXISTS commitments (
-    effect_id text,
-    at        mz_timestamp
+    effect_id    text,
+    obligation   text,          -- the commit's obligation, SQL NULL for a commit time
+    issue        int,           -- which issue of the obligation it is
+    effect_issue int,           -- the effect's own issue, as its ID was computed
+    at           mz_timestamp
 );
 
 -- States: admitted | released | attempting | confirmed | failed | unknown |

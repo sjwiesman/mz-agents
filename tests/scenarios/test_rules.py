@@ -1,8 +1,8 @@
 """The rules of maintain, commit and end, on both engines.
 
-A case is one stay of a row. `maintain` holds while declared, `commit` is a fact once sent, and `ctx.end`
-commits what the ending run maintains. A row leaving, or `stop`, undoes what is maintained and not
-committed, and withdraws what is not sent.
+A case is one stay of a row. `maintain` holds while declared, `commit` is a fact once sent, once for its
+obligation (by default, the row across its stays), and `ctx.end` commits what the ending run maintains. A
+row leaving, or `stop`, undoes what is maintained and not committed, and withdraws what is not sent.
 """
 
 from __future__ import annotations
@@ -175,7 +175,7 @@ dips = Workflow("rules.dips", cases=rows_g, grace=timedelta(0))
 
 @dips.run
 async def dips_body(ctx: Ctx, row: Stock) -> str:
-    await ctx.commit(po, Po(sku=ctx.key, qty=100 - row.qty))
+    await ctx.commit(po, Po(sku=ctx.key, qty=100 - row.qty), once_per="case")
     return "ordered"
 
 
@@ -451,7 +451,8 @@ def test_stop_ends_the_case_as_a_departure_does(sim: Any) -> None:
 
 
 def test_a_row_back_later_is_a_new_case(sim: Any) -> None:
-    """Rule 1: a row that comes back after leaving starts a new case, which commits afresh."""
+    """Rule 1: a row that comes back after leaving starts a new case, which maintains afresh. Its commit is
+    once for the row, so the mail is not sent again."""
     sim.cases(maintained).insert({"id": "a6", "state": "on"})
     sim.settle()
     sim.cases(maintained).delete("a6")
@@ -459,7 +460,7 @@ def test_a_row_back_later_is_a_new_case(sim: Any) -> None:
     sim.cases(maintained).insert({"id": "a6", "state": "on"})
     sim.settle()
     assert sim.stays(maintained, "a6") == ["a6", "a6~1"]
-    assert (done(sim, hold, "a6"), done(sim, release, "a6"), done(sim, mail, "a6")) == (2, 1, 2)
+    assert (done(sim, hold, "a6"), done(sim, release, "a6"), done(sim, mail, "a6")) == (2, 1, 1)
 
 
 def test_undo_undoes_what_is_maintained_and_not_committed(sim: Any) -> None:
@@ -525,8 +526,8 @@ def test_commit_after_commits_a_maintained_effect_in_time(sim: Any) -> None:
 
 
 def test_each_dip_is_a_new_case_and_a_new_commit(sim: Any) -> None:
-    """Rules 1 and 4: a SKU that dips twice orders twice. The first order stands after its row leaves, and
-    frees its key for the next dip."""
+    """Rules 1 and 4: a SKU that dips twice orders twice, as each dip commits `once_per="case"`. The first
+    order stands after its row leaves, and frees its key for the next dip."""
     sim.cases(dips).insert({"id": "sku1", "qty": 3})
     sim.settle()
     sim.cases(dips).delete("sku1")

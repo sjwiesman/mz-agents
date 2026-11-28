@@ -182,7 +182,9 @@ async def reorder(ctx: Ctx, low: Low) -> str:
         if reviewed is None:
             return "declined by the buyer"
         plan = reviewed
-    po_number = await ctx.commit(create_po, PurchaseOrder(sku=plan.sku, supplier_id=plan.supplier_id, qty=plan.qty))
+    po_number = await ctx.commit(
+        create_po, PurchaseOrder(sku=plan.sku, supplier_id=plan.supplier_id, qty=plan.qty), once_per="case"
+    )
     return po_number
 
 

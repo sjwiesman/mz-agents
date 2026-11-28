@@ -70,7 +70,7 @@ except EffectUndoneError as e:
 `ctx.commit` takes `reissue=` for a `failed` effect only: a commit is never redone after it was sent, but a failed one did not write.
 
 ```python
-sent = ctx.outcome(send_invoice, mail, once_per="case")
+sent = ctx.outcome(send_invoice, mail, once_per="row")
 if sent is not None and sent.reissuable:
     ctx.commit(send_invoice, mail, reissue=sent.error)
 else:

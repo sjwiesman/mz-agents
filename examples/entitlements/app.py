@@ -17,8 +17,9 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
   same business key with other args, and `update=change_plan` changes the grant
   in place instead of revoking and granting.
 - **Welcome email: no, commit.** It is sent once per subscription. Every run
-  declares it, and a commit is once per case for each (action, business key), so
-  pausing, resuming and changing plans never send it again.
+  declares it, and a commit is once for the row by default (`once_per="row"`), so
+  pausing, resuming and changing plans never send it again, nor does a
+  subscription that leaves and comes back.
 
 `recall_hold` has a case for every open order of a recalled SKU, from
 `quality.recalled_orders`. Its rows leave when the recall is lifted.
