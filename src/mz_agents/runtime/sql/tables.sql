@@ -50,10 +50,10 @@ CREATE TABLE IF NOT EXISTS declared (
 
 CREATE TABLE IF NOT EXISTS intents (
     run_id   text,
-    kind     text,              -- read | effect | child | scope
-    key      text,              -- read: the protocol key; effect: effect:<id>; child: child:<wf>/<case>;
+    kind     text,              -- read | peek | effect | child | scope
+    key      text,              -- read and peek: the protocol key (a peek is a `row:` key that is no premise); effect: effect:<id>; child: child:<wf>/<case>;
                                 -- scope: scope:<scope>
-    val      jsonb,             -- read: value seen, SQL NULL if absent;
+    val      jsonb,             -- read and peek: value seen, SQL NULL if absent;
                                 -- effect: {action, key, args, issue, value};
                                 -- child: {workflow, case_id, input};
                                 -- scope: {output, input} of a step or iteration that ended in the run

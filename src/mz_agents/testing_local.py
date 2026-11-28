@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import inspect
 import sys
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -36,6 +37,7 @@ from pydantic import BaseModel
 from mz_agents.protocol.keys import (
     events_since_source,
     loop_of,
+    outcome_key,
     parse_key,
     result_key,
     row_id_text,
@@ -59,6 +61,14 @@ MAX_PASSES = 32  # check_stable passes, each after the effects the previous one 
 MAX_DEPTH = 16  # Nesting of children.
 _ABSENT = object()
 _NONE = object()
+
+
+class PeekWarning(UserWarning):
+    """`check_stable` found a run that peeked a row (`Rows.peek`) and maintained an effect in the body: the
+    effect may follow the peeked value, so it is undone and redone on some later, unrelated run of the case.
+    "derives from" when running the body with the peeked rows absent changed the effect, did not declare
+    it, or failed; "may derive from" when that probe found no difference."""
+
 
 Rows = Mapping[View[Any], Any]
 
@@ -173,7 +183,8 @@ class StepRun:
     """What one in-memory run did. `status` is "done", "pending" (it waits on something no answer
     covers) or "failed". `output` is what a done run returned, and `error` why a failed one failed.
     `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the
-    keys the run itself read, in the engine's key grammar (docs/keys.abnf). `sleeps_until` is set, in epoch
+    keys the run itself read, in the engine's key grammar (docs/keys.abnf), premises only; `peeks` are the
+    `row:` keys it only peeked (`Rows.peek`), whose change does not run it again. `sleeps_until` is set, in epoch
     ms, for a timed wait: a pending run that waits only on timers not yet due, which the engine accepts as
     the case's decision until that deadline. `holds` lists, for a pending run that is no timed wait, the
     effects its case's standing run declared that this run does not declare: a waiting run holds them as
@@ -190,6 +201,7 @@ class StepRun:
     finished: bool = False
     holds: list[LocalEffect] = field(default_factory=list)
     sleeps_until: int | None = None
+    peeks: list[str] = field(default_factory=list)
     stands: Any = field(default=None, repr=False)  # What the run leaves standing, for `run_step(standing=)`.
 
     def effects_of(self, action: Action[Any, Any] | str) -> list[Any]:
@@ -295,6 +307,7 @@ class _Memory:
         self.ran: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case this pass.
         self.last: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case in any pass.
         self.read_values: dict[tuple[str, str], dict[str, Any]] = {}
+        self.masked: set[str] = set()  # Keys `fetch` serves absent, for `probe_peeks`.
         self.standing: dict[tuple[str, str], Any] = {}  # standing: values, from each case's standing run.
 
     def new_pass(self) -> None:
@@ -337,7 +350,11 @@ class _Memory:
         if p.prefix == "undoable:":
             return self.undoable(c[0], c[1])
         if p.prefix == "standing:":
-            return self.standing.get((c[0], c[1]), _ABSENT)
+            stood = self.standing.get((c[0], c[1]))
+            return _ABSENT if stood is None else self.fresh(stood)
+        if p.prefix == "released:":
+            o = self.outcomes.get(c[0], {})
+            return {"by": "undo"} if o.get("state") == "compensated" and o.get("auto") else _ABSENT
         if p.prefix == "sealed:":
             return self.seals.get((c[0], c[1], c[2]), _ABSENT)
         return _ABSENT
@@ -381,7 +398,7 @@ class _Memory:
     def fetch(self, keys: list[str]) -> dict[str, Any]:
         found = {}
         for k in keys:
-            v = self.value(k)
+            v = _ABSENT if k in self.masked else self.value(k)
             if v is not _ABSENT:
                 found[k] = v
         return found
@@ -430,7 +447,7 @@ class _Memory:
         self.ran.pop(case, None)
         self.ran[case] = res
         self.last[case] = res
-        self.read_values[case] = {r.key: self.value(r.key) for r in res.reads}
+        self.read_values[case] = {r.key: self.value(r.key) for r in res.reads if r.premise}
         if res.status == "pending":
             self.check_not_self_blocked(case, res)
         if res.status == "done" or res.sleeps_until is not None:
@@ -438,6 +455,50 @@ class _Memory:
             # case's decision, and keeps the output of the done run before it.
             self.standing[case] = self.stands(res, self.standing.get(case))
         return res
+
+    def probe_peeks(self, case: tuple[str, str], res: InvokeResponse) -> InvokeResponse:
+        """The response of the case's body run again on the same data with the rows `res` peeked absent,
+        recording nothing."""
+        self.masked = {r.key for r in res.reads if not r.premise}
+        try:
+            warm = [r.key for r in res.reads]
+            known = self.fetch(warm)
+            _, probed = run_sync(
+                invoke_rounds(
+                    lambda req: handle_invoke(self.endpoint, req, self.stand_ins.get(case)),
+                    self.fetch,
+                    workflow=case[0],
+                    case_id=case[1],
+                    code_version=self.endpoint.code_version,
+                    reason="local",
+                    read_at=self.now,
+                    values=known,
+                    absent=[k for k in warm if k not in known],
+                    max_rounds=MAX_ROUNDS,
+                )
+            )
+        finally:
+            self.masked = set()
+        return probed
+
+    def warn_peeks(self, case: tuple[str, str], res: InvokeResponse) -> None:
+        """Warns (`PeekWarning`) when `res` peeked a row and maintains an effect in the body."""
+        peeks = [r.key for r in res.reads if not r.premise]
+        maintained = [e for e in res.effects if e.scope is None and e.mode != "commit" and e.compensates is None]
+        if not peeks or not maintained or res.status == "failed":
+            return
+        probed = self.probe_peeks(case, res)
+        after = {(e.action, e.key): e.args for e in probed.effects}
+        for e in maintained:
+            derives = probed.status == "failed" or after.get((e.action, e.key)) != e.args
+            how = "derives from" if derives else "may derive from (the probe found no difference)"
+            warnings.warn(
+                f"{case[0]}/{case[1]}: the maintained {e.action} {e.key} {how} the peeked {', '.join(peeks)}: it "
+                f"is undone and redone on a later run the case makes for another reason. Commit it, or base it "
+                f"only on premises",
+                PeekWarning,
+                stacklevel=3,
+            )
 
     def held_by_wait(self, case: tuple[str, str], res: InvokeResponse) -> list[dict[str, Any]]:
         """The standing effects of `case` a pending run `res` does not declare, except those that failed or
@@ -472,6 +533,13 @@ class _Memory:
                         f"runs declared, so the key never frees and the awaited effect is never sent. Read the "
                         f"handle's `confirmed` and let the run finish instead of awaiting it"
                     )
+
+    def fresh(self, stood: dict[str, Any]) -> dict[str, Any]:
+        """`stood`, a `standing:` value, with each effect's state as it is now, as the engine serves it."""
+        effects = [
+            {**e, "state": self.outcomes.get(e["effect_id"], {}).get("state", e["state"])} for e in stood["effects"]
+        ]
+        return {**stood, "effects": effects}
 
     def stands(self, res: InvokeResponse, before: dict[str, Any] | None = None) -> dict[str, Any]:
         """What a done run, or a timed wait, leaves standing, as the `standing:` key holds it. A timed wait
@@ -549,14 +617,13 @@ class _Memory:
                 }
                 progressed = True
         if self.effects_answered:
-            declared = {e.effect_id: e for e in res.effects}
-            for r in res.reads:
-                if r.key.startswith("outcome:") and r.key not in self.results:
-                    eid = r.key.removeprefix("outcome:")
-                    e = declared.get(eid)
-                    if e is not None and eid not in self.outcomes and e.action in self.answers:
-                        self.settle_effect(e.action, eid, e.compensates, self.answers[e.action], applied=False)
-                        progressed = True
+            # Every declared effect with an answer happens. The case runs again only when it read the
+            # effect's outcome, as on the engine: a declaration alone reads no outcome.
+            read = {r.key for r in res.reads}
+            for e in res.effects:
+                if e.effect_id not in self.outcomes and e.action in self.answers:
+                    self.settle_effect(e.action, e.effect_id, e.compensates, self.answers[e.action], applied=False)
+                    progressed = progressed or outcome_key(e.effect_id) in read
         return progressed
 
     def call_answer(self, c: Call) -> Any:
@@ -702,12 +769,15 @@ class _Memory:
             error=None if err is None else f"{err.type}: {err.message}",
             effects=self.effects(case),
             requests=self.requests(case),
-            reads=[r.key for r in res.reads],
+            reads=[r.key for r in res.reads if r.premise],
+            peeks=[r.key for r in res.reads if not r.premise],
             logs=list(res.logs),
             finished=res.finished,
             holds=[self.local_effect(e, case) for e in self.held_by_wait(case, res)],
             sleeps_until=res.sleeps_until,
-            stands=self.standing.get(case) if res.status == "done" or res.sleeps_until is not None else None,
+            stands=self.fresh(self.standing[case])
+            if case in self.standing and (res.status == "done" or res.sleeps_until is not None)
+            else None,
         )
 
 
@@ -715,7 +785,7 @@ def _setup(
     fn: Workflow | StepFn[Any],
     args: tuple[Any, ...],
     *,
-    rows: Rows,
+    rows: Rows | LocalWorld,
     answers: Mapping[Any, Any],
     events: Mapping[str, Sequence[Any]],
     now: datetime | None,
@@ -869,7 +939,7 @@ def _declarations(mem: _Memory, case: tuple[str, str], run: InvokeResponse) -> d
 def check_stable(
     wf: Workflow,
     input: Any,
-    world: Rows,
+    world: Rows | LocalWorld,
     answers: Mapping[Any, Any] = {},
     apply: Mapping[Action[Any, Any] | str, Callable[[LocalWorld, Any], Any]] = {},
     *,
@@ -941,6 +1011,8 @@ def check_stable(
                     )
             before[cell] = now_decl
             values[cell] = mem.read_values[cell]
+        for cell, res in mem.ran.items():
+            mem.warn_peeks(cell, res)
         new = [e for e in mem.effects(case) if e.effect_id not in mem.outcomes]
         if not new:
             return mem.step_run(case)
@@ -955,4 +1027,7 @@ def check_stable(
                 raise TypeError(f"apply for {e.action} must be sync, not return an awaitable")
             mem.settle_effect(e.action, e.effect_id, e.compensates, result, applied=True)
             happened.append(f"{e.action} {to_json(e.args)}")
+        # The engine runs a case again only when a premise changed: a peeked row that changed does not.
+        if not any(mem.value(k) != v for vals in mem.read_values.values() for k, v in vals.items()):
+            return mem.step_run(case)
     raise AssertionError(f"check_stable: {wf.name}/{case_id} still declared new effects after {MAX_PASSES} passes")

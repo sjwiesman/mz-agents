@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,7 +25,7 @@ from mz_agents.sdk import (
     view,
 )
 from mz_agents.sdk._scopes import step_scope
-from mz_agents.testing import check_stable, run_step
+from mz_agents.testing import LocalWorld, PeekWarning, check_stable, run_step
 
 NOW = datetime(2026, 11, 10, 12, tzinfo=UTC)
 
@@ -517,3 +518,113 @@ def test_a_pending_run_reports_what_it_holds_and_a_self_blocked_await_fails() ->
         run_step(booker, {"await": True, "ask": False}, rows=rows, standing=booked, case_id="t-1")
     reading = run("B", standing=booked)  # Leaves the handle unawaited: the run finishes.
     assert reading.status == "done" and reading.holds == []
+
+
+class Limit(BaseModel):
+    amount: int
+
+
+class Addr(BaseModel):
+    city: str
+
+
+limits = view("p.limits", key="id", row=Limit)
+addresses = view("p.addresses", key="id", row=Addr)
+
+
+class Credit(BaseModel):
+    id: str
+    amount: int
+
+
+@action("p.uncredit", key=("id",))
+async def uncredit(args: Credit, idempotency_key: str) -> None: ...
+
+
+@action("p.credit", key=("id",), undo=uncredit)
+async def credit(args: Credit, idempotency_key: str) -> None: ...
+
+
+peeker = Workflow("peeker")
+
+
+@peeker.run
+async def peeker_body(ctx: Ctx, inp: dict) -> Any:
+    ctx.rows(addresses).get(ctx.key)  # A premise.
+    mode = inp["mode"]
+    row = ctx.rows(limits).peek("default")
+    if mode == "from_peek":
+        assert row is not None
+        ctx.maintain(credit, Credit(id=ctx.key, amount=row.amount))
+    elif mode == "fallback":
+        ctx.maintain(credit, Credit(id=ctx.key, amount=row.amount if row else 10))
+    elif mode == "raises":
+        ctx.maintain(credit, Credit(id=ctx.key, amount=row.amount))  # ty: ignore[missing-union-attribute]
+    elif mode == "limit":
+        return "needs approval" if (row.amount if row else 0) < 40 else "refund"
+    return "ok"
+
+
+def peek_world(amount: int) -> dict:
+    return {limits: {"default": Limit(amount=amount)}, addresses: {"c-1": Addr(city="Oslo")}}
+
+
+def test_a_peeked_limit_takes_effect_on_the_next_run_for_another_reason() -> None:
+    """Lowering the limit runs nothing; the run an address edit causes sees it."""
+    first = run_step(peeker, {"mode": "limit"}, rows=peek_world(200), case_id="c-1")
+    assert first.output == "refund" and first.peeks and not any(k.startswith("row:p.limits") for k in first.reads)
+    later = run_step(peeker, {"mode": "limit"}, rows=peek_world(20), case_id="c-1")
+    assert later.output == "needs approval"
+
+
+def test_check_stable_warns_about_a_maintained_effect_that_may_follow_a_peek() -> None:
+    with pytest.warns(PeekWarning, match="derives from the peeked"):
+        check_stable(peeker, {"mode": "from_peek"}, peek_world(50), case_id="c-1")
+    with pytest.warns(PeekWarning, match="may derive from"):
+        check_stable(peeker, {"mode": "fallback"}, peek_world(10), case_id="c-1")
+    with pytest.warns(PeekWarning, match="derives from the peeked"):
+        check_stable(peeker, {"mode": "raises"}, peek_world(50), case_id="c-1")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", PeekWarning)
+        check_stable(peeker, {"mode": "limit"}, peek_world(50), case_id="c-1")
+
+
+class Count(BaseModel):
+    n: int
+
+
+counts = view("p.counts", key="id", row=Count)
+
+
+class Bump(BaseModel):
+    id: str
+    to: int
+
+
+@action("p.unbump", key=("id",))
+async def unbump(args: Bump, idempotency_key: str) -> None: ...
+
+
+@action("p.bump", key=("id",), undo=unbump)
+async def bump(args: Bump, idempotency_key: str) -> None: ...
+
+
+counter = Workflow("counter")
+
+
+@counter.run
+async def counter_body(ctx: Ctx, inp: dict) -> int:
+    row = ctx.rows(counts).peek(ctx.key)
+    n = row.n if row else 0
+    ctx.maintain(bump, Bump(id=ctx.key, to=n + 1))
+    return n
+
+
+def test_a_body_that_peeks_what_it_writes_runs_once_per_outside_change() -> None:
+    world = LocalWorld({counts: {"k": Count(n=0)}})
+    apply: dict[Any, Any] = {bump: lambda w, b: w.table(counts).update(b.id, n=b.to)}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", PeekWarning)
+        res = check_stable(counter, {}, world, apply=apply, case_id="k")
+    assert res.output == 0 and [b.to for b in res.effects_of(bump)] == [1]
+    assert world.table(counts).get("k").n == 1  # One write, and the confirmation ran nothing more.

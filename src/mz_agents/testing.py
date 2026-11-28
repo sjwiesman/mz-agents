@@ -87,7 +87,16 @@ from mz_agents.sdk import (
 from mz_agents.sdk._scopes import step_scope
 from mz_agents.sdk.jsonable import to_json
 from mz_agents.sdk.timescale import scaled
-from mz_agents.testing_local import LocalEffect, LocalRequest, LocalTable, LocalWorld, StepRun, check_stable, run_step
+from mz_agents.testing_local import (
+    LocalEffect,
+    LocalRequest,
+    LocalTable,
+    LocalWorld,
+    PeekWarning,
+    StepRun,
+    check_stable,
+    run_step,
+)
 
 __all__ = [
     "DEFAULT_URL",
@@ -97,6 +106,7 @@ __all__ = [
     "LocalTable",
     "LocalWorld",
     "ObservableScript",
+    "PeekWarning",
     "Simulation",
     "StepRun",
     "Table",
@@ -779,6 +789,11 @@ class Simulation:
         """The engine's notices: (workflow, case_id, action, key) of each commit a
         live run declares again with other args than the ones sent."""
         return self._query("SELECT workflow, case_id, action, key FROM notices ORDER BY 1, 2, 3, 4")
+
+    def peeked(self, workflow: Workflow | str | None = None, changed: bool | None = None) -> list[tuple]:
+        """The peeks of each live case's latest run, as (workflow, case_id, key, changed), only those that
+        `changed` since the run (or did not) when given (as Client.peeked)."""
+        return [(p.workflow, p.case_id, p.key, p.changed) for p in self.client.peeked(workflow, changed)]
 
     def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription:
         """Where a case stands and what it waits for (as Client.describe). Settle first to describe a

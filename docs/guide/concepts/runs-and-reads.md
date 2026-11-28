@@ -58,6 +58,10 @@ A **key** names one value the body can read. A **read** is the body looking up o
 | a sealed step or choice | `ctx.step`, `ctx.first` | once, when it is sealed |
 | events | `ctx.signal`, `ctx.events` | on each `send` |
 
+Every read is a **premise** of the run, except a peek. `ctx.rows(view).peek(key)` reads a row at the run's instant, as `get` does, but a change to it does not run the case again and does not keep the run from being accepted. A peeked value takes effect on whatever change next runs the case. A refund body peeks the policy limit. Finance lowers it and nothing happens. A week later an address edit runs the case again and the refund flips to needing approval. The rule: peek what the decision may lag on, never what it must follow. Good uses are a row the case itself writes, which would otherwise run it again without end, a noisy field of context such as `last_seen` or `updated_at`, and a setting that should apply from a case's next natural run on. `Client.peeked` and `mz-agents why` list the peeks that changed since the run, so the lag is visible.
+
+A declaration reads no outcome. `ctx.maintain` and `ctx.commit` read only whether the engine released an earlier issue of the effect (an undo, an update, or an operator's `reissue`), so an effect reaching its final state runs the case again only when the body reads it: an `await`, `confirmed`, `settled`, `outcome`, or `ctx.outcome`.
+
 A key that has no value yet reads as **absent**. Absence is a value like any other. An observable answer that has not arrived is an absent key, and so is a timer that has not fired.
 
 ### What awaiting does

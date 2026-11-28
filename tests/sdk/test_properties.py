@@ -188,6 +188,7 @@ def value_for(key: str, data: st.DataObject) -> Any:
         "decision:": st.sampled_from(
             [{"choice": c, "result": None, "decided_by": "ops", "note": None} for c in ("done", "reissue", "abandon")]
         ),
+        "released:": st.sampled_from([{"by": "undo"}, {"by": "update"}, {"by": "decision"}]),
         "after:": st.just({"fired_at": 1}),
         "events:": st.lists(st.integers(0, 3), max_size=3),
         "result:case:": st.just({"status": "done", "output": {"verdict": "ok"}, "error": None, "input": {"q": 1}}),

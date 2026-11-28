@@ -103,6 +103,21 @@ class UnknownEffect:
 
 
 @dataclass(frozen=True)
+class Peeked:
+    """A row a live case's latest run peeked (`Rows.peek`), from `Client.peeked`: the run used it and does
+    not react to it. `seen` is the value the run saw and `now` the value now, as JSON (None while absent),
+    and `changed` whether they differ: a changed peek takes effect on whatever change next runs the case,
+    so the case's decision lags it until then. `key` is the `row:` key (docs/keys.abnf)."""
+
+    workflow: str
+    case_id: str
+    key: str
+    seen: Any
+    now: Any
+    changed: bool
+
+
+@dataclass(frozen=True)
 class HeldByWait:
     """A confirmed effect a case holds only because its latest run waits, from `Client.held_by_wait`. An
     earlier run declared it and the waiting run does not, so it would be undone or updated if the run
@@ -202,6 +217,9 @@ class CaseDescription:
     runs declared, and `holds_because` says why the rule does not apply to it: it also waits on a key an
     answer can bring at any moment, or its timer is already due.
 
+    `peeks` lists `(key, changed)` for each row the newest run peeked (`Rows.peek`): what it depends on and
+    does not react to, and whether the row changed since the run.
+
     `children` describes what under the case has not finished: each step and iteration its newest run
     is in, with `case_id` `<case>/<scope>` ("sealing" once it ended and waits for its seal), and each
     child case. `finished_children` counts the sealed steps and iterations and the finished children.
@@ -226,6 +244,7 @@ class CaseDescription:
     sleeps_until: int | None = None
     accepted: bool = False
     holds_because: str | None = None
+    peeks: list[tuple[str, bool]] = field(default_factory=list)
     children: list[CaseDescription] = field(default_factory=list)
     finished_children: int = 0
 
@@ -264,6 +283,10 @@ class CaseDescription:
             lines.append(
                 f"{pad}  commit {action} {key} ({eid}) declared with other args than it was sent with: nothing is sent"
             )
+        if self.peeks:
+            lines.append(f"{pad}  depends on, does not react to:")
+            for key, changed in self.peeks:
+                lines.append(f"{pad}    {key}{' (changed since the run)' if changed else ''}")
         for c in self.children:
             lines += c._lines(depth + 1)
         if self.finished_children:
@@ -715,6 +738,23 @@ class Client:
             rows = cur.execute(trusted(q + where + " ORDER BY workflow, case_id, action, key"), params).fetchall()
         return [HeldByWait(r[0], r[1], r[2], r[3], r[4], wire.loads(r[5]) or []) for r in rows]
 
+    def peeked(self, workflow: Workflow | str | None = None, changed: bool | None = None) -> list[Peeked]:
+        """The peeks of each live case's latest run, of every workflow or of `workflow`, ordered by case and
+        key, only those that `changed` since the run (or did not) when it is given: the cases whose decision
+        lags a change it does not react to. The engine's `peeked` view."""
+        clauses, params = [], []
+        if workflow is not None:
+            clauses.append("workflow = %s")
+            params.append(name_of(workflow))
+        if changed is not None:
+            clauses.append("changed = %s")
+            params.append(changed)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self.conn.cursor(row_factory=tuple_row) as cur:
+            q = "SELECT workflow, case_id, key, seen::text, now::text, changed FROM peeked"
+            rows = cur.execute(trusted(q + where + " ORDER BY workflow, case_id, key"), params).fetchall()
+        return [Peeked(r[0], r[1], r[2], wire.loads(r[3]), wire.loads(r[4]), r[5]) for r in rows]
+
     def unknown_effects(self) -> list[UnknownEffect]:
         """Every effect in state `unknown`, decided or not, oldest first. The ones that need an operator
         have `decision` None."""
@@ -847,6 +887,11 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             )
         )
     }
+    peeks: dict[tuple[str, str], list[tuple[str, bool]]] = {}
+    for w, c, key, changed in mine(
+        rows(f"SELECT workflow, case_id, key, changed FROM peeked WHERE {family} ORDER BY key", [ws, cs])
+    ):
+        peeks.setdefault((w, c), []).append((key, changed))
     sleeping = {
         (r[0], r[1]): (int(r[2]), r[3])
         for r in mine(
@@ -1137,6 +1182,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             sleeps_until=sleeps if status == "waiting" else None,
             accepted=accepted if status == "waiting" else False,
             holds_because=holds_because,
+            peeks=peeks.get(cell, []),
         )
 
     def within(scope: str | None, outer: str) -> bool:

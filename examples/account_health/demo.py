@@ -35,10 +35,10 @@ def runs(demo: Demo) -> int:
 
 
 def caught_up(demo: Demo) -> bool:
-    """Whether the latest run saw every effect outcome: a confirmed effect re-runs the body that maintains it."""
+    """Whether every effect the case asked for has its outcome: none is admitted or in flight."""
     rows = demo.query(
-        "SELECT (SELECT max(read_at) FROM runs WHERE workflow = 'account_health')"
-        " >= (SELECT max(at) FROM outbox WHERE workflow = 'account_health')"
+        "SELECT NOT EXISTS (SELECT FROM effect_state WHERE workflow = 'account_health'"
+        " AND state IN ('admitted', 'attempting'))"
     )
     return bool(rows[0][0])
 
@@ -77,7 +77,7 @@ async def drop(demo: Demo) -> None:
 
 async def ticks(demo: Demo, time_scale: float) -> None:
     demo.say("\n2. More of week 47's usage ticks in: 515, then 560, then 600 sessions")
-    await demo.until(lambda: caught_up(demo), "the runs that read the effects' outcomes", timeout=WAIT)
+    await demo.until(lambda: caught_up(demo), "every effect's outcome", timeout=WAIT)
     before, log = runs(demo), list(app.LOG)
     for sessions in (560, 600):
         demo.sql("UPDATE cs.weekly_usage SET sessions = %s WHERE account_id = 'acme' AND week = 47", [sessions])

@@ -203,7 +203,14 @@ class Invoker:
         )
         for r in res.reads:
             run.reads.append(
-                {"key": r.key, "val": snapshot.get(r.key), "ref": r.ref, "fire_at": r.fire_at, "scope": r.scope}
+                {
+                    "key": r.key,
+                    "val": snapshot.get(r.key),
+                    "ref": r.ref,
+                    "fire_at": r.fire_at,
+                    "scope": r.scope,
+                    "premise": r.premise,
+                }
             )
         for e in res.effects:
             action = manifest.action(e.action)
@@ -342,6 +349,7 @@ class Effects:
                     "compensated",
                     result=self.store.confirmed_result(target_id),
                     auto=bool(eff.get("replaces")) or str(eff.get("workflow", "")).startswith(AUTO_UNDO),
+                    released_by="update" if eff.get("replaces") else "undo",
                 )
         return rows
 

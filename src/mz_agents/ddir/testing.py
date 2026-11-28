@@ -40,6 +40,7 @@ from mz_agents.client import (
 from mz_agents.ddir.engine import CASE_SCOPE, Engine
 from mz_agents.ddir.runtime import DdirConfig, DdirRuntime
 from mz_agents.ddir.server import DdirServer
+from mz_agents.ddir.store import wire_value
 from mz_agents.protocol.keys import row_id_text, stay_case_id
 from mz_agents.protocol.models import ViewDecl
 from mz_agents.runtime.endpoints import EndpointClient
@@ -274,6 +275,25 @@ class DdirSimulation:
             if (w, c) == (wf, case):
                 return self._store.runs[run_id].output
         return None
+
+    def peeked(self, workflow: Workflow | str | None = None, changed: bool | None = None) -> list[tuple]:
+        """The peeks of each live case's latest run, as (workflow, case_id, key, changed), only those that
+        `changed` since the run (or did not) when given (as Simulation.peeked), from the store."""
+        out = []
+        for wf, case in self._mirror("cases"):
+            if workflow is not None and wf != name_of(workflow):
+                continue
+            run = self._store.newest(wf, case)
+            if run is None:
+                continue
+            for r in run.reads:
+                if r.get("premise", True):
+                    continue
+                seen = None if r["val"] is None else wire_value(r["val"])
+                moved = self._store.row_value(r["key"]) != seen
+                if changed is None or moved == changed:
+                    out.append((wf, case, r["key"], moved))
+        return sorted(out)
 
     def notices(self) -> list[tuple]:
         """Commits a live run declares again with other args than the ones sent, as (workflow, case_id,

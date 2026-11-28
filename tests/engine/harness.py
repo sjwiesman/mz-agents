@@ -89,6 +89,7 @@ class Engine:
         input: Any = None,
         output: Any = None,
         reads: dict[str, Any] | None = None,
+        peeks: dict[str, Any] | None = None,
         timed: dict[str, tuple] | None = None,
         effects: list[dict] | None = None,
         children: list[dict] | None = None,
@@ -101,6 +102,7 @@ class Engine:
         """Writes one run and its intents in one transaction, as the runtime does.
 
         reads:   key -> value seen, ABSENT for a key with no value.
+        peeks:   row key -> value seen, for the rows the run only peeked.
         timed:   key -> (fire_at, ref[, value seen]) for after: and race: reads; default absent.
         effects: {effect_id, action, key, args, ready_at[, scope, mode, commit_at_ms, commit_after_ms,
                  compensates]}
@@ -162,6 +164,8 @@ class Engine:
             tags = scopes or {}
             for key, val in (reads or {}).items():
                 rows.append(("read", key, val, None, None, None, tags.get(key)))
+            for key, val in (peeks or {}).items():
+                rows.append(("peek", key, val, None, None, None, tags.get(key)))
             for key, (fire_at, ref, *seen) in (timed or {}).items():
                 rows.append(("read", key, seen[0] if seen else ABSENT, ref, str(fire_at), None, tags.get(key)))
             for e in effects or []:
@@ -387,7 +391,7 @@ def outbox(
     ended: list[str] | None = None,
 ) -> None:
     cols = {
-        "workflow": WF,
+        "workflow": eff.get("workflow", WF),
         "effect_id": eff["effect_id"],
         "action": eff["action"],
         "key": eff["key"],

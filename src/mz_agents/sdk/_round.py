@@ -45,6 +45,7 @@ class Round:
 
         # The emission.
         self.reads: dict[str, Read] = {}
+        self.peeks: dict[str, Read] = {}  # Keys only peeked: reads that are no premise.
         self.calls: dict[str, Call] = {}
         self.approvals: dict[tuple[str | None, str], Approval] = {}  # By (scope, name).
         self.effects: dict[str, Effect] = {}
@@ -92,6 +93,28 @@ class Round:
         self._note(key, fire_at, ref, self.scope if scope is ABSENT else scope)
         return val
 
+    def look(self, keys: Sequence[str]) -> list[Any]:
+        """The values of `keys` (or ABSENT), each recorded as a peek of the scope the body is in: a read
+        that is no premise of the run, unless the run also reads it. Raises NeedKeys naming every key the
+        snapshot does not know."""
+        unknown = [k for k in keys if not self.knows(k)]
+        if unknown:
+            raise NeedKeys(unknown)
+        vals = []
+        for k in keys:
+            vals.append(self._values.get(k, ABSENT))
+            if k not in self.reads:
+                prior = self.peeks.get(k)
+                if prior is None:
+                    self.peeks[k] = Read(key=k, scope=self.scope, premise=False)
+                elif (common := common_scope(prior.scope, self.scope)) != prior.scope:
+                    self.peeks[k] = prior.model_copy(update={"scope": common})
+        return vals
+
+    def all_reads(self) -> list[Read]:
+        """The reads to report: every premise, then every key only peeked."""
+        return [*self.reads.values(), *(r for k, r in self.peeks.items() if k not in self.reads)]
+
     def probe(self, keys: Sequence[str]) -> list[Any]:
         """The values of `keys` (or ABSENT), recording each read. Raises NeedKeys naming every key the
         snapshot does not know, so one round learns them all."""
@@ -105,6 +128,9 @@ class Round:
         scope that contains them all."""
         prior = self.reads.get(key)
         if prior is None:
+            peeked = self.peeks.pop(key, None)  # A key read and peeked is a premise.
+            if peeked is not None:
+                scope = common_scope(peeked.scope, scope)
             self.reads[key] = Read(key=key, fire_at=fire_at, ref=ref, scope=scope)
         elif prior.scope != scope and (common := common_scope(prior.scope, scope)) != prior.scope:
             self.reads[key] = prior.model_copy(update={"scope": common})

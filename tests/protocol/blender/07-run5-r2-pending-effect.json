@@ -1,6 +1,6 @@
 {
   "kind": "invoke",
-  "description": "The reply answer landed; round 1 asked for the outcome keys. The email is committed, under an ID scoped to the case and its business key, and the body waits on its outcome. ctx.commit also reads the outcome of the args' maintained effect, which it would convert. The runtime sets ready_at = read_at + 2s.",
+  "description": "The reply answer landed; round 1 asked for the outcome keys. The email is committed, under an ID scoped to the case and its business key, and the body waits on its outcome. ctx.commit reads the released: key of the issue it names, not its outcome. The runtime sets ready_at = read_at + 2s.",
   "request": {
     "protocol": 1,
     "invocation_id": "99ab1d64-5c5e-51a4-bc86-f00e5ae29ff8",
@@ -44,6 +44,7 @@
         }
       },
       "absent": [
+        "released:311d6367bee7773ed2428fab78145e4a",
         "outcome:311d6367bee7773ed2428fab78145e4a"
       ]
     }
@@ -87,6 +88,9 @@
       },
       {
         "key": "result:bcb99e6bfae45ff982166389e56625c7"
+      },
+      {
+        "key": "released:311d6367bee7773ed2428fab78145e4a"
       },
       {
         "key": "outcome:311d6367bee7773ed2428fab78145e4a"

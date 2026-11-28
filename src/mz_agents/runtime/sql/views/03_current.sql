@@ -273,6 +273,26 @@ UNION ALL SELECT 'outcome:' || s.effect_id,
           FROM effect_status s
           LEFT JOIN effect_state es USING (effect_id)
           WHERE s.state IN ('confirmed', 'failed', 'unknown', 'superseded', 'compensated')
+-- `released:<effect>`: an effect the engine released, so a declaration of it
+-- names its next issue: compensated by an undo case (`undo`) or replaced by an
+-- update (`update`), or `unknown` with an operator's decision `reissue`
+-- (`decision`). A declaration reads this key and not the outcome.
+UNION ALL SELECT 'released:' || s.effect_id,
+                 jsonb_build_object('by', CASE WHEN s.state = 'unknown' THEN 'decision'
+                                               WHEN EXISTS (SELECT FROM effect_state u
+                                                            WHERE u.compensates = s.effect_id
+                                                              AND u.state = 'confirmed'
+                                                              AND u.workflow LIKE 'undo:%') THEN 'undo'
+                                               ELSE 'update' END),
+                 s.at
+          FROM effect_state s
+          WHERE (s.state = 'compensated'
+                 AND (s.workflow LIKE 'update:%'
+                      OR EXISTS (SELECT FROM effect_state u
+                                 WHERE u.compensates = s.effect_id AND u.state = 'confirmed'
+                                   AND u.workflow LIKE 'undo:%')))
+             OR (s.state = 'unknown'
+                 AND EXISTS (SELECT FROM decisions d WHERE d.effect_id = s.effect_id AND d.choice = 'reissue'))
 -- A child's result: `done` with the output and input its seal holds, until
 -- the seal's `expires_at`, or `failed` with the error of a latest run that
 -- failed and the case's input.

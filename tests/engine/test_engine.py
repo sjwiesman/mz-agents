@@ -19,6 +19,7 @@ from mz_agents.protocol.keys import (
     input_key,
     outcome_key,
     race_key,
+    released_key,
     result_key,
     row_key,
     sealed_key,
@@ -774,3 +775,88 @@ def test_the_undo_wait_outlives_the_runs_maintenance_deletes(engine: Engine, ns:
     assert engine.query("SELECT 1 FROM runs WHERE run_id = %s", [f"{ns}-t1"]) == []
     undo_run(engine, eff, lift)
     assert engine.wait_for(lambda: blocked(engine, lift)) == [("asker re-deciding",)]
+
+
+def order_row(e: Engine, order: str, total: int) -> None:
+    e.execute("INSERT INTO support.orders VALUES (%s, %s, NULL, NULL)", [order, total])
+
+
+def test_a_peeked_row_is_no_premise(engine: Engine, ns: str) -> None:
+    """A peeked row changes: the case is not due, `peeked` marks it changed, and a case seal and a scope seal
+    whose runs peeked it are still written."""
+    sealing_case, step_case, order = f"{ns}-s", f"{ns}-p", f"{ns}-o"
+    for case in (sealing_case, step_case):
+        ticket(engine, case, order)
+    order_row(engine, order, 100)
+    total = row_key(ORDERS, order, "total_cents")
+    engine.record_run(
+        f"{ns}-s1",
+        sealing_case,
+        status="done",
+        finished=True,
+        output="ok",
+        reads={row_key(TICKETS, sealing_case, "body"): "broken"},
+        peeks={total: 100},
+    )
+    engine.record_run(
+        f"{ns}-p1",
+        step_case,
+        reads={result_key(hexid(ns, "fp")): ABSENT},
+        peeks={total: 100},
+        scopes={total: "step:a"},
+        scopes_done=[{"scope": "step:a", "output": 1, "input": None}],
+    )
+    engine.execute("UPDATE support.orders SET total_cents = 200 WHERE order_id = %s", [order])
+    assert engine.wait_for(lambda: engine.query("SELECT changed FROM peeked WHERE case_id = %s", [sealing_case])) == [
+        (True,)
+    ]
+    assert engine.due(sealing_case, step_case) == {}
+    for case in (sealing_case, step_case):
+        seal_case(engine, case)
+    assert engine.query("SELECT scope, state FROM seal_state WHERE case_id = %s", [sealing_case]) == [("", "sealed")]
+    assert engine.query("SELECT state FROM seal_state WHERE case_id = %s AND scope = 'step:a'", [step_case]) == [
+        ("sealed",)
+    ]
+
+
+def test_a_declaration_follows_released_and_not_the_outcome(engine: Engine, ns: str) -> None:
+    """A case that maintains an unawaited effect does not run again when it confirms. It runs again when an
+    undo case compensates it, and when an operator chooses `reissue` for it."""
+    undone, decided = f"{ns}-u", f"{ns}-d"
+    effects = {}
+    for case in (undone, decided):
+        ticket(engine, case, f"{ns}-o")
+        eff = hold_of(case, hexid(ns, case))
+        effects[case] = eff
+        engine.record_run(
+            f"{case}-t1",
+            case,
+            status="done",
+            reads={row_key(TICKETS, case, "body"): "broken", released_key(eff["effect_id"]): ABSENT},
+            effects=[eff],
+        )
+    for state in ("admitted", "attempting", "confirmed"):
+        outbox(engine, effects[undone], state)
+    for state in ("admitted", "attempting", "unknown"):
+        outbox(engine, effects[decided], state)
+    assert engine.wait_for(
+        lambda: engine.query(
+            "SELECT 1 FROM effect_state WHERE state = 'unknown' AND effect_id = %s", [effects[decided]["effect_id"]]
+        )
+    )
+    assert engine.due(undone, decided) == {}
+    eff = effects[undone]
+    lift = {**hold_of(undone, hexid(ns, "lift")), "action": "hold.lift", "compensates": eff["effect_id"]}
+    for state in ("admitted", "attempting", "confirmed"):
+        outbox(engine, {**lift, "workflow": "undo:hold.place"}, state)
+    outbox(engine, eff, "compensated")
+    assert engine.wait_for(lambda: engine.due(undone)) == {undone: f"read {released_key(eff['effect_id'])}"}
+    assert engine.current(released_key(eff["effect_id"])) == {"by": "undo"}
+    engine.execute(
+        "INSERT INTO decisions (effect_id, choice, decided_by, at) VALUES (%s, 'reissue', 'ann', now())",
+        [effects[decided]["effect_id"]],
+    )
+    assert engine.wait_for(lambda: engine.due(decided)) == {
+        decided: f"read {released_key(effects[decided]['effect_id'])}"
+    }
+    assert engine.current(released_key(effects[decided]["effect_id"])) == {"by": "decision"}

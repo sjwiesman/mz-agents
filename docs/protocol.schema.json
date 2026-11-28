@@ -1411,7 +1411,7 @@
     },
     "Read": {
       "additionalProperties": false,
-      "description": "A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)\nexactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in.",
+      "description": "A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)\nexactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in.\n`premise` is false for a peek (`Rows.peek`): a `row:` key whose change does not run the case again\nand does not keep the run from being accepted. A key both read and peeked is a premise.",
       "properties": {
         "fire_at": {
           "anyOf": [
@@ -1431,6 +1431,11 @@
           "minLength": 1,
           "title": "Key",
           "type": "string"
+        },
+        "premise": {
+          "default": true,
+          "title": "Premise",
+          "type": "boolean"
         },
         "ref": {
           "anyOf": [

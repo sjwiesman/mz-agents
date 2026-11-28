@@ -340,12 +340,15 @@ Scope = Annotated[str, Field(min_length=1, description="A step or iteration of t
 
 class Read(_Model):
     """A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)
-    exactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in."""
+    exactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in.
+    `premise` is false for a peek (`Rows.peek`): a `row:` key whose change does not run the case again
+    and does not keep the run from being accepted. A key both read and peeked is a premise."""
 
     key: Name
     fire_at: Ms | None = None
     ref: Name | None = None
     scope: Scope | None = None
+    premise: bool = True
 
     @model_validator(mode="after")
     def _timed_fields(self) -> Read:
@@ -357,6 +360,8 @@ class Read(_Model):
             raise ValueError(f"read {self.key}: ref is required exactly on race: keys")
         if self.ref is not None:
             _check_key(self.ref)
+        if not self.premise and not self.key.startswith("row:"):
+            raise ValueError(f"read {self.key}: only a row: key can be peeked")
         return self
 
 
@@ -541,6 +546,9 @@ class InvokeResponse(_Model):
         unread = [k for k in self.suspended_on if k not in read_keys]
         if unread:
             raise ValueError(f"suspended_on names keys that are not read: {unread}")
+        peeked = {r.key for r in self.reads if not r.premise}
+        if waited := [k for k in self.suspended_on if k in peeked]:
+            raise ValueError(f"suspended_on names keys the run only peeked: {waited}")
         _unique([c.fingerprint for c in self.calls], "call fingerprint")
         _unique([a.fingerprint for a in self.approvals], "approval fingerprint")
         _unique([(a.scope, a.name) for a in self.approvals], "approval name")

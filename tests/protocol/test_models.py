@@ -88,6 +88,16 @@ def test_sleeps_until_marks_a_wait_on_future_timers_alone() -> None:
     assert sleeps_until("done", [], [a], read_at=5) is None
 
 
+def test_a_peek_is_a_row_key_no_wait_names() -> None:
+    Read(key="row:t/1/f", premise=False)
+    with pytest.raises(ValidationError, match="only a row: key"):
+        Read(key=f"result:{FP}", premise=False)
+    with pytest.raises(ValidationError, match="only peeked"):
+        resp(status="pending", reads=[{"key": "row:t/1/f", "premise": False}], suspended_on=["row:t/1/f"])
+    with pytest.raises(ValidationError, match="read"):  # One key, one read: a peek beside a read of it.
+        resp(status="done", reads=[{"key": "row:t/1/f"}, {"key": "row:t/1/f", "premise": False}])
+
+
 def test_timed_reads() -> None:
     Read(key="after:wf/c/n", fire_at=1)
     with pytest.raises(ValidationError):

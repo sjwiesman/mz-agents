@@ -42,6 +42,7 @@ from mz_agents.protocol.keys import (
     input_key,
     outcome_key,
     race_key,
+    released_key,
     result_key,
     row_key,
     sealed_key,
@@ -144,8 +145,9 @@ def invoke(
     read_at: int = T0,
     outcomes: bool = True,
 ) -> InvokeResponse:
-    """One invocation of workflow "w". With `outcomes`, an `outcome:` key the test does not give is absent,
-    as for an effect never sent: the round that asks for it is answered and the body invoked again."""
+    """One invocation of workflow "w". With `outcomes`, an `outcome:` or `released:` key the test does not give
+    is absent, as for an effect never sent: the round that asks for it is answered and the body invoked
+    again."""
     values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
     absent = list(absent)
     while True:
@@ -163,7 +165,7 @@ def invoke(
         )
         res = handle_invoke(endpoint, req)
         assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
-        unsent = [k for k in res.missing if k.startswith("outcome:")]
+        unsent = [k for k in res.missing if k.startswith(("outcome:", "released:"))]
         if res.status != "needs" or not outcomes or not unsent:
             return res
         absent += unsent
@@ -1842,7 +1844,11 @@ def test_outcome_and_maintain_name_one_effect_after_a_reissue_and_an_engine_undo
     assert [(e.effect_id, e.reissue_of) for e in res.effects] == [(e1, e0)]  # The reissue replaces e0.
 
     # Issue 1 was undone by the engine: the declaration and the read both move on to issue 2.
-    undone = {**failed, outcome_key(e1): {**outcome("compensated", {"n": 2}), "auto": True}}
+    undone = {
+        **failed,
+        outcome_key(e1): {**outcome("compensated", {"n": 2}), "auto": True},
+        released_key(e1): {"by": "undo"},
+    }
     res = invoke(ep, values=undone)
     assert res.output == [e2, 2, None]
     assert [(e.effect_id, e.issue, e.reissue_of) for e in res.effects] == [(e2, 2, e0)]
@@ -1913,6 +1919,85 @@ def test_a_declaration_follows_the_decision_on_an_unknown_effect_unawaited() -> 
     assert res.output == [e0, taken, taken]
     res = invoke(ep, values={**unknown, d: {"choice": "abandon", "decided_by": "ann"}})
     assert isinstance(res.output, list) and res.output[1] == ["unknown", None, "EffectAbandonedError", False, True]
-    res = invoke(ep, values={**unknown, d: {"choice": "reissue", "decided_by": "ann"}})
+    reissued = {**unknown, d: {"choice": "reissue", "decided_by": "ann"}, released_key(e0): {"by": "decision"}}
+    res = invoke(ep, values=reissued)
     assert res.output == [e1, None, None]
     assert [(e.effect_id, e.issue, e.reissue_of) for e in res.effects] == [(e1, 1, e0)]
+
+
+# --- peek ---------------------------------------------------------------------------------
+
+
+def test_peek_returns_the_row_and_is_no_premise() -> None:
+    a = row_key("s.things", "k1", "a")
+    b = row_key("s.things", "k1", "b")
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        row = ctx.rows(THINGS).peek("k1")
+        return None if row is None else row.a
+
+    ep = build(root)
+    asked = invoke(ep)
+    assert asked.status == "needs" and set(asked.missing) == {a, b}  # A peek of a missing key asks for it.
+    res = invoke(ep, values={a: 7, b: None})
+    assert res.output == 7
+    assert {r.key: r.premise for r in res.reads if r.key.startswith("row:")} == {a: False, b: False}
+    assert invoke(ep, absent=[a, b]).output is None
+
+
+def test_a_key_read_and_peeked_is_a_premise() -> None:
+    a = row_key("s.things", "k1", "a")
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.rows(THINGS, fields=("a",)).peek("k1")
+        return _present(ctx.rows(THINGS, fields=("a",)).get("k1")).a
+
+    res = invoke(build(root), values={a: 3})
+    assert [(r.key, r.premise) for r in res.reads if r.key == a] == [(a, True)]
+
+
+def test_a_maintained_declaration_reads_released_and_no_outcome() -> None:
+    args = {"id": "b", "n": 1}
+    key = effect_key(["id"], args)
+    e0, e1 = (effect_id("act.book", key, args, i) for i in (0, 1))
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return ctx.maintain(book, args).effect_id
+
+    ep = _with_book(root)
+    res = invoke(ep)
+    assert res.output == e0 and released_key(e0) in keys(res)
+    assert not [k for k in keys(res) if k.startswith("outcome:")]
+    undone = invoke(ep, values={released_key(e0): {"by": "undo"}})
+    assert undone.output == e1  # The engine undid issue 0: the declaration names issue 1.
+
+
+def test_a_commit_reads_the_outcome_of_the_maintained_effect_it_would_convert() -> None:
+    args = {"id": "b", "n": 1}
+    key = effect_key(["id"], args)
+    maintained = effect_id("act.book", key, args)
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        return ctx.commit(book, args).effect_id
+
+    ep = _with_book(root)
+    asked = invoke(ep, outcomes=False)
+    assert asked.status == "needs" and outcome_key(maintained) in asked.missing
+    converted = invoke(ep, values={outcome_key(maintained): outcome("confirmed", {"n": 1})})
+    assert converted.output == maintained and outcome_key(maintained) in keys(converted)
+    fresh = invoke(ep)
+    assert fresh.output == commit_effect_id("act.book", key, "w", "c1")
+
+
+def test_a_peek_of_a_field_an_action_changes_passes_the_lint() -> None:
+    wf = Workflow("w")
+
+    @wf.run
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        paid = ctx.rows(PAYMENTS).peek("o1")
+        ctx.commit(refund_changes, RefundArgs(order_id="o1", cents=300 + (paid.refunded_cents if paid else 0)))
+        return "ok"
+
+    ep = Endpoint([wf], actions=[refund_changes], views=[PAYMENTS], code_version=CODE)
+    res = invoke(ep, values={row_key("s.payments", "o1", "refunded_cents"): 0})
+    assert res.status == "done"

@@ -227,7 +227,7 @@ class Invoker:
         observations it requested for the first time and there are at most `budget` of them, those
         calls as `open_calls` rows, reserved with the `Caller` before the run commits.
 
-        The warm snapshot holds the case's input keys, every key the previous run of the case read
+        The warm snapshot holds the case's input keys, every key the previous run of the case read or peeked
         and the case's `version:` key, which picks the endpoint and is recorded as a read, so a rollout that
         assigns the case another version rolls the run back. The case's timer seals are
         passed as `timers`, so a re-run cannot move a deadline an earlier run fixed, even after a run that
@@ -253,7 +253,7 @@ class Invoker:
                         "SELECT kind, key, ref, ready_at::text FROM intents WHERE run_id = %s", [prev[0]]
                     )
                     for kind, key, ref, ready_at in await cur.fetchall():
-                        if kind == "read":
+                        if kind in ("read", "peek"):
                             prev_reads.append(key)
                         elif kind == "effect" and ready_at is not None:
                             prev_ready[ref] = int(ready_at)
@@ -364,7 +364,8 @@ class Invoker:
         run_id = uuid.uuid4().hex
         rows: list[tuple] = []
         for r in res.reads:
-            rows.append(("read", r.key, snap.text.get(r.key), r.ref, r.fire_at, None, r.scope))
+            kind = "read" if r.premise else "peek"  # A peek is recorded with the value seen and read by no rule.
+            rows.append((kind, r.key, snap.text.get(r.key), r.ref, r.fire_at, None, r.scope))
         # Reads the runtime made on the run's behalf, such as its code version assignment, so a change to them
         # rolls the run back too.
         for key in extra_reads:

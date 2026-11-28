@@ -95,3 +95,52 @@ def test_a_batch_item_that_fails_verification_fails_alone(engine: Engine, ns: st
     for case in cases:
         runs = engine.query("SELECT count(*) FROM runs WHERE case_id = %s", [case])
         assert runs == [(0,)] if case == bad else runs == [(1,)]
+
+
+def test_a_peek_is_recorded_apart_and_warms_the_next_snapshot(engine: Engine, ns: str) -> None:
+    """A peeked row is recorded with kind `peek`, and the next invocation of the case has it in its first
+    snapshot, as a read would be."""
+    case, order = f"{ns}-peek", f"{ns}-o"
+    engine.execute("INSERT INTO support.orders VALUES (%s, 100, NULL, NULL)", [order])
+    engine.execute(
+        "INSERT INTO facts (workflow, case_id, kind, payload, at) VALUES ('price_check', %s, 'start', '{}', now())",
+        [case],
+    )
+    row = f"row:support.orders/{order}/total_cents"
+    served = manifest().model_dump(mode="json", by_alias=True)
+    first_snapshots: list[dict] = []
+
+    def endpoint(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/manifest":
+            return httpx.Response(200, content=wire.dumps(served))
+        item = wire.loads(req.content)["requests"][0]
+        snapshot = item["snapshot"]
+        known = set(snapshot.get("values", {})) | set(snapshot.get("absent", []))
+        if item["round"] == 1:
+            first_snapshots.append(snapshot)
+        if row not in known:
+            response = {"protocol": 1, "status": "needs", "missing": [row]}
+        else:
+            reads = [{"key": f"input:price_check/{case}"}, {"key": row, "premise": False}]
+            response = {"protocol": 1, "status": "done", "reads": reads, "output": "ok"}
+        return httpx.Response(200, json={"protocol": 1, "results": [{"response": response}]})
+
+    async def run() -> None:
+        registry = Registry([EndpointClient("http://endpoint", transport=httpx.MockTransport(endpoint))])
+        db = Database(engine.url, engine.schema)
+        pool = Pool(db, size=1)
+        try:
+            await registry.load()
+            invoker = Invoker(db, pool, registry)
+            await invoker.handle(("price_check", case, "new case"))
+            await invoker.handle(("price_check", case, "again"))
+        finally:
+            await pool.close()
+            await registry.close()
+
+    asyncio.run(run())
+    kinds = engine.query(
+        "SELECT i.kind FROM intents i JOIN runs r USING (run_id) WHERE r.case_id = %s AND i.key = %s", [case, row]
+    )
+    assert kinds == [("peek",), ("peek",)]
+    assert row not in first_snapshots[0].get("values", {}) and row in first_snapshots[1].get("values", {})

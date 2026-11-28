@@ -38,6 +38,7 @@ from mz_agents.protocol.identity import (
 from mz_agents.protocol.keys import (
     decision_key,
     outcome_key,
+    released_key,
     row_id_text,
     row_key,
     split_stay,
@@ -114,12 +115,13 @@ def _partial(model: Any, data: dict[str, Any]) -> Any:
 
 class Rows(Generic[M]):
     """The rows of a view, read by key like a dict: what `ctx.rows`
-    returns. Every read is a premise of the run, as of `ctx.now`.
+    returns. Every read but a peek is a premise of the run, as of `ctx.now`.
 
     `rows[key]` waits while the row is absent, `rows.get(key, default=None)`
     returns `default`, `key in rows` tells whether the row exists (a premise
     on every field read), and `await rows.until(key, predicate)` waits for the
-    row to match, optionally with a deadline. A view cannot be iterated or measured: a run
+    row to match, optionally with a deadline. `rows.peek(key)` reads the row
+    without making it a premise. A view cannot be iterated or measured: a run
     depends only on the keys it reads."""
 
     __slots__ = ("_ctx", "_fields", "_view")
@@ -140,6 +142,21 @@ class Rows(Generic[M]):
 
     def __contains__(self, key: Any) -> bool:
         return self._ctx._read(self._view, key, self._fields) is not None
+
+    def peek(self, key: Any) -> M | None:
+        """The row `key` at the run's instant, or None when it is absent, as `get` reads it, but not a
+        premise of the run: a change to it does not run the case again and does not keep the run from
+        being accepted. It never waits.
+
+            limit = ctx.rows(policy, fields=("refund_limit",)).peek("default")  # used, not followed
+
+        A peeked value takes effect on whatever change next runs the case. A refund body that peeks the
+        policy limit does nothing when finance lowers it; a week later an address edit runs the case again
+        and the refund flips to needing approval. Peek what the decision may lag on (a row the case itself
+        writes, a noisy field such as `updated_at`, a setting that should apply from a case's next natural
+        run), never what it must follow. A key the run also reads is a premise. `Client.peeked` and
+        `mz-agents why` list the peeks that changed since the run."""
+        return self._ctx._read(self._view, key, self._fields, peek=True)
 
     @overload
     def until(
@@ -276,14 +293,15 @@ class Ctx:
                     f"{view.relation}: {undeclared} are not fields of {view.row.__name__} {list(view.columns)}"
                 )
 
-    def _read(self, view: View[M], key: Any, fields: Sequence[str] | None) -> M | None:
-        """The row `key` of `view`, or None if absent."""
+    def _read(self, view: View[M], key: Any, fields: Sequence[str] | None, peek: bool = False) -> M | None:
+        """The row `key` of `view`, or None if absent, read as a premise or, with `peek`, as a peek."""
         if key is None:
             raise UsageError(f"{view.relation} is keyed by {view.key}; pass a key")
         row_id = row_id_text(key)
         columns = view.columns
         fields = columns if fields is None else tuple(fields)
-        vals = self._round.probe([row_key(view.relation, row_id, f) for f in fields])
+        keys = [row_key(view.relation, row_id, f) for f in fields]
+        vals = self._round.look(keys) if peek else self._round.probe(keys)
         if all(v is ABSENT for v in vals):
             return None
         data = {f: (None if v is ABSENT else normalize_world(v)) for f, v in zip(fields, vals, strict=True)}
@@ -1101,39 +1119,48 @@ class Ctx:
         maintained effect only), and past an `unknown` issue an operator chose to reissue (with
         `follow`), which the next issue then names in `reissue_of`.
 
-        In the body, an issue an undo case compensated is skipped: the case declares the effect again, so
-        the engine does it again. An issue undone at the case's own request (`ctx.undo`) stays undone. In
-        a step or iteration, compensated issues are skipped only up to its generation: a scope run afresh
-        after an automatic undo redoes what was undone. A key the snapshot lacks is deferred, and the
-        issue reached so far is named until the round learns it."""
+        In the body, the declaration reads each issue's `released:` key, and no outcome: an issue an undo
+        case or an update compensated is skipped (the case declares the effect again, so the engine does it
+        again), and so is an issue an operator chose to reissue. An issue undone at the case's own request
+        (`ctx.undo`) stays undone. In a step or iteration, compensated issues are skipped only up to its
+        generation, read from their outcomes: a scope run afresh after an automatic undo redoes what was
+        undone. A key the snapshot lacks is deferred, and the issue reached so far is named until the round
+        learns it."""
+        rnd = self._round
+        if rnd.scope is None:
+            return self._released_issue(id_of, issue, reissue_of, maintained=maintained, follow=follow)
+        eid = id_of(issue)
+        while issue < rnd.generation:
+            outcome = rnd.get(outcome_key(eid))
+            if outcome is ABSENT or outcome.get("state") != "compensated" or not maintained:
+                break
+            issue += 1
+            eid = id_of(issue)
+        return eid, issue, reissue_of
+
+    def _released_issue(
+        self, id_of: Callable[[int], str], issue: int, reissue_of: str | None, *, maintained: bool, follow: bool
+    ) -> tuple[str, int, str | None]:
+        """`_resolve_issue` in the body: past each issue whose `released:` key says the engine undid or
+        updated it (a maintained effect only), or that an operator chose to reissue (with `follow`). It
+        reads no outcome, so an outcome of the effect runs the body again only where the body reads it."""
         rnd = self._round
         eid = id_of(issue)
-        in_body = rnd.scope is None
-        while in_body or issue < rnd.generation:
-            key = outcome_key(eid)
-            if in_body and not rnd.knows(key):
+        while True:
+            key = released_key(eid)
+            if not rnd.knows(key):
                 rnd.defer(key)
                 break
-            outcome = rnd.get(key)
-            if outcome is ABSENT:
-                break
-            state = outcome.get("state")
-            if state == "compensated" and maintained and (not in_body or outcome.get("auto")):
+            released = rnd.get(key)
+            by = None if released is ABSENT else released.get("by")
+            if by in ("undo", "update") and maintained:
                 issue += 1
-                eid = id_of(issue)
-                continue
-            if state == "unknown" and follow and in_body:
-                dkey = decision_key(eid)
-                if not rnd.knows(dkey):
-                    rnd.defer(dkey)
-                    break
-                d = rnd.get(dkey)
-                if d is not ABSENT and d.get("choice") == "reissue":
-                    reissue_of = eid
-                    issue += 1
-                    eid = id_of(issue)
-                    continue
-            break
+            elif by == "decision" and follow:
+                reissue_of = eid
+                issue += 1
+            else:
+                break
+            eid = id_of(issue)
         return eid, issue, reissue_of
 
     def _effect_issue(
@@ -1168,9 +1195,12 @@ class Ctx:
             eid, issue, reissue_of = self._effect_issue(action, key, args_json, None, follow)
             convert = eid in self._round.effects
             if not convert and self._round.scope is None:
-                # A maintained effect an earlier run made happen keeps its ID.
-                known = self._round.knows(outcome_key(eid))
-                outcome: Any = self._round.get(outcome_key(eid)) if known else ABSENT
+                # A maintained effect an earlier run made happen keeps its ID. The outcome is read here, as a
+                # premise of the run: whether it converts depends on it.
+                okey = outcome_key(eid)
+                if not self._round.knows(okey):
+                    self._round.defer(okey)
+                outcome: Any = self._round.get(okey) if self._round.knows(okey) else ABSENT
                 convert = outcome is not ABSENT and outcome.get("state") == "confirmed"
             if convert:
                 return eid, issue, reissue_of

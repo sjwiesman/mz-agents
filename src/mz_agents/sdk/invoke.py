@@ -214,7 +214,7 @@ def _invoke_response(
     """Failed rounds publish only reads and logs; other rounds publish their emissions. A pending round
     that waits only on timers not yet due is a timed wait and says until when (`sleeps_until`)."""
     rnd = ctx._round
-    reads = list(rnd.reads.values())
+    reads = rnd.all_reads()
     suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
     if status == "failed":
         return InvokeResponse(protocol=PROTOCOL_VERSION, status="failed", reads=reads, error=error, logs=rnd.logs)

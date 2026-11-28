@@ -317,6 +317,35 @@ async def sleeper_body(ctx: Ctx, row: Row) -> None:
     await ctx.sleep(timedelta(days=30), name="nap")
 
 
+class Count(BaseModel):
+    n: int
+
+
+rows_w = view("rules.rows_w", key="id", row=Row)
+counters = view("rules.counts", key="id", row=Count)
+
+
+@action("rules.unbump", key=("sku",))
+async def unbump(args: Po, idempotency_key: str) -> None: ...
+
+
+@action("rules.bump", key=("sku",), undo=unbump)
+async def bump(args: Po, idempotency_key: str) -> None: ...
+
+
+# Peeks a counter and maintains one more than it: the counter is no premise, so the bump's confirmation and
+# a change to the counter run nothing. Its row's state is a premise.
+counter = Workflow("rules.counter", cases=rows_w, grace=timedelta(0))
+
+
+@counter.run
+async def counter_body(ctx: Ctx, row: Row) -> int:
+    seen = ctx.rows(counters).peek(ctx.key)
+    n = seen.n if seen else 0
+    ctx.maintain(bump, Po(sku=ctx.key, qty=n + 1))
+    return n
+
+
 WORKFLOWS = [
     maintained,
     graced,
@@ -333,9 +362,27 @@ WORKFLOWS = [
     dunned,
     dunned_fired,
     sleeper,
+    counter,
 ]
-VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k, rows_p, rows_s, rows_u, rows_f, rows_v]
-ACTIONS = [hold, release, mail, slow, po, note, set_tier, unset, edit]
+VIEWS = [
+    rows_a,
+    rows_b,
+    rows_c,
+    rows_d,
+    rows_e,
+    rows_g,
+    rows_h,
+    rows_t,
+    rows_k,
+    rows_p,
+    rows_s,
+    rows_u,
+    rows_f,
+    rows_v,
+    rows_w,
+    counters,
+]
+ACTIONS = [hold, release, mail, slow, po, note, set_tier, unset, edit, bump, unbump]
 
 
 @pytest.fixture(scope="module")
@@ -628,4 +675,31 @@ def test_an_asker_asleep_on_a_timer_does_not_keep_an_undo_waiting(sim: Any) -> N
     sim.settle()
     assert (done(sim, hold, "v1"), done(sim, release, "v1")) == (1, 1)
     sim.cases(sleeper).delete("v1")
+    sim.settle()
+
+
+def runs_of(sim: Any, workflow: Any, case_id: str) -> int:
+    if hasattr(sim, "_query"):
+        return sim._query("SELECT count(*) FROM runs WHERE workflow = %s AND case_id = %s", [workflow.name, case_id])[
+            0
+        ][0]
+    return len(sim.runtime.store.by_case.get((workflow.name, case_id), []))
+
+
+def test_a_peek_of_what_the_case_writes_runs_once_per_outside_change(sim: Any) -> None:
+    """The counter body: one run and one write. Neither the write's confirmation nor the counter it moves
+    runs the case again; a change to a premise runs it once more, and it bumps once more."""
+    sim.table(counters).insert({"id": "w1", "n": 0})
+    sim.cases(counter).insert({"id": "w1", "state": "a"})
+    sim.settle()
+    assert [b.qty for b, _, ok in sim.action(bump).log if ok and b.sku == "w1"] == [1]
+    ran = runs_of(sim, counter, "w1")
+    sim.table(counters).update("w1", n=1)  # What the bump wrote.
+    sim.settle()
+    assert runs_of(sim, counter, "w1") == ran
+    sim.cases(counter).update("w1", state="b")
+    sim.settle()
+    assert runs_of(sim, counter, "w1") == ran + 1
+    assert [b.qty for b, _, ok in sim.action(bump).log if ok and b.sku == "w1"] == [1, 2]
+    sim.cases(counter).delete("w1")
     sim.settle()

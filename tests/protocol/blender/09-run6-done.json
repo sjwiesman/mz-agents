@@ -49,7 +49,10 @@
           },
           "error": null
         }
-      }
+      },
+      "absent": [
+        "released:311d6367bee7773ed2428fab78145e4a"
+      ]
     }
   },
   "response": {
@@ -91,6 +94,9 @@
       },
       {
         "key": "result:bcb99e6bfae45ff982166389e56625c7"
+      },
+      {
+        "key": "released:311d6367bee7773ed2428fab78145e4a"
       },
       {
         "key": "outcome:311d6367bee7773ed2428fab78145e4a"

@@ -124,11 +124,22 @@ async def napper_body(ctx: Ctx, inp: dict) -> str:
     return "rested"
 
 
+# Peeks its flag: uses it, does not react to it.
+peeker = Workflow("why_peeker")
+
+
+@peeker.run
+async def peeker_body(ctx: Ctx, inp: dict) -> int:
+    row = ctx.rows(flags).peek(ctx.key)
+    return 0 if row is None else row.n
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(
         asker,
         napper,
+        peeker,
         stepped,
         holder,
         noter,
@@ -295,3 +306,17 @@ def test_why_says_a_timed_wait_is_the_decision_and_why_another_wait_holds(sim: S
     assert d.status == "waiting" and d.sleeps_until is None
     assert d.holds_because is not None and "approval 'again'" in d.holds_because
     assert "holds what earlier runs declared: it also waits on approval" in str(d)
+
+
+def test_why_lists_a_peek_and_marks_it_changed(sim: Simulation) -> None:
+    sim.table(flags).insert({"id": "k1", "n": 1})
+    h = sim.start(peeker, "k1")
+    sim.settle()
+    assert [(k.split("/")[-1], changed) for k, changed in h.describe().peeks] == [("n", False)]
+    sim.table(flags).update("k1", n=2)
+    sim.settle()
+    d = h.describe()
+    assert (d.status, d.output) == ("live", 1)  # Not run again.
+    assert [changed for _, changed in d.peeks] == [True]
+    assert "depends on, does not react to" in str(d) and "(changed since the run)" in str(d)
+    assert [(p[1], p[3]) for p in sim.peeked(peeker, changed=True)] == [("k1", True)]

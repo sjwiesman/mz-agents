@@ -32,6 +32,7 @@ from mz_agents.protocol.keys import (
     loop_of,
     outcome_key,
     parse_key,
+    released_key,
     result_key,
     row_key,
     sealed_key,
@@ -72,7 +73,7 @@ class Run:
     at: int
     code_version: str
     input: Any  # The case's input as the run read it.
-    reads: list[dict] = field(default_factory=list)  # {key, val (wire text or None), ref, fire_at, scope}
+    reads: list[dict] = field(default_factory=list)  # {key, val (wire text or None), ref, fire_at, scope, premise}
     effects: list[dict] = field(default_factory=list)  # {effect_id, action, key, args, ready_at, scope, ...}
     children: list[dict] = field(default_factory=list)  # {workflow, case_id, input, retain_ms, scope}
     scopes: list[dict] = field(default_factory=list)  # {scope, output, input}
@@ -190,6 +191,8 @@ class Store:
             ),
         ]
         for r in run.reads:
+            if not r.get("premise", True):
+                continue  # A peek feeds no input: the program derives nothing from it.
             val = NULL if r["val"] is None else self.names.value_of_text(r["val"])
             fire = self._epoch(r["fire_at"])
             fired = NULL
@@ -311,12 +314,14 @@ class Store:
         auto: bool = False,
         admission: bool = False,
         ended: list[str] | None = None,
+        released_by: str | None = None,
     ) -> list[Row]:
         """One outbox row of an effect: {effect_id, action, key, args, workflow, compensates, and for an
         update replaces and via}. A `compensated` row's outcome carries `auto`: whether an undo case the
         engine started, not the owning case, undid it. The first `attempting` row of an admission
         (`admission`) also records what the admission read: the effect it replaces (`replaces`) and the
-        ended effects of its key (`ended`)."""
+        ended effects of its key (`ended`). An `auto` compensation also sets the effect's `released:` key,
+        `{"by": released_by}` (`undo` or `update`)."""
         self._log(
             "record_outbox",
             effect=effect,
@@ -326,6 +331,7 @@ class Store:
             auto=auto,
             admission=admission,
             ended=ended,
+            released_by=released_by,
         )
         at = self._now()
         row = {**effect, "state": state, "error": error, "result": result, "at": at}
@@ -355,6 +361,8 @@ class Store:
                 1,
             )
         ]
+        if state == "compensated" and auto:
+            rows += self._set_value(released_key(effect["effect_id"]), 0, {"by": released_by or "undo"})
         if admission:
             if effect.get("replaces"):
                 rows.append(("replacements", (self._n(effect["effect_id"]),), (self._n(effect["replaces"]),), 1))
@@ -651,6 +659,8 @@ class Store:
         )
         self.decisions[effect_id] = {"choice": choice, "result": result, "decided_by": decided_by, "note": note}
         rows = self._set_value(decision_key(effect_id), 0, self.decisions[effect_id])
+        if choice == "reissue":
+            rows += self._set_value(released_key(effect_id), 0, {"by": "decision"})
         rows.append(("decisions", (self._n(effect_id),), (CHOICE[choice],), 1))
         return rows
 
@@ -708,6 +718,12 @@ class Store:
             case = self._n(stay_case_id(row_id, len(stays) - 1))
             rows.append(("stay_leaves", (wf, case), (self._epoch(now + grace),), 1))
         return rows
+
+    def row_value(self, key: str) -> Any:
+        """The value of the `row:` key now, None while the row is absent."""
+        relation, row_id, column = parse_key(key).components
+        row = self.world[relation].get(row_id)
+        return None if row is None else row.get(column)
 
     def world_rows(
         self, relation: str, row_id: str, row: dict | None, columns: list[str], case_of: list[str]

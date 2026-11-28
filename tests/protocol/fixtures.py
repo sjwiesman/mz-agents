@@ -46,6 +46,7 @@ from mz_agents.protocol.identity import commit_effect_id
 from mz_agents.protocol.keys import (
     outcome_key,
     race_key,
+    released_key,
     result_key,
     row_key,
 )
@@ -295,19 +296,21 @@ def build() -> dict[str, dict]:
     )
 
     replied = {**chargeback, result_key(BODY_FP): {"result": EMAIL_TEXT, "error": None}}
-    reply_reads = _reads(*before_decide, result_key(DECIDE_FP), result_key(BODY_FP), outcome_key(EMAIL_ID))
+    reply_reads = _reads(
+        *before_decide, result_key(DECIDE_FP), result_key(BODY_FP), released_key(EMAIL_ID), outcome_key(EMAIL_ID)
+    )
     add(
         _invoke(
             "07-run5-r2-pending-effect.json",
             "The reply answer landed; round 1 asked for the outcome keys. The email is committed, under an ID scoped "
-            "to the case and its business key, and the body waits on its outcome. ctx.commit also reads the outcome of "
-            "the args' maintained effect, which it would convert. The runtime sets ready_at = read_at + 2s.",
+            "to the case and its business key, and the body waits on its outcome. ctx.commit reads the released: key "
+            "of the issue it names, not its outcome. The runtime sets ready_at = read_at + 2s.",
             invocation="run-5",
             round=2,
             reason=f"read {result_key(BODY_FP)}",
             read_at=T0 + 62000,
             values=replied,
-            absent=[outcome_key(EMAIL_ID)],
+            absent=[released_key(EMAIL_ID), outcome_key(EMAIL_ID)],
             response=InvokeResponse(
                 protocol=1,
                 status="pending",
@@ -348,7 +351,7 @@ def build() -> dict[str, dict]:
                 **replied,
                 outcome_key(EMAIL_ID): {"state": "confirmed", "result": {"message_id": "msg-77"}, "error": None},
             },
-            absent=[],
+            absent=[released_key(EMAIL_ID)],
             response=InvokeResponse(
                 protocol=1,
                 status="done",
@@ -434,11 +437,11 @@ def build() -> dict[str, dict]:
             reason=f"read {result_key(small_decide_fp)}",
             read_at=T0 + 90000,
             values=small_values,
-            absent=[outcome_key(refund_id)],
+            absent=[released_key(refund_id), outcome_key(refund_id)],
             response=InvokeResponse(
                 protocol=1,
                 status="pending",
-                reads=_reads(*small_values, outcome_key(refund_id)),
+                reads=_reads(*small_values, released_key(refund_id), outcome_key(refund_id)),
                 effects=[
                     Effect(
                         effect_id=refund_id, action="payments.refund", key=refund_key, args=refund_args, mode="commit"

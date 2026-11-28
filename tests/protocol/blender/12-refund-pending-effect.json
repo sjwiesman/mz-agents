@@ -40,6 +40,7 @@
         }
       },
       "absent": [
+        "released:805bd1256eb75a310bd5cb4382811152",
         "outcome:805bd1256eb75a310bd5cb4382811152"
       ]
     }
@@ -80,6 +81,9 @@
       },
       {
         "key": "result:ed8cfaa022fd4a4b65cc04c1cc81092b"
+      },
+      {
+        "key": "released:805bd1256eb75a310bd5cb4382811152"
       },
       {
         "key": "outcome:805bd1256eb75a310bd5cb4382811152"
