@@ -6,6 +6,7 @@
     refused      -> Effects  (record an effect the program refused for a budget as failed)
     seals        -> Seals    (log each seal the program granted)
     commitments  -> Store    (log each commitment the program granted)
+    waits        -> Store    (log each timed wait the program accepted)
 
 Admission, sealing and commitments are decided in the dataflow, with no request from the runtime. The
 program grants each eligible effect and holds its key from the next epoch, until the effect's `attempting`
@@ -198,6 +199,7 @@ class Invoker:
             code_version=req.code_version,
             input=case_input,
             logs=[e.model_dump(mode="json") for e in res.logs],
+            sleeps_until=res.sleeps_until,
         )
         for r in res.reads:
             run.reads.append(
@@ -514,6 +516,8 @@ class DdirRuntime:
                 ),
                 "admitted_ended": lambda k, v: (text(k[0]), text(k[1])),
                 "commitments": lambda k, v: (text(k[0]),),
+                "waits": lambda k, v: (text(k[0]), text(v[0]), text(v[1])),
+                "undo_waits": lambda k, v: (text(k[0]),),
                 "refused": lambda k, v: (text(k[0]), text(v[0]), text(v[1]), text(v[2])),
                 "cases": lambda k, v: (text(k[0]), text(k[1])),
                 "orphans": lambda k, v: (text(k[0]), v[0]),
@@ -533,6 +537,7 @@ class DdirRuntime:
         engine.mirrors["commitments"].listeners.append(
             lambda row, present: store.granted_commitment(row[0]) if present else None
         )
+        engine.mirrors["waits"].listeners.append(lambda row, present: store.granted_wait(row[0]) if present else None)
         self.seals = seals
         # A replayed stay keeps its grace, so the graces are known before the replay.
         store.graces = {w.name: w.grace_ms for m in self.registry.manifests for w in m.workflows if w.cases}

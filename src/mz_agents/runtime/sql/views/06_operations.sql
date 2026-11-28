@@ -133,10 +133,10 @@ FROM asked_approvals
 WHERE NOT answered;
 
 -- Superseded runs, which maintenance.sql deletes. It keeps the latest run per
--- case, and the latest done run, which `declarations` reads. It keeps a run
--- newer than the latest done run that declares an effect or child, or reads a
--- step or iteration's seal or a loop's checkpoint, that no newer run does:
--- `declarations` holds it. It keeps a run that sealed a step or iteration:
+-- case, the latest done run, whose output is the case's outcome, and the base
+-- run (`base_runs`), which `declarations` reads. It keeps a run newer than the
+-- base run that declares an effect or child, or reads a step or iteration's
+-- seal or a loop's checkpoint, that no newer run does: `declarations` holds it. It keeps a run that sealed a step or iteration:
 -- what the scope declared, and the seals it read, are that run's intents.
 CREATE VIEW stale_runs AS
 SELECT r.run_id
@@ -150,16 +150,18 @@ WHERE EXISTS (SELECT FROM runs n
             AND n.version > r.version AND n.status = 'done'))
   AND (EXISTS (SELECT FROM runs n
                WHERE n.workflow = r.workflow AND n.case_id = r.case_id
-                 AND n.version > r.version AND n.status = 'done')
-       OR NOT EXISTS (
-          SELECT FROM intents i
-          WHERE i.run_id = r.run_id
-            AND (i.kind IN ('effect', 'child')
-                 OR (i.kind = 'read' AND (i.key LIKE 'sealed:%' OR i.key LIKE 'checkpoint:%')))
-            AND NOT EXISTS (SELECT FROM runs n
-                            JOIN intents j ON j.run_id = n.run_id
-                            WHERE n.workflow = r.workflow AND n.case_id = r.case_id
-                              AND n.version > r.version AND j.kind = i.kind AND j.key = i.key)))
+                 AND n.version > r.version
+                 AND (n.status = 'done' OR n.run_id IN (SELECT run_id FROM accepted WHERE scope = '')))
+       OR (NOT EXISTS (
+              SELECT FROM intents i
+              WHERE i.run_id = r.run_id
+                AND (i.kind IN ('effect', 'child')
+                     OR (i.kind = 'read' AND (i.key LIKE 'sealed:%' OR i.key LIKE 'checkpoint:%')))
+                AND NOT EXISTS (SELECT FROM runs n
+                                JOIN intents j ON j.run_id = n.run_id
+                                WHERE n.workflow = r.workflow AND n.case_id = r.case_id
+                                  AND n.version > r.version AND j.kind = i.kind AND j.key = i.key))
+           AND NOT EXISTS (SELECT FROM base_runs b WHERE b.run_id = r.run_id)))
   AND NOT EXISTS (SELECT FROM seal_state s
                   WHERE s.run_id = r.run_id AND s.state = 'sealed' AND s.scope <> '' AND s.scope NOT LIKE 'timer:%');
 

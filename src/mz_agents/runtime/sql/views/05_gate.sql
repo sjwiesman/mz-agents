@@ -198,13 +198,54 @@ WHERE (q.rate_count IS NOT NULL
                        AND (o.ready_at < q.ready_at OR (o.ready_at = q.ready_at AND o.effect_id < q.effect_id))), 0)
          + q.value > q.value_limit);
 
+-- Live cases that are decided: settled, with a latest run that is their base
+-- run (done, or a timed wait the Sealer accepted) and still holds. A finished
+-- case is decided.
+CREATE VIEW decided AS
+SELECT l.workflow, l.case_id
+FROM latest l
+JOIN base_runs b ON b.run_id = l.run_id
+WHERE NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
+  AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = l.workflow AND u.case_id = l.case_id);
+
+-- The undo wait: the effects with an `undo:` case one of whose askers is a
+-- live case that is not decided. The askers of an effect are the cases that
+-- declared it (`effect_declarers`), and the cases that declared an asker as a
+-- child, transitively. A case deciding again may declare the effect again,
+-- and then owns it and never undoes it.
+CREATE VIEW undo_waits AS
+WITH MUTUALLY RECURSIVE
+    askers (effect_id text, workflow text, case_id text) AS (
+        SELECT e.effect_id, e.workflow, e.case_id
+        FROM effect_declarers e
+        JOIN cases u ON u.workflow LIKE 'undo:%' AND u.case_id = e.effect_id
+        UNION
+        SELECT a.effect_id, d.workflow, d.case_id
+        FROM askers a
+        JOIN declared d ON d.kind = 'child' AND d.ref = a.workflow || '/' || a.case_id
+    )
+SELECT DISTINCT a.effect_id
+FROM askers a
+JOIN cases c ON c.workflow = a.workflow AND c.case_id = a.case_id
+WHERE NOT EXISTS (SELECT FROM decided d WHERE d.workflow = a.workflow AND d.case_id = a.case_id);
+
+-- The compensating effects of `undo:` cases whose target waits for an asker.
+CREATE VIEW undo_held AS
+SELECT DISTINCT c.effect_id
+FROM candidates c
+JOIN undo_waits w ON w.effect_id = c.compensates
+WHERE c.workflow LIKE 'undo:%';
+
 -- Candidates a gate predicate stops from being admitted, each with why. An
 -- effect may appear once per reason.
 CREATE VIEW blocked_admissions AS
 SELECT effect_id, why FROM gate_blocks
 UNION ALL
 SELECT DISTINCT effect_id, 'over budget'
-FROM over_budget;
+FROM over_budget
+UNION ALL
+SELECT effect_id, 'asker re-deciding'
+FROM undo_held;
 
 -- May this effect run now, ignoring whether its key is already claimed? A
 -- candidate past its settle window, not held by a re-deciding owner, not an
@@ -223,7 +264,7 @@ WHERE mz_now() >= c.ready_at
 CREATE INDEX admissible_effect_id ON admissible (effect_id);
 
 -- Candidates the gate refuses: past their settle window, not held by a
--- re-deciding owner, blocked by nothing but budgets, and over a budget
+-- re-deciding owner or asker, blocked by nothing but budgets, and over a budget
 -- declared with on_exceed "fail". `budget` names the first such budget. The
 -- runtime records the refusal as `failed`, with nothing written. Its recheck
 -- reads this view after writing its reservation, so the view must not
@@ -235,6 +276,7 @@ JOIN over_budget o ON o.effect_id = c.effect_id AND o.on_exceed = 'fail'
 WHERE mz_now() >= c.ready_at
   AND NOT EXISTS (SELECT FROM held_effects h WHERE h.effect_id = c.effect_id)
   AND NOT EXISTS (SELECT FROM gate_blocks b WHERE b.effect_id = c.effect_id)
+  AND NOT EXISTS (SELECT FROM undo_held b WHERE b.effect_id = c.effect_id)
   AND NOT EXISTS (SELECT FROM effect_state s WHERE s.effect_id = c.effect_id AND s.state NOT IN ('released', 'admitted'))
 GROUP BY c.effect_id, c.action, c.key, c.args, c.workflow, c.compensates;
 

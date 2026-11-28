@@ -8,7 +8,10 @@
 -- not sealed yet, whose reads made in it, and in the scopes under it not
 -- sealed, are still current. The Sealer's recheck reads this view after
 -- writing its reservation, and seals an iteration only with or after the
--- iteration before it (`input ->> 'prev'`).
+-- iteration before it (`input ->> 'prev'`). Scope `wait`: a timed wait to
+-- accept as its case's decision, the latest run of a settled unfinished case,
+-- pending with `sleeps_until`, current, and not accepted yet. The Sealer
+-- rechecks it and inserts its `accepted` row.
 CREATE VIEW sealable AS
 SELECT l.workflow, l.case_id, l.run_id, l.output, c.input, l.at, '' AS scope
 FROM latest l
@@ -35,7 +38,15 @@ WHERE l.status IN ('done', 'pending')
                     AND NOT EXISTS (SELECT FROM seal_state s
                                     WHERE s.workflow = l.workflow AND s.case_id = l.case_id AND s.state = 'sealed'
                                       AND (rd.scope = s.scope
-                                           OR substr(rd.scope, 1, length(s.scope) + 1) = s.scope || '/')));
+                                           OR substr(rd.scope, 1, length(s.scope) + 1) = s.scope || '/')))
+UNION ALL
+SELECT l.workflow, l.case_id, l.run_id, NULL::jsonb, NULL::jsonb, l.at, 'wait'
+FROM latest l
+WHERE l.status = 'pending' AND l.sleeps_until IS NOT NULL
+  AND NOT EXISTS (SELECT FROM finished f WHERE f.workflow = l.workflow AND f.case_id = l.case_id)
+  AND NOT EXISTS (SELECT FROM rollback r WHERE r.run_id = l.run_id)
+  AND NOT EXISTS (SELECT FROM unsettled u WHERE u.workflow = l.workflow AND u.case_id = l.case_id)
+  AND NOT EXISTS (SELECT FROM accepted a WHERE a.run_id = l.run_id AND a.scope = '');
 
 CREATE INDEX sealable_run_id ON sealable (run_id);
 

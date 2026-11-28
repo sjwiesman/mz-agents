@@ -344,7 +344,8 @@ UNION ALL SELECT 'undoable:' || ESC(y.workflow) || '/' || ESC(y.case_id),
                 GROUP BY x.workflow, x.case_id) u
             ON u.workflow = o.workflow AND u.case_id = o.case_id) y
 -- What a live case last decided (`ctx.standing()`): the output of its newest
--- done run, and the effects that run declared in the body, each as the run
+-- done run, and the effects its base run (that run, or a newer timed wait the
+-- Sealer accepted) declared in the body, each as the run
 -- declared it with the final state it has reached, NULL until it has one.
 -- Once it has one, its args are the args it was sent with: a run may since
 -- have declared it with other detail fields, which changed nothing.
@@ -353,7 +354,7 @@ UNION ALL SELECT 'undoable:' || ESC(y.workflow) || '/' || ESC(y.case_id),
 -- which releases the admission, and the case would never settle.
 -- Effects declared in a step or iteration are the scope's, and compensating
 -- effects are no decision of the case: neither is listed.
-UNION ALL SELECT 'standing:' || ESC(d.workflow) || '/' || ESC(d.case_id),
+UNION ALL SELECT 'standing:' || ESC(b.workflow) || '/' || ESC(b.case_id),
                  jsonb_build_object(
                      'output', d.output,
                      'effects', coalesce((
@@ -363,11 +364,12 @@ UNION ALL SELECT 'standing:' || ESC(d.workflow) || '/' || ESC(d.case_id),
                          FROM intents i
                          LEFT JOIN effect_state s ON s.effect_id = i.ref
                               AND s.state IN ('confirmed', 'failed', 'unknown', 'compensated')
-                         WHERE i.run_id = d.run_id AND i.kind = 'effect' AND i.scope IS NULL
+                         WHERE i.run_id = b.run_id AND i.kind = 'effect' AND i.scope IS NULL
                            AND i.val ->> 'compensates' IS NULL), '[]'::jsonb)),
                  NULL::mz_timestamp
-          FROM latest_done d
-          JOIN cases c ON c.workflow = d.workflow AND c.case_id = d.case_id;
+          FROM base_runs b
+          JOIN cases c ON c.workflow = b.workflow AND c.case_id = b.case_id
+          LEFT JOIN latest_done d ON d.workflow = b.workflow AND d.case_id = b.case_id;
 
 -- current_base plus race: keys. A race takes the raced key's value if it appeared
 -- before fire_at, else {"timed_out": true} once mz_now() reaches fire_at. A late

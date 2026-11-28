@@ -36,7 +36,8 @@ When the latest run omits something an earlier owning run declared, the outcome 
 |---|---|---|
 | done, valid, not yet accepted | may be admitted | **held**, until the run is accepted |
 | done, valid, accepted | may be admitted | **withdrawn** |
-| pending, valid | may be admitted | **held**. A pending run is never accepted |
+| pending on time alone (a timed wait), valid, accepted | may be admitted | **withdrawn** |
+| pending on anything else, valid | may be admitted | **held**. Such a run is never accepted |
 | failed, or rolled back | **held** | **held** |
 
 - **Withdrawn.** Once an accepted run omits an effect, the case no longer owns it. If the effect had not been sent, it never will be, at no cost. If it was maintained and confirmed, and no other case owns it, it is an orphan. If it was committed and sent, it stays: a committed effect is a fact once sent.
@@ -58,11 +59,12 @@ A confirmed or failed effect of an ended case that stays (committed, or ended wi
 
 - **The refund is paid, then a chargeback arrives.** Run 7 reads the chargeback and returns `reply_only`. Until run 7 is accepted, the refund is held. Once it is accepted, the refund is withdrawn. It was maintained, is confirmed and no case owns it, so it is an orphan, and the reversal runs. Had the body committed the refund, it would stay.
 - **The flag flips while the body waits on the reviewer.** The next run is pending at the approval again. It is never accepted, so whatever it omits is held. Nothing is undone.
+- **The body sleeps before a follow-up, and the chargeback arrives.** A run that waits only on timers not yet due is a *timed wait*. No answer can end it before its deadline, so the engine accepts it as the case's decision until then, and what it omits is withdrawn as for a run that returns.
 - **A run is recorded after the value it read changed back.** It is recorded rolled back, is never accepted, and withdraws nothing.
 
 ### What this means for your code
 
-A run that **returns** can be accepted, so it can withdraw. A run that **waits** holds. If your body changes its mind, return. A ticket that sees a chargeback and then awaits a model to write an apology holds the refund, and keeps its reversal waiting, until the model answers and a run returns.
+A run that **returns** can be accepted, so it can withdraw, and so can a run that waits **only for time**. A run that waits on anything else, an approval, an observation, a row or an event, holds. If your body changes its mind, return or sleep, but do not wait on an answer. A ticket that sees a chargeback and then awaits a model to write an apology holds the refund, and keeps its reversal waiting, until the model answers and a run returns.
 
 The converse also holds: an effect maintained before an `await` stays declared while the body waits there. An effect maintained before `await ctx.approval(...)` may be sent while the person decides. Decide first, and maintain only after the approval.
 
@@ -95,7 +97,7 @@ A pending run stands. That matters: awaiting an effect's outcome is how a body w
 
 ### Decided
 
-Decided is the bar for undo, and nothing weaker is enough. An undo cannot be taken back. A pending run is one the case has not accepted: once it gets its answer, the next run may declare the effect again. So the engine waits.
+Decided is the bar for undo, and nothing weaker is enough. An undo cannot be taken back. A pending run is one the case has not accepted: once it gets its answer, the next run may declare the effect again. So the engine waits. A case accepted on a timed wait is decided until its timer fires or something it read changes.
 
 The wait has a cost you should know about. A case that dropped the refund and then waits four hours on an approval that has nothing to do with the refund keeps the reversal waiting for those four hours. See [Undo](undo.md).
 
@@ -118,7 +120,7 @@ Holding is safe, and it is not free. A case that stays pending, failed or rolled
 
 A failed run holds until a later run succeeds. Fix the cause, or let the data that the failed run read change, and the case moves again.
 
-A pending run holds until what it waits on arrives. The engine's `held_by_wait` view, `Client.held_by_wait` and `mz-agents why` list the confirmed effects a case holds only because its latest run waits, with what it waits on. One case of it never resolves: a run that declares another version of a key the case holds, and then awaits it. The version it replaces is held, so it keeps the key, and the awaited version is never sent. `held` reports such a version as `replaces a version its own waiting case holds`, and `run_step` and `check_stable` fail on it. Read the handle's `confirmed`, or a timer's `fired`, and let the run finish instead.
+A pending run holds until what it waits on arrives, unless it waits only for time: then it holds nothing. The engine's `held_by_wait` view, `Client.held_by_wait` and `mz-agents why` list the confirmed effects a case holds only because its latest run waits, with what it waits on, and `why` says why a waiting run is no timed wait. One case of it never resolves: a run that declares another version of a key the case holds, and then awaits it. The version it replaces is held, so it keeps the key, and the awaited version is never sent. `held` reports such a version as `replaces a version its own waiting case holds`, and `run_step` and `check_stable` fail on it. Read the handle's `confirmed`, or a timer's `fired`, and let the run finish instead.
 
 ## Next
 

@@ -15,14 +15,28 @@ from mz_agents.protocol.identity import (
     effect_key,
 )
 from mz_agents.protocol.keys import split_stay
-from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Manifest
+from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Manifest, Read
+
+
+def sleeps_until(status: str, suspended_on: list[str], reads: list[Read], read_at: int) -> int | None:
+    """The deadline of a timed wait: for a `pending` run whose every `suspended_on` key is an `after:` key
+    read with a `fire_at` above `read_at`, the least of those `fire_at`. None for any other run."""
+    if status != "pending" or not suspended_on:
+        return None
+    fire = {r.key: r.fire_at for r in reads}
+    deadlines = [fire.get(k) for k in suspended_on]
+    if any(not k.startswith("after:") for k in suspended_on):
+        return None
+    if any(d is None or d <= read_at for d in deadlines):
+        return None
+    return min(d for d in deadlines if d is not None)
 
 
 def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeResponse) -> list[str]:
     """Checks `response` against the `request` it answers and the endpoint's `manifest`.
 
-    Recomputes every call fingerprint, approval fingerprint, effect key and effect ID, and checks that the
-    workflow declares each observable, action and child it uses.
+    Recomputes every call fingerprint, approval fingerprint, effect key, effect ID and `sleeps_until`, and
+    checks that the workflow declares each observable, action and child it uses.
     Returns every problem found as a message. An empty list means the response may be recorded."""
     problems: list[str] = []
     wf = manifest.workflow(request.workflow)
@@ -37,6 +51,10 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         if known:
             problems.append(f"needs names keys already in the snapshot: {known}")
         return problems
+
+    wait = sleeps_until(response.status, response.suspended_on, response.reads, request.read_at)
+    if response.sleeps_until != wait:
+        problems.append(f"sleeps_until {response.sleeps_until} != recomputed {wait}")
 
     # Every read must have been answered by the snapshot. Otherwise the answer should have been `needs`.
     for r in response.reads:

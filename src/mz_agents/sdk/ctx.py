@@ -630,9 +630,10 @@ class Ctx:
                 ctx.maintain(suspend, Suspension(customer_id=inv.customer_id, invoice_id=ctx.key))
 
         Await it to wait, or read its `fired` to act once the time has passed
-        without waiting: a run that waits holds what earlier runs declared, and
-        one that reads `fired` finishes, so a moved deadline withdraws what it
-        guarded."""
+        without waiting. A run that waits only on timers not yet due is the
+        case's decision until the earliest of them, so either way a deadline
+        moved out withdraws what it guarded (see `Timer.fired` for how the two
+        forms differ)."""
         self._no_check("sleep")
         return Timer(self, name, when, None)
 

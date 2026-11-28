@@ -104,11 +104,12 @@ class StepRun:
     logs: list[LogEntry] = []
     finished: bool = False
     holds: list[LocalEffect] = []
+    sleeps_until: int | None = None
 
     def effects_of(self, action: Action[Any, Any] | str) -> list[Any]
 ```
 
-What one in-memory run did. `output` is what a done run returned, as JSON. `error` is why a failed run failed. `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the keys the run itself read. `holds` lists, for a pending run, the effects of its case's standing run that it does not declare: the engine holds them as they stand while the run waits. `finished` is whether the run returned `ctx.end`. A run that returns without it leaves its case live, and `output` is the case's current outcome. `effects_of(action)` returns the args of the declared effects of one action.
+What one in-memory run did. `output` is what a done run returned, as JSON. `error` is why a failed run failed. `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the keys the run itself read. `sleeps_until` is set, in epoch ms, for a timed wait: a pending run that waits only on timers not yet due, which the engine accepts as the case's decision until that deadline. `holds` lists, for a pending run that is no timed wait, the effects of its case's standing run that it does not declare: the engine holds them as they stand while the run waits. A timed wait holds nothing, and becomes what stands, with the output of the done run before it. `finished` is whether the run returned `ctx.end`. A run that returns without it leaves its case live, and `output` is the case's current outcome. `effects_of(action)` returns the args of the declared effects of one action.
 
 ### `LocalEffect`
 

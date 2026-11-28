@@ -308,6 +308,9 @@ class CaseDescription:
     undos: list[tuple[str, str, str]] = []
     voided: list[str] = []
     notices: list[tuple[str, str, str]] = []
+    sleeps_until: int | None = None
+    accepted: bool = False
+    holds_because: str | None = None
     children: list[CaseDescription] = []
     finished_children: int = 0
 
@@ -338,6 +341,8 @@ Where a case stands and what it waits for. `str()` renders it as `mz-agents why`
 | `undos` | `(action, effect_id, state)` for effects an undo or `ctx.undo()` is compensating: `"waiting"` before its undo is declared, then the compensating effect's state, `"confirmed"` once undone |
 | `voided` | Steps and iterations an automatic undo voided, which run afresh when reached |
 | `notices` | `(action, key, effect_id)` for each commit of the case and the cases under it that a live run declares with other args than it was sent with. Nothing is sent for them |
+| `sleeps_until` | For a waiting case whose newest run waits only on timers not yet due (a timed wait), the earliest deadline, in epoch ms. The engine accepts such a run as the case's decision until then (`accepted` once it has): what it does not declare is withdrawn. `why` prints "a timed wait until ...: accepted as the decision for now" |
+| `holds_because` | For a waiting case that is no timed wait, why: it also waits on a key an answer can bring at any moment, or its timer is already due. Such a run holds what earlier runs declared |
 | `children` | What under the case has not finished: each step and iteration the newest run is in, and each child case |
 | `finished_children` | The count of sealed steps and iterations and finished children |
 | `latest_run` | The newest run, as a `RunSummary` |

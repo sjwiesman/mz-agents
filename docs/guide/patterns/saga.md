@@ -111,7 +111,7 @@ How it works:
 - **An undone booking stays undone for this case.** The case asked for the undo, so it keeps the undone issue of each booking. Awaiting a booking that the case's own `ctx.undo()` compensated raises `EffectUndoneError`, a subclass of `EffectFailedError`. So every later run lands in the `except` branch again, calls `ctx.undo()`, and finds nothing left to undo. To book again, pass the error as `reissue=`.
 
 - **The traveller cancelling ends the case.** Deleting the trip's row from `travel.trips` ends the case, and the engine undoes every booking the case maintains and did not commit. `client.stop("trip", trip_id)` and `mz-agents stop trip <trip_id>` do the same. No code in the workflow is involved. See [Operations](../operations/index.md).
-- **Departure commits the bookings.** The body sleeps until `departs_at`, then returns `ctx.end(refs)`. Every effect that run maintains is committed, so cancelling the trip afterwards undoes nothing.
+- **Departure commits the bookings.** The body sleeps until `departs_at`, then returns `ctx.end(refs)`. The sleeping run is the case's decision until departure: it waits only for time, so the engine accepts it and the bookings it maintains stand. Every effect that run maintains is committed, so cancelling the trip afterwards undoes nothing.
 
 ## When things happen
 

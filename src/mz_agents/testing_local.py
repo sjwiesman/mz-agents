@@ -173,9 +173,12 @@ class StepRun:
     """What one in-memory run did. `status` is "done", "pending" (it waits on something no answer
     covers) or "failed". `output` is what a done run returned, and `error` why a failed one failed.
     `effects` and `requests` cover the run and every step, iteration and child it reached. `reads` are the
-    keys the run itself read, in the engine's key grammar (docs/keys.abnf). `holds` lists, for a pending
-    run, the effects its case's last done run declared that this run does not declare: a waiting run holds
-    them as they stand until it completes, so none is undone or updated meanwhile."""
+    keys the run itself read, in the engine's key grammar (docs/keys.abnf). `sleeps_until` is set, in epoch
+    ms, for a timed wait: a pending run that waits only on timers not yet due, which the engine accepts as
+    the case's decision until that deadline. `holds` lists, for a pending run that is no timed wait, the
+    effects its case's standing run declared that this run does not declare: a waiting run holds them as
+    they stand until it completes, so none is undone or updated meanwhile. A timed wait holds nothing: what
+    it does not declare is withdrawn."""
 
     status: Literal["done", "pending", "failed"]
     output: Any = None
@@ -186,6 +189,7 @@ class StepRun:
     logs: list[LogEntry] = field(default_factory=list)
     finished: bool = False
     holds: list[LocalEffect] = field(default_factory=list)
+    sleeps_until: int | None = None
     stands: Any = field(default=None, repr=False)  # What the run leaves standing, for `run_step(standing=)`.
 
     def effects_of(self, action: Action[Any, Any] | str) -> list[Any]:
@@ -291,7 +295,7 @@ class _Memory:
         self.ran: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case this pass.
         self.last: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case in any pass.
         self.read_values: dict[tuple[str, str], dict[str, Any]] = {}
-        self.standing: dict[tuple[str, str], Any] = {}  # standing: values, from each case's last done run.
+        self.standing: dict[tuple[str, str], Any] = {}  # standing: values, from each case's standing run.
 
     def new_pass(self) -> None:
         self.ran, self.read_values, self.failed = {}, {}, {}
@@ -429,16 +433,17 @@ class _Memory:
         self.read_values[case] = {r.key: self.value(r.key) for r in res.reads}
         if res.status == "pending":
             self.check_not_self_blocked(case, res)
-        if res.status == "done":
-            # Set once the case has settled: a run does not see itself standing.
-            self.standing[case] = self.stands(res)
+        if res.status == "done" or res.sleeps_until is not None:
+            # Set once the case has settled: a run does not see itself standing. A timed wait is the
+            # case's decision, and keeps the output of the done run before it.
+            self.standing[case] = self.stands(res, self.standing.get(case))
         return res
 
     def held_by_wait(self, case: tuple[str, str], res: InvokeResponse) -> list[dict[str, Any]]:
         """The standing effects of `case` a pending run `res` does not declare, except those that failed or
-        were undone: what the waiting run holds as it stands."""
+        were undone: what the waiting run holds as it stands. A timed wait holds nothing."""
         stood = self.standing.get(case)
-        if res.status != "pending" or stood is None:
+        if res.status != "pending" or res.sleeps_until is not None or stood is None:
             return []
         declared = {e.effect_id for e in self.parts(case, res).effects}
         return [
@@ -468,8 +473,9 @@ class _Memory:
                         f"handle's `confirmed` and let the run finish instead of awaiting it"
                     )
 
-    def stands(self, res: InvokeResponse) -> dict[str, Any]:
-        """What a done run leaves standing, as the `standing:` key holds it."""
+    def stands(self, res: InvokeResponse, before: dict[str, Any] | None = None) -> dict[str, Any]:
+        """What a done run, or a timed wait, leaves standing, as the `standing:` key holds it. A timed wait
+        returned nothing, so the output is that of `before`, what stood until it."""
         effects = [
             {
                 **e.model_dump(mode="json", include={"action", "key", "args", "issue", "mode"}),
@@ -483,7 +489,8 @@ class _Memory:
             for e in res.effects
             if e.scope is None and e.compensates is None
         ]
-        return {"output": res.output, "effects": sorted(effects, key=lambda e: (e["action"], e["key"], e["effect_id"]))}
+        output = res.output if res.status == "done" else (None if before is None else before["output"])
+        return {"output": output, "effects": sorted(effects, key=lambda e: (e["action"], e["key"], e["effect_id"]))}
 
     def invoke(self, req: Any, case: tuple[str, str]) -> InvokeResponse:
         """Invokes the body, and checks the response as the runtime does before it records one: every
@@ -699,7 +706,8 @@ class _Memory:
             logs=list(res.logs),
             finished=res.finished,
             holds=[self.local_effect(e, case) for e in self.held_by_wait(case, res)],
-            stands=self.stands(res) if res.status == "done" else None,
+            sleeps_until=res.sleeps_until,
+            stands=self.standing.get(case) if res.status == "done" or res.sleeps_until is not None else None,
         )
 
 

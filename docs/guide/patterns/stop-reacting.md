@@ -134,6 +134,8 @@ A case reacts for as long as it lives. Give it the lifetime the business rule sa
   return ctx.end("refunded")
   ```
 
+  The sleeping run is the case's decision until the deadline: it waits only for time, so the engine accepts it, and the refund it maintains stands.
+
 - **`commit_after=` or `commit_at=`.** One maintained effect becomes committed that long after it confirmed, or at that time, while the case stays live for everything else:
 
   ```python

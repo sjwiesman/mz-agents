@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from mz_agents.protocol import SUPPORTED_VERSIONS, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
 from mz_agents.protocol.models import Effect
+from mz_agents.protocol.verify import sleeps_until
 
 FP = "a" * 32
 
@@ -63,6 +64,28 @@ def test_suspended_on_goes_with_pending() -> None:
     with pytest.raises(ValidationError, match="only missing"):
         resp(status="needs", missing=["row:t/1/f"], suspended_on=["row:t/1/f"])
     resp(status="pending", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/f"])
+
+
+def test_sleeps_until_goes_with_pending() -> None:
+    timer = [{"key": "after:wf/c/n", "fire_at": 10}]
+    resp(status="pending", reads=timer, suspended_on=["after:wf/c/n"], sleeps_until=10)
+    with pytest.raises(ValidationError, match="sleeps_until"):
+        resp(status="done", reads=timer, sleeps_until=10)
+
+
+def test_sleeps_until_marks_a_wait_on_future_timers_alone() -> None:
+    """Set exactly when every key waited on is an `after:` key whose deadline is after `read_at`: the least
+    deadline. Refused with any other key waited on, a race, a deadline already due, or another status."""
+    a, b = Read(key="after:wf/c/a", fire_at=10), Read(key="after:wf/c/b", fire_at=20)
+    race = Read(key="race:wf/c/r", fire_at=30, ref=f"result:{FP}")
+    row = Read(key="row:t/1/f")
+    assert sleeps_until("pending", ["after:wf/c/a", "after:wf/c/b"], [a, b], read_at=5) == 10
+    assert sleeps_until("pending", ["after:wf/c/b"], [a, b], read_at=5) == 20
+    assert sleeps_until("pending", ["after:wf/c/a", "row:t/1/f"], [a, row], read_at=5) is None
+    assert sleeps_until("pending", ["race:wf/c/r"], [race], read_at=5) is None
+    assert sleeps_until("pending", ["after:wf/c/a"], [a], read_at=10) is None
+    assert sleeps_until("pending", ["after:wf/c/a", "after:wf/c/b"], [a, b], read_at=15) is None
+    assert sleeps_until("done", [], [a], read_at=5) is None
 
 
 def test_timed_reads() -> None:

@@ -392,7 +392,11 @@ class EffectHandle(Pending[R]):
 
 class Timer(Pending[None]):
     """A timer, from `ctx.sleep` or `ctx.sleep_until`. Await it to wait for its deadline, or read
-    `fired` to act on it without waiting."""
+    `fired` to act on it without waiting.
+
+    A run that waits only on timers not yet due is a timed wait: the engine accepts it as the case's
+    decision until the earliest deadline, so what it declared stands and what earlier runs declared that
+    it has not reached is withdrawn."""
 
     def __init__(self, ctx: Ctx, name: str, until: datetime | None, duration: timedelta | None) -> None:
         super().__init__(ctx, "ctx.sleep")
@@ -412,9 +416,10 @@ class Timer(Pending[None]):
                 return "suspended"
             return "dunning"
 
-        A body that awaits a timer waits, and a waiting run holds what earlier runs declared. A body that
-        reads `fired` finishes on every run, so a change that moves the deadline out withdraws what the
-        body declared once it fired."""
+        Both forms withdraw what the body declared once the deadline passed when a change moves it out.
+        `fired` also gives an else-branch, a current outcome (the run is done), and deadlines that act
+        independently of one another, where awaits in sequence make each wait for the one before. Inside a
+        step or an iteration, await: a false `fired` lets the scope end, and its seal fixes it."""
         self._awaited = True  # Looked at on purpose: not "never awaited, so it did nothing".
         return self._round.timer_fired(self._key(), after=self.duration, at=self.until)
 

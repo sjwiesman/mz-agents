@@ -119,7 +119,7 @@ The recorded values are what make validation possible. The engine does not need 
 | Status | Meaning | What happens next |
 |---|---|---|
 | `done` | The body returned. | The engine checks the run again and **accepts** it. If the body returned `ctx.end(value)`, the case ends. Otherwise its return value is the case's current outcome, and the case stays live. See [Acceptance and seals](acceptance-and-seals.md). |
-| `pending` | The body awaited a key that is absent. | The case runs again when that key, or any other key the run read, changes. |
+| `pending` | The body awaited a key that is absent. | The case runs again when that key, or any other key the run read, changes. A pending run that waits only on timers not yet due is a *timed wait*: the engine accepts it as the case's decision until its deadline, so what it has not reached is withdrawn. Any other pending run holds what earlier runs declared. |
 | `failed` | Your code raised an exception that it did not catch. | The case runs again when any key the run read changes. A ticket whose body raises because the order row is missing re-runs when the row appears. |
 
 A second property sits beside the status:

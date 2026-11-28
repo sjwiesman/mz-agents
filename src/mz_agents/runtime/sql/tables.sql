@@ -23,7 +23,29 @@ CREATE TABLE IF NOT EXISTS runs (
     suspended_on jsonb,         -- pending only: the keys the body waits on, as a JSON array
     read_at      mz_timestamp,
     at           mz_timestamp,
-    code_version text
+    code_version text,
+    sleeps_until mz_timestamp   -- a timed wait only: the least deadline of the timers it waits on
+);
+
+-- Acceptances that are not seals. Scope '': the runtime's Sealer accepted the run, a timed wait, as its
+-- case's decision, after a recheck strictly after the run's record found it the latest run, current, of
+-- a settled unfinished case. Inserted once per run and never changed; maintenance deletes a case's rows
+-- when it archives the case.
+CREATE TABLE IF NOT EXISTS accepted (
+    run_id text,
+    scope  text,
+    at     mz_timestamp
+);
+
+-- Every effect and child each case has declared in any run, recorded with the run and kept when
+-- maintenance deletes the run: `kind` is `effect` (`ref` the effect ID) or `child` (`ref`
+-- `<workflow>/<case>` of the child). Undo order and the undo wait read it. Maintenance deletes a case's
+-- rows when it archives the case.
+CREATE TABLE IF NOT EXISTS declared (
+    workflow text,
+    case_id  text,
+    kind     text,
+    ref      text
 );
 
 CREATE TABLE IF NOT EXISTS intents (
@@ -222,6 +244,7 @@ CREATE TABLE IF NOT EXISTS archive_runs (
     read_at      mz_timestamp,
     at           mz_timestamp,
     code_version text,
+    sleeps_until mz_timestamp,
     archived_at  mz_timestamp
 );
 
@@ -276,6 +299,7 @@ CREATE INDEX IF NOT EXISTS runs_case ON runs (workflow, case_id);
 CREATE INDEX IF NOT EXISTS intents_run_id ON intents (run_id);
 CREATE INDEX IF NOT EXISTS intents_key ON intents (key);
 CREATE INDEX IF NOT EXISTS logs_case ON logs (workflow, case_id);
+CREATE INDEX IF NOT EXISTS declared_ref ON declared (ref);
 CREATE INDEX IF NOT EXISTS requests_fingerprint ON requests (fingerprint);
 CREATE INDEX IF NOT EXISTS outbox_effect_id ON outbox (effect_id);
 CREATE INDEX IF NOT EXISTS outbox_action_key ON outbox (action, key);

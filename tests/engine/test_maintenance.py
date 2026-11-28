@@ -352,7 +352,7 @@ def test_freed_claims_move(engine: Engine, ns: str) -> None:
 
 RUN_COLUMNS = (
     "run_id, workflow, case_id, version, status, finished, output, error, reason, suspended_on, "
-    "read_at, at, code_version"
+    "read_at, at, code_version, sleeps_until"
 )
 
 

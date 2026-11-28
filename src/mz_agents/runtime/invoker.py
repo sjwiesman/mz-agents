@@ -355,8 +355,9 @@ class Invoker:
         timers: dict[str, int],
         extra_reads: Sequence[str] = (),
     ) -> None:
-        """Writes the run, its intents (the steps and iterations that ended in it among them), logs, moved
-        deadlines and new requests in one transaction, stamped with the logical time read just before it. `existing`
+        """Writes the run, its intents (the steps and iterations that ended in it among them), the effects and
+        children it declares that the case's `declared` rows lack, logs, moved deadlines and new requests in
+        one transaction, stamped with the logical time read just before it. `existing`
         maps each request fingerprint already recorded to its newest request. An observe request is
         written once. A person's request is written again when what the reviewer is shown changes."""
         manifest = endpoint.loaded
@@ -413,12 +414,21 @@ class Invoker:
             }
             if existing.get(a.fingerprint) != request:
                 new_requests.append((a.fingerprint, "person", request))
+        # One invocation per case at a time, so the case's `declared` rows read here are all there are.
+        cur = await conn.execute(
+            "SELECT kind, ref FROM declared WHERE workflow = %s AND case_id = %s", [req.workflow, req.case_id]
+        )
+        known = {(kind, ref) for kind, ref in await cur.fetchall()}
+        declared = [("effect", e.effect_id) for e in res.effects] + [
+            ("child", f"{c.workflow}/{c.case_id}") for c in res.children
+        ]
+        declared = [d for d in dict.fromkeys(declared) if d not in known]
         at = str(await logical_now(conn))
         async with conn.transaction():
             await conn.execute(
                 "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, error, reason,"
-                " suspended_on, read_at, at, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s,"
-                " %s::jsonb, %s::text::mz_timestamp, %s::text::mz_timestamp, %s)",
+                " suspended_on, read_at, at, code_version, sleeps_until) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb,"
+                " %s, %s, %s::jsonb, %s::text::mz_timestamp, %s::text::mz_timestamp, %s, %s::text::mz_timestamp)",
                 [
                     run_id,
                     req.workflow,
@@ -433,8 +443,13 @@ class Invoker:
                     str(req.read_at),
                     at,
                     req.code_version,
+                    None if res.sleeps_until is None else str(res.sleeps_until),
                 ],
             )
+            if declared:
+                values = ", ".join(["(%s, %s, %s, %s)"] * len(declared))
+                params = [v for kind, ref in declared for v in (req.workflow, req.case_id, kind, ref)]
+                await conn.execute(f"INSERT INTO declared (workflow, case_id, kind, ref) VALUES {values}", params)
             if rows:
                 values = ", ".join(
                     ["(%s, %s, %s, %s::jsonb, %s, %s::text::mz_timestamp, %s::text::mz_timestamp, %s)"] * len(rows)

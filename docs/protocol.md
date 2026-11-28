@@ -408,7 +408,7 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 | Status | Meaning | Runtime records |
 |---|---|---|
 | `needs` | The body touched keys missing from the snapshot. Only `missing` is set. | Nothing. It fetches `missing` at the same `read_at` and sends round + 1. |
-| `pending` | The body reached an `await` whose key is absent (a result, timer, outcome or child result), or a wait whose row does not satisfy it yet. `suspended_on` names those keys. | A `runs` row with `status = 'pending'` and its `suspended_on`, plus its intents and requests. |
+| `pending` | The body reached an `await` whose key is absent (a result, timer, outcome or child result), or a wait whose row does not satisfy it yet. `suspended_on` names those keys, and `sleeps_until` marks a wait on future timers alone. | A `runs` row with `status = 'pending'`, its `suspended_on` and `sleeps_until`, plus its intents, the `declared` rows of what it declares, and its requests. |
 | `done` | The body returned. `output` holds the return value, the case's current outcome, or with `finished` the value of `ctx.end`. | A `runs` row with `status = 'done'`. |
 | `failed` | User code raised. `error` is set. | A `runs` row with `status = 'failed'`. Only its reads count, so it re-runs when an input changes (Notion `live_intents`). |
 
@@ -445,6 +445,7 @@ its children end the same way. A `stop` fact leaves a sealed case unchanged.
 | `error` | `{type, message, traceback}` for `failed`. |
 | `logs` | `ctx.log` entries. They are recorded only with a recorded run, so a `needs` round logs nothing and each emission logs once. |
 | `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `events:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.rows(view)[key]` or `rows.until`. A `row:` key of `rows.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
+| `sleeps_until` | (`pending` only) Set exactly when the run is a timed wait: every key of `suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. Its value is the least of those `fire_at`. The runtime recomputes it and refuses a response whose value differs, in either direction, and records it in `runs.sleeps_until`. The engine accepts such a run as the case's decision until that deadline: what it declared stands, and what earlier runs declared that it did not reach is withdrawn. Every other pending run holds what earlier runs declared. |
 
 ### 5.3 The round loop
 

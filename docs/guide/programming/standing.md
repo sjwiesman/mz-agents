@@ -54,7 +54,7 @@ if dropped:
         ctx.keep(dropped)
 ```
 
-- **While the body waits, nothing is taken back.** A pending run holds what earlier runs declared. So any wait before the body returns guards the retraction: an approval, `ctx.sleep`, a rule.
+- **While the body waits on an answer, nothing is taken back.** A run pending on an approval, an observation or a rule holds what earlier runs declared, so such a wait before the body returns guards the retraction. A wait for time alone does not: a run that only sleeps is accepted as the decision, and withdraws what it has not declared. Declare before a sleep, or `ctx.keep()` what stands before it, when a release must be asked for.
 - **`ctx.keep(dropped)` keeps those effects** and lets the run go on with the rest of its decision.
 - **Nothing here is required.** A body that never calls `retracting` has its omitted effects undone, as always.
 - **An effect that has not happened needs no guard.** Withdrawing it takes nothing back. Filter on `happened`.

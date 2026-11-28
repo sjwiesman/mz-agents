@@ -17,6 +17,14 @@ runtime does not reopen the case.
 
 A child that every recorded declaration of it declares with `retain=` gets a case seal with `expires_at`, the
 seal's time plus the longest retention, after which its result expires.
+
+A timed wait (a pending run with `sleeps_until`) is accepted as its case's decision the same way, under the
+`sealable` scope `wait`: a recheck strictly after the run's record finds it still sealable, and the `accepted`
+row is inserted. The verdict is kept in memory between the two, the write reads nothing, and a restart offers
+the row again. No reservation is written.
+
+The rows of one case are handled by one handler, one after the other (`handle_case`): its step and iteration
+seals, then the acceptance of a timed wait, then the case seal.
 """
 
 from __future__ import annotations
@@ -92,10 +100,26 @@ class Sealer:
         self.pool = pool
         self.owner = owner
 
+    async def handle_case(self, case: tuple) -> None:
+        """Handles every `sealing` row of the case `(workflow, case_id)`, one at a time, with `handle`: step and
+        iteration seals first, then the acceptance of a timed wait, then the case seal. Raises as `handle`."""
+        workflow, case_id = case
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT workflow, case_id, run_id, output, input, scope FROM sealing "
+                "WHERE workflow = %s AND case_id = %s",
+                [workflow, case_id],
+            )
+            rows = await cur.fetchall()
+        order = {"wait": 1, "": 2}
+        for row in sorted(rows, key=lambda r: (order.get(r[5], 0), r[5])):
+            await self.handle(row)
+
     async def handle(self, row: tuple) -> None:
         """Seals or releases one `sealing` row `(workflow, case_id, run_id, output, input, scope)`, where
         `output` is the run's output and `input` the case's input, as JSON text, and `scope` the seal to
-        write: '' for a case seal, else the step or iteration's scope. A step or iteration is sealed on its
+        write: '' for a case seal, `wait` for the acceptance of a timed wait, else the step or iteration's
+        scope. A timed wait is accepted on its recheck alone (`_accept`). A step or iteration is sealed on its
         recheck alone, with no reservation, and a failed recheck writes nothing. The iterations that follow
         it, each naming the one before as `prev`, are sealed with it while the recheck finds them sealable.
 
@@ -103,9 +127,15 @@ class Sealer:
         `recover` rechecks it on the next start.
 
         Each row is one `seal` span. Its `reserved` attribute is false for a step or iteration, and
-        `outcome` is `sealed`, `released`, or `skipped` when a step or iteration's recheck failed."""
+        `outcome` is `sealed`, `released`, `accepted`, or `skipped` when the recheck of a step, an iteration or a
+        timed wait failed."""
         workflow, case_id, run_id, output, input, scope = row
         async with self.pool.connection() as conn:
+            if scope == "wait":
+                with span("seal", workflow=workflow, case_id=case_id, scope=scope, reserved=False) as s:
+                    accepted = await self._accept(conn, workflow, case_id, run_id)
+                    s.set_attribute("mz_agents.outcome", "accepted" if accepted else "skipped")
+                return
             if scope != "":
                 with span("seal", workflow=workflow, case_id=case_id, scope=scope, reserved=False) as s:
                     chain = await self._chain(conn, workflow, case_id, scope, run_id, output, input)
@@ -120,6 +150,23 @@ class Sealer:
             with span("seal", workflow=workflow, case_id=case_id, scope=scope, reserved=True):
                 await _seal(conn, workflow, case_id, scope, run_id, output, input, "reserved", self.owner)
                 await self._settle(conn, workflow, case_id, scope, run_id, output, input)
+
+    async def _accept(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, run_id: str) -> bool:
+        """Accepts the timed wait `run_id` as its case's decision when a recheck finds it still sealable under
+        scope `wait`: inserts its `accepted` row, which reads nothing. Returns whether it did."""
+        # Strictly after the run's record, so it sees every invalidation committed before it.
+        cur = await conn.execute(
+            "SELECT run_id FROM sealable WHERE run_id = %s AND workflow = %s AND case_id = %s AND scope = 'wait'",
+            [run_id, workflow, case_id],
+        )
+        if await cur.fetchone() is None:
+            return False
+        at = await logical_now(conn)
+        await conn.execute(
+            "INSERT INTO accepted (run_id, scope, at) VALUES (%s, '', %s::text::mz_timestamp)", [run_id, str(at)]
+        )
+        log.info("%s/%s accepted run %s as a timed wait", workflow, case_id, run_id)
+        return True
 
     async def _settle(
         self,
@@ -193,7 +240,7 @@ class Sealer:
         cur = await conn.execute(
             "SELECT scope, run_id, output::text, input::text, input ->> 'prev', "
             "output IS NOT DISTINCT FROM %s::jsonb AND input IS NOT DISTINCT FROM %s::jsonb "
-            "FROM sealable WHERE workflow = %s AND case_id = %s AND scope <> '' "
+            "FROM sealable WHERE workflow = %s AND case_id = %s AND scope NOT IN ('', 'wait') "
             "ORDER BY run_id = %s DESC, at DESC",
             [output, input, workflow, case_id, run_id],
         )

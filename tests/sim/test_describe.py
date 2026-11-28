@@ -114,10 +114,21 @@ async def noter_body(ctx: Ctx, inp: dict) -> str:
     return f"noted {n}"
 
 
+# Sleeps for a month: a timed wait, accepted as the case's decision.
+napper = Workflow("why_napper")
+
+
+@napper.run
+async def napper_body(ctx: Ctx, inp: dict) -> str:
+    await ctx.sleep(timedelta(days=30), name="nap")
+    return "rested"
+
+
 @pytest.fixture(scope="module")
 def sim() -> Iterator[Simulation]:
     with Simulation(
         asker,
+        napper,
         stepped,
         holder,
         noter,
@@ -267,3 +278,20 @@ def test_why_names_a_replacement_its_own_waiting_case_blocks(
 
     h.stop()
     sim.settle()
+
+
+def test_why_says_a_timed_wait_is_the_decision_and_why_another_wait_holds(sim: Simulation) -> None:
+    h = sim.start(napper, "z1")
+    sim.settle()
+    d = h.describe()
+    assert d.status == "waiting" and d.sleeps_until is not None and d.accepted
+    assert "a timed wait until" in str(d) and "accepted as the decision for now" in str(d)
+    assert d.holds_because is None
+
+    sim.table(flags).insert({"id": "z2", "n": 2})
+    sim.start(holder, "z2")
+    sim.settle()
+    d = sim.describe(holder, "z2")
+    assert d.status == "waiting" and d.sleeps_until is None
+    assert d.holds_because is not None and "approval 'again'" in d.holds_because
+    assert "holds what earlier runs declared: it also waits on approval" in str(d)

@@ -77,6 +77,7 @@ class Run:
     children: list[dict] = field(default_factory=list)  # {workflow, case_id, input, retain_ms, scope}
     scopes: list[dict] = field(default_factory=list)  # {scope, output, input}
     logs: list[Any] = field(default_factory=list)
+    sleeps_until: int | None = None  # A timed wait: the least deadline of the timers it waits on.
 
 
 @dataclass
@@ -102,6 +103,7 @@ class Store:
         self.outbox: dict[str, list[dict]] = defaultdict(list)
         self.seals: dict[tuple[str, str, str], dict] = {}  # Sealed rows, timers included.
         self.commitments: set[str] = set()  # Committed effects, as the program granted them.
+        self.accepted: set[str] = set()  # Timed waits accepted as their case's decision, as the program granted them.
         self.starts: dict[tuple[str, str], Any] = {}
         self.stops: set[tuple[str, str]] = set()
         # The stays of each row of a case relation, by (workflow, row key), oldest first: the ms its row
@@ -232,6 +234,8 @@ class Store:
             rows.append(
                 ("decls", (rn, 1, self._n(e["effect_id"])), (*payload, [self._n(s) for s in chain(e["scope"])]), 1)
             )
+        if run.sleeps_until is not None:
+            rows.append(("sleeps", (rn,), (), 1))
         for c in run.children:
             payload = (
                 self._n(c["workflow"]),
@@ -371,6 +375,22 @@ class Store:
         self.commitments.add(effect_id)
         if self.wal is not None:
             self.wal.append({"op": "record_commitment", "at": self._now(), "args": {"effect_id": effect_id}})
+
+    def granted_wait(self, run_id: str) -> None:
+        """Keeps the acceptance of a timed wait the program granted, and logs it so a restart restores it."""
+        if run_id in self.accepted:
+            return
+        self.accepted.add(run_id)
+        if self.wal is not None:
+            self.wal.append({"op": "record_wait", "at": self._now(), "args": {"run_id": run_id}})
+
+    def record_wait(self, run_id: str) -> list[Row]:
+        """The acceptance of a timed wait granted before a restart, as its log record restores it: its
+        `waits_restored` row. Only `replay` calls it; the program grants every other acceptance."""
+        if run_id in self.accepted:
+            return []
+        self.accepted.add(run_id)
+        return [("waits_restored", (self._n(run_id),), (), 1)]
 
     def record_commitment(self, effect_id: str) -> list[Row]:
         """A commitment granted before a restart, as its log record restores it: its `commitments_restored`

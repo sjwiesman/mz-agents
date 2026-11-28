@@ -366,9 +366,10 @@ def test_undo_waits_for_an_unawaited_effect_then_undoes_it() -> None:
     assert run_step(saga, Ticket(order_id="o-1"), answers=answers).output == "unwound"
 
 
-def test_dunning_withdraws_the_suspension_when_the_deadline_moves_out() -> None:
-    """The dunning body reads its timers' `fired` and never waits, so a policy change that moves the
-    suspension's deadline out after it fired is a done run that declares no suspension."""
+def test_dunning_waits_for_the_moved_deadline_and_withdraws_the_suspension() -> None:
+    """The awaited dunning body: a policy change that moves the suspension's deadline out after it fired gives
+    a run that waits only for time. It is a timed wait: it holds nothing, so the suspension is withdrawn, and
+    the case keeps the outcome of its newest done run."""
     from examples.dunning import app as dunning
 
     due = NOW - timedelta(days=20)
@@ -385,9 +386,82 @@ def test_dunning_withdraws_the_suspension_when_the_deadline_moves_out() -> None:
     assert [r.n for r in suspended.effects_of(dunning.send_reminder)] == [1, 2]
 
     moved = run(timedelta(days=30), standing=suspended)
-    assert (moved.status, moved.output) == ("done", "dunning")
+    assert moved.status == "pending"
+    assert moved.sleeps_until == int((due + timedelta(days=30)).timestamp() * 1000)
     assert moved.effects_of(dunning.suspend) == [] and moved.holds == []
     assert [r.n for r in moved.effects_of(dunning.send_reminder)] == [1, 2]
+    assert moved.stands["output"] == "suspended"  # The outcome of the newest done run.
+
+
+@observable("w.quote")
+async def quote(sku: str) -> int:
+    raise NotImplementedError
+
+
+waits = Workflow("waits")
+
+
+@waits.step
+async def nap_step(ctx: Ctx, days: int) -> str:
+    await ctx.sleep(timedelta(days=days), name="nap")
+    return "rested"
+
+
+@waits.step
+async def quote_step(ctx: Ctx) -> int:
+    return await ctx.observe(quote, "x")
+
+
+@waits.run
+async def waits_body(ctx: Ctx, inp: dict) -> Any:
+    mode = inp["mode"]
+    if mode == "sleep":
+        await ctx.sleep(timedelta(days=2), name="t")
+    elif mode == "two":
+        await ctx.all(ctx.sleep(timedelta(days=2), name="t"), ctx.sleep(timedelta(days=1), name="u"))
+    elif mode == "until":
+        await ctx.rows(choices).until("t-1", lambda c: c.hotel == "B", timeout=timedelta(days=2))
+    elif mode == "first":
+        await ctx.first(ctx.sleep(timedelta(days=2), name="t"), ctx.approval("ok", show={}), name="pick")
+    elif mode == "all":
+        await ctx.all(ctx.sleep(timedelta(days=2), name="t"), ctx.observe(quote, "x"))
+    elif mode == "approval":
+        await ctx.approval("ok", show={}, timeout=timedelta(days=2))
+    elif mode == "step":
+        return await ctx.step(nap_step, inp["days"], timeout=timedelta(days=2))
+    elif mode == "step_quote":
+        return await ctx.step(quote_step, timeout=timedelta(days=2))
+    elif mode == "each":
+        async for _ in ctx.each("items", ["a"], init=0):
+            await ctx.sleep(timedelta(days=3), name="inner")
+    return "done"
+
+
+def wait_of(mode: str, **inp: Any) -> Any:
+    rows = {choices: {"t-1": Choice(hotel="A")}}
+    return run_step(waits, {"mode": mode, **inp}, rows=rows, now=NOW, case_id="w-1")
+
+
+def ms_at(t: datetime) -> int:
+    return int(t.timestamp() * 1000)
+
+
+def test_a_wait_on_future_timers_alone_is_a_timed_wait() -> None:
+    """A run that waits only on timers not yet due says until when, the earliest of them. A step whose body
+    sleeps, under a timeout, waits until the earlier of the two; a wait inside an iteration is one too."""
+    assert wait_of("sleep").sleeps_until == ms_at(NOW + timedelta(days=2))
+    assert wait_of("two").sleeps_until == ms_at(NOW + timedelta(days=1))
+    assert wait_of("step", days=1).sleeps_until == ms_at(NOW + timedelta(days=1))
+    assert wait_of("step", days=5).sleeps_until == ms_at(NOW + timedelta(days=2))
+    assert wait_of("each").sleeps_until == ms_at(NOW + timedelta(days=3))
+
+
+def test_a_wait_an_answer_can_end_holds() -> None:
+    """A row, an approval, an observation or a race: the run is pending and no timed wait. (A timer already
+    due fires in memory; the engine's case is in tests/scenarios/test_rules.py.)"""
+    for mode in ("until", "first", "all", "approval", "step_quote"):
+        run = wait_of(mode)
+        assert (run.status, run.sleeps_until) == ("pending", None), mode
 
 
 class Stay(BaseModel):

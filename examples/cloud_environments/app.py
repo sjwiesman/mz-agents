@@ -35,12 +35,10 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 The deadlines are in the cases view, not in the body. `phase` is computed with
 temporal filters (`mz_now() >= ends_at - warn_before`, ...), so the row changes
 when the clock passes a deadline, and a moved trial end moves every deadline.
-The body never waits: every run returns. That matters here, because a run that
-waits holds what earlier runs declared. A body that maintained the limits and
-then slept until the warning would not change the limits after an upgrade, nor
-lift a suspension after an extension, until its sleep ended. See
-`examples/dunning` for a body that sleeps, which suits it because nothing it
-maintains has to change while it waits.
+The body never waits: every run returns, and every phase acts by itself. A body
+that slept until each deadline in turn would make each later step wait for the
+one before it. See `examples/dunning` for a body that sleeps through a schedule
+whose steps do follow one another.
 
 Serve it with `mz-agents serve examples.cloud_environments.app:ENDPOINT`.
 """

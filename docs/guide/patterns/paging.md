@@ -87,7 +87,7 @@ Start one case per customer and month: `client.start("statement", "cust-1:2026-1
 
 `ctx.loop(name, init=)` runs iterations until one calls `it.stop()`. Iteration *i* sees the state iteration *i - 1* left in `it.state`, starting from `init`. Each iteration is a sealed scope: once it ends and is sealed, its state is the loop's checkpoint. A later run of the body reads only the newest checkpoint and starts after it, so a run costs the same at page 200 as at page 2. Once the stopping iteration is sealed, a run skips the loop and reads `pages.state`. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
 
-`ctx.sleep_until(..., name=)` waits for an absolute time taken from data. See [Time](../concepts/time.md).
+`ctx.sleep_until(..., name=)` waits for an absolute time taken from data. The waiting run is the case's decision until the month closes: it declares nothing yet, and nothing earlier is held. See [Time](../concepts/time.md).
 
 ## When things change
 

@@ -196,6 +196,12 @@ class CaseDescription:
     that its newest run declares with other args than it was sent with, for which nothing is sent
     (`Client.notices`).
 
+    `sleeps_until` is set, in epoch ms, when the newest run is a timed wait: it waits only on timers not
+    yet due, and the engine accepts it as the case's decision until the earliest of them (`accepted` once
+    it has), withdrawing what it does not declare. A waiting run that is no timed wait holds what earlier
+    runs declared, and `holds_because` says why the rule does not apply to it: it also waits on a key an
+    answer can bring at any moment, or its timer is already due.
+
     `children` describes what under the case has not finished: each step and iteration its newest run
     is in, with `case_id` `<case>/<scope>` ("sealing" once it ended and waits for its seal), and each
     child case. `finished_children` counts the sealed steps and iterations and the finished children.
@@ -217,6 +223,9 @@ class CaseDescription:
     undos: list[tuple[str, str, str]] = field(default_factory=list)
     voided: list[str] = field(default_factory=list)
     notices: list[tuple[str, str, str]] = field(default_factory=list)
+    sleeps_until: int | None = None
+    accepted: bool = False
+    holds_because: str | None = None
     children: list[CaseDescription] = field(default_factory=list)
     finished_children: int = 0
 
@@ -236,6 +245,11 @@ class CaseDescription:
             lines.append(f"{pad}  output: {wire.dumps(self.output)}")
         for k in self.waiting_on:
             lines.append(f"{pad}  waits on {self.notes.get(k, k)}")
+        if self.sleeps_until is not None:
+            verdict = "accepted as the decision for now" if self.accepted else "to be accepted as the decision"
+            lines.append(f"{pad}  a timed wait until {_iso(self.sleeps_until)}: {verdict}")
+        elif self.holds_because:
+            lines.append(f"{pad}  holds what earlier runs declared: {self.holds_because}")
         if self.due:
             lines.append(f"{pad}  runs again now: {self.due}")
         if depth == 0 and self.pending_requests:
@@ -833,6 +847,19 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             )
         )
     }
+    sleeping = {
+        (r[0], r[1]): (int(r[2]), r[3])
+        for r in mine(
+            rows(
+                "SELECT DISTINCT ON (r.workflow, r.case_id) r.workflow, r.case_id, r.sleeps_until::text, "
+                "EXISTS (SELECT FROM accepted a WHERE a.run_id = r.run_id AND a.scope = '') FROM runs r "
+                "WHERE r.workflow = ANY(%s::text[]) AND r.case_id = ANY(%s::text[]) "
+                "ORDER BY r.workflow, r.case_id, r.version DESC, r.run_id DESC",
+                [ws, cs],
+            )
+        )
+        if r[2] is not None
+    }
     exists = {(r[0], r[1]) for r in mine(rows(f"SELECT workflow, case_id FROM cases WHERE {family}", [ws, cs]))}
     sealed = {
         (r[0], r[1]): r[2]
@@ -1064,6 +1091,7 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
         waiting: list[str] = []
         notes: dict[str, str] = {}
         output, error, waits = outputs.get(cell, (None, None, []))
+        output_waits = list(waits)
         reads = absent.get(cell, {})
         if status == "live":  # The timers the run reached.
             waits = [k for k in reads if k.startswith("after:")]
@@ -1077,6 +1105,16 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
                 elif k.startswith(("row:", "undoable:")) or k not in present:  # Present, and still waited on.
                     waiting.append(k)
                     notes[k] = note(k, f)
+        sleeps, accepted = sleeping.get(cell, (None, False))
+        holds_because = None
+        if status == "waiting" and sleeps is None:
+            named = [k for k in dict.fromkeys(output_waits) if not k.startswith("after:")]
+            if named:
+                holds_because = (
+                    f"it also waits on {notes.get(named[0], what(named[0], None))}, which can come at any moment"
+                )
+            elif output_waits:
+                holds_because = "its timer is already due"
         waits = "; ".join(notes[k] for k in dict.fromkeys(waiting) if k in notes)
         held_fx = [
             (a, k, f"{why}, which waits on {waits}" if status == "waiting" and waits and why in WAIT_HOLDS else why)
@@ -1096,6 +1134,9 @@ def describe_case(cur: psycopg.Cursor, workflow: str, case_id: str) -> CaseDescr
             output=sealed.get(cell, output if status in ("done", "live") else None),
             error=error if status == "failed" else None,
             notes=notes,
+            sleeps_until=sleeps if status == "waiting" else None,
+            accepted=accepted if status == "waiting" else False,
+            holds_because=holds_because,
         )
 
     def within(scope: str | None, outer: str) -> bool:

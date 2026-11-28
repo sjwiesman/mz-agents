@@ -38,7 +38,9 @@ return "dunning"
 
 Reading `fired` records the timer as a read of the run and does not wait. The run finishes, and the engine runs the body again when the timer fires, as for any read that changes. It counts as awaiting the timer.
 
-Choose it whenever what a run declares must be able to change while the deadline is ahead. A run that awaits a timer is pending, and a pending run holds what earlier runs declared: if the policy moves the suspension's deadline out after the suspension was sent, a body that awaited the timer keeps the account suspended until the new deadline, while a body that reads `fired` finishes, stops declaring the suspension, and the engine lifts it. `EffectHandle.confirmed`, `PendingApproval.answered` and `rows.get` are the same kind of read for an effect, an approval and a row. `mz-agents why` and `Client.held_by_wait` show what a waiting case holds.
+A run that awaits only timers not yet due is a *timed wait*. Nothing but the clock can end it before its deadline, so the engine accepts it as the case's decision until then: what it declared stands, and what earlier runs declared that it has not reached is withdrawn. If the policy moves the suspension's deadline out after the suspension was sent, the awaited body's next run waits for the new deadline and the engine lifts the suspension, as it does for the body that reads `fired`. A wait on anything an answer can end (an approval, an observation, a row, an event, a race with `timeout=`) holds what earlier runs declared until it is answered.
+
+The two forms differ in three ways. `fired` gives an else-branch: act while the deadline is ahead. It gives a current outcome: the run is done and returns `"dunning"`, while an awaited body returns nothing until it finishes and the case's outcome stays that of its newest done run. And it lets deadlines act independently: awaits in sequence make each step wait for the one before, so a reminder moved later also postpones the suspension behind it, while one `fired` test per deadline lets each act by itself. Inside a step or an iteration, await: a `fired` read that is false lets the scope end, and its seal fixes "not fired" for good. `EffectHandle.confirmed`, `PendingApproval.answered` and `rows.get` are the same kind of read for an effect, an approval and a row. `mz-agents why` and `Client.held_by_wait` show what a waiting case holds.
 
 ## Wait until a row satisfies a condition
 
@@ -109,7 +111,7 @@ if ctx.events("closed"):
     return ctx.end(turns.state)
 ```
 
-A body that changes its mind should return rather than wait: a pending run holds everything earlier runs declared, while a returning run lets the engine withdraw. Read a timer's `fired` instead of awaiting it to return before the deadline.
+A body that changes its mind should return, or wait only for time, rather than wait on an answer: a run pending on an approval, an observation or a row holds everything earlier runs declared, while a returning run, and a run that waits only on timers not yet due, lets the engine withdraw.
 
 ## Timeouts on other waits
 

@@ -56,19 +56,19 @@ Sources: `formal/MODEL.md` (section 9, DD24, DD26 to DD31, section 11), the deci
 
 ## Tables
 
-- [ ] `src/mz_agents/runtime/sql/tables.sql:29` no `declared(workflow, case_id, kind, ref)` table exists. K1.
-- [ ] `src/mz_agents/runtime/sql/tables.sql:29` no `accepted(run_id, scope, at)` table exists. K3, K7.
+- [x] `src/mz_agents/runtime/sql/tables.sql:29` no `declared(workflow, case_id, kind, ref)` table exists. K1. Done by review-response 2.7.
+- [ ] `src/mz_agents/runtime/sql/tables.sql:29` no `accepted(run_id, scope, at)` table exists. K3, K7. Review-response 2.7 creates it and writes the acceptances of timed waits (scope `''`) only: done runs and seals are still read from `runs` and `seals`.
 - [x] `src/mz_agents/runtime/sql/tables.sql:170` no `decisions(effect_id, choice, result, decided_by, note, at)` table exists. Operator decisions.
 - [ ] `src/mz_agents/runtime/sql/tables.sql:141` `seals` holds case and scope rows with `reserved`, `sealed`, `released` states and `owner`. K7 keeps only `timer:` rows and a retained child's `expires_at`.
 - [ ] `src/mz_agents/runtime/sql/tables.sql:103` the outbox comment lists states `admitted`, `released`, `compensated` and an `owner` reservation. K5 keeps `attempting`, `retryable`, `confirmed`, `failed`, `unknown` and writes no `admitted`, `released` or `compensated` row.
 - [ ] `src/mz_agents/runtime/sql/tables.sql:35` the `intents` comment for an effect lists `{action, key, args, issue, value}` and no `reissue_of`, though the invoker writes it. K5.3, K5.13.
 - [x] `src/mz_agents/runtime/invoker.py:378` the effect intent's `val` omits `reissue_of`. K5.3, K5.13.
-- [ ] `src/mz_agents/runtime/invoker.py:345` `_record` inserts no `declared` rows. K1.1 wants one `INSERT ... SELECT` over the run's effect and child intents in the recording transaction.
+- [x] `src/mz_agents/runtime/invoker.py:345` `_record` inserts no `declared` rows (done by review-response 2.7, from the response, skipping rows the case has). K1.1 wants one `INSERT ... SELECT` over the run's effect and child intents in the recording transaction.
 - [ ] `src/mz_agents/runtime/sql/tables.sql:259` `archive_seals` exists but no archive or delete rule exists for `accepted` and `declared`. Maintenance change 1 wants both deleted only when the case is archived.
 
 ## Views
 
-- [ ] `src/mz_agents/runtime/sql/views/02_cases.sql:274` `effect_declarers` reads `intents` joined to `runs`. K1.2 wants the effect rows of `declared`.
+- [x] `src/mz_agents/runtime/sql/views/02_cases.sql:274` `effect_declarers` reads `intents` joined to `runs`. K1.2 wants the effect rows of `declared`. Done by review-response 2.7.
 - [ ] `src/mz_agents/runtime/sql/views/02_cases.sql:321` the `undo:` arm of `cases` orders orphans through `effect_declarers` over runs. K6.1 wants it to join `declared`.
 - [ ] `src/mz_agents/runtime/sql/views/02_cases.sql:313` `cases` has no `ERROR AT RECURSION LIMIT`. K6.2, H7.
 - [ ] `src/mz_agents/runtime/sql/views/02_cases.sql:119` `finished` reads `seal_state` scope `''` with state `sealed`. K3.2 wants `base` joined to `runs` where the run asked to end.
@@ -108,8 +108,8 @@ Sources: `formal/MODEL.md` (section 9, DD24, DD26 to DD31, section 11), the deci
 - [ ] `src/mz_agents/runtime/sql/views/05_gate.sql:206` `admissible` ignores key holders, and `eligible` (`:239`) adds the `claimed_against` test. K5.3 wants `admissible` itself to require that no effect holds the key against the effect.
 - [ ] `src/mz_agents/runtime/sql/views/05_gate.sql:239` the reissue exemption covers only an `unknown` holder an operator chose to reissue (`reissue_yields` and `claimed_against`, `views/03_current.sql:101`), and lives in `eligible`, not `admissible`. There is none for the reissue of a `failed` holder. K5.3, K5.4, DD24 want both while the reissue is in `valid_intents`.
 - [ ] `src/mz_agents/runtime/sql/views/05_gate.sql:206` `admissible` has no exemption for a `failed` holder when `conflict_resolutions` names the effect that asks. K5.3, DD24, G15.
-- [ ] `src/mz_agents/runtime/sql/views/05_gate.sql:206` `admissible` admits a compensating effect on the validity of its declaration alone. K4.4 wants `compensates = e` admitted only when `e` is an orphan outside `undo_waits`, or `e` is in `asked_undo`.
-- [ ] `src/mz_agents/runtime/sql/views/05_gate.sql:206` no `undo_waits` view exists. K4.2 wants the effects whose askers, the positive closure of `declared` effect rows through child rows, include a case in `cases` not in `decided`.
+- [ ] `src/mz_agents/runtime/sql/views/05_gate.sql` `admissible` admits a compensating effect on the validity of its declaration alone, except that `blocked_admissions` holds an `undo:` case's undo whose target is in `undo_waits` (review-response 2.7). K4.4 wants `compensates = e` admitted only when `e` is an orphan outside `undo_waits`, or `e` is in `asked_undo`.
+- [x] `src/mz_agents/runtime/sql/views/05_gate.sql:206` no `undo_waits` view exists (done by review-response 2.7, with `decided`). K4.2 wants the effects whose askers, the positive closure of `declared` effect rows through child rows, include a case in `cases` not in `decided`.
 - [ ] `src/mz_agents/runtime/sql/views/05_gate.sql:206` no `undo_asks(effect_id, workflow, case_id)` view exists. K4.3.
 - [ ] `src/mz_agents/runtime/sql/views/05_gate.sql:206` no `asked_undo` view exists. K4.3, DD26.
 - [ ] `src/mz_agents/runtime/sql/views/05_gate.sql:239` `eligible` exists. K5 removes it and the gate's agenda reads `admissible`.
@@ -123,7 +123,7 @@ Sources: `formal/MODEL.md` (section 9, DD24, DD26 to DD31, section 11), the deci
 - [ ] `src/mz_agents/runtime/sql/maintenance.sql:101` the archiving guard lists `admitted`. K5.9 wants `effect_state`.
 - [ ] `src/mz_agents/runtime/sql/maintenance.sql:106` the budget-window guard reads `admitted` rows. K5.8, K5.9 want the first `attempting` row.
 - [ ] `src/mz_agents/runtime/sql/maintenance.sql:151` `archiving_effects` lists `compensated` and `released` as stored states. K5.9.
-- [ ] `src/mz_agents/runtime/sql/maintenance.sql:99` archiving reads `effect_declarers` over intents. K1.2 wants `declared`.
+- [x] `src/mz_agents/runtime/sql/maintenance.sql:99` archiving reads `effect_declarers` over intents. K1.2 wants `declared`. Done by review-response 2.7: `effect_declarers` reads `declared`, which maintenance deletes only on archive.
 - [ ] `src/mz_agents/runtime/sql/maintenance.sql:226` archiving moves case seals from `seals`. Under K7 a case's acceptances are in `accepted`, which maintenance deletes only on archive. Maintenance change 1.
 
 ## Runtime loops
@@ -135,7 +135,7 @@ Sources: `formal/MODEL.md` (section 9, DD24, DD26 to DD31, section 11), the deci
 - [ ] `src/mz_agents/runtime/runtime.py:110` `Runtime.run` calls `sealer.recover()`. K7.2 removes `Sealer.recover`.
 - [ ] `src/mz_agents/runtime/runtime.py:130` the gate watches `eligible`. K5 wants it to watch `admissible`.
 - [ ] `src/mz_agents/runtime/runtime.py:135` the Settler watches `sealing`. K7 wants `acceptable`.
-- [ ] `src/mz_agents/runtime/runtime.py:156` the seal queue is keyed by `(workflow, case_id, scope)`. K7.1 and B2 want one handler per `(workflow, case)`.
+- [x] `src/mz_agents/runtime/runtime.py:156` the seal queue is keyed by `(workflow, case_id, scope)`. K7.1 and B2 want one handler per `(workflow, case)`. Done by review-response 2.7 (`Sealer.handle_case`).
 - [ ] `src/mz_agents/runtime/effects.py:273` `Effects._admit` and `_reserve` (`:315`) write an `admitted` row, recheck (`_recheck`, `:330`), and write `released`. K5 removes `_admit` and `_recheck`, and `attempt` reads `effect_state` then `admissible` under the key's lock.
 - [ ] `src/mz_agents/runtime/effects.py:285` `_admit` keeps per-key contention backoff against other runtimes' reservations (`CONTENTION_BACKOFF`, `:144`). H2 and K5.5 have no reservation row and no rival runtime.
 - [ ] `src/mz_agents/runtime/effects.py:217` the only in-process guard is the `_live` set per effect ID. K5.5 and F4 want one lock per key held across each step.

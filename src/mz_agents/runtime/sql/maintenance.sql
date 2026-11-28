@@ -4,7 +4,9 @@
 -- `archive_` tables, which no view reads. The retention period is
 -- RuntimeConfig.retention.
 
--- Superseded runs. Intents first: stale_runs is computed from runs.
+-- Superseded runs. Intents first: stale_runs is computed from runs. A stale
+-- run's `declared` rows and `accepted` row stay: the undo order and the undo
+-- wait read the first, and a stale run is never the base.
 DELETE FROM intents WHERE run_id IN (SELECT run_id FROM stale_runs);
 DELETE FROM runs    WHERE run_id IN (SELECT run_id FROM stale_runs);
 
@@ -216,7 +218,15 @@ SELECT r.*, now()
 FROM runs r
 JOIN archiving_cases a ON a.workflow = r.workflow AND a.case_id = r.case_id;
 
+DELETE FROM accepted
+WHERE run_id IN (SELECT r.run_id FROM runs r
+                 JOIN archiving_cases a ON a.workflow = r.workflow AND a.case_id = r.case_id);
+
 DELETE FROM runs WHERE (workflow, case_id) IN (SELECT workflow, case_id FROM archiving_cases);
+
+-- What the archived cases declared, which the undo order and the undo wait
+-- read while the case lives.
+DELETE FROM declared WHERE (workflow, case_id) IN (SELECT workflow, case_id FROM archiving_cases);
 
 -- Their `start` facts go before their case seals, so a case never exists
 -- without its seal and runs again.

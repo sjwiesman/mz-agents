@@ -123,25 +123,34 @@ WHERE scope = '' AND state = 'sealed';
 
 -- The newest done run of each case, alive or not. Two runtimes can record one
 -- version twice. The larger run_id is the newer, here and everywhere a newest
--- run is chosen.
+-- run is chosen. Its output is the case's outcome.
 CREATE VIEW latest_done AS
 SELECT DISTINCT ON (workflow, case_id) *
 FROM runs
 WHERE status = 'done'
 ORDER BY workflow, case_id, version DESC, run_id DESC;
 
+-- The run each case is decided on, alive or not: the newer of its newest done
+-- run and its newest run accepted as a timed wait (`accepted`, scope '').
+CREATE VIEW base_runs AS
+SELECT DISTINCT ON (r.workflow, r.case_id) r.*
+FROM runs r
+WHERE r.status = 'done'
+   OR EXISTS (SELECT FROM accepted a WHERE a.run_id = r.run_id AND a.scope = '')
+ORDER BY r.workflow, r.case_id, r.version DESC, r.run_id DESC;
+
 -- The runs whose declarations and reaches a case owns: its newest run, and
--- while that one is not done, every run since its newest done run, that one
--- included. A done newest run withdraws what it omits. `held` marks every run
--- but a newest run that did not fail: what only held runs declare or reach is
--- held, owned but not to be admitted.
+-- while that one is not done, every run since its base run, that one
+-- included. A done newest run, and a timed wait once accepted, withdraws what
+-- it omits. `held` marks every run but a newest run that did not fail: what
+-- only held runs declare or reach is held, owned but not to be admitted.
 CREATE VIEW owning_runs AS
 SELECT n.workflow, n.case_id, r.run_id, r.version, NOT (r.run_id = n.run_id AND n.status <> 'failed') AS held
 FROM (SELECT DISTINCT ON (workflow, case_id) workflow, case_id, run_id, status, version
       FROM runs
       ORDER BY workflow, case_id, version DESC, run_id DESC) n
 JOIN runs r ON r.workflow = n.workflow AND r.case_id = n.case_id
-LEFT JOIN latest_done d ON d.workflow = n.workflow AND d.case_id = n.case_id
+LEFT JOIN base_runs d ON d.workflow = n.workflow AND d.case_id = n.case_id
 WHERE r.run_id = n.run_id
    OR (n.status <> 'done' AND r.version >= coalesce(d.version, 0));
 
@@ -270,22 +279,22 @@ FROM (
 ) x
 ORDER BY workflow, case_id, kind, key, held, version DESC, run_id DESC;
 
--- The cases whose runs declared each effect. Undo order reads it.
+-- The cases whose runs declared each effect, from `declared`, which keeps
+-- them after maintenance deletes the runs. Undo order and the undo wait read it.
 CREATE VIEW effect_declarers AS
-SELECT DISTINCT i.ref AS effect_id, r.workflow, r.case_id
-FROM intents i
-JOIN runs r ON r.run_id = i.run_id
-WHERE i.kind = 'effect';
+SELECT DISTINCT ref AS effect_id, workflow, case_id
+FROM declared
+WHERE kind = 'effect';
 
--- The effects a finished parent keeps: what the newest done run of each child
--- its sealed run declares still declares. An effect the child withdraws by a
--- later done run is no longer kept. A child stopped or departed after the
--- parent ended keeps what its newest done run declares.
+-- The effects a finished parent keeps: what the base run of each child its
+-- sealed run declares still declares. An effect the child withdraws by a
+-- later accepted run is no longer kept. A child stopped or departed after the
+-- parent ended keeps what its base run declares.
 CREATE VIEW kept_by_parent AS
 SELECT DISTINCT i.ref AS effect_id
 FROM declarations p
 JOIN finished f ON f.workflow = p.workflow AND f.case_id = p.case_id
-JOIN latest_done l ON l.workflow = p.val ->> 'workflow' AND l.case_id = p.val ->> 'case_id'
+JOIN base_runs l ON l.workflow = p.val ->> 'workflow' AND l.case_id = p.val ->> 'case_id'
 JOIN intents i ON i.run_id = l.run_id AND i.kind = 'effect'
 WHERE p.kind = 'child';
 

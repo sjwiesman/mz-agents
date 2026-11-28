@@ -470,7 +470,12 @@ class InvokeResponse(_Model):
     be awaited through a `result:<fingerprint>` read or race ref. `suspended_on` goes with `pending` only
     and names at least one key: the keys read whose values made the body wait, each of them read. Most
     are absent keys whose appearance resumes it. A `row:` key there may be present, when the body waits
-    for a row to change (`rows.until`)."""
+    for a row to change (`rows.until`).
+
+    `sleeps_until` goes with `pending` only, and is set exactly when the run is a timed wait: every key of
+    `suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. It is the
+    least of those `fire_at`. The engine accepts such a run as the case's decision until its deadline.
+    `verify_invoke` recomputes it."""
 
     protocol: Version
     status: Status
@@ -486,6 +491,7 @@ class InvokeResponse(_Model):
     logs: list[LogEntry] = []
     suspended_on: list[str] = []
     scopes_done: list[ScopeDone] = []
+    sleeps_until: Ms | None = None
 
     @model_validator(mode="after")
     def _shape_matches_status(self) -> InvokeResponse:
@@ -521,6 +527,8 @@ class InvokeResponse(_Model):
             raise ValueError(f"{s}: output is only allowed with done")
         if (s == "pending") != bool(self.suspended_on):
             raise ValueError("suspended_on is required with pending and forbidden otherwise")
+        if self.sleeps_until is not None and s != "pending":
+            raise ValueError(f"{s}: sleeps_until is only allowed with pending")
         if s == "failed":
             extra = [n for n in ("calls", "approvals", "effects", "children", "scopes_done") if emissions[n]]
             if extra:

@@ -98,7 +98,9 @@ SELECT action, state, count(*) FROM effect_state GROUP BY action, state ORDER BY
 
 **`held`**: every wanted business key that no effect holds yet, with the first reason it waits (`settling`, `paused`, `conflict`, `over budget`, and so on), and every key a case declares a new version of while its own waiting run holds the confirmed one (`replaces a version its own waiting case holds`). The reasons are listed in [the runbook](runbooks.md#effects-waiting-at-the-gate).
 
-**`held_by_wait`**: the confirmed effects a case owns only through runs before its latest, while its latest run is pending, with `waits_on`, the keys the run waits on. None of them is undone or updated until the run completes. `Client.held_by_wait()` reads it, and `mz-agents why` shows it for one case. A long list points to bodies that await a timer or an approval where reading `fired` or `answered` would let the run finish.
+**`held_by_wait`**: the confirmed effects a case owns only through runs before its latest, while its latest run is pending, with `waits_on`, the keys the run waits on. None of them is undone or updated until the run completes. A run that waits only on timers not yet due is accepted as the decision and holds nothing, so it is never listed here. `Client.held_by_wait()` reads it, and `mz-agents why` shows it for one case, with why the run is no timed wait. A long list points to bodies that await an approval or an observation where reading `answered` or `confirmed` would let the run finish.
+
+**`undo_waits`**: the effects whose undo waits because a case that declared them (or a parent that declared such a case) is not decided: its latest run is pending on an answer, failed, or rolled back. `held` gives their undo `asker re-deciding`. It empties as the case decides again; a run that declares the effect again owns it, and it is never undone.
 
 ```sql
 SELECT workflow, case_id, action, key, waits_on FROM held_by_wait ORDER BY workflow, case_id;

@@ -230,7 +230,7 @@ Findings:
 - **Irreversible effects.** A mail that has been sent stays sent when the decision behind it is revised (section 3).
 - **Transitions.** A state that is overwritten before the body runs was never seen (I6, W6). An audit trail of every chargeback, or a reaction to each one, needs an event log, not a current-value read.
 - **Sources without a change feed.** A SaaS API has no replication slot. Every framework polls it, mz-agents included.
-- **Rules that fail silently.** "Return to withdraw" is not checked: a body that waits instead of returning holds a refund without an error. "Return `ctx.end` only when nothing more should be seen" is a second: a body that ends early stops reacting, as W5 shows.
+- **Rules that fail silently.** "Return to withdraw" is not checked: a body that waits on an answer instead of returning holds a refund without an error (a run that waits only for time is accepted as the decision, so it holds nothing). "Return `ctx.end` only when nothing more should be seen" is a second: a body that ends early stops reacting, as W5 shows.
 
 ## 7. What depends on the model in `formal/MODEL.md`
 

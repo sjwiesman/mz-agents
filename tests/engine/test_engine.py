@@ -23,8 +23,9 @@ from mz_agents.protocol.keys import (
     row_key,
     sealed_key,
 )
-from mz_agents.runtime.deploy import deploy
+from mz_agents.runtime.deploy import deploy, maintain
 from mz_agents.runtime.schema import EngineSchema
+from mz_agents.sdk.errors import ApprovalClosedError
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
     ABSENT,
@@ -39,6 +40,7 @@ from tests.engine.harness import (
     outbox,
     payment,
     refund,
+    seal_case,
     set_payment,
     ticket,
 )
@@ -298,9 +300,10 @@ def test_late_answer_cannot_reverse_a_timeout(engine: Engine, ns: str) -> None:
         output={},
         timed={race: (deadline, result_key(fp), {"timed_out": True})},
     )
-    with Client(engine.url, engine.schema) as client:
+    # A request whose race timed out is no longer asked, so its answer is refused and nothing is recorded.
+    with Client(engine.url, engine.schema) as client, pytest.raises(ApprovalClosedError):
         client.respond(fp, "approved", approver="ann")
-    assert engine.current(result_key(fp))["result"]["outcome"] == "approved"
+    assert engine.current(result_key(fp)) is ABSENT
     assert engine.current(race) == {"timed_out": True}
     assert engine.due(case) == {}
 
@@ -343,7 +346,8 @@ def test_answer_to_a_replaced_request_has_no_effect(engine: Engine, ns: str) -> 
     ask(engine, case, f"{ns}-t1", old, 30000)
     ask(engine, case, f"{ns}-t2", new, 25000, version=2)  # The material changed: a new request.
     with Client(engine.url, engine.schema) as client:
-        client.respond(old, "approved", approver="ann")
+        with pytest.raises(ApprovalClosedError):  # No longer asked: refused, and nothing is recorded.
+            client.respond(old, "approved", approver="ann")
         assert (queue(engine, case), engine.due(case)) == ([new], {})
         client.respond(new, "approved", approver="ann")
     assert (queue(engine, case), engine.due(case)) == ([], {case: f"read {result_key(new)}"})
@@ -589,3 +593,184 @@ def test_one_version_recorded_twice_resolves_to_the_larger_run_id(engine: Engine
     engine.record_run(f"{ns}-a", case, status="pending", reads={row_key(TICKETS, case, "body"): "broken"})
     assert engine.query("SELECT run_id FROM latest WHERE case_id = %s", [case]) == [(f"{ns}-b",)]
     assert engine.query("SELECT run_id FROM latest_done WHERE case_id = %s", [case]) == [(f"{ns}-b",)]
+
+
+def hold_of(case: str, eid: str) -> dict:
+    return {"effect_id": eid, "action": "hold.place", "key": f'["{case}"]', "args": {"case_id": case}, "ready_at": 0}
+
+
+def nap(e: Engine, case: str, run: str, version: int, fire_at: int, **kw: Any) -> None:
+    """A timed wait: the run read the body and waits on the timer `nap` alone, due at `fire_at`."""
+    timer = after_key(WF, case, "nap")
+    e.record_run(
+        run,
+        case,
+        version=version,
+        reads={row_key(TICKETS, case, "body"): "broken"},
+        timed={timer: (fire_at, None)},
+        sleeps_until=fire_at,
+        **kw,
+    )
+
+
+def accepted(e: Engine, run: str) -> int:
+    return len(e.query("SELECT 1 FROM accepted WHERE run_id = %s", [run]))
+
+
+def owning(e: Engine, case: str) -> list[tuple]:
+    return e.query("SELECT run_id, held FROM owning_runs WHERE case_id = %s ORDER BY version", [case])
+
+
+def test_a_timed_wait_is_accepted_by_the_sealer_and_not_by_its_record(engine: Engine, ns: str) -> None:
+    case = f"{ns}-c"
+    ticket(engine, case, f"{ns}-o")
+    run_done(engine, case, f"{ns}-t1")
+    nap(engine, case, f"{ns}-t2", 2, engine.now() + 3_600_000)
+    assert engine.wait_for(lambda: engine.query("SELECT scope FROM sealing WHERE case_id = %s", [case])) == [("wait",)]
+    assert engine.query("SELECT run_id FROM base_runs WHERE case_id = %s", [case]) == [(f"{ns}-t1",)]
+    seal_case(engine, case)
+    assert accepted(engine, f"{ns}-t2") == 1
+    assert engine.wait_for(lambda: engine.query("SELECT run_id FROM base_runs WHERE case_id = %s", [case])) == [
+        (f"{ns}-t2",)
+    ]
+    assert owning(engine, case) == [(f"{ns}-t2", False)]
+    # A restart offers nothing more: the run is accepted once.
+    assert engine.query("SELECT * FROM sealing WHERE case_id = %s", [case]) == []
+    seal_case(engine, case)
+    assert accepted(engine, f"{ns}-t2") == 1
+    # A later run pending on an approval owns from the accepted run on, not from the done run before it.
+    engine.record_run(f"{ns}-t3", case, version=3, reads={result_key(hexid(ns, "fp")): ABSENT})
+    assert engine.wait_for(lambda: owning(engine, case)) == [(f"{ns}-t2", True), (f"{ns}-t3", False)]
+
+
+def test_a_timed_wait_that_no_longer_holds_is_not_accepted(engine: Engine, ns: str) -> None:
+    """One recorded after its deadline (its timer is present), and one whose other read changed before the
+    recheck, are not accepted, and withdraw nothing."""
+    late, moved = f"{ns}-late", f"{ns}-moved"
+    for case in (late, moved):
+        ticket(engine, case, f"{ns}-o")
+    eff = hold_of(late, hexid(ns, "x"))
+    run_done(engine, late, f"{ns}-l1", effects=[eff])
+    nap(engine, late, f"{ns}-l2", 2, engine.now() - 1000)
+    nap(engine, moved, f"{ns}-m1", 1, engine.now() + 3_600_000)
+    body(engine, moved, "fixed")
+    assert engine.wait_for(lambda: engine.due(late, moved)) == {
+        late: f"read {after_key(WF, late, 'nap')}",
+        moved: f"read {row_key(TICKETS, moved, 'body')}",
+    }
+    for case in (late, moved):
+        seal_case(engine, case)
+    assert (accepted(engine, f"{ns}-l2"), accepted(engine, f"{ns}-m1")) == (0, 0)
+    assert engine.query("SELECT ref FROM owned WHERE case_id = %s AND kind = 'effect'", [late]) == [(eff["effect_id"],)]
+
+
+def test_a_scope_seal_and_a_wait_acceptance_are_handled_one_after_the_other(engine: Engine, ns: str) -> None:
+    case = f"{ns}-c"
+    ticket(engine, case, f"{ns}-o")
+    nap(
+        engine,
+        case,
+        f"{ns}-t1",
+        1,
+        engine.now() + 3_600_000,
+        scopes_done=[{"scope": "step:a", "output": 1, "input": None}],
+    )
+    assert engine.wait_for(lambda: sorted(engine.query("SELECT scope FROM sealing WHERE case_id = %s", [case]))) == [
+        ("step:a",),
+        ("wait",),
+    ]
+    seal_case(engine, case)
+    assert accepted(engine, f"{ns}-t1") == 1
+    assert engine.query("SELECT state FROM seal_state WHERE case_id = %s AND scope = 'step:a'", [case]) == [("sealed",)]
+
+
+def undo_run(e: Engine, eff: dict, lift: str) -> None:
+    """The `undo:hold.place` case of `eff` declares its undo."""
+    e.record_run(
+        f"{lift}-run",
+        eff["effect_id"],
+        workflow="undo:hold.place",
+        status="done",
+        effects=[
+            {
+                "effect_id": lift,
+                "action": "hold.lift",
+                "key": eff["key"],
+                "args": eff["args"],
+                "ready_at": 0,
+                "compensates": eff["effect_id"],
+            }
+        ],
+    )
+
+
+def blocked(e: Engine, eid: str) -> list[tuple]:
+    return e.query("SELECT why FROM blocked_admissions WHERE effect_id = %s", [eid])
+
+
+def test_an_undo_waits_while_its_asker_decides_again(engine: Engine, ns: str) -> None:
+    """A wait accepted after its timer fired: the base moves under a case that is running again. The undo of
+    what the wait omitted is held as `asker re-deciding` until the case is decided, and never sent when the
+    re-run declares the effect again."""
+    for again in (True, False):
+        case = f"{ns}-{again}"
+        ticket(engine, case, f"{ns}-o")
+        eff, lift = hold_of(case, hexid(ns, case, "x")), hexid(ns, case, "lift")
+        run_done(engine, case, f"{case}-t1", effects=[eff])
+        for state in ("admitted", "attempting", "confirmed"):
+            outbox(engine, eff, state)
+        fire_at = engine.now() + 1500
+        nap(engine, case, f"{case}-t2", 2, fire_at)
+        timer = after_key(WF, case, "nap")
+        assert engine.wait_for(lambda case=case, timer=timer: engine.due(case)) == {case: f"read {timer}"}
+        # The Sealer's recheck passed before the timer fired, and its write lands after.
+        engine.execute("INSERT INTO accepted (run_id, scope, at) VALUES (%s, '', now())", [f"{case}-t2"])
+        assert engine.wait_for(
+            lambda eff=eff: engine.query("SELECT 1 FROM cases WHERE case_id = %s", [eff["effect_id"]])
+        )
+        undo_run(engine, eff, lift)
+        assert engine.wait_for(lambda lift=lift: blocked(engine, lift)) == [("asker re-deciding",)]
+        assert not admissible(engine, lift)
+        engine.record_run(
+            f"{case}-t3",
+            case,
+            version=3,
+            status="done",
+            reads={row_key(TICKETS, case, "body"): "broken"},
+            timed={timer: (fire_at, None, {"fired_at": str(fire_at)})},
+            effects=[eff] if again else [],
+        )
+        if again:  # Declared again: owned, no undo case, nothing sent.
+            assert engine.wait_for(
+                lambda eff=eff: not engine.query("SELECT 1 FROM cases WHERE case_id = %s", [eff["effect_id"]])
+            )
+            assert not admissible(engine, lift)
+        else:  # Decided without it: the undo goes.
+            assert engine.wait_for(lambda lift=lift: admissible(engine, lift)) == {lift}
+
+
+def test_the_undo_wait_outlives_the_runs_maintenance_deletes(engine: Engine, ns: str) -> None:
+    """A pending run declares X, which confirms. A timed wait omits X and is accepted after its timer fired.
+    Maintenance deletes the pending run, now stale, and the undo of X is still held while the case decides
+    again: the case is still an asker of X through `declared`."""
+    case = f"{ns}-c"
+    ticket(engine, case, f"{ns}-o")
+    eff, lift = hold_of(case, hexid(ns, "x")), hexid(ns, "lift")
+    engine.record_run(
+        f"{ns}-t1",
+        case,
+        reads={row_key(TICKETS, case, "body"): "broken", result_key(hexid(ns, "fp")): ABSENT},
+        effects=[eff],
+    )
+    for state in ("admitted", "attempting", "confirmed"):
+        outbox(engine, eff, state)
+    fire_at = engine.now() + 1500
+    nap(engine, case, f"{ns}-t2", 2, fire_at)
+    timer = after_key(WF, case, "nap")
+    assert engine.wait_for(lambda: engine.due(case)) == {case: f"read {timer}"}
+    engine.execute("INSERT INTO accepted (run_id, scope, at) VALUES (%s, '', now())", [f"{ns}-t2"])
+    assert engine.wait_for(lambda: engine.query("SELECT run_id FROM stale_runs WHERE run_id = %s", [f"{ns}-t1"]))
+    maintain(engine.conn, EngineSchema.from_manifests([manifest()]), engine.schema)
+    assert engine.query("SELECT 1 FROM runs WHERE run_id = %s", [f"{ns}-t1"]) == []
+    undo_run(engine, eff, lift)
+    assert engine.wait_for(lambda: blocked(engine, lift)) == [("asker re-deciding",)]

@@ -36,6 +36,7 @@ from mz_agents.protocol.models import (
     ObserveRequest,
     Ok,
 )
+from mz_agents.protocol.verify import sleeps_until
 from mz_agents.sdk._pending import drive
 from mz_agents.sdk._round import ABSENT
 from mz_agents.sdk.ctx import Ctx, End
@@ -210,7 +211,8 @@ def _invoke_response(
     waits: list[str],
     ended: bool,
 ) -> InvokeResponse:
-    """Failed rounds publish only reads and logs; other rounds publish their emissions."""
+    """Failed rounds publish only reads and logs; other rounds publish their emissions. A pending round
+    that waits only on timers not yet due is a timed wait and says until when (`sleeps_until`)."""
     rnd = ctx._round
     reads = list(rnd.reads.values())
     suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
@@ -229,6 +231,7 @@ def _invoke_response(
         logs=rnd.logs,
         suspended_on=suspended_on if status == "pending" else [],
         scopes_done=list(rnd.scopes_done.values()),
+        sleeps_until=sleeps_until(status, suspended_on, reads, rnd.read_at),
     )
 
 

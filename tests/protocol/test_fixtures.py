@@ -142,6 +142,7 @@ CHECKS = [
     (EMAIL, put("response", "effects", 0, "mode", value="maintain"), "effect id"),
     (REFUND, value_budget, "value budget"),
     (TRIAGE, put("response", "children", value=[{"workflow": "stranger", "case_id": "k"}]), "does not use child"),
+    (TRIAGE, put("response", "sleeps_until", value=5), "sleeps_until"),
 ]
 
 

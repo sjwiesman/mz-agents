@@ -3,7 +3,7 @@
     due          -> Invoker     (run a case's body)
     open_calls   -> Caller      (answer an observation)
     eligible     -> Effects     (admit and execute an effect)
-    sealing      -> Sealer      (seal a case, step or iteration whose run still holds)
+    sealing      -> Sealer      (seal a case, step or iteration whose run still holds, or accept a timed wait)
     stay_changes -> StayWriter  (record a row of a case relation arriving, leaving, coming back or departing)
     commit_due   -> CommitWriter (record a conversion, or a maintained effect whose commit time passed)
 
@@ -132,7 +132,7 @@ class Runtime:
             "eligible",
             "SELECT effect_id, action, key, args::text, workflow, compensates, refuse FROM eligible",
         )
-        sealing = Watcher(self.db, "sealing", "SELECT workflow, case_id, run_id, output, input, scope FROM sealing")
+        sealing = Watcher(self.db, "sealing", "SELECT DISTINCT workflow, case_id FROM sealing")
         stays = Watcher(self.db, "stay_changes", "SELECT workflow, row_key, n, event FROM stay_changes")
         stay_writer = StayWriter(self.pool)
         commits = Watcher(self.db, "commit_due", "SELECT effect_id, action, key FROM commit_due")
@@ -150,11 +150,12 @@ class Runtime:
                 db=self.db,
                 concurrency=cfg.effect_concurrency,
             ),
+            # One task per case: its seals and the acceptance of its timed wait are handled one at a time.
             WorkQueue(
                 "seal",
                 sealing,
-                lambda r: (r[0], r[1], r[5]),
-                sealer.handle,
+                lambda r: r,
+                sealer.handle_case,
                 db=self.db,
                 concurrency=cfg.seal_concurrency,
             ),

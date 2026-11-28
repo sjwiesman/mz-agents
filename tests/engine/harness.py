@@ -27,6 +27,7 @@ from mz_agents.runtime.deploy import deploy
 from mz_agents.runtime.effects import Effects, _effect
 from mz_agents.runtime.endpoints import EndpointClient, Registry
 from mz_agents.runtime.schema import EngineSchema
+from mz_agents.runtime.sealer import Sealer
 from mz_agents.runtime.sqltext import statements, trusted
 from tests.conftest import MZ_URL
 from tests.protocol.fixtures import OUT as FIXTURES
@@ -94,6 +95,7 @@ class Engine:
         approvals: list[dict] | None = None,
         scopes: dict[str, str] | None = None,
         scopes_done: list[dict] | None = None,
+        sleeps_until: int | None = None,
         at: str = "now()",
     ) -> None:
         """Writes one run and its intents in one transaction, as the runtime does.
@@ -105,6 +107,7 @@ class Engine:
         children:{workflow, case_id, input[, scope]}
         scopes:  read key -> the step or iteration it was read in.
         scopes_done: {scope, output, input} for each step or iteration that ended in the run.
+        sleeps_until: the deadline of a timed wait (pending only), as the SDK computes it.
         at:      a SQL expression for runs.at.
         sealed:  also seal the case with this run's output and `input`, as the runtime's Sealer does once the
                  run passes its recheck, with a seal of `seal_scope` ('' for a case seal, else a step or
@@ -115,10 +118,31 @@ class Engine:
             cur.execute(
                 trusted(
                     "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, reason,"
-                    f" read_at, at) VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at})"
+                    f" read_at, at, sleeps_until) VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at},"
+                    " %s::text::mz_timestamp)"
                 ),
-                [run_id, workflow, case_id, version, status, finished, None if output is None else Jsonb(output)],
+                [
+                    run_id,
+                    workflow,
+                    case_id,
+                    version,
+                    status,
+                    finished,
+                    None if output is None else Jsonb(output),
+                    None if sleeps_until is None else str(sleeps_until),
+                ],
             )
+            # The runtime records what the run declares in `declared` with the run.
+            for e in effects or []:
+                cur.execute(
+                    "INSERT INTO declared (workflow, case_id, kind, ref) VALUES (%s, %s, 'effect', %s)",
+                    [workflow, case_id, e["effect_id"]],
+                )
+            for c in children or []:
+                cur.execute(
+                    "INSERT INTO declared (workflow, case_id, kind, ref) VALUES (%s, %s, 'child', %s)",
+                    [workflow, case_id, f"{c['workflow']}/{c['case_id']}"],
+                )
             for a in approvals or []:
                 request = {
                     "case": case_id,
@@ -264,6 +288,22 @@ _SMS = {
 }
 
 
+# An action with an undo, for the undo wait.
+_HOLD = {
+    "name": "hold.place",
+    "key": ["case_id"],
+    "idempotency": {"kind": "not_idempotent"},
+    "args_schema": {"properties": {"case_id": {"type": "string"}}},
+    "undo": "hold.lift",
+}
+_LIFT = {
+    "name": "hold.lift",
+    "key": ["case_id"],
+    "idempotency": {"kind": "not_idempotent"},
+    "args_schema": {"properties": {"case_id": {"type": "string"}}},
+}
+
+
 def default_spend(action: str, args: dict) -> list[dict]:
     """What an effect of `action` spends against its budgets in the test manifest, as the SDK records it."""
     decl = next((a for a in manifest().actions if a.name == action), None)
@@ -276,10 +316,10 @@ def manifest(extra: bool = False) -> Manifest:
     """The blender fixture manifest plus a child-only workflow, a code-started workflow, and a budgeted
     action. `extra` adds a column and a workflow."""
     doc = json.loads((FIXTURES / "00-manifest.json").read_text())["response"]
-    doc["actions"].append(_SMS)
+    doc["actions"] += [_SMS, _HOLD, _LIFT]
     wf = doc["workflows"][0]
     wf["uses"]["children"] = ["fraud_review"]
-    wf["uses"]["actions"].append("sms.send")
+    wf["uses"]["actions"] += ["sms.send", "hold.place"]
     doc["workflows"] += [
         {"name": "fraud_review"},
         {"name": "price_check", "uses": {"actions": ["email.send"]}},
@@ -462,3 +502,17 @@ def admit(e: Engine, *rows: tuple, owners: tuple[str, ...] = ()) -> list[dict]:
 
     asyncio.run(run())
     return acts
+
+
+def seal_case(e: Engine, case: str, workflow: str = "order_exception") -> None:
+    """Runs the Sealer on every `sealing` row of the case, one after the other, as the runtime's seal queue
+    does."""
+
+    async def run() -> None:
+        pool = Pool(Database(e.url, e.schema), size=2)
+        try:
+            await Sealer(pool, "test").handle_case((workflow, case))
+        finally:
+            await pool.close()
+
+    asyncio.run(run())

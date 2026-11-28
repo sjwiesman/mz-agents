@@ -263,8 +263,78 @@ async def deadline_body(ctx: Ctx, row: Due) -> str:
     return "waiting"
 
 
-WORKFLOWS = [maintained, graced, withdrawn, converted, after, dips, noted, tiered, kid, parent, stepped, deadline]
-VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k, rows_p, rows_s]
+class Bill(BaseModel):
+    remind_ms: int
+    suspend_ms: int
+
+
+rows_u = view("rules.rows_u", key="id", row=Bill)
+rows_f = view("rules.rows_f", key="id", row=Bill)
+rows_v = view("rules.rows_v", key="id", row=Row)
+
+
+def at_ms(ms: int) -> datetime:
+    return datetime.fromtimestamp(ms / 1000, tz=UTC)
+
+
+# Dunning in the awaited form: a reminder once its day comes, then a suspension once its own day comes. A run
+# that waits only for time is the case's decision, so what it has not reached yet is withdrawn.
+dunned = Workflow("rules.dunned", cases=rows_u, grace=timedelta(0))
+
+
+@dunned.run
+async def dunned_body(ctx: Ctx, bill: Bill) -> str:
+    await ctx.sleep_until(at_ms(bill.remind_ms), name="remind")
+    ctx.commit(mail, Order(id=ctx.key))
+    await ctx.sleep_until(at_ms(bill.suspend_ms), name="suspend")
+    ctx.maintain(hold, Order(id=ctx.key))
+    return "suspended"
+
+
+# The same schedule, reading each timer with `fired` and returning while it has not.
+dunned_fired = Workflow("rules.dunned_fired", cases=rows_f, grace=timedelta(0))
+
+
+@dunned_fired.run
+async def dunned_fired_body(ctx: Ctx, bill: Bill) -> str:
+    if not ctx.sleep_until(at_ms(bill.remind_ms), name="remind").fired:
+        return "dunning"
+    ctx.commit(mail, Order(id=ctx.key))
+    if not ctx.sleep_until(at_ms(bill.suspend_ms), name="suspend").fired:
+        return "dunning"
+    ctx.maintain(hold, Order(id=ctx.key))
+    return "suspended"
+
+
+# Maintains a hold while its row is on, then sleeps for a month.
+sleeper = Workflow("rules.sleeper", cases=rows_v, grace=timedelta(0))
+
+
+@sleeper.run
+async def sleeper_body(ctx: Ctx, row: Row) -> None:
+    if row.state == "on":
+        ctx.maintain(hold, Order(id=ctx.key))
+    await ctx.sleep(timedelta(days=30), name="nap")
+
+
+WORKFLOWS = [
+    maintained,
+    graced,
+    withdrawn,
+    converted,
+    after,
+    dips,
+    noted,
+    tiered,
+    kid,
+    parent,
+    stepped,
+    deadline,
+    dunned,
+    dunned_fired,
+    sleeper,
+]
+VIEWS = [rows_a, rows_b, rows_c, rows_d, rows_e, rows_g, rows_h, rows_t, rows_k, rows_p, rows_s, rows_u, rows_f, rows_v]
 ACTIONS = [hold, release, mail, slow, po, note, set_tier, unset, edit]
 
 
@@ -489,4 +559,73 @@ def test_a_deadline_moved_out_withdraws_what_its_timer_guarded(sim: Any) -> None
     assert sim.outcome(deadline, "s1") == "waiting"
     assert done(sim, release, "s1") == 1
     sim.cases(deadline).delete("s1")
+    sim.settle()
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def until(sim: Any, ms: int) -> None:
+    """Lets real time pass `ms` (epoch ms), then settles."""
+    left = ms / 1000 - time.time()
+    sim.advance(timedelta(seconds=max(left, 0) + 0.5) * sim.time_scale)
+
+
+def counts(sim: Any, key: str) -> tuple[int, int, int]:
+    """(reminders, suspensions, reinstatements) sent for `key`."""
+    return done(sim, mail, key), done(sim, hold, key), done(sim, release, key)
+
+
+def test_a_deadline_moved_later_lifts_what_the_wait_has_not_reached(sim: Any) -> None:
+    """Finance moves the suspension from day 14 to day 45 after it was sent. The awaited body's re-run waits for
+    the new day, is accepted as the decision, and the suspension is lifted. Nothing is suspended before the
+    new day, it is suspended again then, and the reminder is not sent again. The body that reads `fired` and
+    returns sends the same actions at each step."""
+    t = now_ms()
+    for wf, key in ((dunned, "u1"), (dunned_fired, "f1")):
+        sim.cases(wf).insert({"id": key, "remind_ms": t - 7_200_000, "suspend_ms": t - 3_600_000})
+    sim.settle()
+    assert counts(sim, "u1") == counts(sim, "f1") == (1, 1, 0)
+    assert sim.outcome(dunned, "u1") == "suspended"
+    later = now_ms() + 30_000
+    for wf, key in ((dunned, "u1"), (dunned_fired, "f1")):
+        sim.cases(wf).update(key, suspend_ms=later)
+    sim.settle()
+    assert counts(sim, "u1") == counts(sim, "f1") == (1, 1, 1)
+    assert now_ms() < later  # Nothing was suspended before the new day.
+    until(sim, later)
+    assert counts(sim, "u1") == counts(sim, "f1") == (1, 2, 1)
+    for wf, key in ((dunned, "u1"), (dunned_fired, "f1")):
+        sim.cases(wf).delete(key)
+    sim.settle()
+
+
+def test_a_deadline_moved_to_a_past_time_withdraws_nothing(sim: Any) -> None:
+    """The re-run reads the moved timer absent and is pending on a timer already due, so it is no timed wait:
+    it holds, its record makes the timer present, and the next run suspends. Nothing is withdrawn."""
+    t = now_ms()
+    sim.cases(dunned).insert({"id": "u2", "remind_ms": t - 3_600_000, "suspend_ms": t + 3_600_000})
+    sim.settle()
+    assert counts(sim, "u2") == (1, 0, 0)
+    sim.cases(dunned).update("u2", suspend_ms=now_ms() - 1000)
+    sim.settle()
+    assert counts(sim, "u2") == (1, 1, 0)
+    sim.cases(dunned).update("u2", remind_ms=now_ms() - 7_200_000)  # The reminder day moves: nothing changes.
+    sim.settle()
+    assert counts(sim, "u2") == (1, 1, 0)
+    sim.cases(dunned).delete("u2")
+    sim.settle()
+
+
+def test_an_asker_asleep_on_a_timer_does_not_keep_an_undo_waiting(sim: Any) -> None:
+    """A case that stops maintaining a hold and sleeps is decided by its sleeping run: the hold is undone at
+    once, not when the month is up."""
+    sim.cases(sleeper).insert({"id": "v1", "state": "on"})
+    sim.settle()
+    assert (done(sim, hold, "v1"), done(sim, release, "v1")) == (1, 0)
+    sim.cases(sleeper).update("v1", state="off")
+    sim.settle()
+    assert (done(sim, hold, "v1"), done(sim, release, "v1")) == (1, 1)
+    sim.cases(sleeper).delete("v1")
     sim.settle()

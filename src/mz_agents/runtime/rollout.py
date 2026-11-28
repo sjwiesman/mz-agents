@@ -328,8 +328,8 @@ class _Planner:
     async def confirmed(self, case_id: str, withdrawn: list[str], gone: list[Case], d: CaseDiff) -> None:
         """Adds the confirmed effects the case would orphan: those it withdraws, and those of the children it
         withdraws and every case under them, unless a live case outside them still declares them. Counts
-        omissions by a run that waits as well as by one that completes, since a waiting run only holds
-        what it omits until it completes."""
+        omissions by a run that waits as well as by one that completes: a timed wait decides at once, and
+        any other waiting run only holds what it omits until it completes."""
         removed: set[Case] = set(gone)
         if gone:
             for w, c, aw, ac in await self.rows(
