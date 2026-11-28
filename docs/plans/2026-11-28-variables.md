@@ -1,6 +1,6 @@
 # Variables: `ctx.vars()`
 
-Status: proposed. Nothing is implemented. The design comes from reading the guide, `docs/protocol.md`, the SQL views and `agent/_loop.py`. Nothing here was prototyped or measured, and [Unverified](#unverified) lists the claims that most need a check.
+Status: rejected, and replaced by [2026-11-28-conversation-state-pruning.md](2026-11-28-conversation-state-pruning.md). Four reviews found that a body write has no acceptance to land on, since the engine records none for a run that returns, and that two runtimes sealing one case can lose an update. The text below is kept as the record of what was proposed.
 
 ## Summary
 
