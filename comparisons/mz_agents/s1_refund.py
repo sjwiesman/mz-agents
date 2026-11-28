@@ -7,7 +7,8 @@ A ticket is a case started from code:
 
 The refund is maintained, so two tickets that decide the same refund for one
 order declare one effect (S4), and the mail is committed: once sent, it is a
-fact. Returning `ctx.end(outcome)` ends the case and commits the refund.
+fact. Once the refund confirms, `resolve` commits it, so it stays, and returns
+`ctx.end(outcome)`, which ends the case: ending keeps nothing by itself.
 
 This module also holds what S2 to S8 share: the views, the refund, reversal
 and mail actions, `Choice`, the remedy observable and its prompt, the mail templates and `resolve`.
@@ -175,13 +176,15 @@ async def choose(ctx: Ctx, t: Ticket) -> Choice:
 
 
 async def resolve(ctx: Ctx, t: Ticket, choice: Choice) -> str:
-    """Refunds what `choice` decided, mails the outcome and ends the case with
-    it, which commits the refund. An EffectUnknownError propagates: the run
-    fails and the case waits for an operator."""
+    """Refunds what `choice` decided, commits the refund once it confirmed, mails
+    the outcome and ends the case with it. An EffectUnknownError propagates: the
+    run fails and the case waits for an operator."""
     outcome: str = choice.kind
     if choice.kind == "refund":
         try:
-            await ctx.maintain(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
+            paid = Refund(order_id=t.order_id, amount_cents=choice.amount_cents)
+            await ctx.maintain(refund, paid)
+            ctx.commit(refund, paid)  # It stays once the case ends.
             outcome = "refunded"
         except EffectFailedError:
             outcome = "refund_failed"

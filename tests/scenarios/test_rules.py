@@ -1,8 +1,9 @@
 """The rules of maintain, commit and end, on both engines.
 
 A case is one stay of a row. `maintain` holds while declared, `commit` is a fact once sent, once for its
-obligation (by default, the row across its stays), and `ctx.end` commits what the ending run maintains. A
-row leaving, or `stop`, undoes what is maintained and not committed, and withdraws what is not sent.
+obligation (by default, the row across its stays), and `ctx.end` ends and keeps nothing by itself: a run that
+ends while it maintains fails. A row leaving, or `stop`, undoes what is maintained and not committed, and
+withdraws what is not sent.
 """
 
 from __future__ import annotations
@@ -110,10 +111,13 @@ maintained = Workflow("rules.maintained", cases=rows_a, grace=timedelta(0))
 
 @maintained.run
 async def maintained_body(ctx: Ctx, row: Row) -> str:
-    if row.state in ("on", "end"):
+    if row.state in ("on", "end", "bare_end"):
         ctx.maintain(hold, Order(id=ctx.key))
         ctx.commit(mail, Order(id=ctx.key))
     if row.state == "end":
+        ctx.commit(hold, Order(id=ctx.key))
+        return ctx.end("ended")
+    if row.state == "bare_end":
         return ctx.end("ended")
     if row.state == "unwind":
         ctx.maintain(hold, Order(id=ctx.key))
@@ -431,8 +435,18 @@ def test_maintained_again_is_done_again_and_committed_once(sim: Any) -> None:
     assert (done(sim, hold, "a3"), done(sim, release, "a3"), done(sim, mail, "a3")) == (2, 1, 1)
 
 
-def test_end_commits_what_the_ending_run_maintains(sim: Any) -> None:
-    """Rule 6: the hold the ending run maintains stays after the row leaves."""
+def test_ending_while_maintaining_fails_the_run(sim: Any) -> None:
+    """Rule 6: ending keeps nothing by itself. A run that ends while it maintains the hold fails."""
+    sim.cases(maintained).insert({"id": "a9", "state": "bare_end"})
+    sim.settle()
+    result = sim.result(maintained, "a9")
+    assert result is not None and result.status == "failed" and "ending keeps nothing" in (result.error or "")
+    sim.cases(maintained).delete("a9")
+    sim.settle()
+
+
+def test_end_keeps_what_the_ending_run_commits(sim: Any) -> None:
+    """Rule 6: the hold the ending run commits stays after the row leaves."""
     sim.cases(maintained).insert({"id": "a4", "state": "end"})
     sim.settle()
     assert sim.result(maintained, "a4").output == "ended"

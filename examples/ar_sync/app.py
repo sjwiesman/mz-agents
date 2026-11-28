@@ -31,7 +31,7 @@ is now:
 Why the case ends at period close. Once an AR period is closed, the books for it
 are final, and a change to one of its payments is an adjusting entry for a
 person to make, not an edit. The body reads the period, and once it is closed it
-returns `ctx.end`, which commits the posting: later corrections and reversals of
+commits the posting and returns `ctx.end`: later corrections and reversals of
 that payment leave the accounting system alone.
 
 Serve it with `mz-agents serve examples.ar_sync.app:ENDPOINT`.
@@ -115,19 +115,18 @@ async def post_payment(args: Posting, idempotency_key: str) -> None:
 
 @ar_sync.run
 async def sync(ctx: Ctx, p: Payment) -> str:
-    ctx.maintain(
-        post_payment,
-        Posting(
-            payment_number=ctx.key,
-            customer_id=p.customer_id,
-            amount_cents=p.amount_cents,
-            currency=p.currency,
-            paid_on=p.paid_on,
-            applications=p.applications,
-        ),
+    posting = Posting(
+        payment_number=ctx.key,
+        customer_id=p.customer_id,
+        amount_cents=p.amount_cents,
+        currency=p.currency,
+        paid_on=p.paid_on,
+        applications=p.applications,
     )
+    ctx.maintain(post_payment, posting)
     if ctx.rows(periods)[p.period].closed:
-        return ctx.end("closed")  # The books are final: the posting stays as it is.
+        ctx.commit(post_payment, posting)  # The books are final: the posting stays as it is.
+        return ctx.end("closed")
     return "posted"
 
 

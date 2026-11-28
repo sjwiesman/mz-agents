@@ -138,9 +138,11 @@ async def refund_body(ctx: Ctx, r: RefundRequest) -> str:
     amount = await ctx.step(choose, r.order_id)
     if ctx.rows(payments)[r.order_id].open_chargeback:
         return "chargeback"
-    ctx.maintain(refund, Refund(order_id=r.order_id, amount_cents=amount))
+    paid = Refund(order_id=r.order_id, amount_cents=amount)
+    ctx.maintain(refund, paid)
     ctx.commit(send_mail, Mail(to=r.order_id, subject="refunded"))
     await ctx.sleep_until(r.paid_at + timedelta(days=120), name="window")
+    ctx.commit(refund, paid)  # The window passed: the refund stays.
     return ctx.end("refunded")
 
 
@@ -180,7 +182,8 @@ async def release_body(ctx: Ctx, o: Fulfilment) -> str:
     if o.cancelled and not shipped:
         return "cancelled"
     ctx.maintain(release, Release(order_id=ctx.key))
-    if shipped:  # The ending run maintains the release, so it is committed.
+    if shipped:  # Shipped: the release stays.
+        ctx.commit(release, Release(order_id=ctx.key))
         return ctx.end("shipped")
     return "released"
 

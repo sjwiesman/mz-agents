@@ -92,7 +92,7 @@ A case ends in one of three ways.
 
 | How | What is maintained | What is committed | Children it declared |
 |---|---|---|---|
-| The body returns `ctx.end(value)` | every effect the ending run maintains is committed, sent or not. Effects the ending run does not declare are undone as usual | stays | keep running, as the parent's sealed run declared them |
+| The body returns `ctx.end(value)` | what the ending run commits stays. A run that ends while it maintains an effect fails. Effects the ending run does not declare are undone as usual | stays | keep running, as the parent's sealed run declared them |
 | Its row leaves the cases view, after `grace` | undone, newest confirmed first | stays if sent. Unsent commits are withdrawn | end the same way |
 | `client.stop(wf, key)` | undone, newest confirmed first | stays if sent. Unsent commits are withdrawn | end the same way |
 
@@ -112,7 +112,7 @@ When the Settler accepts a run that returned `ctx.end(value)`, the acceptance is
 
 - the case's result is `value`, which `client.result(...)` and a parent's `await ctx.child(...)` return
 - its reads stop counting, and nothing re-runs
-- what its ending run maintains is committed, and it owns exactly what that run declared, for good
+- it owns exactly what its ending run declared, for good: commits only, since a run that ends while it maintains fails
 - it exists whatever its source row does afterwards. Deleting the ticket row does not undo an ended ticket's refund.
 
 A run that was in flight when the case ended is recorded and ignored.

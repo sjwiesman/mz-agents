@@ -1027,8 +1027,13 @@ class Ctx:
         as `value`, so a body annotated with its case's output type checks that
         the value it ends with is one.
 
-        Every effect this run maintains is committed, including those the gate
-        has not sent yet, and stays. `value` is the case's result, which
+        Ending keeps nothing by itself: a run that returns `ctx.end` while it
+        maintains an effect in the body fails with UsageError. Commit what
+        stays with `ctx.commit(action, args)`, which turns a maintained effect
+        into a committed one without sending it again, and stop declaring what
+        goes, which the engine withdraws or undoes. A run that sleeps before it
+        ends is a timed wait, accepted while it sleeps, and the check applies to
+        the later run that returns `ctx.end`. `value` is the case's result, which
         `Client.result` and a parent's `ctx.child` read. A body that returns
         without `end` keeps its case live: its return value is the case's
         current outcome, and the body re-runs when something it read changes.

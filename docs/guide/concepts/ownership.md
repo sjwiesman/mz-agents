@@ -50,7 +50,7 @@ Maintained effects are shared across cases by content (see [Effects](effects.md)
 
 A case that ends changes what it owns at once, without a further run:
 
-- **Ended with `ctx.end`.** The case owns what its ending run declared, for good. Every effect that run maintains is committed. What the run omits is withdrawn as for any accepted run.
+- **Ended with `ctx.end`.** The case owns what its ending run declared, for good: commits only, since a run that ends while it maintains an effect fails. What the run omits is withdrawn as for any accepted run.
 - **Its row left, or it was stopped.** The case owns nothing. Every maintained effect that is not committed is an orphan and is undone. Every commit not yet sent is withdrawn. Sent commits stay.
 
 A confirmed or failed effect of an ended case that stays (committed, or ended with `ctx.end`) releases its business key. Conflicts are enforced among live cases only, so a new case of the same row, or another case, can act on that key again.

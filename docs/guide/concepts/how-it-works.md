@@ -69,7 +69,7 @@ A run declares effects. A later run may stop declaring one. Only an accepted run
 - A **maintained** effect is undone, through the `undo=` its action declares. If a later run maintains it again, the engine does it again.
 - A **committed** effect is withdrawn if it was not sent yet. Once sent, it is a fact, and no run undoes it.
 
-When the case ends with `ctx.end`, every effect the ending run maintains is committed. When the case ends because its row left, every maintained effect not yet committed is undone. See [Ownership](ownership.md), [Undo](undo.md) and [Choosing maintain or commit](../programming/maintain-or-commit.md).
+When the case ends with `ctx.end`, what the ending run committed stays: a run that ends while it maintains fails. When the case ends because its row left, every maintained effect not yet committed is undone. See [Ownership](ownership.md), [Undo](undo.md) and [Choosing maintain or commit](../programming/maintain-or-commit.md).
 
 ### 7. External writes go through a gate
 

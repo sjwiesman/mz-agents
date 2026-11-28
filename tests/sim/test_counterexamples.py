@@ -112,6 +112,7 @@ fin = Workflow("fin", cases=fin_cases, grace=timedelta(0))
 @fin.run
 async def fulfil(ctx: Ctx, row: Sku) -> str:
     await ctx.maintain(ship, Shipment(order_id=ctx.key))
+    ctx.commit(ship, Shipment(order_id=ctx.key))  # Ending keeps nothing by itself.
     return ctx.end("shipped")
 
 
@@ -166,6 +167,7 @@ kid = Workflow("kid")
 @kid.run
 async def work(ctx: Ctx, inp: dict) -> str:
     await ctx.maintain(ship, Shipment(order_id=ctx.key))
+    ctx.commit(ship, Shipment(order_id=ctx.key))  # Ending keeps nothing by itself.
     return ctx.end("ok")
 
 
@@ -187,10 +189,9 @@ amt = Workflow("amt")
 @amt.run
 async def settle(ctx: Ctx, inp: dict) -> dict:
     a = ctx.rows(amounts)[ctx.key].amount
-    try:
-        await ctx.maintain(pay, Pay(order_id=ctx.key, amount=a))
-    except EffectError as e:
-        return {"paid": None, "error": type(e).__name__}
+    # Not awaited: a re-decided amount replaces the one the case holds under the same key, and a run that
+    # awaited the replacement would hold the old one and never see the new one sent.
+    ctx.maintain(pay, Pay(order_id=ctx.key, amount=a))
     return {"paid": a}
 
 

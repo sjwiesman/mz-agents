@@ -89,6 +89,8 @@ async def saga_body(ctx: Ctx, inp: dict) -> str:
     except EffectFailedError:
         await ctx.undo()
         return ctx.end("unwound")
+    ctx.commit(book_flight, Booking(trip=trip))  # Booked: the flight and the hotel stay.
+    ctx.commit(book_hotel, Booking(trip=trip))
     return ctx.end(f"{flight} {hotel} {car}")
 
 
@@ -214,7 +216,11 @@ trip = Workflow("trip")
 async def trip_body(ctx: Ctx, inp: dict) -> str:
     flight = await ctx.maintain(book_flight, Booking(trip=inp["trip"]))
     hotel = await ctx.maintain(book_hotel, Booking(trip=inp["trip"]))
-    return ctx.end(f"{flight} {hotel}") if inp.get("end") else f"{flight} {hotel}"
+    if inp.get("end"):  # Ending keeps nothing by itself: what stays is committed first.
+        ctx.commit(book_flight, Booking(trip=inp["trip"]))
+        ctx.commit(book_hotel, Booking(trip=inp["trip"]))
+        return ctx.end(f"{flight} {hotel}")
+    return f"{flight} {hotel}"
 
 
 class Hold(BaseModel):
@@ -256,6 +262,7 @@ async def unawaited_body(ctx: Ctx, inp: dict) -> str:
     except EffectFailedError:
         await ctx.undo()
         return ctx.end("unwound")
+    ctx.commit(hold, Hold(trip=inp["trip"]))  # Charged: the hold stays.
     return ctx.end("charged")
 
 
@@ -476,7 +483,7 @@ def test_stop_unwinds_a_live_case_newest_first(sim: Simulation) -> None:
 
 
 def test_stop_leaves_an_ended_case(sim: Simulation) -> None:
-    """A case that ended with ctx.end committed what it maintained: a stop undoes nothing."""
+    """A case that committed what it maintained and ended with ctx.end: a stop undoes nothing."""
     assert sim.start(trip, "t8", {"trip": "t8", "end": True}).result(WAIT).output == "FL-t8 HO-t8"
     del cancelled[:]
     sim.stop(trip, "t8")

@@ -27,9 +27,9 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
   the same effect of the same case, so it is not sent twice.
 - **Wipe: no, commit, and end.** Deleting data cannot be taken back. The body
   awaits the wipe, so the case's result "wiped" says the wipe happened, not only
-  that it was decided. Then it returns `ctx.end("wiped")`, which commits what the
-  ending run maintains, so the
-  suspension of a lapsed trial stays. A customer's own deletion ends the case the
+  that it was decided. Then it commits the limits and the suspension, so the
+  suspension of a lapsed trial stays, and returns `ctx.end("wiped")`: ending keeps
+  nothing by itself. A customer's own deletion ends the case the
   same way; that run maintains nothing, so the case's limits are cleared as it ends.
 
 The deadlines are in the cases view, not in the body. `phase` is computed with
@@ -147,7 +147,8 @@ async def run_environment(ctx: Ctx, env: Environment) -> str:
         return ctx.end("wiped")
 
     size, clusters = LIMITS[env.plan]
-    ctx.maintain(set_limits, Limits(env_id=ctx.key, plan=env.plan, max_cluster_size=size, max_clusters=clusters))
+    limits = Limits(env_id=ctx.key, plan=env.plan, max_cluster_size=size, max_clusters=clusters)
+    ctx.maintain(set_limits, limits)
     if env.plan == "paid":
         return "paid"
     if env.phase == "active":
@@ -157,12 +158,15 @@ async def run_environment(ctx: Ctx, env: Environment) -> str:
     if env.phase == "ending":
         return "trial ending"
 
-    ctx.maintain(suspend, Suspension(env_id=ctx.key))
+    suspension = Suspension(env_id=ctx.key)
+    ctx.maintain(suspend, suspension)
     ctx.commit(send_email, Email(env_id=ctx.key, kind="trial_expired", customer=env.customer))
     if env.phase == "expired":
         return "suspended"
 
     await ctx.commit(wipe, Wipe(env_id=ctx.key))
+    ctx.commit(set_limits, limits)  # Ending keeps nothing by itself: what stays is committed.
+    ctx.commit(suspend, suspension)
     return ctx.end("wiped")
 
 

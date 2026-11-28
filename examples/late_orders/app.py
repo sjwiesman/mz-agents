@@ -21,7 +21,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The stock reservation and the replacement booking: yes. If the parcel
   recovers, the unit goes back on the shelf and the pickup is cancelled; if the
   plan changes warehouse, the old ones are undone and new ones made. Maintained,
-  with `undo=`, until the warehouse dispatches: then `ctx.end` commits them.
+  with `undo=`, until the warehouse dispatches: then the body commits them and ends.
 - The note on the order page: yes, it shows the current plan. Maintained, with
   `update=`, so a new plan edits it in place.
 
@@ -251,13 +251,20 @@ async def rescue(ctx: Ctx, late: LateOrder) -> str:
     then = "we are sending a replacement" if plan.kind == "reship" else "we are watching it closely"
     text = f"Your order {ctx.key} will not arrive by {late.promised_by.date()} ({ship.carrier}); {then}."
     ctx.commit(send_email, Email(order_id=ctx.key, customer_id=late.customer_id, purpose="delay", text=text))
-    ctx.maintain(note, Note(order_id=ctx.key, text=plan.summary))
+    noted = Note(order_id=ctx.key, text=plan.summary)
+    ctx.maintain(note, noted)
     if plan.kind != "reship" or plan.warehouse is None or plan.service is None:
         return "waiting"
-    ctx.maintain(reserve, Reservation(order_id=ctx.key, warehouse=plan.warehouse))
-    ctx.maintain(book, Booking(order_id=ctx.key, warehouse=plan.warehouse, service=plan.service))
+    reservation = Reservation(order_id=ctx.key, warehouse=plan.warehouse)
+    booking = Booking(order_id=ctx.key, warehouse=plan.warehouse, service=plan.service)
+    ctx.maintain(reserve, reservation)
+    ctx.maintain(book, booking)
     if ctx.key in ctx.rows(dispatches):
-        return ctx.end("reshipped")  # Commits the reservation, booking and note: the replacement is on its way.
+        # The replacement is on its way: the reservation, booking and note stay.
+        ctx.commit(note, noted)
+        ctx.commit(reserve, reservation)
+        ctx.commit(book, booking)
+        return ctx.end("reshipped")
     return "reshipping"
 
 

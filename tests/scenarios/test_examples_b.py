@@ -136,6 +136,7 @@ async def recall_body(ctx: Ctx, o: RecalledOrder) -> str:
     if o.shipped:
         ctx.commit(recall_mail, Order(order_id=ctx.key))
     if ctx.key in ctx.rows(destroyed):
+        ctx.commit(hold_order, Order(order_id=ctx.key))
         return ctx.end("destroyed")
     return "held"
 
@@ -314,6 +315,8 @@ async def saga_body(ctx: Ctx, t: Trip) -> str:
         await ctx.undo()
         return ctx.end("unwound")
     await ctx.sleep_until(t.departs_at, name="departure")
+    for book in (book_flight, book_hotel, book_car):  # Departed: the bookings stay.
+        ctx.commit(book, b)
     return ctx.end("departed")
 
 
@@ -350,8 +353,10 @@ issue_bot = Workflow("gh.bot", cases=issues, grace=timedelta(0))
 
 @issue_bot.run
 async def issue_body(ctx: Ctx, i: GhIssue) -> str:
-    ctx.maintain(bot_comment, Comment(issue=ctx.key, text=f"Looking at: {i.title}"))
+    comment = Comment(issue=ctx.key, text=f"Looking at: {i.title}")
+    ctx.maintain(bot_comment, comment)
     if i.closed:
+        ctx.commit(bot_comment, comment)  # Kept once the issue closes.
         return ctx.end("closed")
     return "watching"
 

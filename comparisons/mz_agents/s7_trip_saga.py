@@ -12,7 +12,7 @@ nothing left to undo.
 
 Once everything is booked, the body mails the itinerary and sleeps until
 departure. Until then `client.stop` cancels every booking, newest first. At
-departure it returns `ctx.end(refs)`, which commits the bookings.
+departure it commits the bookings and returns `ctx.end(refs)`.
 """
 
 from __future__ import annotations
@@ -110,4 +110,6 @@ async def trip(ctx: Ctx, t: Trip) -> dict[str, str] | None:
         ),
     )
     await ctx.sleep_until(t.departs_at, name="departure")
+    for book in BOOK.values():  # Departed: the bookings stay.
+        ctx.commit(book, Booking(trip_id=t.trip_id))
     return ctx.end(refs)

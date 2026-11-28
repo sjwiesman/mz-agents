@@ -11,7 +11,7 @@ A workflow is an ordinary `async def` function, called the **body**. The engine 
 - `ctx.maintain` declares an effect that holds while the case declares it. A run that stops declaring it, or the row leaving, undoes it.
 - `ctx.commit` declares an effect that happens once and stays.
 
-Effects are admitted through a **gate**, once per business key. A case ends when its row leaves, when it is stopped, or when the body returns `ctx.end(value)`, which commits what it maintains.
+Effects are admitted through a **gate**, once per business key. A case ends when its row leaves, when it is stopped, or when the body returns `ctx.end(value)`, which keeps what the body committed.
 
 ```python
 @wf.run

@@ -77,6 +77,20 @@ return choice
 
 Prefer this to `await booking` whenever the effect may take another's place. A run that awaits is pending, and a pending run holds what earlier runs declared. A booking that replaces an earlier one under the same business key then waits for the earlier one to be undone, which waits for the run to finish, which waits for the booking. Reading `confirmed` lets the run finish: the engine undoes the old booking, sends the new one, and the body runs again when it confirms.
 
+## Failing closed
+
+A run that fails leaves standing what the case last decided: a revocation the failed run would have made is not made. That is the safe default for most effects, and it is no flag. When a failure should withdraw instead, write it in the body: read with `rows.get` or `rows.until(timeout=)`, which return `None` instead of waiting or failing, catch what the body can handle, and return without declaring what should go.
+
+```python
+grant = ctx.rows(entitlements).get(ctx.key)
+if grant is None or not grant.active:
+    return "revoked"            # a done run that omits the access: the engine undoes it
+ctx.maintain(give_access, Access(user=ctx.key, plan=grant.plan))
+return "granted"
+```
+
+A row that does not validate still fails the run before the body runs, and is listed by `case_results` and by `mz-agents why`.
+
 ## What reading it costs
 
 `ctx.standing()` is a read like any other, and the body re-runs when what it read changes. A run that decides something new changes what stands, so it runs once more, replays its recorded answers, decides the same, and settles. The same happens when an effect it declared confirms. Call `standing`, `retracting` and `keep` where you need them, not on every run.

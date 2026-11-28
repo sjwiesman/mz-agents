@@ -152,7 +152,7 @@ A case that asked for the undo itself, with `ctx.undo()`, keeps the undone issue
 
 A brief flap sends nothing extra. A declaration before the undo is sent stops the undo. One while the undo is in flight moves to the next issue only after the undo confirms.
 
-A committed effect is never undone by the engine, so it is never done again either. When a repeat would be wrong, such as money paid out or goods shipped, commit the effect, or maintain it and end the case with `ctx.end` once it should stand. See [Choosing maintain or commit](maintain-or-commit.md).
+A committed effect is never undone by the engine, so it is never done again either. When a repeat would be wrong, such as money paid out or goods shipped, commit the effect, or maintain it and commit it once it should stand (then end the case with `ctx.end`, if it is done). See [Choosing maintain or commit](maintain-or-commit.md).
 
 ## Time out the wait
 

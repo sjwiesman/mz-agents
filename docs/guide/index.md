@@ -10,7 +10,7 @@ A materialized agent removes that machinery. You describe which actions should b
 
 The decision is ordinary async Python. It may call a model or ask a person, and it does not have to. In code, a materialized agent is a `Workflow`, and each instance of it is a **case**.
 
-A materialized agent runs one case for each row of a view, for as long as the row is there. The body is a plain function of the data: the engine runs it again from the top whenever something it read changes, and whatever it returns is the case's current outcome. The body asks for actions in two ways. **maintain** means *this should be so for as long as I say it*: when a later run stops saying it, the engine undoes it, and when a run says it again, the engine does it again. **commit** means *do this one time*: once sent, it is a fact. To choose between them, ask: *if the reason for this goes away, should it be taken back?* A case ends in one of two ways. If the row leaves the view, what was maintained is undone. If the body says **end**, what was maintained is committed. Either way, what was committed stays. If the row comes back later, after any `grace=` the workflow allows, that is a new case, starting fresh.
+A materialized agent runs one case for each row of a view, for as long as the row is there. The body is a plain function of the data: the engine runs it again from the top whenever something it read changes, and whatever it returns is the case's current outcome. The body asks for actions in two ways. **maintain** means *this should be so for as long as I say it*: when a later run stops saying it, the engine undoes it, and when a run says it again, the engine does it again. **commit** means *do this one time*: once sent, it is a fact. To choose between them, ask: *if the reason for this goes away, should it be taken back?* A case ends in one of two ways. If the row leaves the view, what was maintained is undone. If the body says **end**, the case ends with what it committed; ending keeps nothing by itself, so the body commits what stays first. Either way, what was committed stays. If the row comes back later, after any `grace=` the workflow allows, that is a new case, starting fresh.
 
 ```python
 @wf.run
@@ -19,9 +19,12 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
         return ctx.end(Remedy(kind="reply_only", rationale="a chargeback is in progress"))
     remedy = await ctx.step(choose, ticket)               # a model and a person, fixed once chosen
     if remedy.kind == "refund":
-        await ctx.maintain(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
+        paid = Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents)
+        await ctx.maintain(refund, paid)
     await ctx.sleep(timedelta(days=120), name="chargeback_window")
-    return ctx.end(remedy)                                # the refund is committed
+    if remedy.kind == "refund":
+        ctx.commit(refund, paid)                          # the refund stays
+    return ctx.end(remedy)
 ```
 
 The cases come from a view that keeps every ticket for the 120 days a chargeback may arrive, open or closed, so closing a ticket does not end its case and undo its refund. If a chargeback opens while a person is deciding, the request leaves their queue. If it opens after the refund was paid, the ending run does not maintain the refund, so the refund's undo reverses it. After 120 days the case ends and the refund is permanent. Nothing in the code says "when the chargeback flag changes, do this". [Choosing maintain or commit](programming/maintain-or-commit.md) shows how to decide which of the two an action wants.

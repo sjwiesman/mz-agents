@@ -309,7 +309,7 @@ def end(self, value: T) -> T
 
 Ends the case: return what this returns from the body. It returns an `End` marker that the body must return as it is. It is typed as `value`, so a body annotated with its case's output type checks that the value it ends with is one.
 
-Every effect this run maintains is committed, including those the gate has not sent yet, and stays. Effects the ending run does not declare are undone as usual. `value` is the case's result, which `Client.result` and a parent's `ctx.child` read. A body that returns without `end` keeps its case live: its return value is the case's current outcome, and the body re-runs when something it read changes.
+Ending keeps nothing by itself: a run that returns `ctx.end` while it maintains an effect in the body fails with `UsageError`, unless the run read that effect as failed or undone. Commit what stays with `ctx.commit(action, args)`, which turns a maintained effect into a committed one without sending it again. Effects the ending run does not declare are undone as usual. `value` is the case's result, which `Client.result` and a parent's `ctx.child` read. A body that returns without `end` keeps its case live: its return value is the case's current outcome, and the body re-runs when something it read changes.
 
 The case ends when the runtime seals it, shortly after the run returns, and only if that run's reads still hold.
 

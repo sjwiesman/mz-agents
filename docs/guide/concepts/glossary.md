@@ -27,7 +27,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **done** | A run whose body returned, with `ctx.end` or a plain value. As a case status, a case that ended with `ctx.end`. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **due** | A case that exists, is live, and has no run or a rolled-back latest run. The engine runs it. | [Runs and reads](runs-and-reads.md#run-statuses) |
 | **effect** | One declared external write: an action with particular arguments, maintained or committed. | [Effects](effects.md) |
-| **end** | To end a case with `return ctx.end(value)`. Every effect the ending run maintains is committed, and `value` is the case's result. A case also ends when its row leaves the view or `client.stop` stops it. | [Acceptance and seals](acceptance-and-seals.md#how-a-case-ends) |
+| **end** | To end a case with `return ctx.end(value)`. It keeps nothing by itself: the ending run commits what stays, and a run that ends while it maintains fails. `value` is the case's result. A case also ends when its row leaves the view or `client.stop` stops it. | [Acceptance and seals](acceptance-and-seals.md#how-a-case-ends) |
 | **ended** | A case that ended: with `ctx.end` (status `done`), because its row left (status `ended`), or by `client.stop` (status `stopped`). Nothing re-runs. | [Acceptance and seals](acceptance-and-seals.md#how-a-case-ends) |
 | **exists** | A case that is a live root, ended with `ctx.end`, or is declared as a child by an owning run of an existing case. | [Ownership](ownership.md#levels-of-certainty) |
 | **failed** (run) | A run whose body raised an exception it did not catch. | [Runs and reads](runs-and-reads.md#run-statuses) |

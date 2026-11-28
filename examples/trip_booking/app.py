@@ -25,11 +25,12 @@ booking returned. Then the body needs no code for either change:
 
 Until departure, that is. Once the trip departs, cancelling it should cancel
 nothing. `departed_trips` is a view with a temporal filter: a trip's row
-appears in it at `departs_at`, which re-runs the body, and the body returns
-`ctx.end`, which commits every booking the ending run maintains: "reversible
-for a while, then not". The body reads that view instead of awaiting
-`ctx.sleep_until(departs_at)`, because a run that waits holds what earlier
-runs declared: while it slept, a dropped hotel would stay booked.
+appears in it at `departs_at`, which re-runs the body, and the body commits
+every booking and returns `ctx.end`: "reversible for a while, then not".
+Ending keeps nothing by itself, so the commits are what make the bookings
+stay. Awaiting `ctx.sleep_until(departs_at)` would do too: a run that waits
+only for time is accepted as the decision, so a dropped hotel is cancelled
+while it sleeps.
 
 Why the mails are committed. A mail, once read, cannot be unsent. Each
 itinerary the traveller holds is mailed once (its business key is the
@@ -150,7 +151,9 @@ async def plan(ctx: Ctx, t: Trip) -> dict[str, str]:
     itinerary = ", ".join(f"{kind} {getattr(t, kind)} ({ref})" for kind, ref in refs.items())
     ctx.commit(send_mail, Mail(trip_id=ctx.key, traveller_id=t.traveller_id, itinerary=itinerary))
     if ctx.key in ctx.rows(departures):
-        return ctx.end(refs)  # Commits every booking: from here on, nothing is cancelled.
+        for kind, book in BOOK.items():  # From here on, nothing is cancelled.
+            ctx.commit(book, Booking(trip_id=ctx.key, item=getattr(t, kind)))
+        return ctx.end(refs)
     return refs
 
 

@@ -298,6 +298,8 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
             remedy = Remedy(kind="escalate", rationale=f"the refund did not go through: {e}")
     await ctx.commit(send_email, Email(case_id=ctx.key, purpose="resolution",
                                        customer_id=ticket.customer_id, body=f"About your order: {remedy.rationale}"))
+    if remedy.kind == "refund":  # Ending keeps nothing by itself: the refund stays because it is committed.
+        ctx.commit(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
     return ctx.end(remedy)
 
 
@@ -314,7 +316,7 @@ Keep the guard and the approval of stage 2 where the comment is, without the `re
 
 `ctx.maintain` and `ctx.commit` declare the effect at once. Awaiting the handle waits for the outcome and returns what the action body returned. A handle you do not await, like the chargeback notice, is fire and forget: the effect is still declared and still goes through the gate.
 
-`return ctx.end(remedy)` ends the case with `remedy` as its result. Every effect the ending run maintains is committed, so once the case ends, the refund stays whatever happens to the order. The chargeback branch returns a plain value: the case stays live while the chargeback is open, and runs again if it clears.
+`return ctx.end(remedy)` ends the case with `remedy` as its result. Ending keeps nothing by itself: a run that ends while it maintains an effect fails, so the body first commits the refund with `ctx.commit`, which turns the maintained refund into a committed one without sending it again. Once the case ends, the refund stays whatever happens to the order. The chargeback branch returns a plain value: the case stays live while the chargeback is open, and runs again if it clears.
 
 Open a $40 ticket and watch the first terminal:
 
@@ -359,7 +361,7 @@ psql "$MZ_URL" -c "UPDATE payments.payment_state SET open_chargeback = true WHER
 
 The refund is declared and waits out its settle window. The chargeback re-runs the body, and the new run omits the refund. Once that run is *accepted*, the refund is *withdrawn* and the provider is never called. The first terminal prints no refund for `o-5`.
 
-**After the refund is paid.** Once the refund is confirmed, a run that omits it stops maintaining an effect that already happened. The engine calls the refund an *orphan* and runs its `undo=` action, `reverse`. For this the case must still be live when the chargeback arrives. As written, the case ends with `ctx.end` soon after the refund, once the resolution mail is sent, and ending commits the refund, so a later chargeback changes nothing. Stage 6 keeps the case live for the 120 day chargeback window, and stage 7 tests this timing.
+**After the refund is paid.** Once the refund is confirmed, a run that omits it stops maintaining an effect that already happened. The engine calls the refund an *orphan* and runs its `undo=` action, `reverse`. For this the case must still be live when the chargeback arrives. As written, the case commits the refund and ends with `ctx.end` soon after it, once the resolution mail is sent, so a later chargeback changes nothing. Stage 6 keeps the case live for the 120 day chargeback window, and stage 7 tests this timing.
 
 Two rules decide what happens between the change and the outcome:
 
@@ -449,6 +451,8 @@ and replace the resolution mail at the end of the body:
 
     await ctx.commit(send_email, Email(case_id=ctx.key, purpose="resolution",
                                        customer_id=ticket.customer_id, body=drafts.state.text))
+    if remedy.kind == "refund":  # Ending keeps nothing by itself: the refund stays because it is committed.
+        ctx.commit(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
     return ctx.end(remedy)
 ```
 
@@ -469,12 +473,14 @@ Two things in this workflow should end by themselves.
 
 If nobody answers in four hours, `decision.outcome` is `"timed_out"`, and the existing `!= "approved"` branch declines the refund. The deadline is fixed the first time the case asks, so later runs do not push it back. `why` shows the request with its deadline.
 
-**The case should keep watching for chargebacks.** A refund can be reversed by a chargeback for 120 days. Until then the case should stay live, maintaining the refund, and after that it should end, which commits the refund. Replace the end of the body:
+**The case should keep watching for chargebacks.** A refund can be reversed by a chargeback for 120 days. Until then the case should stay live, maintaining the refund, and after that it should commit the refund and end. Replace the end of the body:
 
 ```python
     await ctx.commit(send_email, Email(case_id=ctx.key, purpose="resolution",
                                        customer_id=ticket.customer_id, body=drafts.state.text))
     await ctx.sleep(timedelta(days=120), name="chargeback-window")
+    if remedy.kind == "refund":  # Ending keeps nothing by itself: the refund stays because it is committed.
+        ctx.commit(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
     return ctx.end(remedy)
 ```
 
@@ -643,6 +649,8 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     await ctx.commit(send_email, Email(case_id=ctx.key, purpose="resolution",
                                        customer_id=ticket.customer_id, body=drafts.state.text))
     await ctx.sleep(timedelta(days=120), name="chargeback-window")
+    if remedy.kind == "refund":  # Ending keeps nothing by itself: the refund stays because it is committed.
+        ctx.commit(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
     return ctx.end(remedy)
 ```
 

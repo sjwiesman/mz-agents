@@ -88,6 +88,7 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
         ctx.commit(send_mail, outcome_mail(ctx.key, t, "refund_failed"))
         return ctx.end("refund_failed")
     ctx.commit(send_mail, outcome_mail(ctx.key, t, "refunded", choice.amount_cents))
+    ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))
     return ctx.end("refunded")
 
 
@@ -118,7 +119,7 @@ with Client("postgres://materialize@localhost:6875/materialize") as client:
 
 The approvals sit inside the step `choose`. Once the step returns and is sealed, a later change to the policy or the order does not ask anyone again. See [Acceptance and seals](../concepts/acceptance-and-seals.md).
 
-The body maintains the refund only after the step returns. The refund is maintained until it confirms, then `ctx.end` commits it. The mails are committed.
+The body maintains the refund only after the step returns. The refund is maintained until it confirms, then the body commits it and ends. The mails are committed.
 
 ## Decide before you maintain
 

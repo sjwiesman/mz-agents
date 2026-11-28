@@ -100,7 +100,7 @@ The price is read inside the step `lock_price`. A step is live while it runs and
 | Read inside a `@wf.step` | The step's result, once sealed. Its reads stop counting. | A decision must be made once from the data as it was. This recipe, and the `choose` steps of the refund recipes. |
 | Call an observable without `expire_after` | The observable's first answer, for the life of the case. | The fact comes from an API, not a view. The answer is the case's memory of what it observed. |
 | `ctx.commit` | One effect, once sent. No later run, departure or stop takes it back. | The effect is a decision at a moment: a mail, a charge, an order. |
-| `return ctx.end(value)` | The whole case. Every effect the ending run maintains is committed. | Nothing after the decision should be seen. |
+| `return ctx.end(value)` | The whole case. It keeps what was committed, and a run that ends while it maintains an effect fails: commit what stays first. | Nothing after the decision should be seen. |
 | `ctx.first(..., name=)` | Which of several waits won, once sealed. | A race, such as an answer against a deadline, must not be re-decided when a loser resolves later. |
 
 `ctx.now` is the time of the run's snapshot. Inside a step it is fixed with the step, which is why `quoted_at` above is stable.
@@ -126,11 +126,12 @@ The price is read inside the step `lock_price`. A step is live while it runs and
 A case reacts for as long as it lives. Give it the lifetime the business rule says, in one of three ways:
 
 - **The cases view.** A case ends when its row leaves. A view of open tickets, of recalled orders or of past-due invoices ends each case when the reason for it goes away, and what the case maintained is undone. See [Fan out over a changing set](changing-membership.md).
-- **`sleep_until` and `ctx.end`.** A body that sleeps until a deadline taken from the data, then returns `ctx.end(...)`, reacts until the deadline and commits what it maintains at the end. The refund in [Revise a decision when data changes](revise-on-change.md) does this with a 120-day chargeback window:
+- **`sleep_until` and `ctx.end`.** A body that sleeps until a deadline taken from the data, then returns `ctx.end(...)`, reacts until the deadline, then commits what stays and ends. The refund in [Revise a decision when data changes](revise-on-change.md) does this with a 120-day chargeback window:
 
   ```python
   ctx.maintain(refund, Refund(order_id=t.order_id, amount_cents=amount))
   await ctx.sleep_until(t.opened_at + timedelta(days=120), name="chargeback-window")
+  ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=amount))
   return ctx.end("refunded")
   ```
 

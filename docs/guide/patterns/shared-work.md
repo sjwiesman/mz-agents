@@ -92,7 +92,8 @@ async def handle(ctx: Ctx, t: Ticket) -> str:
         ctx.commit(send_mail, outcome_mail(ctx.key, t, "refund_failed"))
         return ctx.end("refund_failed")
     ctx.commit(send_mail, outcome_mail(ctx.key, t, "refunded", choice.amount_cents))
-    return ctx.end("refunded")  # Commits the refund.
+    ctx.commit(refund, Refund(order_id=t.order_id, amount_cents=choice.amount_cents))  # The refund stays.
+    return ctx.end("refunded")
 
 
 ENDPOINT = Endpoint(
@@ -107,7 +108,7 @@ ENDPOINT = Endpoint(
 Two identities do the work:
 
 - **A child is named by (workflow, case ID).** Every ticket that awaits `ctx.child(fraud_review, customer_id, ...)` starts or joins the one case keyed by that customer and waits on its one result, which the review delivers when it returns `ctx.end(verdict)`. Every parent must pass equal input, or awaiting raises `ChildInputMismatchError`. With `retain=`, the result expires 30 days after the review ends, and the next ticket to ask starts a fresh review. See [Parents and children](../concepts/parents-and-children.md).
-- **A maintained effect is named by its action, business key, arguments and issue, not by its case.** Two tickets that maintain `Refund(order_id="o-1", amount_cents=4000)` declare the same effect. The gate admits it once, under one idempotency key, and both tickets await the same outcome. Each ticket then returns `ctx.end(...)`, which commits the refund for that ticket. See [Effects](../concepts/effects.md).
+- **A maintained effect is named by its action, business key, arguments and issue, not by its case.** Two tickets that maintain `Refund(order_id="o-1", amount_cents=4000)` declare the same effect. The gate admits it once, under one idempotency key, and both tickets await the same outcome. Each ticket then commits the refund for that ticket and returns `ctx.end(...)`. See [Effects](../concepts/effects.md).
 - **A committed effect is once for its obligation.** `ctx.commit` declares one effect for each (action, business key) in the scope `once_per` names: the row by default, so two tickets that commit the same refund declare two effects. `once_per="key"` makes it one for every case that commits that key. That is why the refund is maintained until the ticket ends, and only the mail, which is per ticket anyway, is committed. See [Choosing maintain or commit](../programming/maintain-or-commit.md).
 - **Business keys are enforced among live cases.** The business key is the tuple of argument fields named in `key=`, here `order_id`, and the gate allows one effect per business key at a time among live cases. An effect of a case that ended and stays, committed or ended with `ctx.end`, releases its claim, so a later ticket about the same order can refund it again.
 
@@ -128,7 +129,7 @@ The mail is keyed by `(ref, purpose)`, with the ticket as `ref`, so each ticket 
 
 ## Pitfalls
 
-- **End the ticket before its row leaves.** The cases view is `tickets`, open tickets. A ticket closed while its refund is only maintained ends the case, and the engine undoes the refund unless another ticket still maintains it. The body returns `ctx.end(...)` as soon as the refund confirms, which commits it.
+- **End the ticket before its row leaves.** The cases view is `tickets`, open tickets. A ticket closed while its refund is only maintained ends the case, and the engine undoes the refund unless another ticket still maintains it. The body commits the refund as soon as it confirms, and returns `ctx.end(...)`.
 - **Content is identity.** Two effects differ if any argument differs, including a field you did not mean to vary, such as a timestamp or a free-text note. Keep effect arguments to what the target needs, and put the rest in the business object you key on.
 - **A business key is a lock, not a merge.** Different arguments under one business key are a conflict, held for an operator by default. Choose `on_conflict="first"` only when any version is acceptable. See [Effects](../concepts/effects.md).
 - **A failed effect keeps its business key.** If the shared refund fails, no other version of a refund for that order runs, whichever ticket declares it, until a case passes the error as `reissue=`, or an operator hands the key to another version with `Client.resolve_conflict`. The engine does not yet free the key for either. See [Not yet in the engine](../operations/architecture.md#not-yet-in-the-engine).

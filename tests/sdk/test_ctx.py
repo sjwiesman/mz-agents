@@ -2080,3 +2080,42 @@ def test_a_failed_commit_and_its_reissue_follow_one_chain_of_the_obligation() ->
     ]
     values = {obligation_key(obl): entries, outcome_key(c0): outcome("failed", error="refused")}
     assert invoke(build(root), values=values).output == c1
+
+
+# --- ending -----------------------------------------------------------------------------------
+
+
+def test_ending_while_maintaining_fails_and_a_commit_keeps_it() -> None:
+    args = {"id": "b", "n": 1}
+    key = effect_key(["id"], args)
+    maintained = effect_id("act.book", key, args)
+    mode: list[str] = ["bare"]
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        ctx.maintain(book, args)
+        if mode[0] == "commit":
+            ctx.commit(book, args)
+        return ctx.end("done")
+
+    ep = _with_book(root)
+    bare = invoke(ep)
+    assert bare.status == "failed" and "ending keeps nothing by itself" in _error(bare).message
+    mode[0] = "commit"
+    kept = invoke(ep)
+    assert kept.status == "done" and kept.finished
+    assert [(e.effect_id, e.mode) for e in kept.effects] == [(maintained, "commit")]  # Converted, one effect.
+
+
+def test_ending_after_a_maintained_effect_failed_is_allowed() -> None:
+    args = {"id": "b", "n": 1}
+    e0 = effect_id("act.book", effect_key(["id"], args), args)
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        try:
+            await ctx.maintain(book, args)
+        except EffectFailedError:
+            return ctx.end("gave up")
+        return "booked"
+
+    res = invoke(_with_book(root), values={outcome_key(e0): outcome("failed", error="no rooms")})
+    assert (res.status, res.output, res.finished) == ("done", "gave up", True)

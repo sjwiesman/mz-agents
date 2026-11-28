@@ -78,6 +78,8 @@ async def plan(ctx: Ctx, t: Trip) -> dict[str, str]:
     ctx.commit(send_email, Email(case_id=ctx.case_id, purpose="itinerary", customer_id=t.traveller_id,
                                  body=", ".join(f"{k} {r}" for k, r in refs.items())))
     await ctx.sleep_until(t.departs_at, name="departure")
+    for book in BOOK.values():
+        ctx.commit(book, Booking(trip_id=t.trip_id))
     return ctx.end(refs)
 ```
 
@@ -85,7 +87,7 @@ The case ends in one of three ways:
 
 - **A booking fails.** `ctx.undo()` cancels the bookings that confirmed, the body commits the apology, and `ctx.end` ends the case. The ending run maintains no booking, so nothing is left to commit.
 - **The traveller cancels the trip.** The row leaves the cases view, and the engine cancels every booking. The itinerary email was committed and stays sent.
-- **The trip departs.** `ctx.end` commits every booking the ending run maintains. A cancellation after departure changes nothing.
+- **The trip departs.** The body commits every booking and returns `ctx.end`. A cancellation after departure changes nothing.
 
 `await ctx.undo()`:
 
@@ -124,10 +126,12 @@ async def handle(ctx: Ctx, req: RefundRequest) -> Remedy:
     if remedy.kind == "refund":
         ctx.maintain(refund, Refund(order_id=req.order_id, amount_cents=remedy.amount_cents))
     await ctx.sleep_until(order.paid_at + timedelta(days=120), name="window")
+    if remedy.kind == "refund":
+        ctx.commit(refund, Refund(order_id=req.order_id, amount_cents=remedy.amount_cents))
     return ctx.end(remedy)
 ```
 
-When a chargeback opens a month later, the next run returns `reply_only` and omits the refund. Once that run is accepted, the refund is an orphan, and the engine runs `reverse`. If the chargeback clears before the reversal is sent, nothing is undone. If it clears after the reversal confirmed, the next run maintains the refund again under its next issue, and the refund is paid again. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again). Once the 120-day window closes, `ctx.end` commits the refund, and no later chargeback reverses it through this case.
+When a chargeback opens a month later, the next run returns `reply_only` and omits the refund. Once that run is accepted, the refund is an orphan, and the engine runs `reverse`. If the chargeback clears before the reversal is sent, nothing is undone. If it clears after the reversal confirmed, the next run maintains the refund again under its next issue, and the refund is paid again. See [An undone effect declared again](effect-outcomes.md#an-undone-effect-declared-again). Once the 120-day window closes, the body commits the refund and ends, and no later chargeback reverses it through this case.
 
 The engine undoes an orphan only once every case that declared the effect has **decided**: its latest run is accepted. A case that waits on anything, even an unrelated approval, delays the undo. See [Ownership](../concepts/ownership.md) and [Undo](../concepts/undo.md).
 

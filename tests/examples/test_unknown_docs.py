@@ -76,6 +76,7 @@ async def body(ctx: Ctx, inp: dict) -> str:
         receipt = await ctx.maintain(refund, Refund(order_id=ctx.key, amount_cents=4000))
     except EffectFailedError as e:  # failed, or abandoned by an operator
         return ctx.end(f"escalate: {type(e).__name__}")
+    ctx.commit(refund, Refund(order_id=ctx.key, amount_cents=4000))  # It stays once the case ends.
     return ctx.end(receipt.refund_id)
 
 
@@ -90,6 +91,7 @@ async def notice_body(ctx: Ctx, inp: dict) -> str:
     except EffectUnknownError:
         ctx.log("the notice may not have been sent, continuing")
         return ctx.end("continued")
+    ctx.commit(refund, Refund(order_id=ctx.key, amount_cents=1))
     return ctx.end("sent")
 
 

@@ -7,7 +7,7 @@ A case runs for as long as its row is in the cases view. The body declares each 
 - **`ctx.maintain(action, args)`**: this should be so for as long as the case says it. When a later run stops declaring it, the engine undoes it with the action's `undo=`. When a run declares it again, the engine does it again.
 - **`ctx.commit(action, args)`**: do this one time. Once sent, it is a fact. No later run, departure or stop takes it back.
 
-A case ends when its row leaves the view, when it is stopped, or when the body returns `ctx.end(value)`. A departure or a stop undoes what is maintained. `ctx.end` commits what is maintained. What was committed stays either way.
+A case ends when its row leaves the view, when it is stopped, or when the body returns `ctx.end(value)`. A departure or a stop undoes what is maintained. `ctx.end` ends the case and keeps nothing by itself: a run that ends while it maintains fails, so commit what stays with `ctx.commit` first. What was committed stays either way.
 
 ## The question to ask
 
@@ -70,7 +70,7 @@ async def handle(ctx: Ctx, req: RefundRequest) -> str:
     return ctx.end("refunded")
 ```
 
-When the window closes, the body returns `ctx.end`, and every effect the ending run maintains is committed. `ctx.maintain(..., commit_after=timedelta(days=30))` commits one effect that long after it confirmed, and `commit_at=` at an aware datetime, while the case goes on.
+When the window closes, the body commits the refund with `ctx.commit`, which turns the maintained effect into a committed one without sending it again, and returns `ctx.end`. `ctx.maintain(..., commit_after=timedelta(days=30))` commits one effect that long after it confirmed, and `commit_at=` at an aware datetime, while the case goes on.
 
 ## Tentative until a person confirms
 

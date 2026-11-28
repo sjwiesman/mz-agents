@@ -91,7 +91,9 @@ async def trip(ctx: Ctx, t: Trip) -> dict[str, str] | None:
     ctx.commit(send_mail, Email(ref=t.trip_id, purpose="itinerary", customer_id=t.traveller_id,
                                 subject="Your trip is booked", body=itinerary))
     await ctx.sleep_until(t.departs_at, name="departure")
-    return ctx.end(refs)  # Commits every booking.
+    for book in BOOK.values():  # Departed: every booking stays.
+        ctx.commit(book, Booking(trip_id=t.trip_id))
+    return ctx.end(refs)
 
 
 ENDPOINT = Endpoint(
@@ -111,7 +113,7 @@ How it works:
 - **An undone booking stays undone for this case.** The case asked for the undo, so it keeps the undone issue of each booking. Awaiting a booking that the case's own `ctx.undo()` compensated raises `EffectUndoneError`, a subclass of `EffectFailedError`. So every later run lands in the `except` branch again, calls `ctx.undo()`, and finds nothing left to undo. To book again, pass the error as `reissue=`.
 
 - **The traveller cancelling ends the case.** Deleting the trip's row from `travel.trips` ends the case, and the engine undoes every booking the case maintains and did not commit. `client.stop("trip", trip_id)` and `mz-agents stop trip <trip_id>` do the same. No code in the workflow is involved. See [Operations](../operations/index.md).
-- **Departure commits the bookings.** The body sleeps until `departs_at`, then returns `ctx.end(refs)`. The sleeping run is the case's decision until departure: it waits only for time, so the engine accepts it and the bookings it maintains stand. Every effect that run maintains is committed, so cancelling the trip afterwards undoes nothing.
+- **Departure commits the bookings.** The body sleeps until `departs_at`, then returns `ctx.end(refs)`. The sleeping run is the case's decision until departure: it waits only for time, so the engine accepts it and the bookings it maintains stand. The run after departure commits every booking before it ends, so cancelling the trip afterwards undoes nothing.
 
 ## When things happen
 

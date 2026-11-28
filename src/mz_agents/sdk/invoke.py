@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ValidationError
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
-from mz_agents.protocol.keys import input_key, row_id_text, row_key
+from mz_agents.protocol.keys import input_key, outcome_key, row_id_text, row_key
 from mz_agents.protocol.models import (
     ActFailure,
     ActRequest,
@@ -199,8 +199,32 @@ def _run_body(ctx: Ctx, wf: Workflow) -> tuple[Any, bool]:
             "never awaited, so it did nothing: " + ", ".join(f"{p._what}(...) at {p._where}" for p in unawaited)
         )
     if isinstance(result, End):
+        _check_end(ctx)
         return to_json(result.value), True
     return to_json(result), False
+
+
+def _check_end(ctx: Ctx) -> None:
+    """Raises UsageError when a body that returns `ctx.end` maintains an effect in the body, other than one
+    it read as failed, undone or unknown: ending keeps nothing by itself, so what stays is committed and what
+    goes is no longer declared."""
+    rnd = ctx._round
+
+    def keeps(e: Any) -> bool:
+        # A maintained effect the run read as failed or undone keeps nothing, ended or not, and one it read as
+        # unknown is never undone by the engine: committing either changes nothing.
+        seen = rnd._values.get(outcome_key(e.effect_id))
+        return not (isinstance(seen, dict) and seen.get("state") in ("failed", "compensated", "unknown"))
+
+    maintained = [
+        e for e in rnd.effects.values() if e.scope is None and e.mode != "commit" and e.compensates is None and keeps(e)
+    ]
+    if maintained:
+        what = ", ".join(sorted({f"{e.action} {e.key}" for e in maintained}))
+        raise UsageError(
+            f"ending keeps nothing by itself: commit what stays with ctx.commit, and stop declaring what goes "
+            f"(maintained: {what})"
+        )
 
 
 def _invoke_response(

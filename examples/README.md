@@ -284,7 +284,7 @@ replacement shipment, emails the customer and notes the plan on the order page.
 - Maintained effects with `undo=` (release the unit, cancel the booking) and
   `update=` (edit the note in place), next to a committed email that is never
   sent twice.
-- `ctx.end` on dispatch, which commits the reservation and booking so they stay.
+- On dispatch the body commits the reservation and booking, so they stay, and returns `ctx.end`.
 - A parcel that recovers on its own, which undoes the whole reship.
 
 ## account_health

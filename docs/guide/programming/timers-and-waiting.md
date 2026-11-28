@@ -99,10 +99,12 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     if remedy.kind == "refund":
         ctx.maintain(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
     await ctx.sleep_until(order.paid_at + timedelta(days=120), name="window")
+    if remedy.kind == "refund":
+        ctx.commit(refund, Refund(order_id=ticket.order_id, amount_cents=remedy.amount_cents))
     return ctx.end(remedy)
 ```
 
-Until the timer fires, a change to anything the body read re-runs it, and each accepted run withdraws or undoes what it omits. A run that returns early, as the chargeback branch does, returns the case's current outcome and keeps the case live. When the timer fires, the run that reaches `ctx.end` commits every effect it maintains and ends the case.
+Until the timer fires, a change to anything the body read re-runs it, and each accepted run withdraws or undoes what it omits. A run that returns early, as the chargeback branch does, returns the case's current outcome and keeps the case live. When the timer fires, the run that reaches the end commits the refund and ends the case.
 
 To make one effect permanent at a time while the case goes on, pass `commit_after=` or `commit_at=` to `ctx.maintain`. To end a case on an event, end when the event is there:
 
