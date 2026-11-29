@@ -6,6 +6,23 @@ cluster and reading and writing persist directly. It replaces the transport of
 [version 1](protocol.md) and keeps its payloads. Where a section here says
 "as in v1", the v1 text is normative.
 
+> **Superseded in part (2026-11-29).** The Materialize design doc
+> `doc/developer/design/20261129_materialized_workflows.md` now owns how a
+> worker connects, and differs from §2 and §4.1 below in four ways.
+>
+> - A worker first makes a handshake request to environmentd, which answers
+>   with an address, a TLS server name and a ticket.
+> - environmentd does the catalog checks in that handshake: privileges, the
+>   code version, and the manifest digest. `Register` carries only the ticket,
+>   a worker ID and the kinds of work.
+> - balancerd terminates TLS and relays HTTP/2 to the replica. It does not
+>   pass TLS through, as §2.1 says. It needs a worker listener that offers
+>   ALPN `h2`.
+> - There is no stable per-runtime hostname. The handshake names the active
+>   replica, and a worker repeats it after a disconnect.
+>
+> The object is also called `WORKFLOW RUNTIME` there, not `AGENT`.
+
 ## 0. What changes and what does not
 
 Version 1 has the runtime call stateless HTTP endpoints. Version 2 reverses the
