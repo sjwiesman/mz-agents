@@ -24,8 +24,9 @@ from typing import Any, LiteralString
 import psycopg
 
 from mz_agents.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke, wire
+from mz_agents.protocol.held import holds, moved
 from mz_agents.protocol.keys import events_since_source, input_key, result_key, row_key, version_key
-from mz_agents.protocol.models import Call, WorkflowDecl
+from mz_agents.protocol.models import Call, Held, WorkflowDecl
 from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.db import Database, Pool, logical_now
 from mz_agents.runtime.endpoints import EndpointClient, Registry
@@ -231,8 +232,10 @@ class Invoker:
         and the case's `version:` key, which picks the endpoint and is recorded as a read, so a rollout that
         assigns the case another version rolls the run back. The case's timer seals are
         passed as `timers`, so a re-run cannot move a deadline an earlier run fixed, even after a run that
-        never reached it. A transaction that runs out of rounds or time restarts at a fresh `read_at` with
-        every key learned so far. Raises ProtocolViolation when the response fails verification,
+        never reached it. The previous run's peeks that hold (`protocol.held`) are passed as `held`, so a
+        peek made again in the same scope sees the value that run saw and a model request built from it is
+        the one already answered. A transaction that runs out of rounds or time restarts at a fresh
+        `read_at` with every key learned so far. Raises ProtocolViolation when the response fails verification,
         RuntimeError when a transaction learns no new key or the invocation learns more than `max_keys`, and
         lets endpoint and database errors propagate. Nothing is recorded in any of those cases."""
         wf = self.registry.workflow(workflow)
@@ -241,33 +244,63 @@ class Invoker:
             async with conn.transaction():
                 read_at = await self.db.now(conn)
                 cur = await conn.execute(
-                    "SELECT run_id, version FROM runs WHERE workflow = %s AND case_id = %s "
+                    "SELECT run_id, version, status, suspended_on::text FROM runs WHERE workflow = %s AND case_id = %s "
                     "ORDER BY version DESC, run_id DESC LIMIT 1",
                     [workflow, case_id],
                 )
                 prev = await cur.fetchone()
                 prev_reads: list[str] = []
                 prev_ready: dict[str, int] = {}
+                premises: list[tuple[str, str | None, str | None]] = []
+                peeks: list[tuple[str, str | None, str | None, str | None]] = []
+                ended: list[str] = []
                 if prev is not None:
                     cur = await conn.execute(
-                        "SELECT kind, key, ref, ready_at::text FROM intents WHERE run_id = %s", [prev[0]]
+                        "SELECT kind, key, ref, ready_at::text, val::text, scope FROM intents WHERE run_id = %s",
+                        [prev[0]],
                     )
-                    for kind, key, ref, ready_at in await cur.fetchall():
+                    for kind, key, ref, ready_at, val, scope in await cur.fetchall():
                         if kind in ("read", "peek"):
                             prev_reads.append(key)
+                            if kind == "read":
+                                premises.append((key, scope, val))
+                            else:
+                                peeks.append((key, scope, val, ref))
                         elif kind == "effect" and ready_at is not None:
                             prev_ready[ref] = int(ready_at)
+                        elif kind == "scope":
+                            ended.append(scope)
                 cur = await conn.execute(
-                    "SELECT scope, fire_at::text FROM seal_state "
-                    "WHERE workflow = %s AND case_id = %s AND scope LIKE 'timer:%%'",
+                    "SELECT scope, state, fire_at::text FROM seal_state WHERE workflow = %s AND case_id = %s",
                     [workflow, case_id],
                 )
-                timers = {scope.removeprefix(TIMER): int(fire_at) for scope, fire_at in await cur.fetchall()}
+                timers: dict[str, int] = {}
+                sealed: set[str] = set()
+                for scope, state, fire_at in await cur.fetchall():
+                    if scope.startswith(TIMER):
+                        timers[scope.removeprefix(TIMER)] = int(fire_at)
+                    elif state == "sealed":
+                        sealed.add(scope)
                 version = (prev[1] if prev else 0) + 1
 
                 snap = _Snapshot()
                 vkey = version_key(workflow, case_id)
                 await self._fetch(conn, snap, [*input_keys(wf, case_id), *prev_reads, *learned, vkey])
+                held: dict[tuple[str, str | None], tuple[str | None, str]] = {}  # (key, scope) -> (val, first run)
+                if prev is not None:
+                    moves = moved(
+                        workflow=workflow,
+                        case_id=case_id,
+                        status=prev[2],
+                        suspended_on=wire.loads(prev[3]) if prev[3] else [],
+                        ended=ended,
+                        premises=premises,
+                        now={k: snap.text.get(k) for k, _, _ in premises},
+                        sealed=sealed.__contains__,
+                    )
+                    held = {
+                        (key, scope): (val, ref or prev[0]) for key, scope, val, ref in peeks if holds(scope, moves)
+                    }
                 assigned = wire.loads(snap.text[vkey]) if vkey in snap.text else None
                 endpoint = self.registry.endpoint_for(workflow, assigned)
 
@@ -287,6 +320,10 @@ class Invoker:
                         read_at=read_at,
                         snapshot=snap.wire(),
                         timers=timers,
+                        held=[
+                            Held(key=k, scope=sc, value=None if v is None else wire.loads(v), absent=v is None)
+                            for (k, sc), (v, _) in held.items()
+                        ],
                     )
                     res = await endpoint.invoke(req)
                     if res.status != "needs":
@@ -325,7 +362,7 @@ class Invoker:
                 for c in calls:
                     caller.reserve(c[1])
             try:
-                await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, [vkey])
+                await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, held, [vkey])
             except BaseException:
                 if caller is not None:
                     for c in calls:
@@ -353,19 +390,27 @@ class Invoker:
         prev_ready: dict[str, int],
         existing: dict[str, Any],
         timers: dict[str, int],
+        held: dict[tuple[str, str | None], tuple[str | None, str]],
         extra_reads: Sequence[str] = (),
     ) -> None:
         """Writes the run, its intents (the steps and iterations that ended in it among them), the effects and
         children it declares that the case's `declared` rows lack, logs, moved deadlines and new requests in
         one transaction, stamped with the logical time read just before it. `existing`
         maps each request fingerprint already recorded to its newest request. An observe request is
-        written once. A person's request is written again when what the reviewer is shown changes."""
+        written once. A person's request is written again when what the reviewer is shown changes. `held`
+        maps each peek the request held to the value it held and the run that first saw that value: such a
+        peek is recorded with that value, and `ref` naming that run."""
         manifest = endpoint.loaded
         run_id = uuid.uuid4().hex
         rows: list[tuple] = []
         for r in res.reads:
-            kind = "read" if r.premise else "peek"  # A peek is recorded with the value seen and read by no rule.
-            rows.append((kind, r.key, snap.text.get(r.key), r.ref, r.fire_at, None, r.scope))
+            if r.premise:
+                rows.append(("read", r.key, snap.text.get(r.key), r.ref, r.fire_at, None, r.scope))
+            elif (r.key, r.scope) in held:  # A peek is recorded with the value seen and read by no rule.
+                val, first = held[(r.key, r.scope)]
+                rows.append(("peek", r.key, val, first, None, None, r.scope))
+            else:
+                rows.append(("peek", r.key, snap.text.get(r.key), None, None, None, r.scope))
         # Reads the runtime made on the run's behalf, such as its code version assignment, so a change to them
         # rolls the run back too.
         for key in extra_reads:

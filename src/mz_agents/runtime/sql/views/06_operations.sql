@@ -214,13 +214,15 @@ FROM (SELECT workflow, case_id, output, true AS ended, 1 AS rank FROM finished
 ORDER BY workflow, case_id, rank;
 
 -- The peeks of each live case's latest run (`Rows.peek`): what the run used
--- and does not react to, with the value it saw and the value now, and whether
--- it changed since. A peeked row takes effect on whatever change next runs the
--- case, so a changed peek is a decision that lags. `now` is SQL NULL when the
--- row is absent.
+-- and does not react to, with the scope it peeked in, the value it saw and the
+-- value now, and whether it changed since. A peeked row takes effect on
+-- whatever change next runs the case, so a changed peek is a decision that
+-- lags. `since_run` is the run that first saw the value: a run that continues
+-- another holds its peeks, and records the run it held them from in `ref`.
+-- `now` is SQL NULL when the row is absent.
 CREATE VIEW peeked AS
-SELECT l.workflow, l.case_id, l.run_id, i.key, i.val AS seen, w.val AS now,
-       i.val IS DISTINCT FROM w.val AS changed
+SELECT l.workflow, l.case_id, l.run_id, i.key, i.scope, i.val AS seen, w.val AS now,
+       i.val IS DISTINCT FROM w.val AS changed, COALESCE(i.ref, l.run_id) AS since_run
 FROM latest l
 JOIN intents i ON i.run_id = l.run_id AND i.kind = 'peek'
 LEFT JOIN world_rows w ON w.key = i.key;

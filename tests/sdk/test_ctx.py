@@ -49,6 +49,7 @@ from mz_agents.protocol.keys import (
     row_key,
     sealed_key,
 )
+from mz_agents.protocol.models import Held
 from mz_agents.sdk import (
     Budget,
     BudgetExceededError,
@@ -152,6 +153,7 @@ def invoke(
     timers: dict | None = None,
     read_at: int = T0,
     outcomes: bool = True,
+    held: Sequence[Held] = (),
 ) -> InvokeResponse:
     """One invocation of workflow "w". With `outcomes`, an `outcome:`, `released:` or `obligation:` key the test
     does not give is absent, as for an effect never sent: the round that asks for it is answered and the body
@@ -170,6 +172,7 @@ def invoke(
             read_at=read_at,
             snapshot=Snapshot(values=values, absent=absent),
             timers=timers or {},
+            held=list(held),
         )
         res = handle_invoke(endpoint, req)
         assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
@@ -1962,6 +1965,40 @@ def test_a_key_read_and_peeked_is_a_premise() -> None:
 
     res = invoke(build(root), values={a: 3})
     assert [(r.key, r.premise) for r in res.reads if r.key == a] == [(a, True)]
+
+
+def test_a_held_peek_returns_the_value_the_continued_run_saw_in_its_scope() -> None:
+    a = row_key("s.things", "k1", "a")
+    b = row_key("s.things", "k1", "b")
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        row = ctx.rows(THINGS).peek("k1")
+        return None if row is None else row.a
+
+    ep = build(root)
+    now = {a: 9, b: None}
+    held = [Held(key=a, value=7), Held(key=b, absent=True)]
+    res = invoke(ep, values=now, held=held)
+    assert res.output == 7  # The held value, not the snapshot's 9.
+    assert [(r.key, r.scope, r.premise) for r in res.reads if r.key == a] == [(a, None, False)]
+    elsewhere = [Held(key=a, scope="step:other:x", value=7), Held(key=b, scope="step:other:x", absent=True)]
+    assert invoke(ep, values=now, held=elsewhere).output == 9  # Held in another scope: read now.
+    assert invoke(ep, held=held).output == 7  # A held key needs no snapshot value.
+
+
+def test_a_key_read_after_a_held_peek_of_it_is_read_now() -> None:
+    a = row_key("s.things", "k1", "a")
+
+    async def root(ctx: Ctx, inp: Any) -> Any:
+        peeked = _present(ctx.rows(THINGS, fields=("a",)).peek("k1")).a
+        read = _present(ctx.rows(THINGS, fields=("a",)).get("k1")).a
+        return [peeked, read]
+
+    res = invoke(build(root), values={a: 9}, held=[Held(key=a, value=7)])
+    assert res.output == [9, 9]  # The read makes the key a premise, so the body runs again without holding it.
+    assert [(r.key, r.premise) for r in res.reads if r.key == a] == [(a, True)]
+    same = invoke(build(root), values={a: 7}, held=[Held(key=a, value=7)])
+    assert same.output == [7, 7]
 
 
 def test_a_maintained_declaration_reads_released_and_no_outcome() -> None:

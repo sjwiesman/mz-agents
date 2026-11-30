@@ -34,6 +34,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from mz_agents.protocol.held import holds, moved
 from mz_agents.protocol.keys import (
     events_since_source,
     loop_of,
@@ -43,7 +44,7 @@ from mz_agents.protocol.keys import (
     row_id_text,
     sealed_key,
 )
-from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeResponse, LogEntry
+from mz_agents.protocol.models import Approval, Call, Child, Effect, Held, InvokeResponse, LogEntry
 from mz_agents.protocol.rounds import invoke_rounds, run_sync
 from mz_agents.protocol.verify import verify_invoke
 from mz_agents.sdk._pending import Decision
@@ -307,6 +308,9 @@ class _Memory:
         self.ran: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case this pass.
         self.last: dict[tuple[str, str], InvokeResponse] = {}  # The last run of each case in any pass.
         self.read_values: dict[tuple[str, str], dict[str, Any]] = {}
+        # The last run of each case: its premises as (key, scope, value), and its peeks by (key, scope).
+        self.premises: dict[tuple[str, str], list[tuple[str, str | None, Any]]] = {}
+        self.peeked: dict[tuple[str, str], dict[tuple[str, str | None], Any]] = {}
         self.masked: set[str] = set()  # Keys `fetch` serves absent, for `probe_peeks`.
         self.standing: dict[tuple[str, str], Any] = {}  # standing: values, from each case's standing run.
 
@@ -413,6 +417,7 @@ class _Memory:
         for _ in range(MAX_ANSWERS):
             warm = self.warm.get(case, [])
             known = self.fetch(warm)
+            held = self.held(case)
             _, res = run_sync(
                 invoke_rounds(
                     lambda req: self.invoke(req, case),
@@ -424,9 +429,17 @@ class _Memory:
                     read_at=self.now,
                     values=known,
                     absent=[k for k in warm if k not in known],
+                    held=[
+                        Held(key=k, scope=sc, value=None if v is _ABSENT else v, absent=v is _ABSENT)
+                        for (k, sc), v in held.items()
+                    ],
                     max_rounds=MAX_ROUNDS,
                 )
             )
+            self.premises[case] = [(r.key, r.scope, self.value(r.key)) for r in res.reads if r.premise]
+            self.peeked[case] = {
+                (r.key, r.scope): held.get((r.key, r.scope), self.value(r.key)) for r in res.reads if not r.premise
+            }
             due = False  # A timer registered now whose deadline has passed: the case runs again and sees it fire.
             for r in res.reads:
                 if r.fire_at is not None and r.key not in self.timers:
@@ -455,6 +468,24 @@ class _Memory:
             # case's decision, and keeps the output of the done run before it.
             self.standing[case] = self.stands(res, self.standing.get(case))
         return res
+
+    def held(self, case: tuple[str, str]) -> dict[tuple[str, str | None], Any]:
+        """The peeks of the case's last run that hold for its next run (`protocol.held`), by (key, scope)."""
+        prev = self.last.get(case)
+        if prev is None:
+            return {}
+        premises = self.premises.get(case, [])
+        moves = moved(
+            workflow=case[0],
+            case_id=case[1],
+            status=prev.status,
+            suspended_on=prev.suspended_on,
+            ended=[d.scope for d in prev.scopes_done],
+            premises=premises,
+            now={k: self.value(k) for k, _, _ in premises},
+            sealed=lambda scope: (case[0], case[1], scope) in self.seals,
+        )
+        return {(k, sc): v for (k, sc), v in self.peeked.get(case, {}).items() if holds(sc, moves)}
 
     def probe_peeks(self, case: tuple[str, str], res: InvokeResponse) -> InvokeResponse:
         """The response of the case's body run again on the same data with the rows `res` peeked absent,

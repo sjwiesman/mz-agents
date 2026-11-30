@@ -154,6 +154,12 @@ class Rows(Generic[M]):
 
             limit = ctx.rows(policy, fields=("refund_limit",)).peek("default")  # used, not followed
 
+        A peek holds until a premise of its scope changes. When the case runs again after its run waited,
+        each peek made again in the same step or iteration returns the value the waiting run saw, so the
+        requests built from it are the ones already answered, unless a premise read in that step or
+        iteration, or in one inside it, changed. A peek in the body is refreshed by any premise change.
+        The first peek of a key in a new step or iteration reads the row as it is now.
+
         A peeked value takes effect on whatever change next runs the case. A refund body that peeks the
         policy limit does nothing when finance lowers it; a week later an address edit runs the case again
         and the refund flips to needing approval. Peek what the decision may lag on (a row the case itself

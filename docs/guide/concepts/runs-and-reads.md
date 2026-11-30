@@ -60,6 +60,19 @@ A **key** names one value the body can read. A **read** is the body looking up o
 
 Every read is a **premise** of the run, except a peek. `ctx.rows(view).peek(key)` reads a row at the run's instant, as `get` does, but a change to it does not run the case again and does not keep the run from being accepted. A peeked value takes effect on whatever change next runs the case. A refund body peeks the policy limit. Finance lowers it and nothing happens. A week later an address edit runs the case again and the refund flips to needing approval. The rule: peek what the decision may lag on, never what it must follow. Good uses are a row the case itself writes, which would otherwise run it again without end, a noisy field of context such as `last_seen` or `updated_at`, and a setting that should apply from a case's next natural run on. `Client.peeked` and `mz-agents why` list the peeks that changed since the run, so the lag is visible.
 
+A peek **holds until a premise of its scope changes**. A case runs again for two kinds of reason: something a premise read changed, or something the waiting run asked for arrived (an observation's answer, an approval, a timer). Arrivals change nothing the decision was based on, so each peek the next run makes again in the same step or iteration returns the value the waiting run saw. Without that, a row that changed while a model was answering would change the request the body builds for that model, and the recorded answer would no longer match: the model would be asked again, and a row that changes faster than a model answers would keep the turn from ever finishing.
+
+A changed premise refreshes the peeks of the scope it was read in and of every scope inside it. A peek in the body is refreshed by any premise change. A peek in an iteration is refreshed only by a premise read in that iteration: a message that arrives for the next turn changes what the body reads of the events, so the turn that is waiting on a model keeps its peeks and is not asked again. The first peek of a key in a new step or iteration reads the row as it is now, so each turn of a conversation sees the row as it is when the turn starts.
+
+| Why the case runs again | Premises | A peek in the scope |
+|---|---|---|
+| An answer, approval or timer it waited on arrived | read now | the waiting run's value |
+| A premise read in the peek's scope, or a scope inside it, changed | read now | read now |
+| A premise read only outside the peek's scope changed | read now | the waiting run's value |
+| Its last run was done, or it never ran | read now | read now |
+
+A key read both in an iteration and in the body is recorded once, in the body, so its change does not refresh the iteration's peeks: the iteration runs again with the key's new value beside the held peek. A peek made in a sealed step is fixed for the life of the case, since a sealed step is never run again. To peek a setting once and keep it, peek it in a step called in the body with `key=`. To keep it for a conversation, peek it in the first iteration and carry it in the loop's state.
+
 A declaration reads no outcome. `ctx.maintain` and `ctx.commit` read only whether the engine released an earlier issue of the effect (an undo, an update, or an operator's `reissue`), so an effect reaching its final state runs the case again only when the body reads it: an `await`, `confirmed`, `settled`, `outcome`, or `ctx.outcome`.
 
 A key that has no value yet reads as **absent**. Absence is a value like any other. An observable answer that has not arrived is an absent key, and so is a timer that has not fired.

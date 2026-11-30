@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from mz_agents.protocol.keys import race_key, sealed_key
 from mz_agents.protocol.models import Approval, Call, Child, Effect, InvokeRequest, LogEntry, Read, ScopeDone
 from mz_agents.sdk._scopes import common_scope
-from mz_agents.sdk.errors import NeedKeys, Suspend
+from mz_agents.sdk.errors import NeedKeys, Suspend, Unhold
 from mz_agents.sdk.timescale import ms, ms_of
 
 if TYPE_CHECKING:
@@ -42,10 +42,13 @@ class Round:
         self._values = request.snapshot.values
         self._absent = set(request.snapshot.absent)
         self._timers = request.timers  # When each timer and race reached before fires.
+        # The values the run before this one peeked, by (key, scope), where they hold: a peek there returns them.
+        self._held = {(h.key, h.scope): (ABSENT if h.absent else h.value) for h in request.held}
+        self._held_used: dict[str, Any] = {}  # Keys a peek answered from `_held`, with the value it returned.
 
         # The emission.
         self.reads: dict[str, Read] = {}
-        self.peeks: dict[str, Read] = {}  # Keys only peeked: reads that are no premise.
+        self.peeks: dict[tuple[str, str | None], Read] = {}  # Keys only peeked, by (key, scope): no premise.
         self.calls: dict[str, Call] = {}
         self.approvals: dict[tuple[str | None, str], Approval] = {}  # By (scope, name).
         self.effects: dict[str, Effect] = {}
@@ -95,25 +98,27 @@ class Round:
 
     def look(self, keys: Sequence[str]) -> list[Any]:
         """The values of `keys` (or ABSENT), each recorded as a peek of the scope the body is in: a read
-        that is no premise of the run, unless the run also reads it. Raises NeedKeys naming every key the
-        snapshot does not know."""
-        unknown = [k for k in keys if not self.knows(k)]
+        that is no premise of the run, unless the run also reads it. A peek in a scope where the run
+        before this one peeked the key, and that peek holds, returns the value that run saw
+        (`InvokeRequest.held`). Raises NeedKeys naming every other key the snapshot does not know."""
+        held = {k: self._held[(k, self.scope)] for k in keys if k not in self.reads and (k, self.scope) in self._held}
+        unknown = [k for k in keys if k not in held and not self.knows(k)]
         if unknown:
             raise NeedKeys(unknown)
         vals = []
         for k in keys:
-            vals.append(self._values.get(k, ABSENT))
+            if k in held:
+                vals.append(held[k])
+                self._held_used[k] = held[k]
+            else:
+                vals.append(self._values.get(k, ABSENT))
             if k not in self.reads:
-                prior = self.peeks.get(k)
-                if prior is None:
-                    self.peeks[k] = Read(key=k, scope=self.scope, premise=False)
-                elif (common := common_scope(prior.scope, self.scope)) != prior.scope:
-                    self.peeks[k] = prior.model_copy(update={"scope": common})
+                self.peeks.setdefault((k, self.scope), Read(key=k, scope=self.scope, premise=False))
         return vals
 
     def all_reads(self) -> list[Read]:
-        """The reads to report: every premise, then every key only peeked."""
-        return [*self.reads.values(), *(r for k, r in self.peeks.items() if k not in self.reads)]
+        """The reads to report: every premise, then every key only peeked, once per scope it was peeked in."""
+        return [*self.reads.values(), *(r for (k, _), r in self.peeks.items() if k not in self.reads)]
 
     def probe(self, keys: Sequence[str]) -> list[Any]:
         """The values of `keys` (or ABSENT), recording each read. Raises NeedKeys naming every key the
@@ -128,9 +133,10 @@ class Round:
         scope that contains them all."""
         prior = self.reads.get(key)
         if prior is None:
-            peeked = self.peeks.pop(key, None)  # A key read and peeked is a premise.
-            if peeked is not None:
-                scope = common_scope(peeked.scope, scope)
+            if key in self._held_used and self._held_used[key] != self._values.get(key, ABSENT):
+                raise Unhold(key)  # The body used a held value the premise now contradicts.
+            for peeked in [p for p in self.peeks if p[0] == key]:  # A key read and peeked is a premise.
+                scope = common_scope(self.peeks.pop(peeked).scope, scope)
             self.reads[key] = Read(key=key, fire_at=fire_at, ref=ref, scope=scope)
         elif prior.scope != scope and (common := common_scope(prior.scope, scope)) != prior.scope:
             self.reads[key] = prior.model_copy(update={"scope": common})

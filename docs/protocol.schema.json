@@ -741,6 +741,45 @@
       "title": "ErrorInfo",
       "type": "object"
     },
+    "Held": {
+      "additionalProperties": false,
+      "description": "A peek the case's latest run made, with the value it saw: the body's peek of `key` in `scope`\nreturns `value` (absent when `absent`) in place of the snapshot's. Sent when that run was pending and\nno premise made in `scope`, or a scope inside it, changed since other than what it waited on\n(`protocol.held`).",
+      "properties": {
+        "absent": {
+          "default": false,
+          "title": "Absent",
+          "type": "boolean"
+        },
+        "key": {
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "description": "A step or iteration of the body, as the SDK names it",
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "Held",
+      "type": "object"
+    },
     "HttpError": {
       "additionalProperties": false,
       "properties": {
@@ -871,6 +910,14 @@
           "minLength": 1,
           "title": "Code Version",
           "type": "string"
+        },
+        "held": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Held"
+          },
+          "title": "Held",
+          "type": "array"
         },
         "invocation_id": {
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -1428,7 +1475,7 @@
     },
     "Read": {
       "additionalProperties": false,
-      "description": "A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)\nexactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in.\n`premise` is false for a peek (`Rows.peek`): a `row:` key whose change does not run the case again\nand does not keep the run from being accepted. A key both read and peeked is a premise.",
+      "description": "A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)\nexactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in.\n`premise` is false for a peek (`Rows.peek`): a `row:` key whose change does not run the case again\nand does not keep the run from being accepted. A peek is reported once per scope it was made in, with\nthat scope. A key both read and peeked is a premise, reported once.",
       "properties": {
         "fire_at": {
           "anyOf": [

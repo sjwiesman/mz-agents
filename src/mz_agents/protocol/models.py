@@ -294,6 +294,9 @@ class Manifest(_Model):
         return next((t for t in self.observables if t.name == name), None)
 
 
+Scope = Annotated[str, Field(min_length=1, description="A step or iteration of the body, as the SDK names it")]
+
+
 class Snapshot(_Model):
     """What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.
     A key in neither is unknown, and a body that touches it answers `needs`."""
@@ -315,6 +318,27 @@ class Snapshot(_Model):
         return key in self.values or key in self.absent
 
 
+class Held(_Model):
+    """A peek the case's latest run made, with the value it saw: the body's peek of `key` in `scope`
+    returns `value` (absent when `absent`) in place of the snapshot's. Sent when that run was pending and
+    no premise made in `scope`, or a scope inside it, changed since other than what it waited on
+    (`protocol.held`)."""
+
+    key: Name
+    scope: Scope | None = None
+    value: JsonValue = None
+    absent: bool = False
+
+    @model_validator(mode="after")
+    def _row_key(self) -> Held:
+        _check_key(self.key)
+        if not self.key.startswith("row:"):
+            raise ValueError(f"held {self.key}: only a row: key can be peeked")
+        if self.absent and self.value is not None:
+            raise ValueError(f"held {self.key}: an absent value has no value")
+        return self
+
+
 class InvokeRequest(_Model):
     protocol: Version
     invocation_id: Annotated[str, Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
@@ -326,23 +350,23 @@ class InvokeRequest(_Model):
     read_at: Ms
     snapshot: Snapshot
     timers: dict[str, Ms] = {}
+    held: list[Held] = []
 
     @model_validator(mode="after")
     def _timer_keys(self) -> InvokeRequest:
         for k in self.timers:
             if not is_timed(k):
                 raise ValueError(f"timers key {k!r} is not an after: or race: key")
+        _unique([(h.key, h.scope) for h in self.held], "held peek")
         return self
-
-
-Scope = Annotated[str, Field(min_length=1, description="A step or iteration of the body, as the SDK names it")]
 
 
 class Read(_Model):
     """A key the body read. `fire_at` is set exactly on after: and race: keys, `ref` (the raced key)
     exactly on race: keys. `scope` is the innermost step or iteration every read of the key was made in.
     `premise` is false for a peek (`Rows.peek`): a `row:` key whose change does not run the case again
-    and does not keep the run from being accepted. A key both read and peeked is a premise."""
+    and does not keep the run from being accepted. A peek is reported once per scope it was made in, with
+    that scope. A key both read and peeked is a premise, reported once."""
 
     key: Name
     fire_at: Ms | None = None
@@ -545,16 +569,19 @@ class InvokeResponse(_Model):
             if extra:
                 raise ValueError(f"failed: only reads and logs count, found {extra}")
 
-        read_keys = [r.key for r in self.reads]
+        read_keys = [r.key for r in self.reads if r.premise]
         _unique(read_keys, "read")
+        _unique([(r.key, r.scope) for r in self.reads if not r.premise], "peek")
+        if both := sorted({r.key for r in self.reads if not r.premise} & set(read_keys)):
+            raise ValueError(f"keys both read and peeked: {both}")
         awaited = set(read_keys) | {r.ref for r in self.reads if r.ref}
         _unique(self.suspended_on, "suspended_on key")
-        unread = [k for k in self.suspended_on if k not in read_keys]
-        if unread:
-            raise ValueError(f"suspended_on names keys that are not read: {unread}")
         peeked = {r.key for r in self.reads if not r.premise}
         if waited := [k for k in self.suspended_on if k in peeked]:
             raise ValueError(f"suspended_on names keys the run only peeked: {waited}")
+        unread = [k for k in self.suspended_on if k not in read_keys]
+        if unread:
+            raise ValueError(f"suspended_on names keys that are not read: {unread}")
         _unique([c.fingerprint for c in self.calls], "call fingerprint")
         _unique([a.fingerprint for a in self.approvals], "approval fingerprint")
         _unique([(a.scope, a.name) for a in self.approvals], "approval name")

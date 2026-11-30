@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from mz_agents.protocol import SUPPORTED_VERSIONS, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
-from mz_agents.protocol.models import Effect
+from mz_agents.protocol.models import Effect, Held
 from mz_agents.protocol.verify import sleeps_until
 
 FP = "a" * 32
@@ -94,8 +94,26 @@ def test_a_peek_is_a_row_key_no_wait_names() -> None:
         Read(key=f"result:{FP}", premise=False)
     with pytest.raises(ValidationError, match="only peeked"):
         resp(status="pending", reads=[{"key": "row:t/1/f", "premise": False}], suspended_on=["row:t/1/f"])
-    with pytest.raises(ValidationError, match="read"):  # One key, one read: a peek beside a read of it.
+    with pytest.raises(ValidationError, match="both read and peeked"):
         resp(status="done", reads=[{"key": "row:t/1/f"}, {"key": "row:t/1/f", "premise": False}])
+
+
+def test_a_key_is_peeked_once_per_scope() -> None:
+    resp(
+        status="done",
+        reads=[{"key": "row:t/1/f", "premise": False}, {"key": "row:t/1/f", "premise": False, "scope": "each:turns:1"}],
+    )
+    with pytest.raises(ValidationError, match="duplicate peek"):
+        resp(status="done", reads=[{"key": "row:t/1/f", "premise": False}, {"key": "row:t/1/f", "premise": False}])
+
+
+def test_a_held_peek_is_a_row_key_once_per_scope() -> None:
+    Held(key="row:t/1/f", value=1)
+    Held(key="row:t/1/f", absent=True)
+    with pytest.raises(ValidationError, match="only a row: key"):
+        Held(key=f"result:{FP}", value=1)
+    with pytest.raises(ValidationError, match="no value"):
+        Held(key="row:t/1/f", value=1, absent=True)
 
 
 def test_timed_reads() -> None:

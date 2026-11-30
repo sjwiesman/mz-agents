@@ -107,7 +107,10 @@ class Peeked:
     """A row a live case's latest run peeked (`Rows.peek`), from `Client.peeked`: the run used it and does
     not react to it. `seen` is the value the run saw and `now` the value now, as JSON (None while absent),
     and `changed` whether they differ: a changed peek takes effect on whatever change next runs the case,
-    so the case's decision lags it until then. `key` is the `row:` key (docs/keys.abnf)."""
+    so the case's decision lags it until then. `key` is the `row:` key (docs/keys.abnf), and `scope` the
+    step or iteration it was peeked in (None for the body). `since_run` is the run that first saw `seen`:
+    a run that continues another after an answer arrived holds the peeks it made, so it is an earlier
+    run than the latest when the value was held."""
 
     workflow: str
     case_id: str
@@ -115,6 +118,8 @@ class Peeked:
     seen: Any
     now: Any
     changed: bool
+    scope: str | None = None
+    since_run: str | None = None
 
 
 @dataclass(frozen=True)
@@ -751,9 +756,9 @@ class Client:
             params.append(changed)
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         with self.conn.cursor(row_factory=tuple_row) as cur:
-            q = "SELECT workflow, case_id, key, seen::text, now::text, changed FROM peeked"
-            rows = cur.execute(trusted(q + where + " ORDER BY workflow, case_id, key"), params).fetchall()
-        return [Peeked(r[0], r[1], r[2], wire.loads(r[3]), wire.loads(r[4]), r[5]) for r in rows]
+            q = "SELECT workflow, case_id, key, seen::text, now::text, changed, scope, since_run FROM peeked"
+            rows = cur.execute(trusted(q + where + " ORDER BY workflow, case_id, key, scope"), params).fetchall()
+        return [Peeked(r[0], r[1], r[2], wire.loads(r[3]), wire.loads(r[4]), r[5], r[6], r[7]) for r in rows]
 
     def unknown_effects(self) -> list[UnknownEffect]:
         """Every effect in state `unknown`, decided or not, oldest first. The ones that need an operator

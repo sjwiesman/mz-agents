@@ -48,6 +48,7 @@ from mz_agents.sdk.errors import (
     PermanentError,
     RetryableError,
     Suspend,
+    Unhold,
     UsageError,
 )
 from mz_agents.sdk.jsonable import from_json, normalize_world, to_json
@@ -140,7 +141,15 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
         raise NotFound(f"unknown workflow {request.workflow!r}")
     if request.code_version != endpoint.code_version:
         raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
+    while True:
+        try:
+            return _invoke(endpoint, request, wf)
+        except Unhold as e:  # A key read after a held peek of it is a premise: run again without holding it.
+            request = request.model_copy(update={"held": [h for h in request.held if h.key != e.key]})
 
+
+def _invoke(endpoint: Endpoint, request: InvokeRequest, wf: Workflow) -> InvokeResponse:
+    """One execution of `wf`'s body on `request`, as `handle_invoke` describes."""
     ctx = Ctx(wf, request, endpoint.children_of(wf), endpoint.views, endpoint._actions)
     status: RunStatus = "done"
     output, error, ended = None, None, False

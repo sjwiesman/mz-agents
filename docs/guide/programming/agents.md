@@ -90,7 +90,7 @@ Read(shipments, key=ctx.key, fields=("status",), description="This order's shipm
 
 ### Peek: shown, not followed
 
-`Peek(view, fields=..., ...)` takes the same arguments as `Read` and reads with `Rows.peek`: the model is told the row, and a change to it alone does not run the case again. The next run for another reason sends the changed row in the request, so the model is asked again then. The description the model is given says the row may be out of date.
+`Peek(view, fields=..., ...)` takes the same arguments as `Read` and reads with `Rows.peek`: the model is told the row, and a change to it alone does not run the case again. While the turn's calls are answered, the row the model was told stays the one it saw, so a change mid-turn asks nothing again. The next run for another reason, or the next iteration, sends the changed row in the request, so the model is asked again then. The description the model is given says the row may be out of date.
 
 ```python
 Read(customers, key=ctx.key, fields=("status",), name="customer_status"),

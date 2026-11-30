@@ -79,7 +79,7 @@ The rows of `view` as of `ctx.now`, read by key like a dict. Returns at once. Ea
 | `rows[key]` | The row. While it is absent the run ends **pending**, and the body runs again once the row appears |
 | `rows.get(key, default=None)` | The row, or `default` if there is none, at once |
 | `key in rows` | Whether the row exists. A premise on every field read |
-| `rows.peek(key)` | The row, or `None`, at once, as `get` reads it, but no premise: a change to it does not run the case again and does not keep the run from being accepted. A key the run also reads is a premise |
+| `rows.peek(key)` | The row, or `None`, at once, as `get` reads it, but no premise: a change to it does not run the case again and does not keep the run from being accepted. It holds until a premise of its scope changes: after a run waited, the next run's peek in the same step or iteration sees the value the waiting run saw, unless a premise read in that step or iteration changed. A key the run also reads is a premise |
 | `await rows.until(key, predicate, *, timeout, name)` | The row once it exists and matches. See [`rows.until`](#rowsuntil) |
 
 Each field read is a key of its own: a change to a column you did not read does not re-run the body. A peeked value takes effect on whatever change next runs the case, so peek what the decision may lag on (a row the case itself writes, a noisy field such as `updated_at`, a setting that should apply from a case's next natural run), never what it must follow. `Client.peeked` and `mz-agents why` show the peeks that changed since the run. `Rows` cannot be iterated or measured, because a run depends only on the keys it reads: iterating raises `TypeError`.

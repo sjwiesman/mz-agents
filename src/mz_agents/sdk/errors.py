@@ -251,3 +251,12 @@ class Suspend(Interrupt):
     def __init__(self, keys: Sequence[str]) -> None:
         super().__init__(f"waits on {list(keys)}")
         self.keys = list(keys)
+
+
+class Unhold(Interrupt):
+    """The run read `key` as a premise after it peeked a held value of it that the snapshot no longer has.
+    A key both read and peeked is a premise, so the round runs again without holding it."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"read {key} after peeking a held value of it")
+        self.key = key

@@ -57,8 +57,9 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeRe
         problems.append(f"sleeps_until {response.sleeps_until} != recomputed {wait}")
 
     # Every read must have been answered by the snapshot. Otherwise the answer should have been `needs`.
+    held = {(h.key, h.scope) for h in request.held}
     for r in response.reads:
-        if not snap.knows(r.key):
+        if not snap.knows(r.key) and (r.premise or (r.key, r.scope) not in held):
             problems.append(f"read {r.key} is not in the snapshot")
 
     # Observable answers are shared by every stay of a row: calls are scoped to the row key.

@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import inspect
 import uuid
-from collections.abc import Callable, Coroutine, Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from typing import Any
 
 from mz_agents.protocol.canonical import PROTOCOL_VERSION
-from mz_agents.protocol.models import InvokeRequest, InvokeResponse, Snapshot
+from mz_agents.protocol.models import Held, InvokeRequest, InvokeResponse, Snapshot
 
 
 async def _maybe(value: Any) -> Any:
@@ -37,13 +37,14 @@ async def invoke_rounds(
     values: Mapping[str, Any] = {},
     absent: Iterable[str] = (),
     timers: Mapping[str, int] = {},
+    held: Sequence[Held] = (),
     max_rounds: int = 16,
 ) -> tuple[InvokeRequest, InvokeResponse]:
     """Invokes one case until it answers with something other than `needs`, and returns the last request
     and its response. `fetch(keys)` returns the present values of the keys it is given, and every key it
     leaves out is absent. `values` and `absent` are the keys known before the first round, and are not
-    changed. Raises RuntimeError after `max_rounds` `needs` answers, and lets errors of `invoke` and
-    `fetch` propagate."""
+    changed. `held` are the peeks of the run this one continues (`protocol.held`). Raises RuntimeError
+    after `max_rounds` `needs` answers, and lets errors of `invoke` and `fetch` propagate."""
     known, gone = dict(values), set(absent)
     invocation = str(uuid.uuid4())
     for rnd in range(1, max_rounds + 1):
@@ -58,6 +59,7 @@ async def invoke_rounds(
             read_at=read_at,
             snapshot=Snapshot(values=known, absent=sorted(gone)),
             timers=dict(timers),
+            held=list(held),
         )
         res: InvokeResponse = await _maybe(invoke(req))
         if res.status != "needs":

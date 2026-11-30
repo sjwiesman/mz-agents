@@ -75,12 +75,14 @@ class Run:
     at: int
     code_version: str
     input: Any  # The case's input as the run read it.
-    reads: list[dict] = field(default_factory=list)  # {key, val (wire text or None), ref, fire_at, scope, premise}
+    # {key, val (wire text or None), ref, fire_at, scope, premise}. A held peek's `ref` is the run that first saw `val`.
+    reads: list[dict] = field(default_factory=list)
     effects: list[dict] = field(default_factory=list)  # {effect_id, action, key, args, ready_at, scope, ...}
     children: list[dict] = field(default_factory=list)  # {workflow, case_id, input, retain_ms, scope}
     scopes: list[dict] = field(default_factory=list)  # {scope, output, input}
     logs: list[Any] = field(default_factory=list)
     sleeps_until: int | None = None  # A timed wait: the least deadline of the timers it waits on.
+    suspended_on: list[str] = field(default_factory=list)  # A pending run: the keys it waits on.
 
 
 @dataclass

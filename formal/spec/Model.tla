@@ -255,6 +255,8 @@ CONSTANTS
 \* "TP":  a timed wait read its timer with a deadline after its `read_at`
 \* "TR":  a timed wait is accepted by a recheck, never at its record
 \* "TO":  maintenance keeps the newest done run of a case, which its outcome reads
+\* "PH":  a run that continues a pending run holds the value it peeked (DD41)
+\* "PS":  a peek in S holds while no read inside S moved, whatever the body read (DD41)
 On(n) == n \notin Off
 
 \* The effects before the wait read no issue key.
@@ -534,6 +536,57 @@ ChangedIn(c, i) ==
         \/ l.tk # "-" /\ l.tk # TimerKey(c)
         \/ l.t2 # "-" /\ l.t2 # Timer2Key(c)
         \/ l.rw # "-" /\ l.rw # world["w"]
+
+\* The reads a pending run waits on, as its `suspended_on` names them: the
+\* timer and the race input, else the awaited outcome, the reissue's outcome
+\* or the operator's decision.
+WaitedOn(c, l) ==
+    IF Waits(l) THEN WaitKeys(l)
+    ELSE IF l.oc = "absent" THEN {"oc"}
+    ELSE IF Reissues(c, l) THEN {"ro"}
+    ELSE IF l.d = "0" THEN {"d"} ELSE {}
+
+\* A run of c now continues run i (DD41): run i was pending, and every read
+\* of it that differs from the current value is one it waited on, or the
+\* seal of S, which it executed. ChangedIn without the waited reads.
+Continues(c, i) ==
+    LET l == runs[c][i]
+        W == WaitedOn(c, l)
+    IN  /\ Status(c, l) = "pending"
+        /\ l.v = world[InKey(c)]
+        /\ l.ob # "-" => l.ob = OblEntry(OblRead(c, EffVal(c, l)))
+        /\ l.ai # "-" => l.ai = Issue(c)
+        /\ "oc" \notin W /\ l.oc # "-" => l.oc = Outcome(AwEff(c, l))
+        /\ "d" \notin W /\ l.d # "-" => l.d = Dec(AwEff(c, l))
+        /\ "ro" \notin W /\ l.ro # "-" => l.ro = Outcome("r")
+        /\ Executed(c, l) /\ SSealRun = 0 => l.y = world["y"]
+        /\ "t" \notin W /\ l.tk # "-" => l.tk = TimerKey(c)
+        /\ l.t2 # "-" => l.t2 = Timer2Key(c)
+        /\ "w" \notin W /\ l.rw # "-" => l.rw = world["w"]
+
+\* The newest run of c peeked q in the scope a run begun now peeks it in:
+\* the body, or S executed afresh.
+PeekedThere(c) ==
+    /\ Top(c) # 0 /\ runs[c][Top(c)].pk # "-"
+    /\ HasStep(c) => runs[c][Top(c)].ss = "absent"
+
+\* A read run i made inside S, which it executed, has moved: y, while S is
+\* not sealed.
+MovedInS(c, i) == LET l == runs[c][i] IN Executed(c, l) /\ SSealRun = 0 /\ l.y # world["y"]
+
+\* The peek of run i holds for a run begun now: run i was pending, and no
+\* read of the peek's scope moved. A peek in the body holds while run i is
+\* continued. A peek in S holds while no read inside S moved, whatever the
+\* body read. With PS off a peek in S is held by the body's rule (Mut_PS).
+PeekHolds(c, i) ==
+    /\ Status(c, runs[c][i]) = "pending"
+    /\ IF HasStep(c) /\ On("PS") THEN ~MovedInS(c, i) ELSE Continues(c, i)
+
+\* The value of q a run begun now peeks, outside a sealed S: the value the
+\* run before it peeked there when that peek holds, else q now. With PH off
+\* a peek is read afresh by every run (Mut_PH).
+HeldPk(c) ==
+    IF On("PH") /\ PeekedThere(c) /\ PeekHolds(c, Top(c)) THEN runs[c][Top(c)].pk ELSE world["q"]
 
 \* base: the newest accepted run. With A2V off acceptance is read from a view:
 \* the newest done run that is not the newest run with a changed read.
@@ -1111,7 +1164,7 @@ Begin(c) ==
                                    !.tk = tk, !.t2 = t2,
                                    !.rw = IF tk # "-" /\ RaceP /\ c = "P" THEN world["w"] ELSE "-"]} :
        \E rp \in {[rt EXCEPT !.pk = IF ~(PeekP /\ c = "P") THEN "-"
-                                   ELSE IF HasStep(c) /\ ss # "absent" THEN SSealPk ELSE world["q"]]} :
+                                   ELSE IF HasStep(c) /\ ss # "absent" THEN SSealPk ELSE HeldPk(c)]} :
        \E rb \in {[rp EXCEPT !.ob = IF ~Reached(rp) \/ OblRead(c, EffVal(c, rp)) = "none" THEN "-"
                                    ELSE OblEntry(OblRead(c, EffVal(c, rp)))]} :
        \E r0 \in {[rb EXCEPT !.ai = IF Reached(rb) /\ "e" \in Subst(c, rb) THEN Issue(c) ELSE "-"]} :
@@ -1910,6 +1963,15 @@ W_KeptWithdrawn ==
 \* The guarantee a peek gives up: the peeked value of the standing run of P
 \* is the current one. It is false of the model (`Peek_Lag`).
 FollowsPeek == (Stands("P") /\ LRun("P").pk # "-") => LRun("P").pk = world["q"]
+\* DD41. A run of P begun while the peek of the newest run of P holds, peeking
+\* where it peeked, sees the value it saw: a peek in the body while that run
+\* is continued, a peek in S while no read inside S moved. Mut_PH reads q
+\* afresh, and Mut_PS holds a peek in S by the body's rule.
+PeekHoldsOnContinue ==
+    [][(/\ PeekP /\ inv["P"].st = "idle" /\ inv'["P"].st = "run" /\ inv'["P"].ss \in {"absent", "none"}
+        /\ PeekedThere("P") /\ Status("P", runs["P"][Top("P")]) = "pending"
+        /\ IF HasStep("P") THEN ~MovedInS("P", Top("P")) ELSE Continues("P", Top("P")))
+       => inv'["P"].pk = runs["P"][Top("P")].pk]_vars
 \* A timed wait. Its acceptance removes an effect from `owned`.
 W_WaitWithdrew == \A w \in waits : w.e = {}
 \* The next issue of the effect it withdrew is attempted.

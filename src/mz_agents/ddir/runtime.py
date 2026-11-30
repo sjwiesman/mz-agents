@@ -49,8 +49,9 @@ from mz_agents.protocol import (
     verify_invoke,
     wire,
 )
+from mz_agents.protocol.held import holds, moved
 from mz_agents.protocol.keys import events_since_source
-from mz_agents.protocol.models import BUDGET_EXCEEDED, Idempotent, ObserveCall
+from mz_agents.protocol.models import BUDGET_EXCEEDED, Held, Idempotent, ObserveCall
 from mz_agents.runtime.caller import Caller
 from mz_agents.runtime.effects import LOST_BACKOFF, LOST_BACKOFF_CAP
 from mz_agents.runtime.endpoints import EndpointClient, Registry
@@ -114,6 +115,7 @@ class Invoker:
         prev_reads = [r["key"] for r in prev.reads] if prev else []
         prev_ready = {e["effect_id"]: e["ready_at"] for e in prev.effects} if prev else {}
         timers = self.store.timers(workflow, case_id)
+        held: dict[tuple[str, str | None], tuple[str | None, str]] = {}  # (key, scope) -> (val, first run)
         # After a quiet stretch no tick has moved `now`; `read_at`, and every `ready_at` set from it, must
         # not lag the wall clock.
         await self.engine.fresh(FRESH_MS)
@@ -123,6 +125,22 @@ class Invoker:
             snapshot: dict[str, str | None] = {}
             keys = input_keys(wf, case_id)
             await self._read(snapshot, frontier, [*keys, *prev_reads])
+            if prev is not None:
+                moves = moved(
+                    workflow=workflow,
+                    case_id=case_id,
+                    status=prev.status,
+                    suspended_on=prev.suspended_on,
+                    ended=[d["scope"] for d in prev.scopes],
+                    premises=[(r["key"], r["scope"], r["val"]) for r in prev.reads if r.get("premise", True)],
+                    now=snapshot,
+                    sealed=lambda scope: (workflow, case_id, scope) in self.store.seals,
+                )
+                held = {
+                    (r["key"], r["scope"]): (r["val"], r.get("ref") or prev.run_id)
+                    for r in prev.reads
+                    if not r.get("premise", True) and holds(r["scope"], moves)
+                }
             invocation_id = str(uuid.uuid4())
             rnd = 0
             while True:
@@ -142,6 +160,10 @@ class Invoker:
                     read_at=read_at,
                     snapshot=snap,
                     timers=timers,
+                    held=[
+                        Held(key=k, scope=sc, value=None if v is None else wire.loads(v), absent=v is None)
+                        for (k, sc), (v, _) in held.items()
+                    ],
                 )
                 res = await endpoint.invoke(req)
                 if res.status != "needs":
@@ -157,7 +179,7 @@ class Invoker:
         problems = verify_invoke(endpoint.loaded, req, res)
         if problems:
             raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
-        await self._record(endpoint, req, res, snapshot, version, prev_ready, timers, keys)
+        await self._record(endpoint, req, res, snapshot, version, prev_ready, timers, keys, held)
         for entry in res.logs:
             log.log(
                 logging.getLevelNamesMapping()[entry.level.upper()],
@@ -179,6 +201,7 @@ class Invoker:
         prev_ready: dict[str, int],
         timers: dict[str, int],
         input_keys_: list[str],
+        held: dict[tuple[str, str | None], tuple[str | None, str]],
     ) -> None:
         manifest = endpoint.loaded
         inputs = [None if (v := snapshot.get(k)) is None else wire.loads(v) for k in input_keys_]
@@ -200,13 +223,15 @@ class Invoker:
             input=case_input,
             logs=[e.model_dump(mode="json") for e in res.logs],
             sleeps_until=res.sleeps_until,
+            suspended_on=list(res.suspended_on),
         )
         for r in res.reads:
+            kept = None if r.premise else held.get((r.key, r.scope))
             run.reads.append(
                 {
                     "key": r.key,
-                    "val": snapshot.get(r.key),
-                    "ref": r.ref,
+                    "val": snapshot.get(r.key) if kept is None else kept[0],
+                    "ref": r.ref if kept is None else kept[1],
                     "fire_at": r.fire_at,
                     "scope": r.scope,
                     "premise": r.premise,

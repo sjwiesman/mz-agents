@@ -19,6 +19,8 @@ LIVE="Converges Reactive DoneIsDecided Settles EntitledIsAdmitted OrphanIsUndone
 DECIDE="DecisionFollowed"
 # Witnesses that are action properties.
 WITACT="W_SentBeforeDeadline"
+# Action properties checked only by the configs that name them.
+NAMED="PeekHoldsOnContinue"
 
 cfg() {
     name=$1; spec=$2; over=$3; props=$4
@@ -43,7 +45,7 @@ cfg() {
         if [ -n "$props" ]; then
             inv=""; act=""
             for p in $props; do
-                case " $ACTION $LIVE $DECIDE $WITACT " in *" $p "*) act="$act $p";; *) inv="$inv $p";; esac
+                case " $ACTION $LIVE $DECIDE $WITACT $NAMED " in *" $p "*) act="$act $p";; *) inv="$inv $p";; esac
             done
             [ -n "$inv" ] && { echo "INVARIANTS"; for p in $inv; do echo "    $p"; done; }
             [ -n "$act" ] && { echo "PROPERTIES"; for p in $act; do echo "    $p"; done; }
@@ -820,6 +822,27 @@ cfg PeekStep LiveSpec "$STEP
 PeekP = TRUE
 FlipKeys = {\"x\", \"y\", \"q\"}
 MaxFlips = 3"
+# A peek holds while its run continues (DD41). P peeks q, declares f by it
+# and awaits f, and q flips while it waits.
+PEEKAWAIT="$TREE
+PE1 = {}
+AwaitP = \"f\"
+PeekP = TRUE
+FlipKeys = {\"x\", \"z\", \"q\"}"
+cfg PeekAwait LiveSpec "$PEEKAWAIT" "$SAFETY $ACTION $LIVE PeekHoldsOnContinue"
+# A continuation that peeks afresh: must be violated.
+cfg Mut_PH Spec "$PEEKAWAIT
+Off = {\"PH\"}" "PeekHoldsOnContinue"
+# The peek inside S, and P awaits f after S: x may move while it waits, and
+# the peek in S holds while y does not.
+PEEKSTEPAWAIT="$STEP
+AwaitP = \"f\"
+PeekP = TRUE
+FlipKeys = {\"x\", \"y\", \"q\"}"
+cfg PeekStepAwait LiveSpec "$PEEKSTEPAWAIT" "$SAFETY $ACTION $LIVE PeekHoldsOnContinue"
+# A peek in S held by the body's rule: a move of x refreshes it. Must be violated.
+cfg Mut_PS Spec "$PEEKSTEPAWAIT
+Off = {\"PS\"}" "PeekHoldsOnContinue"
 # The guarantee a peek gives up, false of the model: must be violated.
 cfg Peek_Lag Spec "$TREE
 PeekP = TRUE

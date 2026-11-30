@@ -43,6 +43,8 @@ What this file adds to the record files:
   a finished case still needs a done run.
 * `outcome`: the output of the newest done run, which may be older than the base.
 * `ReadRow`, `rolledBackOf`: a peek is a read that is no premise, and no rule compares it.
+* `holdsOf`, `peekOf`: a run after a pending run holds the values it peeked in a scope whose
+  premises did not move (DD41).
 * `prune`: maintenance deletes the runs that are not owning runs, less the newest done run,
   and changes no relation.
 * `Accept`, `sealOf`: a seal is a row of `accepted`, and its output is read from its run.
@@ -801,6 +803,8 @@ structure ReadRow where
   key : Nat
   seen : Nat
   premise : Bool
+  /-- The step or iteration the read was made in, as a path; `[]` is the body. -/
+  scope : List Nat := []
 
 /-- `rollback`: some premise of the run differs from `current`. A peek is never compared. -/
 def rolledBackOf (reads : List ReadRow) (cur : Nat → Nat) : Bool :=
@@ -848,6 +852,52 @@ theorem peek_not_live (s : State) (rd : Nat → List ReadRow) (cur : Nat → Nat
   rw [h]
   exact ⟨fun _ _ => rfl, fun _ => Iff.rfl, fun _ => Iff.rfl, fun _ => Iff.rfl, fun _ => Iff.rfl,
     fun _ => Iff.rfl⟩
+
+/-- The peeks of the latest run made in scope `sc` hold (DD41): the run was pending, and no premise
+made in `sc` or a scope inside it differs from `current`, other than a key it waited on. A peek is
+never compared. In the body (`sc = []`) every premise counts. -/
+def holdsOf (reads : List ReadRow) (waited : Nat → Bool) (cur : Nat → Nat) (sc : List Nat) : Bool :=
+  reads.all fun r => !r.premise || waited r.key || r.seen == cur r.key || !sc.isPrefixOf r.scope
+
+/-- The value the next run peeks for `k` in scope `sc`: the value the latest run peeked there when
+its peeks in `sc` hold, else `current`. -/
+def peekOf (reads : List ReadRow) (waited : Nat → Bool) (cur : Nat → Nat) (k : Nat) (sc : List Nat) :
+    Nat :=
+  if holdsOf reads waited cur sc then
+    match reads.find? (fun r => !r.premise && r.key == k && r.scope == sc) with
+    | some r => r.seen
+    | none => cur k
+  else cur k
+
+/-- A key `j` whose premises were all made outside `sc` does not decide whether the peeks of `sc`
+hold: a later message, read by the body, leaves an iteration's peeks held. A key the run only
+peeked is such a key. -/
+theorem holdsOf_outside (reads : List ReadRow) (waited : Nat → Bool) (cur : Nat → Nat) (sc : List Nat)
+    (j v : Nat) (hj : ∀ r ∈ reads, r.key = j → r.premise = true → sc.isPrefixOf r.scope = false) :
+    holdsOf reads waited (fun x => if x = j then v else cur x) sc = holdsOf reads waited cur sc := by
+  unfold holdsOf
+  induction reads with
+  | nil => rfl
+  | cons r t ih =>
+    have ht := ih (fun x hx => hj x (by simp [hx]))
+    simp only [List.all_cons, ht]
+    by_cases hr : r.key = j
+    · cases hp : r.premise
+      · simp
+      · have hs := hj r (by simp) hr hp
+        simp [hs]
+    · simp [hr]
+
+/-- A peek holds while its scope's premises stay: when the peeks of `sc` hold, a key `j` read only
+outside `sc`, or only peeked, may change, and the next run still peeks in `sc` the value the latest
+run saw there. -/
+theorem continue_holds_peeks (reads : List ReadRow) (waited : Nat → Bool) (cur : Nat → Nat)
+    (k : Nat) (sc : List Nat) (j v : Nat) (r : ReadRow)
+    (hj : ∀ x ∈ reads, x.key = j → x.premise = true → sc.isPrefixOf x.scope = false)
+    (hr : reads.find? (fun x => !x.premise && x.key == k && x.scope == sc) = some r)
+    (hc : holdsOf reads waited cur sc = true) :
+    peekOf reads waited (fun x => if x = j then v else cur x) k sc = r.seen := by
+  simp only [peekOf, holdsOf_outside reads waited cur sc j v hj, hc, hr, if_true]
 
 /-- Deleting the runs recorded after the case seal changes nothing the engine reads. With
 `maintenance_invisible`: the stale runs are the recorded runs that are not owning runs. -/
