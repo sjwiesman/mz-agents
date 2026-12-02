@@ -31,7 +31,7 @@ The workflow runs once for each row of a view (here, each ticket). Nothing in th
 - **`maintain`** means *this should be so for as long as I say it*. When a later run stops saying it, it is undone.
 - **`commit`** means *do this once*. Once sent, it stays.
 
-Each run sees one consistent snapshot of the data. Answers from models, outside services and people are recorded, so a repeated run asks nobody twice. Every effect is sent once, under its business key. The decision can be a few lines of business logic, ask a person, or call a model.
+Each run sees one transactionally consistent snapshot of the data: Materialize observes each source transaction atomically and gives every read in a run the same logical timestamp, so a decision never acts on half of an update or on views that disagree with each other. Answers from models, outside services and people are recorded, so a repeated run asks nobody twice. Every effect is sent once, under its business key. The decision can be a few lines of business logic, ask a person, or call a model.
 
 ## Materialized agents
 
