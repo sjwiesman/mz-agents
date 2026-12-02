@@ -7,7 +7,7 @@ Code that acts on the business, by holding orders, issuing refunds, booking ship
 - A **materialized workflow** is an ordinary async Python function that reads live data and declares the actions its decision calls for. When the data changes, it decides again, and its actions are brought in line.
 - A **materialized agent** is a materialized workflow whose decision is made by a model, using `run_agent`. Your views and actions become the model's tools, and its tool calls become the workflow's reads and actions.
 
-It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized workflow keeps its actions current as its context changes.
+It is the idea behind materialized views, applied to actions: a materialized workflow keeps its actions current as its inputs change.
 
 ## Materialized workflows
 
@@ -31,7 +31,7 @@ The workflow runs once for each row of a view (here, each ticket). Nothing in th
 - **`maintain`** means *this should be so for as long as I say it*. When a later run stops saying it, it is undone.
 - **`commit`** means *do this once*. Once sent, it stays.
 
-Each run sees one consistent snapshot of the data. Answers from models, outside services and people are recorded, so a repeated run asks nobody twice. Every effect is sent once, under its business key. The decision can be a few lines of business logic, ask a person, or call a model.
+Every read in a run happens at one timestamp, so a decision sees a transactionally consistent snapshot across all the views it reads. Answers from models, outside services and people are recorded, so a repeated run asks nobody twice. Every effect is sent once, under its business key. The decision can be a few lines of business logic, ask a person, or call a model.
 
 ## Materialized agents
 
