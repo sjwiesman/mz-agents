@@ -1,14 +1,15 @@
 # mz-agents
 
-Agents whose actions stay in line with live data, built on [Materialize](https://materialize.com).
+Workflows and agents whose actions stay in line with live data, built on [Materialize](https://materialize.com).
 
-Agents that act on the business, by holding orders, issuing refunds, booking shipments or granting access, leave their actions in the world after the data behind them changes. A refund should be reversed when a chargeback opens. An order held for a recall should be released when the recall is lifted. Usually you write that machinery yourself: detect which changes matter, wake the agent, give it fresh context, work out which earlier actions no longer hold, and undo them safely.
+Code that acts on the business, by holding orders, issuing refunds, booking shipments or granting access, leaves its actions in the world after the data behind them changes. A refund should be reversed when a chargeback opens. An order held for a recall should be released when the recall is lifted. Usually you write that machinery yourself: detect which changes matter, wake the process, give it fresh context, work out which earlier actions no longer hold, and undo them safely. mz-agents does it for you, in two layers.
 
-With mz-agents you don't. A materialized agent is an ordinary async Python function that reads live, consistent data from Materialize and declares the actions its decision calls for. When the data it read changes, it decides again, and mz-agents brings the actions in line: it places new ones, updates changed ones, and undoes the ones whose reason went away.
+- A **materialized workflow** is an ordinary async Python function that reads live data and declares the actions its decision calls for. When the data changes, it decides again, and its actions are brought in line.
+- A **materialized agent** is a materialized workflow whose decision is made by a model, using `run_agent`. Your views and actions become the model's tools, and its tool calls become the workflow's reads and actions.
 
-It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized agent keeps its actions current as its context changes.
+It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized workflow keeps its actions current as its context changes.
 
-## What it looks like
+## Materialized workflows
 
 ```python
 @wf.run
@@ -25,20 +26,41 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
     return ctx.end(remedy)
 ```
 
-Nothing in this code says "when a chargeback opens, reverse the refund". The function reads the chargeback flag; if it changes, the function runs again, no longer maintains the refund, and the refund is undone. After 120 days the refund is committed and becomes permanent.
+The workflow runs once for each row of a view (here, each ticket). Nothing in the code says "when a chargeback opens, reverse the refund". The function reads the chargeback flag; if it changes, the function runs again, no longer maintains the refund, and the refund is undone. After 120 days the refund is committed and becomes permanent.
 
 - **`maintain`** means *this should be so for as long as I say it*. When a later run stops saying it, it is undone.
 - **`commit`** means *do this once*. Once sent, it stays.
 
-Each run of the function sees one consistent snapshot of the data. Answers from models and people are recorded, so a repeated run asks nobody twice, and the model is asked again only when what it is asked changes. Every effect is sent once, under its business key.
+Each run sees one consistent snapshot of the data. Answers from models, outside services and people are recorded, so a repeated run asks nobody twice. Every effect is sent once, under its business key. The decision can be a few lines of business logic, ask a person, or call a model.
 
-## Bring your own decision
+## Materialized agents
 
-The decision can call a model, ask a person, or be a few lines of business logic.
+When you want a model to choose what to read and what to do, hand it the workflow's views and actions as tools with `run_agent`:
 
-- **`mz_agents.agent`** offers your views, tools and actions to a model as its tools, with Claude or OpenAI models.
-- **LangChain, LangGraph and the OpenAI Agents SDK** agents can run as the decision: function tools, handoffs and per-call approvals are supported.
-- **MCP servers**: their tools become inputs to the decision, and their side-effecting tools are called from actions you write.
+```python
+from mz_agents.agent import Commit, Maintain, Read, model, run_agent
+from mz_agents.agent.anthropic import anthropic
+
+clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
+
+@wf.run
+async def review(ctx: Ctx, inv: Invoice) -> Verdict:
+    result = await run_agent(ctx, clerk, f"Review invoice={ctx.key}", instructions=SYSTEM, output=Verdict, tools=[
+        Read(purchase_orders, key=inv.po_id, fields=("qty", "unit_price_cents")),
+        Read(receipts, key=inv.po_id, fields=("received_qty",), missing={"received_qty": 0}),
+        Maintain(hold, bind={"invoice_id": ctx.key}),
+        Commit(email, bind={"invoice_id": ctx.key, "vendor_id": inv.vendor_id}, approval="ap"),
+    ])
+    return result.output
+```
+
+The agent is still a workflow, with the same guarantees:
+
+- A `Read` the model made is followed. When the receipts arrive, the body runs again and the model is asked again from the turn that saw them; a turn whose inputs did not change is not asked again.
+- `Maintain` and `Commit` are the workflow's `ctx.maintain` and `ctx.commit`. A hold the model stops asking for is released. `bind=` fixes fields the case decides, such as the business key, so the model cannot act on another invoice.
+- Nothing is sent while the model is still deciding: its requests are declared when the loop ends. A loop that does not finish asks for nothing new, and what the case last decided stands.
+
+`run_agent` supports Claude and OpenAI models. It is built on the workflow primitives, so you can drop down and write the same loop by hand. Agents written with LangChain, LangGraph or the OpenAI Agents SDK can also run as a workflow's decision, and an MCP server's tools can be offered as inputs and called from actions you write.
 
 ## When it fits
 
@@ -52,7 +74,7 @@ It is not a fit for fast chat loops, tight loops over many API pages, or designs
 
 ## Examples
 
-The best way in is [`examples/`](examples/README.md). Each example is an agent and a demo that plays scenarios against a scratch database, narrating and checking what happens.
+The best way in is [`examples/`](examples/README.md). Each example is a workflow or an agent and a demo that plays scenarios against a scratch database, narrating and checking what happens.
 
 | Example | What it does |
 |---|---|
@@ -84,6 +106,7 @@ The examples' models are deterministic stand-ins, so no credentials are needed. 
 ## Learn more
 
 - [Getting started](docs/guide/getting-started.md): install, run a first workflow, and write a first test.
-- [Tutorial](docs/guide/tutorial.md): build the refund agent step by step.
+- [Tutorial](docs/guide/tutorial.md): build the refund workflow step by step.
+- [Giving a model tools](docs/guide/programming/agents.md): materialized agents with `run_agent`.
 - [The user guide](docs/guide/index.md): concepts, programming, reference and operations.
 - [`comparisons/`](comparisons/README.md): the same scenarios in Temporal, Restate, DBOS and mz-agents.
