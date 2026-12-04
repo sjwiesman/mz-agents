@@ -2,6 +2,8 @@
 
 Materialized workflows on Materialize, and materialized agents built on them.
 
+> [!IMPORTANT] mz-workflows is a reaserch preview project. It has known performance bottlenecks that we have chosen not to address at this time. 
+
 `mz_workflows` is the base library: a workflow is an ordinary async Python function that reads live, consistent data from Materialize and declares the actions its decision calls for. When the data it read changes, it decides again, and the runtime brings its actions in line with the new decision: it places them, updates them, and undoes the ones whose reason went away. It does so within limits the execution model states, such as a decision that waits holding what earlier decisions placed, and an action whose outcome is unknown waiting for an operator: [what the model does not guarantee](formal/MODEL.md#11-what-the-model-does-not-guarantee) lists them.
 
 It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized workflow keeps its actions current as its context changes. The decision can call a model, ask a person, or be a few lines of business logic.
