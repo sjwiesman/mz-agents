@@ -45,6 +45,7 @@ from mz_workflows.protocol import (
     InvokeRequest,
     InvokeResponse,
     Ok,
+    Replaced,
     Snapshot,
     verify_invoke,
     wire,
@@ -419,6 +420,10 @@ class Effects:
         decl, client = self.registry.action(eff["action"])
         idempotent = isinstance(decl.idempotency, Idempotent)
         first = self.engine.now() if first is None else first
+        replaced = None
+        if eff.get("replaces") and eff.get("via"):
+            prior = self.store.confirmed_result(eff["replaces"])
+            replaced = Replaced(action=eff["action"], effect_id=eff["replaces"], result=prior)
         lost_in_a_row = 0
         while True:
             try:
@@ -431,6 +436,7 @@ class Effects:
                         idempotency_key=eff["effect_id"],
                         args=eff["args"],
                         attempt=attempt,
+                        replaces=replaced,
                     )
                 )
                 if isinstance(res, Ok):

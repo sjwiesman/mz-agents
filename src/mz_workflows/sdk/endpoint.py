@@ -40,7 +40,7 @@ from mz_workflows.protocol.models import (
     Manifest,
     SdkInfo,
 )
-from mz_workflows.sdk.declarations import Action, Observable, View, Workflow
+from mz_workflows.sdk.declarations import _UNTYPED, Action, Observable, View, Workflow
 from mz_workflows.sdk.errors import UsageError
 from mz_workflows.sdk.invoke import NotFound, VersionMismatch, invoke_batch, observe_batch, run_act
 from mz_workflows.sdk.timescale import scale
@@ -102,6 +102,18 @@ class Endpoint:
         )
         if unserved:
             raise UsageError(f"update actions are not served: {unserved}; pass them in actions=")
+        mismatched = sorted(
+            f"{a.name} -> {a.update.name}"
+            for a in self.actions
+            if a.update is not None
+            and _UNTYPED not in (a.result_type, a.update.result_type)
+            and a.result_type != a.update.result_type
+        )
+        if mismatched:
+            raise UsageError(
+                f"update actions return another type than the action they update: {mismatched}; an update's "
+                f"result becomes the effect's, which a later update or undo is built from"
+            )
         checks = [c for a in self.actions for c in check_workflows(a)]
         unique_actions = [self._actions[name] for name in dict.fromkeys(a.name for a in self.actions)]
         undos = undo_workflows(unique_actions)

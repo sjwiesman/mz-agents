@@ -194,23 +194,51 @@ An effect the case undid itself with `ctx.undo()` is not done again. Awaiting it
 
 `update=` names the action that changes a maintained effect to new arguments. It applies when a case maintains the same business key with other arguments than the confirmed effect. The update action is called with the new arguments, the new effect takes the key, and the old one is retired once the update confirms. `update=` needs `undo=`, and the endpoint must serve the update action.
 
+Most targets address what an effect made by the handle they returned: a comment ID, a message timestamp, a record ID. `update_args=` builds the update's arguments from the new arguments and what the replaced effect returned, as `undo_args=` does for the undo:
+
 ```python
+class Comment(BaseModel):
+    comment_id: int
+
+
+class Edit(BaseModel):
+    issue_id: str
+    comment_id: int
+    body: str
+
+
+def at(c: BotComment, posted: Comment) -> Edit:
+    return Edit(issue_id=c.issue_id, comment_id=posted.comment_id, body=c.body)
+
+
 @action("github.edit_comment", key=("issue_id",))
-async def edit_comment(args: BotComment, idempotency_key: str) -> None:
-    await github.edit(args.issue_id, args.body)
+async def edit_comment(args: Edit, idempotency_key: str) -> Comment:
+    await github.edit(args.comment_id, args.body)
+    return Comment(comment_id=args.comment_id)
 
 
 @action("github.delete_comment", key=("issue_id",))
-async def delete_comment(args: BotComment, idempotency_key: str) -> None:
-    await github.delete(args.issue_id)
+async def delete_comment(args: Edit, idempotency_key: str) -> None:
+    await github.delete(args.comment_id)
 
 
-@action("github.comment", key=("issue_id",), undo=delete_comment, update=edit_comment)
-async def post_comment(args: BotComment, idempotency_key: str) -> None:
-    await github.comment(args.issue_id, args.body)
+@action(
+    "github.comment",
+    key=("issue_id",),
+    undo=delete_comment,
+    undo_args=at,
+    update=edit_comment,
+    update_args=at,
+)
+async def post_comment(args: BotComment, idempotency_key: str) -> Comment:
+    return Comment(comment_id=await github.comment(args.issue_id, args.body))
 ```
 
 A body that maintains `post_comment` with a different `body` edits the comment. Without `update=`, the engine undoes the old arguments and does the new ones: the comment is deleted and posted again.
+
+An update's result becomes the effect's result, so the next update and the eventual undo are built from the latest one. That is why an update action returns what the action it updates returns, and the endpoint refuses one that is annotated with another type. An edit that returns nothing from the target returns the handle it was given, as `edit_comment` does. Without `update_args=`, the update action takes the new arguments as they are.
+
+If `update_args` raises, for example because the replaced effect returned no handle, the update fails without running and the replaced effect stays as it is.
 
 ## Declare what an action changes
 

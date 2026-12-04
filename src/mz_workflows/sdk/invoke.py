@@ -35,6 +35,7 @@ from mz_workflows.protocol.models import (
     ObserveFailure,
     ObserveRequest,
     Ok,
+    Replaced,
 )
 from mz_workflows.protocol.verify import sleeps_until
 from mz_workflows.sdk._pending import drive
@@ -318,7 +319,10 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
         raise NotFound(f"unknown action {request.action}")
     # The body has not run, so a decoding failure is permanent, never unknown.
     try:
-        args = action.decode_args(request.args)
+        if request.replaces is None:
+            args = action.decode_args(request.args)
+        else:
+            args = _update_args(endpoint, action, request.args, request.replaces)
     except Exception as e:  # noqa: BLE001
         return ActFailure(status="error", error_class="permanent", error=_error(e))
     try:
@@ -332,6 +336,17 @@ async def run_act(endpoint: Endpoint, request: ActRequest) -> Ok | ActFailure:
     except Exception:
         log.warning("action %s succeeded but its result has no JSON form; recording null", action.name, exc_info=True)
         return Ok(status="ok", result=None)
+
+
+def _update_args(endpoint: Endpoint, update: Action[Any, Any], args: Any, replaces: Replaced) -> Any:
+    """The args the update action `update` runs with, replacing the effect `replaces`: its action's
+    `update_args` of the new args and the result the replaced effect confirmed with."""
+    original = endpoint.action(replaces.action)
+    if original is None:
+        raise UsageError(f"unknown action {replaces.action}, whose effect the update replaces")
+    if original.update is None or original.update.name != update.name:
+        raise UsageError(f"{update.name} is not the update of {original.name}")
+    return original.update_of(args, replaces.result)
 
 
 def _classify(action: Action[Any, Any], e: Exception) -> Literal["retryable", "permanent", "unknown"]:

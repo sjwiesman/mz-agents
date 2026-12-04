@@ -41,6 +41,8 @@ from mz_workflows.protocol import (
     InvokeRequest,
     InvokeResponse,
     ObserveCall,
+    Ok,
+    Replaced,
     ScopeDone,
     Snapshot,
     verify_invoke,
@@ -1576,6 +1578,95 @@ def test_undo_must_be_served() -> None:
         Endpoint([wf], actions=[book], code_version=CODE)
     with pytest.raises(UsageError, match="undo_args= needs undo="):
         action("act.x", key=("id",), undo_args=lambda a, r: a)(do._fn)
+
+
+# --- update ------------------------------------------------------------------------
+
+
+class Handle(BaseModel):
+    ref: str
+
+
+class Addressed(BaseModel):
+    id: str
+    n: int
+    ref: str
+
+
+seen: list[Addressed] = []
+
+
+@action("act.drop", key=("id",))
+async def drop(args: Args, idempotency_key: str) -> None: ...
+
+
+@action("act.rewrite", key=("id",))
+async def rewrite(args: Addressed, idempotency_key: str) -> Handle:
+    seen.append(args)
+    return Handle(ref=args.ref)
+
+
+@action(
+    "act.place",
+    key=("id",),
+    undo=drop,
+    update=rewrite,
+    update_args=lambda a, h: Addressed(id=a.id, n=a.n, ref=h.ref),
+)
+async def place(args: Args, idempotency_key: str) -> Handle:
+    raise NotImplementedError
+
+
+def act(ep: Endpoint, name: str, args: dict, replaces: Replaced | None = None) -> Ok | ActFailure:
+    eid = effect_id(name, effect_key(["id"], args), args)
+    req = ActRequest(
+        protocol=1,
+        workflow="w",
+        action=name,
+        effect_id=eid,
+        idempotency_key=eid,
+        args=args,
+        attempt=1,
+        replaces=replaces,
+    )
+    return asyncio.run(run_act(ep, req))
+
+
+def test_an_update_runs_with_update_args_of_the_prior_result() -> None:
+    seen.clear()
+    ep = Endpoint([], actions=[place, rewrite, drop], code_version=CODE)
+    prior = Replaced(action="act.place", effect_id="a" * 32, result={"ref": "R-1"})
+    out = act(ep, "act.rewrite", {"id": "k1", "n": 2}, prior)
+    assert isinstance(out, Ok) and out.result == {"ref": "R-1"}
+    assert seen == [Addressed(id="k1", n=2, ref="R-1")]
+
+
+def test_an_update_that_cannot_be_built_is_permanent_and_never_runs() -> None:
+    seen.clear()
+    ep = Endpoint([], actions=[place, rewrite, drop], code_version=CODE)
+    no_handle = Replaced(action="act.place", effect_id="a" * 32, result=None)
+    out = act(ep, "act.rewrite", {"id": "k1", "n": 2}, no_handle)
+    assert isinstance(out, ActFailure) and out.error_class == "permanent"
+    other = Replaced(action="act.rewrite", effect_id="a" * 32, result={"ref": "R-1"})
+    out = act(ep, "act.rewrite", {"id": "k1", "n": 2}, other)
+    assert isinstance(out, ActFailure) and out.error_class == "permanent" and "not the update" in out.error.message
+    assert seen == []
+
+
+def test_update_declarations_are_checked() -> None:
+    with pytest.raises(UsageError, match="update_args= needs update="):
+        action("act.x", key=("id",), undo=drop, update_args=lambda a, r: a)(do._fn)
+
+    @action("act.retype", key=("id",))
+    async def retype(args: Args, idempotency_key: str) -> int:
+        return 0
+
+    @action("act.typed", key=("id",), undo=drop, update=retype)
+    async def typed(args: Args, idempotency_key: str) -> Handle:
+        raise NotImplementedError
+
+    with pytest.raises(UsageError, match="return another type"):
+        Endpoint([], actions=[typed, retype, drop], code_version=CODE)
 
 
 # --- changes= lint -----------------------------------------------------------------

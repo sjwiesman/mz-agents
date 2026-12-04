@@ -604,8 +604,17 @@ class ObserveRequest(_Model):
     attempt: Annotated[int, Field(ge=1)]
 
 
+class Replaced(_Model):
+    """The effect an update replaces: its action, its ID, and what its body returned when it confirmed."""
+
+    action: Name
+    effect_id: Fingerprint
+    result: JsonValue
+
+
 class ActRequest(_Model):
-    """One attempt of an admitted effect. The idempotency key is the effect ID."""
+    """One attempt of an admitted effect. The idempotency key is the effect ID. For an update, `action`
+    is the update action, `args` the new effect's declared args, and `replaces` the effect it replaces."""
 
     protocol: Version
     workflow: Name
@@ -614,6 +623,7 @@ class ActRequest(_Model):
     idempotency_key: Fingerprint
     args: JsonValue
     attempt: Annotated[int, Field(ge=1)]
+    replaces: Replaced | None = None
 
     @model_validator(mode="after")
     def _key_is_effect_id(self) -> ActRequest:

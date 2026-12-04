@@ -57,7 +57,7 @@ async def set_tier(args: Tier, idempotency_key: str) -> None:
     ...
 ```
 
-`update=` needs `undo=`, and the endpoint must serve the update action. The engine's `updates` view lists maintained effects being updated in place.
+`update=` needs `undo=`, and the endpoint must serve the update action. `update_args=(args, result)` builds the update's arguments from the new args and what the replaced effect returned, as `undo_args` does for the undo, so an update can address the object the effect made. The update's result becomes the effect's, and the next update or undo is built from it. The engine's `updates` view lists maintained effects being updated in place.
 
 ```mermaid
 sequenceDiagram

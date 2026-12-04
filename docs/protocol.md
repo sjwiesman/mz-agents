@@ -864,6 +864,22 @@ The response is one of:
 On `ok` the runtime records `result` with the `confirmed` outbox row, and
 `outcome:<effect_id>` carries it to the body that awaits the effect.
 
+An update, an admitted effect that replaces a confirmed effect of the same
+business key with other args, is sent to the action's `update` action, with the new effect's
+declared `args`, its own `effect_id` as the idempotency key, and `replaces`: the
+replaced effect's action, ID, and the `result` it confirmed with. Every attempt
+of the update carries the same `replaces`. The endpoint builds the update
+action's args from both (`update_args` in the Python SDK), and answers
+`permanent` without running the body when it cannot, or when `action` is not the
+update of `replaces.action`. The update's `result` becomes the effect's result,
+which a later update or undo of it is built from.
+
+```json
+{"protocol": 1, "action": "slack.edit", "effect_id": "9a0e…", "idempotency_key": "9a0e…",
+ "args": {"key": "incident/42", "text": "…"}, "attempt": 1, "workflow": "incident_impact",
+ "replaces": {"action": "slack.post", "effect_id": "c41d…", "result": {"channel": "C1", "ts": "171.2"}}}
+```
+
 Action bodies classify their failures by raising `RetryableError`,
 `PermanentError` or `OutcomeUnknownError`, or an exception type the action lists
 in `permanent=` (answered `permanent`) or `retryable=` (answered `retryable`).

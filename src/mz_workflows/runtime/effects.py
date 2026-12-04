@@ -25,7 +25,7 @@ from typing import Any, LiteralString
 import httpx
 import psycopg
 
-from mz_workflows.protocol import ActRequest, Ok, budget_part, wire
+from mz_workflows.protocol import ActRequest, Ok, Replaced, budget_part, wire
 from mz_workflows.protocol.canonical import PROTOCOL_VERSION
 from mz_workflows.protocol.identity import commit_effect_id
 from mz_workflows.protocol.models import BUDGET_EXCEEDED, ActionDecl, Idempotent
@@ -182,6 +182,7 @@ _ELIGIBLE_SQL = (
 _ATTEMPTS_SQL = "SELECT at::text, replaces FROM outbox WHERE effect_id = %s AND state = 'attempting'"
 _UPDATES_SQL = "SELECT replaces, update FROM updates WHERE effect_id = %s ORDER BY replaces LIMIT 1"
 _UPDATE_ACTION_SQL = "SELECT update FROM update_actions WHERE action = %s"
+_PRIOR_RESULT_SQL = "SELECT result::text FROM effect_state WHERE effect_id = %s AND state = 'confirmed'"
 _ENDED_SQL = "SELECT effect_id FROM ended_now WHERE action = %s AND key = %s"
 _COMMITS_SQL = (
     "SELECT val ->> 'obligation', (val ->> 'issue')::int FROM valid_intents "
@@ -403,7 +404,8 @@ class Effects:
         so none is held while the action runs; `attempting` is committed before the request is sent.
 
         An effect whose admission replaced another (`replaces` on its first `attempting` row) calls the
-        action's update with its args instead, and its confirmation compensates the replaced one. `first` is
+        action's update with its args and the replaced effect's confirmed result instead, and its
+        confirmation compensates the replaced one. `first` is
         the stamp of the first `attempting` row when the admission just wrote it, and that attempt is the one
         this call makes first."""
         decl, client = self.registry.action(eff["action"])
@@ -413,16 +415,21 @@ class Effects:
                 return  # Nothing moves a final effect but an operator's decision, and that declares another.
             cur = await conn.execute(_ATTEMPTS_SQL, [eff["effect_id"]])
             rows = sorted((int(at), replaces) for at, replaces in await cur.fetchall())
-            update = None
+            update = prior = None
             replaces = rows[0][1] if rows else None
             if replaces is not None:
                 cur = await conn.execute(_UPDATE_ACTION_SQL, [eff["action"]])
                 update = await cur.fetchone()
+                cur = await conn.execute(_PRIOR_RESULT_SQL, [replaces])
+                prior = await cur.fetchone()
         called = eff["action"]
+        replaced = None
         if replaces is not None and update is not None:
             eff = {**eff, "replaces": replaces}
             called = update[0]
             _, client = self.registry.action(called)
+            result = None if prior is None or prior[0] is None else wire.loads(prior[0])
+            replaced = Replaced(action=eff["action"], effect_id=replaces, result=result)
         fresh = first is not None
         made = [at for at, _ in rows]
         if fresh:
@@ -466,6 +473,7 @@ class Effects:
                             idempotency_key=eff["effect_id"],
                             args=eff["args"],
                             attempt=attempt,
+                            replaces=replaced,
                         )
                     )
                     if isinstance(res, Ok):

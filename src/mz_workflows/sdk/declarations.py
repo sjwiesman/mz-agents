@@ -339,6 +339,7 @@ class Action(Generic[A, R]):
         undo: Action[Any, Any] | None = None,
         undo_args: Callable[[A, R], Any] | None = None,
         update: Action[Any, Any] | None = None,
+        update_args: Callable[[A, R], Any] | None = None,
         changes: Sequence[Changes] = (),
         description: str | None = None,
         detail: Sequence[str] = (),
@@ -377,9 +378,12 @@ class Action(Generic[A, R]):
             raise UsageError(f"action {name}: update= must be an action, not {update!r}")
         if update is not None and undo is None:
             raise UsageError(f"action {name}: update= needs undo=: only a maintained effect is updated")
+        if update_args is not None and update is None:
+            raise UsageError(f"action {name}: update_args= needs update=")
         self.undo = undo
         self.undo_args = undo_args
         self.update = update
+        self.update_args = update_args
         self.changes = tuple(changes)
         for c in self.changes:
             if not isinstance(c, Changes):
@@ -414,6 +418,17 @@ class Action(Generic[A, R]):
         if self.undo_args is None:
             return decoded
         return self.undo_args(decoded, from_json(self.result_type, result))
+
+    def update_of(self, args: Any, prior: Any) -> Any:
+        """The args of the update that replaces a confirmed effect of this action, from the new
+        effect's JSON `args` and the JSON result `prior` the replaced effect confirmed with:
+        `update_args(args, prior)`, by default the new args as the update action's args. Raises
+        UsageError when the action has no update."""
+        if self.update is None:
+            raise UsageError(f"action {self.name} declares no update")
+        if self.update_args is None:
+            return self.update.decode_args(args)
+        return self.update_args(self.decode_args(args), from_json(self.result_type, prior))
 
     def with_body(self, fn: Callable[[A, str], Any]) -> Action[A, R]:
         """A copy of this action whose body is `fn`, for scripting it in tests. The
@@ -490,6 +505,7 @@ def action(
     undo: Action[Any, Any] | None = None,
     undo_args: Callable[[Any, Any], Any] | None = None,
     update: Action[Any, Any] | None = None,
+    update_args: Callable[[Any, Any], Any] | None = None,
     changes: Sequence[Changes] = (),
     description: str | None = None,
     detail: Sequence[str] = (),
@@ -540,8 +556,14 @@ def action(
     update       the action that changes a maintained effect to new args in
                  place, called with the new args when a case maintains the same
                  business key with other args. Without it, the old args are
-                 undone and the new ones done. Needs `undo=`.
-    changes      the view fields this action's effects change, as Changes.
+                 undone and the new ones done. Needs `undo=`. It returns what
+                 this action returns: its result becomes the effect's, which a
+                 later update or undo is built from.
+    update_args  `(new args, prior result) -> update args`, from the new args and
+                 what the replaced effect returned (the original effect's result,
+                 or the previous update's), to address the object that effect
+                 made. Default: the new args. Needs `update=`.
+    changes     the view fields this action's effects change, as Changes.
                  Metadata only, nothing is predicted: a workflow body that reads
                  one of them outside a step or iteration, in a run that declares
                  an effect changing it for the same row, fails with UsageError.
@@ -582,6 +604,7 @@ def action(
             undo=undo,
             undo_args=undo_args,
             update=update,
+            update_args=update_args,
             changes=changes,
             description=description,
             detail=detail,
