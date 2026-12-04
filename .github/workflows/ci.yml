@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.13"
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uvx ruff check .
+      - run: uvx ruff format --check .
+
+  test:
+    # The suite takes well over an hour in one job, so it runs in shards, each against its own
+    # Materialize. The "rest" shard runs everything the others do not name, so a new test
+    # directory is never left out.
+    name: Tests (${{ matrix.shard.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: ddir
+            paths: tests/ddir
+          - name: examples (comparisons, cost)
+            paths: tests/examples/test_comparisons.py tests/examples/test_cost.py
+          - name: examples
+            paths: tests/examples --ignore=tests/examples/test_comparisons.py --ignore=tests/examples/test_cost.py
+          - name: scenarios
+            paths: tests/scenarios
+          - name: sim
+            paths: tests/sim
+          - name: rest
+            paths: tests --ignore=tests/ddir --ignore=tests/examples --ignore=tests/scenarios --ignore=tests/sim
+    services:
+      materialize:
+        image: materialize/materialized:v26.47.0
+        ports:
+          - 16875:6875
+    env:
+      MZ_URL: postgresql://materialize@localhost:16875/materialize
+      # Tests that need Materialize fail instead of skipping when it is unreachable.
+      MZ_REQUIRED: "1"
+      DDIR_DIR: ${{ github.workspace }}/.ddir/differential-dataflow
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+
+      - uses: dtolnay/rust-toolchain@stable
+      # Restore and save separately: actions/cache only saves when the whole job succeeds, so a
+      # failing test would otherwise make every run rebuild the binary.
+      - name: Restore ddir_server
+        id: ddir-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.DDIR_DIR }}/target/release/ddir_server
+          key: ddir-server-${{ runner.os }}-${{ hashFiles('scripts/build_ddir.sh') }}
+      - name: Build ddir_server
+        if: steps.ddir-cache.outputs.cache-hit != 'true'
+        run: scripts/build_ddir.sh "$DDIR_DIR"
+      - name: Save ddir_server
+        if: steps.ddir-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true  # Shards build in parallel on a miss; only one save wins.
+        with:
+          path: ${{ env.DDIR_DIR }}/target/release/ddir_server
+          key: ${{ steps.ddir-cache.outputs.cache-primary-key }}
+      - name: Point the tests at ddir_server
+        run: |
+          test -x "$DDIR_DIR/target/release/ddir_server"
+          echo "MZ_AGENTS_DDIR_SERVER=$DDIR_DIR/target/release/ddir_server" >> "$GITHUB_ENV"
+
+      - name: Wait for Materialize
+        run: |
+          for i in $(seq 1 60); do
+            if uv run python -c "import psycopg, os; psycopg.connect(os.environ['MZ_URL'], connect_timeout=3).close()"; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Materialize did not become reachable" >&2
+          exit 1
+
+      - run: uv run pytest -ra --durations=15 ${{ matrix.shard.paths }}
+
+  races:
+    name: Comparison races (Temporal, DBOS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pw
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DBOS_TEST_URL: postgresql://postgres:pw@localhost:15432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Temporal
+        run: uv run --with temporalio --with pytest pytest comparisons/races/test_temporal.py -ra
+      - name: DBOS
+        run: uv run --with dbos --with pytest pytest comparisons/races/test_dbos.py -ra
