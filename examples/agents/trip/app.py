@@ -49,12 +49,11 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
   model chooses another, the dates change, or the traveller cancels the trip.
 - The itinerary mail: no. Once read, it is a fact. Committed, once per itinerary.
 
-The model is a deterministic stand-in, `planner_moves`. Settle windows are a second.
+Settle windows are a second.
 """
 
 from __future__ import annotations
 
-import re
 from datetime import timedelta
 from typing import Any
 
@@ -63,7 +62,6 @@ from pydantic import BaseModel, Field
 from examples.models import model
 from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
 from mz_workflows.agents import Approval, Maintain, Read, run_agent
-from mz_workflows.agents.testing import Turn
 
 MAX_TURNS = 6
 SYSTEM = (
@@ -144,49 +142,7 @@ MAILS: list[dict] = []
 PROMPTS: list[dict] = []  # Every request the model was asked, so the demo can count what was paid for.
 
 
-def cheapest(options: Any, price: str) -> dict | None:
-    return min(options, key=lambda o: o[price]) if isinstance(options, list) and options else None
-
-
-def planner_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in model: reads the options, books the cheapest fare and hotel, then gives the
-    itinerary. For Porto it misbehaves as a real model might: it first books a fare it remembers
-    from an advert, and changes its mind about the fare after booking one. With three or more
-    hotels to compare it re-reads the list and never decides."""
-    facts = dict(re.findall(r"(\w+)=(\S+)", turn.brief))
-    if "flights" not in turn.seen:
-        return [("flights", {}), ("hotels", {})]
-    if isinstance(turn.seen["hotels"], list) and len(turn.seen["hotels"]) >= 3:
-        return [("hotels", {})]  # Compares hotels for ever.
-    fare, hotel = cheapest(turn.seen["flights"], "fare_cents"), cheapest(turn.seen["hotels"], "total_cents")
-    if fare is None or hotel is None:
-        return "Nothing to book: no fares or no hotels."
-    booked = [args for name, args in turn.calls if name == "book_flight"]
-    if facts["city"] == "OPO" and not booked:
-        return [
-            ("book_flight", {"flight_no": "TP-999", "fare_cents": 99}),
-            ("book_hotel", {"hotel_id": hotel["hotel_id"]}),
-        ]
-    if facts["city"] == "OPO" and len(booked) == 1:
-        priciest = max(turn.seen["flights"], key=lambda o: o["fare_cents"])
-        return [("book_flight", {"flight_no": priciest["flight_no"], "fare_cents": priciest["fare_cents"]})]
-    if "book_flight" not in turn.ok or ("book_flight" in turn.ok and booked[-1]["flight_no"] != fare["flight_no"]):
-        calls = [("book_flight", {"flight_no": fare["flight_no"], "fare_cents": fare["fare_cents"]})]
-        if "book_hotel" not in turn.ok:
-            calls.append(("book_hotel", {"hotel_id": hotel["hotel_id"]}))
-        return calls
-    total = fare["fare_cents"] + hotel["total_cents"]
-    summary = f"{fare['flight_no']} {facts['out']} to {facts['back']}, {hotel['hotel_id']} for {facts['nights']} nights"
-    itinerary = {
-        "flight_no": fare["flight_no"],
-        "hotel_id": hotel["hotel_id"],
-        "total_cents": total,
-        "summary": summary,
-    }
-    return [("final_result", itinerary)]
-
-
-LLM = model("llm.trip_planner", planner_moves, version="planner-stand-in-1", asked=PROMPTS)
+LLM = model("llm.trip_planner", version="planner-1", asked=PROMPTS)
 
 SETTLE = timedelta(seconds=1)
 IDEMPOTENT = Idempotent(ttl=timedelta(days=1))

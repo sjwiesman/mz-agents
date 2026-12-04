@@ -3,9 +3,11 @@
 Each example is an SDK endpoint (`app.py`) and a demo (`demo.py`). A demo
 creates a scratch database with the example's tables, deploys the engine from the
 app's manifest, runs the runtime against the app in-process, and plays scenarios.
-It narrates what happens and asserts it as it goes. Each app asks its model
-through observables (`@observable`) whose bodies are deterministic stand-ins that read their
-prompts, so no example needs credentials. The demos double as tests (`tests/examples`).
+It narrates what happens and asserts it as it goes. The demos double as tests (`tests/examples`).
+
+The workflow examples ask their model through observables (`@observable`) whose bodies are
+deterministic stand-ins that read their prompts, so they need no credentials. The agent examples
+ask a real model, so they need one and its API key.
 
 Start Materialize, then run a demo from the repository root:
 
@@ -52,14 +54,22 @@ INSERT INTO support.open_tickets VALUES ('case-9', 'o-9', 'cust-1', 'email', 'Cr
 SELECT * FROM agents.case_results;
 ```
 
-The examples in `agents/` take a real model from the environment:
-`MZ_WORKFLOWS_MODEL=openai:<model>` or `anthropic:<model>`, with the provider's API
-key. Their demos assert what the stand-ins do, so use
-`uv run python -m examples.real_models [story ...]`, which plays the same stories
-and checks what must hold whatever the model decides. `MZ_WORKFLOWS_MODEL=stand-in`
-plays them with the scripted models.
+The examples in `agents/` take their model from the environment:
+`MZ_WORKFLOWS_MODEL=anthropic:<model>`, `openai:<model>` or `openai:auto` (the newest
+`gpt-<n>` the key can use), with the provider's API key:
 
-For the other examples, to ask a real model, replace a model observable's body with a call to it, for example
+```
+MZ_WORKFLOWS_MODEL=anthropic:claude-opus-5-5 ANTHROPIC_API_KEY=... uv run python -m examples.agents.trip.demo
+```
+
+A real model words things its own way and takes its own path, so an agent demo
+does not assert each turn. It checks what must hold whatever the model decides:
+what the entries bind, what waits for a person, what is sent once, what the model
+must not be able to read. It prints what the model did, and fails when a check
+does. Each run costs a few dozen model calls. Without `MZ_WORKFLOWS_MODEL`,
+`tests/examples` skips the agent demos.
+
+For the workflow examples, to ask a real model, replace a model observable's body with a call to it, for example
 through the Anthropic Python SDK, bump the observable's `version`, and set the model's
 credentials, such as `ANTHROPIC_API_KEY`, where the endpoint runs. The examples'
 prompts were written for the stand-ins, so expect different decisions. See
@@ -377,10 +387,11 @@ dispatch replaced by a `Toolbox`. The body keeps its own model loop. Needs
   toolbox keeps its last request, so the helpdesk gets one update.
 - `model_chooses_key`: the model writes each message's subject, so a budget on
   the action limits how many messages a customer gets.
-- A customer profile that carries an instruction, and a stand-in model that
-  follows it. What the bindings and the budget stop, and what they do not.
-- A model that never finishes. The body returns `ctx.keep().output`: the
-  ticket an earlier run opened stays open, and the case's outcome is unchanged.
+- A customer profile that carries an instruction for the model. Whether or not
+  the model follows it, the bindings keep it to this customer's record and the
+  budget to two messages. What the model writes is its own.
+- A model that does not finish returns `ctx.keep().output`: the ticket an
+  earlier run opened stays open, and the case's outcome is unchanged.
 
 ### late_orders
 
@@ -393,10 +404,10 @@ plan, and the body reserves stock and books the shipment from the plan.
   and another delay is another investigation.
 - Maintained effects declared by the body from the plan, so no model decision
   can take them back.
-- `Read(orders, where={...}, fields=...)`: the model asks for another customer's order and
-  is told there is no such row.
-- A function over `ctx` as an entry, refusing a warehouse the model made up.
-- `on_limit=`: an investigation that never finishes returns a fallback plan
+- `Read(orders, where={...}, fields=...)`: the parcel's scan mentions another
+  customer's order, and a model that asks for it is told there is no such row.
+- A function over `ctx` as an entry, refusing a warehouse that is not ours.
+- `on_limit=`: an investigation that does not finish returns a fallback plan
   and declares nothing.
 
 ### assistant
@@ -448,7 +459,7 @@ the engine cancels the legs it drops when it plans again.
   without the body waiting for them.
 - An over-cap fare waits for the travel desk, `Approval(when=...)`, and the
   earlier bookings stand while the desk decides.
-- `check=` refusing a fare the model made up.
+- `check=` refusing a fare the trip does not list, or a price that is not the fare's.
 
 ### supervisor
 

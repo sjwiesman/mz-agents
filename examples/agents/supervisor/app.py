@@ -49,13 +49,11 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The refund and the reply: no. Committed, once per ticket.
 - The incident link: yes. Maintained, and unlinked when the incident clears.
 
-The models are deterministic stand-ins: `supervisor_moves`, `billing_moves` and
-`technical_moves`. Settle windows are a second.
+Settle windows are a second.
 """
 
 from __future__ import annotations
 
-import json
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -64,7 +62,6 @@ from pydantic import BaseModel, Field
 from examples.models import model
 from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Maintain, Observe, Read, run_agent
-from mz_workflows.agents.testing import Turn
 
 SPECIALIST_TURNS = 4
 
@@ -178,99 +175,9 @@ async def error_log(customer_id: str) -> list[str]:
     return ERRORS.get(customer_id, [])
 
 
-def handed_off(turn: Turn) -> list[tuple[dict, Any, bool]]:
-    """Every hand-off the supervisor made, `(input, result, is_error)` each. `turn.seen` keeps only the
-    latest result per tool, and a supervisor may consult two specialists in one turn."""
-    asked: dict[str, dict] = {}
-    out = []
-    for m in turn.request["messages"]:
-        if not isinstance(m["content"], list):
-            continue
-        for b in m["content"]:
-            if b.get("type") == "tool_use" and b["name"] == "hand_off":
-                asked[b["id"]] = b["input"]
-            elif b.get("type") == "tool_result" and b["tool_use_id"] in asked:
-                out.append((asked[b["tool_use_id"]], b["content"], bool(b.get("is_error"))))
-    return out
-
-
-def supervisor_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in supervisor: consults whoever the ticket's words point to, both at once if need be, then
-    acts on the findings in one turn. A ticket that asks for a lawyer is handed to a "legal" specialist,
-    which does not exist."""
-    text = turn.brief.lower()
-    done = handed_off(turn)
-    if not done:
-        calls = []
-        if "lawyer" in text:
-            calls.append(("hand_off", {"specialist": "legal", "question": "The customer wants to cancel via counsel."}))
-        if "charged" in text or "invoice" in text:
-            calls.append(("hand_off", {"specialist": "billing", "question": "Was this customer charged correctly?"}))
-        if "error" in text:
-            calls.append(("hand_off", {"specialist": "technical", "question": "Why is this customer seeing errors?"}))
-        return calls
-    findings = [json.loads(result) for _, result, error in done if not error]
-    consulted = [f["specialist"] for f in findings]
-    human = "Thanks for your patience. A person from our team will follow up on this ticket."
-    if not findings or any(f.get("kind") == "unresolved" or f.get("cause") == "unresolved" for f in findings):
-        final = {"status": "needs_human", "consulted": consulted, "summary": "No specialist could settle it."}
-        return [("reply_to_customer", {"text": human}), ("final_result", final)]
-    calls: list[tuple[str, Any]] = []
-    said, status = [], "resolved"
-    for f in findings:
-        if f["specialist"] == "billing" and f["kind"] == "double_charge":
-            calls.append(("refund", {"invoice_id": f["invoice_id"], "amount_cents": f["refund_cents"]}))
-            said.append(f"We refunded the duplicate charge on {f['invoice_id']}.")
-        if f["specialist"] == "technical" and f["cause"] == "incident":
-            calls.append(("link_incident", {"incident_id": f["incident_id"]}))
-            said.append(f"Your errors are caused by incident {f['incident_id']}; we will update you when it is fixed.")
-            status = "waiting_on_incident"
-    reply = " ".join(said) or "We looked into it and found nothing wrong on our side."
-    summary = "; ".join(f["summary"] for f in findings)
-    return [*calls, ("reply_to_customer", {"text": reply}), ("final_result", {"status": status,
-            "consulted": consulted, "summary": summary})]  # fmt: skip
-
-
-def billing_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in billing specialist: reads the statement, then reports a double charge or none. Its first
-    report of a double charge gives the refund as words, which does not validate. A disputed invoice makes
-    it read the statement again and again, never reporting."""
-    if "statement" not in turn.seen:
-        return [("statement", {})]
-    invoices = turn.seen["statement"]["invoices"]
-    if any(i["status"] == "disputed" for i in invoices):
-        return [("statement", {})]  # Never sure enough to report.
-    paid = [i for i in invoices if i["status"] == "paid"]
-    seen: dict[tuple, str] = {}
-    for i in paid:
-        same = (i["period"], i["amount_cents"])
-        if same in seen:
-            answer = {"kind": "double_charge", "invoice_id": i["invoice_id"], "refund_cents": i["amount_cents"],
-                      "summary": f"{i['invoice_id']} charged {i['period']} a second time"}  # fmt: skip
-            if not any(name == "final_result" for name, _ in turn.calls):
-                return [("final_result", {**answer, "refund_cents": "forty-nine dollars"})]
-            return [("final_result", answer)]
-        seen[same] = i["invoice_id"]
-    return [("final_result", {"kind": "no_issue", "summary": "every invoice was charged once"})]
-
-
-def technical_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in technical specialist: reads the region's status and the error log, then reports. Its
-    summary does not repeat the incident's title, so a retitled incident gives the same finding."""
-    if "region_status" not in turn.seen:
-        return [("region_status", {}), ("error_log", {})]
-    status = turn.seen["region_status"]
-    if status["status"] != "ok":
-        finding = {"cause": "incident", "incident_id": status["incident_id"],
-                   "summary": "an open incident in the customer's region explains their errors"}  # fmt: skip
-    else:
-        finding = {"cause": "none", "summary": "no incident in the customer's region now"}
-    return [("final_result", finding)]
-
-
-SUPERVISOR_LLM = model("llm.supervisor", supervisor_moves, version="supervisor-stand-in-1", asked=PROMPTS["supervisor"])
-BILLING_LLM = model("llm.billing", billing_moves, version="billing-stand-in-1", asked=PROMPTS["billing"])
-TECHNICAL_LLM = model("llm.technical", technical_moves, version="technical-stand-in-1", asked=PROMPTS["technical"])
+SUPERVISOR_LLM = model("llm.supervisor", version="supervisor-1", asked=PROMPTS["supervisor"])
+BILLING_LLM = model("llm.billing", version="billing-1", asked=PROMPTS["billing"])
+TECHNICAL_LLM = model("llm.technical", version="technical-1", asked=PROMPTS["technical"])
 
 SETTLE = timedelta(seconds=1)
 ONCE = Idempotent(ttl=timedelta(hours=24))

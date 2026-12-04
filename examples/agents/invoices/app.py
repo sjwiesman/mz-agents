@@ -45,25 +45,19 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The payment hold: yes. Maintained, with `undo=` releasing it.
 - The email to the vendor: no. Once read, it is a fact. Committed, once.
 
-The model is a deterministic stand-in, `clerk_moves`. `examples.models.model`
-swaps in a real one when `MZ_WORKFLOWS_MODEL` names it, and `examples.real_models`
-plays these scenarios against it.
-
 Settle windows are a second so the demo runs quickly.
 """
 
 from __future__ import annotations
 
-import re
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.models import model
 from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Maintain, Read, run_agent
-from mz_workflows.agents.testing import Turn
 
 SYSTEM = (
     "You are an accounts payable clerk. Check the invoice against its purchase order and the goods "
@@ -122,29 +116,8 @@ EMAILS: list[dict] = []
 PROMPTS: list[dict] = []  # Every request the model was asked, so the demo can count what was paid for.
 
 
-def clerk_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in model: looks up the facts, then holds and emails, or approves. A rejected email
-    is written again, more politely."""
-    facts = dict(re.findall(r"(\w+)=(\S+)", turn.brief))
-    if "get_receipts" not in turn.seen:
-        return [("get_purchase_order", {}), ("get_receipts", {})]
-    billed, received = int(facts["billed_qty"]), turn.seen["get_receipts"]["received_qty"]
-    if billed <= received and billed <= turn.seen["get_purchase_order"]["qty"]:
-        return [("final_result", {"decision": "approve", "reason": f"all {billed} billed units received"})]
-    why = f"billed {billed} units, received {received}"
-    if "hold_payment" not in turn.seen:
-        return [("hold_payment", {"reason": why})]
-    mails = [args for name, args in turn.calls if name == "email_vendor"]
-    ask = f"Please send a credit note for {billed - received} units on invoice {facts['invoice']}."
-    if not mails:
-        return [("email_vendor", {"body": f"You overbilled us. {ask}"})]
-    if "email_vendor" in turn.errors and len(mails) == 1:
-        return [("email_vendor", {"body": f"We received {received} of the {billed} units billed. {ask}"})]
-    return [("final_result", {"decision": "hold", "reason": why})]
-
-
 # The model, called through an observable: each turn's answer is recorded per case by its request.
-LLM = model("llm.clerk", clerk_moves, version="clerk-stand-in-1", asked=PROMPTS)
+LLM = model("llm.clerk", version="clerk-1", asked=PROMPTS)
 
 
 @observable("vendor.directory", version="1")

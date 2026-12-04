@@ -33,22 +33,17 @@ where it was.
 
 Cases are started from code: `client.start("support_chat", conversation_id, {...})`,
 then `client.send("support_chat", conversation_id, "message", {"text": ...})`.
-
-The model is a deterministic stand-in, `chat_moves`.
 """
 
 from __future__ import annotations
 
-import re
 from datetime import timedelta
-from typing import Any
 
 from pydantic import BaseModel, Field
 
 from examples.models import model
 from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Read, run_agent
-from mz_workflows.agents.testing import Turn
 
 MAX_HOPS = 4  # Model turns per user message, at most.
 SORRY = "Sorry, I could not work that out. A colleague will follow up."
@@ -93,31 +88,7 @@ ESCALATIONS: list[dict] = []
 PROMPTS: list[dict] = []  # Every request the model was asked, so the demo can count what was paid for.
 
 
-def chat_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in model. It looks up an order the customer names, hands a lost order to a person,
-    searches the knowledge base for any other question, and acknowledges the rest."""
-    text = turn.brief
-    named = re.search(r"\bo-\d+", text)
-    if named and "get_order" not in turn.seen:
-        return [("get_order", {"order_id": named.group()})]
-    if named:
-        order = turn.seen["get_order"]
-        if order == "no such row":
-            return f"I can't find an order {named.group()} on your account."
-        if order["status"] == "lost" and "escalate" not in turn.seen:
-            return [("escalate", {"reason": f"{named.group()} is lost and the customer asked for help"})]
-        if order["status"] == "lost":
-            return f"I'm sorry, {named.group()} was lost in transit. I've asked a colleague to take over."
-        return f"Order {named.group()} is {order['status']}, tracking number {order['tracking_no']}."
-    if "?" in text and "search" not in turn.seen:
-        return [("search", {"query": text})]
-    if "?" in text:
-        hits = turn.seen["search"]
-        return f"From our help center: {hits[0]['text']}" if hits else "I don't have an answer to that."
-    return "Glad to help. Goodbye!" if "bye" in text.lower() else "Noted."
-
-
-LLM = model("llm.support", chat_moves, version="support-stand-in-1", asked=PROMPTS, latest=True)
+LLM = model("llm.support", version="support-1", asked=PROMPTS)
 
 wf = Workflow("support_chat")
 

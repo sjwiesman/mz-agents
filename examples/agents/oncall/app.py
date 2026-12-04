@@ -40,27 +40,24 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The page: yes. Maintained, resolved by `undo=` when the model no longer asks
   for it or the alert stops firing.
 
-The model is a deterministic stand-in, `moves`. Settle windows are a second so the demo runs quickly.
+Settle windows are a second so the demo runs quickly.
 """
 
 from __future__ import annotations
 
 import asyncio
-import re
 from collections import Counter
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.models import model
 from mz_workflows import Ctx, Endpoint, Idempotent, PermanentError, Retry, Workflow, action, observable, view
 from mz_workflows.agents import Maintain, Observe, Read, run_agent
-from mz_workflows.agents.testing import Turn
 
 REFRESH = timedelta(seconds=15)  # How often the error rate is fetched again while an alert fires.
 VENDOR_TIMEOUT = timedelta(seconds=5)  # How long to wait for the cloud vendor's status page.
-SEV1_PCT, SEV2_PCT = 20.0, 2.0  # The stand-in model's thresholds, in percent of requests failing.
 
 SYSTEM = (
     "You are the on-call triage assistant. An alert is firing. Check the service's error rate, its most "
@@ -194,36 +191,7 @@ async def page(args: Page, idempotency_key: str) -> None:
     PAGES[args.alert_id] = args.severity
 
 
-def moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in model: asks the three services at once, falls back on the change calendar when the
-    deploy tracker fails, then pages by the error rate. For payments it first tries to check another
-    region's status page, which the entry does not allow, and asks again without it."""
-    facts = dict(re.findall(r"(\w+)=(\S+)", turn.brief))
-    if turn.number == 0:
-        status = {"region": "us-east-1"} if facts["service"] == "payments" else {}
-        return [("error_rate", {}), ("recent_deploys", {}), ("cloud_status", status)]
-    if "not permitted" in str(turn.seen.get("cloud_status")) and len(turn.calls) == 3:
-        return [("cloud_status", {})]
-    if "recent_deploys" in turn.errors and "last_change" not in turn.seen:
-        return [("last_change", {})]
-    pct = turn.ok["error_rate"]["errors_pct"]
-    severity = "sev1" if pct >= SEV1_PCT else "sev2" if pct >= SEV2_PCT else "none"
-    known = [f"{pct}% of requests failing"]
-    if "recent_deploys" in turn.ok:
-        known.append(
-            f"deployed {turn.ok['recent_deploys']['version']} {turn.ok['recent_deploys']['minutes_ago']} min ago"
-        )
-    elif isinstance(turn.seen.get("last_change"), dict):
-        known.append(f"last change: {turn.seen['last_change']['summary']}")
-    known.append("cloud status unknown" if "cloud_status" in turn.errors else f"cloud: {turn.ok['cloud_status']}")
-    summary = "; ".join(known)
-    answer = ("final_result", {"severity": severity, "summary": summary})
-    if severity == "none":
-        return [answer]
-    return [("page_oncall", {"severity": severity, "note": summary}), answer]
-
-
-LLM = model("llm.triage", moves, version="triage-stand-in-1", asked=PROMPTS)
+LLM = model("llm.triage", version="triage-1", asked=PROMPTS)
 
 
 @wf.run

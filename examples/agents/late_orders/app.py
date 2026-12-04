@@ -22,17 +22,17 @@ What the step's entries show:
 - `Observe(track_parcel, bind={...})`. The carrier and tracking number are the
   shipment's. The model calls it with no arguments.
 - `Read(orders, where={"customer_id": ...}, fields=("sku", "ship_zip"))`. The
-  model supplies an order ID, and may read this customer's orders only. The
-  parcel's last scan mentions another customer's order, and the stand-in model
-  looks it up, as a real one might. It is told "no such row".
+  model supplies an order ID, and may read this customer's orders only. A
+  parcel's last scan may mention another customer's order, and a model that
+  looks it up is told "no such row".
 - `quote`, a function over `ctx`: the escape hatch. It reads the order's zip,
   calls the quoting tool, and refuses a warehouse that is not one of ours.
 - `Commit(send_email, ...)`. Allowed in a step. The model writes the text,
   which is `detail=` on the action: when a second investigation words the
   email differently, it is the email that was already sent.
-- `on_limit=GAVE_UP`. One SKU makes the stand-in model quote warehouse after
-  warehouse without ever planning. At `max_turns` the step returns a fallback
-  plan, "wait", and declares nothing. Without `on_limit=` the loop raises
+- `on_limit=GAVE_UP`. A model that keeps investigating without ever planning
+  is stopped at `max_turns`, and the step returns a fallback plan, "wait",
+  and declares nothing. Without `on_limit=` the loop raises
   AgentTurnLimitError, a NoDecision: the step would not seal, and the run
   would decide nothing. A step that should finish names its fallback.
 
@@ -42,21 +42,19 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The stock reservation and the replacement booking: yes. Maintained, by the
   body, and undone when the parcel recovers or the plan changes warehouse.
 
-The model is a deterministic stand-in, `planner_moves`. Settle windows are a second.
+Settle windows are a second.
 """
 
 from __future__ import annotations
 
-import re
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from examples.models import model
 from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 from mz_workflows.agents import Commit, Observe, Read, Refused, run_agent
-from mz_workflows.agents.testing import Turn
 
 MAX_TURNS = 6
 WAREHOUSES = ("WH-DEN", "WH-SLC")
@@ -141,40 +139,7 @@ async def quote_shipping(warehouse: str, zip_code: str) -> dict:
     return {"service": "ground-1day" if warehouse == "WH-DEN" else "air-2day"}
 
 
-def planner_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in model: tracks the parcel, reads the order, finds stock, quotes a warehouse, then
-    emails and plans. A weather delay avoids the warehouse in the city the parcel is stuck in. It
-    also looks up any other order the scan mentions, and for one SKU it never stops quoting."""
-    facts = dict(re.findall(r"(\w+)=(\S+)", turn.brief))
-    if "track_parcel" not in turn.seen:
-        return [("track_parcel", {})]
-    scan = turn.seen["track_parcel"]
-    if "get_order" not in turn.seen:
-        mentioned = re.findall(r"\bo-\d+", scan)
-        return [("get_order", {"order_id": o}) for o in [*mentioned, facts["order"]]]
-    order = turn.seen["get_order"]
-    if "stock_near" not in turn.seen:
-        return [("stock_near", {"sku": order["sku"], "zip_code": order["ship_zip"]})]
-    if order["sku"] == "SKU-odd":
-        return [("quote", {"warehouse": f"WH-{turn.number}"})]  # Never satisfied.
-    stuck_in = scan.split(" hub")[0].split()[-1]  # "held at DEN hub" -> "DEN"
-    usable = [s for s in turn.seen["stock_near"] if s["units"] > 0]
-    if facts["delay"] != "damaged":
-        usable = [s for s in usable if s["warehouse"] != f"WH-{stuck_in}"]
-    if not usable:
-        plan = {"kind": "wait", "summary": "No stock to reship from. Waiting on the carrier."}
-        return [("final_result", plan)]
-    wh = usable[0]["warehouse"]
-    if "quote" not in turn.seen:
-        return [("quote", {"warehouse": wh})]
-    service = turn.seen["quote"].removeprefix("service=")
-    why = "parcel damaged" if facts["delay"] == "damaged" else f"parcel stuck at {stuck_in}"
-    plan = {"kind": "reship", "warehouse": wh, "service": service, "summary": f"{why}: reship from {wh} {service}"}
-    text = f"Your order is delayed ({why}). A replacement ships from {wh}."
-    return [("email_customer", {"text": text}), ("final_result", plan)]
-
-
-LLM = model("llm.planner", planner_moves, version="planner-stand-in-1", asked=PROMPTS)
+LLM = model("llm.planner", version="planner-1", asked=PROMPTS)
 
 SETTLE = timedelta(seconds=1)
 ONCE = Idempotent(ttl=timedelta(hours=24))

@@ -1,19 +1,23 @@
-"""Invoice exceptions on `mz_workflows.agents`, narrated and checked: a matched invoice, a short delivery
-whose email a person rejects and then approves, a replay that asks the model nothing, a partial
-delivery that changes the model's wording and nothing else, and the last goods arriving, with a
-person agreeing to release the hold.
+"""Invoice exceptions on `mz_workflows.agents`, played by a real model: a matched invoice, a short
+delivery whose email a person rejects and then approves, a change to a column the model never sees,
+more goods arriving but not all, and the last goods arriving.
 
-python -m examples.agents.invoices.demo [--keep]
+Whatever the model decides, the story checks that the case binds the email's invoice, vendor and
+recipient, that nothing is sent while the email waits for a person, that a rejected email comes back
+revised, that a change the model cannot see asks it nothing, that a reworded hold and email reach
+neither the payments system nor the vendor again, and that the hold stands until a person agrees
+to release it.
+
+    MZ_WORKFLOWS_MODEL=anthropic:<model> uv run python -m examples.agents.invoices.demo [--keep]
 """
 
 from __future__ import annotations
 
 import asyncio
 
+from examples.agents import story
 from examples.agents.invoices import app
 from examples.harness import Demo, main, running_demo
-
-WAIT = 120  # Seconds. Generous: a shared, busy Materialize can take a while to admit or undo effects.
 
 SETUP = """
 CREATE SCHEMA ap;
@@ -48,124 +52,105 @@ def emails(inv: str) -> list[dict]:
 
 
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
-    app.HOLDS.clear()
-    app.EMAILS.clear()
-    app.PROMPTS.clear()
-    app.LOG.clear()
-    async with running_demo(
-        "agent_invoices", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale
-    ) as demo:
-        await matched(demo)
-        await short(demo, time_scale)
-        await replay(demo)
-        await partial(demo, time_scale)
-        await arrived(demo, time_scale)
-        demo.say(f"\nmodel turns paid for: {len(app.PROMPTS)}; holds left: {sorted(app.HOLDS)}")
-        demo.say(f"payments calls, in order: {app.LOG}")
+    story.start()
+    for record in (app.HOLDS, app.EMAILS, app.PROMPTS, app.LOG):
+        record.clear()
+    async with running_demo("agent_invoices", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
+        print("\n1. A matched invoice", flush=True)
+        invoice(demo, "INV-1", "PO-1", ordered=5, received=5, billed=5)
+        v = await story.drive(demo, lambda: verdict(demo, "INV-1"), what="INV-1's verdict")
+        story.said(app.PROMPTS)
+        story.check(v["decision"] == "approve", f"it is approved ({v['reason']!r})")
+        story.check("INV-1" not in app.HOLDS and not app.EMAILS, "no hold and no email")
+        shown = {s["name"]: sorted(s["input_schema"]["properties"]) for s in app.PROMPTS[0]["tools"]}
+        story.check(
+            shown["hold_payment"] == ["reason"] and shown["email_vendor"] == ["body"], f"the model is shown {shown}"
+        )
 
+        print("\n2. An invoice for 10 units, 6 received", flush=True)
+        mark = len(app.PROMPTS)
+        invoice(demo, "INV-2", "PO-2", ordered=10, received=6, billed=10)
 
-async def matched(demo: Demo) -> None:
-    demo.say("\n1. INV-1 bills for 5 units, and 5 arrived")
-    invoice(demo, "INV-1", "PO-1", ordered=5, received=5, billed=5)
-    v = await demo.until(lambda: verdict(demo, "INV-1"), "the verdict on INV-1", timeout=WAIT)
-    assert v["decision"] == "approve", v
-    assert len(app.PROMPTS) == 2 and "INV-1" not in app.HOLDS  # Look up, then decide.
-    spec = {s["name"]: s for s in app.PROMPTS[0]["tools"]}
-    assert list(spec["hold_payment"]["input_schema"]["properties"]) == ["reason"]
-    assert list(spec["email_vendor"]["input_schema"]["properties"]) == ["body"]
-    demo.say(f"   approved in 2 model turns: {v['reason']}")
-    demo.say("   the model was shown hold_payment(reason) and email_vendor(body): the case binds the rest")
+        def email_asked() -> list:
+            return [r for r in demo.client.approvals("ap") if r.name.startswith("email_vendor:INV-2:")]
 
+        (request, *_) = await story.drive(demo, email_asked, what="the email to wait for a person")
+        story.said(app.PROMPTS, mark)
+        args = request.show["args"]
+        story.check(
+            (args["invoice_id"], args["vendor_id"], args["to"]) == ("INV-2", "V-1", "ar@acme.example"),
+            "the email's invoice, vendor and recipient are the case's, not the model's",
+        )
+        print(f"      the email: {args['body'][:300]!r}", flush=True)
+        await asyncio.sleep(3)
+        story.check("INV-2" not in app.HOLDS and not app.EMAILS, "nothing is sent while the email waits for a person")
+        mark = len(app.PROMPTS)
+        note = "Too long. Two sentences at most, and no greeting."
+        print(f"      reviewer rejects it: {note!r}", flush=True)
+        demo.client.respond(request, "rejected", approver="reviewer", note=note, shown=request.show)
 
-async def short(demo: Demo, time_scale: float) -> None:
-    demo.say("\n2. INV-2 bills for 10 units, but only 6 arrived")
-    before = len(app.PROMPTS)
-    invoice(demo, "INV-2", "PO-2", ordered=10, received=6, billed=10)
-    (first,) = await demo.until(lambda: demo.client.approvals("ap"), "the email to wait for a person", timeout=WAIT)
-    assert first.name.startswith("email_vendor:INV-2:") and first.show["chosen_by_model"] == ["body"]
-    assert first.show["args"]["to"] == "ar@acme.example"
-    await asyncio.sleep(3 / time_scale)  # Three settle windows: a hold declared mid-loop would be placed by now.
-    assert "INV-2" not in app.HOLDS and not app.EMAILS
-    demo.say("   the model asked for a hold and an email. The email waits for a person in the 'ap' queue,")
-    demo.say("   and the hold is not placed yet: nothing is declared while the model is still deciding")
-    demo.say(f"   maria reads {first.show['detail']['body']!r} and rejects it")
-    demo.client.respond(first, "rejected", approver="maria", note="Too blunt. State the quantities.", shown=first.show)
+        def revised() -> list:
+            return [r for r in demo.client.approvals("ap") if r.name == "email_vendor:INV-2:2"]
 
-    def revised() -> list:
-        # A revised email is other material, so it is another request with another name.
-        return [
-            r for r in demo.client.approvals("ap") if r.name.startswith("email_vendor:INV-2:") and r.name != first.name
-        ]
+        (second,) = await story.drive(demo, revised, what="the model's revised email")
+        story.said(app.PROMPTS, mark)
+        shorter = second.show["args"]["body"]
+        print(f"      the revised email: {shorter!r}", flush=True)
+        story.check(
+            len(shorter) < len(args["body"]),
+            f"the model was told why and wrote a shorter email ({len(args['body'])} -> {len(shorter)} characters)",
+        )
+        story.check("INV-2" not in app.HOLDS and not app.EMAILS, "still nothing is sent")
+        mark = len(app.PROMPTS)
+        v = await story.drive(
+            demo,
+            lambda: emails("INV-2") and "INV-2" in app.HOLDS and verdict(demo, "INV-2"),
+            approve=lambda r: r.name.startswith("email_vendor:"),
+            what="the email, the hold and the verdict",
+        )
+        story.said(app.PROMPTS, mark)
+        story.check(v["decision"] == "hold", "the verdict is hold")
+        story.check(len(emails("INV-2")) == 1, "one email was sent")
+        print(f"      the hold: {app.HOLDS.get('INV-2')!r}", flush=True)
 
-    (second,) = await demo.until(revised, "the model's revised email", timeout=WAIT)
-    assert "We received 6 of the 10" in second.show["detail"]["body"]
-    demo.say(f"   the model was told, and asks again: {second.show['detail']['body']!r}")
-    demo.client.respond(second, "approved", approver="maria", shown=second.show)
-    await demo.until(lambda: emails("INV-2") and "INV-2" in app.HOLDS, "the email and the hold", timeout=WAIT)
-    v = await demo.until(lambda: verdict(demo, "INV-2"), "the verdict on INV-2", timeout=WAIT)
-    assert v["decision"] == "hold", v
-    assert len(emails("INV-2")) == 1 and "We received 6" in emails("INV-2")[0]["body"]
-    assert len(app.PROMPTS) - before == 5  # Look up, hold, email, email again, verdict.
-    demo.say(f"   maria approved: emailed {emails('INV-2')[0]['to']}, and held payment ({app.HOLDS['INV-2']!r})")
+        print("\n3. A column the model never sees changes", flush=True)
+        before, mark = latest_run(demo, "INV-2"), len(app.PROMPTS)
+        demo.sql("UPDATE ap.invoices SET clerk = 'maria' WHERE invoice_id = 'INV-2'")
+        await story.drive(demo, lambda: latest_run(demo, "INV-2") > before, what="a new run of INV-2")
+        await story.quiet(lambda: latest_run(demo, "INV-2"), idle=6)
+        story.check(len(app.PROMPTS) == mark, "the body ran again and the model was not asked")
 
+        print("\n4. Two more units arrive: 8 of 10", flush=True)
+        mark = len(app.PROMPTS)
+        demo.sql("UPDATE ap.receipts SET received_qty = 8 WHERE po_id = 'PO-2'")
+        await story.drive(demo, lambda: len(app.PROMPTS) > mark, what="the model to be asked again")
+        await story.quiet(lambda: len(app.PROMPTS))
+        story.said(app.PROMPTS, mark)
+        await asyncio.sleep(3)
+        story.check(len(app.PROMPTS) > mark, f"the model was asked again ({len(app.PROMPTS) - mark} turns)")
+        story.check(app.LOG == ["hold INV-2"], f"the payments system saw one hold and nothing since ({app.LOG})")
+        story.check(len(emails("INV-2")) == 1, "no second email was sent")
+        story.check(not email_asked(), "nobody is asked to approve an email that will not be sent")
 
-async def replay(demo: Demo) -> None:
-    demo.say("\n3. Maria takes INV-2 as its clerk: the body runs again from the top")
-    before, prompts = latest_run(demo, "INV-2"), len(app.PROMPTS)
-    demo.sql("UPDATE ap.invoices SET clerk = 'maria' WHERE invoice_id = 'INV-2'")
-    await demo.until(lambda: latest_run(demo, "INV-2") > before, "a new run of INV-2", timeout=WAIT)
-    await demo.until(lambda: verdict(demo, "INV-2"), "INV-2's run to finish", timeout=WAIT)
-    assert len(app.PROMPTS) == prompts, "a replay asked the model"
-    assert "INV-2" in app.HOLDS and len(emails("INV-2")) == 1 and not demo.client.approvals("ap")
-    demo.say("   every turn replayed from the record: no model call, no new approval,")
-    demo.say("   the hold stays and the email is not sent again")
+        print("\n5. The last 2 units arrive", flush=True)
+        mark = len(app.PROMPTS)
+        demo.sql("UPDATE ap.receipts SET received_qty = 10 WHERE po_id = 'PO-2'")
 
+        def release_asked() -> list:
+            return [r for r in demo.client.approvals("ap") if r.name == "hold_payment:release:INV-2"]
 
-async def partial(demo: Demo, time_scale: float) -> None:
-    demo.say("\n4. Two more units arrive: 8 of 10")
-    prompts = len(app.PROMPTS)
-    demo.sql("UPDATE ap.receipts SET received_qty = 8 WHERE po_id = 'PO-2'")
-    v = await demo.until(
-        lambda: (o := verdict(demo, "INV-2")) and "received 8" in o["reason"] and o, "the new verdict", timeout=WAIT
-    )
-    await asyncio.sleep(3 / time_scale)  # Three settle windows: anything newly declared would be sent by now.
-    # The lookups replayed. Hold, email, email again and verdict were asked: the new wording of the email
-    # is the same email, so it reads maria's first answer, the rejection, and the model revises once more,
-    # which reads her approval. Nobody is asked.
-    assert len(app.PROMPTS) - prompts == 4
-    assert app.LOG == ["hold INV-2"] and app.HOLDS["INV-2"] == "billed 10 units, received 6"
-    assert len(emails("INV-2")) == 1 and not demo.client.approvals("ap")
-    assert not demo.query("SELECT 1 FROM notices WHERE case_id = 'INV-2'")
-    demo.say(f"   the model was asked again from the turn that saw the receipts: {v['reason']!r}")
-    demo.say("   it asked for the hold again with that new reason, and wrote the email anew. Both are the")
-    demo.say("   effects that already happened: the reason and the body are detail=, not identity.")
-    demo.say("   An answer binds to the email, not its wording: the new wording read maria's rejection, the")
-    demo.say("   model revised once more, and that read her approval.")
-    demo.say("   Nothing reached the payments system or the vendor, nobody was asked, no notice was recorded")
-
-
-async def arrived(demo: Demo, time_scale: float) -> None:
-    demo.say("\n5. The last 2 units arrive")
-    prompts = len(app.PROMPTS)
-    demo.sql("UPDATE ap.receipts SET received_qty = 10 WHERE po_id = 'PO-2'")
-    (release,) = await demo.until(lambda: demo.client.approvals("ap"), "the release to wait for a person", timeout=WAIT)
-    assert release.name == "hold_payment:release:INV-2", release.name
-    assert release.show == {"tool": "hold_payment", "release": {"invoice_id": "INV-2", "reason": app.HOLDS["INV-2"]}}
-    await asyncio.sleep(3 / time_scale)  # Three settle windows: an unguarded release would have happened by now.
-    assert "INV-2" in app.HOLDS and app.LOG.count("release INV-2") == 0
-    demo.say("   the model now approves the invoice and no longer asks for the hold. The hold has retract='ap':")
-    demo.say("   it stands until a person agrees to release it")
-    demo.client.respond(release, "approved", approver="maria", shown=release.show)
-    await demo.until(lambda: "INV-2" not in app.HOLDS, "the hold to be released", timeout=WAIT)
-    v = await demo.until(
-        lambda: (o := verdict(demo, "INV-2")) and o["decision"] == "approve" and o,
-        "the new verdict",
-        timeout=WAIT,
-    )
-    assert len(app.PROMPTS) - prompts == 1  # The lookups replayed; only the turn after them was asked.
-    assert len(emails("INV-2")) == 1
-    demo.say(f"   asked once, the model approves: {v['reason']}")
-    demo.say("   maria approved, so the engine released the hold. The email stays sent")
+        await story.drive(demo, release_asked, what="the release to wait for a person")
+        story.said(app.PROMPTS, mark)
+        await asyncio.sleep(3)
+        story.check("INV-2" in app.HOLDS, "the hold stands until a person agrees to release it")
+        await story.drive(
+            demo, lambda: "INV-2" not in app.HOLDS, approve=lambda r: ":release:" in r.name, what="the release"
+        )
+        v = await story.drive(demo, lambda: verdict(demo, "INV-2"), what="the verdict")
+        story.check(v["decision"] == "approve", f"the verdict is approve ({v['reason']!r})")
+        story.check(app.LOG == ["hold INV-2", "release INV-2"], f"payments calls: {app.LOG}")
+        print(f"   model turns: {len(app.PROMPTS)}", flush=True)
+    story.finish()
 
 
 if __name__ == "__main__":

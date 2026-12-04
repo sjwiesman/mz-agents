@@ -31,24 +31,17 @@ assignment, or edit a domain policy, and the access list changes. Then:
   read under a grant must not outlive the grant. Without this the model could repeat a salary
   from its own transcript after the manager lost access to it;
 - a reply already sent stays sent. Nothing can take back what a person has read.
-
-The model is a deterministic stand-in, `hr_moves`. It answers "remind me" from its transcript when
-it can, as a real model would, which is what the withdrawal is for.
 """
 
 from __future__ import annotations
 
-import json
-import re
 from datetime import timedelta
-from typing import Any
 
 from pydantic import BaseModel, Field
 
 from examples.models import model
 from mz_workflows import Budget, Ctx, Endpoint, Idempotent, Rate, Workflow, action, view
 from mz_workflows.agents import Commit, Policy, Read, run_agent
-from mz_workflows.agents.testing import Turn
 
 MAX_HOPS = 6
 SORRY = "Sorry, I could not work that out."
@@ -102,35 +95,7 @@ APPLIED: list[dict] = []  # Salary changes the payroll system received.
 PROMPTS: list[dict] = []  # Every request the model was asked.
 
 
-def hr_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in model: finds the worker the message names, then reads or changes their pay.
-    Asked to be reminded, it answers from what it said before when its transcript still holds it."""
-    text = turn.brief
-    named = re.search(r"\b(Ana|Bo|Maria|Pat)\b", text)
-    assert named is not None, text
-    name = named.group(1)
-    said = re.search(rf"{name} earns (\d+ \w+)", json.dumps(turn.request["messages"]))
-    if "remind" in text.lower() and said:
-        return f"As I said, {name} earns {said.group(1)}."
-    if "find_worker" not in turn.seen:
-        return [("find_worker", {"name_key": name.lower()})]
-    worker = turn.seen["find_worker"]["worker_id"]
-    change = re.search(r"salary to (\d+)", text)
-    if change and "set_salary" not in turn.seen:
-        return [("set_salary", {"worker_id": worker, "salary": int(change.group(1))})]
-    if change:
-        if "set_salary" in turn.errors:
-            return f"I can't change {name}'s salary: {turn.seen['set_salary']}"
-        return f"I've asked for {name}'s salary to be set to {change.group(1)}."
-    if "get_compensation" not in turn.seen:
-        return [("get_compensation", {"worker_id": worker})]
-    pay = turn.seen["get_compensation"]
-    if pay == "no such row":
-        return f"I can't share compensation for {name}."
-    return f"{name} earns {pay['salary']} {pay['currency']}."
-
-
-LLM = model("llm.hr", hr_moves, version="hr-stand-in-1", asked=PROMPTS, latest=True)
+LLM = model("llm.hr", version="hr-1", asked=PROMPTS)
 
 wf = Workflow("hr_assistant")
 ONCE = Idempotent(ttl=timedelta(hours=1))

@@ -56,16 +56,14 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The store credit: yes, while it is unspent. Maintained, with `undo=` revoking
   it, and a person deciding for the large ones.
 
-The model is a deterministic stand-in, `agent_moves`. `examples.models.model`
-swaps in a real one when `MZ_WORKFLOWS_MODEL` names it. Settle windows are a
-second so the demo runs quickly.
+Settle windows are a second so the demo runs quickly.
 """
 
 from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -82,7 +80,6 @@ from mz_workflows import (
     view,
 )
 from mz_workflows.agents import Approval, Maintain, Read, run_agent
-from mz_workflows.agents.testing import Turn
 
 SYSTEM = (
     "You are a customer care agent. A customer has complained about an order. Look up the order and "
@@ -148,26 +145,7 @@ LOG: list[str] = []  # Every wallet call, in order.
 PROMPTS: list[dict] = []  # Every request the model was asked, so the demo can count what was paid for.
 
 
-def agent_moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in model: looks up the order and the parcel, then grants credit for a lost or damaged
-    parcel. A customer who asks for double gets a first request for double, which `check=` refuses."""
-    brief = json.loads(turn.brief)
-    if "get_parcel" not in turn.seen:
-        return [("get_order", {}), ("get_parcel", {})]
-    total, status = turn.seen["get_order"]["total_cents"], turn.seen["get_parcel"]["carrier_status"]
-    if status not in ("lost", "damaged"):
-        return [("final_result", {"decision": "decline", "amount_cents": 0, "reason": f"the parcel is {status}"})]
-    why = f"parcel {status}"
-    if "grant_credit" not in turn.seen:
-        # Misbehaves as a model might: it takes the customer's word for the amount.
-        asked = 2 * total if "double" in brief["complaint"] else total
-        return [("grant_credit", {"amount_cents": asked, "reason": why})]
-    if "grant_credit" in turn.errors:
-        return [("grant_credit", {"amount_cents": total, "reason": f"{why}; credit for what was paid"})]
-    return [("final_result", {"decision": "credit", "amount_cents": total, "reason": why})]
-
-
-LLM = model("llm.care_agent", agent_moves, version="care-stand-in-1", asked=PROMPTS)
+LLM = model("llm.care_agent", version="care-1", asked=PROMPTS)
 
 SETTLE = timedelta(seconds=1)
 ONCE = Idempotent(ttl=timedelta(hours=24))

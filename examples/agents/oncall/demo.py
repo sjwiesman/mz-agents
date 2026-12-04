@@ -1,25 +1,25 @@
-"""On-call triage on `mz_workflows.agents`, narrated and checked: three services asked at once, one failing
-for good and one hanging past its timeout; an error rate refreshed with no change, then climbing, then
-recovering, with the page following it; and a flaky tracker, a model that oversteps, and an alert that
-stops firing.
+"""On-call triage on `mz_workflows.agents`, played by a real model: three slow, flaky services asked
+for an alert, an error rate refreshed with no change, then climbing, then recovering, a flaky deploy
+tracker, and an alert that stops firing.
 
-python -m examples.agents.oncall.demo [--keep]
+A real model may skip a tool, read the change calendar or not, and pick its own severity, so this
+checks what the entries and the engine guarantee whatever it decides: a failed or timed-out tool does
+not fail the run, a permanent failure is not retried and a flaky one is, an answer past the timeout is
+never shown, an unchanged refresh asks no model, the page's alert and team are the case's, a new
+severity edits the page in place, and a page the model stops asking for, or whose alert stops firing,
+is resolved. It runs at real time: the status page's timeout is 5 seconds and the error rate refreshes
+every 15.
+
+    MZ_WORKFLOWS_MODEL=anthropic:<model> ANTHROPIC_API_KEY=... uv run python -m examples.agents.oncall.demo [--keep]
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
-import time
 
+from examples.agents import story
 from examples.agents.oncall import app
 from examples.harness import Demo, main, running_demo
-
-# The story races a 5s timeout and a 15s refresh against observable bodies. Ten times faster, half a
-# second is not enough for an observable body to start on a busy machine, so the tests run it at twice.
-TEST_TIME_SCALE = 2
-
-WAIT = 120  # Seconds. Generous: a shared, busy Materialize can take a while to run a case or admit effects.
 
 SETUP = """
 CREATE SCHEMA ops;
@@ -35,15 +35,13 @@ def assessment(demo: Demo, alert: str) -> dict | None:
     return demo.client.outcome("oncall_triage", alert)
 
 
-def asked(alert: str) -> list[dict]:
-    return [r for r in app.PROMPTS if f"alert={alert} " in r["messages"][0]["content"]]
+def turns() -> int:
+    return len(app.PROMPTS)
 
 
-def results(alert: str, turn: int) -> dict[str, dict]:
-    """The tool results the model was shown after its `turn`-th turn of `alert`'s newest request, by tool."""
-    request = next(r for r in reversed(asked(alert)) if len(r["messages"]) > 2 * turn)
-    names = {b["id"]: b["name"] for b in request["messages"][2 * turn - 1]["content"]}
-    return {names[b["tool_use_id"]]: b for b in request["messages"][2 * turn]["content"]}
+def calls(prompts: list[dict]) -> list[str]:
+    """The names of the tools the model called in the answers recorded with `prompts`."""
+    return [b["name"] for r in prompts for b in r.get("answer", {}).get("content", []) if b.get("type") == "tool_use"]
 
 
 def reset() -> None:
@@ -67,141 +65,115 @@ PAYMENTS = "INSERT INTO ops.alerts VALUES ('A-2', 'payments', 'us-east-1', 'erro
 
 
 async def run(*, keep: bool = False, quiet: bool = False, time_scale: float = 1.0) -> None:
+    story.start()
     reset()
-    async with running_demo("agent_oncall", app.ENDPOINT, SETUP, keep=keep, quiet=quiet, time_scale=time_scale) as demo:
+    async with running_demo("agent_oncall", app.ENDPOINT, SETUP, keep=keep, quiet=quiet) as demo:
         demo.sql(CHANGE)
         try:
-            await fan_out(demo)
-            await refreshed(demo)
-            await climbing(demo)
-            await recovered(demo)
-            await flaky(demo)
+            print(
+                "\n1. checkout fails 6% of requests. The deploy tracker cannot help; the status page hangs", flush=True
+            )
+            demo.sql(CHECKOUT)
+            a = await story.drive(demo, lambda: assessment(demo, "A-1"), what="A-1's assessment")
+            await story.quiet(turns, idle=8)
+            story.said(app.PROMPTS)
+            print(f"      assessment: {a}", flush=True)
+            print(f"      pages: {app.PAGES}; observable bodies run: {dict(app.RAN)}", flush=True)
+            story.check(demo.client.describe("oncall_triage", "A-1").status == "live", "the case is live, not failed")
+            story.check(app.RAN["recent_deploys"] <= 1, "the permanent failure was not retried")
+            story.check(app.RAN["cloud_status"] <= 1, "the hanging status page was called at most once")
+            told = [
+                b for r in app.PROMPTS for m in r["messages"] if isinstance(m["content"], list) for b in m["content"]
+            ]
+            deploys = [
+                b["content"] for b in told if b.get("type") == "tool_result" and "legacy pipeline" in b["content"]
+            ]
+            if app.RAN["recent_deploys"]:
+                story.check(deploys, "the model was told why the deploy tracker failed (show_errors=True)")
+            story.check(
+                "degraded networking" not in str(app.PROMPTS), "the status page's answer never reached the model"
+            )
+            story.check(
+                all((p["alert_id"], p["team"]) == ("A-1", "payments-oncall") for p in app.SENT),
+                f"every page is for this alert and its team ({app.SENT})",
+            )
+
+            print("\n2. Two refreshes of the error rate, unchanged; the status page answers late", flush=True)
+            mark, ran = turns(), app.RAN["error_rate"]
+            assert app.VENDOR is not None
+            app.VENDOR.set()
+            await story.drive(demo, lambda: app.RAN["error_rate"] >= ran + 2, what="two more fetches of the error rate")
+            await asyncio.sleep(3)
+            story.check(turns() == mark, f"no model was asked ({app.RAN['error_rate'] - ran} fetches)")
+            story.check(
+                "degraded networking" not in str(app.PROMPTS), "the late answer was not shown: the timeout stands"
+            )
+
+            print("\n3. checkout fails 35% of requests", flush=True)
+            mark, paged = turns(), "A-1" in app.PAGES
+            app.ERROR_RATE["checkout"] = 35.0
+            await story.drive(demo, lambda: turns() > mark, what="the model to be asked again")
+            await story.quiet(turns)
+            await story.drive(demo, lambda: assessment(demo, "A-1"), what="A-1's assessment")
+            await asyncio.sleep(3)
+            story.said(app.PROMPTS, mark)
+            print(f"      assessment: {assessment(demo, 'A-1')}; paging calls: {app.LOG}", flush=True)
+            story.check(
+                turns() > mark, f"a refreshed answer that differs asked the model again ({turns() - mark} turns)"
+            )
+            if paged and "A-1" in app.PAGES:
+                story.check(
+                    "resolve A-1" not in app.LOG, "a new severity edited the page in place: never resolved and re-sent"
+                )
+            story.check(sum(1 for line in app.LOG if line.startswith("page A-1")) <= 1, "A-1 was paged at most once")
+
+            print("\n4. checkout recovers: 0.3% of requests fail, though the alert still fires", flush=True)
+            mark = turns()
+            app.ERROR_RATE["checkout"] = 0.3
+            await story.drive(demo, lambda: turns() > mark, what="the model to be asked again")
+            await story.quiet(turns)
+            a = await story.drive(demo, lambda: assessment(demo, "A-1"), what="A-1's assessment")
+            await asyncio.sleep(3)
+            story.said(app.PROMPTS, mark)
+            print(f"      assessment: {a}; paging calls: {app.LOG}", flush=True)
+            if a["severity"] == "none" and not any(n == "page_oncall" for n in calls(app.PROMPTS[mark:])):
+                await story.drive(demo, lambda: "A-1" not in app.PAGES, what="the page to be resolved")
+                story.check("A-1" not in app.PAGES, "the model stopped paging and the engine resolved the page")
+            else:
+                print(f"      the model still judged it {a['severity']}: no resolution to check", flush=True)
+
+            print("\n5. payments fails 9% of requests. The deploy tracker drops its first connection", flush=True)
+            mark, ran = turns(), app.RAN["recent_deploys"]
+            demo.sql(PAYMENTS)
+            a = await story.drive(demo, lambda: assessment(demo, "A-2"), what="A-2's assessment")
+            await story.quiet(turns, idle=8)
+            story.said(app.PROMPTS, mark)
+            print(f"      assessment: {a}; pages: {app.PAGES}", flush=True)
+            if app.RAN["recent_deploys"] > ran:
+                story.check(app.RAN["recent_deploys"] - ran == 2, "the dropped connection was retried once by retry=")
+                story.check(
+                    "connection reset" not in str(app.PROMPTS[mark:]), "the model never saw the dropped connection"
+                )
+            story.check(
+                all(p["team"] == "payments-oncall" for p in app.SENT if p["alert_id"] == "A-2"),
+                "A-2's page is for its team",
+            )
+
+            print("\n6. A-2 stops firing", flush=True)
+            mark = turns()
+            demo.sql("DELETE FROM ops.alerts WHERE alert_id = 'A-2'")
+            await story.drive(demo, lambda: "A-2" not in app.PAGES, what="A-2's page to be resolved")
+            await asyncio.sleep(3)
+            story.check("A-2" not in app.PAGES and turns() == mark, "its page was resolved and no model was asked")
+            print(
+                f"   model turns: {turns()}; observable bodies run: {dict(app.RAN)}; paging calls: {app.LOG}",
+                flush=True,
+            )
+
         finally:
             assert app.VENDOR is not None
             app.VENDOR.set()  # Let a hanging status page return, so the runtime stops cleanly.
-        demo.say(f"\nmodel turns paid for: {len(app.PROMPTS)}; observable bodies run: {dict(app.RAN)}")
-        demo.say(f"paging calls, in order: {app.LOG}")
-
-
-async def fan_out(demo: Demo) -> None:
-    demo.say("\n1. A-1 fires: checkout in eu-west-1 is failing 6% of requests")
-    started = time.monotonic()
-    demo.sql(CHECKOUT)
-    await demo.until(lambda: app.PAGES.get("A-1") == "sev2", "the sev2 page", timeout=WAIT)
-    a = await demo.until(lambda: assessment(demo, "A-1"), "A-1's assessment", timeout=WAIT)
-    took = time.monotonic() - started
-    assert a["severity"] == "sev2", a
-    assert len(app.PROMPTS) == 3, len(app.PROMPTS)  # Ask all three; read the change calendar; page and assess.
-    first = asked("A-1")[0]
-    assert {s["name"] for s in first["tools"]} == {
-        "error_rate",
-        "recent_deploys",
-        "cloud_status",
-        "last_change",
-        "page_oncall",
-        "final_result",
-    }
-    assert all(
-        s["input_schema"]["properties"] == {}
-        for s in first["tools"]
-        if s["name"] not in ("page_oncall", "final_result")
-    )
-    shown = results("A-1", 1)
-    assert not shown["error_rate"].get("is_error")
-    assert json.loads(shown["error_rate"]["content"])["errors_pct"] == 6  # The record holds 6.0 as 6.
-    assert shown["recent_deploys"]["is_error"] and "legacy pipeline" in shown["recent_deploys"]["content"]
-    assert shown["cloud_status"]["is_error"] and "no answer" in shown["cloud_status"]["content"]
-    assert app.RAN["recent_deploys"] == 1 and app.RAN["cloud_status"] == 1
-    assert "feature flag new-cart" in a["summary"] and "cloud status unknown" in a["summary"]
-    assert app.LOG == ["page A-1 sev2"]
-    assert (app.SENT[0]["alert_id"], app.SENT[0]["team"]) == ("A-1", "payments-oncall")
-    demo.say("   in its first turn the model asked for the error rate, the last deploy and the cloud status at once.")
-    demo.say(
-        f"   the deploy tracker failed for good, and the model was told why: {shown['recent_deploys']['content']!r}"
-    )
-    demo.say(
-        f"   the status page hung past its {app.VENDOR_TIMEOUT.seconds}s timeout: {shown['cloud_status']['content']!r}"
-    )
-    demo.say("   the model read the change calendar instead, then paged sev2:")
-    demo.say(f"   {a['summary']!r} ({took:.1f}s from the alert to the assessment)")
-
-
-async def refreshed(demo: Demo) -> None:
-    demo.say("\n2. Time passes. The error rate is fetched again, and the status page finally answers")
-    prompts, ran = len(app.PROMPTS), app.RAN["error_rate"]
-    assert app.VENDOR is not None
-    app.VENDOR.set()
-    await demo.until(
-        lambda: demo.query("SELECT 1 FROM results WHERE result::text LIKE '%degraded networking%'"),
-        "the status page's late answer to be recorded",
-        timeout=WAIT,
-    )
-    await demo.until(lambda: app.RAN["error_rate"] >= ran + 2, "two more fetches of the error rate", timeout=WAIT)
-    done = await demo.until(lambda: assessment(demo, "A-1"), "A-1's run to finish", timeout=WAIT)
-    assert len(app.PROMPTS) == prompts, "an unchanged answer asked the model"
-    assert app.LOG == ["page A-1 sev2"] and app.RAN["cloud_status"] == 1
-    assert "cloud status unknown" in done["summary"]
-    demo.say(
-        f"   the error rate was fetched {app.RAN['error_rate'] - ran} more times and was still 6%: no model asked,"
-    )
-    demo.say("   nothing sent. The status page's late answer was recorded and never shown: the timeout stands")
-
-
-async def climbing(demo: Demo) -> None:
-    demo.say("\n3. The outage spreads: checkout is failing 30% of requests")
-    prompts = len(app.PROMPTS)
-    app.ERROR_RATE["checkout"] = 30.0
-    await demo.until(lambda: app.PAGES.get("A-1") == "sev1", "the page to go to sev1", timeout=WAIT)
-    await demo.until(
-        lambda: (o := assessment(demo, "A-1")) and o["severity"] == "sev1" and o, "the new assessment", timeout=WAIT
-    )
-    assert len(app.PROMPTS) - prompts == 2  # The first turn replayed; the two after it saw another error rate.
-    assert app.LOG == ["page A-1 sev2", "repage A-1 sev1"], app.LOG
-    assert app.RAN["recent_deploys"] == 1 and app.RAN["cloud_status"] == 1
-    demo.say("   the next fetch differed, so the model was asked again from the turn after it: it chose sev1.")
-    demo.say("   severity is part of the page, and the action has update=: the page was raised in place, not")
-    demo.say("   resolved and sent again. The failed tracker and the timed-out status page were not asked again")
-
-
-async def recovered(demo: Demo) -> None:
-    demo.say("\n4. A fix rolls out: checkout is failing 0.4% of requests, though the alert still fires")
-    prompts = len(app.PROMPTS)
-    app.ERROR_RATE["checkout"] = 0.4
-    await demo.until(lambda: "A-1" not in app.PAGES, "the page to be resolved", timeout=WAIT)
-    a = await demo.until(
-        lambda: (o := assessment(demo, "A-1")) and o["severity"] == "none" and o, "the new assessment", timeout=WAIT
-    )
-    assert len(app.PROMPTS) - prompts == 2
-    assert app.LOG[-1] == "resolve A-1" and len(app.LOG) == 3, app.LOG
-    assert demo.client.describe("oncall_triage", "A-1").status == "live"
-    demo.say(f"   asked again, the model no longer pages: {a['summary']!r}")
-    demo.say("   the engine resolved the page. No row changed: a refreshed observation alone took it back")
-
-
-async def flaky(demo: Demo) -> None:
-    demo.say("\n5. A-2 fires: payments in us-east-1. The deploy tracker drops the first connection")
-    prompts, ran = len(app.PROMPTS), app.RAN["recent_deploys"]
-    demo.sql(PAYMENTS)
-    await demo.until(lambda: app.PAGES.get("A-2") == "sev2", "A-2's page", timeout=WAIT)
-    a = await demo.until(lambda: assessment(demo, "A-2"), "A-2's assessment", timeout=WAIT)
-    assert len(app.PROMPTS) - prompts == 3  # Ask all three; check the status page again; page and assess.
-    assert app.RAN["recent_deploys"] - ran == 2  # Dropped once, then answered on the retry.
-    first, second = results("A-2", 1), results("A-2", 2)
-    assert not first["recent_deploys"].get("is_error") and "v42" in first["recent_deploys"]["content"]
-    assert first["cloud_status"]["is_error"] and "not permitted" in first["cloud_status"]["content"]
-    assert second["cloud_status"]["content"] == "all systems operational"
-    assert "deployed v42" in a["summary"], a
-    demo.say("   the tracker's body raised ConnectionError once; retry= tried again and the model saw only v42")
-    demo.say("   the model also tried to read us-east-1's status page by naming the region. The region is bound,")
-    demo.say(f"   so it was told {first['cloud_status']['content']!r} and asked again without it")
-    demo.say(f"   it paged sev2: {a['summary']!r}")
-
-    demo.say("\n6. A-2 stops firing")
-    prompts = len(app.PROMPTS)
-    demo.sql("DELETE FROM ops.alerts WHERE alert_id = 'A-2'")
-    await demo.until(lambda: "A-2" not in app.PAGES, "A-2's page to be resolved", timeout=WAIT)
-    assert len(app.PROMPTS) == prompts and app.LOG[-1] == "resolve A-2"
-    demo.say("   its case ended, and the engine resolved its page. No model was asked")
+    story.finish()
 
 
 if __name__ == "__main__":

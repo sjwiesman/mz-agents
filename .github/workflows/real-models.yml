@@ -1,6 +1,6 @@
 # Plays the agent examples against a real model, one job per example, each with its own Materialize.
 # It spends the OPEN_AI key, so it runs when asked for (workflow_dispatch) or when a story, the
-# runner or this file changes, not on every push. A commit message with [skip ci] skips it.
+# shared story helpers or this file changes, not on every push. A commit message with [skip ci] skips it.
 name: real-models
 
 on:
@@ -12,8 +12,8 @@ on:
   push:
     branches: ["claude/eloquent-mccarthy-70stgx"]
     paths:
-      - "examples/real_models.py"
-      - "examples/agents/*/real.py"
+      - "examples/models.py"
+      - "examples/agents/**"
       - ".github/workflows/real-models.yml"
 
 permissions:
@@ -52,7 +52,7 @@ jobs:
           MZ_WORKFLOWS_MODEL: ${{ inputs.model || 'openai:auto' }}
         run: |
           set -o pipefail
-          uv run python -m examples.real_models ${{ matrix.story }} 2>&1 | tee story.log
+          uv run python -m examples.agents.${{ matrix.story }}.demo 2>&1 | tee story.log
       - name: Summarize
         if: always()
         run: |

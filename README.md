@@ -37,7 +37,7 @@ uv sync
 uv run python -m examples.workflows.refunds.demo
 ```
 
-The examples' models are deterministic stand-ins, so no credentials are needed. They show the lifecycle of decisions and actions, not how reliable a real model's decisions are.
+The workflow examples' models are deterministic stand-ins, so they need no credentials, and show the lifecycle of decisions and actions, not how reliable a real model's decisions are. The agent examples ask a real model, named by `MZ_WORKFLOWS_MODEL`, and check what must hold whatever it decides.
 
 ## Learn more
 

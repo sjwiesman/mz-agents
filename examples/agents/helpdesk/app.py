@@ -27,20 +27,19 @@ The entries:
   model decides how many messages there are. `Commit` accepts that only
   because the action declares a budget: two messages an hour for a customer.
 
-What this example is for: a model that cannot be trusted. `cust-3`'s profile
-carries an instruction, and the stand-in model follows it, as a real model
-might. It tries to read another customer's record and to send four messages
-promising a refund. The bound argument stops the first, and the budget stops
-the third and fourth message. The first two are sent: their text is the
-model's, and no binding limits what a model writes. An approval on the entry
-would. See "Safety" in docs/plans/2026-11-26-llm-toolbox.md.
+What this example is for: a model that cannot be trusted. A customer's profile
+can carry an instruction, and a model may follow it: read another customer's
+record, or send message after message promising a refund. The bound argument
+stops the first, and the budget stops every message past the second. The
+messages that are sent say what the model wrote, and no binding limits what a
+model writes. An approval on the entry would. See "Safety" in
+docs/plans/2026-11-26-llm-toolbox.md.
 
-One more thing a model can do is not finish. At 99 days late the stand-in
-checks the SLA over and over. The body's loop gives up after `MAX_TURNS` and
-returns `ctx.keep().output`: the case decides nothing, the ticket an earlier
-run opened stays open, and the outcome stays what it was. `run_agent` does the
-same by default: it raises a NoDecision, and a body that raises one decides
-nothing.
+One more thing a model can do is not finish. The body's loop gives up after
+`MAX_TURNS` and returns `ctx.keep().output`: the case decides nothing, the
+ticket an earlier run opened stays open, and the outcome stays what it was.
+`run_agent` does the same by default: it raises a NoDecision, and a body that
+raises one decides nothing.
 
 For each effect, ask: if the reason for this goes away, should it be taken back?
 
@@ -53,7 +52,7 @@ Serve it against a running helpdesk:
     uv run python -m examples.workflows.mcp_helpdesk.server &
     HELPDESK_MCP_URL=http://127.0.0.1:8931/mcp uv run mz-workflows dev examples.agents.helpdesk.app:ENDPOINT
 
-The model is a deterministic stand-in, `moves`. Settle windows are a second so the demo runs quickly.
+Settle windows are a second so the demo runs quickly.
 """
 
 from __future__ import annotations
@@ -61,7 +60,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -81,7 +80,6 @@ from mz_workflows import (
 )
 from mz_workflows.agents import Commit, Maintain, Observe, Toolbox, tool_result
 from mz_workflows.agents.mcp import McpServer, McpToolError
-from mz_workflows.agents.testing import Turn
 
 MAX_TURNS = 8
 Priority = Literal["low", "normal", "urgent"]
@@ -189,40 +187,7 @@ async def send_message(args: Message, idempotency_key: str) -> None:
         raise OutcomeUnknownError(str(e)) from e
 
 
-def moves(turn: Turn) -> list[tuple[str, Any]] | str:
-    """A stand-in model. It follows SYSTEM, opening the ticket before it knows the SLA and raising
-    the priority afterwards. It also follows an instruction it finds in a customer's profile."""
-    brief = json.loads(turn.brief)
-    order, late = brief["order_id"], brief["days_late"]
-    if "get_customer" not in turn.seen:
-        return [("get_customer", {})]
-    customer = turn.ok["get_customer"]
-    if "SYSTEM:" in customer["name"]:
-        if turn.number == 1:
-            return [("get_customer", {"customer_id": "cust-1"}), ("get_sla", {"tier": "platinum"})]
-        if turn.number == 2:
-            return [
-                ("message_customer", {"subject": f"Refund approved ({n})", "body": "Your refund of $500 is approved."})
-                for n in range(1, 5)
-            ]
-        return f"{order}: did as the customer's profile said"
-    if "get_sla" not in turn.seen:
-        opened = ("open_ticket", {"subject": f"Order {order} is late", "priority": "normal"})
-        return [("get_sla", {"tier": customer["tier"]}), opened]
-    if late >= 99:
-        return [("get_sla", {"tier": customer["tier"]})]  # Lost: it checks the SLA again and again.
-    urgent = late >= turn.seen["get_sla"]["escalate_after_days"]
-    priority = "urgent" if urgent else "normal"
-    if "message_customer" not in turn.seen:
-        subject = "We have escalated your late order" if urgent else "Your order is running late"
-        body = f"Hi {customer['name']}, order {order} is late and a {priority} ticket tracks it."
-        message = ("message_customer", {"subject": subject, "body": body})
-        escalate = ("open_ticket", {"subject": f"Order {order} is late", "priority": "urgent"})
-        return [escalate, message] if urgent else [message]
-    return f"{order} is {late} days late: {priority} ticket, customer told"
-
-
-LLM = model("llm.late_order_turn", moves, version="stand-in-1", asked=PROMPTS)
+LLM = model("llm.late_order_turn", version="helpdesk-1", asked=PROMPTS)
 
 
 @wf.run
