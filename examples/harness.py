@@ -5,7 +5,7 @@ deployed from the example's manifest, and the runtime driving the example's
 endpoint in-process. Demos narrate what happens and assert it as they go, so
 they double as tests (tests/examples).
 
-    MZ_URL=postgresql://materialize@localhost:6875/materialize python -m examples.refunds.demo
+    MZ_URL=postgresql://materialize@localhost:6875/materialize python -m examples.workflows.refunds.demo
 """
 
 from __future__ import annotations

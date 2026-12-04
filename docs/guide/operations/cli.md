@@ -74,7 +74,7 @@ mz-agents dev module:ENDPOINT [--url URL] [--schema agents] [--port 0] [--log-le
 For development. Deploys the engine, serves the endpoint on a local port (a free one by default), and runs the runtime against it, in one process. The two still talk HTTP. `--url` falls back to a local Materialize on port 16875, and the command prints how to start one with Docker if none answers. The relations the workflows read must exist first.
 
 ```
-mz-agents dev examples.refunds.app:ENDPOINT
+mz-agents dev examples.workflows.refunds.app:ENDPOINT
 ```
 
 ## mz-agents why

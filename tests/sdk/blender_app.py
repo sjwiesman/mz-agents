@@ -137,7 +137,7 @@ def reply_prompt(channel: str, outcome: str) -> str:
 
 def guard(remedy: Remedy, total_cents: int, pay) -> Remedy:
     """Invariants the model is never trusted with, each on a fact the refund leaves
-    unchanged (see examples/refunds/app.py guard)."""
+    unchanged (see examples/workflows/refunds/app.py guard)."""
     if remedy.kind == "refund" and pay.open_chargeback:
         return Remedy(kind="reply_only", amount_cents=0, rationale="a chargeback is in progress")
     if remedy.kind == "refund" and remedy.amount_cents > total_cents:

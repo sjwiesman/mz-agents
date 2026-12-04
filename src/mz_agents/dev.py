@@ -1,6 +1,6 @@
 """`mz-agents dev`: an endpoint and a runtime in one process, for development.
 
-    mz-agents dev examples.refunds.app:ENDPOINT
+    mz-agents dev examples.workflows.refunds.app:ENDPOINT
 
 deploys the engine from the endpoint's manifest, serves the endpoint on a free
 local port, and runs the runtime against it. The two still talk over HTTP, as

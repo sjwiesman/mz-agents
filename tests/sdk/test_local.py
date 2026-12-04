@@ -371,7 +371,7 @@ def test_dunning_waits_for_the_moved_deadline_and_withdraws_the_suspension() -> 
     """The awaited dunning body: a policy change that moves the suspension's deadline out after it fired gives
     a run that waits only for time. It is a timed wait: it holds nothing, so the suspension is withdrawn, and
     the case keeps the outcome of its newest done run."""
-    from examples.dunning import app as dunning
+    from examples.workflows.dunning import app as dunning
 
     due = NOW - timedelta(days=20)
     inv = dunning.Invoice(customer_id="acme", amount_cents=120000, due_at=due)

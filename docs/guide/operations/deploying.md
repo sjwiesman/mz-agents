@@ -13,7 +13,7 @@ This page covers installing the engine's SQL into Materialize, running endpoints
 export MZ_URL=postgresql://agents_runtime@mz.example.com:6875/materialize
 export MZ_AGENTS_SECRET=...
 
-mz-agents serve examples.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
+mz-agents serve examples.workflows.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
 mz-agents deploy http://refunds-1:8765
 mz-agents run --endpoint http://refunds-1:8765
 ```
@@ -52,7 +52,7 @@ Deploy only when the manifests change in a way the views care about: a new workf
 ## Running endpoints
 
 ```
-mz-agents serve examples.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
+mz-agents serve examples.workflows.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
 ```
 
 `module:ENDPOINT` names a module importable from the working directory and the `Endpoint` object in it. The endpoint reads `MZ_AGENTS_SECRET` from the environment and then requires it as a bearer token.

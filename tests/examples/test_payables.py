@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("agents")
 
-from examples.payables import app
+from examples.workflows.payables import app
 from mz_agents.testing_local import run_step
 
 

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from examples.assistant import app as assistant
-from examples.rebooking import app as rebooking
-from examples.refunds import app as refunds
+from examples.workflows.assistant import app as assistant
+from examples.workflows.rebooking import app as rebooking
+from examples.workflows.refunds import app as refunds
 from mz_agents.testing import check_stable
 
 

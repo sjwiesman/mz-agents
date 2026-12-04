@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("langchain")
 
-from examples.langchain_invoices import app
+from examples.workflows.langchain_invoices import app
 from mz_agents.testing_local import run_step
 
 INVOICE = app.Invoice(vendor_id="V-1", po_id="PO-2", qty=10, amount_cents=12500, clerk=None)

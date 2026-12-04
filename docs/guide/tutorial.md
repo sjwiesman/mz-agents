@@ -2,7 +2,7 @@
 
 This tutorial builds one workflow in seven stages: a support agent that reads a ticket, asks a model for a remedy, asks a person to approve large refunds, issues the refund, and reverses it if the customer opens a chargeback. It is for developers who have finished [Getting started](getting-started.md). Each stage adds one idea, shows the code, and says what you see happen.
 
-The workflow is a trimmed version of `examples/refunds/app.py` in the repository, which adds a carrier lookup, a fraud review and reshipments.
+The workflow is a trimmed version of `examples/workflows/refunds/app.py` in the repository, which adds a carrier lookup, a fraud review and reshipments.
 
 ## Set up
 

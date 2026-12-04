@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from examples.assistant import app as assistant
+from examples.workflows.assistant import app as assistant
 from mz_agents.client import CaseResult
 from mz_agents.ddir.server import server_binary
 from mz_agents.sdk import Ctx, SignalTimeoutError, Workflow, action, observable

@@ -11,7 +11,7 @@ what the model did in each story, and exits non-zero when a check fails.
 plain `gpt-<n>` one. Each run costs a few dozen model calls. `MZ_AGENTS_MODEL=stand-in` plays the
 stories with the examples' scripted models, to check a story without a key.
 
-An example may bring its own story: `examples/agent_<name>/real.py` with `async def story(rt)`.
+An example may bring its own story: `examples/agents/<name>/real.py` with `async def story(rt)`.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ async def quiet(count: Callable[[], int], *, idle: float = 12.0, timeout: float 
 
 
 async def invoices() -> None:
-    from examples.agent_invoices import app, demo as d
+    from examples.agents.invoices import app, demo as d
 
     for record in (app.HOLDS, app.EMAILS, app.PROMPTS, app.LOG):
         record.clear()
@@ -183,7 +183,7 @@ async def invoices() -> None:
 
 
 async def late_orders() -> None:
-    from examples.agent_late_orders import app, demo as d
+    from examples.agents.late_orders import app, demo as d
 
     for record in (app.RESERVED, app.BOOKED, app.EMAILS, app.LOG, app.PROMPTS):
         record.clear()
@@ -219,7 +219,7 @@ async def late_orders() -> None:
 
 
 async def assistant() -> None:
-    from examples.agent_assistant import app, demo as d
+    from examples.agents.assistant import app, demo as d
 
     for record in (app.OUTBOX, app.ESCALATIONS, app.PROMPTS):
         record.clear()
@@ -254,7 +254,7 @@ async def assistant() -> None:
 
 
 async def helpdesk() -> None:
-    from examples.agent_helpdesk import demo as d
+    from examples.agents.helpdesk import demo as d
 
     app = d.load_app()
     d.DESK.reset()
@@ -294,7 +294,7 @@ def plain(text: str) -> str:
 
 
 async def hr() -> None:
-    from examples.agent_hr import app, demo as d
+    from examples.agents.hr import app, demo as d
 
     for record in (app.OUTBOX, app.APPLIED, app.PROMPTS):
         record.clear()
@@ -360,15 +360,15 @@ async def hr() -> None:
 
 
 def discovered() -> dict[str, Any]:
-    """The stories examples bring themselves: `examples/agent_<name>/real.py` with
+    """The stories examples bring themselves: `examples/agents/<name>/real.py` with
     `async def story(rt)`, where `rt` is this module (`check`, `said`, `drive`, `quiet`, `plain`)."""
     import importlib
     from pathlib import Path
 
     found = {}
-    for path in sorted(Path(__file__).parent.glob("agent_*/real.py")):
-        name = path.parent.name.removeprefix("agent_")
-        module = importlib.import_module(f"examples.{path.parent.name}.real")
+    for path in sorted(Path(__file__).parent.glob("agents/*/real.py")):
+        name = path.parent.name
+        module = importlib.import_module(f"examples.agents.{name}.real")
         found[name] = lambda module=module: module.story(sys.modules[__name__])
     return found
 

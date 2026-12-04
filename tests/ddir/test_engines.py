@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from examples.refunds import app
+from examples.workflows.refunds import app
 from mz_agents.client import CaseResult
 from mz_agents.ddir.server import server_binary
 from mz_agents.sdk import Ctx, ObservableError, PermanentError, Workflow, action, observable, view

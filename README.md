@@ -12,16 +12,16 @@ The best way in is [`examples/`](examples/README.md). Each example is an agent a
 
 | Example | What it does |
 |---|---|
-| [`refunds`](examples/refunds/app.py) | A support agent whose refund approval is withdrawn when a chargeback opens |
-| [`late_orders`](examples/late_orders/app.py) | A model investigates a carrier delay, then reserves stock and books a replacement shipment, undone if the parcel recovers |
-| [`agent_invoices`](examples/agent_invoices/app.py) | A model offered views and actions as tools holds payment on an under-delivered invoice, and a rejected email comes back revised |
-| [`agent_hr`](examples/agent_hr/app.py) | A security policy written as a recursive view decides, live, what an HR assistant's model may read and change |
-| [`langchain_invoices`](examples/langchain_invoices/app.py) | A LangChain agent holds payment on an under-delivered invoice, and releases it when the goods arrive |
-| [`payables`](examples/payables/app.py) | An OpenAI Agents SDK clerk pays, holds or escalates invoices as receipts and bank details change |
-| [`mcp_helpdesk`](examples/mcp_helpdesk/app.py) | A late order gets a helpdesk ticket through an MCP server's tools |
-| [`incident_triage`](examples/incident_triage/app.py) | A model names an incident's cause and owner, and the page follows the on-call |
-| [`ar_sync`](examples/ar_sync/app.py) | AR payments mirrored into an accounting system until their period closes |
-| [`entitlements`](examples/entitlements/app.py) | Access that follows a subscription, and warehouse holds that follow a recall |
+| [`refunds`](examples/workflows/refunds/app.py) | A support agent whose refund approval is withdrawn when a chargeback opens |
+| [`late_orders`](examples/workflows/late_orders/app.py) | A model investigates a carrier delay, then reserves stock and books a replacement shipment, undone if the parcel recovers |
+| [`agents/invoices`](examples/agents/invoices/app.py) | A model offered views and actions as tools holds payment on an under-delivered invoice, and a rejected email comes back revised |
+| [`agents/hr`](examples/agents/hr/app.py) | A security policy written as a recursive view decides, live, what an HR assistant's model may read and change |
+| [`langchain_invoices`](examples/workflows/langchain_invoices/app.py) | A LangChain agent holds payment on an under-delivered invoice, and releases it when the goods arrive |
+| [`payables`](examples/workflows/payables/app.py) | An OpenAI Agents SDK clerk pays, holds or escalates invoices as receipts and bank details change |
+| [`mcp_helpdesk`](examples/workflows/mcp_helpdesk/app.py) | A late order gets a helpdesk ticket through an MCP server's tools |
+| [`incident_triage`](examples/workflows/incident_triage/app.py) | A model names an incident's cause and owner, and the page follows the on-call |
+| [`ar_sync`](examples/workflows/ar_sync/app.py) | AR payments mirrored into an accounting system until their period closes |
+| [`entitlements`](examples/workflows/entitlements/app.py) | Access that follows a subscription, and warehouse holds that follow a recall |
 
 [`examples/README.md`](examples/README.md) lists all of them, with what each one shows.
 
@@ -32,7 +32,7 @@ You need Docker, [uv](https://docs.astral.sh/uv/) and Python 3.13. From a clone 
 ```
 docker run -d --name mz-agents-dev -p 16875:6875 materialize/materialized:v26.47.0
 uv sync
-uv run python -m examples.refunds.demo
+uv run python -m examples.workflows.refunds.demo
 ```
 
 The examples' models are deterministic stand-ins, so no credentials are needed. They show the lifecycle of decisions and actions, not how reliable a real model's decisions are.

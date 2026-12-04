@@ -88,7 +88,7 @@ intent = await ctx.observe(classify, classify_prompt(ticket))
 - Bump `version` when the model, the system prompt, the prompt template or a setting such as effort changes. Answers recorded under the old version stop being reused, and each case that asks again gets a fresh answer.
 - A text answer is an observable that returns `str`.
 
-For tests and demos, the body can be a deterministic stand-in. `examples/refunds/app.py` declares `classify`, `decide`, `risk_vote` and `write_reply` that way.
+For tests and demos, the body can be a deterministic stand-in. `examples/workflows/refunds/app.py` declares `classify`, `decide`, `risk_vote` and `write_reply` that way.
 
 ## Call an MCP server
 
@@ -108,7 +108,7 @@ customer = await ctx.observe(reads["get_customer"], {"customer_id": order.custom
 - Its version is the `version=` you pass plus a digest of the tool's input and output schemas, so recorded answers stop being reused when the server changes the tool.
 - An MCP tool that changes something is an [action](actions.md): call it with `helpdesk.call(...)` from an `@action` body, and pass it the idempotency key if the server accepts one.
 
-`examples/mcp_helpdesk` has a model choosing among MCP reads and effects.
+`examples/workflows/mcp_helpdesk` has a model choosing among MCP reads and effects.
 
 ## Arguments are memo keys
 

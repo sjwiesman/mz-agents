@@ -12,10 +12,11 @@ import examples
 pytestmark = pytest.mark.usefixtures("mz")
 
 
-EXAMPLES = sorted(p.parent.name for p in Path(examples.__file__).parent.glob("*/demo.py"))
+ROOT = Path(examples.__file__).parent
+EXAMPLES = sorted(p.parent.relative_to(ROOT).as_posix() for p in ROOT.glob("*/*/demo.py"))
 
 
 @pytest.mark.parametrize("example", EXAMPLES)
 def test_demo(example: str) -> None:
-    demo = importlib.import_module(f"examples.{example}.demo")
+    demo = importlib.import_module(f"examples.{example.replace('/', '.')}.demo")
     asyncio.run(demo.run(quiet=True, time_scale=getattr(demo, "TEST_TIME_SCALE", 10)))

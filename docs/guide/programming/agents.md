@@ -133,7 +133,7 @@ Awaiting a handle is wrong here because a run that waits is pending, and a pendi
 3. The old one is undone only when a finished run no longer declares it.
 4. The body is waiting for the new booking, so the run never finishes.
 
-Nothing is sent and nothing is cancelled. A real model produced exactly this in [`agent_trip`](../../../examples/agent_trip/app.py) before the body was changed to read what stands.
+Nothing is sent and nothing is cancelled. A real model produced exactly this in [`agents/trip`](../../../examples/agents/trip/app.py) before the body was changed to read what stands.
 
 Awaiting a handle is still right for what it returns, once `settled` is true: then it returns the action's result, or raises, at once. Awaiting one that is not settled is safe only when the effect cannot be taking another's place.
 
@@ -203,7 +203,7 @@ Commit(set_salary, bind={"requested_by": user}, model_chooses_key=("worker_id",)
 can.guard(set_salary, lambda change: can.permit(change.requested_by, DOMAIN, "Modify", change.worker_id))
 ```
 
-The view can be as involved as SQL allows. In [`agent_hr`](../../../examples/agent_hr/demo.py) a `WITH MUTUALLY RECURSIVE` view closes an organization tree, and the access list joins it with role assignments, security groups and domain policies: a manager may view the pay of the workers in their organization and every organization under it.
+The view can be as involved as SQL allows. In [`agents/hr`](../../../examples/agents/hr/demo.py) a `WITH MUTUALLY RECURSIVE` view closes an organization tree, and the access list joins it with role assignments, security groups and domain policies: a manager may view the pay of the workers in their organization and every organization under it.
 
 - **`permit=` on a `Read`** needs the grant before the row is read. Without it the model is told `missing`, as for a row that is not there, and the row is not a dependency of the run.
 - **`check=can.check(...)` on `Maintain` and `Commit`** needs the grant when the model asks. Without it the model is told it is not permitted. It is an ordinary `check=`, which gets the `ctx` and so may read.
@@ -333,12 +333,12 @@ Build a `Toolbox` in the body, once per run. It holds that run's requests.
 
 ## Examples
 
-- [`agent_invoices`](../../../examples/agent_invoices/app.py): the example on this page, with a rejected email, a reworded hold, and a person agreeing to release it.
-- [`agent_helpdesk`](../../../examples/agent_helpdesk/app.py): MCP reads as entries, a hand-written loop, a customer profile that tries to steer the model, and a model that never finishes.
-- [`agent_late_orders`](../../../examples/agent_late_orders/app.py): the model in a step, returning a plan the body acts on, and an investigation that never finishes.
-- [`agent_assistant`](../../../examples/agent_assistant/app.py): a conversation, one `run_agent` call per message.
-- [`agent_hr`](../../../examples/agent_hr/app.py): a security policy as a recursive view, enforced on what the model reads and asks for, and followed live.
-- [`agent_trip`](../../../examples/agent_trip/app.py): a saga driven by a model. Bookings are maintained effects, compensated leg by leg as the model re-plans, with the itinerary mailed once what stands is confirmed.
+- [`agents/invoices`](../../../examples/agents/invoices/app.py): the example on this page, with a rejected email, a reworded hold, and a person agreeing to release it.
+- [`agents/helpdesk`](../../../examples/agents/helpdesk/app.py): MCP reads as entries, a hand-written loop, a customer profile that tries to steer the model, and a model that never finishes.
+- [`agents/late_orders`](../../../examples/agents/late_orders/app.py): the model in a step, returning a plan the body acts on, and an investigation that never finishes.
+- [`agents/assistant`](../../../examples/agents/assistant/app.py): a conversation, one `run_agent` call per message.
+- [`agents/hr`](../../../examples/agents/hr/app.py): a security policy as a recursive view, enforced on what the model reads and asks for, and followed live.
+- [`agents/trip`](../../../examples/agents/trip/app.py): a saga driven by a model. Bookings are maintained effects, compensated leg by leg as the model re-plans, with the itinerary mailed once what stands is confirmed.
 
 ## Related
 

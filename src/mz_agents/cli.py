@@ -200,7 +200,7 @@ def _endpoint(target: str):
 
     module, _, attr = target.partition(":")
     if not attr:
-        sys.exit("error: pass module:ENDPOINT, for example examples.refunds.app:ENDPOINT")
+        sys.exit("error: pass module:ENDPOINT, for example examples.workflows.refunds.app:ENDPOINT")
     sys.path.insert(0, os.getcwd())
     endpoint = getattr(importlib.import_module(module), attr)
     if not isinstance(endpoint, Endpoint):

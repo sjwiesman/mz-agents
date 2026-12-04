@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import BaseModel
 
-from examples.refunds import app
+from examples.workflows.refunds import app
 from mz_agents.client import ApprovalRequest, CaseResult
 from mz_agents.sdk import ApprovalClosedError, Ctx, ObservableError, PermanentError, Workflow, observable, view
 from mz_agents.testing import Simulation

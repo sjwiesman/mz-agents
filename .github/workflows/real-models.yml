@@ -13,7 +13,7 @@ on:
     branches: ["claude/eloquent-mccarthy-70stgx"]
     paths:
       - "examples/real_models.py"
-      - "examples/agent_*/real.py"
+      - "examples/agents/*/real.py"
       - ".github/workflows/real-models.yml"
 
 permissions:

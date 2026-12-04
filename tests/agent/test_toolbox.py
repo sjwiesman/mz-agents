@@ -807,7 +807,7 @@ def test_entries_are_named_after_their_functions() -> None:
 
 def test_an_unsent_commit_with_other_args_asks_again() -> None:
     """Until an email is sent, a model asked again that words it differently waits for a person
-    again. Once it is sent nobody is asked: examples/agent_invoices checks that against the engine,
+    again. Once it is sent nobody is asked: examples/agents/invoices checks that against the engine,
     which this in-memory run cannot stand in for."""
     wording = ["first wording"]
 
