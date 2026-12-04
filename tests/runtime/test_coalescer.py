@@ -10,8 +10,8 @@ from typing import Any
 import httpx
 import pytest
 
-from mz_agents.protocol import ObserveRequest, Ok
-from mz_agents.runtime.endpoints import EndpointClient, EndpointError, ItemFailed
+from mz_workflows.protocol import ObserveRequest, Ok
+from mz_workflows.runtime.endpoints import EndpointClient, EndpointError, ItemFailed
 
 
 def request(n: int, fingerprint: int | None = None) -> ObserveRequest:

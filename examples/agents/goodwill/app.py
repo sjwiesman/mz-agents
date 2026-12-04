@@ -57,7 +57,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
   it, and a person deciding for the large ones.
 
 The model is a deterministic stand-in, `agent_moves`. `examples.models.model`
-swaps in a real one when `MZ_AGENTS_MODEL` names it. Settle windows are a
+swaps in a real one when `MZ_WORKFLOWS_MODEL` names it. Settle windows are a
 second so the demo runs quickly.
 """
 
@@ -70,9 +70,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Approval, Maintain, Read, run_agent
-from mz_agents.agent.testing import Turn
-from mz_agents.sdk import (
+from mz_workflows import (
     Budget,
     BudgetExceededError,
     Ctx,
@@ -83,6 +81,8 @@ from mz_agents.sdk import (
     action,
     view,
 )
+from mz_workflows.agents import Approval, Maintain, Read, run_agent
+from mz_workflows.agents.testing import Turn
 
 SYSTEM = (
     "You are a customer care agent. A customer has complained about an order. Look up the order and "

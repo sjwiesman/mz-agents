@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import OBSERVE_RESPONSE, BatchItem, InvokeRequest, InvokeResponse, verify_invoke
-from mz_agents.sdk.invoke import handle_invoke, invoke_batch, observe_batch
+from mz_workflows.protocol import OBSERVE_RESPONSE, BatchItem, InvokeRequest, InvokeResponse, verify_invoke
+from mz_workflows.sdk.invoke import handle_invoke, invoke_batch, observe_batch
 from tests.protocol.fixtures import OUT
 from tests.sdk.blender_app import ENDPOINT
 

@@ -1,6 +1,6 @@
 # The ddir engine
 
-mz-agents can also run on **ddir**, the interpreted dataflow language and server on differential dataflow's `master-next` branch, in place of Materialize. The engine's views are written once more as a ddir program (`src/mz_agents/ddir/engine.ddp`), and a ddir runtime drives it with the same endpoints, protocol and workflow code. It is an experiment for tests and development, and covers part of the engine.
+mz-workflows can also run on **ddir**, the interpreted dataflow language and server on differential dataflow's `master-next` branch, in place of Materialize. The engine's views are written once more as a ddir program (`src/mz_workflows/ddir/engine.ddp`), and a ddir runtime drives it with the same endpoints, protocol and workflow code. It is an experiment for tests and development, and covers part of the engine.
 
 ## What it covers
 
@@ -30,7 +30,7 @@ The server keeps everything in memory. The runtime is the engine's only writer, 
 
 ```sh
 scripts/build_ddir.sh            # clones and builds ddir_server, then prints:
-export MZ_AGENTS_DDIR_SERVER=~/.cache/mz-agents/differential-dataflow/target/release/ddir_server
+export MZ_WORKFLOWS_DDIR_SERVER=~/.cache/mz-workflows/differential-dataflow/target/release/ddir_server
 ```
 
 The script pins the revision of `master-next` the engine program and runtime are written against. ddir's language and server protocol are still changing, so a newer revision may not load the program or speak the same commands.
@@ -40,11 +40,11 @@ The script pins the revision of `master-next` the engine program and runtime are
 `DdirSimulation` has `Simulation`'s interface: tables, starts, scripts, `settle`, `advance`, `stop`, results, outcomes, stays, notices, approvals and responses. It starts its own `ddir_server` and needs no database:
 
 ```python
-from mz_agents.ddir.testing import DdirSimulation
+from mz_workflows.ddir.testing import DdirSimulation
 
 with DdirSimulation(wf, fraud_review, actions=[refund, send_email], observables=[classify, decide], views=[orders]) as sim:
     sim.table(orders).insert({"order_id": "o-1", "total_cents": 4000, "tracking_no": None})
     ...
 ```
 
-`tests/ddir/` runs the same scenarios on both engines, and skips the ddir runs when `MZ_AGENTS_DDIR_SERVER` is unset.
+`tests/ddir/` runs the same scenarios on both engines, and skips the ddir runs when `MZ_WORKFLOWS_DDIR_SERVER` is unset.

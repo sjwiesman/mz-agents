@@ -1,6 +1,6 @@
 # Programming guide
 
-This guide shows you how to write workflows with the mz-agents Python SDK, one task per page. It is for Python developers who have read [Getting started](../getting-started.md) and want to build real workflows and agents.
+This guide shows you how to write workflows with the mz-workflows Python SDK, one task per page. It is for Python developers who have read [Getting started](../getting-started.md) and want to build real workflows and agents.
 
 Every page is a worked how-to with complete code. The examples share one system: a support agent that reads tickets, decides on a remedy, refunds orders and emails customers. The pages link to the [concepts](../concepts/index.md) that explain why the engine behaves as it does, and to the [reference](../reference/index.md) for every parameter.
 
@@ -34,7 +34,7 @@ async def handle(ctx: Ctx, ticket: Ticket) -> Remedy:
 | [Workflows and cases](workflows-and-cases.md) | Declare a workflow, start its cases from a table or from code, type the input, read the outcome, end a case, use stays and `grace` |
 | [Reading data](reading-data.md) | Declare views, read rows with `ctx.rows`, read only the fields you need, read events |
 | [Observables](observables.md) | Call an observable, put a model behind one, run calls in parallel, control memoization with arguments, `version` and keyed steps |
-| [Giving a model tools](agents.md) | Offer views, observables and actions to a model with `mz_agents.agent`, bind what the case decides, and run the model over them |
+| [Giving a model tools](agents.md) | Offer views, observables and actions to a model with `mz_workflows.agents`, bind what the case decides, and run the model over them |
 | [Asking people](approvals.md) | Request an approval, bind it to material fields, time it out, serve a reviewers' queue |
 | [Choosing maintain or commit](maintain-or-commit.md) | Decide whether each effect is maintained or committed, and choose the cases view |
 | [Declaring effects](actions.md) | Write an action, choose its business key, settle window, idempotency class and retry policy, classify failures, declare `undo=` and `update=` |

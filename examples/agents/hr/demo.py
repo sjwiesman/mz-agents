@@ -12,7 +12,7 @@ import json
 
 from examples.agents.hr import app
 from examples.harness import Demo, main, running_demo
-from mz_agents.agent._policy import WITHDRAWN
+from mz_workflows.agents._policy import WITHDRAWN
 
 WAIT = 120
 

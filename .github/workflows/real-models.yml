@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       model:
-        description: "The model, as MZ_AGENTS_MODEL takes it"
+        description: "The model, as MZ_WORKFLOWS_MODEL takes it"
         default: "openai:auto"
   push:
     branches: ["claude/eloquent-mccarthy-70stgx"]
@@ -49,7 +49,7 @@ jobs:
       - name: Play the story
         env:
           OPENAI_API_KEY: ${{ secrets.OPEN_AI }}
-          MZ_AGENTS_MODEL: ${{ inputs.model || 'openai:auto' }}
+          MZ_WORKFLOWS_MODEL: ${{ inputs.model || 'openai:auto' }}
         run: |
           set -o pipefail
           uv run python -m examples.real_models ${{ matrix.story }} 2>&1 | tee story.log

@@ -1,6 +1,6 @@
 # Glossary
 
-Every term the mz-agents documentation uses, with a plain definition and a link to the page that explains it. Other pages use these words in exactly these senses.
+Every term the mz-workflows documentation uses, with a plain definition and a link to the page that explains it. Other pages use these words in exactly these senses.
 
 | Term | Definition | Page |
 |---|---|---|
@@ -46,7 +46,7 @@ Every term the mz-agents documentation uses, with a plain definition and a link 
 | **lost response** | An attempt for which no answer reached the runtime. The effect is uncertain. | [Effects](effects.md#attempts) |
 | **maintain** | To declare an effect with `ctx.maintain`: this should be so for as long as the case says it. Undone when an accepted run stops declaring it or the row leaves, done again when a run declares it again, and committed when the case ends with `ctx.end`. | [Effects](effects.md#maintained-and-committed) |
 | **maintained** | An effect in force that can still be undone. | [Effects](effects.md#maintained-and-committed) |
-| **materialized agent** | The concept mz-agents implements: a decision in ordinary Python, run again when the data it read changes, whose actions the engine keeps in line with its latest decision. Written as a `Workflow`, with one case per instance. | [Compared with durable workflows](compared.md) |
+| **materialized agent** | The concept mz-workflows implements: a decision in ordinary Python, run again when the data it read changes, whose actions the engine keeps in line with its latest decision. Written as a `Workflow`, with one case per instance. | [Compared with durable workflows](compared.md) |
 | **notice** | A commit a live run declares again with other args than the ones sent. Nothing is sent for it. Listed in the engine's `notices` view. | [Effects](effects.md#identity-by-content) |
 | **orphan** | A maintained effect that was sent, is not committed, and that no case owns. Undone by its action's undo. | [Undo](undo.md#compensating-orphans) |
 | **outcome** | What a live case's newest done run returned, or the value it ended with. `client.outcome` reads it. | [Acceptance and seals](acceptance-and-seals.md#how-a-case-ends) |

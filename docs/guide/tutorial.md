@@ -9,7 +9,7 @@ The workflow is a trimmed version of `examples/workflows/refunds/app.py` in the 
 Work in the project from [Getting started](getting-started.md). Clear the ticket from that page and the engine's state, then create the tables this workflow reads:
 
 ```
-uv run mz-agents reset --yes
+uv run mz-workflows reset --yes
 psql "$MZ_URL" <<'SQL'
 DELETE FROM support.open_tickets;
 CREATE TABLE support.tickets (case_id text, order_id text, customer_id text, body text, opened_at timestamptz);
@@ -34,7 +34,7 @@ The workflow asks a model through observables. In this tutorial each observable'
 Run every stage with the same command, and restart it after each change to `support/app.py`:
 
 ```
-uv run mz-agents dev support.app:ENDPOINT
+uv run mz-workflows dev support.app:ENDPOINT
 ```
 
 A small helper for the second terminal opens a ticket for an order of a given size:
@@ -58,7 +58,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents import Ctx, Endpoint, Workflow, observable, view
+from mz_workflows import Ctx, Endpoint, Workflow, observable, view
 
 
 class Ticket(BaseModel):
@@ -166,7 +166,7 @@ Open a ticket for $300 and ask why the case waits:
 
 ```
 ticket case-2 o-2 60000 'My blender arrived broken, refund $300'
-uv run mz-agents why order_exception case-2
+uv run mz-workflows why order_exception case-2
 ```
 
 `why` reports that the case is waiting and asks a person: `refund`, in queue `refunds`. While it waits, no process holds the case. The case is a few rows in the database.
@@ -175,7 +175,7 @@ Answer it from Python, as a reviewers' UI would:
 
 ```python
 import os
-from mz_agents.client import Client
+from mz_workflows.client import Client
 
 with Client(os.environ["MZ_URL"]) as client:
     [request] = client.approvals("refunds")
@@ -219,7 +219,7 @@ Declare the actions in `support/app.py`:
 
 ```python
 # Add to the imports at the top of the file:
-from mz_agents import EffectFailedError, Idempotent, NotIdempotent, Retry, action
+from mz_workflows import EffectFailedError, Idempotent, NotIdempotent, Retry, action
 from support import services
 
 
@@ -270,7 +270,7 @@ Each parameter is a promise about the outside world:
 - **`settle=`** is the *settle window*. An effect must stay declared for this long before the gate sends it. A decision that flips and flips back inside the window never reaches the provider.
 - **`idempotency=`** is the *idempotency window*. `Idempotent(ttl=24h)` promises that the provider deduplicates by `idempotency_key` for a day, so the engine may send an uncertain request again with the same key inside that window. `NotIdempotent()` promises nothing, and its window is zero: a mail is never sent twice by the engine.
 - **`retry=`** bounds the attempts of one effect over its whole life.
-- **`permanent=`** lists exceptions that mean the request was refused and wrote nothing. The effect ends `failed`. `RetryableError` and `PermanentError` from `mz_agents` say the same thing explicitly. Any other exception means the engine cannot tell whether the request was sent.
+- **`permanent=`** lists exceptions that mean the request was refused and wrote nothing. The effect ends `failed`. `RetryableError` and `PermanentError` from `mz_workflows` say the same thing explicitly. Any other exception means the engine cannot tell whether the request was sent.
 - **`undo=`** names the action that reverses a confirmed effect. `ctx.maintain` needs it. You will see it run in stage 6.
 
 [Effects](concepts/effects.md) and [Undo](concepts/undo.md) cover each one in full.
@@ -517,7 +517,7 @@ from datetime import timedelta
 
 import pytest
 
-from mz_agents.testing import Simulation
+from mz_workflows.testing import Simulation
 from support.app import (
     Remedy, Review, decide, orders, payments, policy, refund, reverse, review, send_email, wf, write_reply,
 )

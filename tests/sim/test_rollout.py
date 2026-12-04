@@ -8,9 +8,9 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.runtime.rollout import RolloutRefused
-from mz_agents.sdk import Ctx, Workflow, action
-from mz_agents.testing import Simulation
+from mz_workflows import Ctx, Workflow, action
+from mz_workflows.runtime.rollout import RolloutRefused
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

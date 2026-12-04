@@ -1,7 +1,7 @@
 """The supervisor story against a real model: what must hold whatever the supervisor and its specialists
 decide.
 
-    MZ_AGENTS_MODEL=openai:auto OPENAI_API_KEY=... uv run python -m examples.real_models supervisor
+    MZ_WORKFLOWS_MODEL=openai:auto OPENAI_API_KEY=... uv run python -m examples.real_models supervisor
 
 A real supervisor picks its own specialists, asks its own questions, and words its replies its own way.
 So this checks what the entries fix: whose data each specialist can read, that a refund names an

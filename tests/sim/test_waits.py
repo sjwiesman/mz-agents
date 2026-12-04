@@ -14,9 +14,9 @@ import pytest
 from pydantic import BaseModel
 
 from examples.workflows.refunds import app
-from mz_agents.client import ApprovalRequest, CaseResult
-from mz_agents.sdk import ApprovalClosedError, Ctx, ObservableError, PermanentError, Workflow, observable, view
-from mz_agents.testing import Simulation
+from mz_workflows import ApprovalClosedError, Ctx, ObservableError, PermanentError, Workflow, observable, view
+from mz_workflows.client import ApprovalRequest, CaseResult
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

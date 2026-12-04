@@ -1,4 +1,4 @@
-"""Invoice exceptions on `mz_agents.agent`, narrated and checked: a matched invoice, a short delivery
+"""Invoice exceptions on `mz_workflows.agents`, narrated and checked: a matched invoice, a short delivery
 whose email a person rejects and then approves, a replay that asks the model nothing, a partial
 delivery that changes the model's wording and nothing else, and the last goods arriving, with a
 person agreeing to release the hold.

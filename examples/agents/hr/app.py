@@ -46,9 +46,9 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Commit, Policy, Read, run_agent
-from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Budget, Ctx, Endpoint, Idempotent, Rate, Workflow, action, view
+from mz_workflows import Budget, Ctx, Endpoint, Idempotent, Rate, Workflow, action, view
+from mz_workflows.agents import Commit, Policy, Read, run_agent
+from mz_workflows.agents.testing import Turn
 
 MAX_HOPS = 6
 SORRY = "Sorry, I could not work that out."

@@ -1,6 +1,6 @@
-"""An endpoint for `mz-agents dev` tests: one workflow whose cases echo their input."""
+"""An endpoint for `mz-workflows dev` tests: one workflow whose cases echo their input."""
 
-from mz_agents.sdk import Ctx, Endpoint, Workflow
+from mz_workflows import Ctx, Endpoint, Workflow
 
 echo = Workflow("dev_echo")
 

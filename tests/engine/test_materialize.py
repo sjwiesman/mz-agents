@@ -11,8 +11,8 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from mz_agents.runtime.db import READ_AT_SQL
-from mz_agents.runtime.sqltext import trusted
+from mz_workflows.runtime.db import READ_AT_SQL
+from mz_workflows.runtime.sqltext import trusted
 from tests.engine.conftest import hexid
 from tests.engine.harness import Engine, payment, refunded_key, set_payment
 

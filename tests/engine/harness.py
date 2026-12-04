@@ -20,15 +20,15 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from mz_agents.protocol import Manifest, budget_part, wire
-from mz_agents.protocol.keys import row_key
-from mz_agents.runtime.db import Database, Pool
-from mz_agents.runtime.deploy import deploy
-from mz_agents.runtime.effects import Effects, _effect
-from mz_agents.runtime.endpoints import EndpointClient, Registry
-from mz_agents.runtime.schema import EngineSchema
-from mz_agents.runtime.sealer import Sealer
-from mz_agents.runtime.sqltext import statements, trusted
+from mz_workflows.protocol import Manifest, budget_part, wire
+from mz_workflows.protocol.keys import row_key
+from mz_workflows.runtime.db import Database, Pool
+from mz_workflows.runtime.deploy import deploy
+from mz_workflows.runtime.effects import Effects, _effect
+from mz_workflows.runtime.endpoints import EndpointClient, Registry
+from mz_workflows.runtime.schema import EngineSchema
+from mz_workflows.runtime.sealer import Sealer
+from mz_workflows.runtime.sqltext import statements, trusted
 from tests.conftest import MZ_URL
 from tests.protocol.fixtures import OUT as FIXTURES
 

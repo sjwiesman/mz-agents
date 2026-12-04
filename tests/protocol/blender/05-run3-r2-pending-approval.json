@@ -3,7 +3,7 @@
   "description": "The decide answer landed; round 1 asked for the race key. $300 is over the $200 limit, so the body asks a person, with a 4h timeout: it reads only the race key, whose ref is the answer.",
   "request": {
     "protocol": 1,
-    "invocation_id": "30bda695-6aea-572e-a729-0efb30a333d3",
+    "invocation_id": "d75f2dec-f682-5e64-ad2e-2d869c083918",
     "round": 2,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",

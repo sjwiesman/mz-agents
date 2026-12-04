@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("langchain")
 
 from examples.workflows.langchain_invoices import app
-from mz_agents.testing_local import run_step
+from mz_workflows.testing_local import run_step
 
 INVOICE = app.Invoice(vendor_id="V-1", po_id="PO-2", qty=10, amount_cents=12500, clerk=None)
 
@@ -99,7 +99,7 @@ def test_run_agent_supplies_a_fresh_checkpointer() -> None:
     from langchain.agents import create_agent
     from langgraph.checkpoint.memory import InMemorySaver
 
-    from mz_agents.integrations.langchain import _per_run
+    from mz_workflows.agents.langchain import _per_run
 
     built = create_agent(app.ClerkModel(), tools=[])
     first, second = _per_run(built), _per_run(built)
@@ -115,8 +115,8 @@ def test_run_agent_refuses_a_persistent_checkpointer() -> None:
     from langchain.agents import create_agent
     from langgraph.checkpoint.base import BaseCheckpointSaver
 
-    from mz_agents.integrations.langchain import _per_run
-    from mz_agents.sdk import UsageError
+    from mz_workflows import UsageError
+    from mz_workflows.agents.langchain import _per_run
 
     class Persistent(BaseCheckpointSaver):
         """Stands in for a Postgres or SQLite saver: any checkpointer that is not in memory."""

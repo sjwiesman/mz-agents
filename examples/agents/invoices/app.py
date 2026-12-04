@@ -1,9 +1,9 @@
-"""Invoice exceptions with `mz_agents.agent`: a model holds what does not match, with no framework.
+"""Invoice exceptions with `mz_workflows.agents`: a model holds what does not match, with no framework.
 
     model (run_agent)  --reads-->   purchase order, receipts (views, their keys bound to the invoice)
                        --effects->  hold_payment (maintained), email_vendor (approval, then committed)
 
-The same clerk as `langchain_invoices`, written on `mz_agents.agent`. Each open
+The same clerk as `langchain_invoices`, written on `mz_workflows.agents`. Each open
 invoice is a case. The body offers the model four entries and runs it:
 
 - `Read(purchase_orders, key=inv.po_id, fields=...)` and `Read(receipts, key=inv.po_id, fields=...)`.
@@ -46,7 +46,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 - The email to the vendor: no. Once read, it is a fact. Committed, once.
 
 The model is a deterministic stand-in, `clerk_moves`. `examples.models.model`
-swaps in a real one when `MZ_AGENTS_MODEL` names it, and `examples.real_models`
+swaps in a real one when `MZ_WORKFLOWS_MODEL` names it, and `examples.real_models`
 plays these scenarios against it.
 
 Settle windows are a second so the demo runs quickly.
@@ -61,9 +61,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Commit, Maintain, Read, run_agent
-from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows.agents import Commit, Maintain, Read, run_agent
+from mz_workflows.agents.testing import Turn
 
 SYSTEM = (
     "You are an accounts payable clerk. Check the invoice against its purchase order and the goods "

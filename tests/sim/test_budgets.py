@@ -14,8 +14,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.ddir.server import server_binary
-from mz_agents.sdk import (
+from mz_workflows import (
     Budget,
     BudgetExceededError,
     Ctx,
@@ -26,7 +25,8 @@ from mz_agents.sdk import (
     action,
     view,
 )
-from mz_agents.testing import Simulation
+from mz_workflows.ddir.server import server_binary
+from mz_workflows.testing import Simulation
 
 
 class Job(BaseModel):
@@ -94,8 +94,8 @@ async def body(ctx: Ctx, job: Job) -> str:
 def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
     if request.param == "ddir":
         if server_binary() is None:
-            pytest.skip("set $MZ_AGENTS_DDIR_SERVER to a ddir_server binary")
-        from mz_agents.ddir.testing import DdirSimulation as make
+            pytest.skip("set $MZ_WORKFLOWS_DDIR_SERVER to a ddir_server binary")
+        from mz_workflows.ddir.testing import DdirSimulation as make
     else:
         request.getfixturevalue("mz")
         make = Simulation

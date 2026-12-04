@@ -1,12 +1,12 @@
 # An agent loop with tools
 
-This recipe runs a support chat assistant: one case per conversation, one sealed iteration per user message, a model that may call tools before it answers, and each reply committed, so it is sent once. It is for developers building agents, and it starts with when not to build them on mz-agents.
+This recipe runs a support chat assistant: one case per conversation, one sealed iteration per user message, a model that may call tools before it answers, and each reply committed, so it is sent once. It is for developers building agents, and it starts with when not to build them on mz-workflows.
 
 ## Is this a good fit?
 
-Often it is not. Each model turn and each tool call is at least one pass through the engine: the run records that it is waiting, the runtime answers the call, and the body runs again from the top. A replay-based engine or a plain in-process agent loop does a local write per turn. An interactive chat with several fast tool hops per message feels slow on mz-agents, and reacting to data buys a chat turn nothing, because the data it reads is incidental to the conversation.
+Often it is not. Each model turn and each tool call is at least one pass through the engine: the run records that it is waiting, the runtime answers the call, and the body runs again from the top. A replay-based engine or a plain in-process agent loop does a local write per turn. An interactive chat with several fast tool hops per message feels slow on mz-workflows, and reacting to data buys a chat turn nothing, because the data it reads is incidental to the conversation.
 
-Use mz-agents for an agent when at least one of these holds:
+Use mz-workflows for an agent when at least one of these holds:
 
 - The agent's actions are effects that need the gate: refunds, bookings, mail, with idempotency keys, settle windows, budgets and undo.
 - The agent is one part of a longer case, such as a step that drafts a remedy inside a ticket that lives for weeks.
@@ -25,9 +25,9 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.agent import Read, model, run_agent
-from mz_agents.agent.anthropic import anthropic
-from mz_agents.sdk import Ctx, Endpoint, Retry, Workflow, observable
+from mz_workflows.agents import Read, model, run_agent
+from mz_workflows.agents.anthropic import anthropic
+from mz_workflows import Ctx, Endpoint, Retry, Workflow, observable
 from support.clients import carrier
 from support.common import Email, orders, send_mail
 

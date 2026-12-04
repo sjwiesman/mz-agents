@@ -1,4 +1,4 @@
-"""describe and `mz-agents why`: where a case stands and what it, and its steps, wait for."""
+"""describe and `mz-workflows why`: where a case stands and what it, and its steps, wait for."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.cli import main
-from mz_agents.sdk import Ctx, Workflow, action, view
-from mz_agents.sdk._scopes import step_scope
-from mz_agents.testing import Simulation
+from mz_workflows import Ctx, Workflow, action, view
+from mz_workflows.cli import main
+from mz_workflows.sdk._scopes import step_scope
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

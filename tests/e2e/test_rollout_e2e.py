@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from examples.harness import Demo, running_demo
-from mz_agents.sdk import Ctx, Endpoint, Workflow
+from mz_workflows import Ctx, Endpoint, Workflow
 
 pytestmark = pytest.mark.usefixtures("mz")
 

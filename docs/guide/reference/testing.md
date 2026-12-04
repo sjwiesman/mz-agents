@@ -1,12 +1,12 @@
 # Testing
 
-This page is the reference for the testing observables in `mz_agents.testing`: `run_step` and `check_stable`, which run workflow code in memory, and `Simulation`, which runs the real engine and runtime on a compressed clock. For worked examples, see [Testing workflows](../programming/testing.md).
+This page is the reference for the testing observables in `mz_workflows.testing`: `run_step` and `check_stable`, which run workflow code in memory, and `Simulation`, which runs the real engine and runtime on a compressed clock. For worked examples, see [Testing workflows](../programming/testing.md).
 
 ```python
-from mz_agents.testing import Simulation, check_stable, run_step
+from mz_workflows.testing import Simulation, check_stable, run_step
 ```
 
-`mz_agents.testing` exports `Simulation`, `Table`, `ObservableScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` and `DEFAULT_URL`.
+`mz_workflows.testing` exports `Simulation`, `Table`, `ObservableScript`, `ActionScript`, `run_step`, `check_stable`, `StepRun`, `LocalWorld`, `LocalTable`, `LocalEffect`, `LocalRequest` and `DEFAULT_URL`.
 
 ## In memory
 

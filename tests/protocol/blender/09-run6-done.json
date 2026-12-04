@@ -3,7 +3,7 @@
   "description": "outcome:<email> = confirmed broke the read. The awaited email is a hit, carrying the action's result; the body returns ctx.end(remedy), which finishes the case. The email is still emitted: a run that stops emitting an unsent commit withdraws it.",
   "request": {
     "protocol": 1,
-    "invocation_id": "063ed3af-1605-5ade-b181-e6dbcf5f61a7",
+    "invocation_id": "7393b384-6bef-5b22-84f1-d052cc33fe70",
     "round": 1,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",

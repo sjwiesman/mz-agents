@@ -89,7 +89,7 @@ ctx.maintain(give_access, Access(user=ctx.key, plan=grant.plan))
 return "granted"
 ```
 
-A row that does not validate still fails the run before the body runs, and is listed by `case_results` and by `mz-agents why`.
+A row that does not validate still fails the run before the body runs, and is listed by `case_results` and by `mz-workflows why`.
 
 ## What reading it costs
 

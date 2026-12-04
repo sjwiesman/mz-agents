@@ -10,7 +10,7 @@ A **view** binds a relation for point reads by one key column. Its row is a pyda
 
 ```python
 from pydantic import BaseModel
-from mz_agents import view
+from mz_workflows import view
 
 
 class Order(BaseModel):

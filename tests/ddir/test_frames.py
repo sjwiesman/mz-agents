@@ -11,10 +11,10 @@ from typing import Any
 
 import pytest
 
-from mz_agents.ddir import frames
-from mz_agents.ddir.codec import Names
-from mz_agents.ddir.engine import program
-from mz_agents.ddir.server import Connection, DdirServer, server_binary
+from mz_workflows.ddir import frames
+from mz_workflows.ddir.codec import Names
+from mz_workflows.ddir.engine import program
+from mz_workflows.ddir.server import Connection, DdirServer, server_binary
 
 
 def _value(shape: frames.Shape, rnd: random.Random) -> Any:
@@ -58,7 +58,7 @@ def test_byte_leaves_and_list_strides_decode() -> None:
     assert frames.decode(frame) == [((1,), (0, 1), 4, 1), ((2,), (2, 3), 4, 1), ((255,), (4, 5), 5, -1)]
 
 
-@pytest.mark.skipif(server_binary() is None, reason="set $MZ_AGENTS_DDIR_SERVER")
+@pytest.mark.skipif(server_binary() is None, reason="set $MZ_WORKFLOWS_DDIR_SERVER")
 def test_a_fed_frame_comes_back_through_a_binary_tail() -> None:
     text = """
     let a = input "a" : ((int, int), (int, List(int)));

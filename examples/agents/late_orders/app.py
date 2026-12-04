@@ -54,9 +54,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Commit, Observe, Read, Refused, run_agent
-from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows.agents import Commit, Observe, Read, Refused, run_agent
+from mz_workflows.agents.testing import Turn
 
 MAX_TURNS = 6
 WAREHOUSES = ("WH-DEN", "WH-SLC")

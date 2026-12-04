@@ -4,7 +4,7 @@
   "response": {
     "protocol": 1,
     "sdk": {
-      "name": "mz-agents-python",
+      "name": "mz-workflows-python",
       "version": "0.0.1"
     },
     "code_version": "2026-11-05.1",

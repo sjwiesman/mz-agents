@@ -3,7 +3,7 @@
   "description": "A chargeback broke a premise. The decide call is a ledger hit; guard turns the refund into reply_only, so the approval is no longer requested and leaves the queue. The deadline is carried in timers. Round 1 asked for the reply call's result, which is absent.",
   "request": {
     "protocol": 1,
-    "invocation_id": "3642c7fa-d7fb-56ff-a46b-44e68321bc3f",
+    "invocation_id": "90669025-ffcb-5142-a37c-431d4c53109f",
     "round": 2,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",

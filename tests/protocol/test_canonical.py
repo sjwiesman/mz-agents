@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
+from mz_workflows.protocol.canonical import CanonicalizationError, canonical, identity_hash
 
 
 @pytest.mark.parametrize(

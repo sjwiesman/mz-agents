@@ -4,7 +4,7 @@ This page explains when the engine runs a case again, what a re-run repeats and 
 
 ## Validation never stops
 
-A database using optimistic concurrency control checks a transaction's reads once, at commit. mz-agents checks a run's reads for as long as the case is live.
+A database using optimistic concurrency control checks a transaction's reads once, at commit. mz-workflows checks a run's reads for as long as the case is live.
 
 A run is **valid** while every value it read still matches the current value of its key. When one stops matching, the run is **rolled back** and the case is **due**: the engine runs the body again from the top against a fresh snapshot. The new run reads the new value and declares afresh.
 

@@ -7,7 +7,7 @@ Your code runs in an **endpoint**: an HTTP service that hosts workflow bodies, a
 ## Build an endpoint
 
 ```python
-from mz_agents import Endpoint, serve
+from mz_workflows import Endpoint, serve
 
 ENDPOINT = Endpoint(
     [wf, fraud_review],
@@ -27,7 +27,7 @@ if __name__ == "__main__":
 
 `Endpoint` checks the declarations when you build it and raises `UsageError` if a workflow does not have exactly one body, two views key one relation differently, an undo action is not served, two workflows share a name, or an annotation cannot be resolved. Errors surface at startup, not on the first request.
 
-`serve(endpoint, *, host="127.0.0.1", port=8765)` runs it with uvicorn. `endpoint.app()` returns the ASGI app to host under a server of your choice. The CLI command `mz-agents serve module:ENDPOINT` does the same. See [Operations](../operations/index.md) for serving, deploying and running the runtime.
+`serve(endpoint, *, host="127.0.0.1", port=8765)` runs it with uvicorn. `endpoint.app()` returns the ASGI app to host under a server of your choice. The CLI command `mz-workflows serve module:ENDPOINT` does the same. See [Operations](../operations/index.md) for serving, deploying and running the runtime.
 
 ## What the endpoint serves
 

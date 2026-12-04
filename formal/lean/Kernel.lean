@@ -1,5 +1,5 @@
 /-
-Algebraic kernel claims of mz-agents, in Lean 4 core (no Mathlib).
+Algebraic kernel claims of mz-workflows, in Lean 4 core (no Mathlib).
 
 Each definition transcribes one SQL view over a list that stands for one case's rows.
 Check with:  lean Kernel.lean   (silent on success)

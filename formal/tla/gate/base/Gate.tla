@@ -1,5 +1,5 @@
 ------------------------------- MODULE Gate -------------------------------
-(* The effects gate of mz-agents (paper 3.7, rule K5; effects.py; views        *)
+(* The effects gate of mz-workflows (paper 3.7, rule K5; effects.py; views        *)
 (* outbox_heads, effect_state, key_holders, claims, admissible, eligible).     *)
 (*                                                                             *)
 (* Abstractions:                                                               *)

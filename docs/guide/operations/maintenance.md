@@ -23,7 +23,7 @@ Maintenance archives a case that ended, however it ended:
 
 - **By `ctx.end`.** It is archived once it ended more than `RuntimeConfig.retention` ago (default 7 days).
 - **By departure.** Its row left the cases view and `grace` passed. It is archived once its newest run is older than `retention`.
-- **By stop.** `Client.stop` or `mz-agents stop` ended it. It is archived once its newest run is older than `retention`.
+- **By stop.** `Client.stop` or `mz-workflows stop` ended it. It is archived once its newest run is older than `retention`.
 
 In each case its effects must be final first:
 
@@ -58,7 +58,7 @@ Longer retention costs storage and memory in the views, not correctness.
 ## Running a pass by hand
 
 ```
-mz-agents maintain --retention-days 30 http://refunds-1:8765
+mz-workflows maintain --retention-days 30 http://refunds-1:8765
 ```
 
 Runs one pass with the given retention. Pass the same manifests as for `deploy`. Use it for a one-off pass, for example after stopping many cases, or when the runtime's timer is off (`maintenance_every=None`).
@@ -68,7 +68,7 @@ Runs one pass with the given retention. Pass the same manifests as for `deploy`.
 Archiving keeps runs, intents, outbox rows and deadline rows. Calls, approvals, answers, logs and events of archived cases are deleted, not archived. If you need those for audit, export before retention passes, or keep retention long enough.
 
 ```
-mz-agents export --since 2026-11-01 --out audit.jsonl
+mz-workflows export --since 2026-11-01 --out audit.jsonl
 ```
 
 writes every run, intent, outbox row and deadline row stamped at or after the time, from the hot tables and the archive tables, as JSON lines:
@@ -81,4 +81,4 @@ writes every run, intent, outbox row and deadline row stamped at or after the ti
 
 ## Resetting
 
-`mz-agents reset --yes` drops the engine schema and every row in it. It is for development. In production it forgets every case and every effect, including effects that were sent and that the engine would have undone.
+`mz-workflows reset --yes` drops the engine schema and every row in it. It is for development. In production it forgets every case and every effect, including effects that were sent and that the engine would have undone.

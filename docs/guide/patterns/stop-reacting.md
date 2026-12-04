@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import (
+from mz_workflows import (
     Ctx, EffectFailedError, Endpoint, Idempotent, Retry, SignalTimeoutError, Workflow, action, view,
 )
 from support.clients import provider
@@ -147,7 +147,7 @@ A case with none of these, on a view whose rows never leave, lives and reads for
 
 ## When a replay engine is the better fit
 
-In a replay-based engine, a value a step read stays read: the recorded result is the default, and reacting to change is the code you add. In mz-agents, reacting is the default and fixing a value is the code you add. If most of your workflow consists of decisions that must stand once made, from data that you do not want to watch, the replay engine's default matches your rules and asks less discipline of every author. Choose mz-agents when the decisions that must be revised mid-flight are the hard part, and fix the few that must stand with steps.
+In a replay-based engine, a value a step read stays read: the recorded result is the default, and reacting to change is the code you add. In mz-workflows, reacting is the default and fixing a value is the code you add. If most of your workflow consists of decisions that must stand once made, from data that you do not want to watch, the replay engine's default matches your rules and asks less discipline of every author. Choose mz-workflows when the decisions that must be revised mid-flight are the hard part, and fix the few that must stand with steps.
 
 ## See also
 

@@ -1,8 +1,8 @@
 # Contend for shared capacity
 
-This recipe covers work where many cases compete for something limited: the last seat, a customer's credit, the next invoice number, a per-customer allowance. It is for developers who reach for a shared variable, a counter or a lock, and find that mz-agents has none.
+This recipe covers work where many cases compete for something limited: the last seat, a customer's credit, the next invoice number, a per-customer allowance. It is for developers who reach for a shared variable, a counter or a lock, and find that mz-workflows has none.
 
-mz-agents has no shared variables on purpose. A case's state is a function of current data, and that is what lets the engine re-run a body and reconcile what it wants with what happened. Shared capacity is handled in three other places instead: a business key, when the units have names; the target system, when the capacity is a quantity it already keeps; and `Budget`, when the limit is a policy on how often an action runs or how much it spends, for the whole action or per customer. This page shows each, and the designs that look right but are not.
+mz-workflows has no shared variables on purpose. A case's state is a function of current data, and that is what lets the engine re-run a body and reconcile what it wants with what happened. Shared capacity is handled in three other places instead: a business key, when the units have names; the target system, when the capacity is a quantity it already keeps; and `Budget`, when the limit is a policy on how often an action runs or how much it spends, for the whole action or per customer. This page shows each, and the designs that look right but are not.
 
 ## Pick by what is being shared
 
@@ -32,7 +32,7 @@ Each run reads its own consistent snapshot, so two cases deciding at once both s
 When the requester names the unit, the unit is the business key. The gate allows one write per action and business key, so two cases that want seat 12A declare two versions of one key, and exactly one is sent.
 
 ```python
-from mz_agents.sdk import Ctx, EffectSupersededError, Idempotent, action
+from mz_workflows import Ctx, EffectSupersededError, Idempotent, action
 
 class Hold(BaseModel):
     flight: str
@@ -70,7 +70,7 @@ Use this only when the requester picks the unit. Do not loop over unit numbers l
 When the capacity is a quantity some system keeps (units in stock, cents of credit), the system that keeps the quantity is the only place the check and the write can be one operation. The action body asks the target to do both, and reports a shortfall as a refusal.
 
 ```python
-from mz_agents.sdk import Ctx, EffectFailedError, Idempotent, PermanentError, Retry, action, view
+from mz_workflows import Ctx, EffectFailedError, Idempotent, PermanentError, Retry, action, view
 
 class Debit(BaseModel):
     spend_id: str        # the business object: one debit per refund

@@ -1,34 +1,34 @@
 # Getting started
 
-This page takes you from an empty directory to a running workflow, a case you can watch, and a passing test. It is for Python developers trying mz-agents for the first time, and it takes about one sitting.
+This page takes you from an empty directory to a running workflow, a case you can watch, and a passing test. It is for Python developers trying mz-workflows for the first time, and it takes about one sitting.
 
-mz-agents runs *materialized agents*. A materialized agent is an async Python function that reads data, decides, and declares the actions its decision calls for. When data it read changes, the engine runs it again and brings its actions in line with the new decision: an action declared with `ctx.maintain` stays in effect only while the decision keeps asking for it, and one declared with `ctx.commit` happens once and stays. You write a materialized agent as a `Workflow`, and each instance of it is a *case*. [How it works](concepts/how-it-works.md) explains the model, and [Compared with durable workflows](concepts/compared.md) explains why it differs from Temporal, Restate or DBOS.
+mz-workflows runs *materialized agents*. A materialized agent is an async Python function that reads data, decides, and declares the actions its decision calls for. When data it read changes, the engine runs it again and brings its actions in line with the new decision: an action declared with `ctx.maintain` stays in effect only while the decision keeps asking for it, and one declared with `ctx.commit` happens once and stays. You write a materialized agent as a `Workflow`, and each instance of it is a *case*. [How it works](concepts/how-it-works.md) explains the model, and [Compared with durable workflows](concepts/compared.md) explains why it differs from Temporal, Restate or DBOS.
 
 You will build a workflow that acknowledges support tickets. Each new row in a tickets table starts a case. The case asks a model to classify the message and sends the customer one acknowledgement. The [tutorial](tutorial.md) then grows the same domain into a refund workflow.
 
 ## Prerequisites
 
 - **Python 3.13 or newer.** The examples use [uv](https://docs.astral.sh/uv/). Plain `pip` and a virtual environment work too.
-- **Materialize.** mz-agents keeps all of its state, and makes all of its decisions, inside a Materialize database. For development, run the Materialize emulator in Docker:
+- **Materialize.** mz-workflows keeps all of its state, and makes all of its decisions, inside a Materialize database. For development, run the Materialize emulator in Docker:
 
   ```
-  docker run -d --name mz-agents-dev -p 16875:6875 materialize/materialized:v26.47.0
+  docker run -d --name mz-workflows-dev -p 16875:6875 materialize/materialized:v26.47.0
   ```
 
-  `mz-agents dev` connects to the URL in `MZ_URL`, or to `postgresql://materialize@localhost:16875/materialize` when `MZ_URL` is unset, which is where the command above listens. If nothing answers there, it exits with a one-line message that includes this `docker run` command.
+  `mz-workflows dev` connects to the URL in `MZ_URL`, or to `postgresql://materialize@localhost:16875/materialize` when `MZ_URL` is unset, which is where the command above listens. If nothing answers there, it exits with a one-line message that includes this `docker run` command.
 - **A SQL client**, such as `psql`, to create tables and insert rows. Materialize speaks the Postgres wire protocol, so any Postgres client works.
 
 ## Install
 
-mz-agents installs from a clone of its repository. In a new project, add it as a path dependency:
+mz-workflows installs from a clone of its repository. In a new project, add it as a path dependency:
 
 ```
 uv init my-support && cd my-support
-uv add ../mz-agents        # the path to your clone
+uv add ../mz-workflows        # the path to your clone
 uv add --dev pytest
 ```
 
-The package provides the `mz_agents` Python module and the `mz-agents` command.
+The package provides the `mz_workflows` Python module and the `mz-workflows` command.
 
 ## Project layout
 
@@ -44,7 +44,7 @@ my-support/
     test_app.py
 ```
 
-The commands below run from `my-support/`, and `mz-agents` imports `support.app` from the working directory.
+The commands below run from `my-support/`, and `mz-workflows` imports `support.app` from the working directory.
 
 ## Create the table cases come from
 
@@ -68,7 +68,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents import Ctx, Endpoint, NotIdempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, NotIdempotent, Workflow, action, observable, view
 
 
 class Ticket(BaseModel):
@@ -142,10 +142,10 @@ An acknowledgement is a decision at a moment, so the body commits it. An effect 
 ## Run it
 
 ```
-uv run mz-agents dev support.app:ENDPOINT
+uv run mz-workflows dev support.app:ENDPOINT
 ```
 
-`mz-agents dev` deploys the engine into the schema `agents`, serves your endpoint on a free local port, and runs the runtime against it, all in one process. It prints one line when it is ready:
+`mz-workflows dev` deploys the engine into the schema `agents`, serves your endpoint on a free local port, and runs the runtime against it, all in one process. It prints one line when it is ready:
 
 ```
 serving ['acknowledge'] at http://127.0.0.1:53817, engine in schema agents of postgresql://...
@@ -190,12 +190,12 @@ The `support.ack` effect is `confirmed`.
 To see what a case is waiting for while it runs, ask `why`:
 
 ```
-uv run mz-agents why acknowledge case-1
+uv run mz-workflows why acknowledge case-1
 ```
 
 Insert another ticket and run `why` at once. It reports that the case waits on the acknowledgement at the gate, inside its settle window. [Operations](operations/index.md) describes `why` and the other commands.
 
-Stop the process with Ctrl-C. Nothing is lost: every case, answer and effect is in the database, and the next `mz-agents dev` picks up where this one stopped. To start over, `uv run mz-agents reset --yes` drops the engine schema and all its state. It leaves your own tables alone.
+Stop the process with Ctrl-C. Nothing is lost: every case, answer and effect is in the database, and the next `mz-workflows dev` picks up where this one stopped. To start over, `uv run mz-workflows reset --yes` drops the engine schema and all its state. It leaves your own tables alone.
 
 ## Write the first test
 
@@ -204,7 +204,7 @@ You can test a workflow without Materialize. `run_step` runs a body once, in mem
 `tests/test_app.py`:
 
 ```python
-from mz_agents.testing import run_step
+from mz_workflows.testing import run_step
 from support.app import Category, Ticket, classify, send_ack, wf
 
 TICKET = Ticket(order_id="o-1", customer_id="cust-1", body="The lid arrived cracked")
@@ -230,7 +230,7 @@ def test_returns_the_category() -> None:
 uv run pytest
 ```
 
-`mz_agents.testing` has two more observables. `check_stable` checks that an effect, once it happens, does not change what the body declares. `Simulation` runs the real engine and runtime against a scratch database on a compressed clock, for tests of timing and interleavings. The [tutorial](tutorial.md#stage-7-test-the-chargeback-interleaving) writes a `Simulation` test, and [Programming](programming/index.md) covers all three.
+`mz_workflows.testing` has two more observables. `check_stable` checks that an effect, once it happens, does not change what the body declares. `Simulation` runs the real engine and runtime against a scratch database on a compressed clock, for tests of timing and interleavings. The [tutorial](tutorial.md#stage-7-test-the-chargeback-interleaving) writes a `Simulation` test, and [Programming](programming/index.md) covers all three.
 
 ## Next
 

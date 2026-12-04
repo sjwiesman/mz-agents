@@ -1,5 +1,5 @@
-"""The generated engine (src/mz_agents/runtime/sql) deployed from manifests: keys, runs, seals, timers,
-approvals and deploys. Keys are built with mz_agents.protocol.keys, so these tests also check that the
+"""The generated engine (src/mz_workflows/runtime/sql) deployed from manifests: keys, runs, seals, timers,
+approvals and deploys. Keys are built with mz_workflows.protocol.keys, so these tests also check that the
 SQL and the protocol agree on every key.
 """
 
@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from mz_agents.client import Client
-from mz_agents.protocol.keys import (
+from mz_workflows.client import Client
+from mz_workflows.protocol.keys import (
     after_key,
     checkpoint_key,
     child_result_key,
@@ -24,9 +24,9 @@ from mz_agents.protocol.keys import (
     row_key,
     sealed_key,
 )
-from mz_agents.runtime.deploy import deploy, maintain
-from mz_agents.runtime.schema import EngineSchema
-from mz_agents.sdk.errors import ApprovalClosedError
+from mz_workflows.runtime.deploy import deploy, maintain
+from mz_workflows.runtime.schema import EngineSchema
+from mz_workflows.sdk.errors import ApprovalClosedError
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
     ABSENT,

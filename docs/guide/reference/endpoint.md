@@ -59,7 +59,7 @@ ENDPOINT = Endpoint(
 def serve(endpoint: Endpoint, *, host: str = "127.0.0.1", port: int = 8765) -> None
 ```
 
-Serves the endpoint over HTTP with uvicorn until interrupted. Binds to localhost by default. Pass `host="0.0.0.0"`, and set a `secret`, to accept connections from a runtime on another machine. The CLI command `mz-agents serve module:ENDPOINT` does the same, see [Operations](../operations/index.md).
+Serves the endpoint over HTTP with uvicorn until interrupted. Binds to localhost by default. Pass `host="0.0.0.0"`, and set a `secret`, to accept connections from a runtime on another machine. The CLI command `mz-workflows serve module:ENDPOINT` does the same, see [Operations](../operations/index.md).
 
 ```python
 if __name__ == "__main__":

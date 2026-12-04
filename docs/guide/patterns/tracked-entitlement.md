@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
 from support.clients import perks
 from support.common import DAY
 

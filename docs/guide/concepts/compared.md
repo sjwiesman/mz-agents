@@ -1,6 +1,6 @@
 # Compared with durable workflows
 
-This page explains how a materialized agent differs from a durable workflow and from an agent framework, when each fits, and how they combine. It is for developers choosing a tool, and for readers who know Temporal, Restate or DBOS and want to map what they know onto mz-agents.
+This page explains how a materialized agent differs from a durable workflow and from an agent framework, when each fits, and how they combine. It is for developers choosing a tool, and for readers who know Temporal, Restate or DBOS and want to map what they know onto mz-workflows.
 
 ## A process or a decision
 
@@ -12,7 +12,7 @@ With a materialized agent, you describe a **decision**: given this context, thes
 
 > *Temporal remembers what happened. A materialized agent recomputes what should be.*
 
-Both record execution history. mz-agents records every model and observable answer, every approval, every fixed step and loop iteration, and the state of every action, so a crash or a restart asks nobody twice. The difference is how you express a reaction to changing data. In a durable workflow you name each event that matters and write how the process responds to it. In a materialized agent you write the decision and its actions, and the engine works out the reaction from what the decision read.
+Both record execution history. mz-workflows records every model and observable answer, every approval, every fixed step and loop iteration, and the state of every action, so a crash or a restart asks nobody twice. The difference is how you express a reaction to changing data. In a durable workflow you name each event that matters and write how the process responds to it. In a materialized agent you write the decision and its actions, and the engine works out the reaction from what the decision read.
 
 ## The same behavior, written both ways
 
@@ -36,7 +36,7 @@ async def hold_order(ctx: Ctx, r: Recalled) -> str:
     return "held"
 ```
 
-A row in the view starts a case. The case maintains the hold. When the row leaves, the case ends and the engine undoes what it maintained, through the `undo=` the `hold` action declares. [Fan out over a changing set](../patterns/changing-membership.md) has the full code. [`comparisons/REACTIVITY.md`](../../../comparisons/REACTIVITY.md) writes the same reactive scenarios in Temporal, DBOS, Restate, Inngest and mz-agents, and counts what each needs.
+A row in the view starts a case. The case maintains the hold. When the row leaves, the case ends and the engine undoes what it maintained, through the `undo=` the `hold` action declares. [Fan out over a changing set](../patterns/changing-membership.md) has the full code. [`comparisons/REACTIVITY.md`](../../../comparisons/REACTIVITY.md) writes the same reactive scenarios in Temporal, DBOS, Restate, Inngest and mz-workflows, and counts what each needs.
 
 This is a claim about how much lifecycle and event-handling code you write, not about what a durable workflow can do. Both can produce the same outcomes.
 
@@ -54,7 +54,7 @@ The two compose. A materialized agent can commit an action whose body starts a d
 
 An agent framework organizes the conversation with a model: prompts, tool calls, memory and the loop that chooses the next tool. It runs when something calls it, and its decision is as current as the moment it ran.
 
-mz-agents decides when the decision runs, and keeps the actions it took in line with it. The model calls inside the decision are observables (`ctx.observe`), and an observable body is ordinary Python, so it can call any model SDK or framework. A step (`ctx.step`) fixes a decision once it returns, and a loop (`ctx.loop`, `ctx.each`) records each iteration, so an agent that calls a model several times resumes where it stopped. A tool's answer is recorded per case by its arguments, so the decision asks the model again only when what it asks changes. [An agent loop with tools](../patterns/agent-loop.md) shows the shape, and when not to use it. An agent written with LangChain, LangGraph or the OpenAI Agents SDK runs in a body through `mz_agents.integrations.langchain` or `mz_agents.integrations.openai_agents`, which record each model turn as an observation. They support a subset of each framework: function tools, handoffs and per-call approvals. A persistent checkpointer, sessions, hosted tools and streaming are refused or unsupported, because they keep state outside the case that a re-run could not replay. Those frameworks have durable execution and human approvals of their own: what a body adds is that the decision runs again when its data changes, and its effects follow. [`examples/workflows/langchain_invoices`](../../../examples/workflows/langchain_invoices/app.py) and [`examples/workflows/payables`](../../../examples/workflows/payables/app.py) show them.
+mz-workflows decides when the decision runs, and keeps the actions it took in line with it. The model calls inside the decision are observables (`ctx.observe`), and an observable body is ordinary Python, so it can call any model SDK or framework. A step (`ctx.step`) fixes a decision once it returns, and a loop (`ctx.loop`, `ctx.each`) records each iteration, so an agent that calls a model several times resumes where it stopped. A tool's answer is recorded per case by its arguments, so the decision asks the model again only when what it asks changes. [An agent loop with tools](../patterns/agent-loop.md) shows the shape, and when not to use it. An agent written with LangChain, LangGraph or the OpenAI Agents SDK runs in a body through `mz_workflows.agents.langchain` or `mz_workflows.agents.openai_agents`, which record each model turn as an observation. They support a subset of each framework: function tools, handoffs and per-call approvals. A persistent checkpointer, sessions, hosted tools and streaming are refused or unsupported, because they keep state outside the case that a re-run could not replay. Those frameworks have durable execution and human approvals of their own: what a body adds is that the decision runs again when its data changes, and its effects follow. [`examples/workflows/langchain_invoices`](../../../examples/workflows/langchain_invoices/app.py) and [`examples/workflows/payables`](../../../examples/workflows/payables/app.py) show them.
 
 ## What a materialized agent does not do
 

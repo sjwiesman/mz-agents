@@ -2,7 +2,7 @@
 Ownership across the case tree (K3 Own, K4 Hold), in Lean 4 core (no Mathlib).
 
 Each definition transcribes one SQL view as written, over finite relations. `views/` is
-`src/mz_agents/runtime/sql/views/`. A `Rule` is the one place the views and the proposed fix
+`src/mz_workflows/runtime/sql/views/`. A `Rule` is the one place the views and the proposed fix
 differ, so every general theorem holds for both, and each counterexample is a concrete
 database on which the rule `sql` gives the answer the paper rules out.
 

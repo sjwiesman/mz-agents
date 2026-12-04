@@ -1,6 +1,6 @@
 """The interleavings of `comparisons/REACTIVITY.md` for S9 (a fan-out whose
 membership changes) and S10 (an entitlement that tracks a policy), run for
-mz-agents."""
+mz-workflows."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from datetime import timedelta
 
 import pytest
 
-from comparisons.mz_agents import s1_refund as s1, s9_recall_hold as s9, s10_gold_perk as s10
-from mz_agents.testing import Simulation
+from comparisons.mz_workflows import s1_refund as s1, s9_recall_hold as s9, s10_gold_perk as s10
+from mz_workflows.testing import Simulation
 from tests.examples.test_comparisons import deciding
 
 pytestmark = pytest.mark.usefixtures("mz")

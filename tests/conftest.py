@@ -12,7 +12,7 @@ import os
 import psycopg
 import pytest
 
-from mz_agents.testing import DEFAULT_URL
+from mz_workflows.testing import DEFAULT_URL
 
 MZ_URL = os.environ.get("MZ_URL", DEFAULT_URL)
 

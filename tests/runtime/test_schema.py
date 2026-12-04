@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from mz_agents.cli import main
-from mz_agents.protocol import Manifest
-from mz_agents.runtime.schema import EngineSchema, SchemaError
+from mz_workflows.cli import main
+from mz_workflows.protocol import Manifest
+from mz_workflows.runtime.schema import EngineSchema, SchemaError
 from tests.protocol.fixtures import OUT as FIXTURES
 
 BLENDER = FIXTURES / "00-manifest.json"

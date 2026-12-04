@@ -1,5 +1,5 @@
 """Scenarios that run on both engines. A test module asks for `engine` and builds its simulation with
-`simulate(engine, ...)`, which takes the arguments of `mz_agents.testing.Simulation`."""
+`simulate(engine, ...)`, which takes the arguments of `mz_workflows.testing.Simulation`."""
 
 from __future__ import annotations
 
@@ -7,16 +7,16 @@ from typing import Any
 
 import pytest
 
-from mz_agents.ddir.server import server_binary
+from mz_workflows.ddir.server import server_binary
 
 
 @pytest.fixture(scope="module", params=["materialize", "ddir"])
 def engine(request: pytest.FixtureRequest) -> str:
-    """The engine a module's scenarios run on. Skips ddir when $MZ_AGENTS_DDIR_SERVER is unset, and
+    """The engine a module's scenarios run on. Skips ddir when $MZ_WORKFLOWS_DDIR_SERVER is unset, and
     Materialize when it is unreachable."""
     if request.param == "ddir":
         if server_binary() is None:
-            pytest.skip("set $MZ_AGENTS_DDIR_SERVER to a ddir_server binary")
+            pytest.skip("set $MZ_WORKFLOWS_DDIR_SERVER to a ddir_server binary")
     else:
         request.getfixturevalue("mz")
     return request.param
@@ -25,9 +25,9 @@ def engine(request: pytest.FixtureRequest) -> str:
 def simulate(engine: str, *workflows: Any, **kwargs: Any) -> Any:
     """A simulation of `workflows` on `engine`, to use as a context manager."""
     if engine == "ddir":
-        from mz_agents.ddir.testing import DdirSimulation as make
+        from mz_workflows.ddir.testing import DdirSimulation as make
     else:
-        from mz_agents.testing import Simulation as make
+        from mz_workflows.testing import Simulation as make
     return make(*workflows, **kwargs)
 
 

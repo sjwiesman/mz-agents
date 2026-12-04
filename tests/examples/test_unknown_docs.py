@@ -13,8 +13,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.cli import main
-from mz_agents.sdk import (
+from mz_workflows import (
     Ctx,
     EffectFailedError,
     EffectUnknownError,
@@ -23,7 +22,8 @@ from mz_agents.sdk import (
     Workflow,
     action,
 )
-from mz_agents.testing import Simulation
+from mz_workflows.cli import main
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 
@@ -116,8 +116,8 @@ def test_the_pages_document_the_calls_run_here() -> None:
     for text in (RUNBOOK, OUTCOMES):
         assert "client.unknown_effects()" in text and "client.decide(" in text
     for line in (
-        "mz-agents decide 4b1e0c2a9f3d... reissue --by ana",
-        "mz-agents decide 4b1e0c2a9f3d... abandon --by ana",
+        "mz-workflows decide 4b1e0c2a9f3d... reissue --by ana",
+        "mz-workflows decide 4b1e0c2a9f3d... abandon --by ana",
     ):
         assert line in RUNBOOK
     assert 'on_unknown="raise"' in OUTCOMES and "except EffectFailedError as e:" in OUTCOMES

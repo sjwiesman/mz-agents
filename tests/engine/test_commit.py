@@ -7,12 +7,12 @@ import asyncio
 import json
 from typing import Any
 
-from mz_agents.client import Client
-from mz_agents.protocol.identity import commit_effect_id, obligation_id
-from mz_agents.protocol.keys import obligation_key
-from mz_agents.runtime.db import Database, Pool
-from mz_agents.runtime.effects import KeyLocks
-from mz_agents.runtime.stays import CommitWriter
+from mz_workflows.client import Client
+from mz_workflows.protocol.identity import commit_effect_id, obligation_id
+from mz_workflows.protocol.keys import obligation_key
+from mz_workflows.runtime.db import Database, Pool
+from mz_workflows.runtime.effects import KeyLocks
+from mz_workflows.runtime.stays import CommitWriter
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
     WF,

@@ -5,7 +5,7 @@ Baseline: the Notion doc "Durable Workflows as SQL", vendored verbatim as
 unchanged into Materialize v26.47.0.
 
 This file lists every change the engine SQL makes to that baseline, and why. Each
-change has a status. All of D1–D22 are **done** in `src/mz_agents/runtime/sql/`
+change has a status. All of D1–D22 are **done** in `src/mz_workflows/runtime/sql/`
 (tables, views template, maintenance) and tested in `tests/engine/test_engine.py`.
 
 ## Phase 1 findings
@@ -293,7 +293,7 @@ ends a case for good.
   cancelled case from every arm, its seal included, so its declarations stop
   owning, and its children exist only through other parents or their own case
   seal. `Client.cancel`, `CaseHandle.cancel`, `Simulation.cancel` and
-  `mz-agents cancel` write it. Nothing deletes start facts.
+  `mz-workflows cancel` write it. Nothing deletes start facts.
 - **Retention.** `stale_runs` keeps a run for the revisit arm only when the
   orphan's action has no undo.
 
@@ -362,7 +362,7 @@ A cell is `(workflow, case_id)`. Nothing in the engine is finer than a case.
 - **`cancel`** rows remove a case from `cases` for good, sealed or not. Nothing
   deletes them.
 - `Client.start`, `send` and `cancel`, the `Simulation` methods of those names
-  and `mz-agents cancel` write them. `describe` reads `cancel` rows.
+  and `mz-workflows cancel` write them. `describe` reads `cancel` rows.
 
 ### D16. Single-use views fold into their reader (done)
 
@@ -595,7 +595,7 @@ ever ran or every row of the user relations.
 
 ### D21. Audit export, retained children and `ctx.first` (done)
 
-- **Export.** `mz-agents export --since <time>` (`runtime/audit.py`) writes
+- **Export.** `mz-workflows export --since <time>` (`runtime/audit.py`) writes
   the runs, intents, outbox rows and seals stamped at or after `<time>` as
   JSON lines `{table, archived_at, row}`, the hot table first and then its
   archive, timestamps as epoch milliseconds. An intent goes with its run. A
@@ -644,7 +644,7 @@ ever ran or every row of the user relations.
   outcome, and `seal` around one `sealing` row or one recovered reservation,
   with whether it was reserved and its outcome. A step or iteration seal has
   no reservation, and its span says so with `reserved` false. Attributes are
-  prefixed `mz_agents.`. Without the API, `span` returns one shared no-op
+  prefixed `mz_workflows.`. Without the API, `span` returns one shared no-op
   context manager.
 - **Failover.** Out of scope by the user's decision: there is no `runtimes`
   table, heartbeat, standby or takeover.

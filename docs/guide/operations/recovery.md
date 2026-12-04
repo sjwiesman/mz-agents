@@ -43,11 +43,11 @@ While the runtime is down:
 - No stay event is written, so a row that leaves the cases view does not end its case until the runtime is back, and nothing maintained is undone for it.
 - Clients still write: cases start, events arrive, approvals are answered, decisions are recorded. Each is acted on after the restart.
 
-Materialize keeps the views current throughout, so `mz-agents why` and the operator views stay accurate, and show the work queuing up.
+Materialize keeps the views current throughout, so `mz-workflows why` and the operator views stay accurate, and show the work queuing up.
 
 ## One runtime, no failover
 
-mz-agents is a proof of concept. It runs one runtime per engine schema, with no standby, no failover and no fencing. Availability is the availability of that one process. Two rules follow:
+mz-workflows is a proof of concept. It runs one runtime per engine schema, with no standby, no failover and no fencing. Availability is the availability of that one process. Two rules follow:
 
 - **Never run two at once.** The guarantees assume one runtime. Make sure the old process is dead before a new one starts. See [one runtime at a time](setup.md#one-runtime-at-a-time).
 - **Restart promptly.** A supervisor that restarts the process on exit is enough. Nothing is lost by waiting, but nothing moves either.

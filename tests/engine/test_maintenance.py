@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 from psycopg.types.json import Jsonb
 
-from mz_agents.cli import main
-from mz_agents.protocol.keys import child_result_key, input_key, outcome_key, result_key, row_key
-from mz_agents.runtime.deploy import maintain
-from mz_agents.runtime.schema import EngineSchema
+from mz_workflows.cli import main
+from mz_workflows.protocol.keys import child_result_key, input_key, outcome_key, result_key, row_key
+from mz_workflows.runtime.deploy import maintain
+from mz_workflows.runtime.schema import EngineSchema
 from tests.engine.conftest import hexid
 from tests.engine.harness import ABSENT, TICKETS, WF, Engine, admissible, manifest, outbox, refund, ticket
 
@@ -357,7 +357,7 @@ RUN_COLUMNS = (
 
 
 def exported(e: Engine, ns: str, since: str, tmp_path: Path) -> dict[str, list[dict]]:
-    """`mz-agents export --since <since>`, the lines about `ns`'s rows by table, each without its table."""
+    """`mz-workflows export --since <since>`, the lines about `ns`'s rows by table, each without its table."""
     out = tmp_path / f"audit-{since[:10]}.jsonl"
     main(["export", "--url", e.url, "--schema", e.schema, "--since", since, "--out", str(out)])
     lines: dict[str, list[dict]] = {}
@@ -370,7 +370,7 @@ def exported(e: Engine, ns: str, since: str, tmp_path: Path) -> dict[str, list[d
 
 
 def test_export_roundtrip(engine: Engine, ns: str, tmp_path: Path) -> None:
-    """`mz-agents export` writes the runs, intents, outbox rows and seals at or after `--since`, from the hot
+    """`mz-workflows export` writes the runs, intents, outbox rows and seals at or after `--since`, from the hot
     and the archive tables, as JSON lines with timestamps in epoch milliseconds. A row two maintenance passes
     both archived is written once."""
     e = engine

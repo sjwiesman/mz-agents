@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-from mz_agents.sdk import Ctx, Retry, Workflow, observable
-from mz_agents.testing import Simulation
+from mz_workflows import Ctx, Retry, Workflow, observable
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

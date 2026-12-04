@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import (
+from mz_workflows import (
     Ctx,
     Endpoint,
     Idempotent,

@@ -36,7 +36,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 
 MAX_MOVES = 6  # Model turns per investigation, at most.
 

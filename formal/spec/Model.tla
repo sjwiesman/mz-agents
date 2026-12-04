@@ -1,5 +1,5 @@
 ------------------------------- MODULE Model -------------------------------
-(* The execution model of mz-agents, defined in ../MODEL.md.                   *)
+(* The execution model of mz-workflows, defined in ../MODEL.md.                   *)
 (*                                                                             *)
 (* One runtime process at a time, which may crash and restart. Two cases: a    *)
 (* root P and a child C that P declares. The bodies are functions of their     *)

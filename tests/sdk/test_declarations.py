@@ -8,10 +8,10 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import InvokeRequest, InvokeResponse, Snapshot
-from mz_agents.protocol.keys import input_key
-from mz_agents.sdk import Action, Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, observable, view
-from mz_agents.sdk.invoke import handle_invoke
+from mz_workflows import Action, Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, observable, view
+from mz_workflows.protocol import InvokeRequest, InvokeResponse, Snapshot
+from mz_workflows.protocol.keys import input_key
+from mz_workflows.sdk.invoke import handle_invoke
 
 
 class Args(BaseModel):
@@ -110,7 +110,7 @@ def test_a_budget_per_field_must_be_an_args_field() -> None:
 
 
 def test_a_manifest_with_the_single_budget_of_earlier_versions_still_parses() -> None:
-    from mz_agents.protocol import ActionDecl
+    from mz_workflows.protocol import ActionDecl
 
     decl = ActionDecl.model_validate(
         {

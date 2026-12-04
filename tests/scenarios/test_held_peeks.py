@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, observable, view
+from mz_workflows import Ctx, Workflow, observable, view
 from tests.scenarios.conftest import simulate
 
 

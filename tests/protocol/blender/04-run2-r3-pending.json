@@ -3,7 +3,7 @@
   "description": "The classify answer landed and broke the read of result:<classify>. The body re-runs from the top: the answer is a ledger hit. Rounds 1 and 2 fetched the payment state and the policy, and the decide call's result is absent.",
   "request": {
     "protocol": 1,
-    "invocation_id": "01a80e41-761d-5099-a43b-b105a7b256e7",
+    "invocation_id": "ceb1fd2c-2152-5f5b-9c7e-ee2d2466e08e",
     "round": 3,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",

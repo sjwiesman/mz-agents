@@ -1,14 +1,14 @@
 # Giving a model tools
 
-This page shows how to offer views, observables and actions to a model with `mz_agents.agent`, and how to run the model over them. It is for anyone whose workflow lets a model choose what to read and what to do.
+This page shows how to offer views, observables and actions to a model with `mz_workflows.agents`, and how to run the model over them. It is for anyone whose workflow lets a model choose what to read and what to do.
 
 A model that chooses needs a tool list, and each tool call it makes has to become a `ctx.rows` read, a `ctx.observe`, a `ctx.maintain` or a `ctx.commit`. An **entry** is one item of that list. You build the entries in the body, from the declarations you already have, and `run_agent` runs the model over them.
 
 On this page, an observable is an external read declared with `@observable`, and a tool is one item of a model's tool list. A tool list holds entries of every kind: views, observables, actions and functions.
 
 ```python
-from mz_agents.agent import Commit, Maintain, Read, model, run_agent
-from mz_agents.agent.anthropic import anthropic
+from mz_workflows.agents import Commit, Maintain, Read, model, run_agent
+from mz_workflows.agents.anthropic import anthropic
 
 clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
@@ -254,10 +254,10 @@ clerk = model("llm.clerk", anthropic("claude-opus-5-5"), version="1")
 
 - The whole request is what an answer is recorded by: the instructions, the transcript, the tool specs and the output schema. Change one and the model is asked again, with no version bump.
 - `version` covers what the request does not hold. `anthropic(model, **settings)`, in the `anthropic` extra, digests the model ID and its settings into the version for you.
-- `ask` is any `(request) -> answer`, sync or async. For a test, pass a plain function. `mz_agents.agent.testing.scripted` builds one from a script.
+- `ask` is any `(request) -> answer`, sync or async. For a test, pass a plain function. `mz_workflows.agents.testing.scripted` builds one from a script.
 - A refusal, or an answer cut off at `max_tokens`, is an error answer, and `run_agent` raises `ObservableError`.
 
-**Editing a description, the instructions, an entry list or the output model asks the model again.** They are all part of the request, so a recorded answer no longer matches. When this reaches a live case depends on its code version. Each case runs the version the workflow's rollout assigns it, and keeps it until a rollout moves it. Serve the new prompt as a new `code_version` beside the old one: `mz-agents rollout plan` invokes it for each live case and counts the turns it would ask again as `observations asked again` (`calls_reasked`), and `rollout apply`, optionally with `--canary` or `--drain`, moves the cases. Replacing the only endpoint of a workflow and restarting the runtime moves every live case at once, with no plan. See [Deploying](../operations/deploying.md).
+**Editing a description, the instructions, an entry list or the output model asks the model again.** They are all part of the request, so a recorded answer no longer matches. When this reaches a live case depends on its code version. Each case runs the version the workflow's rollout assigns it, and keeps it until a rollout moves it. Serve the new prompt as a new `code_version` beside the old one: `mz-workflows rollout plan` invokes it for each live case and counts the turns it would ask again as `observations asked again` (`calls_reasked`), and `rollout apply`, optionally with `--canary` or `--drain`, moves the cases. Replacing the only endpoint of a workflow and restarting the runtime moves every live case at once, with no plan. See [Deploying](../operations/deploying.md).
 
 ## `run_agent`
 
@@ -346,4 +346,4 @@ Build a `Toolbox` in the body, once per run. It holds that run's requests.
 - [Choosing maintain or commit](maintain-or-commit.md)
 - [Asking people](approvals.md)
 - [Steps](steps.md) and [Loops](loops.md)
-- `mz_agents.integrations.langchain` and `mz_agents.integrations.openai_agents`, to run those frameworks' agents in a body
+- `mz_workflows.agents.langchain` and `mz_workflows.agents.openai_agents`, to run those frameworks' agents in a body

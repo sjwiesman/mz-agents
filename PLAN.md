@@ -1,4 +1,4 @@
-# mz-agents implementation plan
+# mz-workflows implementation plan
 
 Sources, in order of authority:
 
@@ -22,7 +22,7 @@ Sources, in order of authority:
 
 ```
             SUBSCRIBE claimable / open_calls / eligible / approvals
- Materialize ─────────────────────────────────────────────▶ runtime (mz-agents run)
+ Materialize ─────────────────────────────────────────────▶ runtime (mz-workflows run)
      ▲                                                        │   │
      │ INSERT runs, intents, calls, results, outbox, ...      │   │
      └────────────────────────────────────────────────────────┘   │
@@ -50,8 +50,8 @@ Specified in `docs/protocol.md` (Phase 0).
 ## Repository layout
 
 ```
-pyproject.toml              uv, Python 3.13, package mz_agents
-src/mz_agents/
+pyproject.toml              uv, Python 3.13, package mz_workflows
+src/mz_workflows/
   sdk/        Workflow, view, cases, step, action, tool, Ctx, fingerprints, errors
   endpoint/   ASGI app serving /manifest /invoke /tool /act; serve()
   protocol.py the wire types shared by both sides
@@ -61,7 +61,7 @@ src/mz_agents/
     loops/    invoker, caller (open_calls), admitter, executor, maintenance
     db.py     psycopg connections, SUBSCRIBE helpers
   client.py   application-side: start, signal, cancel, respond to approvals
-  cli.py      mz-agents deploy | reset | sql | run | serve
+  cli.py      mz-workflows deploy | reset | sql | run | serve
 tests/        emulator fixture and scenario tests
 examples/     order_exception, container_rebooking, ...
 docs/sql-deltas.md   every change from the Notion SQL, with its reason
@@ -73,7 +73,7 @@ Each phase ends with passing tests against the emulator.
 
 ### Phase 0: runtime ↔ SDK protocol spec — done (2026-11-05)
 Write the contract between the runtime and the SDK endpoint before building either
-side. Deliverables: `docs/protocol.md`, `src/mz_agents/protocol.py` (pydantic models,
+side. Deliverables: `docs/protocol.md`, `src/mz_workflows/protocol.py` (pydantic models,
 with a JSON Schema generated from them), and golden request/response fixtures in
 `tests/protocol/` that both sides test against.
 
@@ -121,15 +121,15 @@ Findings and the resulting SQL changes: `docs/sql-deltas.md`. Tests: `tests/engi
   with `SUBSCRIBE` on the same cluster.
 
 ### Phase 2: schema plus steps — done (2026-11-05)
-Engine SQL in `src/mz_agents/runtime/sql/`, generator in `runtime/schema.py`,
-`mz-agents sql | deploy | maintain | reset`. Changes: `docs/sql-deltas.md` D1–D6.
+Engine SQL in `src/mz_workflows/runtime/sql/`, generator in `runtime/schema.py`,
+`mz-workflows sql | deploy | maintain | reset`. Changes: `docs/sql-deltas.md` D1–D6.
 - Port the Notion SQL into templates. Generate the `world` arms, the first arm of
   `cases`, and the `steps` table from manifests.
 - Make the step changes listed under "SQL changes for steps" below.
-- `mz-agents sql | deploy | reset`.
+- `mz-workflows sql | deploy | reset`.
 
 ### Phase 3: SDK and endpoint — done (2026-11-05)
-`src/mz_agents/sdk/`, `mz-agents serve module:ENDPOINT`. The blender workflow
+`src/mz_workflows/sdk/`, `mz-workflows serve module:ENDPOINT`. The blender workflow
 (`tests/sdk/blender_app.py`) reproduces every invoke fixture exactly
 (`tests/sdk/test_conformance.py`). Decisions made in this phase:
 - A step runs synchronously. Each `await ctx.*` resolves from the snapshot or raises
@@ -150,7 +150,7 @@ Engine SQL in `src/mz_agents/runtime/sql/`, generator in `runtime/schema.py`,
 - An ASGI endpoint, plus unit tests of `handle_invoke` with no database.
 
 ### Phase 4: runtime — done (2026-11-05)
-`src/mz_agents/runtime/` (`mz-agents run`), `src/mz_agents/client.py`. End-to-end
+`src/mz_workflows/runtime/` (`mz-workflows run`), `src/mz_workflows/client.py`. End-to-end
 tests in `tests/e2e/` drive the blender workflow through a deployed engine,
 covering refunds, approvals, a chargeback withdrawing an approval, pauses, a
 runtime restart and effect recovery. Decisions made in this phase:
@@ -206,7 +206,7 @@ Committed one feature at a time:
   and canary across two endpoints, with each run recording a read of its
   `version:` key so a rollout change re-runs exactly the cases it moves; `ctx.log`
   entries in a `logs` table, kept for superseded runs until retention.
-- **`Simulation`** (`mz_agents.testing`): the walkthrough's testing API on top of
+- **`Simulation`** (`mz_workflows.testing`): the walkthrough's testing API on top of
   the **real** engine and runtime, not an in-memory model of them, so it cannot
   drift from production semantics. Time is compressed rather than faked: every
   duration the SDK uses is scaled (default 1/600). The walkthrough's tests are
@@ -235,19 +235,19 @@ A done run withdraws what it omits. A pending or failed run holds the declaratio
 Every outbox row carries its runtime's `owner`. A reservation stands only when `key_holders` shows no other effect and no other runtime on its key, so two runtimes on one engine admit each effect once, and a released contender backs off. Effect work is queued per (action, key) and re-read from `eligible` before it runs. The idempotency window and the attempt count come from the outbox, and a periodic sweep recovers `stuck_effects`. Discovery restarts at a fresh `read_at` while it learns new keys, up to `max_keys`. Model and tool errors expire after `error_retry`. Every row the runtime and client write is stamped with Materialize's logical time. Gate predicates are rows of `blocked_commits`, and `on_conflict="first"` admits the earliest version. T4 passes, and no counterexample is marked.
 
 ### Phase D1: developer loop, first half, done (2026-11-10)
-`Client.start`, `Client.case` and `Simulation.start` return a `CaseHandle` with `result(timeout)`, `send` and `cancel`. A Client waits on one SUBSCRIBE, and a Simulation settles while it waits. `Simulation(time_scale=)` is a speed-up factor (default 600), reliable up to 3600 for `tests/sim/test_waits.py`. `mz-agents dev module:ENDPOINT` deploys, serves the endpoint on a free port and runs the runtime against it in one process, and names the `docker run` command when Materialize is unreachable.
+`Client.start`, `Client.case` and `Simulation.start` return a `CaseHandle` with `result(timeout)`, `send` and `cancel`. A Client waits on one SUBSCRIBE, and a Simulation settles while it waits. `Simulation(time_scale=)` is a speed-up factor (default 600), reliable up to 3600 for `tests/sim/test_waits.py`. `mz-workflows dev module:ENDPOINT` deploys, serves the endpoint on a free port and runs the runtime against it in one process, and names the `docker run` command when Materialize is unreachable.
 
 ### Phase 12: the new surface over child cases, done (2026-11-10)
-A workflow is one `@wf.run` body, and returning seals the case unless it called `ctx.keep_open`. Views are declared once with `view(relation, key=, row=)` and registered on the endpoint. `@wf.step` functions run as derived child workflows `<wf>.<fn>`, fixed once they return, and each `ctx.each` iteration runs as a case of `<wf>.each`. `rows.until`, `ctx.signal` and tool timeouts, `undo=` with `ctx.undo()`, and the `changes=` lint. A workflow's rollout row also assigns its derived workflows' cases, and `Simulation.deploy` serves a second code version. The examples, the Simulation tests and `comparisons/mz_agents` use the one-body API, S8 is new, and `tests/examples/test_comparisons.py` asserts the outcome of S1 to S8. Re-scored 15 against 20 before (`comparisons/mz_agents/NOTES.md`). Cost measured against the phase 8 baseline.
+A workflow is one `@wf.run` body, and returning seals the case unless it called `ctx.keep_open`. Views are declared once with `view(relation, key=, row=)` and registered on the endpoint. `@wf.step` functions run as derived child workflows `<wf>.<fn>`, fixed once they return, and each `ctx.each` iteration runs as a case of `<wf>.each`. `rows.until`, `ctx.signal` and tool timeouts, `undo=` with `ctx.undo()`, and the `changes=` lint. A workflow's rollout row also assigns its derived workflows' cases, and `Simulation.deploy` serves a second code version. The examples, the Simulation tests and `comparisons/mz_workflows` use the one-body API, S8 is new, and `tests/examples/test_comparisons.py` asserts the outcome of S1 to S8. Re-scored 15 against 20 before (`comparisons/mz_workflows/NOTES.md`). Cost measured against the phase 8 baseline.
 
 ### Phase 13: automatic undo and operator cancel, done (2026-11-10)
-A confirmed orphan whose action declares `undo=` is a case of `undo:<action>`, which declares the undo with `compensates=`, newest confirmed first within a case and the steps under it. Orphans without an undo go to `@wf.revisit`. A step or iteration whose effects an automatic undo compensated is voided, and reaching it again runs a fresh case of it whose undone effects take the next issue. A `cancels` row ends a case for good, sealed or not, so its committed effects are undone. `Client.cancel`, `CaseHandle.cancel`, `Simulation.cancel` and `mz-agents cancel` write it. S2 has no handler, and cancelling a booked S7 trip cancels car, hotel and flight in that order.
+A confirmed orphan whose action declares `undo=` is a case of `undo:<action>`, which declares the undo with `compensates=`, newest confirmed first within a case and the steps under it. Orphans without an undo go to `@wf.revisit`. A step or iteration whose effects an automatic undo compensated is voided, and reaching it again runs a fresh case of it whose undone effects take the next issue. A `cancels` row ends a case for good, sealed or not, so its committed effects are undone. `Client.cancel`, `CaseHandle.cancel`, `Simulation.cancel` and `mz-workflows cancel` write it. S2 has no handler, and cancelling a booked S7 trip cancels car, hotel and flight in that order.
 
 ### Phase 14: safe rollout, done (2026-11-10)
-Identity JSON leaves out fields equal to their declared default, at any depth, keeping an action's key fields, so a field added with a default changes no effect or step ID. Every run records its case's `version:` key, and a runtime serving a workflow at one code version pins its rollout row to it, so a single endpoint redeployed with a new code version re-runs every open case. Steps and iterations run the version of their root case, canary included, and `revisit:`, `undo:` and `hold:` cases the live version of the workflow they act for. `Client.rollout(wf, to, plan=True)`, `Simulation.rollout` and `mz-agents rollout plan` dry-run the new code against each moving case and the steps under it and write nothing. `rollout apply` raises `RolloutRefused` when the plan would undo or revisit a confirmed effect, unless forced. S8 is 1, and the sum 13.
+Identity JSON leaves out fields equal to their declared default, at any depth, keeping an action's key fields, so a field added with a default changes no effect or step ID. Every run records its case's `version:` key, and a runtime serving a workflow at one code version pins its rollout row to it, so a single endpoint redeployed with a new code version re-runs every open case. Steps and iterations run the version of their root case, canary included, and `revisit:`, `undo:` and `hold:` cases the live version of the workflow they act for. `Client.rollout(wf, to, plan=True)`, `Simulation.rollout` and `mz-workflows rollout plan` dry-run the new code against each moving case and the steps under it and write nothing. `rollout apply` raises `RolloutRefused` when the plan would undo or revisit a confirmed effect, unless forced. S8 is 1, and the sum 13.
 
 ### Phase D2: developer loop, second half, done (2026-11-10)
-`run_step(fn, *args, rows=, answers=, now=)` runs a `@wf.step` function, or a workflow's body on one input, in memory through `handle_invoke`, with the `needs` round loop the rollout planner also uses (`protocol/rounds.py`). Rows come from a mapping of views to rows. Models are answered by a prompt substring, tools, approvals, awaited effects and `ctx.child` workflows by name or object, and steps, iterations and unanswered children run in memory. `check_stable(wf, input, world, answers, apply)` runs the body, lets each declared effect happen through `apply`, runs again until nothing new is declared, and raises AssertionError naming the first effect, approval, awaited call or child a run stops declaring, with the reads that changed. Every example has a `check_stable` test. `CaseHandle.describe()`, `Client.describe`, `Simulation.describe` and `mz-agents why` report a case's status, what its newest run and the steps under it wait on, the approvals asked anywhere under it, effects held at the gate or by a run that waits or failed, undos of its effects, and voided steps.
+`run_step(fn, *args, rows=, answers=, now=)` runs a `@wf.step` function, or a workflow's body on one input, in memory through `handle_invoke`, with the `needs` round loop the rollout planner also uses (`protocol/rounds.py`). Rows come from a mapping of views to rows. Models are answered by a prompt substring, tools, approvals, awaited effects and `ctx.child` workflows by name or object, and steps, iterations and unanswered children run in memory. `check_stable(wf, input, world, answers, apply)` runs the body, lets each declared effect happen through `apply`, runs again until nothing new is declared, and raises AssertionError naming the first effect, approval, awaited call or child a run stops declaring, with the reads that changed. Every example has a `check_stable` test. `CaseHandle.describe()`, `Client.describe`, `Simulation.describe` and `mz-workflows why` report a case's status, what its newest run and the steps under it wait on, the approvals asked anywhere under it, effects held at the gate or by a run that waits or failed, undos of its effects, and voided steps.
 
 ### Phase 15: engine simplification, done (2026-11-10)
 A cell is `(workflow, case_id)`. `runs`, `logs`, `approvals` and `due` have no step column, the step graph views are gone, `after:` and `race:` keys are `<wf>/<case>/<name>`, and approval fingerprints drop the step. A pending `InvokeResponse` names `suspended_on`, which runs record and `describe` reports as `waiting_on`. Client writes are rows of `facts`, kind `start`, `event` or `cancel`. Nine single-use views folded into their reader. Against the phase 8 baseline: 52 views against 44, hydration 2.73 s against 2.73 s.
@@ -256,10 +256,10 @@ A cell is `(workflow, case_id)`. `runs`, `logs`, `approvals` and `due` have no s
 Steps and iterations are sealed scopes in one cell, and `ctx.loop` iterations are checkpoints a run reads instead of every earlier page. `events_since:` gives a run the events its sealed iterations have not consumed. A run that waits only on model and tool calls it asked for the first time has them answered inside the invoke loop, up to `RuntimeConfig.eager_calls` (4) calls and `eager_time` (30 s) per invocation, and the case runs again at once. The Sealer seals the consecutive iterations one run ended in one write. Against 16.2: S6 at 200 pages 95 s against 133 s, 0.50 s per hop against 0.71 s. The target of 26.5 s, a quarter of phase 8, is missed (`docs/sql-deltas.md` D19).
 
 ### Phase 17: retention and operations, done (2026-11-11)
-Maintenance moves a settled case sealed `RuntimeConfig.retention` ago to the `archive_` tables, which no view reads, and compacts the claims of retired effects. World arms keep only the keys live runs read. `mz-agents export --since` writes runs, intents, outbox rows and seals from the hot and archive tables as JSONL. `ctx.child(retain=)` gives a child's result an expiry, and `ctx.first(*waits, name=)` seals the first wait to resolve. With the `otel` extra, the runtime emits `invoke`, `admit`, `act` and `seal` spans. Runtime failover is out of scope by the user's decision. Against 17.2: 0.498 s per hop against 0.485 s, 55 views, hydration 2.98 s against 2.56 s.
+Maintenance moves a settled case sealed `RuntimeConfig.retention` ago to the `archive_` tables, which no view reads, and compacts the claims of retired effects. World arms keep only the keys live runs read. `mz-workflows export --since` writes runs, intents, outbox rows and seals from the hot and archive tables as JSONL. `ctx.child(retain=)` gives a child's result an expiry, and `ctx.first(*waits, name=)` seals the first wait to resolve. With the `otel` extra, the runtime emits `invoke`, `admit`, `act` and `seal` spans. Runtime failover is out of scope by the user's decision. Against 17.2: 0.498 s per hop against 0.485 s, 55 views, hydration 2.98 s against 2.56 s.
 
 ### Phase 18: paper, positioning and re-score, done (2026-11-11)
-`docs/papers/mz-agents.md` describes the built kernel: six primitives, rules K1 to K8, case, step, iteration, checkpoint and `first` seals, ownership, the gate, compensation, archiving and tracing, with the phase 17 measurements and the single-runtime limits. `README.md` states the narrow claim, the rows mz-agents concedes, a five-minute start with `mz-agents dev`, operations and limitations. Temporal, Restate and DBOS each have an S8 (`s8_rollout.py`) checked against their current documentation and scored 3. S4 uses `retain=` and scores 1. Final sums in `comparisons/COMPARISON.md`: Temporal 22, Restate 18, DBOS 17, mz-agents 11.
+`docs/papers/mz-workflows.md` describes the built kernel: six primitives, rules K1 to K8, case, step, iteration, checkpoint and `first` seals, ownership, the gate, compensation, archiving and tracing, with the phase 17 measurements and the single-runtime limits. `README.md` states the narrow claim, the rows mz-workflows concedes, a five-minute start with `mz-workflows dev`, operations and limitations. Temporal, Restate and DBOS each have an S8 (`s8_rollout.py`) checked against their current documentation and scored 3. S4 uses `retain=` and scores 1. Final sums in `comparisons/COMPARISON.md`: Temporal 22, Restate 18, DBOS 17, mz-workflows 11.
 
 ### Phase 19: lint and format with ruff, done (2026-11-11)
 `pyproject.toml` pins ruff: line length 120, target py313, rules E, F, W, I, B, BLE, UP, SIM and RUF over `src/`, `tests/`, `examples/`, `comparisons/` and `scripts/`, with UP040, UP046, UP047 and SIM105 ignored. `ruff check .` and `ruff format --check .` pass. `action(idempotency=, retry=)`, `tool(retry=)`, `run_step(rows=)` and `LocalWorld(rows=)` default to None. Protocol artifacts unchanged, and the suite passes with 521 tests and 1 xfail.

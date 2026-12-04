@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from mz_agents.ddir.server import server_binary
-from mz_agents.sdk import Ctx, Workflow
+from mz_workflows import Ctx, Workflow
+from mz_workflows.ddir.server import server_binary
 from tests.sim import test_effects as fx
 from tests.sim.test_undo import (
     WAIT,
@@ -53,11 +53,11 @@ async def waiter_body(ctx: Ctx, inp: dict) -> str:
 def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
     if request.param == "ddir":
         if server_binary() is None:
-            pytest.skip("set $MZ_AGENTS_DDIR_SERVER to a ddir_server binary")
-        from mz_agents.ddir.testing import DdirSimulation as make
+            pytest.skip("set $MZ_WORKFLOWS_DDIR_SERVER to a ddir_server binary")
+        from mz_workflows.ddir.testing import DdirSimulation as make
     else:
         request.getfixturevalue("mz")
-        from mz_agents.testing import Simulation as make
+        from mz_workflows.testing import Simulation as make
     with make(
         saga,
         shipper,

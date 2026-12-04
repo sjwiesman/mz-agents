@@ -8,12 +8,12 @@ This page shows how to test workflows at three grains: a step or body in memory 
 | `check_stable` | A body, repeatedly, letting each declared effect happen in memory | No | Catch a body that withdraws its own effect |
 | `Simulation` | The real engine and runtime against a scratch database, on a compressed clock | Yes | Test timing, the gate, undo, failures, interleavings and rollouts |
 
-All three are imported from `mz_agents.testing`.
+All three are imported from `mz_workflows.testing`.
 
 ## Unit test a step with `run_step`
 
 ```python
-from mz_agents.testing import run_step
+from mz_workflows.testing import run_step
 
 ev = Evidence(order_id="o-1", customer_id="cust-1", total_cents=60000,
               intent=Intent(kind="damaged", claims=[]), tracking=None)
@@ -61,7 +61,7 @@ What `run_step` does not model: durations never pass, there is no gate (an effec
 A body must not change its mind because its own effect happened. If it declares a refund because `refunded_cents` is zero, and the refund sets `refunded_cents`, the next run stops declaring the refund, and an accepted run would withdraw it. `check_stable` finds that.
 
 ```python
-from mz_agents.testing import check_stable
+from mz_workflows.testing import check_stable
 
 
 def refunded(world, r: Refund) -> None:
@@ -87,7 +87,7 @@ It runs the body, lets every declared effect happen through `apply` (which chang
 
 ```python
 from datetime import timedelta
-from mz_agents.testing import Simulation
+from mz_workflows.testing import Simulation
 
 
 def test_refund_after_approval() -> None:
@@ -243,7 +243,7 @@ sim.settle()
 
 ## Inspect a case
 
-`sim.describe(wf, case_id)` returns the same `CaseDescription` as `mz-agents why`. `sim.output(wf, case_id, step, *args)` returns a step's sealed output. `sim.effects(action)` lists every effect of an action with its status. See [Testing reference](../reference/testing.md).
+`sim.describe(wf, case_id)` returns the same `CaseDescription` as `mz-workflows why`. `sim.output(wf, case_id, step, *args)` returns a step's sealed output. `sim.effects(action)` lists every effect of an action with its status. See [Testing reference](../reference/testing.md).
 
 ## Related
 

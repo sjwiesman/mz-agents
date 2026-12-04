@@ -1,4 +1,4 @@
-# The mz-agents execution model
+# The mz-workflows execution model
 
 This is the definition of the execution model the engine is built to. It folds every fix of `docs/reviews/2026-11-11-paper/proof-findings.md` into one design. Three artifacts check it:
 
@@ -526,7 +526,7 @@ Each is unreachable in `Model.tla`. The mutation configs switch one rule off and
 
 ## 9. Refinement map
 
-For each rule: what implements it, and what in today's code changes. `views/` is `src/mz_agents/runtime/sql/views/`, `rt/` is `src/mz_agents/runtime/`.
+For each rule: what implements it, and what in today's code changes. `views/` is `src/mz_workflows/runtime/sql/views/`, `rt/` is `src/mz_workflows/runtime/`.
 
 ### K1 Record
 
@@ -616,7 +616,7 @@ For each rule: what implements it, and what in today's code changes. `views/` is
 - **Changes.**
   1. `Client.unknown_effects()` in `client.py` returns the rows of `stuck_effects` in state `unknown`. `Client.decide(effect_id, choice, *, by, result=None, note=None)` inserts one row. It raises when the effect is not `unknown`, when the effect has a decision, and when `result` is given for a choice other than `done`. The check and the insert are one strictly serializable transaction.
   2. The SDK has no call that returns a decision. `ctx.maintain` or `ctx.commit` reads the key (K5, change 12) and `ctx.undo()` reads whether one exists (K6, change 5). `ctx.decision` and `EffectDecision` do not exist.
-  3. The CLI gets `mz-agents decide <effect_id> reissue|done|abandon`, and `mz-agents why` names the decision a case waits for, at a `ctx.maintain` or `ctx.commit` or at a `ctx.undo()`.
+  3. The CLI gets `mz-workflows decide <effect_id> reissue|done|abandon`, and `mz-workflows why` names the decision a case waits for, at a `ctx.maintain` or `ctx.commit` or at a `ctx.undo()`.
 
 ### K8 Time
 
@@ -631,7 +631,7 @@ For each rule: what implements it, and what in today's code changes. `views/` is
 
 ### Maintain, commit and end (E1 to E7)
 
-`ddir/` is `src/mz_agents/ddir/`. The Materialize engine decides in the views and the runtime writes what they list. The ddir engine decides in `ddir/engine.ddp`, keeps its grants in program variables, and the runtime logs them. Each change names both. The ddir engine has no maintenance, so the `stale_runs` part of change 5 does not apply to it.
+`ddir/` is `src/mz_workflows/ddir/`. The Materialize engine decides in the views and the runtime writes what they list. The ddir engine decides in `ddir/engine.ddp`, keeps its grants in program variables, and the runtime logs them. Each change names both. The ddir engine has no maintenance, so the `stale_runs` part of change 5 does not apply to it.
 
 - **Tables.** `stays(workflow, row_key, n, event, at)` with `arrive`, `leave`, `back` and `depart` events, `commitments(effect_id, at)`, and facts of kind `stop`. Two columns are added to `outbox` and `archive_outbox` in `rt/sql/tables.sql`, both NULL except on the first `attempting` row of an admission: `replaces text`, the effect ID the admission replaces by an update, and `ended jsonb`, the array of the effect IDs of its (action, key) that had ended at the admission.
 - **Views.** `open_stays` and `stay_changes` in `views/02_cases.sql`, `committed`, `commit_due`, `ended_effects`, `updates`, `case_outputs`, `notices`. New in `views/03_current.sql`: `ended_now`, `ended_recorded` and `update_admitted`.

@@ -12,7 +12,29 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol import (
+from mz_workflows import (
+    Budget,
+    BudgetExceededError,
+    Changes,
+    Ctx,
+    EffectAbandonedError,
+    EffectError,
+    EffectFailedError,
+    EffectSupersededError,
+    EffectTimeoutError,
+    EffectUndoneError,
+    EffectUnknownError,
+    Endpoint,
+    Idempotent,
+    MzWorkflowsError,
+    Rate,
+    UsageError,
+    Workflow,
+    action,
+    observable,
+    view,
+)
+from mz_workflows.protocol import (
     ActFailure,
     ActRequest,
     ErrorInfo,
@@ -23,7 +45,7 @@ from mz_agents.protocol import (
     Snapshot,
     verify_invoke,
 )
-from mz_agents.protocol.identity import (
+from mz_workflows.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
     commit_effect_id,
@@ -33,7 +55,7 @@ from mz_agents.protocol.identity import (
     effect_key,
     obligation_id,
 )
-from mz_agents.protocol.keys import (
+from mz_workflows.protocol.keys import (
     after_key,
     checkpoint_key,
     child_result_key,
@@ -49,31 +71,9 @@ from mz_agents.protocol.keys import (
     row_key,
     sealed_key,
 )
-from mz_agents.protocol.models import Held
-from mz_agents.sdk import (
-    Budget,
-    BudgetExceededError,
-    Changes,
-    Ctx,
-    EffectAbandonedError,
-    EffectError,
-    EffectFailedError,
-    EffectSupersededError,
-    EffectTimeoutError,
-    EffectUndoneError,
-    EffectUnknownError,
-    Endpoint,
-    Idempotent,
-    MzAgentsError,
-    Rate,
-    UsageError,
-    Workflow,
-    action,
-    observable,
-    view,
-)
-from mz_agents.sdk._scopes import step_scope
-from mz_agents.sdk.invoke import handle_invoke, run_act
+from mz_workflows.protocol.models import Held
+from mz_workflows.sdk._scopes import step_scope
+from mz_workflows.sdk.invoke import handle_invoke, run_act
 
 
 def row_commit_id(action: str, key: str, workflow: str, row: str, issue: int = 0) -> str:
@@ -723,7 +723,7 @@ def test_naive_sleep_until_fails_the_run() -> None:
 
 
 def test_materialize_timestamps_become_rfc3339() -> None:
-    from mz_agents.sdk.jsonable import normalize_world
+    from mz_workflows.sdk.jsonable import normalize_world
 
     assert normalize_world("2026-11-17 00:00:00+00") == "2026-11-17T00:00:00+00:00"
     assert normalize_world("2026-11-17 06:30:00.25-05:30") == "2026-11-17T06:30:00.25-05:30"
@@ -921,8 +921,8 @@ def test_declarations_are_callable_and_keep_their_metadata() -> None:
 
 def test_effect_errors_share_a_base() -> None:
     assert issubclass(EffectTimeoutError, EffectError) and issubclass(EffectTimeoutError, TimeoutError)
-    assert issubclass(EffectFailedError, EffectError) and issubclass(EffectError, MzAgentsError)
-    assert issubclass(UsageError, MzAgentsError)
+    assert issubclass(EffectFailedError, EffectError) and issubclass(EffectError, MzWorkflowsError)
+    assert issubclass(UsageError, MzWorkflowsError)
 
 
 def test_a_value_budget_is_validated_when_declared() -> None:

@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import ChildTimeoutError, Ctx, EffectFailedError, Endpoint, Workflow, observable
+from mz_workflows import ChildTimeoutError, Ctx, EffectFailedError, Endpoint, Workflow, observable
 from support.clients import llm
 from support.common import (
     Refund, Ticket, decide, orders, outcome_mail, payments, refund, reverse_refund, send_mail, tickets,

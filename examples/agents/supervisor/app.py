@@ -9,7 +9,7 @@ should look into it. It does not read billing or service data itself: it hands
 a question to a specialist, and acts on the structured finding it gets back.
 This is LangChain's "subagents as tools" shape of a supervisor
 (docs.langchain.com/oss/python/langchain/multi-agent), built on
-`mz_agents.agent` with no framework:
+`mz_workflows.agents` with no framework:
 
 - `hand_off(specialist, question)` is a function entry. The specialist is a
   `Literal`, so the schema the supervisor sees lists the specialists there are,
@@ -62,9 +62,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Commit, Maintain, Observe, Read, run_agent
-from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows.agents import Commit, Maintain, Observe, Read, run_agent
+from mz_workflows.agents.testing import Turn
 
 SPECIALIST_TURNS = 4
 

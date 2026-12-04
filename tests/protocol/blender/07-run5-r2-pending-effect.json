@@ -3,7 +3,7 @@
   "description": "The reply answer landed; round 1 asked for the outcome keys. The email is committed, under an ID scoped to the case and its business key, and the body waits on its outcome. ctx.commit reads the released: key of the issue it names, not its outcome. The runtime sets ready_at = read_at + 2s.",
   "request": {
     "protocol": 1,
-    "invocation_id": "99ab1d64-5c5e-51a4-bc86-f00e5ae29ff8",
+    "invocation_id": "934735ef-01e3-595d-8a1d-3c25df3c784e",
     "round": 2,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",

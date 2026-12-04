@@ -14,8 +14,8 @@ import pytest
 from pydantic import BaseModel
 
 from examples.workflows.refunds import app
-from mz_agents.ddir.server import server_binary
-from mz_agents.sdk import Ctx, EffectError, Idempotent, Retry, Workflow, action
+from mz_workflows import Ctx, EffectError, Idempotent, Retry, Workflow, action
+from mz_workflows.ddir.server import server_binary
 
 WAIT = timedelta(seconds=60)
 
@@ -60,11 +60,11 @@ class Stall:
 def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
     if request.param == "ddir":
         if server_binary() is None:
-            pytest.skip("set $MZ_AGENTS_DDIR_SERVER to a ddir_server binary")
-        from mz_agents.ddir.testing import DdirSimulation as make
+            pytest.skip("set $MZ_WORKFLOWS_DDIR_SERVER to a ddir_server binary")
+        from mz_workflows.ddir.testing import DdirSimulation as make
     else:
         request.getfixturevalue("mz")
-        from mz_agents.testing import Simulation as make
+        from mz_workflows.testing import Simulation as make
     with make(
         app.wf,
         app.fraud_review,

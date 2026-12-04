@@ -15,11 +15,11 @@ from typing import Any
 
 import pytest
 
-from mz_agents.runtime import caller as caller_module
-from mz_agents.runtime.caller import Caller
-from mz_agents.runtime.invoker import Invoker
-from mz_agents.sdk import Ctx, ObservableError, PermanentError, Retry, RetryableError, Workflow, observable
-from mz_agents.testing import Simulation
+from mz_workflows import Ctx, ObservableError, PermanentError, Retry, RetryableError, Workflow, observable
+from mz_workflows.runtime import caller as caller_module
+from mz_workflows.runtime.caller import Caller
+from mz_workflows.runtime.invoker import Invoker
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

@@ -9,9 +9,9 @@ import random
 import pytest
 from hypothesis import given, strategies as st
 
-from mz_agents.protocol import wire
-from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
-from mz_agents.protocol.keys import after_key, escape, input_key, parse_key, row_key, unescape
+from mz_workflows.protocol import wire
+from mz_workflows.protocol.canonical import CanonicalizationError, canonical, identity_hash
+from mz_workflows.protocol.keys import after_key, escape, input_key, parse_key, row_key, unescape
 from tests.protocol.abnf import matches
 
 SAFE_INT = 2**53 - 1

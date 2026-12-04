@@ -8,12 +8,12 @@ from typing import Any
 
 import pytest
 
-from mz_agents.ddir import engine as engine_module
-from mz_agents.ddir.codec import NULL
-from mz_agents.ddir.engine import Engine
-from mz_agents.ddir.server import DdirError, DdirServer, server_binary
+from mz_workflows.ddir import engine as engine_module
+from mz_workflows.ddir.codec import NULL
+from mz_workflows.ddir.engine import Engine
+from mz_workflows.ddir.server import DdirError, DdirServer, server_binary
 
-pytestmark = pytest.mark.skipif(server_binary() is None, reason="set $MZ_AGENTS_DDIR_SERVER")
+pytestmark = pytest.mark.skipif(server_binary() is None, reason="set $MZ_WORKFLOWS_DDIR_SERVER")
 
 KEY, OTHER = 11, 12
 

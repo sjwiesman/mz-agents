@@ -28,15 +28,15 @@ This page describes the processes of a deployment, the tables and views the engi
 
 **Materialize** holds every row the engine writes, plus the relations your workflows read, which arrive from your source systems by change data capture (CDC). The engine is a set of tables and SQL views in one schema, `agents` by default, called the *engine schema*. The views decide everything. Materialize keeps them up to date incrementally: when a row changes, only the work that the change affects is redone.
 
-**The runtime** is a Python process, started with `mz-agents run`. It is the only process besides clients that connects to Materialize. It subscribes to five views, reads a few others at a point in time, and inserts rows. It decides nothing that a view does not decide first. Run exactly one runtime per engine schema (see [one runtime at a time](setup.md#one-runtime-at-a-time)).
+**The runtime** is a Python process, started with `mz-workflows run`. It is the only process besides clients that connects to Materialize. It subscribes to five views, reads a few others at a point in time, and inserts rows. It decides nothing that a view does not decide first. Run exactly one runtime per engine schema (see [one runtime at a time](setup.md#one-runtime-at-a-time)).
 
-**Endpoints** host your code behind HTTP, started with `mz-agents serve`. An endpoint holds no state between requests and never connects to Materialize. Each serves one code version of a set of workflows, with their observables and actions. One runtime can talk to many endpoints, for example the current version and a new one during a rollout.
+**Endpoints** host your code behind HTTP, started with `mz-workflows serve`. An endpoint holds no state between requests and never connects to Materialize. Each serves one code version of a set of workflows, with their observables and actions. One runtime can talk to many endpoints, for example the current version and a new one during a rollout.
 
-**Clients** are your applications and operators. They talk to Materialize with SQL, usually through `mz_agents.client.Client` or the CLI. Every client write is one inserted row, which the runtime sees as soon as Materialize ingests it.
+**Clients** are your applications and operators. They talk to Materialize with SQL, usually through `mz_workflows.client.Client` or the CLI. Every client write is one inserted row, which the runtime sees as soon as Materialize ingests it.
 
 **Models** are called from observables, so they run in the endpoint, with the endpoint's credentials. The runtime calls the observable through `POST /observe` and records each answer, so a body that runs again reads the recorded answer instead of calling the model again.
 
-For development, `mz-agents dev` runs one endpoint and the runtime in one process. They still talk HTTP.
+For development, `mz-workflows dev` runs one endpoint and the runtime in one process. They still talk HTTP.
 
 ## The endpoint protocol
 
@@ -50,7 +50,7 @@ The runtime calls endpoints over HTTP. You do not call these routes yourself, bu
 | `POST /act` | Runs an action body: the request that changes an external system. |
 | `GET /healthz` | Answers liveness. Use it for health checks. |
 
-Every route but `/healthz` requires the header `Mz-Agents-Protocol: 1`. When the environment variable `MZ_AGENTS_SECRET` is set, every route but `/healthz` also requires `Authorization: Bearer <secret>`, and the runtime and CLI send it. An endpoint refuses an invocation for a code version it does not serve.
+Every route but `/healthz` requires the header `Mz-Agents-Protocol: 1`. When the environment variable `MZ_WORKFLOWS_SECRET` is set, every route but `/healthz` also requires `Authorization: Bearer <secret>`, and the runtime and CLI send it. An endpoint refuses an invocation for a code version it does not serve.
 
 ## The tables
 

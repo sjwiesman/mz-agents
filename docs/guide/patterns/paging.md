@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Retry, Workflow, observable
+from mz_workflows import Ctx, Endpoint, Retry, Workflow, observable
 from support.clients import invoices
 from support.common import Email, send_mail
 

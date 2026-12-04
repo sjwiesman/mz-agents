@@ -1,4 +1,4 @@
-"""The trip agent against a real model: `MZ_AGENTS_MODEL=... uv run python -m examples.real_models trip`.
+"""The trip agent against a real model: `MZ_WORKFLOWS_MODEL=... uv run python -m examples.real_models trip`.
 
 A real model picks its own fares and hotels, so this checks what must hold whatever it decides: the
 trip and its nights are bound by the case, a fare it books is one of the trip's at its listed price,

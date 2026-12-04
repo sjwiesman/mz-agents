@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents import Retry, observable
+from mz_workflows import Retry, observable
 
 
 class Tracking(BaseModel):
@@ -53,7 +53,7 @@ import anthropic
 from pydantic import BaseModel
 from typing import Literal
 
-from mz_agents import PermanentError, observable
+from mz_workflows import PermanentError, observable
 
 claude = anthropic.AsyncAnthropic()
 
@@ -92,10 +92,10 @@ For tests and demos, the body can be a deterministic stand-in. `examples/workflo
 
 ## Call an MCP server
 
-`mz_agents.integrations.mcp` (install `mz-agents[mcp]`) declares an observable for each read-only tool of an MCP server, from the server's tool listing:
+`mz_workflows.agents.mcp` (install `mz-workflows[mcp]`) declares an observable for each read-only tool of an MCP server, from the server's tool listing:
 
 ```python
-from mz_agents.integrations.mcp import McpServer
+from mz_workflows.agents.mcp import McpServer
 
 helpdesk = McpServer("helpdesk", "http://127.0.0.1:8931/mcp")
 reads = helpdesk.observables()  # Lists the server's tools now, so the server must be up when the endpoint starts.
@@ -222,7 +222,7 @@ async def agent(ctx: Ctx, customer_id: str, history: list[dict]) -> str:
     return FALLBACK
 ```
 
-`mz_agents.agent` writes this loop and its tool list for you, from the views, observables and actions you already declared. See [Giving a model tools](agents.md).
+`mz_workflows.agents` writes this loop and its tool list for you, from the views, observables and actions you already declared. See [Giving a model tools](agents.md).
 
 Each awaited call is at least one pass through the engine, so a long chain of dependent calls takes many passes. The system is built for processes that run for minutes to days, and a fast interactive agent loop is a poor fit. Run each user turn as one iteration of [`ctx.each`](loops.md) so a long conversation does not replay its history on every message. See [An agent loop with observables](../patterns/agent-loop.md).
 

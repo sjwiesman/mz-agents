@@ -11,8 +11,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
 
-from mz_agents.integrations.mcp import McpObservable, McpServer, McpToolError
-from mz_agents.sdk import UsageError
+from mz_workflows import UsageError
+from mz_workflows.agents.mcp import McpObservable, McpServer, McpToolError
 
 
 class Stock(BaseModel):
@@ -88,7 +88,7 @@ def test_calls_return_structured_content_and_raise_on_error_results() -> None:
 
 
 def test_an_mcp_tool_is_an_entry_whose_arguments_can_be_bound() -> None:
-    from mz_agents.agent import Observe, Toolbox
+    from mz_workflows.agents import Observe, Toolbox
 
     reads = McpServer("inventory", inventory()).observables()
     bare, bound = Observe(reads["get_stock"]), Observe(reads["get_stock"], bind={"sku": "blender"}, name="this_stock")

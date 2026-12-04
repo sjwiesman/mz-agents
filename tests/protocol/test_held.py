@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from mz_agents.protocol.held import holds, inside, moved, within
-from mz_agents.protocol.keys import checkpoint_key, sealed_key
+from mz_workflows.protocol.held import holds, inside, moved, within
+from mz_workflows.protocol.keys import checkpoint_key, sealed_key
 
 ROW = "row:t/1/f"
 OTHER = "row:t/2/f"

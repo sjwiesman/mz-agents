@@ -90,7 +90,7 @@ class PermanentFailure(Exception):
 
 
 class db:
-    """Reads of the Postgres tables other teams own. Not available to mz-agents,
+    """Reads of the Postgres tables other teams own. Not available to mz-workflows,
     which reads the same tables as Materialize views ingested by CDC."""
 
     @staticmethod

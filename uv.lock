@@ -822,7 +822,7 @@ wheels = [
 ]
 
 [[package]]
-name = "mz-agents"
+name = "mz-workflows"
 version = "0.0.1"
 source = { editable = "." }
 dependencies = [

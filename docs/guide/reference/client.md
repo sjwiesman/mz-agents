@@ -6,7 +6,7 @@ Every `Client` call is plain SQL against the engine schema, so any SQL client ca
 
 ```python
 from datetime import timedelta
-from mz_agents.client import Client
+from mz_workflows.client import Client
 
 with Client("postgresql://materialize@localhost:6875/materialize") as client:
     conv = client.start("assistant", "conv-1", {"customer_id": "cust-1"})
@@ -65,7 +65,7 @@ Stops a case, however it was started: it ends as if its row left the cases view.
 
 Its effects not yet sent are withdrawn. Every effect it maintains that is not committed, its unfinished children's included, is undone, newest confirmed first, once it is confirmed. What it committed stays. The case never runs again. For a row of a case relation, a new case starts once the row leaves and comes back.
 
-Also `mz-agents stop <workflow> <key>`.
+Also `mz-workflows stop <workflow> <key>`.
 
 ```python
 client.stop("entitlement", "sub-42")
@@ -109,7 +109,7 @@ assert client.stays("low_stock", "sku-9") == ["sku-9", "sku-9~1"]
 def describe(self, workflow: Workflow | str, case_id: str) -> CaseDescription
 ```
 
-Describes a case (see [`CaseDescription`](#casedescription)), from one consistent read of the engine. `print()` it for the text `mz-agents why` shows. Also `CaseHandle.describe` and `mz-agents why <workflow> <case>`. **Raises** `ValueError` for an empty `case_id`.
+Describes a case (see [`CaseDescription`](#casedescription)), from one consistent read of the engine. `print()` it for the text `mz-workflows why` shows. Also `CaseHandle.describe` and `mz-workflows why <workflow> <case>`. **Raises** `ValueError` for an empty `case_id`.
 
 ### Approvals
 
@@ -156,7 +156,7 @@ The confirmed effects each case holds only because its latest run waits, of ever
 def notices(self, workflow: Workflow | str | None = None) -> list[Notice]
 ```
 
-Every commit a live run declares again with other args than it was sent with, of every workflow or of `workflow`, as [`Notice`](#notice). Nothing is sent for those args: a commit is never sent again. `mz-agents why` shows the notices of a case.
+Every commit a live run declares again with other args than it was sent with, of every workflow or of `workflow`, as [`Notice`](#notice). Nothing is sent for those args: a commit is never sent again. `mz-workflows why` shows the notices of a case.
 
 ### The gate
 
@@ -243,7 +243,7 @@ Moves the open cases of `workflow` to code version `to`, which re-runs each move
 | `endpoint` | The URL, or client, of the endpoint serving `to`. A rollout that moves no case needs none |
 | `secret` | That endpoint's bearer secret |
 
-Without `plan` or `force`, it plans first and raises `RolloutRefused`, writing nothing, when the new code would undo an effect already confirmed. Otherwise it writes the rollout row and returns the plan. Steps and iterations run in their case's runs, so on its version. `undo:` and `hold:` cases run the live version of the workflow they act for. Also `mz-agents rollout plan` and `mz-agents rollout apply`.
+Without `plan` or `force`, it plans first and raises `RolloutRefused`, writing nothing, when the new code would undo an effect already confirmed. Otherwise it writes the rollout row and returns the plan. Steps and iterations run in their case's runs, so on its version. `undo:` and `hold:` cases run the live version of the workflow they act for. Also `mz-workflows rollout plan` and `mz-workflows rollout apply`.
 
 ```python
 print(client.rollout("order_exception", "refunds-4", plan=True, endpoint="http://refunds-4:8765"))
@@ -317,7 +317,7 @@ class CaseDescription:
 CaseStatus = Literal["absent", "new", "waiting", "live", "open", "sealing", "done", "ended", "failed", "stopped"]
 ```
 
-Where a case stands and what it waits for. `str()` renders it as `mz-agents why` prints it.
+Where a case stands and what it waits for. `str()` renders it as `mz-workflows why` prints it.
 
 | `status` | Meaning |
 |---|---|
@@ -451,7 +451,7 @@ class RolloutPlan:
     cases: list[CaseDiff]
 ```
 
-The preview of moving `workflow`'s open cases to code version `to`, imported from `mz_agents.runtime.rollout`. `open_cases` counts the cases the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do on the current version. The other counts sum the per-case lists of `cases`. `str()` renders a summary. An apply refuses a plan whose `confirmed_effects_undone` is above zero.
+The preview of moving `workflow`'s open cases to code version `to`, imported from `mz_workflows.runtime.rollout`. `open_cases` counts the cases the rollout moves, and `unchanged` those whose new code declares and asks exactly what they do on the current version. The other counts sum the per-case lists of `cases`. `str()` renders a summary. An apply refuses a plan whose `confirmed_effects_undone` is above zero.
 
 Each `CaseDiff` has `workflow`, `case_id`, `changed`, and lists: `requests_withdrawn`, `requests_asked`, `effects_declared` (effects the case does not declare on the current version and that never passed the gate), `effects_withdrawn`, `confirmed_effects_undone` (withdrawn, confirmed, with `undo=`, and not committed), `calls_reasked` (observations, by fingerprint, the new code makes that the case has not made, each of which runs its observable), `conflicts`, `sealed_steps_kept`, `children_started`, `children_withdrawn`, and `failed`, a map from case to the error the new code fails with.
 

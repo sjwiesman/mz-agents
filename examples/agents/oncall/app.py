@@ -7,7 +7,7 @@
 Restate's AI agent material is about tool calls that misbehave: a call that
 fails and is retried, a call that never answers and is raced against a timer,
 several calls fanned out at once, and an agent that keeps working on a problem
-over time. This is that agent on `mz_agents.agent`. Each firing alert is a
+over time. This is that agent on `mz_workflows.agents`. Each firing alert is a
 case. The model triages it with three `@observable`s, all asked in its first turn,
 and pages the on-call team at a severity it picks.
 
@@ -54,9 +54,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Maintain, Observe, Read, run_agent
-from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, PermanentError, Retry, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, PermanentError, Retry, Workflow, action, observable, view
+from mz_workflows.agents import Maintain, Observe, Read, run_agent
+from mz_workflows.agents.testing import Turn
 
 REFRESH = timedelta(seconds=15)  # How often the error rate is fetched again while an alert fires.
 VENDOR_TIMEOUT = timedelta(seconds=5)  # How long to wait for the cloud vendor's status page.

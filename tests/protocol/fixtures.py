@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from mz_agents.protocol import (
+from mz_workflows.protocol import (
     ActFailure,
     ActRequest,
     Approval,
@@ -42,8 +42,8 @@ from mz_agents.protocol import (
     call_fingerprint,
     effect_key,
 )
-from mz_agents.protocol.identity import commit_effect_id, obligation_id
-from mz_agents.protocol.keys import (
+from mz_workflows.protocol.identity import commit_effect_id, obligation_id
+from mz_workflows.protocol.keys import (
     obligation_key,
     outcome_key,
     race_key,
@@ -51,7 +51,7 @@ from mz_agents.protocol.keys import (
     result_key,
     row_key,
 )
-from mz_agents.sdk.declarations import Observable
+from mz_workflows.sdk.declarations import Observable
 from tests.sdk import blender_app as app
 
 OUT = Path(__file__).parent / "blender"
@@ -73,7 +73,7 @@ def _call(observable: Observable, *args: Any) -> ObserveCall:
 
 
 def _iid(name: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mz-agents/fixtures/{name}"))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mz-workflows/fixtures/{name}"))
 
 
 MANIFEST = app.ENDPOINT.manifest()

@@ -1805,5 +1805,5 @@
       "type": "object"
     }
   },
-  "title": "mz-agents protocol v1"
+  "title": "mz-workflows protocol v1"
 }

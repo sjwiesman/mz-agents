@@ -6,8 +6,8 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, NoDecision, UsageError, Workflow, action, view
-from mz_agents.testing import run_step
+from mz_workflows import Ctx, Endpoint, NoDecision, UsageError, Workflow, action, view
+from mz_workflows.testing import run_step
 
 
 class Account(BaseModel):
@@ -216,7 +216,7 @@ def test_the_manifest_carries_detail_and_a_key_field_cannot_be_detail() -> None:
 def test_the_runtime_verifies_an_id_without_its_detail_fields() -> None:
     """`run_step` checks every response as the runtime does (`verify_invoke`), so `declared` above
     already ran the verifier on an effect with a detail field. This pins the ID itself."""
-    from mz_agents.protocol.identity import effect_id, effect_key
+    from mz_workflows.protocol.identity import effect_id, effect_key
 
     effect = declared(Account(risky=True, note="late twice"))
     args = {"account_id": "a-1", "tier": "gold"}
@@ -282,7 +282,7 @@ def test_detail_must_name_args_fields_and_no_budget_partition() -> None:
 
     import pytest
 
-    from mz_agents.sdk import Budget, Rate
+    from mz_workflows import Budget, Rate
 
     with pytest.raises(UsageError, match="not fields of its args"):
         action("bank.bad", key=("account_id",), detail=("nope",))(hold._fn).decl()

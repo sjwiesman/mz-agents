@@ -1,6 +1,6 @@
 # Durable execution, four ways
 
-The same scenarios written in Temporal, Restate, DBOS and mz-agents, and the reactive ones in Inngest, to compare what each makes easy and what each makes hard. Every implementation is in Python and uses the shared service stubs in `common/services.py`, so differences come from the framework, not the business logic.
+The same scenarios written in Temporal, Restate, DBOS and mz-workflows, and the reactive ones in Inngest, to compare what each makes easy and what each makes hard. Every implementation is in Python and uses the shared service stubs in `common/services.py`, so differences come from the framework, not the business logic.
 
 ```
 comparisons/
@@ -8,7 +8,7 @@ comparisons/
   temporal/s1_refund.py ... s8_rollout.py, NOTES.md
   restate/   ...
   dbos/      ...
-  mz_agents/ ...
+  mz_workflows/ ...
   inngest/   s2c, s3c only
   races/                   interleaving tests for Temporal and DBOS
   COMPARISON.md            the side-by-side write-up
@@ -26,7 +26,7 @@ comparisons/
 
 An online store's support system. The functions and data it touches are in `common/services.py`:
 
-- **Postgres tables** owned by other teams: `orders(order_id, customer_id, total_cents, tracking_no)`, `payment_state(order_id, refunded_cents, open_chargeback)`, `shipments(tracking_no, status)` and `refund_policy(auto_limit_cents)`. For Temporal, Restate and DBOS these are reachable through the `db` query functions. For mz-agents they are relations Materialize ingests by CDC, which the workflow binds as views. That ingestion is infrastructure: a Materialize Postgres source needs logical replication, a publication and a replication user on the other team's database (https://materialize.com/docs/sql/create-source/postgres/). S1 to S8 as scored in `COMPARISON.md` give mz-agents that pipeline and forbid the others one. `REACTIVITY.md` counts it for everyone.
+- **Postgres tables** owned by other teams: `orders(order_id, customer_id, total_cents, tracking_no)`, `payment_state(order_id, refunded_cents, open_chargeback)`, `shipments(tracking_no, status)` and `refund_policy(auto_limit_cents)`. For Temporal, Restate and DBOS these are reachable through the `db` query functions. For mz-workflows they are relations Materialize ingests by CDC, which the workflow binds as views. That ingestion is infrastructure: a Materialize Postgres source needs logical replication, a publication and a replication user on the other team's database (https://materialize.com/docs/sql/create-source/postgres/). S1 to S8 as scored in `COMPARISON.md` give mz-workflows that pipeline and forbid the others one. `REACTIVITY.md` counts it for everyone.
 - **External services:** `llm.complete` (a model call), `payments.refund` and `payments.reverse_refund` (accept an idempotency key), `mail.send` (not idempotent), `carrier.track`, `invoices.list_page`, `travel.book_flight` / `book_hotel` / `book_car` and their `cancel_*`.
 - **A person** approves or declines via an application call. Model this as whatever the framework offers for human input: a signal, an awakeable, a `recv`, or an approval.
 
@@ -87,7 +87,7 @@ Deploy the change the way the framework intends. Say what the author writes beyo
 
 ### S2c and S3c. S2 and S3 with change data capture allowed
 
-S2 and S3 again, with one rule changed: every framework may use its best documented route from another team's table to a workflow, and the infrastructure that route needs is listed for every framework, mz-agents included. The polling implementations of S2 and S3 stay as the answer for a source that offers no change feed.
+S2 and S3 again, with one rule changed: every framework may use its best documented route from another team's table to a workflow, and the infrastructure that route needs is listed for every framework, mz-workflows included. The polling implementations of S2 and S3 stay as the answer for a source that offers no change feed.
 
 | Framework | Route | Files |
 |---|---|---|
@@ -95,7 +95,7 @@ S2 and S3 again, with one rule changed: every framework may use its best documen
 | Restate | Debezium and Kafka, then a Kafka subscription to a Virtual Object | `restate/s2c_chargeback_kafka.py`, `s3c_delivery_kafka.py` |
 | DBOS | a trigger on the source table that calls `dbos.send_message` | `dbos/s2c_chargeback_trigger.py`, `s3c_delivery_trigger.py` |
 | Inngest | the Neon integration (unverified), `cancel=` and `wait_for_event` | `inngest/s2c_chargeback.py`, `s3c_delivery.py` |
-| mz-agents | a Materialize Postgres source | `mz_agents/s2_chargeback.py`, `s3_delivery_wait.py`, unchanged |
+| mz-workflows | a Materialize Postgres source | `mz_workflows/s2_chargeback.py`, `s3_delivery_wait.py`, unchanged |
 
 ### S9. Fan-out whose membership changes
 
@@ -123,7 +123,7 @@ Say what happens to invoices already waiting when finance edits the schedule or 
 
 | Framework | Tests | How to run |
 |---|---|---|
-| mz-agents | `tests/examples/test_reactivity*.py`, one Simulation per file | `uv run pytest tests/examples/test_reactivity.py` and likewise for `_windows`, `_membership` and `_dunning`, with a local Materialize |
+| mz-workflows | `tests/examples/test_reactivity*.py`, one Simulation per file | `uv run pytest tests/examples/test_reactivity.py` and likewise for `_windows`, `_membership` and `_dunning`, with a local Materialize |
 | Temporal | `races/test_temporal.py` | `uv run --with temporalio --with pytest pytest comparisons/races/test_temporal.py` |
 | DBOS | `races/test_dbos.py` | the same with `--with dbos`, and Postgres at `DBOS_TEST_URL` |
 | Restate, Inngest | none | import-checked, reasoned from the documentation |

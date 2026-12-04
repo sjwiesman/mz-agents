@@ -23,7 +23,7 @@ Every recipe has the same parts: the problem, the complete code, a table of what
 
 ## Where reacting to data helps, and where it does not
 
-mz-agents re-runs a workflow body when data it read changes. That property is worth a lot for some workloads and nothing for others. The comparison study in `comparisons/REACTIVITY.md` sorted workloads into eight classes. The short version:
+mz-workflows re-runs a workflow body when data it read changes. That property is worth a lot for some workloads and nothing for others. The comparison study in `comparisons/REACTIVITY.md` sorted workloads into eight classes. The short version:
 
 | Class | Example | What reacting buys |
 |---|---|---|
@@ -56,7 +56,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Changes, Idempotent, NotIdempotent, Retry, action, observable, view
+from mz_workflows import Changes, Idempotent, NotIdempotent, Retry, action, observable, view
 from support.clients import CardClosed, MailRejected, llm, mail, provider
 
 DAY = timedelta(hours=24)

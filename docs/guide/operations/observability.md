@@ -76,7 +76,7 @@ SELECT workflow, case_id, reason FROM due;
 
 **`open_calls`**: observations a live run waits for that have no answer yet, a model behind an observable included. A call that stays here is failing in its observable.
 
-For one case, `mz-agents why <workflow> <case>` reads all of these at once and explains the result (see [the CLI](cli.md#mz-agents-why)).
+For one case, `mz-workflows why <workflow> <case>` reads all of these at once and explains the result (see [the CLI](cli.md#mz-workflows-why)).
 
 ### Effects
 
@@ -98,9 +98,9 @@ SELECT action, state, count(*) FROM effect_state GROUP BY action, state ORDER BY
 
 **`held`**: every wanted business key that no effect holds yet, with the first reason it waits (`settling`, `paused`, `conflict`, `over budget`, and so on), and every key a case declares a new version of while its own waiting run holds the confirmed one (`replaces a version its own waiting case holds`). The reasons are listed in [the runbook](runbooks.md#effects-waiting-at-the-gate).
 
-**`held_by_wait`**: the confirmed effects a case owns only through runs before its latest, while its latest run is pending, with `waits_on`, the keys the run waits on. None of them is undone or updated until the run completes. A run that waits only on timers not yet due is accepted as the decision and holds nothing, so it is never listed here. `Client.held_by_wait()` reads it, and `mz-agents why` shows it for one case, with why the run is no timed wait. A long list points to bodies that await an approval or an observation where reading `answered` or `confirmed` would let the run finish.
+**`held_by_wait`**: the confirmed effects a case owns only through runs before its latest, while its latest run is pending, with `waits_on`, the keys the run waits on. None of them is undone or updated until the run completes. A run that waits only on timers not yet due is accepted as the decision and holds nothing, so it is never listed here. `Client.held_by_wait()` reads it, and `mz-workflows why` shows it for one case, with why the run is no timed wait. A long list points to bodies that await an approval or an observation where reading `answered` or `confirmed` would let the run finish.
 
-**`peeked`**: the rows each live case's latest run peeked (`Rows.peek`), with the value it saw, the value now and `changed`. A peek is used and not followed, so a changed one is a decision that lags until something else runs the case. `Client.peeked(workflow=None, changed=None)` reads it, and `mz-agents why` lists a case's peeks under "depends on, does not react to", marking each that changed.
+**`peeked`**: the rows each live case's latest run peeked (`Rows.peek`), with the value it saw, the value now and `changed`. A peek is used and not followed, so a changed one is a decision that lags until something else runs the case. `Client.peeked(workflow=None, changed=None)` reads it, and `mz-workflows why` lists a case's peeks under "depends on, does not react to", marking each that changed.
 
 ```sql
 SELECT workflow, case_id, key, seen, now FROM peeked WHERE changed ORDER BY workflow, case_id;
@@ -148,7 +148,7 @@ SELECT workflow, case_id, action, key, sent, declared FROM notices;
 Install the `otel` extra, which brings `opentelemetry-api`, and configure an OpenTelemetry tracer provider and exporter in the process that runs the runtime:
 
 ```
-pip install 'mz-agents[otel]' opentelemetry-sdk opentelemetry-exporter-otlp
+pip install 'mz-workflows[otel]' opentelemetry-sdk opentelemetry-exporter-otlp
 ```
 
 ```python
@@ -173,13 +173,13 @@ The runtime then emits one span for each of these units of work:
 | `act` | One `POST /act` call, with its attempt number and outcome. |
 | `seal` | One seal of a case, step or iteration, with its scope. |
 
-Attributes are prefixed `mz_agents.`, for example `mz_agents.workflow`, `mz_agents.case_id`, `mz_agents.effect_id`. Without a configured provider, spans cost nothing and go nowhere.
+Attributes are prefixed `mz_workflows.`, for example `mz_workflows.workflow`, `mz_workflows.case_id`, `mz_workflows.effect_id`. Without a configured provider, spans cost nothing and go nowhere.
 
 Spans are not linked to the endpoint's own traces, because the endpoint protocol carries no trace context. Correlate by `case_id` and `effect_id` instead.
 
 ## Logs
 
-The runtime logs with Python's `logging` under `mz_agents.runtime`, at the level `--log-level` sets. It logs start, each handler failure with its backoff, sweep and maintenance failures, and rollout changes at start. Ship them like any service log. A handler failure is retried, so a single error line is not an incident. The same error repeating for one case or effect is.
+The runtime logs with Python's `logging` under `mz_workflows.runtime`, at the level `--log-level` sets. It logs start, each handler failure with its backoff, sweep and maintenance failures, and rollout changes at start. Ship them like any service log. A handler failure is retried, so a single error line is not an incident. The same error repeating for one case or effect is.
 
 ## What to alert on
 

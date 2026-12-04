@@ -13,10 +13,10 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from comparisons.common.services import Invoice, InvoicePage, ModelTurn
-from comparisons.mz_agents import s1_refund as s1, s5_agent_loop as s5, s6_statement as s6
-from mz_agents.runtime.sqltext import trusted
-from mz_agents.sdk import Ctx, Workflow, view
-from mz_agents.testing import Simulation
+from comparisons.mz_workflows import s1_refund as s1, s5_agent_loop as s5, s6_statement as s6
+from mz_workflows import Ctx, Workflow, view
+from mz_workflows.runtime.sqltext import trusted
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

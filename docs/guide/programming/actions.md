@@ -21,7 +21,7 @@ The example below is a refund. Two parameters it does not use are worth knowing 
 ```python
 from datetime import timedelta
 from pydantic import BaseModel
-from mz_agents import Changes, Idempotent, PermanentError, Retry, RetryableError, action
+from mz_workflows import Changes, Idempotent, PermanentError, Retry, RetryableError, action
 
 
 class Refund(BaseModel):

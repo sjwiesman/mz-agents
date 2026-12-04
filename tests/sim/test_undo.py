@@ -14,8 +14,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectFailedError, EffectUndoneError, Workflow, action, view
-from mz_agents.testing import Simulation
+from mz_workflows import Ctx, EffectFailedError, EffectUndoneError, Workflow, action, view
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

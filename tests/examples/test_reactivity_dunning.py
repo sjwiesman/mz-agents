@@ -1,4 +1,4 @@
-"""S11 of `comparisons/README.md` (dunning) run for mz-agents. `ctx.sleep_until`
+"""S11 of `comparisons/README.md` (dunning) run for mz-workflows. `ctx.sleep_until`
 waits for real wall-clock time, so due dates in the past put an invoice partway
 through its schedule."""
 
@@ -9,8 +9,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from comparisons.mz_agents import s1_refund as s1, s11_dunning as s11
-from mz_agents.testing import Simulation
+from comparisons.mz_workflows import s1_refund as s1, s11_dunning as s11
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

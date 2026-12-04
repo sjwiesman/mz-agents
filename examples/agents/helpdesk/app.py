@@ -51,7 +51,7 @@ For each effect, ask: if the reason for this goes away, should it be taken back?
 Serve it against a running helpdesk:
 
     uv run python -m examples.workflows.mcp_helpdesk.server &
-    HELPDESK_MCP_URL=http://127.0.0.1:8931/mcp uv run mz-agents dev examples.agents.helpdesk.app:ENDPOINT
+    HELPDESK_MCP_URL=http://127.0.0.1:8931/mcp uv run mz-workflows dev examples.agents.helpdesk.app:ENDPOINT
 
 The model is a deterministic stand-in, `moves`. Settle windows are a second so the demo runs quickly.
 """
@@ -66,10 +66,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Commit, Maintain, Observe, Toolbox, tool_result
-from mz_agents.agent.testing import Turn
-from mz_agents.integrations.mcp import McpServer, McpToolError
-from mz_agents.sdk import (
+from mz_workflows import (
     Budget,
     Ctx,
     Endpoint,
@@ -82,6 +79,9 @@ from mz_agents.sdk import (
     action,
     view,
 )
+from mz_workflows.agents import Commit, Maintain, Observe, Toolbox, tool_result
+from mz_workflows.agents.mcp import McpServer, McpToolError
+from mz_workflows.agents.testing import Turn
 
 MAX_TURNS = 8
 Priority = Literal["low", "normal", "urgent"]

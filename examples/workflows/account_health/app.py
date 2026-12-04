@@ -35,7 +35,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
 
 
 class Drop(BaseModel):

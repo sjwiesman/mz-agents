@@ -26,7 +26,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Workflow, action, view
+from mz_workflows import Ctx, Endpoint, Workflow, action, view
 
 
 class Failing(BaseModel):

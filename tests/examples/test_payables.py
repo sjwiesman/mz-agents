@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("agents")
 
 from examples.workflows.payables import app
-from mz_agents.testing_local import run_step
+from mz_workflows.testing_local import run_step
 
 
 def ask(request: dict[str, Any]) -> list[dict[str, Any]]:

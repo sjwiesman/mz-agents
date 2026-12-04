@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from mz_agents.protocol import (
+from mz_workflows.protocol import (
     ACT_RESPONSE,
     OBSERVE_RESPONSE,
     ActRequest,
@@ -20,8 +20,8 @@ from mz_agents.protocol import (
     call_fingerprint,
     verify_invoke,
 )
-from mz_agents.protocol.keys import result_key
-from mz_agents.protocol.models import ObserveCall
+from mz_workflows.protocol.keys import result_key
+from mz_workflows.protocol.models import ObserveCall
 from tests.protocol import fixtures as builder
 
 FILES = sorted(builder.OUT.glob("*.json"))

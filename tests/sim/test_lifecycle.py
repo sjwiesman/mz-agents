@@ -17,9 +17,7 @@ import pytest
 from pydantic import BaseModel
 
 from examples.workflows.refunds import app
-from mz_agents.protocol.keys import child_result_key
-from mz_agents.runtime.sealer import Sealer
-from mz_agents.sdk import (
+from mz_workflows import (
     Action,
     ChildTimeoutError,
     Ctx,
@@ -30,7 +28,9 @@ from mz_agents.sdk import (
     observable,
     view,
 )
-from mz_agents.testing import Simulation
+from mz_workflows.protocol.keys import child_result_key
+from mz_workflows.runtime.sealer import Sealer
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

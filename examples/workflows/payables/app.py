@@ -6,7 +6,7 @@
           +-- handoff: fraud_desk (Agent) --effects-> request_callback (committed), hold_payment (maintained)
 
 Each open invoice is a case. The body runs the clerk through
-`mz_agents.integrations.openai_agents`:
+`mz_workflows.agents.openai_agents`:
 
 - Each model turn is a recorded call of the `llm.payables` observable. A run replays the agent from the
   top and asks the model only from the first turn whose transcript changed.
@@ -55,8 +55,8 @@ from agents import (
 from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessage, ResponseOutputText
 from pydantic import BaseModel
 
-from mz_agents.integrations.openai_agents import model, run_agent
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, NotIdempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, NotIdempotent, Workflow, action, observable, view
+from mz_workflows.agents.openai_agents import model, run_agent
 
 SETTLE = timedelta(seconds=1)
 ONCE = Idempotent(ttl=timedelta(hours=24))

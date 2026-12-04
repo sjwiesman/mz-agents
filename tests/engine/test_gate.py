@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from mz_agents.client import Client
-from mz_agents.protocol.keys import undoable_key
+from mz_workflows.client import Client
+from mz_workflows.protocol.keys import undoable_key
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
     ABSENT,

@@ -9,7 +9,7 @@ A **workflow** is a named body. A **case** is one instance of the workflow, iden
 ```python
 from datetime import timedelta
 from pydantic import BaseModel
-from mz_agents import Ctx, Workflow, view
+from mz_workflows import Ctx, Workflow, view
 
 
 class Ticket(BaseModel):
@@ -122,7 +122,7 @@ Returning from the body does not end the case. The return value is the case's **
 |---|---|---|
 | The body returns `ctx.end(value)` | committed | still sent |
 | Its row leaves the cases view, after `grace` | undone | withdrawn |
-| `Client.stop` or `mz-agents stop` | undone | withdrawn |
+| `Client.stop` or `mz-workflows stop` | undone | withdrawn |
 
 Either way, what was committed and sent stays. See [Choosing maintain or commit](maintain-or-commit.md).
 
@@ -173,7 +173,7 @@ A case whose row never leaves, and whose body never returns `ctx.end`, lives for
 - `Client.outcome(workflow, key)` returns the case's current outcome: what its newest done run that still holds returned, or the value it ended with. It reads a live case.
 - `Client.result(workflow, key)` returns a `CaseResult` with `status` `"done"` once the case ended with `ctx.end`, or `"failed"` when its latest run raised. It returns `None` while the case has neither ended with `ctx.end` nor failed. `CaseHandle.result(timeout=)` waits for one.
 
-For a workflow with a cases view, `key` is the row key, and both read the row's newest stay. `Client.describe` and `mz-agents why` say where a case stands and what it waits on. See [Client](../reference/client.md) and [Operations](../operations/index.md).
+For a workflow with a cases view, `key` is the row key, and both read the row's newest stay. `Client.describe` and `mz-workflows why` say where a case stands and what it waits on. See [Client](../reference/client.md) and [Operations](../operations/index.md).
 
 ## Related
 

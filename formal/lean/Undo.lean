@@ -9,7 +9,7 @@ read from a stored relation survives every maintenance step.
 
 Check with:  lean Undo.lean   (silent on success)
 
-`views/` is `src/mz_agents/runtime/sql/views/`. One runtime, so versions are distinct.
+`views/` is `src/mz_workflows/runtime/sql/views/`. One runtime, so versions are distinct.
 -/
 namespace MzAgents.Undo
 

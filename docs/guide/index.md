@@ -1,6 +1,6 @@
-# mz-agents documentation
+# mz-workflows documentation
 
-This is the user guide for mz-agents. This page says what a materialized agent is, why you would build one, when it fits your problem and when it does not, and where to find everything else. It is for Python developers who build agents and workflows, and for the operators who run them.
+This is the user guide for mz-workflows. mz-workflows runs materialized workflows, and `mz_workflows.agents` builds materialized agents on them: workflows whose decision a model makes. This page says what a materialized agent is, why you would build one, when it fits your problem and when it does not, and where to find everything else. It is for Python developers who build agents and workflows, and for the operators who run them.
 
 ## What a materialized agent is
 
@@ -48,7 +48,7 @@ You need to know Python and `async`. You do not need to know Materialize, SQL vi
 
 ## When it fits
 
-mz-agents is built for decisions that must track data other teams write, and for effects that must not repeat.
+mz-workflows is built for decisions that must track data other teams write, and for effects that must not repeat.
 
 - **A decision that must be revised when its facts change.** A refund that must stop, or be reversed, when a chargeback opens. In other durable execution systems you write a change feed, a handler, a re-check before acting, the withdrawal of pending requests, and a compensation branch. Here the body reads the flag, and the engine does the rest.
 - **A wait on a data condition.** Send a survey when a shipment is marked delivered. `rows.until` waits on the row, with no feed or poller to write.
@@ -70,7 +70,7 @@ mz-agents is built for decisions that must track data other teams write, and for
 
 ### Start here
 
-- [Getting started](getting-started.md): install, run a first workflow with `mz-agents dev`, watch a case, and write a first test.
+- [Getting started](getting-started.md): install, run a first workflow with `mz-workflows dev`, watch a case, and write a first test.
 - [Tutorial](tutorial.md): build the refund workflow in seven stages, from a call to a model to a test of a chargeback that arrives mid-flight.
 
 ### Concepts
@@ -96,7 +96,7 @@ Writing workflows: views, actions, observables, the context API, steps, loops, c
 
 ### Reference
 
-Exact signatures, parameters, defaults and errors of the SDK, the `Client`, the test observables and the `mz-agents` command line. [Reference](reference/index.md).
+Exact signatures, parameters, defaults and errors of the SDK, the `Client`, the test observables and the `mz-workflows` command line. [Reference](reference/index.md).
 
 ### Operations
 
@@ -108,4 +108,4 @@ Worked solutions to recurring problems: sagas, waits on data, shared work, fan-o
 
 ## Further reading
 
-The design paper, [`docs/papers/mz-agents.md`](../papers/mz-agents.md), describes the execution model, the system design, the guarantees and the costs in full. [`comparisons/REACTIVITY.md`](../../comparisons/REACTIVITY.md) compares the same reactive scenarios written for mz-agents and for other durable execution frameworks.
+The design paper, [`docs/papers/mz-workflows.md`](../papers/mz-workflows.md), describes the execution model, the system design, the guarantees and the costs in full. [`comparisons/REACTIVITY.md`](../../comparisons/REACTIVITY.md) compares the same reactive scenarios written for mz-workflows and for other durable execution frameworks.

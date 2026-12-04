@@ -6,7 +6,7 @@
 Each open invoice is a case. A LangChain agent checks the invoice against its
 purchase order and the goods received, and holds payment of an invoice that
 bills for more than arrived, emailing the vendor for a credit note. The body
-builds the agent and runs it through `mz_agents.integrations.langchain`:
+builds the agent and runs it through `mz_workflows.agents.langchain`:
 
 - Each model turn is a recorded call of the `llm.clerk` observable. A run replays the
   agent from the top and asks the model only from the first turn whose
@@ -52,8 +52,8 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import BaseTool, tool as lc_tool
 from pydantic import BaseModel
 
-from mz_agents.integrations.langchain import chat_model, model, run_agent
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows.agents.langchain import chat_model, model, run_agent
 
 SYSTEM = (
     "You are an accounts payable clerk. Check the invoice against its purchase order and the goods "

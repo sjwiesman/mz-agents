@@ -1,6 +1,6 @@
 """On-call triage against a real model: what must hold whatever the model decides.
 
-    MZ_AGENTS_MODEL=openai:auto OPENAI_API_KEY=... uv run python -m examples.real_models oncall
+    MZ_WORKFLOWS_MODEL=openai:auto OPENAI_API_KEY=... uv run python -m examples.real_models oncall
 
 The scripted demo asserts each turn. A real model may skip a tool, read the change calendar or not,
 and pick its own severity, so this checks what the entries and the engine guarantee: a failed or

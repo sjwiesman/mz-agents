@@ -7,10 +7,10 @@ import asyncio
 import httpx
 import pytest
 
-from mz_agents.protocol import wire
-from mz_agents.runtime.db import Database, Pool
-from mz_agents.runtime.endpoints import EndpointClient, Registry
-from mz_agents.runtime.invoker import Invoker, ProtocolViolation
+from mz_workflows.protocol import wire
+from mz_workflows.runtime.db import Database, Pool
+from mz_workflows.runtime.endpoints import EndpointClient, Registry
+from mz_workflows.runtime.invoker import Invoker, ProtocolViolation
 from tests.engine.harness import Engine, manifest
 
 

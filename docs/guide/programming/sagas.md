@@ -16,7 +16,7 @@ Each booking declares its cancellation as `undo=`, and `undo_args=` builds the c
 ```python
 from datetime import datetime, timedelta
 from pydantic import BaseModel
-from mz_agents import Ctx, EffectFailedError, Idempotent, Retry, Workflow, action
+from mz_workflows import Ctx, EffectFailedError, Idempotent, Retry, Workflow, action
 
 
 class Trip(BaseModel):

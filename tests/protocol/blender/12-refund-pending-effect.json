@@ -3,7 +3,7 @@
   "description": "A $40 refund under the auto limit, committed as an effect the body awaits.",
   "request": {
     "protocol": 1,
-    "invocation_id": "d7a21280-3a8f-5da5-93d6-72352b340427",
+    "invocation_id": "ff36000c-72de-5daa-a33f-756c9abb277d",
     "round": 1,
     "code_version": "2026-11-05.1",
     "workflow": "order_exception",

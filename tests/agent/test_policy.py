@@ -8,11 +8,11 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from mz_agents.agent import Commit, Policy, Read, model, run_agent, withdraw
-from mz_agents.agent._policy import WITHDRAWN, WITHDRAWN_ANSWER
-from mz_agents.agent.testing import Turn, recorded, scripted
-from mz_agents.sdk import Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, view
-from mz_agents.testing import run_step
+from mz_workflows import Budget, Ctx, Endpoint, Rate, UsageError, Workflow, action, view
+from mz_workflows.agents import Commit, Policy, Read, model, run_agent, withdraw
+from mz_workflows.agents._policy import WITHDRAWN, WITHDRAWN_ANSWER
+from mz_workflows.agents.testing import Turn, recorded, scripted
+from mz_workflows.testing import run_step
 
 
 class Request(BaseModel):

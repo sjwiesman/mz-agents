@@ -1,14 +1,14 @@
 """The agent examples against a real model, checking what must hold whatever the model decides.
 
-    MZ_AGENTS_MODEL=openai:gpt-5.1 OPENAI_API_KEY=... uv run python -m examples.real_models
+    MZ_WORKFLOWS_MODEL=openai:gpt-5.1 OPENAI_API_KEY=... uv run python -m examples.real_models
 
 The demos script their models, so they can assert each turn. A real model words things its own way
 and takes its own path, so this plays the same stories and checks the invariants: what the entries
 bind, what waits for a person, what is sent once, what a model must not be able to read. It prints
 what the model did in each story, and exits non-zero when a check fails.
 
-`MZ_AGENTS_MODEL=openai:auto` asks the API which models the key can use and takes the newest
-plain `gpt-<n>` one. Each run costs a few dozen model calls. `MZ_AGENTS_MODEL=stand-in` plays the
+`MZ_WORKFLOWS_MODEL=openai:auto` asks the API which models the key can use and takes the newest
+plain `gpt-<n>` one. Each run costs a few dozen model calls. `MZ_WORKFLOWS_MODEL=stand-in` plays the
 stories with the examples' scripted models, to check a story without a key.
 
 An example may bring its own story: `examples/agents/<name>/real.py` with `async def story(rt)`.
@@ -374,7 +374,7 @@ def discovered() -> dict[str, Any]:
 
 
 def choose_model() -> str:
-    chosen = os.environ.get("MZ_AGENTS_MODEL", "")
+    chosen = os.environ.get("MZ_WORKFLOWS_MODEL", "")
     if chosen != "openai:auto":
         return chosen
     import openai
@@ -389,14 +389,14 @@ def choose_model() -> str:
 async def main() -> int:
     chosen = choose_model()
     if not chosen:
-        print("set MZ_AGENTS_MODEL, for example openai:auto, and the provider's API key", file=sys.stderr)
+        print("set MZ_WORKFLOWS_MODEL, for example openai:auto, and the provider's API key", file=sys.stderr)
         return 2
     if chosen == "stand-in":
         # The examples' own scripted models: checks a story's plumbing without a key. The checks are
         # written for any model, so they should pass with the stand-in too.
-        del os.environ["MZ_AGENTS_MODEL"]
+        del os.environ["MZ_WORKFLOWS_MODEL"]
     else:
-        os.environ["MZ_AGENTS_MODEL"] = chosen  # Before the apps are imported: each builds its model at import.
+        os.environ["MZ_WORKFLOWS_MODEL"] = chosen  # Before the apps are imported: each builds its model at import.
     print(f"model: {chosen}", flush=True)
     stories = {
         "invoices": invoices,

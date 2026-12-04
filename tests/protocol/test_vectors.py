@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from mz_agents.protocol.canonical import CanonicalizationError, canonical, identity_hash
-from mz_agents.protocol.identity import (
+from mz_workflows.protocol.canonical import CanonicalizationError, canonical, identity_hash
+from mz_workflows.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
     each_chain,
@@ -17,8 +17,8 @@ from mz_agents.protocol.identity import (
     effect_key,
     step_args_hash,
 )
-from mz_agents.protocol.keys import InvalidKey, escape, parse_key, row_id_text, unescape
-from mz_agents.protocol.models import ObserveCall
+from mz_workflows.protocol.keys import InvalidKey, escape, parse_key, row_id_text, unescape
+from mz_workflows.protocol.models import ObserveCall
 from tests.protocol import vectors as builder
 from tests.protocol.abnf import matches
 

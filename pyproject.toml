@@ -1,7 +1,7 @@
 [project]
-name = "mz-agents"
+name = "mz-workflows"
 version = "0.0.1"
-description = "Durable workflows and agents on Materialize"
+description = "Materialized workflows, and materialized agents built on them, on Materialize"
 requires-python = ">=3.13"
 dependencies = [
     "httpx>=0.27",
@@ -14,21 +14,21 @@ dependencies = [
 [project.optional-dependencies]
 # Spans named invoke, admit, act and seal, sent to the tracer provider the application configures.
 otel = ["opentelemetry-api>=1.27"]
-# mz_agents.integrations.mcp: MCP server tools as tools and actions. Written against the 2.x SDK.
+# mz_workflows.agents.mcp: MCP server tools as tools and actions. Written against the 2.x SDK.
 mcp = ["mcp>=2.3"]
-# mz_agents.integrations.langchain: run a LangChain or LangGraph agent as a workflow's decision.
+# mz_workflows.agents.langchain: run a LangChain or LangGraph agent as a workflow's decision.
 langchain = ["langchain>=1.0", "langgraph>=1.0"]
-# mz_agents.integrations.openai_agents: run an OpenAI Agents SDK agent as a workflow's decision.
+# mz_workflows.agents.openai_agents: run an OpenAI Agents SDK agent as a workflow's decision.
 openai-agents = [
     "openai-agents>=0.26",
 ]
-# mz_agents.agent.anthropic: ask Claude for the model turns of mz_agents.agent.run_agent.
+# mz_workflows.agents.anthropic: ask Claude for the model turns of mz_workflows.agents.run_agent.
 anthropic = ["anthropic>=2.14"]
-# mz_agents.agent.openai: ask an OpenAI model for the model turns of mz_agents.agent.run_agent.
+# mz_workflows.agents.openai: ask an OpenAI model for the model turns of mz_workflows.agents.run_agent.
 openai = ["openai>=2"]
 
 [project.scripts]
-mz-agents = "mz_agents.cli:main"
+mz-workflows = "mz_workflows.cli:main"
 
 [dependency-groups]
 dev = [
@@ -47,7 +47,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/mz_agents"]
+packages = ["src/mz_workflows"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -90,10 +90,10 @@ ignore = [
 
 [tool.ruff.lint.isort]
 combine-as-imports = true
-known-first-party = ["mz_agents", "comparisons", "examples", "scripts", "tests"]
+known-first-party = ["mz_workflows", "comparisons", "examples", "scripts", "tests"]
 # comparisons/{temporal,restate,dbos} share a name with the SDK each one imports.
 known-third-party = ["dbos", "restate", "temporalio"]
 
 [tool.ruff.lint.per-file-ignores]
 # __all__ is grouped by purpose under comments, not sorted.
-"src/mz_agents/sdk/__init__.py" = ["RUF022"]
+"src/mz_workflows/sdk/__init__.py" = ["RUF022"]

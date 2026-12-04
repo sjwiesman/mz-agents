@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, action
-from mz_agents.testing import Simulation
+from mz_workflows import Ctx, Workflow, action
+from mz_workflows.testing import Simulation
 
 pytest.importorskip("opentelemetry.sdk.trace")
 
@@ -64,11 +64,11 @@ def test_spans_emitted(mz: str) -> None:
     names = {s.name for s in spans}
     assert {"invoke", "admit", "act", "seal"} <= names
     invokes = [s for s in spans if s.name == "invoke"]
-    assert all(attrs(s)["mz_agents.workflow"] == "traced" for s in invokes)
+    assert all(attrs(s)["mz_workflows.workflow"] == "traced" for s in invokes)
     admits = [s for s in spans if s.name == "admit"]
-    assert [attrs(s)["mz_agents.admitted"] for s in admits] == [True]
+    assert [attrs(s)["mz_workflows.admitted"] for s in admits] == [True]
     acts = [s for s in spans if s.name == "act"]
-    assert [(attrs(s)["mz_agents.action"], attrs(s)["mz_agents.attempt"]) for s in acts] == [("t.traced", 1)]
-    seals = {(attrs(s)["mz_agents.scope"], attrs(s)["mz_agents.reserved"]) for s in spans if s.name == "seal"}
+    assert [(attrs(s)["mz_workflows.action"], attrs(s)["mz_workflows.attempt"]) for s in acts] == [("t.traced", 1)]
+    seals = {(attrs(s)["mz_workflows.scope"], attrs(s)["mz_workflows.reserved"]) for s in spans if s.name == "seal"}
     assert ("", True) in seals
     assert any(scope.startswith("step:") and not reserved for scope, reserved in seals)

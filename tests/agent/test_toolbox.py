@@ -1,4 +1,4 @@
-"""mz_agents.agent in memory: entries, the toolbox and run_agent, with a scripted model and no engine."""
+"""mz_workflows.agents in memory: entries, the toolbox and run_agent, with a scripted model and no engine."""
 
 from __future__ import annotations
 
@@ -8,20 +8,7 @@ from typing import Annotated, Any, Literal
 import pytest
 from pydantic import BaseModel, Field
 
-from mz_agents.agent import (
-    Approval,
-    Commit,
-    Maintain,
-    Observe,
-    Peek,
-    Read,
-    Refused,
-    Toolbox,
-    model,
-    run_agent,
-)
-from mz_agents.agent.testing import Turn, recorded, scripted
-from mz_agents.sdk import (
+from mz_workflows import (
     Budget,
     Ctx,
     Decision,
@@ -35,7 +22,20 @@ from mz_agents.sdk import (
     observable,
     view,
 )
-from mz_agents.testing import run_step
+from mz_workflows.agents import (
+    Approval,
+    Commit,
+    Maintain,
+    Observe,
+    Peek,
+    Read,
+    Refused,
+    Toolbox,
+    model,
+    run_agent,
+)
+from mz_workflows.agents.testing import Turn, recorded, scripted
+from mz_workflows.testing import run_step
 
 ONCE = Idempotent(ttl=timedelta(hours=1))
 
@@ -759,7 +759,7 @@ def test_anthropic_adapter_maps_the_request() -> None:
     import asyncio
     from types import SimpleNamespace
 
-    from mz_agents.agent.anthropic import FALLBACK_BETA, anthropic
+    from mz_workflows.agents.anthropic import FALLBACK_BETA, anthropic
 
     sent: dict = {}
 
@@ -854,7 +854,7 @@ def test_openai_adapter_maps_the_request_and_the_answer() -> None:
     import asyncio
     from types import SimpleNamespace
 
-    from mz_agents.agent.openai import openai
+    from mz_workflows.agents.openai import openai
 
     sent: dict = {}
 
@@ -900,7 +900,7 @@ def test_an_exact_number_in_a_tool_result_stays_a_number() -> None:
     """The engine holds 0.4 exactly, as a Decimal. The model must be shown 0.4, not "0.4"."""
     from decimal import Decimal
 
-    from mz_agents.agent import tool_result
+    from mz_workflows.agents import tool_result
 
     block = tool_result("c1", {"content": {"service": "checkout", "errors_pct": Decimal("0.4")}, "is_error": False})
     assert block == {"type": "tool_result", "tool_use_id": "c1", "content": '{"errors_pct":0.4,"service":"checkout"}'}

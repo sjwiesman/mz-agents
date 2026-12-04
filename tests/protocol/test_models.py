@@ -3,9 +3,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from mz_agents.protocol import SUPPORTED_VERSIONS, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
-from mz_agents.protocol.models import Effect, Held
-from mz_agents.protocol.verify import sleeps_until
+from mz_workflows.protocol import SUPPORTED_VERSIONS, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
+from mz_workflows.protocol.models import Effect, Held
+from mz_workflows.protocol.verify import sleeps_until
 
 FP = "a" * 32
 

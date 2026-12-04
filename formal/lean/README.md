@@ -1,4 +1,4 @@
-# Lean models of the mz-agents engine views
+# Lean models of the mz-workflows engine views
 
 Lean 4.31.0, core only: no Mathlib, no lake package, no `sorry`, no added axioms. Each file is self-contained and silent on success:
 
@@ -6,7 +6,7 @@ Lean 4.31.0, core only: no Mathlib, no lake package, no `sorry`, no added axioms
 cd formal/lean && for f in Kernel Ownership Undo Conflict Recursion; do lean $f.lean; done
 ```
 
-`views/` is `src/mz_agents/runtime/sql/views/`. Every definition cites the lines it transcribes. The transcription is by hand: nothing ties it to the SQL. Each model is one database at one timestamp, with one runtime.
+`views/` is `src/mz_workflows/runtime/sql/views/`. Every definition cites the lines it transcribes. The transcription is by hand: nothing ties it to the SQL. Each model is one database at one timestamp, with one runtime.
 
 In the tables, **CE** is a counterexample against the SQL as written (or against a candidate fix, where said), and **P** is a property proved of a rule for every database.
 

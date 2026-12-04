@@ -41,7 +41,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Workflow, action, observable, view
 
 
 class Listed(BaseModel):

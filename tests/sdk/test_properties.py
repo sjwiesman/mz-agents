@@ -26,9 +26,7 @@ import pytest
 from hypothesis import HealthCheck, event, example, given, settings, strategies as st
 from pydantic import BaseModel
 
-from mz_agents.protocol import InvokeRequest, Snapshot, verify_invoke
-from mz_agents.protocol.keys import InvalidKey, after_key, input_key, parse_key, row_key
-from mz_agents.sdk import (
+from mz_workflows import (
     Ctx,
     EffectError,
     Endpoint,
@@ -38,10 +36,12 @@ from mz_agents.sdk import (
     observable,
     view,
 )
-from mz_agents.sdk.errors import UsageError
-from mz_agents.sdk.invoke import handle_invoke
-from mz_agents.sdk.jsonable import to_json
-from mz_agents.sdk.timescale import ms
+from mz_workflows.protocol import InvokeRequest, Snapshot, verify_invoke
+from mz_workflows.protocol.keys import InvalidKey, after_key, input_key, parse_key, row_key
+from mz_workflows.sdk.errors import UsageError
+from mz_workflows.sdk.invoke import handle_invoke
+from mz_workflows.sdk.jsonable import to_json
+from mz_workflows.sdk.timescale import ms
 from tests.protocol.abnf import matches
 
 
@@ -337,7 +337,7 @@ def _in_subprocess(code: str, env: dict[str, str]) -> str:
 
 def test_aware_sleep_until_is_host_independent() -> None:
     code = (
-        "from datetime import datetime, UTC; from mz_agents.sdk.timescale import ms_of; "
+        "from datetime import datetime, UTC; from mz_workflows.sdk.timescale import ms_of; "
         "print(ms_of(datetime(2026, 11, 17, tzinfo=UTC)))"
     )
     assert len({_in_subprocess(code, {"TZ": tz}) for tz in ("UTC", "America/New_York")}) == 1

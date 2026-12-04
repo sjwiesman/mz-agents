@@ -16,8 +16,7 @@ from decimal import Decimal
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol.identity import effect_key
-from mz_agents.sdk import (
+from mz_workflows import (
     Action,
     Budget,
     Ctx,
@@ -34,7 +33,8 @@ from mz_agents.sdk import (
     observable,
     view,
 )
-from mz_agents.testing import Simulation
+from mz_workflows.protocol.identity import effect_key
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

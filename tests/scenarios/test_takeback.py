@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, action, view
+from mz_workflows import Ctx, Workflow, action, view
 from tests.scenarios.conftest import simulate
 
 WAIT = 30.0  # Seconds a test waits for a blocked body to be entered.

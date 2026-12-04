@@ -16,7 +16,7 @@ from pathlib import Path
 import psycopg
 
 from examples.harness import MZ_URL
-from mz_agents.runtime.sqltext import statements
+from mz_workflows.runtime.sqltext import statements
 
 ROOT = Path(__file__).parent
 EXAMPLES = sorted(p.parent.relative_to(ROOT).as_posix() for p in ROOT.glob("*/*/demo.py"))

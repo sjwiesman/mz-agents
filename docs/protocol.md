@@ -1,17 +1,17 @@
 # Runtime ↔ SDK protocol, version 1
 
 Status: **approved** (2026-11-05). This document is the contract between the two halves
-of mz-agents. The engine semantics come from the Notion doc "Durable Workflows as
+of mz-workflows. The engine semantics come from the Notion doc "Durable Workflows as
 SQL". Where this protocol needs something that SQL does not have yet, the change is
 listed under [SQL changes this protocol implies](#sql-changes-this-protocol-implies).
 
 ## 1. Roles
 
-- **The runtime** (`mz-agents run`) is the only process that connects to Materialize.
+- **The runtime** (`mz-workflows run`) is the only process that connects to Materialize.
   It subscribes to the engine's views, decides when to invoke a workflow's body
   for a case, assembles what the body may read, records what it emitted, asks
   endpoints for observable answers, and admits and executes effects. It is the HTTP **client**.
-- **The SDK endpoint** (`mz-agents serve`, or `mz_agents.serve(...)` inside a user's
+- **The SDK endpoint** (`mz-workflows serve`, or `mz_workflows.serve(...)` inside a user's
   app) hosts workflow code, observable bodies and action bodies. It is the HTTP **server**.
   It holds no state between requests and never connects to Materialize.
 
@@ -186,14 +186,14 @@ of identity can never collide, and `1` is the protocol version.
 ## 4. `GET /manifest`
 
 The runtime fetches the manifest when it starts. *Not implemented: refetching when
-the endpoint's health check recovers, and `mz-agents reload`.* `mz-agents deploy`
+the endpoint's health check recovers, and `mz-workflows reload`.* `mz-workflows deploy`
 generates the engine's DDL from the union of the manifests of every live code
 version.
 
 ```json
 {
   "protocol": 1,
-  "sdk": {"name": "mz-agents-python", "version": "0.1.0"},
+  "sdk": {"name": "mz-workflows-python", "version": "0.1.0"},
   "code_version": "2026-11-05.1",
   "workflows": [
     {
@@ -292,7 +292,7 @@ The runtime compares the manifest with what is deployed:
 
 - Same relations, columns, workflows and actions: accepted with no DDL.
 - New relations or columns, new workflows or actions: the runtime refuses
-  to invoke this endpoint until `mz-agents deploy` has run. It reports the missing
+  to invoke this endpoint until `mz-workflows deploy` has run. It reports the missing
   arms. *Not implemented: the runtime deploys the union of the manifests it loads
   when it starts.*
 - Removed columns stay in the deployed `world` until no live code version reads
@@ -969,8 +969,8 @@ Fixtures for this trace live in `tests/protocol/blender/`, built by
 `tests/protocol/fixtures.py`. Where an invocation took several rounds, a fixture
 may show only the last one and its description says so. Fixtures 10–12 add a
 observation, an `unknown` act outcome, and a refund effect.
-The message types are `src/mz_agents/protocol/`, and their JSON Schema is
-`docs/protocol.schema.json` (`uv run python -m mz_agents.protocol`).
+The message types are `src/mz_workflows/protocol/`, and their JSON Schema is
+`docs/protocol.schema.json` (`uv run python -m mz_workflows.protocol`).
 
 ## SQL changes this protocol implies
 

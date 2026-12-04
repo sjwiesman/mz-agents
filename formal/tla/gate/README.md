@@ -1,10 +1,10 @@
 # The effects gate, model-checked
 
-`Gate.tla` is a TLA+ model of the effects gate: `handle`, `_admit`, `_recheck`, `execute`, `recover`, `sweep`, `_adopt` and `_recover_one` in `src/mz_agents/runtime/effects.py`, over the views `outbox_heads`, `effect_state`, `key_holders`, `claims`, `admissible`, `eligible` and `stuck_effects`. TLC checks it. Each `Gate_*.cfg` is one variant of the code with one set of properties.
+`Gate.tla` is a TLA+ model of the effects gate: `handle`, `_admit`, `_recheck`, `execute`, `recover`, `sweep`, `_adopt` and `_recover_one` in `src/mz_workflows/runtime/effects.py`, over the views `outbox_heads`, `effect_state`, `key_holders`, `claims`, `admissible`, `eligible` and `stuck_effects`. TLC checks it. Each `Gate_*.cfg` is one variant of the code with one set of properties.
 
 The scope is the POC's: **exactly one runtime process at a time**, which may crash and restart. Three configs with two runtimes at once are kept as documented out-of-scope results.
 
-Line numbers are those of the working tree on 2026-11-11 (HEAD `99c7af6` plus uncommitted changes). `rt/` is `src/mz_agents/runtime/`, `views/` is `rt/sql/views/`. Another change to the engine SQL was in progress, so check a number against the function name next to it.
+Line numbers are those of the working tree on 2026-11-11 (HEAD `99c7af6` plus uncommitted changes). `rt/` is `src/mz_workflows/runtime/`, `views/` is `rt/sql/views/`. Another change to the engine SQL was in progress, so check a number against the function name next to it.
 
 ## Files
 

@@ -86,7 +86,7 @@ When the effect itself is the proposal, such as a fraud flag an analyst confirms
 Your application lists open requests with `Client.approvals(queue)` and answers with `Client.respond`:
 
 ```python
-from mz_agents.client import Client
+from mz_workflows.client import Client
 
 with Client(url) as client:
     for req in client.approvals("refunds"):

@@ -37,8 +37,8 @@ from typing import Any, Literal
 import psycopg
 from pydantic import BaseModel
 
-from mz_agents.runtime.sqltext import trusted
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, PermanentError, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, PermanentError, Workflow, action, observable, view
+from mz_workflows.runtime.sqltext import trusted
 
 MAX_STEPS = 8  # Model moves per investigation, at most.
 

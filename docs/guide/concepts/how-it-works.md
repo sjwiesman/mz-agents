@@ -1,6 +1,6 @@
 # How it works
 
-This page gives you the whole model of mz-agents on one page. Read it first. The other concept pages take each idea in turn and add the detail.
+This page gives you the whole model of mz-workflows on one page. Read it first. The other concept pages take each idea in turn and add the detail.
 
 ## Why
 
@@ -116,9 +116,9 @@ Each arrow back from the body is a recorded run. Each arrow into the engine from
 
 Engines such as Temporal and Azure Durable Functions make code durable by **replay**. They record a history of commands and results, and after a failure they run the code again and match each command to the next event in the history. The code must issue the same commands in the same order every time. That rule is why those engines need a patching or versioning API to change code under running workflows, and why reacting to new data after a step finished takes a separate mechanism such as signals.
 
-mz-agents compares **what a run declared** with what exists, and never matches commands against a history. So:
+mz-workflows compares **what a run declared** with what exists, and never matches commands against a history. So:
 
-| | Replay engine | mz-agents |
+| | Replay engine | mz-workflows |
 |---|---|---|
 | After a failure | replays the history | runs the body again from the top against current data |
 | Order of commands | must match the history | free. Branch on anything you read |
@@ -127,7 +127,7 @@ mz-agents compares **what a run declared** with what exists, and never matches c
 | A finished step | a recorded event | a sealed step, read back by key |
 | Taking back a decision | a compensation branch you write | the run stops maintaining the effect, and the engine undoes it |
 
-In exchange, your body must be a **function of what it reads**. Use `ctx.now` instead of the wall clock, do all I/O through `ctx`, and use no randomness. Each awaited answer costs one more run, so mz-agents suits processes that run for minutes to days, such as back-office work that waits on people and data. It is a poor fit for a chat agent with many fast observable turns or for a tight loop, because every wait is a full re-run of the body.
+In exchange, your body must be a **function of what it reads**. Use `ctx.now` instead of the wall clock, do all I/O through `ctx`, and use no randomness. Each awaited answer costs one more run, so mz-workflows suits processes that run for minutes to days, such as back-office work that waits on people and data. It is a poor fit for a chat agent with many fast observable turns or for a tight loop, because every wait is a full re-run of the body.
 
 ## Next
 

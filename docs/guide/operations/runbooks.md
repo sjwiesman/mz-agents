@@ -35,8 +35,8 @@ WHERE kind = 'effect' AND ref IN ('9f86d081884c7d65', '2c26b46b68ffc68f');
 ```
 
 ```
-mz-agents why order_exception case-9
-mz-agents why order_exception case-12
+mz-workflows why order_exception case-9
+mz-workflows why order_exception case-12
 ```
 
 ### Do
@@ -57,7 +57,7 @@ The other cases keep waiting on their versions, which will not be sent. Deal wit
 ### Symptoms
 
 - `stuck_compensations` has rows.
-- `mz-agents why` on an ended, stopped or changed case shows `undo of ... : failed` or `: unknown`.
+- `mz-workflows why` on an ended, stopped or changed case shows `undo of ... : failed` or `: unknown`.
 
 An *undo* is the effect that reverses another, declared with `undo=` on the action. When a maintained effect that confirmed is no longer declared by any live case, it is an *orphan* and the engine runs its undo (see [undo](../concepts/undo.md)). A committed effect is never an orphan. An undo that ends `failed` or `unknown` is stuck: the target effect stays `confirmed` and keeps its business key, and nothing starts the undo again.
 
@@ -101,7 +101,7 @@ If many undos of one action are stuck, the undo action itself is probably broken
 Start with `why`:
 
 ```
-mz-agents why order_exception case-9
+mz-workflows why order_exception case-9
 ```
 
 Then read the first line's status and follow the table.
@@ -251,7 +251,7 @@ A case must end as if its row had left: a customer withdrew, a ticket was opened
 ### Do
 
 ```
-mz-agents stop order_exception case-9
+mz-workflows stop order_exception case-9
 ```
 
 or `client.stop("order_exception", "case-9")`, or `client.case("order_exception", "case-9").stop()`. For a workflow with a cases view, the key is the row key, and the row's newest stay is stopped.
@@ -268,7 +268,7 @@ What happens:
 Watch the undos run:
 
 ```
-mz-agents why order_exception case-9
+mz-workflows why order_exception case-9
 ```
 
 ```

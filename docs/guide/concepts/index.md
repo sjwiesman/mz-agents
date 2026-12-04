@@ -1,6 +1,6 @@
 # Concepts
 
-A materialized agent declares which actions should be in effect given the current data, and the engine keeps them in line as the data changes. These pages explain what that means and how mz-agents runs a workflow, so you can predict what your workflow will do when data changes, when a person answers, when a payment provider times out, or when the runtime restarts. They are for anyone who writes workflows or runs them. You need to know Python and `async`. You do not need to know Materialize.
+A materialized agent declares which actions should be in effect given the current data, and the engine keeps them in line as the data changes. These pages explain what that means and how mz-workflows runs a workflow, so you can predict what your workflow will do when data changes, when a person answers, when a payment provider times out, or when the runtime restarts. They are for anyone who writes workflows or runs them. You need to know Python and `async`. You do not need to know Materialize.
 
 Most pages use one example: a support workflow that handles a ticket about an order, may refund the customer, and emails a reply. If you have not seen it yet, the [tutorial](../tutorial.md) builds it step by step.
 

@@ -1,4 +1,4 @@
-"""A support conversation on `mz_agents.agent`, showing what each message costs and what the model may read.
+"""A support conversation on `mz_workflows.agents`, showing what each message costs and what the model may read.
 
 python -m examples.agents.assistant.demo [--keep]
 """

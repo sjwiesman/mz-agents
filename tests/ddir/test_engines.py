@@ -5,7 +5,7 @@ approvals and responses. They cover what the ddir engine program decides: cases 
 code, steps, a child case, approvals with a deadline, observations and their failures, sleeps, effects with
 a settle window, shared effects, cancellation, and admission of one effect per key.
 
-The ddir runs need `$MZ_AGENTS_DDIR_SERVER` (scripts/build_ddir.sh), the Materialize runs a reachable
+The ddir runs need `$MZ_WORKFLOWS_DDIR_SERVER` (scripts/build_ddir.sh), the Materialize runs a reachable
 Materialize; each skips without its engine.
 """
 
@@ -19,9 +19,9 @@ import pytest
 from pydantic import BaseModel
 
 from examples.workflows.refunds import app
-from mz_agents.client import CaseResult
-from mz_agents.ddir.server import server_binary
-from mz_agents.sdk import Ctx, ObservableError, PermanentError, Workflow, action, observable, view
+from mz_workflows import Ctx, ObservableError, PermanentError, Workflow, action, observable, view
+from mz_workflows.client import CaseResult
+from mz_workflows.ddir.server import server_binary
 
 napper = Workflow("napper")
 
@@ -122,13 +122,13 @@ VIEWS = [app.orders, app.payments, app.policy, app.signals, wants]
 def sim(request: pytest.FixtureRequest) -> Iterator[Any]:
     if request.param == "ddir":
         if server_binary() is None:
-            pytest.skip("set $MZ_AGENTS_DDIR_SERVER to a ddir_server binary")
-        from mz_agents.ddir.testing import DdirSimulation
+            pytest.skip("set $MZ_WORKFLOWS_DDIR_SERVER to a ddir_server binary")
+        from mz_workflows.ddir.testing import DdirSimulation
 
         make = DdirSimulation
     else:
         request.getfixturevalue("mz")
-        from mz_agents.testing import Simulation
+        from mz_workflows.testing import Simulation
 
         make = Simulation
     with make(*WORKFLOWS, actions=ACTIONS, observables=TOOLS, views=VIEWS, time_scale=1800) as s:

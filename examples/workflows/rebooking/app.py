@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectError, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, EffectError, Endpoint, Idempotent, Workflow, action, observable, view
 
 
 class Alert(BaseModel):

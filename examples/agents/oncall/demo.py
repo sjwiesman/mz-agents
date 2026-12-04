@@ -1,4 +1,4 @@
-"""On-call triage on `mz_agents.agent`, narrated and checked: three services asked at once, one failing
+"""On-call triage on `mz_workflows.agents`, narrated and checked: three services asked at once, one failing
 for good and one hanging past its timeout; an error rate refreshed with no change, then climbing, then
 recovering, with the page following it; and a flaky tracker, a model that oversteps, and an alert that
 stops firing.

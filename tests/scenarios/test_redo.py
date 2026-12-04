@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, EffectUndoneError, Workflow, action, view
+from mz_workflows import Ctx, EffectUndoneError, Workflow, action, view
 from tests.scenarios.conftest import deciding, effect_states, sent, simulate
 
 WAIT = timedelta(seconds=60)

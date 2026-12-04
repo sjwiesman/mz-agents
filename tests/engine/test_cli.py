@@ -1,4 +1,4 @@
-"""`mz-agents deploy`, `maintain`, `stop`, `decide`, `rollout` and `dev` against a scratch database."""
+"""`mz-workflows deploy`, `maintain`, `stop`, `decide`, `rollout` and `dev` against a scratch database."""
 
 from __future__ import annotations
 
@@ -17,11 +17,11 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from mz_agents.cli import main
-from mz_agents.client import CaseResult, Client
-from mz_agents.runtime.sqltext import trusted
-from mz_agents.sdk import Ctx, Endpoint, Workflow
-from mz_agents.testing import _url_for
+from mz_workflows import Ctx, Endpoint, Workflow
+from mz_workflows.cli import main
+from mz_workflows.client import CaseResult, Client
+from mz_workflows.runtime.sqltext import trusted
+from mz_workflows.testing import _url_for
 from tests.conftest import MZ_URL
 
 pytestmark = pytest.mark.usefixtures("mz")
@@ -159,13 +159,13 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
 
 
 def test_dev_starts() -> None:
-    """`mz-agents dev` deploys, serves the endpoint, runs the runtime and prints the endpoint URL."""
+    """`mz-workflows dev` deploys, serves the endpoint, runs the runtime and prints the endpoint URL."""
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(trusted(f"CREATE DATABASE {db}"))
     url = _url_for(MZ_URL, db)
     proc = subprocess.Popen(
-        [sys.executable, "-m", "mz_agents.cli", "dev", "tests.engine.dev_app:ENDPOINT", "--url", url],
+        [sys.executable, "-m", "mz_workflows.cli", "dev", "tests.engine.dev_app:ENDPOINT", "--url", url],
         cwd=Path(__file__).parents[2],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

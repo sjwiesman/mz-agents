@@ -55,7 +55,7 @@ syn match   ddpFloat      '\<\d\+\.\d\+\([eE][+-]\=\d\+\)\=\>'
 syn match   ddpFloat      '\<\d\+[eE][+-]\=\d\+\>'
 syn region  ddpString     start='"' skip='\\.' end='"' contains=ddpEscape
 syn match   ddpEscape     contained '\\.'
-" @NAME@ markers that mz_agents.ddir.engine replaces with integers before install.
+" @NAME@ markers that mz_workflows.ddir.engine replaces with integers before install.
 syn match   ddpPlaceholder '@\u[A-Z0-9_]*@'
 
 " Operators and punctuation. `--` comments are defined after `-` so they win.

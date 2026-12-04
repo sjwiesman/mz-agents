@@ -1,4 +1,4 @@
-"""The interleavings of `comparisons/REACTIVITY.md`, run for mz-agents: S2 and S3.
+"""The interleavings of `comparisons/REACTIVITY.md`, run for mz-workflows: S2 and S3.
 
 Each test places one change to another team's row at one point of a case's
 life and asserts what reached the payment provider, the mailer and the
@@ -16,8 +16,8 @@ from datetime import timedelta
 import pytest
 
 from comparisons.common.services import Ticket
-from comparisons.mz_agents import s1_refund as s1, s2_chargeback as s2, s3_delivery_wait as s3
-from mz_agents.testing import Simulation
+from comparisons.mz_workflows import s1_refund as s1, s2_chargeback as s2, s3_delivery_wait as s3
+from mz_workflows.testing import Simulation
 from tests.examples.test_comparisons import asked, deciding, mails, order, refunds, remedy, reversals
 
 pytestmark = pytest.mark.usefixtures("mz")

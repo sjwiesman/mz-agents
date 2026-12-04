@@ -1,5 +1,5 @@
 {
-  "description": "Test vectors for the mz-agents runtime <-> SDK protocol, version 1. See docs/protocol.md (§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
+  "description": "Test vectors for the mz-workflows runtime <-> SDK protocol, version 1. See docs/protocol.md (§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
   "protocol": 1,
   "canonical_json": [
     {

@@ -94,7 +94,7 @@ An effect is `unknown` when the engine cannot tell whether it happened and canno
 - An action body that raised an exception it did not classify. See [Classify failures](actions.md#classify-failures).
 - A refusal that followed an uncertain request, which says nothing about the earlier request.
 
-Only a person can settle such an effect, by checking the target. So by default awaiting an `unknown` effect waits for an **operator's decision** and applies it. The run is pending meanwhile, like any wait, and `mz-agents why` names the decision the case waits for. The operator writes one of three choices, once:
+Only a person can settle such an effect, by checking the target. So by default awaiting an `unknown` effect waits for an **operator's decision** and applies it. The run is pending meanwhile, like any wait, and `mz-workflows why` names the decision the case waits for. The operator writes one of three choices, once:
 
 | Decision | Meaning | Awaiting the effect |
 |---|---|---|
@@ -125,7 +125,7 @@ with Client(url) as client:
                   note="found at the provider")
 ```
 
-`Client.decide(effect_id, choice, *, by, result=None, note=None)` takes `"done"`, `"reissue"` or `"abandon"`. `result` is allowed only with `"done"`. A decision is written once, only while the effect is `unknown`, and is never changed. The CLI form is `mz-agents decide`. See [Client](../reference/client.md#clientdecide) and [Operations](../operations/index.md).
+`Client.decide(effect_id, choice, *, by, result=None, note=None)` takes `"done"`, `"reissue"` or `"abandon"`. `result` is allowed only with `"done"`. A decision is written once, only while the effect is `unknown`, and is never changed. The CLI form is `mz-workflows decide`. See [Client](../reference/client.md#clientdecide) and [Operations](../operations/index.md).
 
 ### Raise instead of waiting
 

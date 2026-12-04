@@ -10,7 +10,7 @@ prompts, so no example needs credentials. The demos double as tests (`tests/exam
 Start Materialize, then run a demo from the repository root:
 
 ```
-docker run -d --name mz-agents-dev -p 16875:6875 materialize/materialized:v26.47.0
+docker run -d --name mz-workflows-dev -p 16875:6875 materialize/materialized:v26.47.0
 uv run python -m examples.workflows.refunds.demo
 uv run python -m examples.workflows.dunning.demo --keep   # keep the database to inspect it
 ```
@@ -31,16 +31,16 @@ processes talking HTTP), create its tables, serve it, and run the runtime:
 ```
 export MZ_URL=postgresql://materialize@localhost:16875/materialize
 uv run python -m examples.setup workflows/refunds
-uv run mz-agents serve examples.workflows.refunds.app:ENDPOINT --port 8765 &
-uv run mz-agents run --endpoint http://127.0.0.1:8765 --deploy
+uv run mz-workflows serve examples.workflows.refunds.app:ENDPOINT --port 8765 &
+uv run mz-workflows run --endpoint http://127.0.0.1:8765 --deploy
 ```
 
-For development, `mz-agents dev` does the same in one process: it deploys the
+For development, `mz-workflows dev` does the same in one process: it deploys the
 engine, serves the endpoint on a free port, runs the runtime against it, and
 prints the endpoint URL. The endpoint and the runtime still talk over HTTP.
 
 ```
-uv run mz-agents dev examples.workflows.refunds.app:ENDPOINT
+uv run mz-workflows dev examples.workflows.refunds.app:ENDPOINT
 ```
 
 Then add a ticket from any SQL client and watch it resolve:
@@ -53,10 +53,10 @@ SELECT * FROM agents.case_results;
 ```
 
 The examples in `agents/` take a real model from the environment:
-`MZ_AGENTS_MODEL=openai:<model>` or `anthropic:<model>`, with the provider's API
+`MZ_WORKFLOWS_MODEL=openai:<model>` or `anthropic:<model>`, with the provider's API
 key. Their demos assert what the stand-ins do, so use
 `uv run python -m examples.real_models [story ...]`, which plays the same stories
-and checks what must hold whatever the model decides. `MZ_AGENTS_MODEL=stand-in`
+and checks what must hold whatever the model decides. `MZ_WORKFLOWS_MODEL=stand-in`
 plays them with the scripted models.
 
 For the other examples, to ask a real model, replace a model observable's body with a call to it, for example
@@ -279,12 +279,12 @@ closes when the check passes. No model is involved.
 
 A late order gets a helpdesk ticket and a message to the customer. The model
 works the order with tools served by the helpdesk's MCP server, written with
-the official MCP Python SDK (`server.py`). Needs `mz-agents[mcp]`.
+the official MCP Python SDK (`server.py`). Needs `mz-workflows[mcp]`.
 
 #### What it shows
 
 - MCP read-only tools declared as `@observable`s from the server's tool listing with
-  `McpServer.observables` (`mz_agents.integrations.mcp`), versioned by a digest
+  `McpServer.observables` (`mz_workflows.agents.mcp`), versioned by a digest
   of their schemas.
 - A body that classifies what the model asks for: MCP reads go through
   `ctx.observe`, and effects are intents the body turns into actions, supplying
@@ -299,7 +299,7 @@ the official MCP Python SDK (`server.py`). Needs `mz-agents[mcp]`.
 
 An accounts payable clerk built with the OpenAI Agents SDK (`Agent`,
 `Runner`, `@function_tool`, a handoff and `needs_approval`) runs in the body
-through `mz_agents.integrations.openai_agents`. It pays, holds or escalates
+through `mz_workflows.agents.openai_agents`. It pays, holds or escalates
 each open invoice. Install the extra with `uv sync --extra openai-agents`.
 
 #### What it shows
@@ -340,11 +340,11 @@ model is involved.
 
 ## Agents
 
-In `examples/agents/`. A model is offered views, observables and actions through `mz_agents.agent`, and decides which to use.
+In `examples/agents/`. A model is offered views, observables and actions through `mz_workflows.agents`, and decides which to use.
 
 ### invoices
 
-The accounts payable clerk of `langchain_invoices`, on `mz_agents.agent`: no
+The accounts payable clerk of `langchain_invoices`, on `mz_workflows.agents`: no
 framework, and no hand-written tools. The body offers the model two reads, a
 maintained hold and a committed email.
 
@@ -367,7 +367,7 @@ maintained hold and a committed email.
 
 The late-order support agent of `mcp_helpdesk`, with its tool menu and its
 dispatch replaced by a `Toolbox`. The body keeps its own model loop. Needs
-`mz-agents[mcp]`.
+`mz-workflows[mcp]`.
 
 #### What it shows
 
@@ -401,7 +401,7 @@ plan, and the body reserves stock and books the shipment from the plan.
 
 ### assistant
 
-The chat assistant, on `mz_agents.agent`: one `run_agent` call per message,
+The chat assistant, on `mz_workflows.agents`: one `run_agent` call per message,
 with the conversation carried from turn to turn.
 
 #### What it shows
@@ -491,14 +491,14 @@ Support tickets drawing store credit from one daily pool.
 
 ## Testing without the engine
 
-`run_step` and `check_stable` (from `mz_agents.testing`) run workflow code in
+`run_step` and `check_stable` (from `mz_workflows.testing`) run workflow code in
 memory, exactly as the endpoint runs it, with no Materialize. Rows come from a
 mapping of views to rows, and observables (a model's among them), approvals and
 awaited effects from `answers`, by their name or object. Steps, iterations and children run in memory too.
 
 ```python
 from examples.workflows.refunds.app import Evidence, Intent, Payment, Policy, Remedy, choose, decide, payments, policy
-from mz_agents.testing import run_step
+from mz_workflows.testing import run_step
 
 ev = Evidence(
     order_id="o-1", customer_id="cust-1", total_cents=60000, intent=Intent(kind="damaged", claims=[]), tracking=None
@@ -528,7 +528,7 @@ that changed. A decision that reads a field its own effect changes belongs in a
 step, which is fixed once it returns.
 
 ```python
-from mz_agents.testing import check_stable
+from mz_workflows.testing import check_stable
 
 
 def refunded(world, r):
@@ -551,14 +551,14 @@ sailing and withdraws the rebooking it already made.
 
 ## Asking why a case waits
 
-`mz-agents why <workflow> <case>` (or `print(client.case(wf, case).describe())`)
+`mz-workflows why <workflow> <case>` (or `print(client.case(wf, case).describe())`)
 says where a case stands and what it waits for, including the steps,
 iterations and children under it, so you need not know their case IDs. With
-the refunds endpoint running under `mz-agents dev`, a $500 refund waits for a
+the refunds endpoint running under `mz-workflows dev`, a $500 refund waits for a
 person inside the `choose` step:
 
 ```
-$ uv run mz-agents why --url $MZ_URL order_exception case-7
+$ uv run mz-workflows why --url $MZ_URL order_exception case-7
 order_exception/case-7: waiting, run 2 on refunds-1 (read result:case:order_exception.triage/case-7%2Ftriage%2F3b598f0f083534c1)
   waits on step choose (order_exception.choose/case-7/choose/e2a09a7d8c9444b7)
   asks a person: refund
@@ -573,13 +573,13 @@ as a `CaseDescription`.
 
 ## Exporting an audit trail
 
-`mz-agents export --since <time>` writes the runs, intents, outbox rows and
+`mz-workflows export --since <time>` writes the runs, intents, outbox rows and
 seals stamped at or after `<time>` as JSON lines, from the engine's tables and
 from the archive tables that maintenance moves finished cases to. `<time>` is
 epoch milliseconds or an ISO 8601 time, UTC when it names no zone:
 
 ```
-$ uv run mz-agents export --url $MZ_URL --since 2026-11-01 --out audit.jsonl
+$ uv run mz-workflows export --url $MZ_URL --since 2026-11-01 --out audit.jsonl
 exported 5120 rows
 $ head -1 audit.jsonl
 {"table":"runs","archived_at":1762981200000,"row":{"run_id":"5f29...","workflow":"order_exception",...}}

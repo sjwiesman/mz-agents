@@ -1,4 +1,4 @@
-"""A trip-planning agent whose bookings are a saga the engine compensates, with `mz_agents.agent`.
+"""A trip-planning agent whose bookings are a saga the engine compensates, with `mz_workflows.agents`.
 
     cases: travel.open_trips (a trip the traveller is still planning)
     body:  run_agent  ->  flights, hotels (reads of this trip's options)
@@ -61,9 +61,9 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Approval, Maintain, Read, run_agent
-from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows.agents import Approval, Maintain, Read, run_agent
+from mz_workflows.agents.testing import Turn
 
 MAX_TURNS = 6
 SYSTEM = (

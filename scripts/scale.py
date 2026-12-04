@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, action, observable, view
+from mz_workflows import Ctx, Workflow, action, observable, view
 
 
 class Order(BaseModel):
@@ -104,7 +104,7 @@ def self_mb() -> float:
 
 class Ddir:
     def __init__(self, concurrency: int | None, invoke_batch: int, fsync: bool) -> None:
-        from mz_agents.ddir.testing import DdirSimulation
+        from mz_workflows.ddir.testing import DdirSimulation
 
         self.sim = DdirSimulation(
             parked,
@@ -157,12 +157,12 @@ class Ddir:
         self.sim.close()
 
 
-CONTAINER = "mz-agents-dev"  # The local Materialize's container; $MZ_CONTAINER overrides it.
+CONTAINER = "mz-workflows-dev"  # The local Materialize's container; $MZ_CONTAINER overrides it.
 
 
 class Materialize:
     def __init__(self) -> None:
-        from mz_agents.testing import Simulation
+        from mz_workflows.testing import Simulation
 
         self.sim = Simulation(parked, noop, probe, actions=[notify], observables=[price], views=[orders], time_scale=1)
 
@@ -201,7 +201,7 @@ class Materialize:
                     "--no-stream",
                     "--format",
                     "{{.MemUsage}}",
-                    os.environ.get("MZ_CONTAINER", "mz-agents-dev"),
+                    os.environ.get("MZ_CONTAINER", "mz-workflows-dev"),
                 ],
                 capture_output=True,
                 text=True,

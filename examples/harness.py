@@ -22,14 +22,14 @@ from typing import Any, LiteralString
 import httpx
 import psycopg
 
-from mz_agents.client import Client
-from mz_agents.runtime.deploy import deploy
-from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.runtime.runtime import Runtime, RuntimeConfig
-from mz_agents.runtime.schema import EngineSchema
-from mz_agents.runtime.sqltext import ident, statements
-from mz_agents.sdk import Endpoint
-from mz_agents.sdk.timescale import scaled
+from mz_workflows import Endpoint
+from mz_workflows.client import Client
+from mz_workflows.runtime.deploy import deploy
+from mz_workflows.runtime.endpoints import EndpointClient
+from mz_workflows.runtime.runtime import Runtime, RuntimeConfig
+from mz_workflows.runtime.schema import EngineSchema
+from mz_workflows.runtime.sqltext import ident, statements
+from mz_workflows.sdk.timescale import scaled
 
 MZ_URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materialize")
 

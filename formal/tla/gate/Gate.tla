@@ -1,9 +1,9 @@
 ------------------------------- MODULE Gate -------------------------------
 (***************************************************************************)
-(* The effects gate of mz-agents: paper 3.7, rule K5, and effects.py.      *)
+(* The effects gate of mz-workflows: paper 3.7, rule K5, and effects.py.      *)
 (*                                                                         *)
 (* Code modeled, as path:line of the working tree this model was checked   *)
-(* against (`rt/` is src/mz_agents/runtime/, `views/` is rt/sql/views/):   *)
+(* against (`rt/` is src/mz_workflows/runtime/, `views/` is rt/sql/views/):   *)
 (*   rt/effects.py   handle 143-161, _admit 163-189, _recheck 191-203,     *)
 (*                   execute 205-261, recover 263-272, sweep 274-280,      *)
 (*                   _adopt 282-298, _recover_one 300-315                  *)

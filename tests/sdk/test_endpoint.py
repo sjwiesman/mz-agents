@@ -16,17 +16,7 @@ import pytest
 from pydantic import BaseModel
 from starlette.testclient import TestClient
 
-from mz_agents.protocol import (
-    ACT_RESPONSE,
-    MAX_BATCH,
-    OBSERVE_RESPONSE,
-    ActFailure,
-    InvokeResponse,
-    ObserveFailure,
-    wire,
-)
-from mz_agents.protocol.keys import row_key
-from mz_agents.sdk import (
+from mz_workflows import (
     Endpoint,
     Idempotent,
     NotIdempotent,
@@ -39,7 +29,17 @@ from mz_agents.sdk import (
     observable,
     view,
 )
-from mz_agents.sdk.timescale import scaled
+from mz_workflows.protocol import (
+    ACT_RESPONSE,
+    MAX_BATCH,
+    OBSERVE_RESPONSE,
+    ActFailure,
+    InvokeResponse,
+    ObserveFailure,
+    wire,
+)
+from mz_workflows.protocol.keys import row_key
+from mz_workflows.sdk.timescale import scaled
 from tests.protocol.fixtures import OUT
 from tests.sdk import blender_app
 

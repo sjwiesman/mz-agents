@@ -4,8 +4,8 @@ This page lists what a deployment needs and how to prepare it: Materialize, the 
 
 ## What you need
 
-- **Materialize** v26.47.0 or later, self-managed, cloud or the emulator. `mz-agents dev` and the examples use `materialize/materialized:v26.47.0`.
-- **Python 3.13** and the `mz-agents` package on the hosts that run the runtime, the endpoints and the CLI.
+- **Materialize** v26.47.0 or later, self-managed, cloud or the emulator. `mz-workflows dev` and the examples use `materialize/materialized:v26.47.0`.
+- **Python 3.13** and the `mz-workflows` package on the hosts that run the runtime, the endpoints and the CLI.
 - **Network access** from the runtime to Materialize (the SQL port, 6875 by default), from the runtime to every endpoint, and from endpoints to the external systems their actions and observables call.
 - **Replication access** to each source system your workflows read, granted by the team that owns it.
 - **Model credentials** on the endpoints if your workflows call models from observables, for example `ANTHROPIC_API_KEY` for the Anthropic Python SDK.
@@ -46,7 +46,7 @@ Each name is a relation in Materialize: a table, a view, or a source table that 
 
 In production, these relations usually come from your operational databases by CDC: a PostgreSQL, MySQL or SQL Server source in Materialize, or a Kafka topic with change events. Materialize keeps them current as the source changes, and a change to a row a run read makes that case run again. No poller, trigger or consumer is needed. Follow Materialize's documentation for creating the source, then:
 
-1. **Create every relation the manifests name before you deploy the engine.** The engine's generated views read them, so a deploy fails if one is missing. Run `mz-agents sql --part views MANIFEST` to see which relations it reads.
+1. **Create every relation the manifests name before you deploy the engine.** The engine's generated views read them, so a deploy fails if one is missing. Run `mz-workflows sql --part views MANIFEST` to see which relations it reads.
 2. **Shape them with views if you need to.** A relation can be a view over source tables, for example `support.open_tickets` as the tickets whose status is open. The view's key column must be unique.
 3. **Keep the key stable.** A row whose key changes is a different row. When a row of a case relation disappears, a case that ended with `ctx.end` keeps its result and what it committed. A live case ends: its unsent effects are withdrawn and the effects it maintains and did not commit become [orphans](../concepts/undo.md), which are undone. Committed effects stay. Choose a relation whose rows leave exactly when the reason for the work goes away. See [choosing maintain or commit](../programming/maintain-or-commit.md).
 
@@ -81,19 +81,19 @@ The engine's views are maintained all the time, whether or not cases are active,
 | Variable | Used by | Meaning |
 |---|---|---|
 | `MZ_URL` | every CLI command that connects | Materialize connection URL, the default for `--url`. |
-| `MZ_AGENTS_SECRET` | `serve`, `run`, `dev`, `rollout`, manifest fetches | Shared bearer secret between the runtime and endpoints. Set the same value on both. |
+| `MZ_WORKFLOWS_SECRET` | `serve`, `run`, `dev`, `rollout`, manifest fetches | Shared bearer secret between the runtime and endpoints. Set the same value on both. |
 | `ANTHROPIC_API_KEY` | `serve`, `dev`, for observables that call Claude | Credentials the Anthropic Python SDK reads. Your observable bodies decide which variables they need. |
 
 ### Runtime settings
 
-`mz-agents run` exposes the common settings as flags (see [the CLI](cli.md#mz-agents-run)). For the rest, start the runtime from Python with a `RuntimeConfig`:
+`mz-workflows run` exposes the common settings as flags (see [the CLI](cli.md#mz-workflows-run)). For the rest, start the runtime from Python with a `RuntimeConfig`:
 
 ```python
 import asyncio
 from datetime import timedelta
 
-from mz_agents.runtime.endpoints import EndpointClient
-from mz_agents.runtime.runtime import Runtime, RuntimeConfig
+from mz_workflows.runtime.endpoints import EndpointClient
+from mz_workflows.runtime.runtime import Runtime, RuntimeConfig
 
 config = RuntimeConfig(
     url="postgresql://agents_runtime@mz.example.com:6875/materialize",
@@ -148,7 +148,7 @@ ENDPOINT = Endpoint(
 )
 ```
 
-`code_version` names this build. Change it whenever the workflow code changes in a way that should re-run cases. Serve it with `mz-agents serve module:ENDPOINT`. Requests time out on the runtime side after 60 s. That timeout matters for actions with an idempotency window: the engine stops re-sending an uncertain effect one request timeout before the window ends.
+`code_version` names this build. Change it whenever the workflow code changes in a way that should re-run cases. Serve it with `mz-workflows serve module:ENDPOINT`. Requests time out on the runtime side after 60 s. That timeout matters for actions with an idempotency window: the engine stops re-sending an uncertain effect one request timeout before the window ends.
 
 ## One runtime at a time
 
@@ -171,7 +171,7 @@ A restart runs the loops, and nothing else. There is no failover, no standby and
 1. Materialize v26.47.0 or later, with an engine cluster and a source cluster.
 2. A role for the engine whose default cluster is the engine cluster.
 3. Every relation the manifests read exists and is current.
-4. `MZ_URL` and `MZ_AGENTS_SECRET` set on the runtime and endpoint hosts.
+4. `MZ_URL` and `MZ_WORKFLOWS_SECRET` set on the runtime and endpoint hosts.
 5. Endpoints serving, with `/healthz` behind your health checks.
 6. One runtime, supervised so that at most one runs.
 7. Alerts from [observability](observability.md#what-to-alert-on).

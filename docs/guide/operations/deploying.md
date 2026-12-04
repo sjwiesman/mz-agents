@@ -11,20 +11,20 @@ This page covers installing the engine's SQL into Materialize, running endpoints
 
 ```
 export MZ_URL=postgresql://agents_runtime@mz.example.com:6875/materialize
-export MZ_AGENTS_SECRET=...
+export MZ_WORKFLOWS_SECRET=...
 
-mz-agents serve examples.workflows.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
-mz-agents deploy http://refunds-1:8765
-mz-agents run --endpoint http://refunds-1:8765
+mz-workflows serve examples.workflows.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
+mz-workflows deploy http://refunds-1:8765
+mz-workflows run --endpoint http://refunds-1:8765
 ```
 
-`mz-agents run --deploy` combines steps 3 and 4: it deploys from the manifests of the endpoints it was given, then starts the loops.
+`mz-workflows run --deploy` combines steps 3 and 4: it deploys from the manifests of the endpoints it was given, then starts the loops.
 
 ## Installing the engine
 
 The engine is SQL generated from the *manifests* of your endpoints. A manifest is the JSON description of an endpoint's declarations: its workflows, the relations they read, its actions with their settle windows, budgets and undos, its observables, and the derived check and undo workflows. Fetch one from `GET /manifest`, or save it to a file.
 
-`mz-agents deploy MANIFEST...` installs or updates the engine in the engine schema:
+`mz-workflows deploy MANIFEST...` installs or updates the engine in the engine schema:
 
 - It creates the schema and every engine table that is missing. It never drops a table, so state survives every deploy.
 - It drops every view in the engine schema and creates them again from the manifests.
@@ -32,15 +32,15 @@ The engine is SQL generated from the *manifests* of your endpoints. A manifest i
 Pass every manifest the runtime will serve, all code versions included. The generated views cover the union of what they declare, and a workflow, action or relation that is missing from the manifests is missing from the views.
 
 ```
-mz-agents deploy http://refunds-1:8765 http://refunds-2:8765
+mz-workflows deploy http://refunds-1:8765 http://refunds-2:8765
 ```
 
 To review the SQL first, or to apply it with your own migration observable, print it:
 
 ```
-mz-agents sql --part tables http://refunds-1:8765 > tables.sql
-mz-agents sql --part views http://refunds-1:8765 > views.sql
-mz-agents sql --part maintenance http://refunds-1:8765 > maintenance.sql
+mz-workflows sql --part tables http://refunds-1:8765 > tables.sql
+mz-workflows sql --part views http://refunds-1:8765 > views.sql
+mz-workflows sql --part maintenance http://refunds-1:8765 > maintenance.sql
 ```
 
 ### Deploy with the runtime stopped
@@ -52,10 +52,10 @@ Deploy only when the manifests change in a way the views care about: a new workf
 ## Running endpoints
 
 ```
-mz-agents serve examples.workflows.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
+mz-workflows serve examples.workflows.refunds.app:ENDPOINT --host 0.0.0.0 --port 8765
 ```
 
-`module:ENDPOINT` names a module importable from the working directory and the `Endpoint` object in it. The endpoint reads `MZ_AGENTS_SECRET` from the environment and then requires it as a bearer token.
+`module:ENDPOINT` names a module importable from the working directory and the `Endpoint` object in it. The endpoint reads `MZ_WORKFLOWS_SECRET` from the environment and then requires it as a bearer token.
 
 An endpoint is stateless. Run several replicas of one code version behind a load balancer if you need to, and point the runtime at the load balancer's URL. Use `GET /healthz` for health checks.
 
@@ -64,7 +64,7 @@ Keep the endpoint for a code version running as long as any case is assigned to 
 ## Running the runtime
 
 ```
-mz-agents run --endpoint http://refunds-1:8765 --endpoint http://fraud-1:8770
+mz-workflows run --endpoint http://refunds-1:8765 --endpoint http://fraud-1:8770
 ```
 
 On start the runtime:
@@ -102,17 +102,17 @@ The first point can reverse confirmed work, so a rollout is previewed first.
 ### Procedure
 
 1. **Serve the new version beside the old one.** Start an endpoint with the new `code_version`. Both endpoints serve the workflow.
-2. **Deploy if the manifests changed.** Stop the runtime, run `mz-agents deploy` with the manifests of both versions, then go on.
+2. **Deploy if the manifests changed.** Stop the runtime, run `mz-workflows deploy` with the manifests of both versions, then go on.
 3. **Restart the runtime with both endpoints.**
 
    ```
-   mz-agents run --endpoint http://refunds-2:8765 --endpoint http://refunds-3:8765
+   mz-workflows run --endpoint http://refunds-2:8765 --endpoint http://refunds-3:8765
    ```
 
 4. **Plan.** The plan invokes the new endpoint for every case the rollout would move, with the reads its latest run recorded, and writes nothing.
 
    ```
-   mz-agents rollout plan order_exception --to refunds-3 --endpoint http://refunds-3:8765
+   mz-workflows rollout plan order_exception --to refunds-3 --endpoint http://refunds-3:8765
    ```
 
    It reports, per case, what the new code withdraws, newly declares, asks again, and would undo. Read the count `confirmed effects undone` first. Each is a maintained effect in the world that the rollout would reverse.
@@ -122,7 +122,7 @@ The first point can reverse confirmed work, so a rollout is previewed first.
 5. **Apply, optionally to a canary first.**
 
    ```
-   mz-agents rollout apply order_exception --to refunds-3 --endpoint http://refunds-3:8765 --canary 10
+   mz-workflows rollout apply order_exception --to refunds-3 --endpoint http://refunds-3:8765 --canary 10
    ```
 
    `--canary 10` moves 10 percent of cases, picked by case ID. Watch them with the [operator views](observability.md), then apply without `--canary` to move the rest. `apply` plans first and refuses, writing nothing, when the plan would undo a confirmed effect. `--force` applies anyway, without a plan.
@@ -134,7 +134,7 @@ With `--drain`, cases that have already run keep their version, and only new cas
 From Python, `Client.rollout(workflow, to, plan=True, endpoint=...)` returns the same `RolloutPlan`, and `plan=False` applies it, raising `RolloutRefused` when it would undo confirmed work.
 
 ```python
-from mz_agents.client import Client
+from mz_workflows.client import Client
 
 with Client(MZ_URL) as client:
     plan = client.rollout("order_exception", "refunds-3", plan=True, endpoint="http://refunds-3:8765")

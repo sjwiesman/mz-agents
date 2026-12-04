@@ -1,4 +1,4 @@
-"""A support chat on `mz_agents.agent`: one `run_agent` call per user message, one case per conversation.
+"""A support chat on `mz_workflows.agents`: one `run_agent` call per user message, one case per conversation.
 
     body:  ctx.each over messages  ->  run_agent (get_order, search, escalate)  ->  send the reply (commit)
 
@@ -46,9 +46,9 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from examples.models import model
-from mz_agents.agent import Commit, Read, run_agent
-from mz_agents.agent.testing import Turn
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable, view
+from mz_workflows.agents import Commit, Read, run_agent
+from mz_workflows.agents.testing import Turn
 
 MAX_HOPS = 4  # Model turns per user message, at most.
 SORRY = "Sorry, I could not work that out. A colleague will follow up."

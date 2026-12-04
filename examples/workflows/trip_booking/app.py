@@ -47,7 +47,7 @@ from datetime import datetime, timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Action, Ctx, EffectFailedError, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import Action, Ctx, EffectFailedError, Endpoint, Idempotent, Retry, Workflow, action, view
 
 
 class Trip(BaseModel):

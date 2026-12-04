@@ -13,7 +13,7 @@ from datetime import timedelta
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
+from mz_workflows import Ctx, Endpoint, Idempotent, Retry, Workflow, action, view
 from support.clients import warehouse
 from support.common import DAY, Email, send_mail
 

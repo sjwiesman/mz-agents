@@ -1,5 +1,5 @@
 ------------------------------- MODULE Sealer -------------------------------
-(* Runs, revalidation and seals of mz-agents (paper 3.2, 3.3, 3.5, 3.6;        *)
+(* Runs, revalidation and seals of mz-workflows (paper 3.2, 3.3, 3.5, 3.6;        *)
 (* invoker.py, sealer.py; views seal_state, finished, latest, owning_runs,     *)
 (* live_intents, rollback, sealable, sealing, due).                            *)
 (*                                                                             *)

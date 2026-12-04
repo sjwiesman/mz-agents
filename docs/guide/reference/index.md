@@ -1,20 +1,20 @@
 # API reference
 
-This reference lists every public name of the mz-agents Python SDK, the application `Client` and the testing observables, with exact signatures, parameters, return values and exceptions. It is for developers who know what they want to do and need the precise contract. For worked how-tos, see the [programming guide](../programming/index.md).
+This reference lists every public name of the mz-workflows Python SDK, the application `Client` and the testing observables, with exact signatures, parameters, return values and exceptions. It is for developers who know what they want to do and need the precise contract. For worked how-tos, see the [programming guide](../programming/index.md).
 
 ## Imports
 
-The workflow-authoring API is importable from `mz_agents` or `mz_agents.sdk`. The two export the same names.
+The workflow-authoring API is importable from `mz_workflows` or `mz_workflows.sdk`. The two export the same names.
 
 ```python
-from mz_agents import Ctx, Workflow, action, observable, view
+from mz_workflows import Ctx, Workflow, action, observable, view
 ```
 
-The application client lives in `mz_agents.client`, and the testing observables in `mz_agents.testing`.
+The application client lives in `mz_workflows.client`, and the testing observables in `mz_workflows.testing`.
 
 ```python
-from mz_agents.client import Client
-from mz_agents.testing import Simulation, check_stable, run_step
+from mz_workflows.client import Client
+from mz_workflows.testing import Simulation, check_stable, run_step
 ```
 
 ## Pages
@@ -30,7 +30,7 @@ from mz_agents.testing import Simulation, check_stable, run_step
 
 CLI commands and operator procedures are in [Operations](../operations/index.md).
 
-## Every name exported from `mz_agents` and `mz_agents.sdk`
+## Every name exported from `mz_workflows` and `mz_workflows.sdk`
 
 | Name | Kind | Reference |
 |---|---|---|
@@ -60,7 +60,7 @@ CLI commands and operator procedures are in [Operations](../operations/index.md)
 | `LogLevel` | type alias | [Ctx](ctx.md#ctxlog) |
 | `Endpoint` | class | [Endpoint](endpoint.md#endpoint) |
 | `serve` | function | [Endpoint](endpoint.md#serve) |
-| `MzAgentsError` | exception | [Errors](errors.md#mzagentserror) |
+| `MzWorkflowsError` | exception | [Errors](errors.md#mzagentserror) |
 | `UsageError` | exception | [Errors](errors.md#usageerror) |
 | `ObservableError` | exception | [Errors](errors.md#observableerror) |
 | `ObservableTimeoutError` | exception | [Errors](errors.md#observabletimeouterror) |

@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Endpoint, Idempotent, Workflow, action, observable
+from mz_workflows import Ctx, Endpoint, Idempotent, Workflow, action, observable
 
 MAX_HOPS = 4  # Model decisions per user message, at most.
 

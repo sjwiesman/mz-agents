@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-from mz_agents.sdk import Ctx, Decision, EffectFailedError, Endpoint, Workflow
+from mz_workflows import Ctx, Decision, EffectFailedError, Endpoint, Workflow
 from support.common import (
     Refund, Ticket, decide, orders, outcome_mail, payments, policy, refund, reverse_refund, send_mail, tickets,
 )
@@ -104,7 +104,7 @@ ENDPOINT = Endpoint(
 A reviewers' observable lists and answers requests through `Client`:
 
 ```python
-from mz_agents.client import Client
+from mz_workflows.client import Client
 
 with Client("postgres://materialize@localhost:6875/materialize") as client:
     requests = client.approvals("refunds")      # Open requests: case_id, name, show, material, ...

@@ -1,6 +1,6 @@
 # Guarantees
 
-This page states what mz-agents promises, in plain words, under which assumptions, and what it does not promise. It is for anyone deciding whether the engine fits a workload, and for operators who need to know what can and cannot go wrong. Each guarantee names the property of the execution model that states it precisely, such as (S1), defined in [`formal/MODEL.md`](../../../formal/MODEL.md).
+This page states what mz-workflows promises, in plain words, under which assumptions, and what it does not promise. It is for anyone deciding whether the engine fits a workload, and for operators who need to know what can and cannot go wrong. Each guarantee names the property of the execution model that states it precisely, such as (S1), defined in [`formal/MODEL.md`](../../../formal/MODEL.md).
 
 ## Assumptions
 
@@ -98,7 +98,7 @@ These say exactly what is sent and undone. They promise nothing for an effect th
 - **What `ctx.undo()` leaves.** An `unknown` effect is not undone. If the write should go, an operator reverses it by hand. A committed effect is not undone. An effect that only an earlier run of the saga named, and that another case sends later, belongs to that case.
 - **A write that stays undone.** A case that maintains an undone effect again gets its next issue, and the write happens again, for example a refund paid again after its reversal. Commit the effect, or end the case, where a repeat is wrong.
 - **Decisions about to change.** The settle window reduces, and does not prevent, admissions of decisions an input in flight would change. Compensation handles the rest, for maintained effects.
-- **Availability.** One runtime, no standby, no failover. While it is down nothing runs or is sent. No deadline or decision is lost. This is the main reason not to use mz-agents for a workload with an uptime target.
+- **Availability.** One runtime, no standby, no failover. While it is down nothing runs or is sent. No deadline or decision is lost. This is the main reason not to use mz-workflows for a workload with an uptime target.
 - **Several runtimes.** Every guarantee assumes one.
 - **Voided steps and retained children** are outside the seal guarantees. A voided step runs afresh when a run reaches it again. A retained child's result expires.
 - **Memory across stays.** A row that comes back after its grace starts a new case with no approvals, sealed steps or timers of the last one. Only observable answers are shared across the stays of a row.
@@ -110,4 +110,4 @@ The execution model is defined in [`formal/MODEL.md`](../../../formal/MODEL.md),
 - a TLA+ specification, `formal/spec/Model.tla`, checked with the TLC model checker over small scenarios, with crashes at every step. For each rule, a mutation that switches the rule off makes a named property fail, which shows the rule is needed
 - Lean proofs, in `formal/lean/`, of the rules that do not depend on time, for every state rather than bounded instances.
 
-Know the limits. The checks are bounded to small instances. Some features, such as loops, timers and settle windows, are outside the specification. The specification and the proofs are written by hand from the rules, and nothing ties them mechanically to the SQL or the Python. Treat them as strong evidence for the design, not as a verification of the code. The paper, [mz-agents: Durable, Reactive Workflows as Transactions over Incrementally Maintained Views](../../papers/mz-agents.md), explains the model, the evidence and its limits in full.
+Know the limits. The checks are bounded to small instances. Some features, such as loops, timers and settle windows, are outside the specification. The specification and the proofs are written by hand from the rules, and nothing ties them mechanically to the SQL or the Python. Treat them as strong evidence for the design, not as a verification of the code. The paper, [mz-workflows: Durable, Reactive Workflows as Transactions over Incrementally Maintained Views](../../papers/mz-workflows.md), explains the model, the evidence and its limits in full.

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from examples.workflows.assistant import app as assistant
 from examples.workflows.rebooking import app as rebooking
 from examples.workflows.refunds import app as refunds
-from mz_agents.testing import check_stable
+from mz_workflows.testing import check_stable
 
 
 def test_refunds_stable() -> None:

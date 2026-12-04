@@ -1,5 +1,5 @@
 """The interleavings of `comparisons/REACTIVITY.md` that act inside a settle
-window, run for mz-agents on a Simulation slow enough to do so."""
+window, run for mz-workflows on a Simulation slow enough to do so."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from datetime import timedelta
 
 import pytest
 
-from comparisons.mz_agents import s1_refund as s1, s2_chargeback as s2, s3_delivery_wait as s3
-from mz_agents.sdk import Action
-from mz_agents.testing import Simulation
+from comparisons.mz_workflows import s1_refund as s1, s2_chargeback as s2, s3_delivery_wait as s3
+from mz_workflows import Action
+from mz_workflows.testing import Simulation
 from tests.examples.test_comparisons import mails, refunds, remedy, reversals
 from tests.examples.test_reactivity import chargeback, now, reship_case, start
 

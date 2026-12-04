@@ -16,8 +16,8 @@ from datetime import timedelta
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.sdk import Action, Ctx, EffectError, Idempotent, Workflow, action, observable, view
-from mz_agents.testing import Simulation
+from mz_workflows import Action, Ctx, EffectError, Idempotent, Workflow, action, observable, view
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

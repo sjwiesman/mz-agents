@@ -13,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from mz_agents.ddir.engine import CASE_SCOPE, Engine
-from mz_agents.ddir.server import DdirServer, server_binary
-from mz_agents.ddir.store import Run, Store, Wal
+from mz_workflows.ddir.engine import CASE_SCOPE, Engine
+from mz_workflows.ddir.server import DdirServer, server_binary
+from mz_workflows.ddir.store import Run, Store, Wal
 
-pytestmark = pytest.mark.skipif(server_binary() is None, reason="set $MZ_AGENTS_DDIR_SERVER")
+pytestmark = pytest.mark.skipif(server_binary() is None, reason="set $MZ_WORKFLOWS_DDIR_SERVER")
 
 E1, E_OTHER = "e1".ljust(32, "0"), "e2".ljust(32, "0")
 

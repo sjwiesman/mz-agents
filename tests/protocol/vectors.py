@@ -17,8 +17,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mz_agents.protocol.canonical import canonical, identity_hash
-from mz_agents.protocol.identity import (
+from mz_workflows.protocol.canonical import canonical, identity_hash
+from mz_workflows.protocol.identity import (
     approval_fingerprint,
     call_fingerprint,
     each_chain,
@@ -27,7 +27,7 @@ from mz_agents.protocol.identity import (
     effect_key,
     step_args_hash,
 )
-from mz_agents.protocol.keys import (
+from mz_workflows.protocol.keys import (
     after_key,
     checkpoint_key,
     child_result_key,
@@ -44,7 +44,7 @@ from mz_agents.protocol.keys import (
     undoable_key,
     version_key,
 )
-from mz_agents.protocol.models import ObserveCall
+from mz_workflows.protocol.models import ObserveCall
 
 OUT = Path(__file__).resolve().parents[2] / "docs" / "conformance" / "vectors.json"
 FP = "0123456789abcdef0123456789abcdef"
@@ -241,7 +241,7 @@ def _chains(seed: str, items: list[Any]) -> list[str]:
 
 def build() -> dict[str, Any]:
     return {
-        "description": "Test vectors for the mz-agents runtime <-> SDK protocol, version 1. See docs/protocol.md "
+        "description": "Test vectors for the mz-workflows runtime <-> SDK protocol, version 1. See docs/protocol.md "
         "(§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
         "protocol": 1,
         "canonical_json": [{"value": v, "canonical": canonical(v)} for v in CANONICAL],

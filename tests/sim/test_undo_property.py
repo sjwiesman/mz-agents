@@ -14,8 +14,8 @@ import pytest
 from hypothesis import HealthCheck, Phase, example, given, settings, strategies as st
 from pydantic import BaseModel
 
-from mz_agents.sdk import Ctx, Workflow, action, view
-from mz_agents.testing import Simulation
+from mz_workflows import Ctx, Workflow, action, view
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

@@ -1,6 +1,6 @@
 # Unknown effects
 
-This runbook covers effects in state `unknown`: how they arise, how to find them, how to check the target system, and how to record a decision with `Client.decide` or `mz-agents decide`. It is the procedure an operator follows most often.
+This runbook covers effects in state `unknown`: how they arise, how to find them, how to check the target system, and how to record a decision with `Client.decide` or `mz-workflows decide`. It is the procedure an operator follows most often.
 
 ## What `unknown` means
 
@@ -16,7 +16,7 @@ An `unknown` effect is final for the engine. It is never sent again under its ow
 
 ## What the case does meanwhile
 
-By default, a body that awaits an `unknown` effect waits for an operator's decision. The run is pending, like any other wait, and the case holds everything it owns. `mz-agents why` names the decision it waits for.
+By default, a body that awaits an `unknown` effect waits for an operator's decision. The run is pending, like any other wait, and the case holds everything it owns. `mz-workflows why` names the decision it waits for.
 
 A body that passed `on_unknown="raise"` got `EffectUnknownError` at once and went on. The effect still needs a decision: a later await of the same effect in the default mode waits for it, and an unknown effect never leaves the operator views until someone decides it.
 
@@ -35,7 +35,7 @@ A decision is written once, only while the effect is `unknown`, and is never cha
 From Python:
 
 ```python
-from mz_agents.client import Client
+from mz_workflows.client import Client
 
 with Client(MZ_URL) as client:
     for e in client.unknown_effects():
@@ -75,7 +75,7 @@ Effects are shared by content, so more than one case may wait on one effect. To 
 SELECT workflow, case_id FROM agents.effect_declarers WHERE effect_id = '4b1e0c2a9f3d...';
 ```
 
-Then `mz-agents why <workflow> <case>` shows whether the case waits for the decision.
+Then `mz-workflows why <workflow> <case>` shows whether the case waits for the decision.
 
 ## Step 2: check the target first
 
@@ -127,9 +127,9 @@ The body gets `EffectAbandonedError` and takes its failure path, for example esc
 ### From the command line
 
 ```
-mz-agents decide 4b1e0c2a9f3d... done --by ana --result '{"refund_id": "re_3PQ8x"}' --note "found at provider"
-mz-agents decide 4b1e0c2a9f3d... reissue --by ana --note "nothing at provider"
-mz-agents decide 4b1e0c2a9f3d... abandon --by ana
+mz-workflows decide 4b1e0c2a9f3d... done --by ana --result '{"refund_id": "re_3PQ8x"}' --note "found at provider"
+mz-workflows decide 4b1e0c2a9f3d... reissue --by ana --note "nothing at provider"
+mz-workflows decide 4b1e0c2a9f3d... abandon --by ana
 ```
 
 ### What `decide` checks
@@ -148,14 +148,14 @@ The check and the insert are one strictly serializable transaction, so two opera
 Check that the case moved:
 
 ```
-mz-agents why order_exception case-9
+mz-workflows why order_exception case-9
 ```
 
 The line naming `a decision on unknown effect ...` is gone. After `reissue`, the new effect appears in `effect_state`, and in `held` while it waits out its settle window. The decided effect stays in `stuck_effects` with its decision, so the view is also your record of what was decided.
 
 ## Unknown effects in a saga
 
-A saga's `ctx.undo()` waits for your decision on every `unknown` effect its case owns before it undoes anything. `mz-agents why` names the decision it waits for. Whatever you decide, `ctx.undo()` leaves that effect in place: it undoes confirmed effects only, and an `unknown` effect stays `unknown`.
+A saga's `ctx.undo()` waits for your decision on every `unknown` effect its case owns before it undoes anything. `mz-workflows why` names the decision it waits for. Whatever you decide, `ctx.undo()` leaves that effect in place: it undoes confirmed effects only, and an `unknown` effect stays `unknown`.
 
 | You decide | Then |
 |---|---|

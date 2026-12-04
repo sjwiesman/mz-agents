@@ -1,26 +1,26 @@
 # DDP syntax for Vim and Neovim
 
-Highlighting for ddir programs (`.ddp`), such as `src/mz_agents/ddir/engine.ddp`. It covers the
+Highlighting for ddir programs (`.ddp`), such as `src/mz_workflows/ddir/engine.ddp`. It covers the
 collection language (`let`, `set`, `input`, `output`, scopes, `| map`, `| join`, ...) and the corgi
 lambda bodies (`->`, `.N` projections, postfix words like `eq`, `cap_list`, `x call fsqrt`). It also
-highlights the `@NAME@` placeholders that `mz_agents.ddir.engine` replaces with integers.
+highlights the `@NAME@` placeholders that `mz_workflows.ddir.engine` replaces with integers.
 
 ## Install
 
 Add this directory to the runtime path in `~/.vimrc` or `init.vim`:
 
 ```vim
-set runtimepath+=~/mz-agents/editors/vim
+set runtimepath+=~/mz-workflows/editors/vim
 ```
 
 For Neovim with `init.lua`:
 
 ```lua
-vim.opt.runtimepath:append(vim.fn.expand("~/mz-agents/editors/vim"))
+vim.opt.runtimepath:append(vim.fn.expand("~/mz-workflows/editors/vim"))
 ```
 
 With a plugin manager, point it at the local directory instead, for example
-`Plug '~/mz-agents/editors/vim'` with vim-plug, or `{ dir = "~/mz-agents/editors/vim" }` with lazy.nvim.
+`Plug '~/mz-workflows/editors/vim'` with vim-plug, or `{ dir = "~/mz-workflows/editors/vim" }` with lazy.nvim.
 
 Opening a `.ddp` file then sets `filetype=ddp`. `gc` style commenting plugins use `-- `.
 
@@ -45,7 +45,7 @@ revision `scripts/build_ddir.sh` pins. It gives:
 Build and install the `ddp-lsp` binary into `~/.cargo/bin`:
 
 ```sh
-cargo install --path ~/mz-agents/editors/ddp-lsp
+cargo install --path ~/mz-workflows/editors/ddp-lsp
 ```
 
 With vim-lsp, register it for the `ddp` filetype:

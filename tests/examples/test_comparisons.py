@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from comparisons.common.services import ChatMessage, Invoice, InvoicePage, ModelTurn, PermanentFailure, Remedy, Ticket
-from comparisons.mz_agents import (
+from comparisons.mz_workflows import (
     s1_refund as s1,
     s2_chargeback as s2,
     s3_delivery_wait as s3,
@@ -26,8 +26,8 @@ from comparisons.mz_agents import (
     s7_trip_saga as s7,
     s8_rollout as s8,
 )
-from mz_agents.sdk import Action
-from mz_agents.testing import Simulation
+from mz_workflows import Action
+from mz_workflows.testing import Simulation
 
 pytestmark = pytest.mark.usefixtures("mz")
 

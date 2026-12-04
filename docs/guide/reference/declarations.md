@@ -98,7 +98,7 @@ Declares a relation that workflows read with `ctx.rows` and `rows.until`.
 | `relation` | The relation's name in Materialize, optionally schema-qualified |
 | `key` | The column a row is read by. Every view has one: a table of one row, such as a policy, still needs a key column such as `policy_id` |
 | `row` | A pydantic model with at least one field. Its field names are the columns read. Do not include the key column |
-| `description` | What a row is, for a model offered the view with `mz_agents.agent.Read` |
+| `description` | What a row is, for a model offered the view with `mz_workflows.agents.Read` |
 | `key_type` | The type of the key, which is not in the row model. A model that supplies the key through `Read` is given this type |
 
 Returns a [`View`](#view-class). Raises `UsageError` if `key` is not a column name or `row` is not a pydantic model with at least one field.

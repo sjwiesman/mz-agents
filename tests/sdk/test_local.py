@@ -9,8 +9,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from mz_agents.protocol.keys import input_key, sealed_key
-from mz_agents.sdk import (
+from mz_workflows import (
     Ctx,
     Decision,
     EffectFailedError,
@@ -24,8 +23,9 @@ from mz_agents.sdk import (
     observable,
     view,
 )
-from mz_agents.sdk._scopes import step_scope
-from mz_agents.testing import LocalWorld, PeekWarning, check_stable, run_step
+from mz_workflows.protocol.keys import input_key, sealed_key
+from mz_workflows.sdk._scopes import step_scope
+from mz_workflows.testing import LocalWorld, PeekWarning, check_stable, run_step
 
 NOW = datetime(2026, 11, 10, 12, tzinfo=UTC)
 
@@ -231,7 +231,7 @@ def test_answers_by_observable_and_approval() -> None:
 
 
 def test_endpoint_lints_changes() -> None:
-    from mz_agents.sdk import Changes
+    from mz_workflows import Changes
 
     @action(
         "pay.refund2",

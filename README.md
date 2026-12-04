@@ -1,10 +1,12 @@
-# mz-agents
+# mz-workflows
 
-Materialized agents on Materialize.
+Materialized workflows on Materialize, and materialized agents built on them.
 
-A materialized agent is an ordinary async Python function that reads live, consistent data from Materialize and declares the actions its decision calls for. When the data it read changes, it decides again, and the runtime brings its actions in line with the new decision: it places them, updates them, and undoes the ones whose reason went away. It does so within limits the execution model states, such as a decision that waits holding what earlier decisions placed, and an action whose outcome is unknown waiting for an operator: [what the model does not guarantee](formal/MODEL.md#11-what-the-model-does-not-guarantee) lists them.
+`mz_workflows` is the base library: a workflow is an ordinary async Python function that reads live, consistent data from Materialize and declares the actions its decision calls for. When the data it read changes, it decides again, and the runtime brings its actions in line with the new decision: it places them, updates them, and undoes the ones whose reason went away. It does so within limits the execution model states, such as a decision that waits holding what earlier decisions placed, and an action whose outcome is unknown waiting for an operator: [what the model does not guarantee](formal/MODEL.md#11-what-the-model-does-not-guarantee) lists them.
 
-It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized agent keeps its actions current as its context changes. The decision can call a model, ask a person, or be a few lines of business logic. `mz_agents.agent` offers your views, tools and actions to a model as its tools. A subset of LangChain, LangGraph and the OpenAI Agents SDK runs in a body too: function tools, handoffs and per-call approvals, with no persistent checkpointer, sessions, hosted tools or streaming. Those frameworks have durable execution and approvals of their own; what mz-agents adds is running the decision again when its data changes and bringing its actions in line. An MCP server's tools become observables, and its side-effecting tools are called from actions you write.
+It is the idea behind materialized views, applied to actions. A materialized view keeps a query's results current as its inputs change. A materialized workflow keeps its actions current as its context changes. The decision can call a model, ask a person, or be a few lines of business logic.
+
+`mz_workflows.agents` is the agent library on top: a materialized agent is a workflow whose decision a model makes. It is built only on the workflow primitives, so anything it does can be written by hand in a body. It offers your views, tools and actions to a model as its tools. A subset of LangChain, LangGraph and the OpenAI Agents SDK runs in a body too: function tools, handoffs and per-call approvals, with no persistent checkpointer, sessions, hosted tools or streaming. Those frameworks have durable execution and approvals of their own; what mz-workflows adds is running the decision again when its data changes and bringing its actions in line. An MCP server's tools become observables, and its side-effecting tools are called from actions you write.
 
 ## Examples
 
@@ -30,7 +32,7 @@ The best way in is [`examples/`](examples/README.md). Each example is an agent a
 You need Docker, [uv](https://docs.astral.sh/uv/) and Python 3.13. From a clone of this repository:
 
 ```
-docker run -d --name mz-agents-dev -p 16875:6875 materialize/materialized:v26.47.0
+docker run -d --name mz-workflows-dev -p 16875:6875 materialize/materialized:v26.47.0
 uv sync
 uv run python -m examples.workflows.refunds.demo
 ```
@@ -40,4 +42,4 @@ The examples' models are deterministic stand-ins, so no credentials are needed. 
 ## Learn more
 
 - [The user guide](docs/guide/index.md): what a materialized agent is, when to use one, and how to write one.
-- [`comparisons/`](comparisons/README.md): the same scenarios in Temporal, Restate, DBOS and mz-agents.
+- [`comparisons/`](comparisons/README.md): the same scenarios in Temporal, Restate, DBOS and mz-workflows.
