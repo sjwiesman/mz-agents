@@ -1,0 +1,513 @@
+# Workers connect to the runtime over a gRPC stream
+
+## 1. Summary
+
+The runtime talks to an endpoint over HTTP/1.1 and JSON: one request per batch of
+invocations, observations, or one action. Measured on one machine, a lone invocation
+costs about 1,000 µs over HTTP, of which the workflow body and JSON are about 190 µs.
+The rest is the Python HTTP stack on both sides.
+
+The plan replaces that with protocol version 2:
+
+- **Workers connect to the runtime.** Each worker process opens one long-lived gRPC
+  bidirectional stream to the runtime, announces its manifest and capacity, and receives
+  work over it. The runtime listens. Workers listen on nothing.
+- **Independent, multiplexed messages.** One stream carries every invocation, observation
+  and action for that worker. Values stay as JSON bytes inside a protobuf envelope, so
+  recorded reads stay byte-identical and canonical hashing is unchanged.
+- **Deploy stores manifests in Materialize.** Which code versions exist is a durable fact
+  of the engine. Which workers serve them is a property of current connections.
+- **No more `needs` rounds.** A body that misses a key asks for it on the stream and goes
+  on, instead of ending the round and running again from the top with a bigger snapshot.
+
+The transport alone halves per-round latency at low load. Fetching in the middle of a
+round removes whole round trips. Workers connecting out is what lets one endpoint run on
+many processes without the runtime having to discover them (section 4.1).
+
+This is a research project, so v2 replaces v1 outright. HTTP, the batch envelopes, `needs`,
+the round loop and endpoint URLs are removed rather than kept beside the stream.
+
+## 2. Where the time goes today
+
+### 2.1 Measurements
+
+The benchmark scripts live outside the repo for now (phase 0 brings them in). Setup:
+macOS, localhost, Python 3.13. The endpoint runs in its own process. The request is
+`tests/protocol/blender/03-run1-r3-pending.json` (618 bytes, answered with about 700
+bytes) on `tests/sdk/blender_app.py`. Times are per invocation.
+
+| Path | 1 in flight | 4 in flight | batch 16, 1 in flight | batch 16, 4 in flight |
+|---|---|---|---|---|
+| In process, no serialization | 163 | | | |
+| In process, JSON both ways | 194 | | | |
+| HTTP (httpx → uvicorn/Starlette), today | 1,022 | 544 | 236 | 196 |
+| gRPC unary (grpc.aio) | 749 | 364 | 223 | 192 |
+| gRPC bidirectional stream | 569 | 320 | 216 | 185 |
+| Length-prefixed frames on raw TCP (asyncio) | 487 | 277 | 202 | 179 |
+
+What this shows:
+
+- **The fixed cost per request is the problem, not serialization.** JSON accounts for
+  about 30 µs. HTTP adds about 830 µs per request, a gRPC stream about 380 µs, and raw
+  frames about 300 µs. Part of the last two is the executor hop the SDK makes for every
+  batch.
+- **Batching already hides the transport under load.** With 16 per batch, every
+  transport comes within about 15% of the body's own cost. Throughput there is bound by
+  the endpoint, which runs a batch's bodies one after another on one process under the GIL.
+- **gRPC costs about 80 µs over raw framing** in Python and buys a standard: codegen for
+  SDKs in other languages, deadlines, cancellation, flow control, and TLS and mTLS.
+
+So the transport is the bulk of latency when traffic is light, which is the common case:
+a case waking on one signal, an approval, an observation's answer. Under heavy load the
+transport matters little, and the CPU of one endpoint process is the limit. More worker
+processes is what raises throughput.
+
+### 2.2 Round trips per decision
+
+The transport cost is paid per round, not per decision. A body that touches a key missing
+from the snapshot ends the round with `needs` (`NeedKeys`, `sdk/_round.py`). The runtime
+then fetches the keys at the same `read_at` and sends the whole snapshot again, and the
+body runs again from the top (§5.3). A first run of a case, or a run whose reads depend on
+earlier reads (an order row naming a customer row naming a policy row), takes several
+rounds. Each round pays:
+
+1. a runtime → endpoint → runtime trip,
+2. a database lookup,
+3. the body again, from the top, and
+4. the snapshot serialized again, growing each round.
+
+Every other system surveyed (section 3) works to cut round trips per decision rather than
+make each one cheaper. Restate preloads state and fetches missing keys lazily on the open
+stream. Temporal returns the next task in the response and dispatches activities eagerly.
+Inngest checkpoints consecutive steps. Phase 2 does the same for us.
+
+### 2.3 Real workloads (phase 0)
+
+`scripts/round_profile.py` reads the runtime's `invoke`, `fetch`, `round` and `record` spans and the
+endpoint's `body` spans. The workloads:
+
+- **Scenarios:** every file of `tests/scenarios`, on both engines, one file at a time.
+  Materialize ran 311 invocations and 332 runs; ddir ran 294 invocations and 294 runs.
+- **Demos:** the 17 `examples/workflows` demos, on Materialize only, with 197 invocations
+  and 304 runs.
+
+The endpoint runs in process, so `transport` here is the ASGI hop plus JSON and pydantic
+both ways. Times are medians per span.
+
+| Per span (median) | Materialize, scenarios | Materialize, demos | ddir, scenarios |
+|---|---|---|---|
+| `fetch`: snapshot keys | 6.2 ms | 4 to 66 ms by demo | 0.55 ms |
+| `round`: transport plus body | 1.2 ms | 1.1 to 3.6 ms (23 ms with a LangChain body) | 0.82 ms |
+| `body` | 0.26 ms | 0.3 to 0.7 ms | 0.19 ms |
+| `record`: the run's write | 45.6 ms | 40 to 190 ms by demo | 13.1 ms |
+| Rounds per run | 1.77 | 2.22 | 1.88 |
+| Rounds answered `needs` | 44% | 55% | 47% |
+
+| Total | Materialize, scenarios | ddir, scenarios |
+|---|---|---|
+| `fetch` | 64.6 s | 0.89 s |
+| `record` | 66.5 s | 3.90 s |
+| `round` | 0.88 s | 0.50 s |
+| of which `body` | 0.20 s | 0.13 s |
+
+Per run, at the medians, the database work against the transport:
+
+| Engine | Database work | Transport |
+|---|---|---|
+| Materialize | about 11 ms of fetches plus 46 ms of record | about 2 ms |
+| ddir | about 1 ms of fetches plus 13 ms of record | about 1.2 ms |
+
+Replacing in-process HTTP with real HTTP adds about 0.3 ms per round. A gRPC stream would
+take about 0.5 ms per round off real HTTP (section 2.1), which is about 1 ms per run:
+
+- about 2% of a run on Materialize, and
+- about 6% on ddir.
+
+What this changes:
+
+- **The transport is not where the time goes, on either engine.** Recording the run
+  dominates: 46 ms on Materialize and 13 ms on ddir. On ddir, the record likely waits for
+  its epoch's write-ahead log fsync (`wal_sync`, `ddir/store.py`); that is not yet measured.
+  On Materialize, fetches add another 6 to 60 ms per round.
+- **Fetching in the middle of a round (phase 2) is worth more than the transport (phase 1).**
+  Nearly half of all rounds are `needs`, which is about 0.9 extra rounds per run. Each one
+  costs a fetch, a trip and a rerun of the body:
+  - on Materialize, about 8 ms per run, or about 14%;
+  - on ddir, about 2.5 ms per run, or about 15%.
+
+  On Materialize, almost all of that saving is the fetch, not the trip.
+- **About 0.6 ms per round is pydantic and JSON on both sides** (`round` minus `body`, in
+  process). A new transport does not remove it. Mapping to protobuf would still cost
+  something.
+- **Two scenarios are timing-sensitive on Materialize.** `test_6_sla_pager` also fails on a
+  clean `HEAD`. `test_12_dunning` failed once during profiling and passed when run alone.
+  Both pass on ddir.
+
+## 3. What others do
+
+| System | Who dials | Transport | Streaming | Encoding | Serverless | Versioning |
+|---|---|---|---|---|---|---|
+| Temporal | worker → server | gRPC | unary long-poll | protobuf, `Payload{metadata, data}` | poll-based pools (preview) | proto evolution plus capability flags |
+| Restate | server → SDK | HTTP/2, or HTTP/1.1 request/response | bidirectional, one stream per invocation | 8-byte frame header plus protobuf | `REQUEST_RESPONSE` mode plus suspend and replay | content type `vN`, manifest min/max |
+| Inngest `serve` | server → app | HTTP, JSON | none, a request per step | JSON | native, plus checkpointing | SDK headers |
+| Inngest Connect | worker → gateway | WebSocket | multiplexed, both directions | protobuf envelope, payload as bytes | not applicable | capabilities on connect |
+| Zeebe | worker → gateway | gRPC | server stream (8.4+), or long-poll | protobuf | not applicable | proto |
+| Dapr / DurableTask | SDK → sidecar | gRPC | server stream plus unary replies | protobuf | not applicable | proto |
+| Hatchet | worker → engine | gRPC | server stream | protobuf | not applicable | engine version gates |
+| DBOS | none, in process | Postgres | not applicable | not applicable | not applicable | not applicable |
+
+Details and sources:
+
+- **Temporal**: workers long-poll `PollWorkflowTaskQueue` and answer with
+  `RespondWorkflowTaskCompleted`
+  ([service.proto](https://github.com/temporalio/api/blob/master/temporal/api/workflowservice/v1/service.proto)).
+  - Sticky queues send only incremental history to a worker that has the workflow cached.
+  - Eager workflow start cut p50 from 29.3 ms to 16.7 ms
+    ([blog](https://temporal.io/blog/improving-latency-with-eager-workflow-start)).
+  - User data travels as `Payload` bytes with an encoding in its metadata.
+- **Restate**
+  ([protocol spec](https://github.com/restatedev/service-protocol/blob/main/service-invocation-protocol.md)):
+  - The server pushes `POST /invoke/{service}/{handler}`.
+  - In `BIDI_STREAM` mode, completions arrive while user code runs. `REQUEST_RESPONSE`
+    serves Lambda, and the SDK declares which mode it supports in its manifest.
+  - `StartMessage` carries an eager `state_map`. A `partial_state` flag tells the SDK to
+    fetch missing keys on the stream.
+  - `SuspensionMessage` ends the stream on a wait.
+  - The protocol version is negotiated by content type, and the discovery manifest lists
+    the minimum and maximum versions it supports.
+- **Inngest Connect** ([docs](https://www.inngest.com/docs/setup/connect),
+  [connect.proto](https://github.com/inngest/inngest/blob/main/proto/connect/v1/connect.proto)):
+  - Inngest added it to stop paying a new HTTP request per step, to escape HTTP timeouts,
+    and to need no inbound load balancer.
+  - Each worker holds one outbound WebSocket that multiplexes requests up to
+    `maxWorkerConcurrency`, with a `ConnectMessage{kind, bytes payload}` envelope.
+  - Work is delivered under a lease the worker extends, and work whose lease lapses is
+    redelivered. A worker drains when it gets `GATEWAY_CLOSING`.
+- **Zeebe** ([blog](https://camunda.com/blog/2024/03/reducing-job-activation-delay-zeebe/)):
+  - Moving from `ActivateJobs` long-polling to `StreamActivatedJobs` push cut p50 job
+    activation overhead from about 70 ms to 14 ms, and p99 from 1.7 s to 390 ms.
+  - Long-polling remains as the fallback.
+
+Patterns that recur:
+
+1. **Workers connect out, and work is pushed down the connection.** Every system with
+   long-running workers has the worker connect to the engine, and the ones that started
+   with polling moved to a stream, with credits or slots for backpressure. Only Restate and
+   Inngest `serve`, which target serverless functions, have the engine connect to user code.
+2. **A request mode survives for serverless.** The message set is the same, and the
+   request mode ships the state in, runs as far as it can, and answers "blocked on X".
+3. **Fewer round trips per decision** matter more than cheaper round trips: eager state,
+   lazy fetches on the open stream, eager dispatch.
+4. **Protobuf envelope, opaque payload bytes.** The engine never reparses user data.
+5. **Version and capabilities negotiated once at connect**, and leases or acks, so a
+   dropped connection means redelivery, not lost work.
+
+## 4. Design
+
+### 4.1 Decisions
+
+- **Workers connect to the runtime.** The runtime is the gRPC server, and each worker
+  process calls `Runtime.Connect` once and keeps the stream open. This replaces the
+  runtime dialing endpoint URLs, for these reasons:
+  - **Spreading work across processes.** Python bodies are bound by the GIL, so an endpoint
+    under load runs as many processes. A long-lived stream sticks to the process it
+    reached, and a load balancer in front of the processes balances connections, not
+    messages. If the runtime connected, it would have to discover every process itself.
+    When workers connect, each stream is one process with its own advertised capacity, and
+    the runtime sends work by available capacity.
+  - **Adding and removing workers.** A new process is serving as soon as it connects. A
+    process being stopped asks to drain, finishes what it has, and disconnects.
+  - **Network.** Only the runtime accepts connections. Workers can run behind NAT, in
+    another VPC or on a laptop.
+  - **Attack surface.** Workers run action bodies that hold production credentials. Under
+    this design they listen on no port. The runtime's port must authenticate workers
+    instead (section 4.3).
+
+  What it costs: the set of workers changes while the runtime runs, which deploy, routing
+  and rollout planning must handle (section 4.3). It also rules out serverless workers,
+  which cannot hold a connection open. Those are out of scope, and pattern 2 shows how a
+  request mode could return over the same messages.
+- **One stream per worker process.** One stream carries every invocation, observation and
+  action, multiplexed by request ID. HTTP/2 flow control gives backpressure. A stream is not
+  tied to one invocation (Restate's model), because per-invocation setup is the cost being
+  removed.
+- **Protobuf envelope, JSON value bytes.** Snapshot values, args, results and outputs stay
+  JSON text in `bytes` fields, written with `protocol.wire`. Three things depend on this:
+  - Principle 2 (the runtime records values byte-identical to `current`),
+  - `numeric` exactness (`Decimal`), and
+  - canonical hashing for identities (§3.4, §7).
+
+  JSON is not the cost (section 2.1). Structural fields (keys, statuses, reads, effects
+  without their args) become protobuf fields.
+- **Items, not batches.** Each message is one invocation, one observation or one act. The
+  stream is the batch: the runtime can write many messages in one flush, and the worker
+  answers them as they finish, in any order. The coalescer's batching limits become credit
+  limits. "A batch lost whole" becomes "a stream lost whole", with the same rule: each item
+  retries, and an item that was in flight on a lost stream retries alone.
+- **Capacity is advertised.** The worker's `Hello` names how many invocations and
+  observations it runs at once. The runtime keeps no more than that in flight on its stream.
+- **v1 is removed, not kept beside v2.** No HTTP, no `Mz-Agents-Protocol` header or `426`,
+  no batch envelopes, `413` splitting or `MAX_BATCH`, and no endpoint URLs. `Hello` carries
+  one protocol version, and a mismatch is refused.
+- **No `needs`.** Fetching in the middle of a round (section 4.5) is the only way a body gets
+  a key it was not sent, so the round loop, the `round` field and `NeedKeys` go away.
+- **Tests run over an in-memory session**, the same messages without a socket, in place of
+  `httpx.ASGITransport` and `MockTransport`.
+
+### 4.2 Messages
+
+```proto
+service Runtime {
+  // A worker's session. The worker's first message is Hello; the runtime answers Welcome
+  // or closes the stream with a status saying why.
+  rpc Connect(stream WorkerMessage) returns (stream RuntimeMessage);
+}
+
+message WorkerMessage {
+  uint64 id = 1;                 // Echoes the RuntimeMessage it answers; 0 for Hello and Draining.
+  oneof body {
+    Hello hello = 2;             // Protocol version, secret, worker name, SDK info, capacity, manifest.
+    RoundResult round = 3;       // As InvokeResponse today, or an item error.
+    Fetch fetch = 4;             // Keys an invocation needs before it can go on (phase 2).
+    ObserveResult observed = 5;
+    ActResult acted = 6;
+    Draining draining = 7;       // Send no new work; the worker disconnects once in-flight work is answered.
+  }
+}
+
+message RuntimeMessage {
+  uint64 id = 1;                 // Request ID, unique on the stream.
+  oneof body {
+    Welcome welcome = 2;         // Accepted: the code version it is registered under.
+    Invoke invoke = 3;           // As InvokeRequest today, plus deadline_ms.
+    Values values = 4;           // Answer to a Fetch: keys at the invocation's read_at (phase 2).
+    Observe observe = 5;
+    Act act = 6;
+    Cancel cancel = 7;           // Stop work on `id`; it is answered `deadline` or not at all.
+    Closing closing = 8;         // The runtime is stopping: finish in-flight work and reconnect elsewhere or later.
+  }
+}
+```
+
+The manifest travels in `Hello`. There is no separate manifest call.
+
+### 4.3 Workers, versions and deploy
+
+Two sets are kept apart:
+
+- **Deployed manifests say which code versions exist.** `deploy` writes each manifest it
+  deploys into an engine table: the code version, the manifest and its hash, inserted and
+  never updated. Each deploy also inserts the set of hashes it deployed, and the latest set
+  is current. The runtime reads that set on start and builds everything it builds from
+  manifests today:
+  - `EngineSchema` and its maintenance SQL,
+  - the `Registry`'s workflow, action and observable lookups,
+  - `_pin_single_versions`.
+
+  None of it depends on which workers are connected, so a version whose workers are all
+  momentarily away does not change routing, and a runtime with no workers connected yet
+  still runs maintenance.
+- **Connections say which workers can serve a version now.** On `Hello`, the runtime
+  accepts a worker only if:
+  - its secret matches, and
+  - its manifest's hash is in the current deployed set.
+
+  An accepted worker joins its code version's pool. Work for a version goes to the
+  connected worker of its pool with the most free capacity. Work for a version with no
+  connected worker waits, as work for an unreachable endpoint waits today, and the runtime
+  logs it once per version.
+
+A worker built from code that was not deployed is refused with a status naming its code
+version and manifest hash, so the operator sees "deploy first" rather than silently wrong
+SQL.
+
+Where manifests come from, now that there are no endpoint URLs:
+
+- **`mz-workflows deploy` takes `module:attr` targets** (as `serve` does today) or manifest
+  JSON files. `mz-workflows manifest module:attr` writes the JSON for CI.
+- **`mz-workflows run` takes no endpoints.** It takes `--listen HOST:PORT`, and `--deploy`
+  is removed: deploy is an explicit step.
+- **`mz-workflows serve module:attr --runtime HOST:PORT [--workers N]`** starts N worker
+  processes, each connected to the runtime. It reconnects with backoff, and drains on
+  SIGTERM.
+- **`mz-workflows dev`** deploys from the target, starts the runtime listening on a free
+  localhost port, and connects one worker to it over real gRPC, so development exercises
+  the same path as production.
+
+Rollout planning (`rollout plan`, `Client.rollout`, `runtime/rollout.py`) runs the new
+version's bodies against open cases. Today it calls the endpoint from the planning
+process, and under this design that process can no longer reach a worker. Planning imports
+the target version's `Endpoint` (`module:attr`) and runs it over an in-memory session in
+the planning process. `_ready` checks the imported manifest's version and hash against the
+deployed set instead of fetching `/manifest`.
+
+`Endpoint` keeps its name in phase 1. Section 6 asks whether to rename it.
+
+### 4.4 No worker connected
+
+With HTTP, a refused connection and a lost response are both an `httpx.HTTPError`, so
+the runtime treats both as "maybe sent". With workers connected to the runtime, the
+dispatcher knows before it picks a worker whether any worker of a version is connected.
+"No worker" is a distinct state in which nothing was sent. "Sent on a stream that then
+died" keeps the lost-response rules.
+
+The engine does not need workers. Starts and signals are accepted, timers fire, cases
+whose source rows leave are undone in the engine, and the Sealer seals finished cases
+(`runtime/sealer.py` calls no endpoint). Only work that runs user code waits:
+
+| Work | Today, against an unreachable endpoint | With no worker of its version connected |
+|---|---|---|
+| Invocation | Queue retries with backoff capped at 60 s (`watch.py`), opening a read transaction and logging a stack trace on each attempt. | Waits for a worker before opening its read transaction, so it pins no `read_at`. Sent when one connects. |
+| Observation | A connection error counts as an attempt (`caller.py`). After `retry.max_attempts` the error is recorded in `results`, and the body sees `ObservableError`. | Waits without counting an attempt. Nothing is recorded in `results`. |
+| Action | `attempting` is written before each send, and a connection error is a lost response (`effects.py`). Idempotent: retried within `ttl_ms`, then `unknown`. Not idempotent: `unknown` at once. | Waits for a worker before writing `attempting`. Uses no attempt and none of the `ttl_ms` window, and never becomes `unknown` for want of a worker. |
+| Undo of an orphan effect | As an invocation: `undo:` cases need a worker serving the action. | As an invocation. |
+
+When a worker of the version connects, the waiting work goes to it at its advertised
+capacity, oldest first. Each invocation runs at a fresh `read_at` and sees what happened
+meanwhile, timers that fired included.
+
+Waiting has no deadline. A version whose workers never return holds its cases, and the
+effects they maintain stay held rather than being undone. That is what a failure leaves
+standing everywhere else, and retiring the version (Q4) is how an operator ends it. A
+worker refused at `Hello` (section 4.3) counts as no worker.
+
+Visibility:
+
+- The runtime logs once when a version loses its last worker and once when it regains
+  one, not once per case.
+- `mz-workflows why` and `CaseHandle.describe` show waiting work as "waiting for a
+  worker of `<version>`".
+
+### 4.5 Fetching in the middle of a round (phase 2)
+
+Today a missing key raises `NeedKeys`. On the stream, the SDK instead sends
+`Fetch{keys: deferred + missing}` for the invocation and blocks the body's thread until
+the runtime answers `Values` with those keys at the invocation's own `read_at`, in the
+same read transaction. The body goes on where it stopped.
+
+This changes the protocol, not engine semantics:
+
+- **Reads are unchanged.** Every value still comes from one read transaction at one
+  `read_at`, and the emission lists the same reads. The round limit (8 rounds or 5 s)
+  becomes a limit on fetches and on how long the read transaction stays open, with the same
+  restart at a fresh `read_at`.
+- **The worker holds state only for the life of one invocation.** If the stream is lost,
+  the runtime runs the invocation again from the start on another worker, which is safe
+  because an invocation is pure (Principle 1). Between invocations the worker holds nothing.
+- **`ctx.all` still batches.** The SDK collects deferred keys exactly as today and sends
+  one `Fetch` per stopping point.
+- **The warm snapshot stays** as a prefetch: the first message still carries every key the
+  case's last run read, so most invocations never fetch.
+
+Bodies are synchronous, so a blocked body holds its thread. The SDK's body pool is sized
+by the advertised capacity, and capacity counts blocked bodies.
+
+`formal/` models runs and reads, not the transport, so no model changes are expected.
+Phase 2 confirms this against `formal/MODEL.md` before it lands: a run's reads still come
+from one snapshot.
+
+### 4.6 Failure semantics on a stream
+
+| What happens | Runtime does |
+|---|---|
+| Stream reset or closed | Every item in flight on it fails, nothing is recorded, and each retries alone with backoff, on any connected worker of its version. |
+| A worker sends `Draining` | No new work goes to it. Its in-flight items finish normally. |
+| Item answered `internal` or `deadline` | That item retries with backoff. |
+| `Hello` refused (version, secret, undeployed manifest) | The stream is closed with a gRPC status saying why. The worker logs it and retries with backoff, so a deploy that lands later admits it. |
+| Item refused (unknown name, `code_version`) | That work is parked, as a 4xx is today. |
+| No connected worker for a version | Its work waits without using attempts, and is sent when a worker of that version connects (section 4.4). |
+| An act's answer never arrives | Retry with the same idempotency key within `ttl_ms`, then `unknown`. The `attempting` row is written before the message is sent, as it is today. |
+
+Keepalive: gRPC HTTP/2 pings in both directions. A stream whose pings stop is treated as
+reset.
+
+## 5. Phases
+
+**Phase 0: measure first.**
+- Bring the benchmark into `scripts/transport_bench.py`, extended to run a whole
+  `Simulation` workload.
+- Add spans or counters for rounds per invocation, database fetch time, transport time and
+  body time.
+- Record a baseline over the `examples/workflows` demos, in particular the distribution of
+  rounds per invocation, which phase 2 should bring to one.
+- Exit: a table like section 2.1 for a real workload, checked in beside `scripts/baseline.py`.
+
+**Phase 1: workers connect over a gRPC session, and HTTP is gone.**
+- Write `proto/mz_workflows/runtime/v2/runtime.proto` (section 4.2). Check in the
+  generated `_pb2.py` and `.pyi` files, kept out of ruff, and make `grpcio` and `protobuf`
+  core dependencies in place of `httpx`, `starlette` and `uvicorn`.
+- Deployed manifests:
+  - Add the engine tables for deployed manifests and deployed sets (section 4.3), and
+    write them from `deploy`.
+  - Load the `Registry`, `EngineSchema`, maintenance and version pinning from the tables
+    instead of from endpoints.
+- Runtime side:
+  - Add a `grpc.aio` server for `Runtime.Connect` that checks `Hello` and builds pools per
+    code version.
+  - Replace `EndpointClient` (`runtime/endpoints.py`) with a dispatcher that sends each
+    item to a connected worker by free capacity. It keeps the rule that items lost with a
+    stream retry alone, and it takes over the coalescer's role, with credits in place of
+    batches.
+- SDK side:
+  - Replace the Starlette app in `sdk/endpoint.py` with a worker that connects, sends
+    `Hello`, answers items as they finish, reconnects with backoff and drains on SIGTERM.
+  - Make `invoke_batch` and `observe_batch` per-item calls.
+- CLI and clients:
+  - `deploy` takes `module:attr` targets, and a new `manifest` command writes the JSON.
+  - `run` takes `--listen`, and its endpoint list and `--deploy` go.
+  - `serve` takes `--runtime`.
+  - `dev` wires them together in one process.
+  - Rollout planning imports the target and runs it in process.
+- Add an in-memory session and move `testing.py`, `ddir/testing.py`, `examples/harness.py`,
+  `tests/engine/harness.py` and the transport tests onto it.
+- Rewrite `docs/protocol.md` as version 2: sections 1, 2, 4, 5 and 8 change, and the key,
+  identity and value sections stay. Regenerate `docs/conformance/vectors.json` and
+  `tests/protocol/blender/` in the v2 encoding. Update `docs/guide/operations` for the new
+  topology.
+- `needs` still exists in this phase, as a `RoundResult` status, so the stream can land
+  before the SDK learns to block.
+- Exit:
+  - the suite is green on both engines;
+  - a scenario test kills a worker mid-invocation and the case completes on another;
+  - a scenario test stops every worker, starts a case that observes and then acts on an
+    action that is not idempotent, and starts the workers again. The case completes with
+    no `ObservableError` and no `unknown` effect;
+  - the phase 0 benchmark shows the gain at low load (target: within 20% of the
+    section 2.1 stream numbers).
+
+**Phase 2: fetching in the middle of a round, and no more `needs`.**
+- Add `Fetch` and `Values`, with the invoker holding the read transaction open while it
+  answers fetches (`runtime/invoker.py`).
+- Make a missing key block the body instead of raising `NeedKeys`, then delete `needs`,
+  `round`, `missing` and the round loop.
+- Check `formal/MODEL.md` for any statement about rounds, and add fetch fixtures.
+- Exit: one message out and one answer per invocation except on a restart, with phase 0's
+  per-decision latency measured again.
+
+**Phase 3: many worker processes.**
+- Make `serve --workers N` start N processes. Each connects on its own, so the runtime
+  needs no change beyond phase 1's dispatch by capacity.
+- Exit: invocations per second scale with workers on the `scripts/scale.py` workload, and a
+  rolling restart of workers loses no case.
+
+## 6. Open questions
+
+- **Q1. gRPC or raw frames.** gRPC costs about 80 µs per round over length-prefixed frames
+  on TCP or WebSocket in Python. This plan pays it for the standard. If a second-language
+  SDK is not on the horizon, a WebSocket with the same protobuf envelope is simpler to
+  host behind ordinary HTTP infrastructure.
+- **Q2. Rename `Endpoint` to `Worker`.** An "endpoint" that listens on nothing is a
+  misleading name. Renaming touches the public SDK, the docs and every example. The rename
+  could land with phase 1 or after it.
+- **Q3. Rollout planning in the planning process.** Importing the target version's code
+  means the planning process needs that code and its dependencies. The alternative is a
+  `Plan` message the runtime sends to a connected worker of the target version, which works
+  only once such a worker is connected.
+- **Q4. Retiring a code version.** A version stays in the deployed set until a deploy
+  leaves it out. Deploy should refuse to drop a version that still has live cases, or say
+  so.
+- **Q5. Sticky warm state.** The warm snapshot (every key the case's last run read) is
+  still sent with each invocation. A worker that keeps it per case, as Temporal's sticky
+  cache does, would receive only changed keys. Routing a case to the same worker each
+  time is natural now that the runtime picks the worker. But keeping the snapshot gives up
+  the stateless worker, and it is not worth it until phase 0 shows snapshot size matters.

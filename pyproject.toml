@@ -40,6 +40,7 @@ dev = [
     "opentelemetry-sdk>=1.27",
     "pytest>=8",
     "anthropic>=2.14",
+    "grpcio>=1.86.0",
 ]
 
 [build-system]

@@ -1,12 +1,19 @@
-"""OpenTelemetry spans for the runtime's work, when the OpenTelemetry API is importable.
+"""OpenTelemetry spans for the runtime's and the endpoint's work, when the OpenTelemetry API is importable.
 
 Install the `otel` extra (`opentelemetry-api`) and configure a tracer provider in the process that runs the
-runtime. The runtime emits:
+runtime or the endpoint. The runtime emits:
 
-    invoke   one invocation of a due case, through the runs it records
+    invoke   one invocation of a due case, through the runs it records, with the rounds it sent
+    fetch    one lookup of snapshot keys in Materialize, with how many keys it asked for
+    round    one round sent to the endpoint and answered, with its number, snapshot size and status
+    record   the write transaction that records one run
     admit    an effect's reserve-then-recheck, with whether it was admitted
     act      one `/act` call, with its attempt number and outcome
     seal     one seal of a case, step or iteration, with whether it was reserved first
+
+The endpoint emits:
+
+    body     one round of a workflow's body, run and its response built, with its status
 
 Attributes are prefixed `mz_workflows.`. Without the API, `span` returns a shared no-op context manager and
 nothing is imported.
@@ -29,7 +36,7 @@ try:
 except ImportError:
     _tracer = None
 else:
-    _tracer = _trace.get_tracer("mz_workflows.runtime")
+    _tracer = _trace.get_tracer("mz_workflows")
 
 
 def span(name: str, **attributes: str | int | bool | None) -> AbstractContextManager[Any]:

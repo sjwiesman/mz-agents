@@ -168,12 +168,17 @@ The runtime then emits one span for each of these units of work:
 
 | Span | Around |
 |---|---|
-| `invoke` | One invocation of a due case, through the runs it records. |
+| `invoke` | One invocation of a due case, through the runs it records, with how many rounds it sent. |
+| `fetch` | One lookup of snapshot keys in Materialize, with how many keys it asked for. |
+| `round` | One round sent to the endpoint and answered, with its number, snapshot size and status. |
+| `record` | The write transaction that records one run. |
 | `admit` | One admission of an effect by the gate. |
 | `act` | One `POST /act` call, with its attempt number and outcome. |
 | `seal` | One seal of a case, step or iteration, with its scope. |
 
 Attributes are prefixed `mz_workflows.`, for example `mz_workflows.workflow`, `mz_workflows.case_id`, `mz_workflows.effect_id`. Without a configured provider, spans cost nothing and go nowhere.
+
+An endpoint process with a tracer provider emits a `body` span for each round of a workflow's body it runs, with its `round` number and `status`. The time of a `round` span minus that of its `body` span is what the transport cost.
 
 Spans are not linked to the endpoint's own traces, because the endpoint protocol carries no trace context. Correlate by `case_id` and `effect_id` instead.
 

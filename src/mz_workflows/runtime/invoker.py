@@ -30,7 +30,7 @@ from mz_workflows.protocol.models import Call, Held, WorkflowDecl
 from mz_workflows.runtime.caller import Caller
 from mz_workflows.runtime.db import Database, Pool, logical_now
 from mz_workflows.runtime.endpoints import EndpointClient, Registry
-from mz_workflows.runtime.tracing import span
+from mz_workflows.tracing import span
 
 log = logging.getLogger("mz_workflows.runtime")
 
@@ -181,7 +181,8 @@ class Invoker:
         keys = [k for k in dict.fromkeys(keys) if not snap.knows(k)]
         if not keys:
             return
-        found = await current_text(conn, keys)
+        with span("fetch", keys=len(keys)):
+            found = await current_text(conn, keys)
         for k in keys:
             if k in found and found[k] is not None:
                 snap.text[k] = found[k]
@@ -201,11 +202,13 @@ class Invoker:
             started = time.monotonic()
             calls_left = self.eager_calls
             runs = 0
+            rounds = [0]
             while True:
                 budget = calls_left if time.monotonic() - started < self.eager_seconds else 0
-                res, calls = await self.run(conn, workflow, case_id, reason, budget)
+                res, calls = await self.run(conn, workflow, case_id, reason, budget, rounds)
                 runs += 1
                 s.set_attribute("mz_workflows.runs", runs)
+                s.set_attribute("mz_workflows.rounds", rounds[0])
                 if not calls:
                     return runs > 1
                 calls_left -= len(calls)
@@ -222,7 +225,13 @@ class Invoker:
                 reason = f"read {res.suspended_on[0]}"
 
     async def run(
-        self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str, budget: int = 0
+        self,
+        conn: psycopg.AsyncConnection,
+        workflow: str,
+        case_id: str,
+        reason: str,
+        budget: int = 0,
+        rounds: list[int] | None = None,
     ) -> tuple[InvokeResponse, list[tuple]]:
         """Runs one case to a recorded run. Returns the run's response and, when the run waits only on
         observations it requested for the first time and there are at most `budget` of them, those
@@ -237,7 +246,8 @@ class Invoker:
         the one already answered. A transaction that runs out of rounds or time restarts at a fresh
         `read_at` with every key learned so far. Raises ProtocolViolation when the response fails verification,
         RuntimeError when a transaction learns no new key or the invocation learns more than `max_keys`, and
-        lets endpoint and database errors propagate. Nothing is recorded in any of those cases."""
+        lets endpoint and database errors propagate. Nothing is recorded in any of those cases. Each round sent
+        adds one to `rounds[0]`, when given."""
         wf = self.registry.workflow(workflow)
         learned: dict[str, None] = {}  # Every key the endpoint asked for, in order.
         while True:
@@ -325,7 +335,11 @@ class Invoker:
                             for (k, sc), (v, _) in held.items()
                         ],
                     )
-                    res = await endpoint.invoke(req)
+                    if rounds is not None:
+                        rounds[0] += 1
+                    with span("round", round=rnd, keys=len(snap.text) + len(snap.absent)) as rs:
+                        res = await endpoint.invoke(req)
+                        rs.set_attribute("mz_workflows.status", res.status)
                     if res.status != "needs":
                         break
                     fresh = [k for k in res.missing if k not in learned]
@@ -362,7 +376,10 @@ class Invoker:
                 for c in calls:
                     caller.reserve(c[1])
             try:
-                await self._record(conn, endpoint, req, res, snap, version, prev_ready, existing, timers, held, [vkey])
+                with span("record"):
+                    await self._record(
+                        conn, endpoint, req, res, snap, version, prev_ready, existing, timers, held, [vkey]
+                    )
             except BaseException:
                 if caller is not None:
                     for c in calls:

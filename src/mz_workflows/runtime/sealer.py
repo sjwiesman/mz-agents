@@ -34,7 +34,7 @@ import logging
 import psycopg
 
 from mz_workflows.runtime.db import Pool, logical_now
-from mz_workflows.runtime.tracing import annotate, span
+from mz_workflows.tracing import annotate, span
 
 log = logging.getLogger("mz_workflows.runtime")
 

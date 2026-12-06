@@ -53,6 +53,7 @@ from mz_workflows.sdk.errors import (
     UsageError,
 )
 from mz_workflows.sdk.jsonable import from_json, normalize_world, to_json
+from mz_workflows.tracing import span
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.endpoint import Endpoint
@@ -144,7 +145,10 @@ def handle_invoke(endpoint: Endpoint, request: InvokeRequest, workflow: Workflow
         raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {request.code_version!r}")
     while True:
         try:
-            return _invoke(endpoint, request, wf)
+            with span("body", workflow=request.workflow, case_id=request.case_id, round=request.round) as s:
+                response = _invoke(endpoint, request, wf)
+                s.set_attribute("mz_workflows.status", response.status)
+                return response
         except Unhold as e:  # A key read after a held peek of it is a premise: run again without holding it.
             request = request.model_copy(update={"held": [h for h in request.held if h.key != e.key]})
 

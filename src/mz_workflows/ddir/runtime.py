@@ -58,6 +58,7 @@ from mz_workflows.runtime.effects import LOST_BACKOFF, LOST_BACKOFF_CAP
 from mz_workflows.runtime.endpoints import EndpointClient, Registry
 from mz_workflows.runtime.invoker import ProtocolViolation, _call_request, input_keys
 from mz_workflows.runtime.watch import WorkQueue
+from mz_workflows.tracing import span
 
 log = logging.getLogger("mz_workflows.ddir")
 
@@ -84,7 +85,13 @@ class Invoker:
         async with lock:
             if not self.engine.mirrors["due"].indexed[(workflow, case_id)]:
                 return
-            await self.run(workflow, case_id, reason)
+            with span("invoke", workflow=workflow, case_id=case_id, reason=reason) as s:
+                rounds = [0]
+                try:
+                    await self.run(workflow, case_id, reason, rounds)
+                finally:
+                    s.set_attribute("mz_workflows.runs", 1)
+                    s.set_attribute("mz_workflows.rounds", rounds[0])
 
     async def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
         """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`.
@@ -93,7 +100,9 @@ class Invoker:
         names = self.engine.names
         wanted = list(dict.fromkeys(k for k in keys if k not in snapshot))
         sliced = []
-        for k, v in zip(wanted, await self.engine.read([names.name(k) for k in wanted], frontier), strict=True):
+        with span("fetch", keys=len(wanted)):
+            values = await self.engine.read([names.name(k) for k in wanted], frontier)
+        for k, v in zip(wanted, values, strict=True):
             if v != NULL:
                 snapshot[k] = names.wire(v)
             elif k.startswith("events_since:"):
@@ -106,9 +115,10 @@ class Invoker:
             rest = [] if events == NULL else wire.loads(names.wire(events))[start:]
             snapshot[k] = wire.dumps(rest) if rest else None
 
-    async def run(self, workflow: str, case_id: str, reason: str) -> InvokeResponse:
+    async def run(self, workflow: str, case_id: str, reason: str, rounds: list[int] | None = None) -> InvokeResponse:
         """Runs the case to a recorded run and returns the run's response. Raises ProtocolViolation when the
-        response fails verification, and lets endpoint errors propagate; nothing is recorded then."""
+        response fails verification, and lets endpoint errors propagate; nothing is recorded then. Each round
+        sent adds one to `rounds[0]`, when given."""
         wf = self.registry.workflow(workflow)
         endpoint = self.registry.endpoint_for(workflow, None)
         prev = self.store.newest(workflow, case_id)
@@ -166,7 +176,11 @@ class Invoker:
                         for (k, sc), (v, _) in held.items()
                     ],
                 )
-                res = await endpoint.invoke(req)
+                if rounds is not None:
+                    rounds[0] += 1
+                with span("round", round=rnd, keys=len(snapshot)) as rs:
+                    res = await endpoint.invoke(req)
+                    rs.set_attribute("mz_workflows.status", res.status)
                 if res.status != "needs":
                     break
                 fresh = [k for k in res.missing if k not in snapshot]
@@ -180,7 +194,8 @@ class Invoker:
         problems = verify_invoke(endpoint.loaded, req, res)
         if problems:
             raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
-        await self._record(endpoint, req, res, snapshot, version, prev_ready, timers, keys, held)
+        with span("record"):
+            await self._record(endpoint, req, res, snapshot, version, prev_ready, timers, keys, held)
         for entry in res.logs:
             log.log(
                 logging.getLevelNamesMapping()[entry.level.upper()],

@@ -31,7 +31,7 @@ from mz_workflows.protocol.identity import commit_effect_id
 from mz_workflows.protocol.models import BUDGET_EXCEEDED, ActionDecl, Idempotent
 from mz_workflows.runtime.db import Pool, logical_now
 from mz_workflows.runtime.endpoints import Registry
-from mz_workflows.runtime.tracing import span
+from mz_workflows.tracing import span
 
 log = logging.getLogger("mz_workflows.runtime")
 
