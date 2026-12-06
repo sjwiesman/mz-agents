@@ -906,6 +906,7 @@ dev = [
     { name = "openai-agents" },
     { name = "opentelemetry-sdk" },
     { name = "pytest" },
+    { name = "websockets" },
 ]
 
 [package.metadata]
@@ -936,6 +937,7 @@ dev = [
     { name = "openai-agents", specifier = ">=0.26" },
     { name = "opentelemetry-sdk", specifier = ">=1.27" },
     { name = "pytest", specifier = ">=8" },
+    { name = "websockets", specifier = ">=17.4" },
 ]
 
 [[package]]

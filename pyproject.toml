@@ -41,6 +41,7 @@ dev = [
     "pytest>=8",
     "anthropic>=2.14",
     "grpcio>=1.86.0",
+    "websockets>=17.4",
 ]
 
 [build-system]

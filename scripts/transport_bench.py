@@ -12,6 +12,7 @@ http                httpx to the endpoint's Starlette app under uvicorn: today's
 grpc_unary          one grpc.aio unary call per batch, the JSON batch as its bytes
 grpc_stream         one grpc.aio bidirectional stream, one message per batch, answered by request ID
 tcp_stream          length-prefixed frames on one asyncio TCP connection, answered by request ID
+websocket           one `websockets` connection, one binary message per batch, answered by request ID
 
 The gRPC rows need grpcio (a dev dependency) and are left out without it. Each stream server runs each
 batch on the default executor, as the HTTP endpoint does, so all rows pay the same hop off the event loop.
@@ -65,6 +66,28 @@ def _serve_http(port: int) -> None:
     from tests.sdk import blender_app
 
     uvicorn.run(blender_app.ENDPOINT.app(), host="127.0.0.1", port=port, log_level="error")
+
+
+def _serve_websocket(port: int) -> None:
+    from websockets.asyncio.server import ServerConnection, serve
+
+    async def handle(conn: ServerConnection) -> None:
+        loop = asyncio.get_running_loop()
+
+        async def answer(body: bytes) -> None:
+            await conn.send(await loop.run_in_executor(None, _answer, body))
+
+        running: set[asyncio.Task] = set()
+        async for body in conn:
+            task = asyncio.create_task(answer(body if isinstance(body, bytes) else body.encode()))
+            running.add(task)
+            task.add_done_callback(running.discard)
+
+    async def main() -> None:
+        async with serve(handle, "127.0.0.1", port, compression=None, max_size=None) as server:
+            await server.serve_forever()
+
+    asyncio.run(main())
 
 
 def _serve_tcp(port: int) -> None:
@@ -196,6 +219,21 @@ async def _framed(
         reading.cancel()
 
 
+async def _websocket(port: int, batch: int, in_flight: int, n: int) -> float:
+    from websockets.asyncio.client import connect
+
+    async with connect(f"ws://127.0.0.1:{port}", compression=None, max_size=None) as conn:
+
+        async def read() -> bytes:
+            out = await conn.recv()
+            return out if isinstance(out, bytes) else out.encode()
+
+        async def write(body: bytes) -> None:
+            await conn.send(body)
+
+        return await _framed(read, write, batch, in_flight, n)
+
+
 async def _tcp(port: int, batch: int, in_flight: int, n: int) -> float:
     r, w = await asyncio.open_connection("127.0.0.1", port)
 
@@ -275,6 +313,7 @@ def main() -> None:
     transports: dict[str, tuple[Callable[[int], None], Callable[..., Coroutine[Any, Any, float]]]] = {
         "http": (_serve_http, _http),
         "tcp_stream": (_serve_tcp, _tcp),
+        "websocket": (_serve_websocket, _websocket),
     }
     if has_grpc:
         transports["grpc_unary"] = (_serve_grpc, _grpc_unary)
