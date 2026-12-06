@@ -13,6 +13,8 @@ grpc_unary          one grpc.aio unary call per batch, the JSON batch as its byt
 grpc_stream         one grpc.aio bidirectional stream, one message per batch, answered by request ID
 tcp_stream          length-prefixed frames on one asyncio TCP connection, answered by request ID
 websocket           one `websockets` connection, one binary message per batch, answered by request ID
+websocket_drain     the same messages, but the server takes every message already received in one go and runs
+                    them in one hop off the event loop, answering each as its own message
 
 The gRPC rows need grpcio (a dev dependency) and are left out without it. Each stream server runs each
 batch on the default executor, as the HTTP endpoint does, so all rows pay the same hop off the event loop.
@@ -36,7 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # tests.sdk.blender_app is not installed.
 
 FIXTURE = ROOT / "tests/protocol/blender/03-run1-r3-pending.json"
-SHAPES = [(1, 1), (1, 4), (16, 1), (16, 4)]  # (batch size, batches in flight)
+SHAPES = "1x1,1x4,16x1,16x4"  # (batch size)x(batches in flight)
 WARMUP = 50
 
 
@@ -82,6 +84,38 @@ def _serve_websocket(port: int) -> None:
             task = asyncio.create_task(answer(body if isinstance(body, bytes) else body.encode()))
             running.add(task)
             task.add_done_callback(running.discard)
+
+    async def main() -> None:
+        async with serve(handle, "127.0.0.1", port, compression=None, max_size=None) as server:
+            await server.serve_forever()
+
+    asyncio.run(main())
+
+
+def _serve_websocket_drain(port: int) -> None:
+    from websockets.asyncio.server import ServerConnection, serve
+
+    def answer_all(bodies: list[bytes]) -> list[bytes]:
+        return [_answer(b) for b in bodies]
+
+    async def handle(conn: ServerConnection) -> None:
+        loop = asyncio.get_running_loop()
+        inbox: asyncio.Queue[bytes] = asyncio.Queue()
+
+        async def receive() -> None:
+            async for body in conn:
+                inbox.put_nowait(body if isinstance(body, bytes) else body.encode())
+
+        receiving = asyncio.create_task(receive())
+        try:
+            while True:
+                bodies = [await inbox.get()]
+                while not inbox.empty():
+                    bodies.append(inbox.get_nowait())
+                for out in await loop.run_in_executor(None, answer_all, bodies):
+                    await conn.send(out)
+        finally:
+            receiving.cancel()
 
     async def main() -> None:
         async with serve(handle, "127.0.0.1", port, compression=None, max_size=None) as server:
@@ -300,8 +334,12 @@ def _in_process(json_both_ways: bool, n: int) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--invocations", type=int, default=3000, help="invocations per measurement")
+    parser.add_argument("--shapes", default=SHAPES, help="(batch size)x(batches in flight), comma-separated")
+    parser.add_argument("--transports", help="only these transports, comma-separated")
     parser.add_argument("--out", type=Path, help="also write the results as JSON")
     args = parser.parse_args()
+    shapes = [s.strip() for s in args.shapes.split(",")]
+    pairs = [(int(b), int(f)) for b, f in (s.split("x") for s in shapes)]
 
     try:
         import grpc  # noqa: F401
@@ -314,10 +352,14 @@ def main() -> None:
         "http": (_serve_http, _http),
         "tcp_stream": (_serve_tcp, _tcp),
         "websocket": (_serve_websocket, _websocket),
+        "websocket_drain": (_serve_websocket_drain, _websocket),
     }
     if has_grpc:
         transports["grpc_unary"] = (_serve_grpc, _grpc_unary)
         transports["grpc_stream"] = (_serve_grpc, _grpc_stream)
+    if args.transports:
+        wanted = args.transports.split(",")
+        transports = {k: v for k, v in transports.items() if k in wanted}
 
     results: dict[str, dict[str, float]] = {
         "in_process": {"1x1": _in_process(False, args.invocations)},
@@ -335,12 +377,11 @@ def main() -> None:
     time.sleep(3)  # Each server binds and imports the endpoint.
     try:
         for name, (serve, drive) in transports.items():
-            results[name] = {f"{b}x{f}": asyncio.run(drive(servers[serve], b, f, args.invocations)) for b, f in SHAPES}
+            results[name] = {f"{b}x{f}": asyncio.run(drive(servers[serve], b, f, args.invocations)) for b, f in pairs}
     finally:
         for p in processes:
             p.terminate()
 
-    shapes = [f"{b}x{f}" for b, f in SHAPES]
     print(f"µs per invocation, by (batch size)x(batches in flight); {args.invocations} invocations each")
     print(f"{'transport':<16}" + "".join(f"{s:>9}" for s in shapes))
     for name, row in results.items():

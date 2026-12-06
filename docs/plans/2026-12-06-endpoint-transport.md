@@ -144,8 +144,11 @@ What this changes:
   - **Heavy bodies.** The round median is 23 ms in `langchain_invoices` and 10 ms in
     `payables`, almost all of it body. A body that rebuilds an agent framework's state pays
     that again every round.
-  - **A remote endpoint.** With network latency between runtime and endpoint, every `needs`
-    round costs a full round trip.
+  - **Large snapshots and long chains.** Restart resends the whole snapshot every round,
+    so its bytes grow quadratically with the keys loaded (section 2.4).
+
+  It does not save network round trips: a `fetch` and its `values` are a round trip, just
+  as a `needs` round is (section 2.4).
 
   Phase 2 also needs a channel on which the endpoint can ask mid-invocation, so it depends
   on phase 1's connection.
@@ -155,6 +158,59 @@ What this changes:
 - **Two scenarios are timing-sensitive on Materialize.** `test_6_sla_pager` also fails on a
   clean `HEAD`. `test_12_dunning` failed once during profiling and passed when run alone.
   Both pass on ddir.
+
+### 2.4 Loading state mid-invocation (synthetic)
+
+`scripts/needs_bench.py` mocks a body that follows a chain of `depth` dependent reads past
+its input, against a store whose lookups wait 0.5 ms. Runs invoke one at a time.
+
+| Mode | Depth 0 | 4 | 8 | 16 | 32 | KB sent at 32 | Body runs at 32 |
+|---|---|---|---|---|---|---|---|
+| HTTP/1.1, restart (today) | 0.8 ms | 7.6 | 14.7 | 29.9 | 63.5 | 131 | 33 |
+| HTTP/2 over TLS, restart | 1.3 | 9.8 | 18.8 | 37.7 | 80.2 | 131 | 33 |
+| HTTP/3, restart | 0.9 | 7.5 | 15.0 | 32.7 | 75.3 | 131 | 33 |
+| WebSocket, restart (phase 1 alone) | 0.4 | 4.9 | 9.9 | 20.9 | 47.4 | 131 | 33 |
+| WebSocket, fetch mid-round (phase 2) | 0.3 | 4.4 | 8.3 | 16.0 | 31.2 | 8 | 1 |
+
+- **Restart grows quadratically in bytes and in reads replayed.** Every round resends the
+  whole snapshot and runs the body from the top. With 20 KB values at depth 32, restart
+  sends about 11 MB per invocation against 646 KB with mid-round fetch, and takes 102 ms
+  (HTTP/1.1) against 34 ms.
+- **A heavy body is where phase 2 pays most.** With 10 ms of setup per body run, depth 32
+  costs 394 ms in restart and 42 ms with mid-round fetch, because the body runs once.
+- **A warm snapshot is resent every round.** With the 24 warm keys of the largest snapshot
+  in the phase 0 profiles, depth 16 sends 124 KB with restart against 9.5 KB with mid-round
+  fetch, in 39 ms (HTTP/1.1) against 16 ms.
+- **A remote worker gains little from phase 2.** At 10 ms of round-trip time, depth 32
+  takes 493 ms in restart and 450 ms with mid-round fetch. The message count is
+  2 × (depth + 1) either way, so the network round trips are the same. Only prefetching,
+  or batching independent reads with `ctx.all`, reduces them.
+- **HTTP/3 does not help.** Per request it is about equal to HTTP/1.1, and 20 to 30% faster
+  than HTTP/2, with Python's libraries (`aioquic`, `hypercorn`, `httpx`). With large values
+  it is far slower: 997 ms at depth 32, against 213 ms for HTTP/2. TLS adds about 0.1 ms
+  per request on an open connection.
+
+### 2.5 Batching on the WebSocket
+
+`scripts/transport_bench.py`, µs per invocation over the blender invocation, by
+(items per message) × (messages in flight):
+
+| Shape | WebSocket, one dispatch per message | WebSocket, drained | HTTP/1.1 |
+|---|---|---|---|
+| 1 × 1 | 565 | 567 | 1,092 |
+| 1 × 16 | 280 | 239 | 1,565 |
+| 1 × 64 | 261 | 220 | 1,919 |
+| 16 × 4 (batched) | 199 | 196 | 209 |
+
+The in-process floor with JSON both ways is about 210 µs.
+
+- **Pipelining alone leaves about 30% on the table.** That cost is per message: a frame,
+  an event-loop wakeup, and a hop to a body thread.
+- **Draining recovers most of it.** When the worker takes every message already received
+  and runs them in one hop, single-item messages come within about 10% of explicit batches
+  and reach the floor. Batching is no longer needed in the protocol.
+- **HTTP/1.1 needs batching.** Without it, many requests in flight collapse to 1.5 to 1.9 ms
+  each, which is why today's coalescer exists.
 
 ## 3. What others do
 
@@ -273,13 +329,34 @@ Patterns that recur:
 
   JSON is not the cost (section 2.1). Structural fields (keys, statuses, reads, effects
   without their args) become protobuf fields.
-- **Items, not batches.** Each message is one invocation, one observation or one act. The
-  connection is the batch: the runtime can write many messages in one flush, and the worker
-  answers them as they finish, in any order. The coalescer's batching limits become credit
-  limits. "A batch lost whole" becomes "a connection lost whole", with the same rule: each item
+- **One item per message; each side coalesces what is ready.** Each message is one
+  invocation, one observation or one act, answered as it finishes, in any order. There is no
+  batch envelope. The per-message cost that batches saved today is recovered without one
+  (section 2.5):
+  - **Receiving.** The worker takes every message already received in one go and hands them
+    to its body threads in one dispatch.
+  - **Sending.** Each side writes what is queued in one flush, with `TCP_NODELAY`.
+
+  Every other system surveyed sends one item per message on a push stream (section 3).
+  Batching appears only in pull APIs, to save round trips a push stream does not make.
+  "A batch lost whole" becomes "a connection lost whole", with the same rule: each item
   retries, and an item that was in flight on a lost connection retries alone.
-- **Capacity is advertised.** The worker's `Hello` names how many invocations and
-  observations it runs at once. The runtime keeps no more than that in flight on its connection.
+- **Credits per kind, counted in items, granted by the worker.** Invocations, observations
+  and actions each have their own credit, so a burst of slow model calls cannot hold up the
+  workflow bodies that would decide to undo those calls:
+  - **Unit.** One credit is one request ID in flight. Transport buffers count bytes, not
+    items, so they are only a backstop, as Zeebe found.
+  - **Initial grant.** `Hello` carries one per kind.
+  - **Accounting.** The runtime holds `available[kind]`. It takes one credit when it sends an
+    item and returns it when the answer arrives.
+  - **Changing capacity.** `Credit{kind, n}` grants more, for a worker whose capacity grows
+    (Temporal's resource-based slot suppliers). `Draining` takes all credit away.
+  - **Handing back.** `Release{id}` returns an item without counting it as a failure, as
+    durabletask's `Abandon` and Zeebe's yield do.
+
+  A connection that drops returns every credit it held, and its items retry elsewhere. This
+  is safe because invocations are pure and observations are memoized. An act lost this way
+  follows the lost-response rules (section 4.6).
 - **v1 is removed, not kept beside v2.** No HTTP, no `Mz-Agents-Protocol` header or `426`,
   no batch envelopes, `413` splitting or `MAX_BATCH`, and no endpoint URLs. `Hello` carries
   one protocol version, and a mismatch is refused.
@@ -304,6 +381,8 @@ message WorkerMessage {
     ObserveResult observed = 5;
     ActResult acted = 6;
     Draining draining = 7;       // Send no new work; the worker disconnects once in-flight work is answered.
+    Credit credit = 8;           // Grants `n` more items of `kind` (invoke, observe, act).
+    Release release = 9;         // Hands item `id` back unanswered, as if never sent; not a failure.
   }
 }
 

@@ -42,6 +42,9 @@ dev = [
     "anthropic>=2.14",
     "grpcio>=1.86.0",
     "websockets>=17.4",
+    "hypercorn[h3]>=0.18.0",
+    "h2>=4.4.1",
+    "aioquic>=1.9.3",
 ]
 
 [build-system]
