@@ -1,14 +1,14 @@
 # Requirements and setup
 
-This page lists what a deployment needs and how to prepare it: Materialize, the source data your workflows read, clusters, connection settings and runtime configuration. It is for the person who stands up an environment. For a laptop setup, [getting started](../getting-started.md) is shorter.
+This page lists what a deployment needs and how to prepare it: Materialize, the source data your workflows read, clusters, connection settings, runtime configuration, and the connection between workers and the runtime. It is for the person who stands up an environment. For a laptop setup, [getting started](../getting-started.md) is shorter.
 
 ## What you need
 
 - **Materialize** v26.47.0 or later, self-managed, cloud or the emulator. `mz-workflows dev` and the examples use `materialize/materialized:v26.47.0`.
-- **Python 3.13** and the `mz-workflows` package on the hosts that run the runtime, the endpoints and the CLI.
-- **Network access** from the runtime to Materialize (the SQL port, 6875 by default), from the runtime to every endpoint, and from endpoints to the external systems their actions and observables call.
+- **Python 3.13** and the `mz-workflows` package on the hosts that run the runtime, the workers and the CLI.
+- **Network access** from the runtime to Materialize (the SQL port, 6875 by default), from every worker to the port the runtime listens on, and from workers to the external systems their actions and observables call. Workers dial the runtime, so they need no inbound port and no address the runtime can reach. See [connecting workers](#connecting-workers-to-the-runtime).
 - **Replication access** to each source system your workflows read, granted by the team that owns it.
-- **Model credentials** on the endpoints if your workflows call models from observables, for example `ANTHROPIC_API_KEY` for the Anthropic Python SDK.
+- **Model credentials** on the workers if your workflows call models from observables, for example `ANTHROPIC_API_KEY` for the Anthropic Python SDK.
 
 ### Materialize features the engine uses
 
@@ -46,7 +46,7 @@ Each name is a relation in Materialize: a table, a view, or a source table that 
 
 In production, these relations usually come from your operational databases by CDC: a PostgreSQL, MySQL or SQL Server source in Materialize, or a Kafka topic with change events. Materialize keeps them current as the source changes, and a change to a row a run read makes that case run again. No poller, trigger or consumer is needed. Follow Materialize's documentation for creating the source, then:
 
-1. **Create every relation the manifests name before you deploy the engine.** The engine's generated views read them, so a deploy fails if one is missing. Run `mz-workflows sql --part views MANIFEST` to see which relations it reads.
+1. **Create every relation the manifests name before you deploy the engine.** The engine's generated views read them, so a deploy fails if one is missing. Run `mz-workflows sql --part views TARGET` to see which relations it reads.
 2. **Shape them with views if you need to.** A relation can be a view over source tables, for example `support.open_tickets` as the tickets whose status is open. The view's key column must be unique.
 3. **Keep the key stable.** A row whose key changes is a different row. When a row of a case relation disappears, a case that ended with `ctx.end` keeps its result and what it committed. A live case ends: its unsent effects are withdrawn and the effects it maintains and did not commit become [orphans](../concepts/undo.md), which are undone. Committed effects stay. Choose a relation whose rows leave exactly when the reason for the work goes away. See [choosing maintain or commit](../programming/maintain-or-commit.md).
 
@@ -81,7 +81,8 @@ The engine's views are maintained all the time, whether or not cases are active,
 | Variable | Used by | Meaning |
 |---|---|---|
 | `MZ_URL` | every CLI command that connects | Materialize connection URL, the default for `--url`. |
-| `MZ_WORKFLOWS_SECRET` | `serve`, `run`, `dev`, `rollout`, manifest fetches | Shared bearer secret between the runtime and endpoints. Set the same value on both. |
+| `MZ_WORKFLOWS_TOKEN` | `run`, `serve`, `dev` | The bearer token shared by the runtime and its workers. Set the same value on both. See [connecting workers](#connecting-workers-to-the-runtime). |
+| `MZ_WORKFLOWS_BUILD` | `serve`, `deploy`, `manifest`, `dev`, `rollout`, wherever your code is imported | What identifies this build of your code in its manifest, for example a git SHA or an image digest. Unset, the build is a digest of the package's source files. See [what a deploy records](deploying.md#installing-the-engine). |
 | `ANTHROPIC_API_KEY` | `serve`, `dev`, for observables that call Claude | Credentials the Anthropic Python SDK reads. Your observable bodies decide which variables they need. |
 
 ### Runtime settings
@@ -92,12 +93,18 @@ The engine's views are maintained all the time, whether or not cases are active,
 import asyncio
 from datetime import timedelta
 
-from mz_workflows.runtime.endpoints import EndpointClient
+import os
+import ssl
 from mz_workflows.runtime.runtime import Runtime, RuntimeConfig
+
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain("runtime.crt", "runtime.key")
 
 config = RuntimeConfig(
     url="postgresql://agents_runtime@mz.example.com:6875/materialize",
-    endpoints=[EndpointClient("http://refunds-v3:8765", secret="...")],
+    listen=("0.0.0.0", 8766),
+    token=os.environ["MZ_WORKFLOWS_TOKEN"],
+    tls=tls,
     retention=timedelta(days=30),
 )
 asyncio.run(Runtime(config).run())
@@ -106,12 +113,13 @@ asyncio.run(Runtime(config).run())
 | Field | Default | Meaning |
 |---|---|---|
 | `url` | required | Materialize connection URL. |
-| `endpoints` | required | One `EndpointClient` per endpoint. The runtime loads each manifest at start. See [batching](#batching). |
+| `listen` | `None` | The `(host, port)` workers connect to. Port 0 picks a free one. `None` accepts no network connection. `mz-workflows run` passes `--listen`, `127.0.0.1:8766` by default. |
+| `token` | `None` | The bearer token a worker must present. Required unless the host is loopback. `mz-workflows run` reads it from `MZ_WORKFLOWS_TOKEN`. |
+| `tls` | `None` | An `ssl.SSLContext` to serve `wss://` with. `mz-workflows run` builds it from `--tls-cert` and `--tls-key`. |
 | `schema` | `agents` | The engine schema. |
-| `deploy` | `False` | Deploy the engine from the endpoints' manifests before starting the loops. |
-| `invoke_concurrency` | 16 | Cases invoked at once. Each holds a database connection for its read transaction, so the connection pool has this many plus 16. |
-| `call_concurrency` | 128 | Observations in flight at once. A call holds no connection while its observable runs. |
-| `effect_concurrency` | 32 | Effects admitted or sent at once, and effects recovered at once at start and by the sweep. An effect holds no connection while its action runs. |
+| `invoke_concurrency` | 16 | Cases invoked at once, and the most invocations in flight on one worker. Each holds a database connection for its read transaction, so the connection pool has this many plus 16. |
+| `call_concurrency` | 128 | Observations in flight at once, and the most on one worker. A call holds no connection while its observable runs. |
+| `effect_concurrency` | 32 | Effects admitted or sent at once, the most on one worker, and effects recovered at once at start and by the sweep. An effect holds no connection while its action runs. |
 | `seal_concurrency` | 16 | Seals in flight at once. |
 | `max_rounds`, `max_hold`, `max_keys` | 8, 5.0 s, 10,000 | Bounds on one invocation's read transaction: rounds of `needs`, time held open, and distinct keys learned. An invocation that runs out of rounds or time starts again at a fresh `read_at` with what it learned. |
 | `eager_calls`, `eager_time` | 4, 30 s | How many first-time observations one invocation answers inline, and for how long. `eager_calls=0` leaves every call to the Caller loop. |
@@ -119,22 +127,10 @@ asyncio.run(Runtime(config).run())
 | `sweep` | 60 s | How often the sweep looks for `attempting` effects this process is not sending. |
 | `maintenance_every` | 5 minutes | How often maintenance runs. `None` turns it off. |
 | `retention` | 7 days | How long an ended case stays in the hot tables before it may be archived. Keep it longer than every budget window and every wait a reader of a case's result may have. |
+| `item_timeout`, `item_deadline` | 60 s, 48 s | How long the runtime waits for a worker's answer to one item before it counts the answer as lost, and how long it tells the worker it may work on the item. |
+| `max_message_bytes` | 16 MiB | The largest message the runtime sends or accepts. |
 
-### Batching
-
-The runtime sends invocations and observations to an endpoint in batches. Whenever fewer than `max_in_flight` batches of a route are in flight, it sends whatever is waiting, oldest first, without waiting for a batch to fill. Under light load each request goes out alone; under load, requests that queue behind the ones in flight share the next batch. `EndpointClient` takes the knobs:
-
-| Argument | Default | Meaning |
-|---|---|---|
-| `timeout` | 60 s | The HTTP timeout of one request or batch. |
-| `invoke_batch` | 16 | Invocations per batch. The endpoint runs them one after another. |
-| `observe_batch` | 64 | Observations per batch. The endpoint runs them concurrently. |
-| `max_in_flight` | 4 | Batches of one route in flight at once. |
-| `deadline_ratio` | 0.8 | The share of `timeout` the endpoint may spend on a batch. Items it has not answered by then come back as `deadline` and are retried. |
-
-`invoke_batch=1, observe_batch=1` sends every request alone.
-
-### Endpoint settings
+### Endpoint and worker settings
 
 An endpoint is an `Endpoint` object in your code:
 
@@ -148,7 +144,51 @@ ENDPOINT = Endpoint(
 )
 ```
 
-`code_version` names this build. Change it whenever the workflow code changes in a way that should re-run cases. Serve it with `mz-workflows serve module:ENDPOINT`. Requests time out on the runtime side after 60 s. That timeout matters for actions with an idempotency window: the engine stops re-sending an uncertain effect one request timeout before the window ends.
+`code_version` names this version of the code. Change it whenever the workflow code changes in a way that should re-run cases. A *worker* is a process that serves the endpoint to the runtime, started with `mz-workflows serve module:ENDPOINT --runtime URL`.
+
+A worker declares how many items of each kind it takes at once, and the runtime never sends it more. `mz-workflows serve` uses the defaults. To change them, start the worker from Python:
+
+```python
+from mz_workflows import Capacity, serve
+
+serve(ENDPOINT, runtime="wss://runtime.example.com:8766", capacity=Capacity(invoke=64, observe=48, act=16))
+```
+
+| `Capacity` field | Default | Meaning |
+|---|---|---|
+| `invoke` | 64 | Invocations the worker takes at once. It runs their bodies one after another. |
+| `observe` | 48 | Observations in flight at once. |
+| `act` | 16 | Actions in flight at once. |
+
+The runtime uses the lesser of a worker's capacity and its own `invoke_concurrency`, `call_concurrency` and `effect_concurrency`, per kind. The defaults of `observe` and `act` fit the 64 threads that sync observable and action bodies share.
+
+The runtime waits 60 s for the answer to one item (`RuntimeConfig.item_timeout`). An answer that has not come by then counts as lost. For an action that means the effect may have run: an idempotent one is sent again while its idempotency window is open, so choose a window longer than the item timeout.
+
+## Connecting workers to the runtime
+
+The runtime listens on a WebSocket, and every worker dials it and keeps one connection open. All invocations, observations and actions of that worker travel on the connection. Nothing connects to a worker.
+
+```
+runtime host:  mz-workflows run --listen 0.0.0.0:8766 --tls-cert runtime.crt --tls-key runtime.key
+worker hosts:  mz-workflows serve app:ENDPOINT --runtime wss://runtime.example.com:8766
+```
+
+### The token
+
+The runtime and its workers share one bearer token. Set `MZ_WORKFLOWS_TOKEN` to the same value in the environment of the runtime and of every worker, or pass `--token` to `serve`. The runtime checks it before it accepts a connection and answers `401` without it.
+
+A worker that holds the token is sent every snapshot and every action's arguments of the code version it serves, and the runtime records its answers as the results of bodies, observables and actions. Whoever holds the token can therefore read the data your workflows read and decide what they do. Treat it like a database credential: keep it in your secret store, give it only to worker processes, and replace it on the runtime and the workers together when it leaks.
+
+### TLS
+
+The connection carries the token, snapshots and action arguments, so it is encrypted wherever it leaves the machine:
+
+- A runtime with no token listens on loopback only. `--listen` with a host that is not loopback and no `MZ_WORKFLOWS_TOKEN` is refused at start.
+- A worker dials `ws://` only to a loopback host (`localhost`, `127.0.0.1`, `::1`). Every other runtime URL must be `wss://`.
+- `--tls-cert FILE --tls-key FILE` on `mz-workflows run` serve `wss://` with that certificate chain and key. You can also listen on loopback or a private interface and put a TLS-terminating proxy that passes WebSockets in front. Workers then dial the proxy's `wss://` URL.
+- `--insecure` on `serve` allows `ws://` to any host and skips verification of a `wss://` certificate. Use it only on a network you trust end to end.
+
+On one machine, the defaults need none of this: `mz-workflows run` listens on `127.0.0.1:8766`, and `mz-workflows serve app:ENDPOINT --runtime ws://127.0.0.1:8766` connects to it.
 
 ## One runtime at a time
 
@@ -160,7 +200,7 @@ The engine has no lease, lock or fencing token to enforce it. Your supervisor mu
 - Stop the old process and confirm it is gone before starting a new one, for example a Kubernetes `Deployment` with `replicas: 1` and `strategy: Recreate`, or a systemd unit.
 - Never start a second runtime for "faster recovery".
 
-Endpoints have no such limit. Run as many replicas of an endpoint as you like behind a load balancer.
+Workers have no such limit. Run as many workers of a code version as you like: they all connect to the one runtime, which shares the work among them.
 
 ### What a restart does
 
@@ -171,7 +211,8 @@ A restart runs the loops, and nothing else. There is no failover, no standby and
 1. Materialize v26.47.0 or later, with an engine cluster and a source cluster.
 2. A role for the engine whose default cluster is the engine cluster.
 3. Every relation the manifests read exists and is current.
-4. `MZ_URL` and `MZ_WORKFLOWS_SECRET` set on the runtime and endpoint hosts.
-5. Endpoints serving, with `/healthz` behind your health checks.
-6. One runtime, supervised so that at most one runs.
-7. Alerts from [observability](observability.md#what-to-alert-on).
+4. `MZ_URL` set on the runtime host, and `MZ_WORKFLOWS_TOKEN` set on the runtime and worker hosts.
+5. The engine deployed from the manifests of your endpoints.
+6. One runtime, supervised so that at most one runs, listening where the workers can reach it over `wss://`.
+7. Workers running under a supervisor that restarts them.
+8. Alerts from [observability](observability.md#what-to-alert-on).

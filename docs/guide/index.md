@@ -35,7 +35,7 @@ The agent keeps its own actions in line with its decision. It does not undo what
 
 Every *run* of the body executes it from the first line against one consistent snapshot of the data it reads. The engine records what each run read, and when any of it changes, it runs the function again. A change to data the run did not read does not wake it. Answers from models, observables and people are recorded, so a run that repeats asks nobody twice, and the model is asked again only when what it is asked changes. The engine also records the rest of the execution history it needs, such as fixed steps and loop iterations, so a crash or a restart resumes without repeating work. External writes, such as a refund or an email, are *effects*: the body declares them with `ctx.maintain` or `ctx.commit`, and the engine sends each one once, through a *gate*, under its business key.
 
-The engine itself is a set of SQL views over insert-only tables, maintained by [Materialize](https://materialize.com). Materialize observes each source transaction atomically, gives every read in a run one logical timestamp, and pushes changes as they happen, so the engine knows which runs a change affects without polling. Every decision the engine makes, such as which cases are due, which effects may be admitted and which must be undone, is a query you can run. A small runtime process moves rows between the database and the HTTP endpoints that host your code.
+The engine itself is a set of SQL views over insert-only tables, maintained by [Materialize](https://materialize.com). Materialize observes each source transaction atomically, gives every read in a run one logical timestamp, and pushes changes as they happen, so the engine knows which runs a change affects without polling. Every decision the engine makes, such as which cases are due, which effects may be admitted and which must be undone, is a query you can run. A small runtime process moves rows between the database and the workers that host your code, which connect to it.
 
 A durable workflow engine such as Temporal records a process and replays it. A materialized agent recomputes what should be from current data. [Compared with durable workflows](concepts/compared.md) explains the difference, and how the two combine.
 
@@ -62,7 +62,7 @@ mz-workflows is built for decisions that must track data other teams write, and 
 - **Fast agent loops and chat.** Every awaited answer costs at least one pass through the database and one run of the body. A conversational agent with many quick observable turns is better served by a system that keeps the conversation in memory.
 - **Tight loops.** Each loop iteration costs a run and a fresh read. A loop over hundreds of pages of an API is slow compared with a framework that replays an in-memory history.
 - **Uptime targets.** The runtime is one process per engine, with no failover. While it is down, nothing runs. Restarting it loses nothing, but it does not take over automatically.
-- **A small footprint.** A deployment needs a Materialize cluster that runs all the time, replication from each source system (which the team that owns it must grant), a runtime process and your endpoints. It does not shrink to a library on Postgres or a single binary.
+- **A small footprint.** A deployment needs a Materialize cluster that runs all the time, replication from each source system (which the team that owns it must grant), a runtime process and your workers. It does not shrink to a library on Postgres or a single binary.
 - **Acting on every transition.** Effects wait out a settle window, and the engine acts on the value that survives it. A design that must act on every flip of a flag, however brief, should not use it.
 - **Decisions that must never be revised.** These work, but you must put the decision in a step, which fixes its result once it returns, and `commit` what it decides. A body that reads outside a step reacts to every change.
 
@@ -100,7 +100,7 @@ Exact signatures, parameters, defaults and errors of the SDK, the `Client`, the 
 
 ### Operations
 
-Deploying the engine, running the runtime and endpoints, watching cases with `why`, deciding unknown effects, resolving conflicts, pausing actions, rolling out new code, retention and audit export. [Operations guide](operations/index.md).
+Deploying the engine, running the runtime and workers, watching cases with `why`, deciding unknown effects, resolving conflicts, pausing actions, rolling out new code, retention and audit export. [Operations guide](operations/index.md).
 
 ### Patterns
 

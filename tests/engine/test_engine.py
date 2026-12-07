@@ -25,7 +25,6 @@ from mz_workflows.protocol.keys import (
     sealed_key,
 )
 from mz_workflows.runtime.deploy import deploy, maintain
-from mz_workflows.runtime.schema import EngineSchema
 from mz_workflows.sdk.errors import ApprovalClosedError
 from tests.engine.conftest import hexid
 from tests.engine.harness import (
@@ -395,7 +394,7 @@ def test_redeploy_with_a_changed_manifest_keeps_state(engine: Engine, ns: str) -
     engine.execute("INSERT INTO support.orders VALUES (%s, 100, NULL, '1 Main St')", [order])
     run_done(engine, case, f"{ns}-t1", output={"v": 1})
 
-    deploy(engine.conn, EngineSchema.from_manifests([manifest(extra=True)]), engine.schema)
+    deploy(engine.conn, [manifest(extra=True)], engine.schema, replace=True)
     assert engine.query("SELECT run_id FROM latest WHERE case_id = %s", [case]) == [(f"{ns}-t1",)]
     assert engine.due(case) == {}
     assert engine.current(row_key(ORDERS, order, "shipping_address")) == "1 Main St"
@@ -771,7 +770,7 @@ def test_the_undo_wait_outlives_the_runs_maintenance_deletes(engine: Engine, ns:
     assert engine.wait_for(lambda: engine.due(case)) == {case: f"read {timer}"}
     engine.execute("INSERT INTO accepted (run_id, scope, at) VALUES (%s, '', now())", [f"{ns}-t2"])
     assert engine.wait_for(lambda: engine.query("SELECT run_id FROM stale_runs WHERE run_id = %s", [f"{ns}-t1"]))
-    maintain(engine.conn, EngineSchema.from_manifests([manifest()]), engine.schema)
+    maintain(engine.conn, engine.schema)
     assert engine.query("SELECT 1 FROM runs WHERE run_id = %s", [f"{ns}-t1"]) == []
     undo_run(engine, eff, lift)
     assert engine.wait_for(lambda: blocked(engine, lift)) == [("asker re-deciding",)]

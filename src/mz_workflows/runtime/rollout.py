@@ -1,15 +1,17 @@
 """Previewing and applying a rollout: which open cases a new code version would change, and how.
 
-A plan invokes the new version's endpoint for each open case the rollout would move, with the reads that
-case's latest run recorded, and compares the response with what the case declares now. Keys the new code
+A plan runs the new version's code, in the planning process, for each open case the rollout would move,
+with the reads that case's latest run recorded, and compares the response with what the case declares now.
+The code is the `Endpoint` the planner imported, served by a worker over an in-memory session, and its
+manifest must be the one deployed for the version, build included. Keys the new code
 reads that no run recorded are read from `current`. Steps and iterations run inline in the dry invocation:
 one whose scope is sealed answers from its seal, and keeps what it declared, while the new code reaches
 it. Any other runs on the new code, so work after it (a refund after an approval leaves) is counted too.
 Nothing is written.
 
-    plan = await plan_rollout(conn, endpoint, "refund", "v2")
+    plan = await plan_rollout(conn, v2.endpoint, "refund", "v2")
     print(plan)
-    await apply_rollout(conn, endpoint, "refund", "v2")  # RolloutRefused when it would undo confirmed work
+    await apply_rollout(conn, v2.endpoint, "refund", "v2")  # RolloutRefused when it would undo confirmed work
 """
 
 from __future__ import annotations
@@ -19,12 +21,15 @@ from typing import Any, Literal, LiteralString, overload
 
 import psycopg
 
-from mz_workflows.protocol import InvokeResponse, verify_invoke, wire
+from mz_workflows.protocol import InvokeRequest, InvokeResponse, manifest_hash, verify_invoke, wire
 from mz_workflows.protocol.keys import loop_of, parse_key, sealed_key, version_key
 from mz_workflows.protocol.rounds import invoke_rounds
+from mz_workflows.protocol.v2.codec import invoke_response, sent_invoke
 from mz_workflows.runtime.db import READ_AT_SQL, logical_now
-from mz_workflows.runtime.endpoints import EndpointClient
+from mz_workflows.runtime.dispatch import Dispatcher, Kind
 from mz_workflows.runtime.invoker import current_text
+from mz_workflows.runtime.local import Link, link
+from mz_workflows.sdk.endpoint import Endpoint
 
 MAX_ROUNDS = 16  # `needs` rounds of one dry invocation.
 SEALS = ("sealed:", "checkpoint:")  # Keys a dry invocation reads as they stand, not as the latest run read them.
@@ -150,16 +155,41 @@ class _Cell:
 Case = tuple[str, str]
 
 
+class _Session:
+    """A worker serving `endpoint` in this process, reached over an in-memory session."""
+
+    def __init__(self, endpoint: Endpoint) -> None:
+        self.endpoint = endpoint
+        self.manifest = endpoint.manifest()
+        self.dispatcher = Dispatcher(lambda digest: endpoint.code_version)
+        self.link: Link | None = None
+
+    async def __aenter__(self) -> _Session:
+        self.link = await link(self.dispatcher, self.endpoint, name="rollout-plan")
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        if self.link is not None:
+            self.link.kill()
+            await self.link.closed()
+
+    async def invoke(self, request: InvokeRequest) -> InvokeResponse:
+        lease = self.dispatcher.try_lease(self.endpoint.code_version, Kind.INVOKE)
+        if lease is None:
+            raise RuntimeError("the planning worker is not connected")
+        return invoke_response(await self.dispatcher.send(lease, sent_invoke(request).message()))
+
+
 class _Planner:
     def __init__(
         self,
         conn: psycopg.AsyncConnection,
-        endpoint: EndpointClient,
+        endpoint: _Session,
         workflow: str,
         to: str,
     ) -> None:
         self.conn, self.endpoint, self.workflow, self.to = conn, endpoint, workflow, to
-        self.manifest = endpoint.loaded
+        self.manifest = endpoint.manifest
         self.cells: dict[str, _Cell] = {}
         self.kinds: dict[str, str] = {}
 
@@ -247,7 +277,7 @@ class _Planner:
         )
         problems = verify_invoke(self.manifest, req, res)
         if problems:
-            raise ValueError(f"{wf}/{case_id}: the {self.to} endpoint answered wrongly: {problems}")
+            raise ValueError(f"{wf}/{case_id}: the {self.to} code answered wrongly: {problems}")
         if res.status == "failed":
             d.failed[f"{wf}/{case_id}"] = res.error.message if res.error else ""
             d.changed = True
@@ -395,28 +425,37 @@ async def _moving(conn: psycopg.AsyncConnection, workflow: str, to: str, canary_
     return out
 
 
-async def _ready(endpoint: EndpointClient, workflow: str, to: str) -> None:
-    manifest = endpoint.manifest or await endpoint.load_manifest()
+async def _ready(conn: psycopg.AsyncConnection, endpoint: Endpoint, workflow: str, to: str) -> None:
+    """Checks that `endpoint` is the build deployed as `to` and serves `workflow`."""
+    manifest = endpoint.manifest()
     if manifest.code_version != to:
-        raise ValueError(f"the endpoint at {endpoint.url} serves {manifest.code_version}, not {to}")
+        raise ValueError(f"the endpoint imported is {manifest.code_version}, not {to}")
     if manifest.workflow(workflow) is None:
-        raise ValueError(f"the endpoint at {endpoint.url} does not serve {workflow}")
+        raise ValueError(f"the endpoint imported does not serve {workflow}")
+    digest = manifest_hash(manifest)
+    cur = await conn.execute("SELECT 1 FROM deployed WHERE hash = %s", [digest])
+    if await cur.fetchone() is None:
+        raise ValueError(
+            f"the endpoint imported (code version {to}, manifest {digest[:12]}) is not the build deployed: "
+            f"deploy it first, or plan from the build that is deployed"
+        )
 
 
 async def plan_rollout(
     conn: psycopg.AsyncConnection,
-    endpoint: EndpointClient | None,
+    endpoint: Endpoint | None,
     workflow: str,
     to: str,
     *,
     canary_percent: int = 0,
     drain: bool = False,
 ) -> RolloutPlan:
-    """Previews moving `workflow`'s open cases to `to`, served by `endpoint`, without writing anything.
-    `canary_percent` and `drain` are those of the rollout row the plan previews.
+    """Previews moving `workflow`'s open cases to `to`, whose code is `endpoint`, without writing anything.
+    The bodies run in this process. `canary_percent` and `drain` are those of the rollout row the plan
+    previews.
 
-    Raises ValueError when `endpoint` does not serve `workflow` at `to`, or is None while some case would
-    move, and lets endpoint and database errors propagate."""
+    Raises ValueError when `endpoint` does not serve `workflow` at `to`, is not the build deployed as `to`,
+    or is None while some case would move, and lets database errors propagate."""
     _check_percent(canary_percent)
     plan = RolloutPlan(workflow=workflow, to=to)
     roots = await _moving(conn, workflow, to, canary_percent, drain)
@@ -424,23 +463,24 @@ async def plan_rollout(
         return plan
     if endpoint is None:
         raise ValueError(
-            f"{len(roots)} open cases of {workflow} move to {to}: pass the endpoint serving {to} "
+            f"{len(roots)} open cases of {workflow} move to {to}: pass the Endpoint of {to} "
             f"to preview them, or force=True"
         )
-    await _ready(endpoint, workflow, to)
-    planner = _Planner(conn, endpoint, workflow, to)
-    await planner.load()
-    for case_id in roots:
-        d = CaseDiff(workflow=workflow, case_id=case_id)
-        await planner.diff(case_id, d)
-        plan._add(d)
+    await _ready(conn, endpoint, workflow, to)
+    async with _Session(endpoint) as session:
+        planner = _Planner(conn, session, workflow, to)
+        await planner.load()
+        for case_id in roots:
+            d = CaseDiff(workflow=workflow, case_id=case_id)
+            await planner.diff(case_id, d)
+            plan._add(d)
     return plan
 
 
 @overload
 async def apply_rollout(
     conn: psycopg.AsyncConnection,
-    endpoint: EndpointClient | None,
+    endpoint: Endpoint | None,
     workflow: str,
     to: str,
     *,
@@ -451,7 +491,7 @@ async def apply_rollout(
 @overload
 async def apply_rollout(
     conn: psycopg.AsyncConnection,
-    endpoint: EndpointClient | None,
+    endpoint: Endpoint | None,
     workflow: str,
     to: str,
     *,
@@ -462,7 +502,7 @@ async def apply_rollout(
 @overload
 async def apply_rollout(
     conn: psycopg.AsyncConnection,
-    endpoint: EndpointClient | None,
+    endpoint: Endpoint | None,
     workflow: str,
     to: str,
     *,
@@ -472,7 +512,7 @@ async def apply_rollout(
 ) -> RolloutPlan | None: ...
 async def apply_rollout(
     conn: psycopg.AsyncConnection,
-    endpoint: EndpointClient | None,
+    endpoint: Endpoint | None,
     workflow: str,
     to: str,
     *,

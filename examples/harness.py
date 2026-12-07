@@ -19,15 +19,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
-import httpx
 import psycopg
 
 from mz_workflows import Endpoint
 from mz_workflows.client import Client
 from mz_workflows.runtime.deploy import deploy
-from mz_workflows.runtime.endpoints import EndpointClient
+from mz_workflows.runtime.local import Link, link
 from mz_workflows.runtime.runtime import Runtime, RuntimeConfig
-from mz_workflows.runtime.schema import EngineSchema
 from mz_workflows.runtime.sqltext import ident, statements
 from mz_workflows.sdk.timescale import scaled
 
@@ -54,11 +52,9 @@ class Demo:
         assert self._restart is not None
         await self._restart()
 
-    def endpoint(self, code_version: str) -> EndpointClient:
-        """A client of the endpoint serving `code_version`, for `Client.rollout`."""
-        return EndpointClient(
-            f"http://{code_version}", transport=httpx.ASGITransport(app=self.apps[code_version].app())
-        )
+    def endpoint(self, code_version: str) -> Endpoint:
+        """The endpoint serving `code_version`, for `Client.rollout`."""
+        return self.apps[code_version]
 
     def say(self, text: str) -> None:
         if not self.quiet:
@@ -99,7 +95,7 @@ async def running_demo(
 ) -> AsyncGenerator[Demo]:
     """Runs a demo in the database `demo_<name>`, dropped and recreated first:
     runs `setup_sql`, deploys the engine from the endpoints' manifests, and
-    drives them with an in-process runtime.
+    runs a runtime with one worker of each endpoint connected to it, in this process.
     Yields a Demo once the runtime has started. The database is dropped
     afterwards unless `keep`.
 
@@ -120,30 +116,34 @@ async def running_demo(
         for stmt in statements(setup_sql):
             conn.execute(stmt)
         with scaled(factor):
-            deploy(conn, EngineSchema.from_manifests([e.manifest() for e in endpoints]))
+            deploy(conn, [e.manifest() for e in endpoints], replace=True)
         conn.execute("SET search_path = agents, public")
         tasks: list[asyncio.Task] = []
+        workers: list[Link] = []
 
         async def start() -> None:
-            runtime = Runtime(
-                RuntimeConfig(
-                    url=url,
-                    endpoints=[
-                        EndpointClient(f"http://{name}-{i}", transport=httpx.ASGITransport(app=e.app()))
-                        for i, e in enumerate(endpoints)
-                    ],
-                    maintenance_every=None,
-                )
-            )
-            with scaled(factor):  # The runtime's tasks, and the endpoint calls they make, inherit the scale.
-                tasks.append(asyncio.create_task(runtime.run()))
-            await asyncio.wait_for(asyncio.shield(runtime.started.wait()), 30)
+            runtime = Runtime(RuntimeConfig(url=url, maintenance_every=None))
+            with scaled(factor):  # The runtime's tasks and the workers' inherit the scale.
+                task = asyncio.create_task(runtime.run())
+                tasks.append(task)
+                await _reached(runtime.listening, task)
+                for e in endpoints:
+                    joined = await link(runtime.dispatcher, e, name=e.code_version)
+                    if not joined.connected:
+                        raise RuntimeError(f"the runtime refused a worker of {e.code_version}")
+                    workers.append(joined)
+            await _reached(runtime.started, task)
 
         async def stop() -> None:
             while tasks:
                 task = tasks.pop()
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+            while workers:
+                w = workers.pop()
+                w.kill()
+                await w.closed()
+                w.worker.close()
 
         async def restart() -> None:
             await stop()
@@ -162,6 +162,20 @@ async def running_demo(
                 admin.execute(f"DROP DATABASE IF EXISTS {ident(db)} CASCADE")
         elif not quiet:
             print(f"\nkept database {db}; inspect it with: psql {url}")
+
+
+async def _reached(event: asyncio.Event, runtime: asyncio.Task, timeout: float = 30.0) -> None:
+    """Waits for `event`, raising what the runtime task raised if it ended first."""
+    waiter = asyncio.create_task(event.wait())
+    try:
+        done, _ = await asyncio.wait({waiter, runtime}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        waiter.cancel()
+    if runtime in done:
+        runtime.result()
+        raise RuntimeError("the runtime stopped while starting")
+    if waiter not in done:
+        raise TimeoutError("the runtime did not start")
 
 
 def main(run: Callable[..., Coroutine[Any, Any, None]]) -> None:

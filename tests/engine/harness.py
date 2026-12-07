@@ -12,21 +12,22 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Callable, Generator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from mz_workflows.protocol import Manifest, budget_part, wire
+from mz_workflows.protocol import Manifest, budget_part
 from mz_workflows.protocol.keys import row_key
+from mz_workflows.protocol.v2 import codec, pb
 from mz_workflows.runtime.db import Database, Pool
 from mz_workflows.runtime.deploy import deploy
+from mz_workflows.runtime.dispatch import Dispatcher, Kind
 from mz_workflows.runtime.effects import Effects, _effect
-from mz_workflows.runtime.endpoints import EndpointClient, Registry
-from mz_workflows.runtime.schema import EngineSchema
+from mz_workflows.runtime.local import stub
+from mz_workflows.runtime.registry import Registry
 from mz_workflows.runtime.sealer import Sealer
 from mz_workflows.runtime.sqltext import statements, trusted
 from tests.conftest import MZ_URL
@@ -98,6 +99,7 @@ class Engine:
         scopes_done: list[dict] | None = None,
         sleeps_until: int | None = None,
         at: str = "now()",
+        code_version: str | None = None,
     ) -> None:
         """Writes one run and its intents in one transaction, as the runtime does.
 
@@ -111,6 +113,7 @@ class Engine:
         scopes_done: {scope, output, input} for each step or iteration that ended in the run.
         sleeps_until: the deadline of a timed wait (pending only), as the SDK computes it.
         at:      a SQL expression for runs.at.
+        code_version: the code version that ran it.
         sealed:  also seal the case with this run's output and `input`, as the runtime's Sealer does once the
                  run passes its recheck, with a seal of `seal_scope` ('' for a case seal, else a step or
                  iteration's scope).
@@ -120,8 +123,8 @@ class Engine:
             cur.execute(
                 trusted(
                     "INSERT INTO runs (run_id, workflow, case_id, version, status, finished, output, reason,"
-                    f" read_at, at, sleeps_until) VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', {at}, {at},"
-                    " %s::text::mz_timestamp)"
+                    f" read_at, at, sleeps_until, code_version) VALUES (%s, %s, %s, %s, %s, %s, %s, 'test', {at},"
+                    f" {at}, %s::text::mz_timestamp, %s)"
                 ),
                 [
                     run_id,
@@ -132,6 +135,7 @@ class Engine:
                     finished,
                     None if output is None else Jsonb(output),
                     None if sleeps_until is None else str(sleeps_until),
+                    code_version,
                 ],
             )
             # The runtime records what the run declares in `declared` with the run.
@@ -268,7 +272,7 @@ def fresh_deployed(manifests: list[Manifest], setup_sql: str = "", schema: str =
         with psycopg.connect(_url_for(db), autocommit=True) as conn:
             for stmt in statements(setup_sql):
                 conn.execute(trusted(stmt))
-            deploy(conn, EngineSchema.from_manifests(manifests), schema)
+            deploy(conn, manifests, schema, replace=True)
             yield Engine(conn, db, schema)
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
@@ -328,7 +332,7 @@ def default_spend(action: str, args: dict) -> list[dict]:
 def manifest(extra: bool = False) -> Manifest:
     """The blender fixture manifest plus a child-only workflow, a code-started workflow, and a budgeted
     action. `extra` adds a column and a workflow."""
-    doc = json.loads((FIXTURES / "00-manifest.json").read_text())["response"]
+    doc = json.loads((FIXTURES / "00-manifest.json").read_text())["manifest"]
     doc["actions"] += [_SMS, _HOLD, _LIFT]
     wf = doc["workflows"][0]
     wf["uses"]["children"] = ["fraud_review"]
@@ -422,99 +426,117 @@ def outbox(
 def eligible_row(e: Engine, eid: str) -> tuple:
     """The row the runtime's `eligible` subscription would hand to Effects.handle."""
     (row,) = e.query(
-        "SELECT effect_id, action, key, args::text, workflow, compensates, refuse FROM eligible WHERE effect_id = %s",
+        "SELECT effect_id, action, key, args::text, workflow, compensates, refuse, code_version FROM eligible"
+        " WHERE effect_id = %s",
         [eid],
     )
     return row
 
 
-def recover(e: Engine, *, concurrency: int = 32) -> list[dict]:
-    """Runs Effects.recover, at most `concurrency` effects at once, against an endpoint that answers every
-    /act with ok. Returns the /act requests it received."""
+@asynccontextmanager
+async def serving(
+    e: Engine, answer: Callable[[str, Any], Any] | None = None, *, size: int = 4, concurrency: int = 32
+) -> AsyncGenerator[_Served]:
+    """A dispatcher with one scripted worker of the test manifest connected, and a pool on the engine.
+    The worker answers each item with what `answer(kind, message)` returns, as `stub` does. By default it
+    answers every act with ok and records it in `acts`."""
+    registry = Registry([manifest()])
+    dispatcher = Dispatcher(registry.pool_of)
     acts: list[dict] = []
-    served = manifest().model_dump(mode="json", by_alias=True)
 
-    def endpoint(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/manifest":
-            return httpx.Response(200, content=wire.dumps(served))
-        acts.append(json.loads(req.content))
-        return httpx.Response(200, json={"status": "ok"})
+    def ok(kind: str, message: Any) -> Any:
+        assert kind == "act", kind
+        acts.append(codec.act_request(message).model_dump(mode="json", by_alias=True))
+        return pb.ActResult(result=b"null")
 
-    async def run() -> None:
-        registry = Registry([EndpointClient("http://endpoint", transport=httpx.MockTransport(endpoint))])
-        pool = Pool(Database(e.url, e.schema), size=4)
-        try:
-            await registry.load()
-            await Effects(pool, registry, "recovering", concurrency=concurrency).recover()
-        finally:
-            await pool.close()
-            await registry.close()
+    db = Database(e.url, e.schema)
+    pool = Pool(db, size=size)
+    worker = await stub(dispatcher, manifest(), answer or ok)
+    assert worker.connected
+    try:
+        yield _Served(db, pool, registry, dispatcher, acts, concurrency)
+    finally:
+        await dispatcher.close()
+        await worker.ended()
+        await pool.close()
 
-    asyncio.run(run())
-    return acts
+
+class _Served:
+    def __init__(
+        self, db: Database, pool: Pool, registry: Registry, dispatcher: Dispatcher, acts: list[dict], concurrency: int
+    ) -> None:
+        self.db, self.pool, self.registry, self.dispatcher = db, pool, registry, dispatcher
+        self.acts, self.concurrency = acts, concurrency
+
+    def effects(self, owner: str) -> Effects:
+        return Effects(self.pool, self.registry, self.dispatcher, owner, concurrency=self.concurrency)
+
+
+def recover(e: Engine, *, concurrency: int = 32) -> list[dict]:
+    """Runs Effects.recover, at most `concurrency` effects at once, against a worker that answers every act
+    with ok. Returns the acts it received."""
+
+    async def run() -> list[dict]:
+        async with serving(e, concurrency=concurrency) as s:
+            effects = s.effects("recovering")
+            try:
+                await effects.recover()
+            finally:
+                await effects.close()
+            return s.acts
+
+    return asyncio.run(run())
 
 
 def sweep(e: Engine, *stuck: tuple[dict, str]) -> list[dict]:
-    """Runs Effects.sweep, then Effects._recover_one on each (effect, state) of `stuck` as a caller that
-    passes it regardless of its state would, against an endpoint that answers every /act with ok. Returns
-    the /act requests it received."""
-    acts: list[dict] = []
-    served = manifest().model_dump(mode="json", by_alias=True)
+    """Runs Effects.sweep, then recovers each (effect, state) of `stuck` as a caller that passes it
+    regardless of its state would, against a worker that answers every act with ok. Returns the acts it
+    received."""
 
-    def endpoint(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/manifest":
-            return httpx.Response(200, content=wire.dumps(served))
-        acts.append(json.loads(req.content))
-        return httpx.Response(200, json={"status": "ok"})
+    async def run() -> list[dict]:
+        async with serving(e) as s:
+            effects = s.effects("sweeping")
+            try:
+                await effects.sweep()
+                for eff, state in stuck:
+                    eff = {**eff, "workflow": WF, "compensates": None}
+                    if await effects._recover_one(eff, state, "gone"):
+                        await effects.execute(eff)
+            finally:
+                await effects.close()
+            return s.acts
 
-    async def run() -> None:
-        registry = Registry([EndpointClient("http://endpoint", transport=httpx.MockTransport(endpoint))])
-        pool = Pool(Database(e.url, e.schema), size=4)
-        try:
-            await registry.load()
-            effects = Effects(pool, registry, "sweeping")
-            await effects.sweep()
-            for eff, state in stuck:
-                await effects._recover_one({**eff, "workflow": WF, "compensates": None}, state, "gone")
-        finally:
-            await pool.close()
-            await registry.close()
-
-    asyncio.run(run())
-    return acts
+    return asyncio.run(run())
 
 
 def admit(e: Engine, *rows: tuple, owners: tuple[str, ...] = ()) -> list[dict]:
-    """Reserves, rechecks and executes `rows` concurrently, as given, against an endpoint that answers
-    every /act with ok. Row i is admitted by the runtime `owners[i]`, default one runtime for all. Returns
-    the /act requests it received."""
-    acts: list[dict] = []
-    served = manifest().model_dump(mode="json", by_alias=True)
+    """Reserves, rechecks and executes `rows` concurrently, as given, against a worker that answers every
+    act with ok. Row i is admitted by the runtime `owners[i]`, default one runtime for all. Returns the
+    acts it received."""
 
-    def endpoint(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/manifest":
-            return httpx.Response(200, content=wire.dumps(served))
-        acts.append(json.loads(req.content))
-        return httpx.Response(200, json={"status": "ok"})
-
-    async def run() -> None:
-        registry = Registry([EndpointClient("http://endpoint", transport=httpx.MockTransport(endpoint))])
-        pool = Pool(Database(e.url, e.schema), size=len(rows))
-        try:
-            await registry.load()
+    async def run() -> list[dict]:
+        async with serving(e, size=len(rows)) as s:
             names = owners or ("harness",) * len(rows)
-            runtimes = {o: Effects(pool, registry, o) for o in names}
+            runtimes = {o: s.effects(o) for o in names}
 
             async def one(owner: str, row: tuple) -> None:
-                await runtimes[owner]._admit(_effect(row))
+                eff = _effect(row)
+                lease = s.dispatcher.try_lease(manifest().code_version, Kind.ACT)
+                assert lease is not None
+                first = await runtimes[owner]._admit(eff, lease)
+                if first is None:
+                    lease.release()
+                    return
+                await runtimes[owner].execute(eff, first=first, lease=lease)
 
-            await asyncio.gather(*(one(o, r) for o, r in zip(names, rows, strict=False)))
-        finally:
-            await pool.close()
-            await registry.close()
+            try:
+                await asyncio.gather(*(one(o, r) for o, r in zip(names, rows, strict=False)))
+            finally:
+                for r in runtimes.values():
+                    await r.close()
+            return s.acts
 
-    asyncio.run(run())
-    return acts
+    return asyncio.run(run())
 
 
 def seal_case(e: Engine, case: str, workflow: str = "order_exception") -> None:

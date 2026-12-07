@@ -145,13 +145,13 @@ An acknowledgement is a decision at a moment, so the body commits it. An effect 
 uv run mz-workflows dev support.app:ENDPOINT
 ```
 
-`mz-workflows dev` deploys the engine into the schema `agents`, serves your endpoint on a free local port, and runs the runtime against it, all in one process. It prints one line when it is ready:
+`mz-workflows dev` deploys the engine into the schema `agents`, runs the runtime listening on a free local port, and connects a worker serving your endpoint to it, all in one process. It prints one line when it is ready:
 
 ```
-serving ['acknowledge'] at http://127.0.0.1:53817, engine in schema agents of postgresql://...
+serving ['acknowledge'] to the runtime at ws://127.0.0.1:53817, engine in schema agents of postgresql://...
 ```
 
-The runtime calls `classify` on your endpoint the first time a case asks, and records the answer. To ask a real model, replace the observable's body with a call to it, for example through the Anthropic Python SDK, and bump `version` so answers recorded by the stand-in are not reused. [Observables](programming/observables.md#call-a-model) shows how.
+The runtime has the worker run `classify` the first time a case asks, and records the answer. To ask a real model, replace the observable's body with a call to it, for example through the Anthropic Python SDK, and bump `version` so answers recorded by the stand-in are not reused. [Observables](programming/observables.md#call-a-model) shows how.
 
 ## Open a ticket and watch the case
 

@@ -170,21 +170,21 @@ The runtime then emits one span for each of these units of work:
 |---|---|
 | `invoke` | One invocation of a due case, through the runs it records, with how many rounds it sent. |
 | `fetch` | One lookup of snapshot keys in Materialize, with how many keys it asked for. |
-| `round` | One round sent to the endpoint and answered, with its number, snapshot size and status. |
+| `round` | One round sent to a worker and answered, with its number, snapshot size and status. |
 | `record` | The write transaction that records one run. |
 | `admit` | One admission of an effect by the gate. |
-| `act` | One `POST /act` call, with its attempt number and outcome. |
+| `act` | One `Act` sent to a worker, with its attempt number and outcome. |
 | `seal` | One seal of a case, step or iteration, with its scope. |
 
 Attributes are prefixed `mz_workflows.`, for example `mz_workflows.workflow`, `mz_workflows.case_id`, `mz_workflows.effect_id`. Without a configured provider, spans cost nothing and go nowhere.
 
-An endpoint process with a tracer provider emits a `body` span for each round of a workflow's body it runs, with its `round` number and `status`. The time of a `round` span minus that of its `body` span is what the transport cost.
+A worker process with a tracer provider emits a `body` span for each round of a workflow's body it runs, with its `round` number and `status`. The time of a `round` span minus that of its `body` span is what the transport cost.
 
-Spans are not linked to the endpoint's own traces, because the endpoint protocol carries no trace context. Correlate by `case_id` and `effect_id` instead.
+Spans are not linked to the worker's own traces, because the worker protocol carries no trace context. Correlate by `case_id` and `effect_id` instead.
 
 ## Logs
 
-The runtime logs with Python's `logging` under `mz_workflows.runtime`, at the level `--log-level` sets. It logs start, each handler failure with its backoff, sweep and maintenance failures, and rollout changes at start. Ship them like any service log. A handler failure is retried, so a single error line is not an incident. The same error repeating for one case or effect is.
+The runtime logs with Python's `logging` under `mz_workflows.runtime`, at the level `--log-level` sets. It logs start, each worker that connects, is refused or disconnects, each code version that loses its last worker (`has no worker: its work waits`) or gets one back, each handler failure with its backoff, sweep and maintenance failures, and rollout changes at start. A worker logs under `mz_workflows.sdk`: its connection, each refusal with the runtime's reason, and each reconnect. Ship them like any service log. A handler failure is retried, so a single error line is not an incident. The same error repeating for one case or effect is.
 
 ## What to alert on
 
@@ -192,15 +192,15 @@ Thresholds depend on your settle windows, your approvals and your tolerance, so 
 
 **Page someone:**
 
-- **The runtime is down.** While it is down, nothing runs, nothing is sent, nothing is sealed. Monitor the process, and `/healthz` of every endpoint.
+- **The runtime is down.** While it is down, nothing runs, nothing is sent, nothing is sealed. Monitor the process. Workers have no health route: monitor their processes too, and the runtime's `has no worker` log line, which says a code version's work is waiting.
 - **`unknown` effects.** `SELECT count(*) FROM agents.effect_state WHERE state = 'unknown'`. Each one has a case waiting for a person. A burst for one action usually means [a bad action deploy](runbooks.md#a-bad-action-deploy-made-many-effects-unknown).
 - **Stuck compensations.** `SELECT count(*) FROM agents.stuck_compensations`. A reversal did not happen.
 
 **Ticket or dashboard:**
 
 - **Conflicts.** `SELECT count(*) FROM agents.conflicts`. Cases wait until someone chooses.
-- **Effects `attempting` past their expected time.** `SELECT count(*) FROM agents.stuck_effects WHERE state = 'attempting'`. They are re-sent or marked `unknown` by the sweep. A steady count means the target or the endpoint is slow.
-- **Cases that stay in `due`.** A case in `due` that is still there on the next check is not being run. Check the runtime and the endpoint of its code version.
+- **Effects `attempting` past their expected time.** `SELECT count(*) FROM agents.stuck_effects WHERE state = 'attempting'`. They are re-sent or marked `unknown` by the sweep. A steady count means the target or the workers are slow, or that the effects' code version [has no worker](runbooks.md#work-is-waiting-for-a-worker).
+- **Cases that stay in `due`.** A case in `due` that is still there on the next check is not being run. Check the runtime and the workers of its code version.
 - **Calls that stay in `open_calls`.** An observable, or the model behind it, is failing.
 - **Keys `held` for longer than their settle window**, by reason. `paused` is deliberate. `over budget` and `held by hold_while` are your policies working, but a long tail is worth a look. `held by a re-deciding owner` that stays points to a case stuck in a wait.
 - **Approvals waiting too long.** `approvals` grouped by `queue`.

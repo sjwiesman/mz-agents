@@ -101,18 +101,18 @@ def test_action_outcomes(sim: Any, mode: str, outcomes: list[str], attempts: int
 @pytest.mark.parametrize(
     "case, mode, fault, calls_made, final",
     [
-        ("lost-request", "idem", {"status": 503}, 1, "confirmed"),
+        ("lost-request", "idem", {}, 1, "confirmed"),
         ("lost-response", "idem", {"timeout": True, "after_running": True}, 2, "confirmed"),
-        ("ran-then-503", "once", {"status": 503, "after_running": True}, 1, "unknown"),
+        ("ran-then-503", "once", {"after_running": True}, 1, "unknown"),
         ("timed-out", "once", {"timeout": True}, 0, "unknown"),
         ("lost-single", "single", {"timeout": True, "after_running": True}, 2, "confirmed"),
-        ("503-single", "single", {"status": 503, "after_running": True, "times": 2}, 3, "confirmed"),
+        ("503-single", "single", {"after_running": True, "times": 2}, 3, "confirmed"),
     ],
 )
 def test_act_transport_faults_are_unknown(
     sim: Any, case: str, mode: str, fault: dict, calls_made: int, final: str
 ) -> None:
-    sim.fail_requests("/act", **fault)
+    sim.fail_requests("act", **fault)
     start(sim, case, mode)
     sim.settle()
     assert len(calls(sim, ACTIONS[mode], case)) == calls_made
@@ -120,7 +120,7 @@ def test_act_transport_faults_are_unknown(
 
 
 def test_result_survives_lost_act_response(sim: Any) -> None:
-    sim.fail_requests("/act", status=503, after_running=True)
+    sim.fail_requests("act", after_running=True)
     sim.start(reships, "c2", {})
     sim.settle()
     assert sim.outcome(reships, "c2") == "TRK-1"
@@ -128,8 +128,8 @@ def test_result_survives_lost_act_response(sim: Any) -> None:
 
 
 def test_observable_transport_faults_are_retried(sim: Any) -> None:
-    sim.fail_requests("/observe", status=503)
-    sim.fail_requests("/invoke", status=503)
+    sim.fail_requests("observe")
+    sim.fail_requests("invoke")
     start(sim, "observable-503", "observable")
     sim.settle()
     assert output(sim, "observable-503") == "answer for observable-503"

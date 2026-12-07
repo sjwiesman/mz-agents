@@ -297,6 +297,22 @@ CREATE TABLE IF NOT EXISTS archive_seals (
     archived_at mz_timestamp
 );
 
+-- Every manifest ever deployed, one row per manifest hash. The hash covers the
+-- build, so two builds of one code version are two rows.
+CREATE TABLE IF NOT EXISTS deployed_manifests (
+    hash         text,
+    code_version text,
+    manifest     text,          -- the manifest as JSON
+    at           mz_timestamp
+);
+
+-- The deployed set after each deploy or retire: the hashes of the manifests
+-- whose workers the runtime accepts. The newest row is the current set.
+CREATE TABLE IF NOT EXISTS deployed_sets (
+    hashes jsonb,               -- an array of manifest hashes
+    at     mz_timestamp
+);
+
 CREATE INDEX IF NOT EXISTS runs_run_id ON runs (run_id);
 CREATE INDEX IF NOT EXISTS runs_case ON runs (workflow, case_id);
 CREATE INDEX IF NOT EXISTS intents_run_id ON intents (run_id);

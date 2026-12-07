@@ -1,13 +1,14 @@
 {
   "kind": "manifest",
-  "description": "GET /manifest",
-  "response": {
-    "protocol": 1,
+  "description": "The manifest a worker's Hello carries and `mz-workflows deploy` records.",
+  "manifest": {
+    "protocol": 2,
     "sdk": {
       "name": "mz-workflows-python",
       "version": "0.0.1"
     },
     "code_version": "2026-11-05.1",
+    "build": "blender-fixtures",
     "workflows": [
       {
         "name": "order_exception",

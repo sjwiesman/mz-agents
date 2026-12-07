@@ -31,7 +31,7 @@ from mz_workflows.sdk.declarations import (
     observable,
     view,
 )
-from mz_workflows.sdk.endpoint import Endpoint, serve
+from mz_workflows.sdk.endpoint import Endpoint
 from mz_workflows.sdk.errors import (
     ApprovalClosedError,
     BudgetExceededError,
@@ -56,6 +56,7 @@ from mz_workflows.sdk.errors import (
     StepInputChangedError,
     UsageError,
 )
+from mz_workflows.sdk.worker import Capacity, Worker, serve
 
 __all__ = [
     # Declaring
@@ -94,6 +95,8 @@ __all__ = [
     # Serving
     "Endpoint",
     "serve",
+    "Worker",
+    "Capacity",
     # Errors
     "MzWorkflowsError",
     "NoDecision",

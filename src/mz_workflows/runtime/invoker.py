@@ -1,4 +1,8 @@
-"""Running a due case: the round loop against the endpoint, then recording the run.
+"""Running a due case: the round loop against a worker, then recording the run.
+
+An invocation takes a lease on a worker of the case's code version before it holds anything else: with
+no worker free it leaves the queue (`Waiting`), holding no connection and no read transaction. The version
+is guessed first and checked against the case's assignment inside the read transaction.
 
 One invocation holds one read transaction for all its rounds, so every value it sends was read at one
 `read_at`. Materialize does not let reads and writes share a transaction, so the run is recorded afterwards
@@ -22,24 +26,39 @@ from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
 import psycopg
+from pydantic import ValidationError
 
-from mz_workflows.protocol import PROTOCOL_VERSION, InvokeRequest, InvokeResponse, Snapshot, verify_invoke, wire
+from mz_workflows.protocol import InvokeResponse, Manifest, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
 from mz_workflows.protocol.keys import events_since_source, input_key, result_key, row_key, version_key
-from mz_workflows.protocol.models import Call, Held, WorkflowDecl
+from mz_workflows.protocol.models import Call, WorkflowDecl
+from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke, invoke_response, keys_fit
 from mz_workflows.runtime.caller import Caller
 from mz_workflows.runtime.db import Database, Pool, logical_now
-from mz_workflows.runtime.endpoints import EndpointClient, Registry
+from mz_workflows.runtime.dispatch import POISON_LOSSES, Dispatcher, Kind, Lease, NotSent, Refused
+from mz_workflows.runtime.registry import Registry
+from mz_workflows.runtime.watch import Park, Waiting
 from mz_workflows.tracing import span
 
 log = logging.getLogger("mz_workflows.runtime")
 
 TIMER = "timer:"  # The seal scope prefix of a deadline, followed by its timed read key.
 CONTINUED_MEMORY = 4096  # Cases run inline again remembered, so a stale `due` row for one is checked first.
+VERSION_MEMORY = 4096  # Cases whose code version is remembered as the next guess.
+REASSIGN_LIMIT = 3  # Guesses of a case's code version one handling makes before it gives up for now.
+ENVELOPE_BYTES = 64 * 1024  # Room kept in a message for everything but the snapshot's present values.
 
 
 class ProtocolViolation(Exception):
-    """The endpoint's response failed verification. Nothing is recorded."""
+    """The worker's response failed verification. Nothing is recorded."""
+
+
+class _Reassigned(Exception):
+    """The case is assigned another code version than the lease's."""
+
+    def __init__(self, version: str) -> None:
+        super().__init__(version)
+        self.version = version
 
 
 @dataclass
@@ -52,8 +71,16 @@ class _Snapshot:
     def knows(self, key: str) -> bool:
         return key in self.text or key in self.absent
 
-    def wire(self) -> Snapshot:
-        return Snapshot(values={k: wire.loads(v) for k, v in self.text.items()}, absent=sorted(self.absent))
+    def fitting(self, required: Sequence[str], limit: int) -> dict[str, str]:
+        """The present values an Invoke of `limit` bytes carries: all of them when they fit, else the
+        `required` keys and as many others as fit. Raises Refused (`too_large`) when the required ones
+        alone do not fit."""
+        if sum(len(k) + 4 * len(v) + 8 for k, v in self.text.items()) <= limit:
+            return self.text
+        fit = keys_fit(self.text, required, limit)
+        if fit is None:
+            raise Refused("too_large", f"the keys the body reads are over the {limit} bytes one message carries")
+        return {k: v for k, v in self.text.items() if k in fit}
 
 
 LOOKUP_CHUNK = 1000  # Values in one `IN` list.
@@ -107,7 +134,7 @@ def input_keys(wf: WorkflowDecl, case_id: str) -> list[str]:
 
 
 class Invoker:
-    """Runs due cases against their endpoints and records the runs.
+    """Runs due cases on workers of their code version and records the runs.
 
     `max_rounds` bounds the `needs` rounds of one read transaction, and `max_hold` (seconds) bounds how long
     one is held open. Hitting either restarts at a fresh `read_at`, keeping every key learned so far, for as
@@ -124,6 +151,7 @@ class Invoker:
         db: Database,
         pool: Pool,
         registry: Registry,
+        dispatcher: Dispatcher,
         *,
         max_rounds: int = 8,
         max_hold: float = 5.0,
@@ -137,6 +165,7 @@ class Invoker:
         self.owner = owner
         self.pool = pool
         self.registry = registry
+        self.dispatcher = dispatcher
         self.max_rounds = max_rounds
         self.max_hold = max_hold
         self.max_keys = max_keys
@@ -145,36 +174,78 @@ class Invoker:
         self.eager_seconds = eager_seconds
         self._cases: dict[tuple[str, str], tuple[asyncio.Lock, list[int]]] = {}  # Lock and handlers using it.
         self._continued: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._versions: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self._single = registry.single_versions()
 
     async def handle(self, row: tuple) -> None:
         """Runs a `due` row `(workflow, case_id, reason)`. One case runs one invocation at a time in this
         invoker. A row for a case another invocation was running, or that an invocation ran again inline,
-        may predate those runs, so the case runs only if `due` still lists it."""
+        may predate those runs, so the case runs only if `due` still lists it.
+
+        Raises Waiting, holding nothing, when no worker of the case's code version has a free invoke
+        credit, and Park for a case lost with its worker `POISON_LOSSES` times in a row or assigned a
+        version that is not deployed."""
         workflow, case_id, reason = row
         cell = (workflow, case_id)
+        key = ("invoke", workflow, case_id)
+        if self.dispatcher.poisoned(key):
+            self.dispatcher.forget(key)
+            raise Park(f"{workflow}/{case_id}: its worker was lost {POISON_LOSSES} times in a row while it ran")
         lock, users = self._cases.setdefault(cell, (asyncio.Lock(), [0]))
         users[0] += 1
         stale = lock.locked() or cell in self._continued
         self._continued.pop(cell, None)
         try:
-            async with lock, self.pool.connection() as conn:
-                if stale:
-                    cur = await conn.execute(
-                        "SELECT reason FROM due WHERE workflow = %s AND case_id = %s", [workflow, case_id]
-                    )
-                    still = await cur.fetchone()
-                    if still is None:
-                        return
-                    reason = still[0]
-                if await self.invoke(conn, workflow, case_id, reason):
-                    self._continued[cell] = None
-                    self._continued.move_to_end(cell)
-                    while len(self._continued) > CONTINUED_MEMORY:
-                        self._continued.popitem(last=False)
+            async with lock:
+                for _ in range(REASSIGN_LIMIT):
+                    version = await self._guess(workflow, case_id)
+                    lease = self.dispatcher.try_lease(version, Kind.INVOKE, key=key)
+                    if lease is None:
+                        raise Waiting(version, Kind.INVOKE)
+                    try:
+                        async with self.pool.connection() as conn:
+                            if stale:
+                                cur = await conn.execute(
+                                    "SELECT reason FROM due WHERE workflow = %s AND case_id = %s", [workflow, case_id]
+                                )
+                                still = await cur.fetchone()
+                                if still is None:
+                                    return
+                                reason = still[0]
+                            if await self.invoke(conn, lease, workflow, case_id, reason):
+                                self._continued[cell] = None
+                                self._continued.move_to_end(cell)
+                                while len(self._continued) > CONTINUED_MEMORY:
+                                    self._continued.popitem(last=False)
+                            return
+                    except _Reassigned as e:
+                        self._remember(cell, e.version)
+                    except NotSent:
+                        pass  # Nothing reached the worker: take another lease, or wait for one.
+                    finally:
+                        lease.release()
+                raise RuntimeError(f"{workflow}/{case_id}: its code version assignment kept changing")
         finally:
             users[0] -= 1
             if users[0] == 0:
                 del self._cases[cell]
+
+    def _remember(self, cell: tuple[str, str], version: str) -> None:
+        self._versions[cell] = version
+        self._versions.move_to_end(cell)
+        while len(self._versions) > VERSION_MEMORY:
+            self._versions.popitem(last=False)
+
+    async def _guess(self, workflow: str, case_id: str) -> str:
+        """The code version the case probably runs: the one it last ran, else the only one deployed for
+        its workflow, else its assignment, read outside any transaction. `run` checks the guess."""
+        version = self._versions.get((workflow, case_id)) or self._single.get(workflow)
+        if version is not None and version in self.registry.versions:
+            return version
+        vkey = version_key(workflow, case_id)
+        async with self.pool.connection() as conn:
+            found = await current_text(conn, [vkey])
+        return self.registry.version_for(workflow, wire.loads(found[vkey]) if vkey in found else None)
 
     async def _fetch(self, conn: psycopg.AsyncConnection, snap: _Snapshot, keys: list[str]) -> None:
         """Adds the keys `snap` does not know yet, as present or absent."""
@@ -189,10 +260,13 @@ class Invoker:
             else:
                 snap.absent.add(k)
 
-    async def invoke(self, conn: psycopg.AsyncConnection, workflow: str, case_id: str, reason: str) -> bool:
-        """Runs one case to a recorded run, then, while that run waits only on calls it made for the first
-        time and the invocation's inline budget covers them, answers them inline and runs the case again.
-        Returns whether it ran the case again.
+    async def invoke(
+        self, conn: psycopg.AsyncConnection, lease: Lease, workflow: str, case_id: str, reason: str
+    ) -> bool:
+        """Runs one case to a recorded run on `lease`, then, while that run waits only on calls it made for
+        the first time and the invocation's inline budget covers them, answers them inline and runs the case
+        again. Returns whether it ran the case again. The lease is given back while inline calls are
+        answered, and the case runs again only if a credit is free then; every lease taken is given back.
 
         A call answered inline is recorded as the `Caller` records any call. When an inline call raises,
         or the budget's time runs out before every call is answered, the invocation ends: a call still
@@ -203,51 +277,71 @@ class Invoker:
             calls_left = self.eager_calls
             runs = 0
             rounds = [0]
-            while True:
-                budget = calls_left if time.monotonic() - started < self.eager_seconds else 0
-                res, calls = await self.run(conn, workflow, case_id, reason, budget, rounds)
-                runs += 1
-                s.set_attribute("mz_workflows.runs", runs)
-                s.set_attribute("mz_workflows.rounds", rounds[0])
-                if not calls:
-                    return runs > 1
-                calls_left -= len(calls)
-                assert self.caller is not None  # Without a caller the budget is 0, so `run` answers no call inline.
-                tasks = [self.caller.answer_inline(c) for c in calls]
-                done, running = await asyncio.wait(tasks, timeout=self.eager_seconds - (time.monotonic() - started))
-                failed = [t for t in done if t.exception() is not None]
-                if running or failed:
-                    for t in failed:
-                        log.warning(
-                            "%s/%s: an inline call failed, leaving it open: %r", workflow, case_id, t.exception()
-                        )
-                    return runs > 1
-                reason = f"read {res.suspended_on[0]}"
+            try:
+                while True:
+                    budget = calls_left if time.monotonic() - started < self.eager_seconds else 0
+                    res, calls = await self.run(conn, lease, workflow, case_id, reason, budget, rounds)
+                    runs += 1
+                    s.set_attribute("mz_workflows.runs", runs)
+                    s.set_attribute("mz_workflows.rounds", rounds[0])
+                    if not calls:
+                        return runs > 1
+                    lease.release()
+                    calls_left -= len(calls)
+                    assert self.caller is not None  # Without a caller the budget is 0: `run` answers no call inline.
+                    tasks = [self.caller.answer_inline(c) for c in calls]
+                    done, running = await asyncio.wait(tasks, timeout=self.eager_seconds - (time.monotonic() - started))
+                    failed = [t for t in done if t.exception() is not None]
+                    if running or failed:
+                        for t in failed:
+                            if not isinstance(t.exception(), Waiting):
+                                log.warning(
+                                    "%s/%s: an inline call failed, leaving it open: %r",
+                                    workflow,
+                                    case_id,
+                                    t.exception(),
+                                )
+                        return runs > 1
+                    again = self.dispatcher.try_lease(lease.pool, Kind.INVOKE, key=lease.key)
+                    if again is None:
+                        return runs > 1  # The results make the case due, and it waits for a credit there.
+                    lease = again
+                    reason = f"read {res.suspended_on[0]}"
+            finally:
+                lease.release()
 
     async def run(
         self,
         conn: psycopg.AsyncConnection,
+        lease: Lease,
         workflow: str,
         case_id: str,
         reason: str,
         budget: int = 0,
         rounds: list[int] | None = None,
     ) -> tuple[InvokeResponse, list[tuple]]:
-        """Runs one case to a recorded run. Returns the run's response and, when the run waits only on
-        observations it requested for the first time and there are at most `budget` of them, those
-        calls as `open_calls` rows, reserved with the `Caller` before the run commits.
+        """Runs one case to a recorded run on the worker `lease` names, keeping the lease. Returns the
+        run's response and, when the run waits only on observations it requested for the first time and
+        there are at most `budget` of them, those calls as `open_calls` rows, reserved with the `Caller`
+        before the run commits.
 
         The warm snapshot holds the case's input keys, every key the previous run of the case read or peeked
-        and the case's `version:` key, which picks the endpoint and is recorded as a read, so a rollout that
+        and the case's `version:` key, which picks the code version and is recorded as a read, so a rollout that
         assigns the case another version rolls the run back. The case's timer seals are
         passed as `timers`, so a re-run cannot move a deadline an earlier run fixed, even after a run that
         never reached it. The previous run's peeks that hold (`protocol.held`) are passed as `held`, so a
         peek made again in the same scope sees the value that run saw and a model request built from it is
         the one already answered. A transaction that runs out of rounds or time restarts at a fresh
-        `read_at` with every key learned so far. Raises ProtocolViolation when the response fails verification,
-        RuntimeError when a transaction learns no new key or the invocation learns more than `max_keys`, and
-        lets endpoint and database errors propagate. Nothing is recorded in any of those cases. Each round sent
-        adds one to `rounds[0]`, when given."""
+        `read_at` with every key learned so far. A snapshot larger than one message carries is sent without
+        the warm keys that do not fit, and the body asks for those it reads.
+
+        Raises ProtocolViolation when the response fails verification, RuntimeError when a transaction learns
+        no new key or the invocation learns more than `max_keys`, Refused (the case parks) when the worker
+        refuses the item or the keys the body reads do not fit one message, NotSent when the lease's
+        connection closed before a round was handed to it, Lost when a round sent has no answer, and lets
+        database errors propagate. It raises before the first round when the case is assigned another code
+        version than the lease's. Nothing is recorded in any of those cases. Each round sent adds one to
+        `rounds[0]`, when given."""
         wf = self.registry.workflow(workflow)
         learned: dict[str, None] = {}  # Every key the endpoint asked for, in order.
         while True:
@@ -312,33 +406,41 @@ class Invoker:
                         (key, scope): (val, ref or prev[0]) for key, scope, val, ref in peeks if holds(scope, moves)
                     }
                 assigned = wire.loads(snap.text[vkey]) if vkey in snap.text else None
-                endpoint = self.registry.endpoint_for(workflow, assigned)
+                code_version = self.registry.version_for(workflow, assigned)
+                if code_version != lease.pool:
+                    raise _Reassigned(code_version)
+                self._remember((workflow, case_id), code_version)
+                manifest = self.registry.manifest(code_version)
 
                 invocation_id = str(uuid.uuid4())
                 started = time.monotonic()
                 res: InvokeResponse | None = None
                 progressed = False
+                limit = lease.connection.max_message_bytes - ENVELOPE_BYTES
                 for rnd in range(1, self.max_rounds + 1):
-                    req = InvokeRequest(
-                        protocol=PROTOCOL_VERSION,
+                    req = SentInvoke(
                         invocation_id=invocation_id,
                         round=rnd,
-                        code_version=endpoint.loaded.code_version,
+                        code_version=code_version,
                         workflow=workflow,
                         case_id=case_id,
                         reason=reason,
                         read_at=read_at,
-                        snapshot=snap.wire(),
+                        values=snap.fitting([*input_keys(wf, case_id), *learned], limit),
+                        absent=frozenset(snap.absent),
                         timers=timers,
-                        held=[
-                            Held(key=k, scope=sc, value=None if v is None else wire.loads(v), absent=v is None)
-                            for (k, sc), (v, _) in held.items()
-                        ],
+                        held=tuple(HeldPeek(k, sc, v) for (k, sc), (v, _) in held.items()),
                     )
                     if rounds is not None:
                         rounds[0] += 1
-                    with span("round", round=rnd, keys=len(snap.text) + len(snap.absent)) as rs:
-                        res = await endpoint.invoke(req)
+                    with span("round", round=rnd, keys=len(req.values) + len(req.absent)) as rs:
+                        answer = await self.dispatcher.send(
+                            lease, req.message(int(self.dispatcher.deadline * 1000)), keep=True
+                        )
+                        try:
+                            res = invoke_response(answer)
+                        except (ValidationError, ValueError) as e:
+                            raise ProtocolViolation(f"{workflow}/{case_id}: {e}") from e
                         rs.set_attribute("mz_workflows.status", res.status)
                     if res.status != "needs":
                         break
@@ -365,7 +467,7 @@ class Invoker:
                     if at >= newest.get(fp, at):
                         newest[fp], existing[fp] = at, wire.loads(request)
 
-            problems = verify_invoke(endpoint.loaded, req, res)
+            problems = verify_invoke(manifest, req, res)
             if problems:
                 raise ProtocolViolation(f"{workflow}/{case_id}: {problems}")
             calls = _new_calls(req, res, existing)
@@ -378,7 +480,7 @@ class Invoker:
             try:
                 with span("record"):
                     await self._record(
-                        conn, endpoint, req, res, snap, version, prev_ready, existing, timers, held, [vkey]
+                        conn, manifest, req, res, snap, version, prev_ready, existing, timers, held, [vkey]
                     )
             except BaseException:
                 if caller is not None:
@@ -399,8 +501,8 @@ class Invoker:
     async def _record(
         self,
         conn: psycopg.AsyncConnection,
-        endpoint: EndpointClient,
-        req: InvokeRequest,
+        manifest: Manifest,
+        req: SentInvoke,
         res: InvokeResponse,
         snap: _Snapshot,
         version: int,
@@ -417,7 +519,6 @@ class Invoker:
         written once. A person's request is written again when what the reviewer is shown changes. `held`
         maps each peek the request held to the value it held and the run that first saw that value: such a
         peek is recorded with that value, and `ref` naming that run."""
-        manifest = endpoint.loaded
         run_id = uuid.uuid4().hex
         rows: list[tuple] = []
         for r in res.reads:
@@ -435,7 +536,7 @@ class Invoker:
                 rows.append(("read", key, snap.text.get(key), None, None, None, None))
         for e in res.effects:
             action = manifest.action(e.action)
-            assert action is not None  # verify_invoke checked that the endpoint declares every effect's action.
+            assert action is not None  # verify_invoke checked that the manifest declares every effect's action.
             settle = action.settle_ms
             # The settle window runs from the first of an unbroken series of runs emitting this effect.
             ready_at = prev_ready.get(e.effect_id, req.read_at + settle)
@@ -569,13 +670,13 @@ class Invoker:
         log.debug("%s/%s v%d: %s", req.workflow, req.case_id, version, res.status)
 
 
-def _call_request(req: InvokeRequest, c: Call) -> dict[str, Any]:
+def _call_request(req: SentInvoke, c: Call) -> dict[str, Any]:
     """The `requests` row of an observation."""
     scoped = {} if c.scope is None else {"scope": c.scope}
     return {"case": req.case_id, **scoped, **c.request.model_dump()}
 
 
-def _new_calls(req: InvokeRequest, res: InvokeResponse, existing: dict[str, Any]) -> list[tuple]:
+def _new_calls(req: SentInvoke, res: InvokeResponse, existing: dict[str, Any]) -> list[tuple]:
     """The `open_calls` rows of the calls a pending run waits on, when every key it waits on is the result
     of an observation it requests for the first time. Otherwise none."""
     if res.status != "pending":

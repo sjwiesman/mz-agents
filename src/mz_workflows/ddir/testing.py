@@ -21,8 +21,6 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from mz_workflows.client import (
     CHOICES,
     ApprovalRequest,
@@ -43,12 +41,13 @@ from mz_workflows.ddir.server import DdirServer
 from mz_workflows.ddir.store import wire_value
 from mz_workflows.protocol.keys import row_id_text, stay_case_id
 from mz_workflows.protocol.models import ViewDecl
-from mz_workflows.runtime.endpoints import EndpointClient
+from mz_workflows.runtime.dispatch import Kind
+from mz_workflows.runtime.local import Faults, KindName, Link, link
 from mz_workflows.sdk import Action, ApprovalClosedError, Endpoint, Observable, StepFn, View, Workflow
 from mz_workflows.sdk._scopes import step_scope
 from mz_workflows.sdk.jsonable import to_json
 from mz_workflows.sdk.timescale import scaled
-from mz_workflows.testing import ActionScript, ObservableScript, _Fault, _FaultTransport
+from mz_workflows.testing import ActionScript, ObservableScript
 
 
 class DdirTable:
@@ -88,8 +87,7 @@ class DdirSimulation:
         time_scale: float = 600.0,
         epoch_ms: int = 1,
         concurrency: int | None = None,
-        invoke_batch: int = 16,
-        observe_batch: int = 64,
+        workers: int = 1,
         wal_sync: bool = True,
     ) -> None:
         if time_scale <= 0:
@@ -120,15 +118,17 @@ class DdirSimulation:
         for w in manifest.workflows:
             if w.cases is not None:
                 self._case_of.setdefault(w.cases.relation, []).append(w.name)
-        self._transport = _FaultTransport()
-        self._transport.inners["sim"] = httpx.ASGITransport(app=self.endpoint.app())
+        self._manifest = manifest
+        self._faults = Faults()
+        self._worker_count = workers
+        self._workers_stopped = False
+        self.workers: list[Link] = []
 
         self._epoch_ms = epoch_ms
         self._wal_sync = wal_sync
         # One limit for every queue, when given, in place of their defaults.
         queues = ("invoke", "call", "effect")
-        self._limits = {} if concurrency is None else {f"{q}_concurrency": concurrency for q in queues}
-        self._invoke_batch, self._observe_batch = invoke_batch, observe_batch
+        self._limits: dict[str, Any] = {} if concurrency is None else {f"{q}_concurrency": concurrency for q in queues}
         self._dir = tempfile.TemporaryDirectory(prefix="mz-workflows-ddir-")
         self.wal = Path(self._dir.name) / "wal.jsonl"
         self._loop = asyncio.new_event_loop()
@@ -141,14 +141,7 @@ class DdirSimulation:
         self.server = DdirServer()
         self.runtime = DdirRuntime(
             DdirConfig(
-                endpoints=[
-                    EndpointClient(
-                        "http://sim",
-                        transport=self._transport,
-                        invoke_batch=self._invoke_batch,
-                        observe_batch=self._observe_batch,
-                    )
-                ],
+                manifests=[self._manifest],
                 server=self.server,
                 epoch_ms=self._epoch_ms,
                 error_retry=timedelta(minutes=5) / self.time_scale,
@@ -158,6 +151,9 @@ class DdirSimulation:
             )
         )
         self._task = self._call(self._spawn())
+        self.workers = []
+        if not self._workers_stopped:
+            self._call(self._connect())
         deadline = time.monotonic() + 30
         while not self.runtime.started.is_set():
             self._raise_if_dead()
@@ -165,10 +161,58 @@ class DdirSimulation:
                 raise TimeoutError("the ddir runtime did not start")
             time.sleep(0.02)
 
+    async def _connect(self) -> None:
+        with scaled(self._factor):
+            for i in range(self._worker_count):
+                joined = await link(self.runtime.dispatcher, self.endpoint, faults=self._faults, name=f"sim-{i}")
+                if not joined.connected:
+                    raise RuntimeError("the ddir runtime refused a worker")
+                self.workers.append(joined)
+
+    def stop_workers(self, *, drain: bool = False) -> None:
+        """Disconnects every worker (as Simulation.stop_workers)."""
+        self._workers_stopped = True
+
+        async def stop() -> None:
+            for w in list(self.workers):
+                if drain:
+                    await w.stop()
+                else:
+                    w.kill()
+                await w.closed()
+                w.worker.close()
+                self.workers.remove(w)
+
+        self._call(stop())
+
+    def start_workers(self) -> None:
+        """Connects fresh workers (as Simulation.start_workers)."""
+        self._workers_stopped = False
+        self._call(self._connect())
+
+    def kill_worker(self, worker: Link) -> None:
+        """Disconnects one of `workers` as a crash does (as Simulation.kill_worker)."""
+
+        async def kill() -> None:
+            worker.kill()
+            await worker.closed()
+            self.workers.remove(worker)
+
+        self._call(kill())
+
+    def sent(self, kind: KindName) -> int:
+        """How many items of `kind` the running runtime handed to workers."""
+        return self.runtime.dispatcher.sent[Kind(kind)]
+
     def _halt(self) -> None:
         async def stop() -> None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+            for w in self.workers:
+                w.kill()
+                await w.closed()
+                w.worker.close()
+            self.workers = []
 
         try:
             self._call(stop(), timeout=30)
@@ -410,10 +454,16 @@ class DdirSimulation:
         return self._actions[action.name]
 
     def fail_requests(
-        self, path: str, *, status: int = 503, timeout: bool = False, after_running: bool = False, times: int = 1
+        self,
+        kind: KindName,
+        *,
+        refuse: bool = False,
+        timeout: bool = False,
+        after_running: bool = False,
+        times: int = 1,
     ) -> None:
-        with self._transport._lock:
-            self._transport.faults.append(_Fault(path, status, timeout, after_running, times))
+        """Makes the next `times` items of `kind` fail (as Simulation.fail_requests)."""
+        self._faults.fail(kind, refuse=refuse, timeout=timeout, after_running=after_running, times=times)
 
     # Waiting.
 

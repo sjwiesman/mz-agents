@@ -1,7 +1,10 @@
-"""Answering open calls: observables on endpoints.
+"""Answering open calls: observables on workers.
 
 A call stays in `open_calls` until a result lands, so a crash between making the
 call and recording its answer makes the call again. Observables must be safe to repeat.
+
+A call with no worker of its code version free waits (`Waiting`) without using an
+attempt, and nothing is recorded for it.
 
 The Invoker may answer a call inline, as soon as it records the run that made it
 (`answer_inline`). The `open_calls` row such a call may briefly show is then
@@ -17,25 +20,38 @@ from collections import OrderedDict
 from datetime import timedelta
 from typing import Any
 
-import httpx
 import psycopg
 
-from mz_workflows.protocol import PROTOCOL_VERSION, ObserveCall, ObserveRequest, Ok, wire
+from mz_workflows.protocol import ObserveCall, ObserveRequest, Ok, wire
+from mz_workflows.protocol.v2.codec import observe_message, observe_response
 from mz_workflows.runtime.db import Pool, logical_now
-from mz_workflows.runtime.endpoints import Registry
+from mz_workflows.runtime.dispatch import POISON_LOSSES, Dispatcher, Kind, Lost, NotSent, Refused, Throttled
+from mz_workflows.runtime.registry import Registry
+from mz_workflows.runtime.watch import Waiting
 
 log = logging.getLogger("mz_workflows.runtime")
 
 INLINE_MEMORY = 4096  # Inline answers remembered, so a stale `open_calls` row does not call again.
+ATTEMPT_MEMORY = 4096  # Calls whose used attempts are remembered while they wait for a worker.
 
 
 class Caller:
     """Answers one open call per `handle` and records the result in `results`, on a connection of
     `pool`. A subclass that records results elsewhere overrides `_answer` and passes no pool."""
 
-    def __init__(self, pool: Pool | None, registry: Registry, *, error_retry: timedelta = timedelta(minutes=5)) -> None:
+    def __init__(
+        self,
+        pool: Pool | None,
+        registry: Registry,
+        dispatcher: Dispatcher,
+        *,
+        error_retry: timedelta = timedelta(minutes=5),
+    ) -> None:
         self.pool = pool
         self.registry = registry
+        self.dispatcher = dispatcher
+        # Per fingerprint: the attempts used and the last error, kept while the call waits for a worker.
+        self._attempts: OrderedDict[str, tuple[int, str]] = OrderedDict()
         self.error_retry_ms = round(error_retry / timedelta(milliseconds=1))
         # Per reserved fingerprint: True once its inline answer is recorded, False if there is none, or the
         # exception the inline answer raised.
@@ -99,9 +115,9 @@ class Caller:
         """Answers an `open_calls` row `(workflow, fingerprint, kind, request, code_version)`.
 
         A failed observation is recorded as the call's error, which expires after `error_retry`, so the call
-        opens again while a run still awaits it. Nothing is recorded, and the call stays open, when the
-        endpoint refuses the request with a 4xx (EndpointError, which parks the call), and on registry
-        lookup and database errors."""
+        opens again while a run still awaits it. Nothing is recorded, and the call stays open, when no
+        worker of its code version has a free observe credit (Waiting), when the worker refuses the item
+        (Refused, which parks the call), and on registry lookup and database errors."""
         claim = self._inline.get(row[1])
         if claim is not None:
             try:
@@ -114,11 +130,13 @@ class Caller:
         await self._answer(row)
 
     async def _answer(self, row: tuple) -> None:
-        workflow, fingerprint, _kind, request_text, _code_version = row
+        workflow, fingerprint, _kind, request_text, code_version = row
         request = wire.loads(request_text)
         for field in ("case", "scope"):
             request.pop(field, None)
-        result, error, expires = await self._observe(workflow, fingerprint, ObserveCall.model_validate(request))
+        result, error, expires = await self._observe(
+            workflow, fingerprint, ObserveCall.model_validate(request), code_version
+        )
         if error is not None:
             expires = self.error_retry_ms
         if self.pool is None:
@@ -126,34 +144,74 @@ class Caller:
         async with self.pool.connection() as conn:
             await record_result(conn, fingerprint, result, error, expires)
 
-    # Each answers (result, error, ms until the answer expires or None).
-    async def _observe(self, workflow: str, fingerprint: str, req: ObserveCall) -> tuple[Any, str | None, int | None]:
-        decl, client = self.registry.observable(req.observable, req.version)
-        error = "no attempt made"
-        for attempt in range(1, decl.retry.max_attempts + 1):
+    def _used(self, fingerprint: str, attempts: int, error: str) -> None:
+        self._attempts[fingerprint] = (attempts, error)
+        self._attempts.move_to_end(fingerprint)
+        while len(self._attempts) > ATTEMPT_MEMORY:
+            self._attempts.popitem(last=False)
+
+    async def _observe(
+        self, workflow: str, fingerprint: str, req: ObserveCall, code_version: str | None = None
+    ) -> tuple[Any, str | None, int | None]:
+        """Answers (result, error, ms until the answer expires or None), on a worker of the request's code
+        version when that is deployed and declares the observable, else of the newest version that does.
+
+        An answer lost after it was sent uses one of the observable's attempts, as a failure the body
+        reports does. A call lost with its worker `POISON_LOSSES` times in a row ends as an error. Raises
+        Waiting, using no attempt, when no worker has a free credit."""
+        decl, pool = self.registry.observable(req.observable, req.version, code_version)
+        key = ("observe", fingerprint)
+        while True:
+            used, error = self._attempts.get(fingerprint, (0, "no attempt made"))
+            if self.dispatcher.poisoned(key):
+                self.dispatcher.forget(key)
+                error = f"its worker was lost {POISON_LOSSES} times in a row while it ran"
+                used = decl.retry.max_attempts
+            if used >= decl.retry.max_attempts:
+                self._attempts.pop(fingerprint, None)
+                return None, error, None
+            lease = self.dispatcher.try_lease(pool, Kind.OBSERVE, key=key)
+            if lease is None:
+                raise Waiting(pool, Kind.OBSERVE)
+            message = observe_message(
+                ObserveRequest(
+                    workflow=workflow,
+                    observable=req.observable,
+                    version=req.version,
+                    args=req.args,
+                    fingerprint=fingerprint,
+                    attempt=used + 1,
+                ),
+                code_version=pool,
+                deadline_ms=int(self.dispatcher.deadline * 1000),
+            )
             try:
-                res = await client.observe(
-                    ObserveRequest(
-                        protocol=PROTOCOL_VERSION,
-                        workflow=workflow,
-                        observable=req.observable,
-                        version=req.version,
-                        args=req.args,
-                        fingerprint=fingerprint,
-                        attempt=attempt,
-                    )
-                )
-            except httpx.HTTPError as e:
+                answer = await self.dispatcher.send(lease, message)
+            except NotSent:
+                continue
+            except Throttled as t:
+                await asyncio.sleep(t.retry_after)
+                continue
+            except Lost as e:
                 error = f"{type(e).__name__}: {e}"
+            except Refused as e:
+                if e.type != "too_large":
+                    raise
+                self._attempts.pop(fingerprint, None)
+                return None, f"TooLarge: {e}", None
             else:
+                res = observe_response(answer)
                 if isinstance(res, Ok):
+                    self._attempts.pop(fingerprint, None)
                     return res.result, None, req.expire_after_ms
                 error = f"{res.error.type}: {res.error.message}"
                 if res.error_class == "permanent":
+                    self._attempts.pop(fingerprint, None)
                     return None, error, None
-            if attempt < decl.retry.max_attempts:
-                await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (attempt - 1))
-        return None, error, None
+            used += 1
+            self._used(fingerprint, used, error)
+            if used < decl.retry.max_attempts:
+                await asyncio.sleep(decl.retry.backoff_ms / 1000 * 2 ** (used - 1))
 
 
 async def record_result(

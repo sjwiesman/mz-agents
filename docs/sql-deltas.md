@@ -678,3 +678,38 @@ ever ran or every row of the user relations.
 - **Sweep.** `resumable_effects` is the former `stuck_effects`, and the
   sweep reads it. `stuck_effects` is the operators' view: it adds every
   `unknown` effect with its case, issue, error and decision.
+
+### D24. The deployed set, and effects routed by code version (done)
+
+- **`deployed_manifests` and `deployed_sets`.** Two insert-only tables.
+  `deployed_manifests` holds each manifest ever deployed, keyed by its hash
+  (`manifest_hash`, which covers `code_version` and `build`).
+  `deployed_sets` holds one row per change of the set, the hashes deployed
+  from then on. The views `deployed_set` (the newest row) and `deployed` (its
+  manifests) are what a runtime loads at start and what `rollout` checks a
+  build against. `mz-workflows deploy` adds to the set, `deploy --replace`
+  sets it, and `retire` removes one version. Nothing is updated in place.
+- **Maintenance.** `stale_deployed_sets` is every set row but the newest, and
+  `stale_deployed_manifests` every manifest the newest set does not name.
+  Maintenance deletes those older than the retention, like every other row
+  that leaves.
+- **`version_uses`.** What still names a code version: a rollout (live or
+  canary), an open case assigned to it, an effect whose newest outbox state
+  is `admitted` or `attempting` and that recorded it, and an open call.
+  `retire` refuses a version this view lists, unless forced.
+- **`code_version` on `eligible`.** `versions` carries the code version of the
+  newest run that declares each version of an effect, and `admissible`,
+  `refusable` and `eligible` pass it on. The runtime leases a worker of that
+  version before it reserves the effect, and writes the leased worker's
+  version on the effect's first `attempting` row. Every later attempt reads
+  it back from the outbox, so an effect is executed by the code that declared
+  it, across restarts and whatever other versions declare the action.
+  `open_calls` carries `requests.code_version` the same way for observations.
+- **Declarations the engine reads must agree.** `EngineSchema.from_manifests`
+  refuses a set whose manifests disagree on an action's budgets,
+  `on_conflict`, `settle_ms`, `undo`, `update` or `detail`: the views are
+  generated from one declaration per action. What only a worker reads may
+  differ between versions.
+- **Recovery.** A runtime at start releases an `admitted` reservation another
+  runtime left, in that owner's name, and `eligible` offers the effect again.
+  It resumes `attempting` effects in the background, beside admission.

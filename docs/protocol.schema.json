@@ -31,7 +31,7 @@
     },
     "ActRequest": {
       "additionalProperties": false,
-      "description": "One attempt of an admitted effect. The idempotency key is the effect ID.",
+      "description": "One attempt of an admitted effect. The idempotency key is the effect ID. For an update, `action`\nis the update action, `args` the new effect's declared args, and `replaces` the effect it replaces.",
       "properties": {
         "action": {
           "minLength": 1,
@@ -56,10 +56,16 @@
           "title": "Idempotency Key",
           "type": "string"
         },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
+        "replaces": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Replaced"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "workflow": {
           "minLength": 1,
@@ -68,7 +74,6 @@
         }
       },
       "required": [
-        "protocol",
         "workflow",
         "action",
         "effect_id",
@@ -247,91 +252,6 @@
         "material"
       ],
       "title": "Approval",
-      "type": "object"
-    },
-    "BatchItem": {
-      "additionalProperties": false,
-      "description": "One item's answer: exactly one of `response` (an InvokeResponse, or an observable's Ok or ObserveFailure) and\n`error`.",
-      "properties": {
-        "error": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BatchItemError"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "response": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Response"
-        }
-      },
-      "title": "BatchItem",
-      "type": "object"
-    },
-    "BatchItemError": {
-      "additionalProperties": false,
-      "description": "Why one item of a batch has no response. `bad_request`, `not_found` and `code_version` are the\nrefusals a lone request would get as 400, 404 and 409. `internal` is a failure of the endpoint, not of\nthe body, and `deadline` an item not answered by the batch's deadline.",
-      "properties": {
-        "message": {
-          "default": "",
-          "title": "Message",
-          "type": "string"
-        },
-        "type": {
-          "enum": [
-            "bad_request",
-            "not_found",
-            "code_version",
-            "internal",
-            "deadline"
-          ],
-          "title": "Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type"
-      ],
-      "title": "BatchItemError",
-      "type": "object"
-    },
-    "BatchResults": {
-      "additionalProperties": false,
-      "description": "The body of a 200 answer to a batch: one item per request, in the requests' order.",
-      "properties": {
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
-        "results": {
-          "items": {
-            "$ref": "#/$defs/BatchItem"
-          },
-          "title": "Results",
-          "type": "array"
-        }
-      },
-      "required": [
-        "protocol",
-        "results"
-      ],
-      "title": "BatchResults",
       "type": "object"
     },
     "BudgetDecl": {
@@ -780,62 +700,6 @@
       "title": "Held",
       "type": "object"
     },
-    "HttpError": {
-      "additionalProperties": false,
-      "properties": {
-        "error": {
-          "$ref": "#/$defs/HttpErrorInfo"
-        }
-      },
-      "required": [
-        "error"
-      ],
-      "title": "HttpError",
-      "type": "object"
-    },
-    "HttpErrorInfo": {
-      "additionalProperties": false,
-      "description": "The body of a non-2xx endpoint response. `supported` lists the accepted protocol versions on a\n`protocol_version` error.",
-      "properties": {
-        "message": {
-          "default": "",
-          "title": "Message",
-          "type": "string"
-        },
-        "supported": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "integer"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Supported"
-        },
-        "type": {
-          "enum": [
-            "protocol_version",
-            "bad_request",
-            "not_found",
-            "code_version",
-            "unauthorized",
-            "too_large"
-          ],
-          "title": "Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type"
-      ],
-      "title": "HttpErrorInfo",
-      "type": "object"
-    },
     "Idempotent": {
       "additionalProperties": false,
       "properties": {
@@ -856,46 +720,6 @@
         "ttl_ms"
       ],
       "title": "Idempotent",
-      "type": "object"
-    },
-    "InvokeBatch": {
-      "additionalProperties": false,
-      "description": "The body of `POST /invoke`: invocations of distinct cases, answered in order. Items whose run has not\nstarted `deadline_ms` after the batch arrived are answered `deadline`.",
-      "properties": {
-        "deadline_ms": {
-          "anyOf": [
-            {
-              "description": "Milliseconds, or an mz_timestamp in epoch ms",
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Deadline Ms"
-        },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
-        "requests": {
-          "items": {
-            "$ref": "#/$defs/InvokeRequest"
-          },
-          "maxItems": 256,
-          "minItems": 1,
-          "title": "Requests",
-          "type": "array"
-        }
-      },
-      "required": [
-        "protocol",
-        "requests"
-      ],
-      "title": "InvokeBatch",
       "type": "object"
     },
     "InvokeRequest": {
@@ -923,11 +747,6 @@
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
           "title": "Invocation Id",
           "type": "string"
-        },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
         },
         "read_at": {
           "description": "Milliseconds, or an mz_timestamp in epoch ms",
@@ -964,7 +783,6 @@
         }
       },
       "required": [
-        "protocol",
         "invocation_id",
         "round",
         "code_version",
@@ -1049,11 +867,6 @@
           "$ref": "#/$defs/JsonValue",
           "default": null
         },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
         "reads": {
           "default": [],
           "items": {
@@ -1104,7 +917,6 @@
         }
       },
       "required": [
-        "protocol",
         "status"
       ],
       "title": "InvokeResponse",
@@ -1185,6 +997,12 @@
           "title": "Actions",
           "type": "array"
         },
+        "build": {
+          "description": "Identifies the code of this build: bodies included, which the declarations leave out",
+          "minLength": 1,
+          "title": "Build",
+          "type": "string"
+        },
         "code_version": {
           "minLength": 1,
           "title": "Code Version",
@@ -1199,7 +1017,7 @@
           "type": "array"
         },
         "protocol": {
-          "const": 1,
+          "const": 2,
           "title": "Protocol",
           "type": "integer"
         },
@@ -1227,6 +1045,7 @@
         "protocol",
         "sdk",
         "code_version",
+        "build",
         "workflows"
       ],
       "title": "Manifest",
@@ -1289,46 +1108,6 @@
         "version"
       ],
       "title": "ObservableDecl",
-      "type": "object"
-    },
-    "ObserveBatch": {
-      "additionalProperties": false,
-      "description": "The body of `POST /observe`: calls with distinct fingerprints, run concurrently and answered in order.\nA call still running `deadline_ms` after the batch arrived is cancelled and answered `deadline`.",
-      "properties": {
-        "deadline_ms": {
-          "anyOf": [
-            {
-              "description": "Milliseconds, or an mz_timestamp in epoch ms",
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Deadline Ms"
-        },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
-        "requests": {
-          "items": {
-            "$ref": "#/$defs/ObserveRequest"
-          },
-          "maxItems": 256,
-          "minItems": 1,
-          "title": "Requests",
-          "type": "array"
-        }
-      },
-      "required": [
-        "protocol",
-        "requests"
-      ],
-      "title": "ObserveBatch",
       "type": "object"
     },
     "ObserveCall": {
@@ -1425,11 +1204,6 @@
           "title": "Observable",
           "type": "string"
         },
-        "protocol": {
-          "const": 1,
-          "title": "Protocol",
-          "type": "integer"
-        },
         "version": {
           "minLength": 1,
           "title": "Version",
@@ -1442,7 +1216,6 @@
         }
       },
       "required": [
-        "protocol",
         "workflow",
         "observable",
         "version",
@@ -1533,6 +1306,32 @@
         "key"
       ],
       "title": "Read",
+      "type": "object"
+    },
+    "Replaced": {
+      "additionalProperties": false,
+      "description": "The effect an update replaces: its action, its ID, and what its body returned when it confirmed.",
+      "properties": {
+        "action": {
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "effect_id": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Effect Id",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "required": [
+        "action",
+        "effect_id",
+        "result"
+      ],
+      "title": "Replaced",
       "type": "object"
     },
     "RetryPolicy": {
@@ -1805,5 +1604,5 @@
       "type": "object"
     }
   },
-  "title": "mz-workflows protocol v1"
+  "title": "mz-workflows protocol v2 models"
 }

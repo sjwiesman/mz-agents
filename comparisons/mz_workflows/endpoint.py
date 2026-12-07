@@ -1,6 +1,6 @@
 """One endpoint serving S1 to S7 and S9 to S11.
 
-    uv run mz-workflows serve comparisons.mz_workflows.endpoint:ENDPOINT --port 8765
+    uv run mz-workflows serve comparisons.mz_workflows.endpoint:ENDPOINT --runtime ws://127.0.0.1:8766
 
 The runtime deploys from `ENDPOINT.manifest()`. Change `code_version` whenever
 workflow behavior changes, then move cases with `Client.rollout`, as

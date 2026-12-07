@@ -25,7 +25,8 @@ E1, E_OTHER = "e1".ljust(32, "0"), "e2".ljust(32, "0")
 async def started(server: DdirServer) -> Engine:
     engine = Engine(server.port)
     await engine.start({"admitted": lambda k, v: (k, v), "seals": lambda k, v: (k, v), "eligible": lambda k, v: (k, v)})
-    await engine.write([("workflows", (engine.names.name("w"),), (), 1)])
+    name = engine.names.name
+    await engine.write([("workflows", (name("w"),), (), 1), ("serving", (name("a"),), (), 1)])
     return engine
 
 

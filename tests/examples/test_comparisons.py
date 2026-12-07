@@ -134,7 +134,7 @@ def deciding(sim: Simulation, workflow: str, case_id: str) -> object:
 
 def test_s1_refund_once_through_a_lost_response_and_a_restart(sim: Simulation) -> None:
     order(sim, "o1a", "k1")
-    sim.fail_requests("/act", status=503, after_running=True)  # The refund happens, the answer is lost.
+    sim.fail_requests("act", after_running=True)  # The refund happens, the answer is lost.
     h = sim.start(s1.wf, "t1a", ticket("t1a", "o1a", "k1", "Cracked lid, please refund $40"))
     sim.restart()
     assert h.result(WAIT).output == "refunded"

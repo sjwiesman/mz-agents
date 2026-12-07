@@ -164,7 +164,6 @@ def invoke(
     absent = list(absent)
     while True:
         req = InvokeRequest(
-            protocol=1,
             invocation_id=str(uuid.uuid4()),
             round=1,
             code_version=CODE,
@@ -261,7 +260,6 @@ def test_absent_input_suspends_without_running_the_body() -> None:
 
     ep = build(root)
     req = InvokeRequest(
-        protocol=1,
         invocation_id=str(uuid.uuid4()),
         round=1,
         code_version=CODE,
@@ -630,9 +628,7 @@ def test_permanent_exception_types() -> None:
     ep = Endpoint([], actions=[sell], code_version=CODE)
     args = {"id": "k1", "n": 1}
     eid = effect_id("act.sell", effect_key(["id"], args), args)
-    req = ActRequest(
-        protocol=1, workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args, attempt=1
-    )
+    req = ActRequest(workflow="w", action="act.sell", effect_id=eid, idempotency_key=eid, args=args, attempt=1)
     out = asyncio.run(run_act(ep, req))
     assert isinstance(out, ActFailure) and out.error_class == "permanent"
 
@@ -784,7 +780,6 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
 
     def run(values: dict, absent: Sequence[str] = ()) -> InvokeResponse:
         req = InvokeRequest(
-            protocol=1,
             invocation_id=str(uuid.uuid4()),
             round=1,
             code_version=CODE,
@@ -1620,7 +1615,6 @@ async def place(args: Args, idempotency_key: str) -> Handle:
 def act(ep: Endpoint, name: str, args: dict, replaces: Replaced | None = None) -> Ok | ActFailure:
     eid = effect_id(name, effect_key(["id"], args), args)
     req = ActRequest(
-        protocol=1,
         workflow="w",
         action=name,
         effect_id=eid,

@@ -1,17 +1,25 @@
 """Deploying the engine into a Materialize schema.
 
-`deploy` is idempotent and keeps state: it creates missing tables, then drops and
-recreates every view in the engine schema. Any SUBSCRIBE on an engine view ends
-when its view is dropped, so a runtime must restart its loops after a deploy.
+`deploy` is idempotent and keeps state: it creates missing tables, records the
+manifests and the deployed set, then drops and recreates every view in the engine
+schema. Any SUBSCRIBE on an engine view ends when its view is dropped, so a
+runtime must restart its loops after a deploy.
+
+The deployed set is the manifests whose workers a runtime accepts. A runtime reads
+it at start and builds its registry, its engine SQL and its maintenance from it.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Sequence
 from datetime import timedelta
 
 import psycopg
 
-from mz_workflows.runtime.schema import DEFAULT_RETENTION, EngineSchema
+from mz_workflows.protocol import Manifest, manifest_hash
+from mz_workflows.runtime.registry import Deployed
+from mz_workflows.runtime.schema import DEFAULT_RETENTION, EngineSchema, SchemaError, tables_sql
 from mz_workflows.runtime.sqltext import ident, statements
 
 DEFAULT_SCHEMA = "agents"  # "mz_" schema prefixes are reserved
@@ -47,27 +55,131 @@ def engine_views(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> list
     return [r[0] for r in rows]
 
 
-def deploy(conn: psycopg.Connection, engine: EngineSchema, schema: str = DEFAULT_SCHEMA) -> None:
-    """Creates or updates the engine in `schema`, keeping table contents. `conn` must be in autocommit mode,
-    and is left with `search_path` set to `schema`."""
-    conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(schema)}")
+def _stored(conn: psycopg.Connection) -> list[Deployed]:
+    """The manifests of the newest deployed set, oldest first, read from the tables."""
+    row = conn.execute("SELECT hashes::text FROM deployed_sets ORDER BY at DESC, hashes::text DESC LIMIT 1").fetchone()
+    if row is None:
+        return []
+    hashes = json.loads(row[0])
+    rows = conn.execute(
+        "SELECT DISTINCT ON (hash) hash, manifest, at::text FROM deployed_manifests WHERE hash = ANY(%s::text[]) "
+        "ORDER BY hash, at",
+        [hashes],
+    ).fetchall()
+    found = [Deployed(Manifest.model_validate_json(m), h, int(at)) for h, m, at in rows]
+    return sorted(found, key=lambda d: (d.at, d.manifest.code_version))
+
+
+def deployed(conn: psycopg.Connection, schema: str = DEFAULT_SCHEMA) -> list[Deployed]:
+    """The deployed set of the engine in `schema`, oldest first. Raises NotDeployed when no engine is
+    deployed there. `conn` must be in autocommit mode, and is left with `search_path` set to `schema`."""
     use_schema(conn, schema)
-    _execute_all(conn, engine.tables_sql())
+    try:
+        return _stored(conn)
+    except psycopg.errors.UndefinedTable:
+        raise NotDeployed(f"no engine is deployed in schema {schema}: run `mz-workflows deploy` first") from None
+
+
+class NotDeployed(RuntimeError):
+    """The schema holds no engine."""
+
+
+class RetireRefused(RuntimeError):
+    """A code version is still in use. `uses` counts what names it, by kind: rollout, case, effect, call."""
+
+    def __init__(self, code_version: str, uses: dict[str, int]) -> None:
+        self.code_version = code_version
+        self.uses = uses
+        counts = ", ".join(f"{n} {what}{'s' if n != 1 else ''}" for what, n in sorted(uses.items()))
+        super().__init__(f"code version {code_version} is in use by {counts}; `retire --force` removes it anyway")
+
+
+def _install(conn: psycopg.Connection, schema: str, prior: list[Deployed], now: list[Deployed]) -> EngineSchema:
+    """Records `now` as the deployed set and recreates the views from it. Raises SchemaError before
+    anything is written when the manifests cannot be deployed together."""
+    engine = EngineSchema.from_manifests([d.manifest for d in now])
+    now_row = conn.execute("SELECT mz_now()::text").fetchone()
+    assert now_row is not None
+    at = int(now_row[0])
+    last = conn.execute("SELECT max(at)::text FROM deployed_sets").fetchone()
+    if last is not None and last[0] is not None:
+        at = max(at, int(last[0]) + 1)
+    known = {r[0] for r in conn.execute("SELECT hash FROM deployed_manifests").fetchall()}
+    for d in now:
+        if d.hash not in known:
+            conn.execute(
+                "INSERT INTO deployed_manifests (hash, code_version, manifest, at) "
+                "VALUES (%s, %s, %s, %s::text::mz_timestamp)",
+                [d.hash, d.manifest.code_version, d.manifest.model_dump_json(by_alias=True), str(at)],
+            )
+    if {d.hash for d in prior} != {d.hash for d in now} or last is None or last[0] is None:
+        conn.execute(
+            "INSERT INTO deployed_sets (hashes, at) VALUES (%s::jsonb, %s::text::mz_timestamp)",
+            [json.dumps(sorted(d.hash for d in now)), str(at)],
+        )
     for view in engine_views(conn, schema):
         conn.execute(f"DROP VIEW IF EXISTS {ident(schema)}.{ident(view)} CASCADE")
     _execute_all(conn, engine.views_sql())
+    return engine
+
+
+def deploy(
+    conn: psycopg.Connection,
+    manifests: Sequence[Manifest],
+    schema: str = DEFAULT_SCHEMA,
+    *,
+    replace: bool = False,
+) -> EngineSchema:
+    """Creates or updates the engine in `schema`, keeping table contents, and returns its schema.
+
+    The deployed set becomes the current set plus `manifests`, a manifest taking the place of the one
+    deployed for its code version. With `replace` it becomes exactly `manifests`. Raises SchemaError,
+    writing nothing, when the set's manifests cannot be deployed together. `conn` must be in autocommit
+    mode, and is left with `search_path` set to `schema`."""
+    conn.execute(f"CREATE SCHEMA IF NOT EXISTS {ident(schema)}")
+    use_schema(conn, schema)
+    _execute_all(conn, tables_sql())
+    prior = _stored(conn)
+    given = {m.code_version: m for m in manifests}
+    if len(given) != len(manifests):
+        raise SchemaError("two manifests of one deploy have the same code version")
+    kept = [] if replace else [d for d in prior if d.manifest.code_version not in given]
+    by_hash = {d.hash: d for d in prior}
+    new = [by_hash.get(h) or Deployed(m, h, 1 << 62) for m in given.values() for h in [manifest_hash(m)]]
+    return _install(conn, schema, prior, sorted(kept + new, key=lambda d: (d.at, d.manifest.code_version)))
+
+
+def retire(
+    conn: psycopg.Connection, code_version: str, schema: str = DEFAULT_SCHEMA, *, force: bool = False
+) -> dict[str, int]:
+    """Removes `code_version` from the deployed set and returns what still named it, counted by kind.
+
+    Raises RetireRefused, changing nothing, while a rollout names the version live or canary, an unsealed
+    case is assigned to it, or an effect in flight or an open call recorded it. With `force` it is removed
+    anyway and nothing is undone: its cases park, and what they maintain stays held. Raises LookupError
+    when the version is not deployed. `conn` must be in autocommit mode."""
+    prior = deployed(conn, schema)
+    if all(d.manifest.code_version != code_version for d in prior):
+        raise LookupError(f"code version {code_version} is not deployed")
+    rows = conn.execute(
+        "SELECT what, count(DISTINCT ref) FROM version_uses WHERE code_version = %s GROUP BY what", [code_version]
+    ).fetchall()
+    uses = {what: int(n) for what, n in rows}
+    if uses and not force:
+        raise RetireRefused(code_version, uses)
+    _install(conn, schema, prior, [d for d in prior if d.manifest.code_version != code_version])
+    return uses
 
 
 def maintain(
     conn: psycopg.Connection,
-    engine: EngineSchema,
     schema: str = DEFAULT_SCHEMA,
     retention: timedelta = DEFAULT_RETENTION,
 ) -> None:
     """Runs the maintenance once, archiving the settled cases sealed over `retention` ago or whose retained
-    result expired.
+    result expired. The engine SQL comes from the deployed set.
     `conn` must be in autocommit mode, and is left with `search_path` set to `schema`."""
-    use_schema(conn, schema)
+    engine = EngineSchema.from_manifests([d.manifest for d in deployed(conn, schema)])
     _execute_all(conn, engine.maintenance_sql(retention))
 
 

@@ -7,21 +7,17 @@ from pathlib import Path
 import pytest
 
 from mz_workflows.protocol import (
-    ACT_RESPONSE,
-    OBSERVE_RESPONSE,
     ActRequest,
-    BatchResults,
-    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     Manifest,
-    ObserveBatch,
     ObserveRequest,
     call_fingerprint,
     verify_invoke,
 )
 from mz_workflows.protocol.keys import result_key
-from mz_workflows.protocol.models import ObserveCall
+from mz_workflows.protocol.models import ACT_RESPONSE, OBSERVE_RESPONSE, ObserveCall
+from mz_workflows.protocol.v2 import codec, pb
 from tests.protocol import fixtures as builder
 
 FILES = sorted(builder.OUT.glob("*.json"))
@@ -40,7 +36,7 @@ def test_fixtures_match_builder() -> None:
 
 @pytest.fixture(scope="module")
 def manifest() -> Manifest:
-    return Manifest.model_validate(load(builder.OUT / "00-manifest.json")["response"])
+    return Manifest.model_validate(load(builder.OUT / "00-manifest.json")["manifest"])
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
@@ -48,34 +44,45 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
     fx = load(path)
     kind = fx["kind"]
     if kind == "manifest":
-        Manifest.model_validate(fx["response"])
-    elif kind == "invoke":
+        Manifest.model_validate(fx["manifest"])
+        return
+    sent, answer = bytes.fromhex(fx["wire"]["request"]), bytes.fromhex(fx["wire"]["response"])
+    if kind == "invoke":
         req = InvokeRequest.model_validate(fx["request"])
         res = InvokeResponse.model_validate(fx["response"])
         assert verify_invoke(manifest, req, res) == []
+        got = codec.invoke_request(pb.Invoke.FromString(sent))
+        assert dict(got.snapshot.values) == req.snapshot.values
+        assert set(got.snapshot.absent) == set(req.snapshot.absent)
+        assert (got.invocation_id, got.round, got.code_version, got.workflow, got.case_id, got.reason) == (
+            req.invocation_id,
+            req.round,
+            req.code_version,
+            req.workflow,
+            req.case_id,
+            req.reason,
+        )
+        assert (got.read_at, dict(got.timers), list(got.held)) == (req.read_at, dict(req.timers), list(req.held))
+        assert codec.invoke_response(pb.RoundResult.FromString(answer)) == res
+        assert verify_invoke(manifest, codec.sent_invoke(req), res) == []
+    elif kind == "refused":
+        InvokeRequest.model_validate(fx["request"])
+        error = pb.RoundResult.FromString(answer).error
+        assert pb.ItemError.Type.Name(error.type).lower() == fx["response"]["error"]["type"]
+        assert error.message == fx["response"]["error"]["message"]
     elif kind == "observe":
         req = ObserveRequest.model_validate(fx["request"])
-        OBSERVE_RESPONSE.validate_python(fx["response"])
+        res = OBSERVE_RESPONSE.validate_python(fx["response"])
         observable = manifest.observable(req.observable)
         assert observable is not None and observable.version == req.version
+        assert codec.observe_request(pb.Observe.FromString(sent)).model_dump(mode="json") == req.model_dump(mode="json")
+        assert codec.observe_response(pb.ObserveResult.FromString(answer)) == res
     elif kind == "act":
         req = ActRequest.model_validate(fx["request"])
-        ACT_RESPONSE.validate_python(fx["response"])
+        res = ACT_RESPONSE.validate_python(fx["response"])
         assert manifest.action(req.action) is not None
-    elif kind == "invoke_batch":
-        batch = InvokeBatch.model_validate(fx["request"])
-        results = BatchResults.model_validate(fx["response"]).results
-        assert len(results) == len(batch.requests)
-        for req, item in zip(batch.requests, results, strict=True):
-            if item.response is not None:
-                assert verify_invoke(manifest, req, InvokeResponse.model_validate(item.response)) == []
-    elif kind == "observe_batch":
-        batch = ObserveBatch.model_validate(fx["request"])
-        results = BatchResults.model_validate(fx["response"]).results
-        assert len(results) == len(batch.requests)
-        for item in results:
-            assert item.response is not None
-            OBSERVE_RESPONSE.validate_python(item.response)
+        assert codec.act_request(pb.Act.FromString(sent)).model_dump(mode="json") == req.model_dump(mode="json")
+        assert codec.act_response(pb.ActResult.FromString(answer)) == res
     else:
         pytest.fail(f"unknown fixture kind {kind}")
 
@@ -150,7 +157,7 @@ CHECKS = [
 def test_verify_reports_each_check(name: str, mutate: Callable[[dict], None], problem: str) -> None:
     """One mutation of a valid fixture per check: exactly that problem, and no other."""
     fx = load(builder.OUT / f"{name}.json")
-    docs = {"manifest": load(builder.OUT / "00-manifest.json")["response"], **fx}
+    docs = {**fx, "manifest": load(builder.OUT / "00-manifest.json")["manifest"]}
     mutate(docs)
     problems = verify_invoke(
         Manifest.model_validate(docs["manifest"]),

@@ -1,0 +1,464 @@
+"""A worker: one process's connection to the runtime, serving an Endpoint.
+
+    serve(endpoint, runtime="ws://localhost:8766")
+
+A worker opens one WebSocket to the runtime, sends `Hello` with the endpoint's manifest and its capacity
+per kind of work, and answers each `Invoke`, `Observe` and `Act` it is sent as it finishes, in any order.
+It listens on nothing. When the connection is lost or refused it connects again with backoff, and on
+`drain` (SIGTERM under `serve`) it tells the runtime to send no new work, answers what it has, and
+disconnects.
+
+Three kinds of thread run in a worker. The I/O loop holds the connection and runs async observable and
+action bodies. One body thread runs workflow bodies, one invocation at a time: every invocation already
+received is handed to it in one hop. Sync observable and action bodies run on a pool of their own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import ipaddress
+import logging
+import os
+import signal
+import socket
+import ssl as ssl_module
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
+
+from mz_workflows.protocol import wire
+from mz_workflows.protocol.canonical import SUBPROTOCOL
+from mz_workflows.protocol.session import Channel, Closed, WebSocketChannel
+from mz_workflows.protocol.v2 import pb
+from mz_workflows.sdk.endpoint import Endpoint, _sdk_version
+from mz_workflows.sdk.invoke import act_item, invoke_item, observe_item
+
+log = logging.getLogger(__name__)
+
+MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+SIZE_SLACK = 1024 * 1024  # The transport's own limit sits this far above the declared one, so it never fires.
+TOKEN_ENV = "MZ_WORKFLOWS_TOKEN"
+
+
+@dataclass(frozen=True)
+class Capacity:
+    """The most items of each kind a worker takes at once. The defaults fit the 64 threads sync observable
+    and action bodies share."""
+
+    invoke: int = 64
+    observe: int = 48
+    act: int = 16
+
+
+@dataclass
+class _Running:
+    kind: str
+    started: float
+    deadline_ms: int
+
+
+def _deadline_error(message: str) -> pb.ItemError:
+    return pb.ItemError(type=pb.ItemError.DEADLINE, message=message)
+
+
+class _Connection:
+    """One connection's state: what is in flight on it, and the invocations waiting for the body thread."""
+
+    def __init__(self, worker: Worker, channel: Channel, limit: int) -> None:
+        self.worker = worker
+        self.channel = channel
+        self.limit = limit  # The largest message the runtime accepts.
+        self.loop = asyncio.get_running_loop()
+        self.context = contextvars.copy_context()
+        self.in_flight = 0
+        self.running: dict[int, _Running] = {}
+        self.tasks: dict[int, asyncio.Task] = {}
+        self.cancelled: set[int] = set()
+        self.invokes: deque[tuple[int, pb.Invoke, float]] = deque()
+        self.queued: set[int] = set()  # Invocations received and not started.
+        self.lock = threading.Lock()
+        self.pumping = False
+        self.draining = False
+        self.done = asyncio.Event()
+
+    # Answers.
+
+    def answer(self, request_id: int, field: str, result: Any) -> bytes:
+        """The encoded answer to `request_id`, cut down when it is larger than the runtime accepts."""
+        message = pb.WorkerMessage(id=request_id)
+        getattr(message, field).CopyFrom(result)
+        data = message.SerializeToString()
+        if len(data) <= self.limit:
+            return data
+        why = f"a {len(data)} byte answer; the runtime accepts {self.limit}"
+        if field == "acted" and result.WhichOneof("outcome") == "result":
+            # The body ran: failing now would make the runtime send again an action that happened.
+            log.warning("an action succeeded but its result is too large to send; recording null (%s)", why)
+            small = pb.ActResult(result=b"null", warning=f"result dropped: {why}")
+        else:
+            small = type(result)(error=pb.ItemError(type=pb.ItemError.TOO_LARGE, message=why))
+        if result.HasField("timing"):
+            small.timing.CopyFrom(result.timing)
+        message = pb.WorkerMessage(id=request_id)
+        getattr(message, field).CopyFrom(small)
+        return message.SerializeToString()
+
+    def send(self, request_id: int, data: bytes) -> None:
+        """Sends one item's terminal message. Runs on the I/O loop."""
+        self.running.pop(request_id, None)
+        self.tasks.pop(request_id, None)
+        self.cancelled.discard(request_id)
+        self.in_flight -= 1
+        try:
+            self.channel.send(data)
+        except Closed:
+            pass
+        if self.draining and self.in_flight == 0:
+            self.done.set()
+
+    # Invocations: the body thread.
+
+    def invoke(self, request_id: int, message: pb.Invoke) -> None:
+        self.queued.add(request_id)
+        self.invokes.append((request_id, message, time.monotonic()))
+        with self.lock:
+            if self.pumping:
+                return
+            self.pumping = True
+        self.loop.run_in_executor(self.worker._body_thread, self.context.run, self._pump)
+
+    def _pump(self) -> None:
+        """Runs every invocation received so far, one after another, and answers each as it ends."""
+        while True:
+            try:
+                request_id, message, received = self.invokes.popleft()
+            except IndexError:
+                with self.lock:
+                    if not self.invokes:
+                        self.pumping = False
+                        return
+                continue
+            self.queued.discard(request_id)
+            started = time.monotonic()
+            late = message.deadline_ms and started - received >= message.deadline_ms / 1000
+            if request_id in self.cancelled or late:
+                result = pb.RoundResult(error=_deadline_error("not started before its deadline"))
+            else:
+                self.running[request_id] = _Running("invoke", started, message.deadline_ms)
+                cpu = time.thread_time()
+                result = invoke_item(self.worker.endpoint, message)
+                result.timing.cpu_us = int((time.thread_time() - cpu) * 1e6)
+                result.timing.run_us = int((time.monotonic() - started) * 1e6)
+            result.timing.queued_us = int((started - received) * 1e6)
+            data = self.answer(request_id, "round", result)
+            try:
+                self.loop.call_soon_threadsafe(self.send, request_id, data)
+            except RuntimeError:  # The loop closed under us.
+                return
+
+    # Observations and acts: tasks on the I/O loop.
+
+    async def observe(self, request_id: int, message: pb.Observe) -> None:
+        started = time.monotonic()
+        self.running[request_id] = _Running("observe", started, message.deadline_ms)
+        try:
+            result = await asyncio.wait_for(
+                observe_item(self.worker.endpoint, message), message.deadline_ms / 1000 if message.deadline_ms else None
+            )
+        except TimeoutError:
+            result = pb.ObserveResult(error=_deadline_error("not finished before its deadline"))
+        except asyncio.CancelledError:
+            if request_id not in self.cancelled:
+                raise
+            result = pb.ObserveResult(error=_deadline_error("cancelled"))
+        result.timing.run_us = int((time.monotonic() - started) * 1e6)
+        self.send(request_id, self.answer(request_id, "observed", result))
+
+    async def act(self, request_id: int, message: pb.Act) -> None:
+        started = time.monotonic()
+        self.running[request_id] = _Running("act", started, message.deadline_ms)
+        result = await act_item(self.worker.endpoint, message)
+        result.timing.run_us = int((time.monotonic() - started) * 1e6)
+        self.send(request_id, self.answer(request_id, "acted", result))
+
+    def hung(self, grace: float) -> _Running | None:
+        """A body running past its deadline by more than `grace` seconds."""
+        now = time.monotonic()
+        for r in list(self.running.values()):
+            if r.deadline_ms and now - r.started > r.deadline_ms / 1000 + grace:
+                return r
+        return None
+
+
+class Worker:
+    """Serves `endpoint` to a runtime over one connection at a time.
+
+    `capacity` is declared in `Hello` and holds for the connection's life. `max_message_bytes` is the
+    largest message the worker accepts. A body still running `grace` seconds past its deadline cannot be
+    stopped: the worker tells the runtime it is draining, closes the connection and calls `on_hung`,
+    which under `serve` ends the process so a supervisor restarts it."""
+
+    def __init__(
+        self,
+        endpoint: Endpoint,
+        *,
+        capacity: Capacity = Capacity(),  # noqa: B008 - frozen
+        name: str | None = None,
+        max_message_bytes: int = MAX_MESSAGE_BYTES,
+        grace: float = 60.0,
+        on_hung: Callable[[], None] | None = None,
+    ) -> None:
+        self.endpoint = endpoint
+        self.capacity = capacity
+        self.name = name or f"{socket.gethostname()}:{os.getpid()}"
+        self.max_message_bytes = max_message_bytes
+        self.grace = grace
+        self.on_hung = on_hung
+        self.connection = ""  # The runtime's name for the current connection.
+        self._body_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mz-workflows-invoke")
+        self._conn: _Connection | None = None
+        self._draining = False
+        self._acts: set[asyncio.Task] = set()
+
+    def hello(self) -> pb.WorkerMessage:
+        manifest = self.endpoint.manifest()
+        return pb.WorkerMessage(
+            hello=pb.Hello(
+                worker=self.name,
+                sdk=pb.SdkInfo(name=manifest.sdk.name, version=_sdk_version()),
+                manifest=wire.dumps(manifest.model_dump(mode="json", by_alias=True)).encode("utf-8"),
+                capacity=pb.Capacity(invoke=self.capacity.invoke, observe=self.capacity.observe, act=self.capacity.act),
+                max_message_bytes=self.max_message_bytes,
+            )
+        )
+
+    def close(self) -> None:
+        """Frees the worker's threads once it serves no connection. An invocation still running ends by
+        itself."""
+        self._body_thread.shutdown(wait=False, cancel_futures=True)
+
+    def drain(self) -> None:
+        """Asks the runtime for no new work. The connection closes once what is in flight is answered,
+        and `run` returns instead of connecting again. Call it on the worker's event loop."""
+        self._draining = True
+        conn = self._conn
+        if conn is None or conn.draining:
+            return
+        conn.draining = True
+        try:
+            conn.channel.send(pb.WorkerMessage(draining=pb.Draining()).SerializeToString())
+        except Closed:
+            pass
+        if conn.in_flight == 0:
+            conn.done.set()
+
+    async def serve(self, channel: Channel) -> Closed:
+        """Serves one connection until it closes, and returns its close. Sends `Hello`, waits for
+        `Welcome`, then answers items. Observations in flight when it closes are cancelled; an action
+        body in flight runs to its end and its answer is dropped."""
+        try:
+            channel.send(self.hello().SerializeToString())
+            welcome = pb.RuntimeMessage.FromString(await channel.recv())
+        except Closed as e:
+            return e
+        if welcome.WhichOneof("body") != "welcome":
+            await channel.close(1002, "expected Welcome")
+            return Closed(1002, "expected Welcome")
+        w = welcome.welcome
+        self.connection = w.connection
+        log.info(
+            "connected as %s serving %s: declared invoke %d, observe %d, act %d; the runtime will use at most "
+            "%d, %d, %d",
+            w.connection,
+            w.code_version,
+            self.capacity.invoke,
+            self.capacity.observe,
+            self.capacity.act,
+            w.effective.invoke,
+            w.effective.observe,
+            w.effective.act,
+        )
+        conn = self._conn = _Connection(self, channel, w.limits.max_message_bytes or MAX_MESSAGE_BYTES)
+        if self._draining:
+            conn.draining = True
+            channel.send(pb.WorkerMessage(draining=pb.Draining()).SerializeToString())
+            conn.done.set()
+        reader = asyncio.create_task(self._read(conn), name="worker-read")
+        drained = asyncio.create_task(conn.done.wait(), name="worker-drained")
+        watchdog = asyncio.create_task(self._watch(conn), name="worker-watchdog")
+        try:
+            done, _ = await asyncio.wait({reader, drained, watchdog}, return_when=asyncio.FIRST_COMPLETED)
+            if reader in done:
+                return reader.result()
+            if watchdog in done:
+                watchdog.result()
+                await channel.close(1001, "a body is hung")
+                return Closed(1001, "a body is hung")
+            await channel.close(1000, "drained")
+            return Closed(1000, "drained")
+        finally:
+            for t in (reader, drained, watchdog):
+                t.cancel()
+            for t in list(conn.tasks.values()):
+                if t not in self._acts:
+                    t.cancel()
+            self._conn = None
+
+    async def _read(self, conn: _Connection) -> Closed:
+        channel = conn.channel
+        while True:
+            try:
+                data = await channel.recv()
+            except Closed as e:
+                return e
+            msg = pb.RuntimeMessage.FromString(data)
+            body = msg.WhichOneof("body")
+            if body == "invoke":
+                conn.in_flight += 1
+                conn.invoke(msg.id, msg.invoke)
+            elif body == "observe":
+                conn.in_flight += 1
+                conn.tasks[msg.id] = asyncio.create_task(conn.observe(msg.id, msg.observe), name=f"observe:{msg.id}")
+            elif body == "act":
+                conn.in_flight += 1
+                task = conn.tasks[msg.id] = asyncio.create_task(conn.act(msg.id, msg.act), name=f"act:{msg.id}")
+                self._acts.add(task)
+                task.add_done_callback(self._acts.discard)
+            elif body == "cancel":
+                # An act's body cannot be stopped, and a running invocation ends by itself.
+                task = conn.tasks.get(msg.id)
+                if task is not None and task not in self._acts:
+                    conn.cancelled.add(msg.id)
+                    task.cancel()
+                elif msg.id in conn.queued:
+                    conn.cancelled.add(msg.id)
+
+    async def _watch(self, conn: _Connection) -> None:
+        """Returns when a body is hung, after telling the runtime the worker is draining."""
+        while True:
+            await asyncio.sleep(min(1.0, max(self.grace / 4, 0.01)))
+            hung = conn.hung(self.grace)
+            if hung is None:
+                continue
+            log.error(
+                "a %s body is still running %.0fs past its deadline and cannot be stopped: draining",
+                hung.kind,
+                time.monotonic() - hung.started - hung.deadline_ms / 1000,
+            )
+            self._draining = True
+            try:
+                conn.channel.send(pb.WorkerMessage(draining=pb.Draining()).SerializeToString())
+            except Closed:
+                pass
+            if self.on_hung is not None:
+                await asyncio.sleep(0)  # Let the writer take the message.
+                self.on_hung()
+            return
+
+    async def run(
+        self,
+        url: str,
+        *,
+        token: str | None = None,
+        ssl: ssl_module.SSLContext | None = None,
+        backoff: float = 1.0,
+        backoff_cap: float = 30.0,
+    ) -> None:
+        """Connects to the runtime's WebSocket at `url` and serves until drained. A connection that is
+        refused (the runtime is down, the token is wrong, the manifest is not deployed) or lost is opened
+        again after a backoff that doubles from `backoff` to `backoff_cap` seconds while it keeps failing."""
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import InvalidHandshake
+
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        delay = backoff
+        while not self._draining:
+            try:
+                async with connect(
+                    url,
+                    subprotocols=[SUBPROTOCOL],  # ty: ignore[invalid-argument-type]
+                    additional_headers=headers,
+                    max_size=self.max_message_bytes + SIZE_SLACK,
+                    compression=None,
+                    ssl=ssl,
+                ) as ws:
+                    closed = await self.serve(WebSocketChannel(ws))
+                if closed.code in (1000, 1001, 1012):
+                    delay = backoff
+                log.warning("disconnected from %s: %s", url, closed)
+            except (OSError, InvalidHandshake, TimeoutError) as e:
+                log.warning("could not connect to %s: %s", url, e)
+            if self._draining:
+                return
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, backoff_cap)
+
+
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def check_runtime_url(url: str, *, insecure: bool = False) -> ssl_module.SSLContext | None:
+    """The TLS context to connect to the runtime at `url` with, None for `ws://`. Raises ValueError for a
+    URL that is not `ws://` or `wss://`, and for `ws://` to a host that is not loopback unless `insecure`.
+    With `insecure`, a `wss://` certificate is not verified."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("ws", "wss") or not parts.hostname:
+        raise ValueError(f"{url!r} is not a ws:// or wss:// URL")
+    if parts.scheme == "ws":
+        if not insecure and not is_loopback(parts.hostname):
+            raise ValueError(
+                f"{url!r} is not encrypted: a worker sends its token and receives snapshots and action "
+                f"arguments on this connection. Use wss://, or pass insecure to allow it"
+            )
+        return None
+    context = ssl_module.create_default_context()
+    if insecure:
+        context.check_hostname = False
+        context.verify_mode = ssl_module.CERT_NONE
+    return context
+
+
+def serve(
+    endpoint: Endpoint,
+    *,
+    runtime: str,
+    token: str | None = None,
+    insecure: bool = False,
+    capacity: Capacity = Capacity(),  # noqa: B008 - frozen
+) -> None:
+    """Serves `endpoint` to the runtime listening at `runtime` (`ws://host:port` or `wss://host:port`)
+    until interrupted, connecting again with backoff whenever the connection is lost or refused. SIGTERM
+    drains: in-flight work is answered first. `token` (default `$MZ_WORKFLOWS_TOKEN`) is the runtime's
+    bearer token. `ws://` is accepted for loopback hosts only, and a `wss://` certificate is verified,
+    unless `insecure`. A hung body ends the process, for a supervisor to restart it."""
+    url = runtime.rstrip("/")
+    if not urlsplit(url).path.endswith("/connect"):
+        url += "/connect"
+    context = check_runtime_url(url, insecure=insecure)
+    token = token or os.environ.get(TOKEN_ENV)
+
+    async def main() -> None:
+        worker = Worker(endpoint, capacity=capacity, on_hung=lambda: os._exit(70))
+        loop = asyncio.get_running_loop()
+        try:
+            loop.add_signal_handler(signal.SIGTERM, worker.drain)
+        except NotImplementedError:  # pragma: no cover - no signal handlers on this platform
+            pass
+        await worker.run(url, token=token, ssl=context)
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

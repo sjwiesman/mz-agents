@@ -9,7 +9,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -49,7 +48,54 @@ def test_deploy_then_maintain(tmp_path: Path) -> None:
                 "VALUES ('w', 'c', 'start', '{}', now())"
             )
             assert conn.execute("SELECT workflow, case_id FROM agents.due").fetchall() == [("w", "c")]
-        main(["maintain", "--url", url, str(manifest)])
+        main(["maintain", "--url", url])
+    finally:
+        with psycopg.connect(MZ_URL, autocommit=True) as admin:
+            admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
+
+
+def test_manifest_deploy_replace_and_retire(tmp_path: Path, capsys) -> None:
+    """`manifest` writes what `deploy` takes. A deploy adds to the deployed set, `--replace` makes the set
+    exactly what is given, and `retire` removes a version unless something still names it."""
+    out = tmp_path / "dev.json"
+    main(["manifest", "tests.engine.dev_app:ENDPOINT", "--out", str(out)])
+    written = json.loads(out.read_text())
+    assert written["code_version"] == "dev" and written["build"]
+
+    def other(version: str) -> Path:
+        wf = Workflow("w")
+        wf.run(lambda ctx, inp: "ok")
+        path = tmp_path / f"{version}.json"
+        path.write_text(
+            json.dumps(Endpoint([wf], code_version=version).manifest().model_dump(mode="json", by_alias=True))
+        )
+        return path
+
+    db = f"cli_{uuid.uuid4().hex[:10]}"
+    with psycopg.connect(MZ_URL, autocommit=True) as admin:
+        admin.execute(trusted(f"CREATE DATABASE {db}"))
+    url = _url_for(MZ_URL, db)
+    try:
+        with psycopg.connect(url, autocommit=True) as conn:
+
+            def versions() -> list[str]:
+                return [r[0] for r in conn.execute("SELECT code_version FROM agents.deployed ORDER BY 1").fetchall()]
+
+            main(["deploy", "--url", url, str(out)])
+            main(["deploy", "--url", url, str(other("v1"))])
+            assert versions() == ["dev", "v1"]
+            main(["deploy", "--url", url, "--replace", str(other("v2")), str(other("v3"))])
+            assert versions() == ["v2", "v3"]
+            main(["rollout", "apply", "--url", url, "w", "--to", "v2"])  # No open case: nothing to preview.
+            with pytest.raises(SystemExit, match="in use by 1 rollout"):
+                main(["retire", "--url", url, "v2"])
+            assert versions() == ["v2", "v3"]
+            main(["retire", "--url", url, "v3"])
+            assert versions() == ["v2"]
+            main(["retire", "--url", url, "--force", "v2"])
+            assert versions() == []
+            with pytest.raises(SystemExit, match="not deployed"):
+                main(["retire", "--url", url, "v2"])
     finally:
         with psycopg.connect(MZ_URL, autocommit=True) as admin:
             admin.execute(trusted(f"DROP DATABASE IF EXISTS {db} CASCADE"))
@@ -147,7 +193,7 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
                 "INSERT INTO agents.facts (workflow, case_id, kind, payload, at) "
                 "VALUES ('w', 'c', 'start', '{}', now())"
             )
-            with pytest.raises(SystemExit, match="pass the endpoint serving v2"):
+            with pytest.raises(SystemExit, match="pass the Endpoint of v2"):
                 main(["rollout", "plan", "--url", url, "w", "--to", "v2"])
             main(["rollout", "apply", "--url", url, "w", "--to", "v2", "--canary", "50", "--force"])
             assert conn.execute("SELECT live, canary, canary_percent FROM agents.rollouts").fetchall() == [
@@ -159,7 +205,7 @@ def test_rollout_apply_needs_an_endpoint_only_to_move_cases(tmp_path: Path, caps
 
 
 def test_dev_starts() -> None:
-    """`mz-workflows dev` deploys, serves the endpoint, runs the runtime and prints the endpoint URL."""
+    """`mz-workflows dev` deploys, runs the runtime, connects a worker and prints the runtime's URL."""
     db = f"cli_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(MZ_URL, autocommit=True) as admin:
         admin.execute(trusted(f"CREATE DATABASE {db}"))
@@ -185,9 +231,7 @@ def test_dev_starts() -> None:
                 seen.append(lines.get(timeout=0.5))
             except queue.Empty:
                 continue
-            endpoint = next((w.rstrip(",") for w in seen[-1].split() if w.startswith("http://")), None)
-        with urllib.request.urlopen(endpoint + "/healthz", timeout=5) as resp:
-            assert resp.status == 200
+            endpoint = next((w.rstrip(",") for w in seen[-1].split() if w.startswith("ws://")), None)
         with Client(url) as client:
             assert client.start("dev_echo", "c-1", {"n": 1}).result(timedelta(seconds=30)) == CaseResult(
                 "done", {"n": 1}

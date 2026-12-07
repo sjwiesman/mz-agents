@@ -4,12 +4,13 @@ Version 2 of S1: the auto-approve limit doubles for gold customers. Only
 `choose` changes, and in it one line. Serve version 2 beside version 1, deploy
 the engine from both, and move the cases:
 
-    mz-workflows serve comparisons.mz_workflows.endpoint:ENDPOINT --port 8765     # comparisons-1
-    mz-workflows serve comparisons.mz_workflows.s8_rollout:ENDPOINT --port 8766   # comparisons-2
-    mz-workflows run --endpoint http://127.0.0.1:8765 --endpoint http://127.0.0.1:8766 --deploy
+    mz-workflows deploy comparisons.mz_workflows.endpoint:ENDPOINT comparisons.mz_workflows.s8_rollout:ENDPOINT
+    mz-workflows run --listen 127.0.0.1:8766
+    mz-workflows serve comparisons.mz_workflows.endpoint:ENDPOINT --runtime ws://127.0.0.1:8766     # comparisons-1
+    mz-workflows serve comparisons.mz_workflows.s8_rollout:ENDPOINT --runtime ws://127.0.0.1:8766   # comparisons-2
 
-    mz-workflows rollout plan s1_refund --to comparisons-2 --endpoint http://127.0.0.1:8766
-    mz-workflows rollout apply s1_refund --to comparisons-2 --endpoint http://127.0.0.1:8766
+    mz-workflows rollout plan s1_refund --to comparisons-2 --endpoint comparisons.mz_workflows.s8_rollout:ENDPOINT
+    mz-workflows rollout apply s1_refund --to comparisons-2 --endpoint comparisons.mz_workflows.s8_rollout:ENDPOINT
 
 The plan dry-runs version 2 against each waiting case's recorded reads and
 writes nothing: it lists the gold cases whose request is withdrawn and whose

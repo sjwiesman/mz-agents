@@ -1,0 +1,319 @@
+// The messages a worker and the runtime exchange, protocol version 2 (docs/protocol.md).
+//
+// A worker opens a WebSocket to the runtime's /connect:
+//
+//   Sec-WebSocket-Protocol: mz-workflows.v2
+//   Authorization: Bearer <token>
+//
+// Each binary message is one WorkerMessage (from the worker) or one RuntimeMessage (from the runtime).
+// Every `bytes` field documented as JSON holds JSON text, written and read with exact numbers.
+//
+// Regenerate the Python code with scripts/gen_proto.sh.
+
+syntax = "proto3";
+
+package mz_workflows.runtime.v2;
+
+message WorkerMessage {
+  uint64 id = 1;                   // Echoes the RuntimeMessage it answers; 0 for Hello and Draining.
+  oneof body {
+    Hello hello = 2;
+    RoundResult round = 3;
+    Fetch fetch = 4;               // Not sent in this revision: a body that misses a key answers `needs`.
+    ObserveResult observed = 5;
+    ActResult acted = 6;
+    Draining draining = 7;         // Send no new work; the worker disconnects once in-flight work is answered.
+  }
+}
+
+message RuntimeMessage {
+  uint64 id = 1;                   // Request ID, unique on the connection. Cancel carries the ID it cancels.
+  oneof body {
+    Welcome welcome = 2;
+    Invoke invoke = 3;
+    Values values = 4;             // Not sent in this revision.
+    Observe observe = 5;
+    Act act = 6;
+    Cancel cancel = 7;
+  }
+  reserved 8;                      // Closing: a close frame with 1001 or 1012 says the same.
+}
+
+message SdkInfo {
+  string name = 1;
+  string version = 2;
+}
+
+message Hello {                    // No secret and no protocol version: both are in the upgrade.
+  string worker = 1;               // A name for logs.
+  SdkInfo sdk = 2;
+  bytes manifest = 3;              // JSON; holds code_version and build.
+  Capacity capacity = 4;
+  uint32 max_message_bytes = 5;    // The largest message this worker accepts.
+}
+
+message Capacity {                 // Ceilings for this connection, fixed until it closes.
+  uint32 invoke = 1;
+  uint32 observe = 2;
+  uint32 act = 3;
+}
+
+message Welcome {
+  string code_version = 1;
+  string connection = 2;           // The runtime's name for this connection, for logs on both sides.
+  Capacity effective = 3;          // min(ceiling, the most the runtime will use). For logs only.
+  Limits limits = 4;
+  uint32 ping_interval_ms = 5;
+}
+
+message Limits {
+  uint32 max_message_bytes = 1;    // The largest message the runtime accepts.
+  uint32 max_fetches = 2;          // Fetches one invocation may send before it is restarted.
+  uint32 max_keys = 3;
+  uint32 max_hold_ms = 4;          // How long one invocation's read transaction stays open.
+}
+
+message Draining {}
+
+message Entry {
+  string key = 1;
+  bytes value = 2;                 // JSON text exactly as `current` holds it; never parsed by the runtime.
+  reserved 3;                      // digest, for a value cache.
+}
+
+message Held {                     // A peek the case's latest run made, with the value it saw.
+  string key = 1;
+  optional string scope = 2;
+  optional bytes value = 3;        // JSON. Unset when the run saw the key absent.
+}
+
+message Invoke {
+  string invocation_id = 1;
+  uint32 round = 2;                // From 1, within one read_at.
+  string code_version = 3;
+  string workflow = 4;
+  string case_id = 5;
+  string reason = 6;
+  repeated Entry values = 7;       // The snapshot's present keys.
+  repeated string absent = 8;      // The snapshot's keys known to be absent.
+  uint64 read_at = 9;
+  map<string, uint64> timers = 10;
+  uint32 deadline_ms = 11;         // 0: none.
+  repeated Held held = 12;
+}
+
+message Read {
+  string key = 1;
+  optional uint64 fire_at = 2;
+  optional string ref = 3;
+  optional string scope = 4;
+  bool peek = 5;                   // A read that is no premise of the run.
+}
+
+message Call {                     // An observation the run asks for.
+  string fingerprint = 1;
+  string observable = 2;
+  string version = 3;
+  bytes args = 4;                  // JSON.
+  optional uint64 expire_after_ms = 5;
+  optional string scope = 6;
+}
+
+message Approval {
+  string fingerprint = 1;
+  string name = 2;
+  string queue = 3;
+  bytes show = 4;                  // JSON.
+  bytes material = 5;              // JSON.
+  optional string scope = 6;
+}
+
+message Spend {
+  string budget = 1;
+  string part = 2;
+  optional double value = 3;
+}
+
+message Effect {
+  enum Mode {
+    MAINTAIN = 0;
+    COMMIT = 1;
+  }
+  string effect_id = 1;
+  string action = 2;
+  string key = 3;
+  bytes args = 4;                  // JSON.
+  uint32 issue = 5;
+  repeated Spend spend = 6;
+  optional string compensates = 7;
+  optional string reissue_of = 8;
+  optional string scope = 9;
+  Mode mode = 10;
+  optional string obligation = 11;
+  optional bytes asked = 12;       // JSON.
+  optional uint64 commit_after_ms = 13;
+  optional uint64 commit_at_ms = 14;
+}
+
+message Child {
+  string workflow = 1;
+  string case_id = 2;
+  optional bytes input = 3;        // JSON.
+  optional uint64 retain_ms = 4;
+  optional string scope = 5;
+}
+
+message ScopeDone {
+  string scope = 1;
+  optional bytes output = 2;       // JSON.
+  optional bytes input = 3;        // JSON.
+}
+
+message ErrorInfo {                // What a body raised.
+  string type = 1;
+  string message = 2;
+  optional string traceback = 3;
+}
+
+message LogEntry {
+  enum Level {
+    INFO = 0;
+    DEBUG = 1;
+    WARNING = 2;
+    ERROR = 3;
+  }
+  Level level = 1;
+  string msg = 2;
+  bytes fields = 3;                // A JSON object.
+}
+
+message RoundResult {              // The answer to an Invoke: one round's result, or `error`.
+  enum Status {
+    NEEDS = 0;
+    PENDING = 1;
+    DONE = 2;
+    FAILED = 3;
+  }
+  Status status = 1;
+  repeated string missing = 2;
+  repeated Read reads = 3;
+  repeated Call calls = 4;
+  repeated Approval approvals = 5;
+  repeated Effect effects = 6;
+  repeated Child children = 7;
+  optional bytes output = 8;       // JSON.
+  bool finished = 9;
+  ErrorInfo failure = 10;          // With FAILED: what the body raised.
+  repeated LogEntry logs = 11;
+  repeated string suspended_on = 12;
+  repeated ScopeDone scopes_done = 13;
+  optional uint64 sleeps_until = 14;
+  ItemError error = 15;            // The item was not run to a result. No other field but `timing` is set.
+  Timing timing = 16;
+}
+
+message Observe {
+  string workflow = 1;
+  string observable = 2;
+  string version = 3;
+  bytes args = 4;                  // JSON.
+  string fingerprint = 5;
+  uint32 attempt = 6;
+  reserved 7;
+  string code_version = 8;
+  uint32 deadline_ms = 9;          // 0: none.
+}
+
+message Replaced {                 // The effect an update replaces.
+  string action = 1;
+  string effect_id = 2;
+  bytes result = 3;                // JSON: what its body returned when it confirmed.
+}
+
+message Act {
+  string workflow = 1;
+  string action = 2;
+  string effect_id = 3;
+  string idempotency_key = 4;
+  bytes args = 5;                  // JSON.
+  uint32 attempt = 6;
+  Replaced replaces = 7;
+  reserved 8;
+  string code_version = 9;
+  uint32 deadline_ms = 10;         // 0: none.
+}
+
+message BodyFailure {              // A body ran and failed.
+  enum Class {
+    RETRYABLE = 0;
+    PERMANENT = 1;
+    UNKNOWN = 2;                   // Acts only: the body may have written before it raised.
+  }
+  Class class = 1;
+  ErrorInfo error = 2;
+}
+
+message Throttled {
+  uint32 retry_after_ms = 1;
+}
+
+message ObserveResult {
+  oneof outcome {
+    bytes result = 1;              // JSON: what the body returned.
+    BodyFailure failure = 2;
+    ItemError error = 3;
+    Throttled throttled = 4;
+  }
+  Timing timing = 5;
+}
+
+message ActResult {
+  oneof outcome {
+    bytes result = 1;              // JSON: what the body returned.
+    BodyFailure failure = 2;
+    ItemError error = 3;           // The body did not run.
+    Throttled throttled = 4;       // The body did not run.
+  }
+  Timing timing = 5;
+  string warning = 6;              // The body ran, and its result could not be sent: `result` is null.
+}
+
+message Fetch {                    // Keys an invocation needs before it can go on.
+  repeated string keys = 1;        // Must name a key the runtime has not sent.
+}
+
+message Values {                   // Success only. A fetch that cannot be answered ends in Cancel.
+  uint64 read_at = 1;              // The Invoke's read_at.
+  repeated Entry present = 2;
+  repeated string absent = 3;
+  bool more = 4;                   // Another Values for the same Fetch follows.
+}
+
+message Cancel {
+  enum Reason {
+    DEADLINE = 0;
+    RESTART = 1;                   // A new Invoke with a new id follows.
+    SUPERSEDED = 2;
+  }
+  Reason reason = 1;
+}
+
+message ItemError {                // An item refused or failed without its body's answer.
+  enum Type {
+    BAD_REQUEST = 0;
+    NOT_FOUND = 1;
+    CODE_VERSION = 2;
+    INTERNAL = 3;
+    DEADLINE = 4;
+    TOO_LARGE = 5;                 // Never for an act whose body ran.
+  }
+  Type type = 1;
+  string message = 2;
+}
+
+message Timing {                   // Measured by the worker for one item.
+  uint64 queued_us = 1;            // Ready and not running.
+  uint64 cpu_us = 2;               // CPU time of the item's own attempts.
+  uint64 wait_us = 3;              // From Fetch sent to Values received by the worker.
+  uint64 run_us = 4;               // First attempt started to answer.
+}

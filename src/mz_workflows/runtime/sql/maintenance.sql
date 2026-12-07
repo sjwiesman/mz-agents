@@ -258,3 +258,11 @@ WHERE EXISTS (SELECT FROM archiving_effects a
 
 DROP TABLE archiving_effects;
 DROP TABLE archiving_cases;
+
+-- Deployed sets other than the current one, and manifests in no current set
+-- that no kept run or request names, past the retention period.
+DELETE FROM deployed_sets WHERE (hashes, at) IN (
+    SELECT hashes, at FROM stale_deployed_sets WHERE at < now() - /*@RETENTION@*/);
+
+DELETE FROM deployed_manifests WHERE (hash, at) IN (
+    SELECT hash, at FROM stale_deployed_manifests WHERE at < now() - /*@RETENTION@*/);

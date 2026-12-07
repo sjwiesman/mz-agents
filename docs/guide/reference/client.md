@@ -226,8 +226,7 @@ def rollout(
     canary_percent: int = 0,
     drain: bool = False,
     force: bool = False,
-    endpoint: str | EndpointClient | None = None,
-    secret: str | None = None,
+    endpoint: str | Endpoint | None = None,
 ) -> RolloutPlan | None
 ```
 
@@ -240,13 +239,12 @@ Moves the open cases of `workflow` to code version `to`, which re-runs each move
 | `canary_percent` | Move only this percent of cases, picked by case ID. The rest keep the current version |
 | `drain` | Cases that have already run keep the version they ran |
 | `force` | Skip the plan and apply. Returns `None` |
-| `endpoint` | The URL, or client, of the endpoint serving `to`. A rollout that moves no case needs none |
-| `secret` | That endpoint's bearer secret |
+| `endpoint` | The code of `to`: its `Endpoint`, or where to import it from as `"module:attr"`. A plan runs its bodies in this process, and it must be the build deployed as `to`. A rollout that moves no case needs none |
 
-Without `plan` or `force`, it plans first and raises `RolloutRefused`, writing nothing, when the new code would undo an effect already confirmed. Otherwise it writes the rollout row and returns the plan. Steps and iterations run in their case's runs, so on its version. `undo:` and `hold:` cases run the live version of the workflow they act for. Also `mz-workflows rollout plan` and `mz-workflows rollout apply`.
+Without `plan` or `force`, it plans first and raises `RolloutRefused`, writing nothing, when the new code would undo an effect already confirmed. It raises `ValueError` when `endpoint` does not serve `workflow` at `to` or is not the build deployed as `to`. Otherwise it writes the rollout row and returns the plan. Steps and iterations run in their case's runs, so on its version. `undo:` and `hold:` cases run the live version of the workflow they act for. Also `mz-workflows rollout plan` and `mz-workflows rollout apply`.
 
 ```python
-print(client.rollout("order_exception", "refunds-4", plan=True, endpoint="http://refunds-4:8765"))
+print(client.rollout("order_exception", "refunds-4", plan=True, endpoint="app_v4:ENDPOINT"))
 ```
 
 ### Lifecycle

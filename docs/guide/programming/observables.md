@@ -6,7 +6,7 @@ An **observable** is an external read: a carrier's tracking API, a search index,
 
 ## Declare an observable
 
-Declare an observable with `@observable`. Its body runs in your endpoint process, only when the case has no recorded answer.
+Declare an observable with `@observable`. Its body runs in your worker process, only when the case has no recorded answer.
 
 ```python
 from datetime import timedelta
@@ -83,7 +83,7 @@ def classify_prompt(ticket: Ticket) -> str:
 intent = await ctx.observe(classify, classify_prompt(ticket))
 ```
 
-- The model runs in your endpoint, with your credentials and client. The runtime only calls the endpoint's `/observe`.
+- The model runs in your worker, with your credentials and client. The runtime only sends the worker the observation to run.
 - A transient failure, such as a rate limit, raises out of the body and is retried. A refusal raises `PermanentError` and is not.
 - Bump `version` when the model, the system prompt, the prompt template or a setting such as effort changes. Answers recorded under the old version stop being reused, and each case that asks again gets a fresh answer.
 - A text answer is an observable that returns `str`.

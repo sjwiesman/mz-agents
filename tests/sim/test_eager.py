@@ -153,7 +153,7 @@ def test_a_failed_inline_call_is_an_error_result(eager: Simulation, plain: Simul
 def test_a_timed_out_inline_call_is_retried(eager: Simulation, answered: list[str]) -> None:
     """An observe request that times out is retried per the observable's Retry policy,
     inline as through `open_calls`, and its answer is recorded once."""
-    eager.fail_requests("/observe", timeout=True)
+    eager.fail_requests("observe", timeout=True)
     assert eager.start(chain, "slow", {"q": "slow"}).result(WAIT).output == {
         "found": "<slow>",
         "again": "<<slow>!>",

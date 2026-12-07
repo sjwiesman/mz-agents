@@ -145,7 +145,7 @@ async def refund(args: Refund, idempotency_key: str) -> RefundReceipt:
 
 A refusal says nothing about an earlier request for the same effect. A gateway in front of the target may refuse a request for an effect the target already wrote. So after a request whose outcome was uncertain, a later refusal records `unknown`, never `failed`. A `failed` effect is one the engine knows did not write.
 
-A timeout or transport failure between the runtime and your endpoint is a lost response. It leaves the effect uncertain and is not counted against `max_attempts`.
+A timeout or a lost connection between the runtime and your worker, or a worker that dies while the body runs, is a lost response. It leaves the effect uncertain and is not counted against `max_attempts`.
 
 ## Declare an undo
 

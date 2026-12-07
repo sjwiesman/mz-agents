@@ -1,10 +1,12 @@
-"""Cross-message checks the runtime applies to every /invoke response.
+"""Cross-message checks the runtime applies to every answer to an invocation.
 
 Model validators cover one message at a time. These checks need the request and the manifest too. Any problem
 is a protocol error: the runtime records nothing for the invocation and alerts.
 """
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from mz_workflows.protocol.identity import (
     approval_fingerprint,
@@ -16,6 +18,9 @@ from mz_workflows.protocol.identity import (
 )
 from mz_workflows.protocol.keys import split_stay
 from mz_workflows.protocol.models import InvokeRequest, InvokeResponse, Manifest, Read
+
+if TYPE_CHECKING:
+    from mz_workflows.protocol.v2.codec import SentInvoke
 
 
 def sleeps_until(status: str, suspended_on: list[str], reads: list[Read], read_at: int) -> int | None:
@@ -32,8 +37,8 @@ def sleeps_until(status: str, suspended_on: list[str], reads: list[Read], read_a
     return min(d for d in deadlines if d is not None)
 
 
-def verify_invoke(manifest: Manifest, request: InvokeRequest, response: InvokeResponse) -> list[str]:
-    """Checks `response` against the `request` it answers and the endpoint's `manifest`.
+def verify_invoke(manifest: Manifest, request: InvokeRequest | SentInvoke, response: InvokeResponse) -> list[str]:
+    """Checks `response` against the `request` it answers and the `manifest` of the code version that ran it.
 
     Recomputes every call fingerprint, approval fingerprint, effect key, effect ID and `sleeps_until`, and
     checks that the workflow declares each observable, action and child it uses.

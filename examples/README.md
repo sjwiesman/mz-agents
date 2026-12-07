@@ -27,19 +27,25 @@ that should not is committed (`ctx.commit`), and is sent once. Each app's
 docstring walks through that question for its own effects, and the sections
 below list what each example shows.
 
-To run an example as real processes instead (the endpoint and the runtime as two
-processes talking HTTP), create its tables, serve it, and run the runtime:
+To run an example as real processes instead (the runtime, and a worker that
+serves the example's endpoint and connects to it over a WebSocket), create its
+tables, deploy it, run the runtime, and connect a worker:
 
 ```
 export MZ_URL=postgresql://materialize@localhost:16875/materialize
 uv run python -m examples.setup workflows/refunds
-uv run mz-workflows serve examples.workflows.refunds.app:ENDPOINT --port 8765 &
-uv run mz-workflows run --endpoint http://127.0.0.1:8765 --deploy
+uv run mz-workflows deploy examples.workflows.refunds.app:ENDPOINT
+uv run mz-workflows run &
+uv run mz-workflows serve examples.workflows.refunds.app:ENDPOINT --runtime ws://127.0.0.1:8766
 ```
 
+The runtime listens on `127.0.0.1:8766` unless `--listen` says otherwise. The
+worker may start before the runtime: it keeps connecting until it is admitted.
+
 For development, `mz-workflows dev` does the same in one process: it deploys the
-engine, serves the endpoint on a free port, runs the runtime against it, and
-prints the endpoint URL. The endpoint and the runtime still talk over HTTP.
+engine, runs the runtime on a free local port, connects a worker to it, and
+prints the runtime's `ws://` URL. The worker and the runtime still talk over a
+WebSocket.
 
 ```
 uv run mz-workflows dev examples.workflows.refunds.app:ENDPOINT

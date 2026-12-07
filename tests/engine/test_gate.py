@@ -215,9 +215,10 @@ def test_two_runtimes_reserving_one_effect_act_once(engine: Engine, ns: str) -> 
         assert len(admit(engine, row, row, owners=("one", "two"))) <= 1
 
 
-def test_recovery_adopts_stuck_effects_in_parallel_each_once(engine: Engine, ns: str) -> None:
-    """Effects a stopped runtime left reserved are recovered concurrently, on fewer connections than
-    effects, and each is acted on once."""
+def test_recovery_releases_stuck_reservations_and_each_is_sent_once(engine: Engine, ns: str) -> None:
+    """Recovery sends nothing for an effect a stopped runtime left reserved: it releases each
+    reservation, concurrently and on fewer connections than effects. Each effect is then eligible
+    again, and admitting it sends it once."""
     effects = []
     for i in range(8):
         case, order, eff = refund_case(engine, ns, f"s{i}")
@@ -226,7 +227,11 @@ def test_recovery_adopts_stuck_effects_in_parallel_each_once(engine: Engine, ns:
         outbox(engine, eff, "admitted")
         effects.append(eff)
     ours = {eff["effect_id"] for eff in effects}
-    acted = [a["effect_id"] for a in recover(engine, concurrency=8) if a["effect_id"] in ours]
+    assert [a for a in recover(engine, concurrency=8) if a["effect_id"] in ours] == []
+    for eff in effects:
+        assert outbox_states(engine, eff["effect_id"]) == ["admitted", "released"]
+        engine.wait_for(lambda eff=eff: admissible(engine, eff["effect_id"]))
+    acted = [a["effect_id"] for a in admit(engine, *(eligible_row(engine, e) for e in sorted(ours)))]
     assert sorted(acted) == sorted(ours)
     for eff in effects:
         assert outbox_states(engine, eff["effect_id"])[-1] == "confirmed"

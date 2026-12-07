@@ -133,7 +133,7 @@ SELECT workflow, case_id, reason FROM agents.due;
 A case in `due` should run within moments. If it stays:
 
 - Is the runtime running? Its log shows `runtime started` and one line per failure.
-- Is the endpoint for the case's code version up? `SELECT version FROM agents.assigned_version WHERE workflow = 'order_exception' AND case_id = 'case-9'` gives the version, and its endpoint must be among the runtime's `--endpoint` arguments.
+- Is a worker of the case's code version connected? `SELECT version FROM agents.assigned_version WHERE workflow = 'order_exception' AND case_id = 'case-9'` gives the version. See [work is waiting for a worker](#work-is-waiting-for-a-worker).
 - Does the body fail before recording? The runtime log shows invocation errors, such as a response that failed verification.
 
 #### Effects waiting at the gate
@@ -199,7 +199,7 @@ If the waiting version is in the same case as the failed one, the better fix is 
 
 ### Symptoms
 
-- `unknown` effects of one action appear in a burst after an endpoint deploy.
+- `unknown` effects of one action appear in a burst after a deploy of new worker code.
 - Their `error` values look alike: an exception type from your code, such as `KeyError` or `AttributeError`, rather than a timeout.
 
 An action body that raises an exception it does not classify makes its effect `unknown`, because the SDK cannot tell whether the request left before the exception. A bug in a new build therefore turns into `unknown` effects, not failures.
@@ -225,9 +225,9 @@ ORDER BY effects DESC;
 
    A pause holds effects that have not started. An effect already uncertain inside its idempotency window is still re-sent, because the engine must finish what may have reached the target.
 
-2. **Fix or roll back the action** and redeploy the endpoint. A fix to an action body alone can keep the same `code_version`. Classify the exception properly while you are there: `PermanentError` or `permanent=` for refusals, `RetryableError` or `retryable=` for errors that mean no request was sent.
+2. **Fix or roll back the action**: deploy the fixed build, restart the runtime, and restart the workers on it. A fix to an action body alone can keep the same `code_version`. Classify the exception properly while you are there: `PermanentError` or `permanent=` for refusals, `RetryableError` or `retryable=` for errors that mean no request was sent.
 
-3. **Find out whether requests left.** Read the stack trace in the endpoint log. If the exception was raised before the network call, no request was sent. Confirm on a sample at the target, by idempotency key.
+3. **Find out whether requests left.** Read the stack trace in the worker log. If the exception was raised before the network call, no request was sent. Confirm on a sample at the target, by idempotency key.
 
 4. **Decide in a loop.** When you are sure no request left, reissue them:
 
@@ -241,6 +241,107 @@ ORDER BY effects DESC;
    When some may have left, check each at the target and decide `done` or `reissue` per effect.
 
 5. **Resume.** `client.resume(action="payments.refund")`. The reissues go through the gate with the fixed code.
+
+## A worker is refused: not deployed
+
+### Symptoms
+
+- A worker's log repeats `disconnected from wss://...` with a reason like `code version refunds-3 with manifest 5f0c2a91b7d4 is not deployed: deploy first`, and it connects again with a growing backoff.
+- The runtime's log shows `refused worker ...` with the same reason.
+- Work for that code version waits (see [the next runbook](#work-is-waiting-for-a-worker)).
+
+The runtime admits a worker only when the manifest the worker sends is in the deployed set the runtime loaded at start. The manifest's hash covers its `code_version` and its `build`, which identifies the code itself, bodies included. So a worker is refused when its code was never deployed, when the code changed since the deploy (even one body, under the same `code_version`), when the runtime was not restarted after the deploy, or when the worker and the deploy computed different builds.
+
+### Look
+
+```sql
+SELECT code_version, hash, at FROM agents.deployed ORDER BY at;
+```
+
+Compare the hash prefix in the refusal with the hashes deployed:
+
+- **The code version is missing.** It was never deployed, or it was retired.
+- **The code version is there with another hash.** The worker runs a different build than the one deployed. Check that `MZ_WORKFLOWS_BUILD` has the same value where you deploy and where the worker runs, or is unset in both. Unset, the build is a digest of the package's source files, so any difference in the files is a different build.
+- **The hash is there.** The runtime started before the deploy. Its `runtime started: code versions [...]` log line lists what it loaded.
+
+### Do
+
+1. Deploy the code the worker runs: `mz-workflows deploy module:ENDPOINT`, from the same build. This adds it to the deployed set, or replaces the manifest deployed for its `code_version`.
+2. Restart the runtime.
+3. Leave the worker alone. It is still retrying and is admitted on its next attempt, at most 30 seconds later.
+
+If the worker is the one that is wrong, for example an old image still running, stop it and start the build that is deployed.
+
+## Work is waiting for a worker
+
+### Symptoms
+
+- The runtime's log shows `code version refunds-2 has no worker: its work waits`.
+- Cases of that version stay in `due`, their observations stay in `open_calls`, and their effects stay in `eligible`, while cases of other versions run.
+
+With no worker of a code version connected, the runtime does nothing for that version: cases are not invoked, observations spend no retry attempts, and effects are not reserved or attempted. Nothing fails and nothing times out, with one exception below. When a worker connects, the runtime logs `code version refunds-2 has a worker again` and the engine decides afresh from the data as it is then, so an effect that stopped being wanted while it waited is never sent.
+
+The same wait happens, more briefly, when workers are connected but all busy: an item goes out when a worker has free capacity.
+
+### Look
+
+```sql
+SELECT a.version, count(*) AS cases
+FROM agents.due d
+JOIN agents.assigned_version a ON a.workflow = d.workflow AND a.case_id = d.case_id
+GROUP BY a.version;
+
+SELECT code_version, count(*) AS observations FROM agents.open_calls GROUP BY code_version;
+SELECT code_version, count(*) AS effects FROM agents.eligible GROUP BY code_version;
+```
+
+Then find out why the version has no worker:
+
+- **Its workers are not running.** Check your supervisor.
+- **They run but cannot connect.** A worker's log says why: `could not connect` (the runtime's address, the network, or TLS), an HTTP `401` (the token differs from the runtime's), or `not deployed` ([the runbook above](#a-worker-is-refused-not-deployed)).
+- **The version is meant to be gone.** An old version whose workers you stopped still has cases, effects or observations. `SELECT what, ref FROM agents.version_uses WHERE code_version = 'refunds-2'` lists them.
+
+### Do
+
+- Start workers of the version, or fix what stops them connecting. The waiting work starts by itself.
+- For a version you meant to remove, move its cases with a [rollout](deploying.md#rolling-out-a-new-code-version), then `mz-workflows retire` it. An effect in flight or an open observation of the old version still needs a worker of that version to finish, so keep one running until `version_uses` is empty.
+
+The exception: an effect of an `Idempotent` action that was already sent and has no answer keeps its `ttl` window running while it waits. If the window closes with no worker of its version, it ends `unknown`, with `no worker before its window closed` in its error, and an operator [decides it](unknown-effects.md). An effect that was never sent waits with no limit.
+
+## A worker died mid-action
+
+### Symptoms
+
+- A worker process crashed, was killed, or lost its network while an action body was running in it. The runtime's log shows `refunds-3#4 closed: ...` for its connection.
+- Effects of `NotIdempotent` actions that were in flight on it are `unknown`, with an error that names the closed connection.
+
+The runtime cannot tell whether the action's request reached its target before the worker died, exactly as with any lost response. What happens next depends on the action:
+
+| The action is | The effect |
+|---|---|
+| `Idempotent(ttl=...)` | Is sent again with the same idempotency key, to another worker of the same code version, while its `ttl` window is open. The target deduplicates. If the window closes first, it ends `unknown`. |
+| Anything else | Ends `unknown` at once. The case waits for an operator's decision. |
+
+An action that was leased to the worker but not yet handed to it was not sent, and goes out again as the same attempt. Invocations and observations that were in flight are sent again to another worker, and an observation's loss counts as one of its attempts.
+
+### Look
+
+```sql
+SELECT effect_id, action, key, state, error, at
+FROM agents.effect_state
+WHERE state IN ('attempting', 'unknown')
+ORDER BY at DESC;
+```
+
+Check that another worker of the version is connected. A retry of an idempotent effect needs one before its window closes (see [work is waiting for a worker](#work-is-waiting-for-a-worker)).
+
+### Do
+
+1. Let your supervisor restart the worker. It reconnects by itself.
+2. Decide each `unknown` effect: check at the target, by idempotency key, whether the request arrived. See [unknown effects](unknown-effects.md).
+3. If the same worker keeps dying, find the item that kills it. An item that was in flight on a connection that crashed three times in a row is *poison*: the runtime stops sending it and logs an error saying `its worker was lost 3 times in a row while it ran`. A poisoned invocation is parked until the runtime restarts, and a poisoned observation is recorded as an error. Fix the body, [deploy](deploying.md#installing-the-engine) the fix, and restart the runtime.
+
+A worker stopped with `SIGTERM` drains: it answers what it has before it exits, and none of this applies. Stop workers that way for deploys and scale-downs.
 
 ## Stopping a case
 

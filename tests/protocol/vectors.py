@@ -241,9 +241,9 @@ def _chains(seed: str, items: list[Any]) -> list[str]:
 
 def build() -> dict[str, Any]:
     return {
-        "description": "Test vectors for the mz-workflows runtime <-> SDK protocol, version 1. See docs/protocol.md "
-        "(§3.4 canonical JSON and H, §6 keys, §7 identities) and docs/keys.abnf.",
-        "protocol": 1,
+        "description": "Test vectors for the mz-workflows runtime <-> SDK protocol, version 2. See docs/protocol.md "
+        "(canonical JSON and H, keys, identities) and docs/keys.abnf.",
+        "protocol": 2,
         "canonical_json": [{"value": v, "canonical": canonical(v)} for v in CANONICAL],
         "not_canonical": NOT_CANONICAL,
         "identity_hash": [{"tag": t, "doc": d, "hash": identity_hash(t, d)} for t, d in HASH],

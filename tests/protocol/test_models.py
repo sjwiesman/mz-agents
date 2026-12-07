@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from mz_workflows.protocol import SUPPORTED_VERSIONS, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
+from mz_workflows.protocol import PROTOCOL_VERSION, SUBPROTOCOL, InvokeResponse, Manifest, Read, Snapshot, WorkflowDecl
 from mz_workflows.protocol.models import Effect, Held
 from mz_workflows.protocol.verify import sleeps_until
 
@@ -11,7 +11,7 @@ FP = "a" * 32
 
 
 def resp(**kw) -> InvokeResponse:
-    return InvokeResponse.model_validate({"protocol": 1, **kw})
+    return InvokeResponse.model_validate(kw)
 
 
 def test_needs_carries_only_missing() -> None:
@@ -156,7 +156,7 @@ def test_effect_commit_times() -> None:
 
 
 def test_manifest_references() -> None:
-    base = {"protocol": 1, "sdk": {"name": "s", "version": "1"}, "code_version": "v"}
+    base = {"protocol": 2, "sdk": {"name": "s", "version": "1"}, "code_version": "v", "build": "b"}
     with pytest.raises(ValidationError, match="undeclared action"):
         Manifest.model_validate({**base, "workflows": [{"name": "w", "uses": {"actions": ["x"]}}]})
     with pytest.raises(ValidationError, match="case relation"):
@@ -170,5 +170,5 @@ def test_unknown_fields_rejected() -> None:
         resp(status="pending", surprise=1)
 
 
-def test_protocol_version_is_1() -> None:
-    assert SUPPORTED_VERSIONS == (1,)
+def test_protocol_version_is_2() -> None:
+    assert PROTOCOL_VERSION == 2 and SUBPROTOCOL == "mz-workflows.v2"

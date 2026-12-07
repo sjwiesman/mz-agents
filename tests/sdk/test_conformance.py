@@ -1,22 +1,25 @@
-"""The SDK reproduces every golden invoke and batch fixture exactly."""
+"""The SDK reproduces every golden fixture exactly, item by item, from the messages a worker receives."""
 
 import asyncio
 import json
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from pydantic import BaseModel
 
-from mz_workflows.protocol import OBSERVE_RESPONSE, BatchItem, InvokeRequest, InvokeResponse, verify_invoke
-from mz_workflows.sdk.invoke import handle_invoke, invoke_batch, observe_batch
+from mz_workflows.protocol import InvokeRequest, InvokeResponse, verify_invoke
+from mz_workflows.protocol.v2 import codec, pb
+from mz_workflows.sdk.invoke import act_item, handle_invoke, invoke_item, observe_item
 from tests.protocol.fixtures import OUT
 from tests.sdk.blender_app import ENDPOINT
 
-INVOKES = [p for p in sorted(OUT.glob("*.json")) if json.loads(p.read_text())["kind"] == "invoke"]
+FILES = sorted(OUT.glob("*.json"))
 
 
-@pytest.mark.parametrize("path", INVOKES, ids=lambda p: p.name)
+def _of(*kinds: str) -> list[Path]:
+    return [p for p in FILES if json.loads(p.read_text())["kind"] in kinds]
+
+
+@pytest.mark.parametrize("path", _of("invoke"), ids=lambda p: p.name)
 def test_handle_invoke_matches_fixture(path: Path) -> None:
     fx = json.loads(path.read_text())
     request = InvokeRequest.model_validate(fx["request"])
@@ -26,31 +29,31 @@ def test_handle_invoke_matches_fixture(path: Path) -> None:
     assert verify_invoke(ENDPOINT.manifest(), request, got) == []
 
 
-def _items(results: list[dict], parse: Callable[[dict], BaseModel]) -> list:
-    """Each item as its parsed response, without the traceback a failure carries, or as its error."""
-    out = []
-    for r in results:
-        item = BatchItem.model_validate(r)
-        if item.error is not None:
-            out.append(item.error)
-            continue
-        assert item.response is not None
-        res = parse(item.response).model_dump(mode="json", by_alias=True)
-        if isinstance(res.get("error"), dict):
-            res["error"].pop("traceback", None)
-        out.append(res)
-    return out
+@pytest.mark.parametrize("path", _of("invoke", "refused"), ids=lambda p: p.name)
+def test_invoke_item_matches_the_wire(path: Path) -> None:
+    fx = json.loads(path.read_text())
+    got = invoke_item(ENDPOINT, pb.Invoke.FromString(bytes.fromhex(fx["wire"]["request"])))
+    assert got == pb.RoundResult.FromString(bytes.fromhex(fx["wire"]["response"]))
 
 
-def test_invoke_batch_matches_fixture() -> None:
-    fx = json.loads((OUT / "13-invoke-batch.json").read_text())
-    got = invoke_batch(ENDPOINT, fx["request"]["requests"])
-    parse = InvokeResponse.model_validate
-    assert _items(got, parse) == _items(fx["response"]["results"], parse)
+@pytest.mark.parametrize("path", _of("observe"), ids=lambda p: p.name)
+def test_observe_item_matches_fixture(path: Path) -> None:
+    """A stand-in observable's answer is its own, so only a failure, which runs no body, is compared whole."""
+    fx = json.loads(path.read_text())
+    got = asyncio.run(observe_item(ENDPOINT, pb.Observe.FromString(bytes.fromhex(fx["wire"]["request"]))))
+    expected = pb.ObserveResult.FromString(bytes.fromhex(fx["wire"]["response"]))
+    assert got.WhichOneof("outcome") == expected.WhichOneof("outcome")
+    if expected.WhichOneof("outcome") == "failure":
+        res = codec.observe_response(got).model_dump(mode="json", by_alias=True)
+        res["error"].pop("traceback", None)
+        want = codec.observe_response(expected).model_dump(mode="json", by_alias=True)
+        want["error"].pop("traceback", None)
+        assert res == want
 
 
-def test_observe_batch_matches_fixture() -> None:
-    fx = json.loads((OUT / "14-observable-batch.json").read_text())
-    got = asyncio.run(observe_batch(ENDPOINT, fx["request"]["requests"]))
-    parse = OBSERVE_RESPONSE.validate_python
-    assert _items(got, parse) == _items(fx["response"]["results"], parse)
+def test_an_act_for_another_code_version_is_refused() -> None:
+    fx = json.loads((OUT / "08-act-email-ok.json").read_text())
+    message = pb.Act.FromString(bytes.fromhex(fx["wire"]["request"]))
+    message.code_version = "v0"
+    got = asyncio.run(act_item(ENDPOINT, message))
+    assert got.WhichOneof("outcome") == "error" and got.error.type == pb.ItemError.CODE_VERSION

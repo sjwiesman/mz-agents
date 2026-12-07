@@ -147,7 +147,6 @@ def test_a_check_may_only_read() -> None:
     w.run(lambda ctx, inp: None)
     ep = Endpoint([w], actions=[do], observables=[judge], code_version="v")
     req = InvokeRequest(
-        protocol=1,
         invocation_id=str(uuid.uuid4()),
         round=1,
         code_version="v",
@@ -179,7 +178,6 @@ def test_a_check_may_not_wait_on_a_row() -> None:
     w.run(lambda ctx, inp: None)
     ep = Endpoint([w], actions=[do], views=[health], code_version="v")
     req = InvokeRequest(
-        protocol=1,
         invocation_id=str(uuid.uuid4()),
         round=1,
         code_version="v",
@@ -223,7 +221,6 @@ def test_only_end_finishes_the_case() -> None:
         absent: list[str] = []
         while True:
             req = InvokeRequest(
-                protocol=1,
                 invocation_id=str(uuid.uuid4()),
                 round=1,
                 code_version="v",

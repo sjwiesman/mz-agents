@@ -5,8 +5,7 @@ request always produces the same response. `run_tool` and `run_act` run user
 bodies and classify their failures as retryable, permanent or unknown, which
 decides whether the runtime retries. `run_act` returns the body's return value
 as `Ok.result`, which the runtime records with the confirmed effect.
-`invoke_batch` and `observe_batch` answer the batches `/invoke` and `/observe` carry,
-one item at a time.
+`invoke_item`, `observe_item` and `act_item` answer one protocol message each.
 """
 
 from __future__ import annotations
@@ -16,15 +15,12 @@ import contextvars
 import functools
 import inspect
 import logging
-import time
 import traceback
-from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
-from mz_workflows.protocol.canonical import PROTOCOL_VERSION
 from mz_workflows.protocol.keys import input_key, outcome_key, row_id_text, row_key
 from mz_workflows.protocol.models import (
     ActFailure,
@@ -37,6 +33,8 @@ from mz_workflows.protocol.models import (
     Ok,
     Replaced,
 )
+from mz_workflows.protocol.v2 import codec, pb
+from mz_workflows.protocol.v2.codec import BadValue
 from mz_workflows.protocol.verify import sleeps_until
 from mz_workflows.sdk._pending import drive
 from mz_workflows.sdk._round import ABSENT
@@ -64,13 +62,13 @@ log = logging.getLogger(__name__)
 class NotFound(LookupError):
     """The request asked for something this endpoint does not have.
 
-    Unknown workflow, observable or action: HTTP 404."""
+    Unknown workflow, observable or action: the item is refused `not_found`."""
 
 
 class VersionMismatch(Exception):
     """The request was for a different version of the code.
 
-    The request names another code version: HTTP 409."""
+    The request names another code version: the item is refused `code_version`."""
 
 
 def _input(ctx: Ctx, wf: Workflow) -> Any:
@@ -165,6 +163,8 @@ def _invoke(endpoint: Endpoint, request: InvokeRequest, wf: Workflow) -> InvokeR
         return _needs([*ctx._round.deferred, *e.keys])
     except Suspend as e:
         status, waits = "pending", e.keys
+    except BadValue:
+        raise  # The snapshot's bytes are not JSON: the item is refused, and no run is recorded.
     except Exception as e:  # noqa: BLE001 - a user-code failure is a failed run, re-run when a read changes
         status, error = "failed", _error(e)
     if ctx._round.deferred:
@@ -200,7 +200,7 @@ def _keep(ctx: Ctx, why: NoDecision) -> Any:
 
 
 def _needs(keys: list[str]) -> InvokeResponse:
-    return InvokeResponse(protocol=PROTOCOL_VERSION, status="needs", missing=list(dict.fromkeys(keys)))
+    return InvokeResponse(status="needs", missing=list(dict.fromkeys(keys)))
 
 
 def _run_body(ctx: Ctx, wf: Workflow) -> tuple[Any, bool]:
@@ -255,9 +255,8 @@ def _invoke_response(
     reads = rnd.all_reads()
     suspended_on = list(dict.fromkeys(waits))  # Every wait reads the keys it waits on.
     if status == "failed":
-        return InvokeResponse(protocol=PROTOCOL_VERSION, status="failed", reads=reads, error=error, logs=rnd.logs)
+        return InvokeResponse(status="failed", reads=reads, error=error, logs=rnd.logs)
     return InvokeResponse(
-        protocol=PROTOCOL_VERSION,
         status=status,
         reads=reads,
         calls=list(rnd.calls.values()),
@@ -282,7 +281,7 @@ _BODIES = ThreadPoolExecutor(max_workers=BODY_CONCURRENCY, thread_name_prefix="m
 async def _call(fn: Any, *args: Any) -> Any:
     """Runs an observable or action body. A sync body runs in a worker thread, in the
     caller's context (the time scale is a context variable), so a blocking call
-    in it cannot stall the endpoint's other requests."""
+    in it cannot stall the worker's other items."""
     if inspect.iscoroutinefunction(fn):
         return await fn(*args)
     ctx = contextvars.copy_context()
@@ -370,84 +369,52 @@ def _classify(action: Action[Any, Any], e: Exception) -> Literal["retryable", "p
     return "unknown"
 
 
-# Batches. An item is answered {"response": ...} or {"error": {"type", "message"}}:
-# the refusal a lone request would have got as an HTTP status (bad_request,
-# not_found, code_version), `internal`, or `deadline`.
+# Items. Each request message is answered with one result message: the body's outcome, or an ItemError when
+# the item was refused (bad_request, not_found, code_version) or failed without its body's answer (internal).
 
 
-def _item_error(type_: str, message: str) -> dict[str, Any]:
-    return {"error": {"type": type_, "message": message}}
-
-
-def _answer(response: BaseModel) -> dict[str, Any]:
-    return {"response": response.model_dump(by_alias=True)}
-
-
-def _refused(e: BaseException) -> dict[str, Any]:
-    if isinstance(e, ValidationError):
-        return _item_error("bad_request", str(e))
+def item_error(e: BaseException) -> pb.ItemError:
+    """The ItemError for an exception that kept an item from running to a result."""
+    if isinstance(e, (ValidationError, BadValue)):
+        return pb.ItemError(type=pb.ItemError.BAD_REQUEST, message=str(e))
     if isinstance(e, NotFound):
-        return _item_error("not_found", str(e))
+        return pb.ItemError(type=pb.ItemError.NOT_FOUND, message=str(e))
     if isinstance(e, VersionMismatch):
-        return _item_error("code_version", str(e))
-    log.error("a batch item failed", exc_info=e)
-    return _item_error("internal", f"{type(e).__name__}: {e}")
+        return pb.ItemError(type=pb.ItemError.CODE_VERSION, message=str(e))
+    log.error("an item failed", exc_info=e)
+    return pb.ItemError(type=pb.ItemError.INTERNAL, message=f"{type(e).__name__}: {e}")
 
 
-def invoke_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
-    """Runs one round for each invocation, one after another: bodies are
-    synchronous and CPU-bound, so running them at once gains nothing. A body
-    cannot be stopped midway, so the deadline (a `time.monotonic()` instant)
-    is checked between items: those not started by then are answered
-    `deadline`. One item's refusal never fails the others."""
-    out: list[dict[str, Any]] = []
-    for raw in items:
-        if deadline is not None and time.monotonic() >= deadline:
-            out.append(_item_error("deadline", "not started before the batch's deadline"))
-            continue
-        try:
-            out.append(_answer(handle_invoke(endpoint, InvokeRequest.model_validate(raw))))
-        except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
-            out.append(_refused(e))
-    return out
+def invoke_item(endpoint: Endpoint, message: pb.Invoke) -> pb.RoundResult:
+    """Runs one round of the invocation `message` carries. A refusal or a failure of the worker, not of
+    the body, is the result's `error`."""
+    try:
+        return codec.round_result(handle_invoke(endpoint, codec.invoke_request(message)))
+    except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
+        return pb.RoundResult(error=item_error(e))
 
 
-async def _concurrently(
-    items: list[Any], run: Callable[[Any], Awaitable[dict[str, Any]]], deadline: float | None
-) -> list[dict[str, Any]]:
-    """Runs `run` on every item, at most BODY_CONCURRENCY at once. An item not
-    done by `deadline` is cancelled and answered `deadline`."""
-    gate = asyncio.Semaphore(BODY_CONCURRENCY)
-
-    async def one(raw: Any) -> dict[str, Any]:
-        async with gate:
-            try:
-                return await run(raw)
-            except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
-                return _refused(e)
-
-    tasks = [asyncio.ensure_future(one(raw)) for raw in items]
-    if not tasks:
-        return []
-    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
-    await asyncio.wait(tasks, timeout=timeout)
-    out: list[dict[str, Any]] = []
-    for t in tasks:
-        if t.done():
-            out.append(t.result())
-        else:
-            t.cancel()
-            out.append(_item_error("deadline", "not finished before the batch's deadline"))
-    return out
+def _check_version(endpoint: Endpoint, code_version: str) -> None:
+    if code_version and code_version != endpoint.code_version:
+        raise VersionMismatch(f"this endpoint serves {endpoint.code_version!r}, not {code_version!r}")
 
 
-async def observe_batch(endpoint: Endpoint, items: list[Any], deadline: float | None = None) -> list[dict[str, Any]]:
-    """Runs the observations concurrently. An observable not done by the deadline is
-    cancelled: observables are repeatable, and the runtime takes `deadline` as no
-    answer and tries again. A sync body already running in a thread finishes
-    there, and its answer is dropped."""
+async def observe_item(endpoint: Endpoint, message: pb.Observe) -> pb.ObserveResult:
+    """Runs the observation `message` carries. An observable is repeatable, so a caller may cancel it."""
+    try:
+        _check_version(endpoint, message.code_version)
+        return codec.observe_result(await run_tool(endpoint, codec.observe_request(message)))
+    except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
+        return pb.ObserveResult(error=item_error(e))
 
-    async def run(raw: Any) -> dict[str, Any]:
-        return _answer(await run_tool(endpoint, ObserveRequest.model_validate(raw)))
 
-    return await _concurrently(items, run, deadline)
+async def act_item(endpoint: Endpoint, message: pb.Act) -> pb.ActResult:
+    """Runs the act `message` carries. An `error` means the body did not run."""
+    try:
+        _check_version(endpoint, message.code_version)
+        request = codec.act_request(message)
+        if endpoint.action(request.action) is None:
+            raise NotFound(f"unknown action {request.action}")
+    except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
+        return pb.ActResult(error=item_error(e))
+    return codec.act_result(await run_act(endpoint, request))

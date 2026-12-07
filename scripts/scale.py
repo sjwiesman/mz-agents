@@ -103,7 +103,7 @@ def self_mb() -> float:
 
 
 class Ddir:
-    def __init__(self, concurrency: int | None, invoke_batch: int, fsync: bool) -> None:
+    def __init__(self, concurrency: int | None, fsync: bool) -> None:
         from mz_workflows.ddir.testing import DdirSimulation
 
         self.sim = DdirSimulation(
@@ -115,7 +115,6 @@ class Ddir:
             views=[orders],
             time_scale=1,
             concurrency=concurrency,
-            invoke_batch=invoke_batch,
             wal_sync=fsync,
         )
 
@@ -233,7 +232,6 @@ def main() -> None:
     p.add_argument("--timeout", type=float, default=1800, help="seconds to wait for one wave")
     p.add_argument("--noop", type=int, default=0, help="instead of waves: start this many no-op cases at once")
     p.add_argument("--concurrency", type=int, default=None, help="ddir: handlers in flight per queue")
-    p.add_argument("--invoke-batch", type=int, default=16, help="ddir: invocations per /invoke batch")
     p.add_argument("--no-fsync", action="store_true", help="ddir: do not fsync the log (diagnosis only)")
     p.add_argument("--shards", type=int, default=1, help="with --noop: split the cases over this many shards")
     p.add_argument("--at", type=float, default=0.0, help=argparse.SUPPRESS)  # A shard's start, in wall-clock seconds.
@@ -242,7 +240,7 @@ def main() -> None:
     if args.shards > 1:
         shard_main(args)
         return
-    run = Ddir(args.concurrency, args.invoke_batch, not args.no_fsync) if args.engine == "ddir" else Materialize()
+    run = Ddir(args.concurrency, not args.no_fsync) if args.engine == "ddir" else Materialize()
     try:
         if args.noop:
             ids = [f"n{args.first + i}" for i in range(args.noop)]
@@ -322,8 +320,6 @@ def shard_main(args: argparse.Namespace) -> None:
                 str(i * per),
                 "--at",
                 str(at),
-                "--invoke-batch",
-                str(args.invoke_batch),
                 *([] if args.concurrency is None else ["--concurrency", str(args.concurrency)]),
                 *(["--no-fsync"] if args.no_fsync else []),
             ],

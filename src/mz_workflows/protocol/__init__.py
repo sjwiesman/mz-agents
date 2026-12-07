@@ -1,6 +1,12 @@
-"""The runtime/SDK wire protocol, version 1: message models, identity hashing, keys and response verification."""
+"""The runtime/SDK wire protocol, version 2: message models, identity hashing, keys and response verification."""
 
-from mz_workflows.protocol.canonical import PROTOCOL_VERSION, CanonicalizationError, canonical, identity_hash
+from mz_workflows.protocol.canonical import (
+    PROTOCOL_VERSION,
+    SUBPROTOCOL,
+    CanonicalizationError,
+    canonical,
+    identity_hash,
+)
 from mz_workflows.protocol.identity import (
     approval_fingerprint,
     budget_part,
@@ -12,18 +18,10 @@ from mz_workflows.protocol.identity import (
 )
 from mz_workflows.protocol.keys import InvalidKey, parse_key
 from mz_workflows.protocol.models import (
-    ACT_RESPONSE,
-    MAX_BATCH,
-    OBSERVE_RESPONSE,
-    PROTOCOL_HEADER,
-    SUPPORTED_VERSIONS,
     ActFailure,
     ActionDecl,
     ActRequest,
     Approval,
-    BatchItem,
-    BatchItemError,
-    BatchResults,
     BudgetDecl,
     Call,
     CasesDecl,
@@ -31,16 +29,13 @@ from mz_workflows.protocol.models import (
     Child,
     Effect,
     ErrorInfo,
-    HttpError,
     Idempotent,
-    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     LogEntry,
     Manifest,
     NotIdempotent,
     ObservableDecl,
-    ObserveBatch,
     ObserveCall,
     ObserveFailure,
     ObserveRequest,
@@ -56,23 +51,17 @@ from mz_workflows.protocol.models import (
     ViewDecl,
     WorkflowDecl,
     WorkflowUses,
+    manifest_hash,
 )
 from mz_workflows.protocol.verify import verify_invoke
 
 __all__ = [
-    "ACT_RESPONSE",
-    "MAX_BATCH",
-    "OBSERVE_RESPONSE",
-    "PROTOCOL_HEADER",
     "PROTOCOL_VERSION",
-    "SUPPORTED_VERSIONS",
+    "SUBPROTOCOL",
     "ActFailure",
     "ActRequest",
     "ActionDecl",
     "Approval",
-    "BatchItem",
-    "BatchItemError",
-    "BatchResults",
     "BudgetDecl",
     "Call",
     "CanonicalizationError",
@@ -81,17 +70,14 @@ __all__ = [
     "Child",
     "Effect",
     "ErrorInfo",
-    "HttpError",
     "Idempotent",
     "InvalidKey",
-    "InvokeBatch",
     "InvokeRequest",
     "InvokeResponse",
     "LogEntry",
     "Manifest",
     "NotIdempotent",
     "ObservableDecl",
-    "ObserveBatch",
     "ObserveCall",
     "ObserveFailure",
     "ObserveRequest",
@@ -114,6 +100,7 @@ __all__ = [
     "effect_id",
     "effect_key",
     "identity_hash",
+    "manifest_hash",
     "material_of",
     "parse_key",
     "step_args_hash",

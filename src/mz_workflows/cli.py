@@ -1,8 +1,10 @@
 """The `mz-workflows` command line.
 
-    mz-workflows sql      [--part tables|views|maintenance|all] MANIFEST...
-    mz-workflows deploy   [--url URL] [--schema agents] MANIFEST...
-    mz-workflows maintain [--url URL] [--schema agents] [--retention-days N] MANIFEST...
+    mz-workflows manifest module:ENDPOINT [--out FILE]
+    mz-workflows sql      [--part tables|views|maintenance|all] TARGET...
+    mz-workflows deploy   [--url URL] [--schema agents] [--replace] TARGET...
+    mz-workflows retire   [--url URL] [--schema agents] [--force] CODE_VERSION
+    mz-workflows maintain [--url URL] [--schema agents] [--retention-days N]
     mz-workflows export   [--url URL] [--schema agents] --since TIME [--out FILE]
     mz-workflows reset    [--url URL] [--schema agents] --yes
     mz-workflows stop     [--url URL] [--schema agents] WORKFLOW KEY
@@ -10,13 +12,15 @@
                        [--result JSON] [--note TEXT]
     mz-workflows why      [--url URL] [--schema agents] WORKFLOW CASE
     mz-workflows rollout  plan|apply [--url URL] [--schema agents] WORKFLOW --to VERSION ...
-    mz-workflows serve    module:ENDPOINT [--host H] [--port P]
-    mz-workflows run      [--url URL] [--schema agents] --endpoint URL... [--deploy]
+    mz-workflows run      [--url URL] [--schema agents] [--listen HOST:PORT]
+    mz-workflows serve    module:ENDPOINT --runtime URL [--token T]
     mz-workflows dev      module:ENDPOINT [--url URL] [--schema agents] [--port P]
 
-A MANIFEST is a JSON file or an SDK endpoint URL (its /manifest is fetched).
---url defaults to $MZ_URL. For `dev` it falls back to a local Materialize on
-port 16875.
+A TARGET is `module:ENDPOINT`, imported with the working directory on the path, or a
+manifest JSON file as `mz-workflows manifest` writes it. `deploy` records the manifests
+in the engine, `run` reads them from there and listens for workers, and `serve` connects
+a worker to a runtime. --url defaults to $MZ_URL. For `dev` it falls back to a local
+Materialize on port 16875. The token workers present defaults to $MZ_WORKFLOWS_TOKEN.
 """
 
 from __future__ import annotations
@@ -25,34 +29,25 @@ import argparse
 import json
 import os
 import sys
-import urllib.request
 from datetime import timedelta
 from pathlib import Path
 
-from mz_workflows.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION, Manifest
+from mz_workflows.protocol import Manifest
 from mz_workflows.runtime.deploy import DEFAULT_SCHEMA
+
+TOKEN_ENV = "MZ_WORKFLOWS_TOKEN"
+DEFAULT_LISTEN = "127.0.0.1:8766"
 
 
 def load_manifest(source: str) -> Manifest:
-    """Reads a manifest from an endpoint URL (sending $MZ_WORKFLOWS_SECRET as a bearer token if set), a manifest
-    JSON file, or a protocol fixture file of kind "manifest"."""
-    if source.startswith(("http://", "https://")):
-        req = urllib.request.Request(source.rstrip("/") + "/manifest", headers={PROTOCOL_HEADER: str(PROTOCOL_VERSION)})
-        if token := os.environ.get("MZ_WORKFLOWS_SECRET"):
-            req.add_header("Authorization", f"Bearer {token}")
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            doc = json.load(resp)
-    else:
-        doc = json.loads(Path(source).read_text())
-        if doc.get("kind") == "manifest":  # A protocol fixture file.
-            doc = doc["response"]
+    """Reads a manifest from a `module:ENDPOINT` target, a manifest JSON file, or a protocol fixture file
+    of kind "manifest"."""
+    if not Path(source).is_file() and ":" in source and not source.endswith(".json"):
+        return _endpoint(source).manifest()
+    doc = json.loads(Path(source).read_text())
+    if doc.get("kind") == "manifest":  # A protocol fixture file.
+        doc = doc["manifest"]
     return Manifest.model_validate(doc)
-
-
-def _engine(args: argparse.Namespace):
-    from mz_workflows.runtime.schema import EngineSchema
-
-    return EngineSchema.from_manifests([load_manifest(m) for m in args.manifests])
 
 
 def _connect(args: argparse.Namespace):
@@ -63,31 +58,65 @@ def _connect(args: argparse.Namespace):
     return psycopg.connect(args.url, autocommit=True)
 
 
+def cmd_manifest(args: argparse.Namespace) -> None:
+    text = json.dumps(_endpoint(args.target).manifest().model_dump(mode="json", by_alias=True), indent=2)
+    if args.out is None:
+        print(text)
+    else:
+        Path(args.out).write_text(text + "\n")
+
+
 def cmd_sql(args: argparse.Namespace) -> None:
-    engine = _engine(args)
+    from mz_workflows.runtime.schema import EngineSchema, SchemaError
+
+    try:
+        engine = EngineSchema.from_manifests([load_manifest(m) for m in args.manifests])
+    except SchemaError as e:
+        sys.exit(f"error: {e}")
     parts = {"tables": engine.tables_sql, "views": engine.views_sql, "maintenance": engine.maintenance_sql}
     chosen = list(parts) if args.part == "all" else [args.part]
     print("\n".join(parts[p]() for p in chosen))
 
 
 def cmd_deploy(args: argparse.Namespace) -> None:
-    from mz_workflows.runtime.deploy import deploy, engine_views
+    from mz_workflows.runtime.deploy import deploy, deployed, engine_views
+    from mz_workflows.runtime.schema import SchemaError
 
-    engine = _engine(args)
+    manifests = [load_manifest(m) for m in args.manifests]
     with _connect(args) as conn:
-        deploy(conn, engine, args.schema)
+        try:
+            engine = deploy(conn, manifests, args.schema, replace=args.replace)
+        except SchemaError as e:
+            sys.exit(f"error: {e}")
         n = len(engine_views(conn, args.schema))
+        versions = [d.manifest.code_version for d in deployed(conn, args.schema)]
     print(
-        f"deployed {len(engine.workflows)} workflows, {len(engine.relations)} relations, {n} views into {args.schema}"
+        f"deployed {len(engine.workflows)} workflows, {len(engine.relations)} relations, {n} views into "
+        f"{args.schema}; code versions deployed: {', '.join(versions)}. Restart the runtime to load them"
+    )
+
+
+def cmd_retire(args: argparse.Namespace) -> None:
+    from mz_workflows.runtime.deploy import RetireRefused, retire
+
+    with _connect(args) as conn:
+        try:
+            uses = retire(conn, args.code_version, args.schema, force=args.force)
+        except (RetireRefused, LookupError) as e:
+            sys.exit(f"error: {e}")
+    left = ", ".join(f"{n} {what}{'s' if n != 1 else ''}" for what, n in sorted(uses.items()))
+    print(
+        f"retired {args.code_version}"
+        + (f", still named by {left}: its cases park until a rollout moves them" if left else "")
+        + ". Restart the runtime to load the deployed set"
     )
 
 
 def cmd_maintain(args: argparse.Namespace) -> None:
     from mz_workflows.runtime.deploy import maintain
 
-    engine = _engine(args)
     with _connect(args) as conn:
-        maintain(conn, engine, args.schema, timedelta(days=args.retention_days))
+        maintain(conn, args.schema, timedelta(days=args.retention_days))
     print("maintenance done")
 
 
@@ -182,7 +211,6 @@ def cmd_rollout(args: argparse.Namespace) -> None:
                 drain=args.drain,
                 force=getattr(args, "force", False),
                 endpoint=args.endpoint,
-                secret=os.environ.get("MZ_WORKFLOWS_SECRET"),
             )
         except (RolloutRefused, ValueError) as e:
             sys.exit(f"error: {e}")
@@ -193,57 +221,68 @@ def cmd_rollout(args: argparse.Namespace) -> None:
 
 
 def _endpoint(target: str):
-    """Imports `module:ENDPOINT`, with the working directory on sys.path."""
-    import importlib
+    from mz_workflows.sdk.endpoint import load_endpoint
 
-    from mz_workflows.sdk import Endpoint
-
-    module, _, attr = target.partition(":")
-    if not attr:
-        sys.exit("error: pass module:ENDPOINT, for example examples.workflows.refunds.app:ENDPOINT")
-    sys.path.insert(0, os.getcwd())
-    endpoint = getattr(importlib.import_module(module), attr)
-    if not isinstance(endpoint, Endpoint):
-        sys.exit(f"error: {target} is a {type(endpoint).__name__}, not an Endpoint")
-    return endpoint
+    try:
+        return load_endpoint(target)
+    except ValueError as e:
+        sys.exit(f"error: {e}")
 
 
 def cmd_serve(args: argparse.Namespace) -> None:
+    import logging
+
     from mz_workflows.sdk import serve
 
     endpoint = _endpoint(args.target)
-    if secret := os.environ.get("MZ_WORKFLOWS_SECRET"):
-        endpoint.secret = secret
+    logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s")
     print(
-        f"serving {[w.name for w in endpoint.workflows]} at {endpoint.code_version} on http://{args.host}:{args.port}"
+        f"serving {[w.name for w in endpoint.workflows]} at {endpoint.code_version} to the runtime at {args.runtime}",
+        flush=True,
     )
-    serve(endpoint, host=args.host, port=args.port)
+    try:
+        serve(endpoint, runtime=args.runtime, token=args.token, insecure=args.insecure)
+    except ValueError as e:
+        sys.exit(f"error: {e}")
+
+
+def _listen(text: str) -> tuple[str, int]:
+    host, _, port = text.rpartition(":")
+    if not host or not port.isdigit():
+        sys.exit(f"error: --listen takes HOST:PORT, not {text!r}")
+    return host.strip("[]"), int(port)
 
 
 def cmd_run(args: argparse.Namespace) -> None:
     import asyncio
     import logging
+    import ssl
 
-    from mz_workflows.runtime.endpoints import EndpointClient
+    from mz_workflows.runtime.deploy import NotDeployed
     from mz_workflows.runtime.runtime import Runtime, RuntimeConfig
 
     if not args.url:
         sys.exit("error: pass --url or set MZ_URL")
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # One line per request is too much at INFO.
-    secret = os.environ.get("MZ_WORKFLOWS_SECRET")
+    tls = None
+    if args.tls_cert:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(args.tls_cert, args.tls_key)
     config = RuntimeConfig(
         url=args.url,
         schema=args.schema,
-        deploy=args.deploy,
+        listen=_listen(args.listen),
+        token=os.environ.get(TOKEN_ENV),
+        tls=tls,
         invoke_concurrency=args.invoke_concurrency,
         call_concurrency=args.call_concurrency,
         effect_concurrency=args.effect_concurrency,
         seal_concurrency=args.seal_concurrency,
-        endpoints=[EndpointClient(u, secret=secret) for u in args.endpoint],
     )
     try:
         asyncio.run(Runtime(config).run())
+    except (NotDeployed, ValueError) as e:
+        sys.exit(f"error: {e}")
     except KeyboardInterrupt:
         pass
 
@@ -261,12 +300,11 @@ def cmd_dev(args: argparse.Namespace) -> None:
         sys.exit(f"error: {e}")
     endpoint = _endpoint(args.target)
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    def ready(endpoint_url: str) -> None:
+    def ready(runtime_url: str) -> None:
         print(
-            f"serving {[w.name for w in endpoint.workflows]} at {endpoint_url}, engine in schema {args.schema} "
-            f"of {url}",
+            f"serving {[w.name for w in endpoint.workflows]} to the runtime at {runtime_url}, engine in schema "
+            f"{args.schema} of {url}",
             flush=True,
         )
 
@@ -277,7 +315,7 @@ def cmd_dev(args: argparse.Namespace) -> None:
                 url=url,
                 schema=args.schema,
                 port=args.port,
-                secret=os.environ.get("MZ_WORKFLOWS_SECRET"),
+                token=os.environ.get(TOKEN_ENV),
                 ready=ready,
             )
         )
@@ -294,19 +332,35 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--url", default=os.environ.get("MZ_URL"), help="Materialize URL (default: $MZ_URL)")
             p.add_argument("--schema", default=DEFAULT_SCHEMA, help=f"engine schema (default: {DEFAULT_SCHEMA})")
         if manifests:
-            p.add_argument("manifests", nargs="+", metavar="MANIFEST", help="manifest JSON file or SDK endpoint URL")
+            p.add_argument("manifests", nargs="+", metavar="TARGET", help="module:ENDPOINT or a manifest JSON file")
+
+    p = sub.add_parser("manifest", help="print the manifest of an SDK endpoint as JSON, for a deploy from CI")
+    p.add_argument("target", metavar="module:ENDPOINT")
+    p.add_argument("--out", metavar="FILE", help="write to FILE instead of standard output")
+    p.set_defaults(fn=cmd_manifest)
 
     p = sub.add_parser("sql", help="print the engine SQL for the given manifests")
     p.add_argument("--part", choices=["tables", "views", "maintenance", "all"], default="all")
     common(p, db=False)
     p.set_defaults(fn=cmd_sql)
 
-    p = sub.add_parser("deploy", help="create or update the engine")
+    p = sub.add_parser("deploy", help="create or update the engine, adding the given code versions to those deployed")
     common(p)
+    p.add_argument("--replace", action="store_true", help="deploy exactly the given code versions, dropping the others")
     p.set_defaults(fn=cmd_deploy)
 
+    p = sub.add_parser("retire", help="remove a code version from the deployed set")
+    common(p, manifests=False)
+    p.add_argument("code_version", metavar="CODE_VERSION")
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="retire it even while rollouts, cases, effects or calls name it: its cases park, and nothing is undone",
+    )
+    p.set_defaults(fn=cmd_retire)
+
     p = sub.add_parser("maintain", help="run the maintenance once: deletes, and archiving of sealed cases")
-    common(p)
+    common(p, manifests=False)
     p.add_argument(
         "--retention-days",
         type=float,
@@ -366,7 +420,11 @@ def main(argv: list[str] | None = None) -> None:
         common(q, manifests=False)
         q.add_argument("workflow", metavar="WORKFLOW")
         q.add_argument("--to", required=True, metavar="VERSION", help="the code version to move to")
-        q.add_argument("--endpoint", help="URL of the endpoint serving VERSION (secret from $MZ_WORKFLOWS_SECRET)")
+        q.add_argument(
+            "--endpoint",
+            metavar="module:ENDPOINT",
+            help="the code of VERSION, imported and run in this process to plan; it must be the build deployed",
+        )
         q.add_argument(
             "--canary",
             type=int,
@@ -379,27 +437,41 @@ def main(argv: list[str] | None = None) -> None:
             q.add_argument("--force", action="store_true", help="apply without planning, even if it undoes work")
         q.set_defaults(fn=cmd_rollout)
 
-    p = sub.add_parser("serve", help="serve an SDK endpoint (secret from $MZ_WORKFLOWS_SECRET)")
+    p = sub.add_parser("serve", help="connect a worker serving an SDK endpoint to a runtime")
     p.add_argument("target", metavar="module:ENDPOINT")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8765)
+    p.add_argument(
+        "--runtime", required=True, metavar="URL", help="where the runtime listens: ws://host:port or wss://"
+    )
+    p.add_argument("--token", default=None, help=f"the runtime's bearer token (default: ${TOKEN_ENV})")
+    p.add_argument(
+        "--insecure",
+        action="store_true",
+        help="allow ws:// to a host that is not loopback, and do not verify a wss:// certificate",
+    )
+    p.add_argument("--log-level", default="info")
     p.set_defaults(fn=cmd_serve)
 
-    p = sub.add_parser("run", help="run the runtime against SDK endpoints")
+    p = sub.add_parser("run", help=f"run the runtime: workers connect to it (token from ${TOKEN_ENV})")
     common(p, manifests=False)
-    p.add_argument("--endpoint", action="append", required=True, help="SDK endpoint URL (repeatable)")
-    p.add_argument("--deploy", action="store_true", help="deploy the engine from the endpoints' manifests first")
-    p.add_argument("--invoke-concurrency", type=int, default=16, help="invocations in flight")
-    p.add_argument("--call-concurrency", type=int, default=128, help="observations in flight")
-    p.add_argument("--effect-concurrency", type=int, default=32, help="effects in flight")
+    p.add_argument(
+        "--listen",
+        default=DEFAULT_LISTEN,
+        metavar="HOST:PORT",
+        help=f"where workers connect (default {DEFAULT_LISTEN}); a host that is not loopback needs a token",
+    )
+    p.add_argument("--tls-cert", metavar="FILE", help="serve wss:// with this certificate chain")
+    p.add_argument("--tls-key", metavar="FILE", help="the certificate's private key")
+    p.add_argument("--invoke-concurrency", type=int, default=16, help="invocations in flight on one worker")
+    p.add_argument("--call-concurrency", type=int, default=128, help="observations in flight on one worker")
+    p.add_argument("--effect-concurrency", type=int, default=32, help="effects in flight on one worker")
     p.add_argument("--seal-concurrency", type=int, default=16, help="seals in flight")
     p.add_argument("--log-level", default="info")
     p.set_defaults(fn=cmd_run)
 
-    p = sub.add_parser("dev", help="deploy, serve an SDK endpoint and run the runtime in one process")
+    p = sub.add_parser("dev", help="deploy, run the runtime and connect a worker to it in one process")
     common(p, manifests=False)
     p.add_argument("target", metavar="module:ENDPOINT")
-    p.add_argument("--port", type=int, default=0, help="endpoint port (default: a free one)")
+    p.add_argument("--port", type=int, default=0, help="the port the runtime listens on (default: a free one)")
     p.add_argument("--log-level", default="warning")
     p.set_defaults(fn=cmd_dev)
 

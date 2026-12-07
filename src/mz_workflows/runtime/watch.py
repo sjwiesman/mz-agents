@@ -105,11 +105,33 @@ class Park(Exception):
     misconfigured. The work queue logs it as an error and leaves the row alone until the runtime restarts."""
 
 
+class Waiting(Exception):
+    """Raised by a handler that got no lease. The queue sets the row aside, neither in flight nor parked,
+    in arrival order, and offers it again when the dispatcher reports free capacity of `kind` in `pool`."""
+
+    def __init__(self, pool: str, kind: Hashable) -> None:
+        super().__init__(f"waiting for a worker of {pool}")
+        self.pool = pool
+        self.kind = kind
+
+
+class Capacity(Protocol):
+    """What a WorkQueue asks of the dispatcher its handlers lease from."""
+
+    listeners: list[Callable[[str, Any, int], None]]
+
+    def connected(self, pool: str) -> bool: ...
+
+    def room(self, pool: str, kind: Any) -> int: ...
+
+
 class WorkQueue:
     """Dispatches the watcher's rows to `handler`, keyed by `key(row)`, at most `concurrency` at a time.
 
     A handler that raises is retried after an exponential backoff starting at `backoff` seconds, capped at a
-    minute. A handler that raises Park is not retried by this queue. A row is dispatched again only while
+    minute. A handler that raises Park is not retried by this queue. A handler that raises Waiting, having
+    got no lease from `capacity`, is run again when `capacity` reports room for it, oldest first: its row
+    holds no slot meanwhile. A row is dispatched again only while
     it is still in the view once the watcher has passed the logical time read after its handler finished,
     so a handler must leave its row's view or be safe to repeat.
 
@@ -126,6 +148,7 @@ class WorkQueue:
         now: Callable[[], Awaitable[int]] | None = None,
         concurrency: int = 8,
         backoff: float = 2.0,
+        capacity: Capacity | None = None,
     ) -> None:
         self.name = name
         self.watcher = watcher
@@ -149,6 +172,13 @@ class WorkQueue:
         self._dirty: set[Hashable] = set()  # Keys to look at in the next dispatch.
         self._waiting: dict[Hashable, int] = {}  # Keys in the view whose handler's time the frontier must pass.
         self._seen_frontier = -1
+        self.capacity = capacity
+        self._awaiting: dict[tuple[str, Hashable], set[Hashable]] = {}  # Keys set aside, by (pool, kind).
+        self._await_of: dict[Hashable, tuple[str, Hashable]] = {}
+        self._arrived: dict[Hashable, int] = {}  # When each key first waited, to wake the oldest first.
+        self._arrivals = 0
+        if capacity is not None:
+            capacity.listeners.append(self.wake)
         watcher.listeners.append(self._row_changed)
         for row in watcher.snapshot():
             self._row_changed(row, True)
@@ -162,8 +192,43 @@ class WorkQueue:
         self._dirty.add(k)
 
     def busy(self) -> bool:
-        """Whether a handler is running, or the view holds a row that is not parked."""
-        return bool(self._in_flight) or any(k not in self._parked for k in self._rows)
+        """Whether a handler is running, or the view holds a row that is neither parked nor waiting for a
+        pool with no connected worker."""
+        return bool(self._in_flight) or any(k not in self._parked and not self._stalled(k) for k in self._rows)
+
+    def _stalled(self, k: Hashable) -> bool:
+        waits = self._await_of.get(k)
+        return waits is not None and self.capacity is not None and not self.capacity.connected(waits[0])
+
+    def waiting(self) -> dict[Hashable, str]:
+        """The keys set aside for want of a lease, each with the pool it waits on."""
+        return {k: pool for k, (pool, _) in self._await_of.items() if k in self._rows}
+
+    def wake(self, pool: str, kind: Hashable, room: int) -> None:
+        """Offers again the `room` oldest keys that wait for `kind` in `pool`."""
+        waiting = self._awaiting.get((pool, kind))
+        if not waiting:
+            return
+        for k in sorted(waiting, key=lambda k: self._arrived.get(k, 0))[:room]:
+            self._unwait(k)
+            self._wake(k)
+
+    def _unwait(self, k: Hashable) -> None:
+        waits = self._await_of.pop(k, None)
+        if waits is not None:
+            self._awaiting.get(waits, set()).discard(k)
+
+    def _wait(self, k: Hashable, w: Waiting) -> None:
+        self._unwait(k)
+        if k not in self._arrived:
+            self._arrivals += 1
+            self._arrived[k] = self._arrivals
+        self._await_of[k] = (w.pool, w.kind)
+        self._awaiting.setdefault((w.pool, w.kind), set()).add(k)
+        # Room that freed between the handler's try and now would otherwise never wake it.
+        if self.capacity is not None and self.capacity.room(w.pool, w.kind) > 0:
+            self._unwait(k)
+            self._wake(k)
 
     async def _read_now(self) -> int:
         """The logical time, read on this queue's own connection."""
@@ -204,11 +269,13 @@ class WorkQueue:
             if row is None:
                 # The row left the view: forget its bookkeeping unless its handler still runs.
                 if k not in self._in_flight:
-                    for d in (self._settled_until, self._retry_at, self._failures, self._waiting):
+                    for d in (self._settled_until, self._retry_at, self._failures, self._waiting, self._arrived):
                         d.pop(k, None)
+                    self._unwait(k)
                 continue
             if k in self._in_flight or k in self._parked:
                 continue
+            self._unwait(k)
             settled = self._settled_until.get(k, -1)
             if settled >= frontier:
                 self._waiting[k] = settled
@@ -232,6 +299,11 @@ class WorkQueue:
                 await self.handler(row)
             self._failures.pop(k, None)
             self._retry_at.pop(k, None)
+            self._arrived.pop(k, None)
+        except Waiting as w:
+            self._in_flight.discard(k)
+            self._wait(k, w)
+            return
         except asyncio.CancelledError:
             self._in_flight.discard(k)  # Shutting down: no bookkeeping on a closing connection.
             raise

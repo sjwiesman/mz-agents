@@ -199,7 +199,6 @@ def value_for(key: str, data: st.DataObject) -> Any:
 
 def request(values: dict, absent: list, rnd: int, invocation: str) -> InvokeRequest:
     return InvokeRequest(
-        protocol=1,
         invocation_id=invocation,
         round=rnd,
         code_version="prop",
@@ -267,7 +266,6 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
 
     ep = Endpoint([w], views=[THINGS], code_version="v")
     req = InvokeRequest(
-        protocol=1,
         invocation_id=str(uuid.UUID(int=0)),
         round=1,
         code_version="v",
@@ -300,7 +298,6 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
     absent: list[str] = []
     while True:
         req = InvokeRequest(
-            protocol=1,
             invocation_id=str(uuid.UUID(int=0)),
             round=1,
             code_version="v",

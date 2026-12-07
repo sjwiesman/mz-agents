@@ -8,7 +8,7 @@ runtime or the endpoint. The runtime emits:
     round    one round sent to the endpoint and answered, with its number, snapshot size and status
     record   the write transaction that records one run
     admit    an effect's reserve-then-recheck, with whether it was admitted
-    act      one `/act` call, with its attempt number and outcome
+    act      one `Act` sent to a worker, with its attempt number and outcome
     seal     one seal of a case, step or iteration, with whether it was reserved first
 
 The endpoint emits:

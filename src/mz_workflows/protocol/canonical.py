@@ -8,7 +8,11 @@ import math
 from decimal import Decimal
 from typing import Any
 
-PROTOCOL_VERSION = 1
+# The protocol version a worker and the runtime negotiate as a WebSocket subprotocol.
+PROTOCOL_VERSION = 2
+SUBPROTOCOL = f"mz-workflows.v{PROTOCOL_VERSION}"
+# The version every identity hash is computed under. It changes only when an identity's definition does.
+IDENTITY_VERSION = 1
 
 # JCS numbers are IEEE doubles. Integers beyond this cannot be represented exactly.
 _MAX_SAFE_INT = 2**53 - 1
@@ -109,9 +113,9 @@ def canonical(value: Any) -> str:
 
 
 def identity_hash(tag: str, doc: Any) -> str:
-    """`H(tag, doc)`: the first 32 lowercase hex characters of sha256(JCS([tag, PROTOCOL_VERSION, doc])).
+    """`H(tag, doc)`: the first 32 lowercase hex characters of sha256(JCS([tag, IDENTITY_VERSION, doc])).
 
     `tag` separates the identity families ("call", "approval", "effect"), so equal documents under different
     tags never collide. Raises CanonicalizationError when `doc` has no canonical form."""
-    data = canonical([tag, PROTOCOL_VERSION, doc]).encode("utf-8")
+    data = canonical([tag, IDENTITY_VERSION, doc]).encode("utf-8")
     return hashlib.sha256(data).hexdigest()[:32]

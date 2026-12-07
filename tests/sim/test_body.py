@@ -403,7 +403,7 @@ def test_a_run_that_cannot_see_its_case_waits_for_its_input(sim: Simulation) -> 
     reads the absent input and declares nothing. The case appearing re-runs it
     on its input."""
     r = sim.runtime
-    invoker = Invoker(r.db, r.pool, r.registry)
+    invoker = Invoker(r.db, r.pool, r.registry, r.dispatcher)
     asyncio.run_coroutine_threadsafe(invoker.handle(("echo", "v1", "new case")), sim._loop).result(30)
     assert sim._query("SELECT status FROM runs WHERE workflow = 'echo' AND case_id = 'v1'") == [("pending",)]
     assert sim._query(

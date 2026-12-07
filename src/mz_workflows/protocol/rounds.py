@@ -17,7 +17,6 @@ import uuid
 from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from typing import Any
 
-from mz_workflows.protocol.canonical import PROTOCOL_VERSION
 from mz_workflows.protocol.models import Held, InvokeRequest, InvokeResponse, Snapshot
 
 
@@ -49,7 +48,6 @@ async def invoke_rounds(
     invocation = str(uuid.uuid4())
     for rnd in range(1, max_rounds + 1):
         req = InvokeRequest(
-            protocol=PROTOCOL_VERSION,
             invocation_id=invocation,
             round=rnd,
             code_version=code_version,

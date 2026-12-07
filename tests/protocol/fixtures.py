@@ -1,13 +1,15 @@
-"""Builds the golden protocol fixtures for the broken-blender trace (protocol §10).
+"""Builds the golden protocol fixtures for the broken-blender trace.
 
 Run `uv run python -m tests.protocol.fixtures` to regenerate tests/protocol/blender/.
 `test_fixtures.py` fails if the files on disk differ from what this builds.
 
-Each file is {"kind", "description", "request", "response"}, where kind is one of
-manifest, invoke, observable, act, invoke_batch, observe_batch. An invoke or observable fixture is
-one item of a batch; the batch fixtures show the envelopes `/invoke` and `/observe`
-carry, with item errors beside answered items. Fingerprints and effect IDs are computed with the
-real identity functions, so the fixtures double as identity test vectors.
+The manifest fixture is {"kind", "description", "manifest"}. Every other file is
+{"kind", "description", "request", "response", "wire"}, where kind is one of invoke, observe, act and
+refused. `request` and `response` show the content of one item as JSON, and `wire` holds the protobuf
+messages that carry them (`Invoke` and `RoundResult`, `Observe` and `ObserveResult`, `Act` and
+`ActResult`) in hex. A refused fixture's response is the ItemError the worker answers with.
+Fingerprints and effect IDs are computed with the real identity functions, so the fixtures double as
+identity test vectors.
 """
 
 from __future__ import annotations
@@ -21,17 +23,12 @@ from mz_workflows.protocol import (
     ActFailure,
     ActRequest,
     Approval,
-    BatchItem,
-    BatchItemError,
-    BatchResults,
     Call,
     Effect,
     ErrorInfo,
-    InvokeBatch,
     InvokeRequest,
     InvokeResponse,
     LogEntry,
-    ObserveBatch,
     ObserveCall,
     ObserveFailure,
     ObserveRequest,
@@ -51,6 +48,7 @@ from mz_workflows.protocol.keys import (
     result_key,
     row_key,
 )
+from mz_workflows.protocol.v2 import codec, pb
 from mz_workflows.sdk.declarations import Observable
 from tests.sdk import blender_app as app
 
@@ -76,7 +74,8 @@ def _iid(name: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mz-workflows/fixtures/{name}"))
 
 
-MANIFEST = app.ENDPOINT.manifest()
+# A fixed build: the digest of the test sources would change with every edit of a test.
+MANIFEST = app.ENDPOINT.manifest().model_copy(update={"build": "blender-fixtures"})
 
 
 # The world, as the snapshot shows it.
@@ -143,7 +142,6 @@ def _invoke(
     case_id: str = CASE,
 ) -> tuple[str, dict]:
     request = InvokeRequest(
-        protocol=1,
         invocation_id=_iid(invocation),
         round=round,
         code_version=CODE_VERSION,
@@ -163,7 +161,11 @@ def _reads(*keys: str) -> list[Read]:
 
 def build() -> dict[str, dict]:
     fixtures: dict[str, dict] = {
-        "00-manifest.json": {"kind": "manifest", "description": "GET /manifest", "response": MANIFEST},
+        "00-manifest.json": {
+            "kind": "manifest",
+            "description": "The manifest a worker's Hello carries and `mz-workflows deploy` records.",
+            "manifest": MANIFEST,
+        },
     }
 
     def add(item: tuple[str, dict]) -> None:
@@ -179,7 +181,7 @@ def build() -> dict[str, dict]:
             reason="new case",
             read_at=T0,
             values=CASE_ROW,
-            response=InvokeResponse(protocol=1, status="needs", missing=list(ORDER_KEYS)),
+            response=InvokeResponse(status="needs", missing=list(ORDER_KEYS)),
         )
     )
     add(
@@ -191,7 +193,7 @@ def build() -> dict[str, dict]:
             reason="new case",
             read_at=T0,
             values=first,
-            response=InvokeResponse(protocol=1, status="needs", missing=[result_key(CLASSIFY_FP)]),
+            response=InvokeResponse(status="needs", missing=[result_key(CLASSIFY_FP)]),
         )
     )
     add(
@@ -205,7 +207,6 @@ def build() -> dict[str, dict]:
             values=first,
             absent=[result_key(CLASSIFY_FP)],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=_reads(*CASE_ROW, *ORDER_KEYS, result_key(CLASSIFY_FP)),
                 calls=[Call(fingerprint=CLASSIFY_FP, kind="observe", request=CLASSIFY)],
@@ -235,7 +236,6 @@ def build() -> dict[str, dict]:
             values=classified,
             absent=[result_key(DECIDE_FP)],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=_reads(*before_decide, result_key(DECIDE_FP)),
                 calls=[Call(fingerprint=DECIDE_FP, kind="observe", request=DECIDE)],
@@ -259,7 +259,6 @@ def build() -> dict[str, dict]:
             values=decided,
             absent=[APPROVAL_RACE],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=[
                     *_reads(*before_decide, result_key(DECIDE_FP)),
@@ -288,7 +287,6 @@ def build() -> dict[str, dict]:
             absent=[APPROVAL_RACE, result_key(BODY_FP)],
             timers={APPROVAL_RACE: approval_deadline},
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=_reads(*before_decide, result_key(DECIDE_FP), result_key(BODY_FP)),
                 calls=[Call(fingerprint=BODY_FP, kind="observe", request=BODY)],
@@ -320,7 +318,6 @@ def build() -> dict[str, dict]:
             values=replied,
             absent=[obligation_key(EMAIL_OBL), released_key(EMAIL_ID), outcome_key(EMAIL_ID)],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=reply_reads,
                 effects=[
@@ -342,7 +339,6 @@ def build() -> dict[str, dict]:
         "kind": "act",
         "description": "The effect settled and was admitted. First attempt; the provider accepts it.",
         "request": ActRequest(
-            protocol=1,
             workflow=WF,
             action="email.send",
             effect_id=EMAIL_ID,
@@ -368,7 +364,6 @@ def build() -> dict[str, dict]:
             },
             absent=[obligation_key(EMAIL_OBL), released_key(EMAIL_ID)],
             response=InvokeResponse(
-                protocol=1,
                 status="done",
                 reads=reply_reads,
                 output=REPLY_REMEDY,
@@ -397,7 +392,6 @@ def build() -> dict[str, dict]:
         "kind": "observe",
         "description": "An observation from open_calls. expire_after_ms is not part of the fingerprint.",
         "request": ObserveRequest(
-            protocol=1,
             workflow=WF,
             observable="carrier.track",
             version="2",
@@ -411,7 +405,6 @@ def build() -> dict[str, dict]:
         "kind": "act",
         "description": "A not_idempotent action whose outcome is ambiguous: the effect goes to unknown, not retry.",
         "request": ActRequest(
-            protocol=1,
             workflow=WF,
             action="email.send",
             effect_id=EMAIL_ID,
@@ -462,7 +455,6 @@ def build() -> dict[str, dict]:
             values=small_values,
             absent=[obligation_key(refund_obl), released_key(refund_id), outcome_key(refund_id)],
             response=InvokeResponse(
-                protocol=1,
                 status="pending",
                 reads=_reads(
                     *small_values, obligation_key(refund_obl), released_key(refund_id), outcome_key(refund_id)
@@ -483,67 +475,58 @@ def build() -> dict[str, dict]:
         )
     )
 
-    needs, pending = fixtures["01-run1-r1-needs.json"], fixtures["12-refund-pending-effect.json"]
-    stale = needs["request"].model_copy(update={"case_id": "case-7", "code_version": "v0"})
-    fixtures["13-invoke-batch.json"] = {
-        "kind": "invoke_batch",
-        "description": "POST /invoke: three cases in one batch, answered in order. The third names a code version "
-        "this endpoint does not serve and is refused alone, as a lone request would be with 409.",
-        "request": InvokeBatch(protocol=1, deadline_ms=48000, requests=[needs["request"], pending["request"], stale]),
-        "response": BatchResults(
-            protocol=1,
-            results=[
-                BatchItem(response=_jsonable(needs["response"])),
-                BatchItem(response=_jsonable(pending["response"])),
-                BatchItem(
-                    error=BatchItemError(
-                        type="code_version", message=f"this endpoint serves {CODE_VERSION!r}, not 'v0'"
-                    )
-                ),
-            ],
-        ),
+    needs = fixtures["01-run1-r1-needs.json"]
+    fixtures["13-invoke-code-version.json"] = {
+        "kind": "refused",
+        "description": "An Invoke that names a code version this worker does not serve. The worker answers "
+        "with an ItemError and runs nothing.",
+        "request": needs["request"].model_copy(update={"case_id": "case-7", "code_version": "v0"}),
+        "response": {"error": {"type": "code_version", "message": f"this endpoint serves {CODE_VERSION!r}, not 'v0'"}},
     }
-    track_ok = fixtures["10-observable-track-ok.json"]
     bad = ObserveCall(kind="observe", observable="carrier.track", version="2", args=["TRK-3", "extra"])
-    fixtures["14-observable-batch.json"] = {
-        "kind": "observe_batch",
-        "description": "POST /observe: two calls run concurrently and answered in order. The second passes two "
-        "arguments to an observable that takes one, a permanent failure of that call alone.",
-        "request": ObserveBatch(
-            protocol=1,
-            deadline_ms=48000,
-            requests=[
-                track_ok["request"],
-                ObserveRequest(
-                    protocol=1,
-                    workflow=WF,
-                    observable="carrier.track",
-                    version="2",
-                    args=bad.args,
-                    fingerprint=call_fingerprint(WF, CASE, bad),
-                    attempt=1,
-                ),
-            ],
+    fixtures["14-observable-permanent.json"] = {
+        "kind": "observe",
+        "description": "Two arguments to an observable that takes one: a permanent failure of that call.",
+        "request": ObserveRequest(
+            workflow=WF,
+            observable="carrier.track",
+            version="2",
+            args=bad.args,
+            fingerprint=call_fingerprint(WF, CASE, bad),
+            attempt=1,
         ),
-        "response": BatchResults(
-            protocol=1,
-            results=[
-                BatchItem(response=_jsonable(track_ok["response"])),
-                BatchItem(
-                    response=_jsonable(
-                        ObserveFailure.model_validate(
-                            {
-                                "status": "error",
-                                "class": "permanent",
-                                "error": ErrorInfo(type="UsageError", message="carrier.track takes 1 arguments, not 2"),
-                            }
-                        )
-                    )
-                ),
-            ],
+        "response": ObserveFailure.model_validate(
+            {
+                "status": "error",
+                "class": "permanent",
+                "error": ErrorInfo(type="UsageError", message="carrier.track takes 1 arguments, not 2"),
+            }
         ),
     }
+    for fixture in fixtures.values():
+        if fixture["kind"] != "manifest":
+            fixture["wire"] = _wire(fixture)
     return fixtures
+
+
+def _wire(fixture: dict) -> dict[str, str]:
+    """The request and response of `fixture` as the protobuf messages that carry them, in hex."""
+    kind, req, res = fixture["kind"], fixture["request"], fixture["response"]
+    if kind in ("invoke", "refused"):
+        sent: Any = codec.sent_invoke(req).message()
+        if kind == "invoke":
+            answer: Any = codec.round_result(res)
+        else:
+            error = pb.ItemError(type=pb.ItemError.CODE_VERSION, message=res["error"]["message"])
+            answer = pb.RoundResult(error=error)
+    elif kind == "observe":
+        sent, answer = codec.observe_message(req, code_version=CODE_VERSION), codec.observe_result(res)
+    else:
+        sent, answer = codec.act_message(req, code_version=CODE_VERSION), codec.act_result(res)
+    return {
+        "request": sent.SerializeToString(deterministic=True).hex(),
+        "response": answer.SerializeToString(deterministic=True).hex(),
+    }
 
 
 def _jsonable(value: Any) -> Any:
