@@ -57,7 +57,7 @@ class RuntimeConfig:
     """`invoke_concurrency`, `call_concurrency`, `effect_concurrency` and `seal_concurrency` cap the handlers
     in flight on each work queue; `effect_concurrency` also caps the effects recovery and the sweep work on at
     once. An invocation holds a database connection throughout, so the pool has `invoke_concurrency` connections
-    plus headroom for the short writes of the other queues. `max_rounds` and `max_hold` (seconds) bound one
+    plus headroom for the short writes of the other queues. `max_fetches` and `max_hold` (seconds) bound one
     invocation's read transaction, and `max_keys` the distinct keys it may learn. `maintenance_every` of None
     disables the maintenance timer. Maintenance archives a sealed case `retention` after it sealed, or once
     its retained result expired (`ctx.child(retain=)`), when its effects are settled: keep `retention` longer
@@ -85,7 +85,7 @@ class RuntimeConfig:
     call_concurrency: int = 128
     effect_concurrency: int = 32
     seal_concurrency: int = 16
-    max_rounds: int = 8
+    max_fetches: int = 8
     max_hold: float = 5.0
     maintenance_every: timedelta | None = timedelta(minutes=5)
     retention: timedelta = DEFAULT_RETENTION
@@ -120,6 +120,7 @@ class Runtime:
             max_message_bytes=config.max_message_bytes,
             deadline=config.item_deadline.total_seconds(),
             timeout=config.item_timeout.total_seconds(),
+            max_fetches=config.max_fetches,
             max_keys=config.max_keys,
             max_hold=config.max_hold,
         )
@@ -165,7 +166,7 @@ class Runtime:
                 self.pool,
                 self.registry,
                 self.dispatcher,
-                max_rounds=cfg.max_rounds,
+                max_fetches=cfg.max_fetches,
                 max_hold=cfg.max_hold,
                 max_keys=cfg.max_keys,
                 owner=self.owner,

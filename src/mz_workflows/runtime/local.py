@@ -219,13 +219,19 @@ async def stub(
     """Connects a scripted worker that says it serves `manifest`, and returns once the dispatcher accepted
     or refused it. Each item is answered with what `answer(kind, message)` returns or awaits: a
     `RoundResult`, `ObserveResult` or `ActResult`, or None to never answer. `kind` is `invoke`, `observe`
-    or `act`, and `message` the `Invoke`, `Observe` or `Act` sent."""
+    or `act`, and `message` the `Invoke`, `Observe` or `Act` sent.
+
+    For an `Invoke`, `answer` may return a `Fetch` instead: the stub sends it, adds the `Values` the runtime
+    answers with to the `Invoke`'s values and absent keys, and calls `answer` again with it. An invocation
+    cancelled while it waits for `Values` is answered as cancelled."""
     worker_end, runtime_end = memory_pair()
     if faults is not None:
         faults.attach(runtime_end)
     capacity = capacity or Capacity()
     made = Stub(worker_end, runtime_end)
     accepted = asyncio.Event()
+
+    fetching: dict[int, Any] = {}  # The Invoke of each invocation waiting for Values.
 
     async def one(request_id: int, kind: str, message: Any) -> None:
         result = answer(kind, message)
@@ -234,14 +240,43 @@ async def stub(
         if result is None:
             return
         reply = pb.WorkerMessage(id=request_id)
-        getattr(reply, _ANSWER_FIELD[kind]).CopyFrom(result)
+        if isinstance(result, pb.Fetch):
+            fetching[request_id] = message
+            reply.fetch.CopyFrom(result)
+        else:
+            getattr(reply, _ANSWER_FIELD[kind]).CopyFrom(result)
         try:
             worker_end.send(reply.SerializeToString())
         except Closed:
             pass
 
+    def start(request_id: int, kind: str, message: Any) -> None:
+        task = asyncio.create_task(one(request_id, kind, message))
+        items.add(task)
+        task.add_done_callback(items.discard)
+
+    def control(message: pb.RuntimeMessage) -> None:
+        """Applies a `Values` or a `Cancel` to the invocation waiting for it."""
+        invoke = fetching.get(message.id)
+        if invoke is None:
+            return
+        if message.WhichOneof("body") == "cancel":
+            del fetching[message.id]
+            cancelled = pb.RoundResult(error=pb.ItemError(type=pb.ItemError.DEADLINE, message="cancelled"))
+            try:
+                worker_end.send(pb.WorkerMessage(id=message.id, round=cancelled).SerializeToString())
+            except Closed:
+                pass
+            return
+        invoke.values.extend(message.values.present)
+        invoke.absent.extend(message.values.absent)
+        if not message.values.more:
+            del fetching[message.id]
+            start(message.id, "invoke", invoke)
+
+    items: set[asyncio.Task] = set()
+
     async def serve() -> None:
-        items: set[asyncio.Task] = set()
         try:
             hello = pb.Hello(
                 worker="stub",
@@ -257,9 +292,9 @@ async def stub(
                 message = pb.RuntimeMessage.FromString(await worker_end.recv())
                 kind = message.WhichOneof("body")
                 if kind in _ANSWER_FIELD:
-                    task = asyncio.create_task(one(message.id, kind, getattr(message, kind)))
-                    items.add(task)
-                    task.add_done_callback(items.discard)
+                    start(message.id, kind, getattr(message, kind))
+                elif kind in ("values", "cancel"):
+                    control(message)
         except Closed as e:
             made.closed = e
         finally:

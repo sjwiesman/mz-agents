@@ -86,13 +86,15 @@ def test_a_peek_is_recorded_apart_and_warms_the_next_snapshot(engine: Engine, ns
     _start(engine, case)
     row = f"row:support.orders/{order}/total_cents"
     first_snapshots: list[set[str]] = []
+    invocations: set[str] = set()
 
-    def answer(kind: str, message: pb.Invoke) -> pb.RoundResult:
+    def answer(kind: str, message: pb.Invoke) -> pb.RoundResult | pb.Fetch:
         present = {e.key for e in message.values}
-        if message.round == 1:
+        if message.invocation_id not in invocations:
+            invocations.add(message.invocation_id)
             first_snapshots.append(present)
         if row not in present | set(message.absent):
-            return _round({"status": "needs", "missing": [row]})
+            return pb.Fetch(keys=[row])
         reads = [{"key": f"input:price_check/{case}"}, {"key": row, "premise": False}]
         return _round({"status": "done", "reads": reads, "output": "ok"})
 

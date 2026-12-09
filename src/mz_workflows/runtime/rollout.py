@@ -4,7 +4,7 @@ A plan runs the new version's code, in the planning process, for each open case 
 with the reads that case's latest run recorded, and compares the response with what the case declares now.
 The code is the `Endpoint` the planner imported, served by a worker over an in-memory session, and its
 manifest must be the one deployed for the version, build included. Keys the new code
-reads that no run recorded are read from `current`. Steps and iterations run inline in the dry invocation:
+reads that no run recorded are fetched from `current`. Steps and iterations run inline in the dry invocation:
 one whose scope is sealed answers from its seal, and keeps what it declared, while the new code reaches
 it. Any other runs on the new code, so work after it (a refund after an approval leaves) is counted too.
 Nothing is written.
@@ -16,22 +16,22 @@ Nothing is written.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal, LiteralString, overload
 
 import psycopg
 
-from mz_workflows.protocol import InvokeRequest, InvokeResponse, manifest_hash, verify_invoke, wire
+from mz_workflows.protocol import InvokeResponse, manifest_hash, verify_invoke, wire
 from mz_workflows.protocol.keys import loop_of, parse_key, sealed_key, version_key
-from mz_workflows.protocol.rounds import invoke_rounds
-from mz_workflows.protocol.v2.codec import invoke_response, sent_invoke
+from mz_workflows.protocol.v2.codec import SentInvoke
 from mz_workflows.runtime.db import READ_AT_SQL, logical_now
-from mz_workflows.runtime.dispatch import Dispatcher, Kind
+from mz_workflows.runtime.dispatch import Dispatcher, Fetch, Kind, Restart, serve_invocation
 from mz_workflows.runtime.invoker import current_text
 from mz_workflows.runtime.local import Link, link
 from mz_workflows.sdk.endpoint import Endpoint
 
-MAX_ROUNDS = 16  # `needs` rounds of one dry invocation.
+MAX_FETCHES = 16  # Fetches one dry invocation may make.
 SEALS = ("sealed:", "checkpoint:")  # Keys a dry invocation reads as they stand, not as the latest run read them.
 
 
@@ -143,7 +143,7 @@ class _Cell:
 
     run_id: str | None = None
     read_at: int | None = None
-    values: dict[str, Any] = field(default_factory=dict)
+    values: dict[str, str] = field(default_factory=dict)  # The JSON text of each present read.
     absent: set[str] = field(default_factory=set)
     awaited: set[str] = field(default_factory=set)  # Fingerprints of the calls and requests the run awaits.
     effects: dict[str, str | None] = field(default_factory=dict)
@@ -173,11 +173,21 @@ class _Session:
             self.link.kill()
             await self.link.closed()
 
-    async def invoke(self, request: InvokeRequest) -> InvokeResponse:
+    async def invoke(self, sending: SentInvoke, fetch: Fetch) -> tuple[SentInvoke, InvokeResponse]:
+        """Runs one invocation on the planning worker, with `fetch` as the read of the keys it asks for.
+        Returns it as sent, with what was fetched, and its answer. Raises RuntimeError when it fetches more
+        than `MAX_FETCHES` times."""
         lease = self.dispatcher.try_lease(self.endpoint.code_version, Kind.INVOKE)
         if lease is None:
             raise RuntimeError("the planning worker is not connected")
-        return invoke_response(await self.dispatcher.send(lease, sent_invoke(request).message()))
+        try:
+            return await serve_invocation(lease, sending, fetch, max_fetches=MAX_FETCHES)
+        except Restart as e:
+            await e.given_up()
+            what = f"{sending.workflow}/{sending.case_id}"
+            raise RuntimeError(f"{what}: fetched keys more than {MAX_FETCHES} times") from None
+        finally:
+            lease.release()
 
 
 class _Planner:
@@ -221,7 +231,7 @@ class _Planner:
             if val is None:
                 cell.absent.add(key)
             else:
-                cell.values[key] = wire.loads(val)
+                cell.values[key] = val
         # Held declarations are left out: the case's latest run already omits them, whatever version runs.
         for case, kind, ref, val, via in await self.rows(
             "SELECT case_id, kind, ref, val::text, via FROM owned WHERE workflow = %s AND NOT held", [wf]
@@ -245,10 +255,9 @@ class _Planner:
         self.undo_actions = {a for (a,) in await self.rows("SELECT action FROM undo_actions", [])}
         self.now = int((await self.rows(READ_AT_SQL, []))[0][0])
 
-    async def current(self, keys: list[str]) -> dict[str, Any]:
-        if not keys:
-            return {}
-        return {k: wire.loads(v) for k, v in (await current_text(self.conn, keys)).items()}
+    async def current(self, keys: list[str]) -> dict[str, str]:
+        """The JSON text of the keys of `keys` that `current` holds."""
+        return await current_text(self.conn, keys) if keys else {}
 
     async def diff(self, case_id: str, d: CaseDiff) -> None:
         """Dry-runs one case on the new code, fetching from `current` the keys it asks for that its latest
@@ -260,20 +269,21 @@ class _Planner:
         absent = {k for k in cell.absent if not k.startswith(SEALS)}
         vkey = version_key(wf, case_id)
         absent.discard(vkey)
-        values[vkey] = self.to
+        values[vkey] = wire.dumps(self.to)
         read_at = cell.read_at if cell.read_at is not None else self.now
-        req, res = await invoke_rounds(
-            self.endpoint.invoke,
+        req, res = await self.endpoint.invoke(
+            SentInvoke(
+                invocation_id=str(uuid.uuid4()),
+                code_version=self.to,
+                workflow=wf,
+                case_id=case_id,
+                reason="rollout plan",
+                read_at=read_at,
+                values=values,
+                absent=frozenset(absent),
+                timers=cell.timers,
+            ),
             self.current,
-            workflow=wf,
-            case_id=case_id,
-            code_version=self.to,
-            reason="rollout plan",
-            read_at=read_at,
-            values=values,
-            absent=absent,
-            timers=cell.timers,
-            max_rounds=MAX_ROUNDS,
         )
         problems = verify_invoke(self.manifest, req, res)
         if problems:
@@ -283,10 +293,9 @@ class _Planner:
             d.changed = True
             return
         # The sealed scopes the new code reaches, and those the case reaches now.
-        seen = req.snapshot.values
         reaches = set()
         for r in res.reads:
-            if not _done(seen.get(r.key)):
+            if r.key not in req.values or not _done(wire.loads(req.values[r.key])):
                 continue
             if r.key.startswith("checkpoint:"):  # Every iteration of the loop that the case reaches.
                 loop = parse_key(r.key).components[2]

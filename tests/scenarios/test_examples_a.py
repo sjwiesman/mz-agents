@@ -288,7 +288,8 @@ pager = Workflow("sla.pager", cases=open_incidents, grace=timedelta(0))
 
 @pager.run
 async def pager_body(ctx: Ctx, i: Incident) -> str:
-    for level, after in enumerate((0, 10, 30)):
+    # Level 2 is far enough past level 1 that the settles after `advance` finish before it.
+    for level, after in enumerate((0, 10, 120)):
         if after:
             await ctx.sleep(timedelta(minutes=after), name=f"level{level}")
         ctx.commit(page, Page(incident=ctx.case_id, level=level))

@@ -1,6 +1,6 @@
 """A record of what one run of a workflow read and wrote.
 
-A body runs from the top every round. Every key it reads is looked up in the snapshot the runtime
+A body runs from the top on every attempt. Every key it reads is looked up in the snapshot the runtime
 sent with the invocation, and recorded as a read of the scope (step or iteration) the body is in at
 the time. Everything it declares is collected here too, and `invoke` sends all of it back as the
 run's emission. `Ctx` is the public face of a Round. `_pending` and `_loops` read and write it.
@@ -37,7 +37,7 @@ class Round:
         self.workflow = workflow
         self.case_id = request.case_id
         # The snapshot. A key in neither `_values` nor `_absent` is unknown: reading it ends the
-        # round with NeedKeys, and the runtime runs it again with the key.
+        # attempt with NeedKeys, and the worker runs the body again with the key.
         self.read_at = request.read_at
         self._values = request.snapshot.values
         self._absent = set(request.snapshot.absent)
@@ -73,8 +73,8 @@ class Round:
     # Reads.
 
     def defer(self, key: str) -> None:
-        """Notes a key the round needs but can go on without for now. A round that ends with deferred keys
-        answers `needs` with them, together with any key it stopped on, so one round learns them all."""
+        """Notes a key the body needs but can go on without for now. An attempt that ends with deferred keys
+        is a miss of them, together with any key it stopped on, so one fetch learns them all."""
         self.deferred.append(key)
 
     def knows(self, key: str) -> bool:
@@ -122,7 +122,7 @@ class Round:
 
     def probe(self, keys: Sequence[str]) -> list[Any]:
         """The values of `keys` (or ABSENT), recording each read. Raises NeedKeys naming every key the
-        snapshot does not know, so one round learns them all."""
+        snapshot does not know, so one fetch learns them all."""
         unknown = [k for k in keys if not self.knows(k)]
         if unknown:
             raise NeedKeys(unknown)

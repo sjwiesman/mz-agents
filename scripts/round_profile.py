@@ -1,4 +1,4 @@
-"""Profiles the rounds of real workloads: how many each invocation takes, and where their time goes.
+"""Profiles the invocations of real workloads: what each one sends and fetches, and where its time goes.
 
     uv run python scripts/round_profile.py                          # every demo in examples/workflows
     uv run python scripts/round_profile.py refunds dunning          # some of them
@@ -7,28 +7,35 @@
     uv run python scripts/round_profile.py --out profile.json
     uv run python scripts/round_profile.py --scenarios --sql        # also time each SQL statement and commit
 
-Collects the runtime's `invoke`, `round`, `fetch` and `record` spans and the endpoint's `body` spans with an
+Collects the runtime's `invoke`, `serve`, `fetch` and `record` spans and the endpoint's `body` spans with an
 in-memory OpenTelemetry exporter.
 
 The demos run on Materialize only (`MZ_URL`), one after another in this process. `--scenarios` runs each file
 of `tests/scenarios` under pytest, one file and one engine at a time, with this module as a pytest plugin that
 saves the spans: the same workloads on Materialize and on ddir (`$MZ_WORKFLOWS_DDIR_SERVER`).
 
-Both serve the endpoint in process, so a round's transport here is the ASGI hop plus JSON and pydantic both
-ways, not a network: `scripts/transport_bench.py` measures that. Per demo or scenario file, and in total:
+Both serve the endpoint in process, so an invocation's transport here is an in-memory connection plus the
+codec both ways, not a network: `scripts/transport_bench.py` measures that. Per demo or scenario file, and in
+total:
 
 invocations         `invoke` spans
 runs                runs recorded
-rounds              rounds sent; a `needs` round is one the body ended for a key the snapshot lacked
-rounds_per_run      rounds over runs: 1.0 means no run needed a `needs` round
-needs_share         the share of rounds answered `needs`
-rounds_histogram    how many invocations sent 1, 2, 3, ... rounds
-ms                  total time in `round`, `body`, `fetch` and `record` spans, and `round` minus `body`
-                    as `transport`. Spans of concurrent invocations overlap, so totals can exceed wall time
+invokes             `Invoke` messages sent, one `serve` span each
+invokes_per_run     invokes over runs: 1.0 means no invocation was restarted
+fetches             `Fetch` messages answered inside those invokes
+fetches_per_invoke  fetches over invokes
+attempts_per_invoke `body` spans over invokes: how often a body ran from the top
+invokes_histogram   how many invocations sent 1, 2, 3, ... invokes
+fetches_histogram   how many invokes answered 0, 1, 2, ... fetches
+ms                  total time in `serve`, `body`, `fetch` and `record` spans, the part of `serve` spent
+                    answering fetches as `serve_fetch`, and `serve` less that and `body` as `transport`.
+                    Spans of concurrent invocations overlap, so totals can exceed wall time
+decide_ms_per_run   `fetch` plus `serve` less `serve_fetch`, over runs: from a due case to its answer, with
+                    every lookup counted once
 median_ms           the median of each of those spans
 count               how many of each there were
-snapshot_keys       the mean and largest number of keys a round carried
-tail_ms             p50, p90, p99, max and mean of `fetch`, `record`, `invoke` and `round`
+snapshot_keys       the mean and largest number of keys an invoke carried when it was sent
+tail_ms             p50, p90, p99, max and mean of `fetch`, `record`, `invoke` and `serve`
 
 With `--sql`, every statement psycopg executes and every transaction it commits is a `sql` span, named by its
 statement with literal lists elided and by the span it ran inside. `sql` lists the statements run inside
@@ -62,10 +69,10 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 WORKFLOWS = ROOT / "examples" / "workflows"
 SCENARIOS = ROOT / "tests" / "scenarios"
-NAMES = ("round", "body", "fetch", "record")
+NAMES = ("serve", "body", "fetch", "record")
 SPANS_FILE = "ROUND_PROFILE_SPANS"  # Where the pytest plugin writes the spans of its run, one JSON per line.
 SQL_FLAG = "ROUND_PROFILE_SQL"  # Set to time every SQL statement and commit as a `sql` span.
-TAILS = ("fetch", "record", "invoke", "round")
+TAILS = ("fetch", "record", "invoke", "serve")
 SQL_WITHIN = ("invoke", "fetch", "record")
 
 # A span as profiled: its name, its duration in ms, and its attributes without the `mz_workflows.` prefix.
@@ -156,20 +163,25 @@ def summarize(spans: list[Span]) -> dict[str, Any]:
     by: dict[str, list[Span]] = {}
     for s in spans:
         by.setdefault(s[0], []).append(s)
-    invokes, rounds = by.get("invoke", []), by.get("round", [])
-    runs = sum(int(a.get("runs") or 0) for _, _, a in invokes)
-    needs = sum(1 for _, _, a in rounds if a.get("status") == "needs")
-    keys = [int(a.get("keys") or 0) for _, _, a in rounds]
+    invocations, serves = by.get("invoke", []), by.get("serve", [])
+    runs = sum(int(a.get("runs") or 0) for _, _, a in invocations)
+    fetches = [int(a.get("fetches") or 0) for _, _, a in serves]
+    keys = [int(a.get("keys") or 0) for _, _, a in serves]
     ms = {name: round(sum(d for _, d, _ in by.get(name, [])), 1) for name in NAMES}
-    ms["transport"] = round(ms["round"] - ms["body"], 1)
+    ms["serve_fetch"] = round(sum(float(a.get("fetch_ms") or 0) for _, _, a in serves), 1)
+    ms["transport"] = round(ms["serve"] - ms["serve_fetch"] - ms["body"], 1)
     return {
-        "invocations": len(invokes),
+        "invocations": len(invocations),
         "runs": runs,
-        "rounds": len(rounds),
-        "rounds_per_run": round(len(rounds) / runs, 2) if runs else None,
-        "needs_share": round(needs / len(rounds), 3) if rounds else None,
-        "rounds_histogram": dict(sorted(Counter(int(a.get("rounds") or 0) for _, _, a in invokes).items())),
+        "invokes": len(serves),
+        "invokes_per_run": round(len(serves) / runs, 2) if runs else None,
+        "fetches": sum(fetches),
+        "fetches_per_invoke": round(sum(fetches) / len(serves), 3) if serves else None,
+        "attempts_per_invoke": round(len(by.get("body", [])) / len(serves), 3) if serves else None,
+        "invokes_histogram": dict(sorted(Counter(int(a.get("invokes") or 0) for _, _, a in invocations).items())),
+        "fetches_histogram": dict(sorted(Counter(fetches).items())),
         "ms": ms,
+        "decide_ms_per_run": round((ms["fetch"] + ms["serve"] - ms["serve_fetch"]) / runs, 2) if runs else None,
         "median_ms": {n: round(statistics.median(d for _, d, _ in by[n]), 2) for n in NAMES if by.get(n)},
         "count": {name: len(by.get(name, [])) for name in NAMES},
         "snapshot_keys": {"mean": round(statistics.fmean(keys), 1) if keys else 0, "max": max(keys, default=0)},
@@ -183,8 +195,9 @@ def _print(name: str, s: dict[str, Any]) -> None:
         print(f"{name:<28} failed: {s['error']}", flush=True)
         return
     print(
-        f"{name:<28} invocations {s['invocations']:>5}  runs {s['runs']:>5}  rounds/run {s['rounds_per_run']}  "
-        f"needs {s['needs_share']}  histogram {s['rounds_histogram']}\n"
+        f"{name:<28} invocations {s['invocations']:>5}  runs {s['runs']:>5}  invokes/run {s['invokes_per_run']}  "
+        f"fetches/invoke {s['fetches_per_invoke']}  fetches {s['fetches_histogram']}  "
+        f"decide ms/run {s['decide_ms_per_run']}\n"
         f"{'':<28} ms {s['ms']}\n{'':<28} median_ms {s['median_ms']}  count {s['count']}",
         flush=True,
     )

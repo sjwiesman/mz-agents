@@ -34,7 +34,7 @@ the round loop and endpoint URLs are removed rather than kept beside the connect
 
 The benchmark scripts live outside the repo for now (phase 0 brings them in). Setup:
 macOS, localhost, Python 3.13. The endpoint runs in its own process. The request is
-`tests/protocol/blender/03-run1-r3-pending.json` (618 bytes, answered with about 700
+`tests/protocol/blender/02-run1-pending-warm.json` (618 bytes, answered with about 700
 bytes) on `tests/sdk/blender_app.py`. Times are per invocation.
 
 | Path | 1 in flight | 4 in flight | batch 16, 1 in flight | batch 16, 4 in flight |

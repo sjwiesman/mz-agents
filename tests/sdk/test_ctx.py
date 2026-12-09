@@ -1,4 +1,4 @@
-"""ctx semantics, one behavior per test, through handle_invoke."""
+"""ctx semantics, one behavior per test, through one attempt of an Invocation."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ from mz_workflows.protocol.keys import (
 )
 from mz_workflows.protocol.models import Held
 from mz_workflows.sdk._scopes import step_scope
-from mz_workflows.sdk.invoke import handle_invoke, run_act
+from mz_workflows.sdk.invoke import Invocation, Miss, run_act
 
 
 def row_commit_id(action: str, key: str, workflow: str, row: str, issue: int = 0) -> str:
@@ -147,7 +147,7 @@ def build(root: Any) -> Endpoint:
     return Endpoint([wf, kid], actions=[do, done], observables=[look, ask], views=[THINGS, FLAGS], code_version=CODE)
 
 
-def invoke(
+def attempt(
     endpoint: Endpoint,
     *,
     values: dict | None = None,
@@ -156,31 +156,46 @@ def invoke(
     read_at: int = T0,
     outcomes: bool = True,
     held: Sequence[Held] = (),
-) -> InvokeResponse:
-    """One invocation of workflow "w". With `outcomes`, an `outcome:`, `released:` or `obligation:` key the test
-    does not give is absent, as for an effect never sent: the round that asks for it is answered and the body
-    invoked again."""
-    values = {input_key("w", "c1"): {"x": 1}, **(values or {})}
-    absent = list(absent)
+) -> InvokeResponse | Miss:
+    """One attempt of an invocation of workflow "w" on the snapshot given. With `outcomes`, an `outcome:`,
+    `released:` or `obligation:` key the test does not give is absent, as for an effect never sent: an
+    attempt that misses one is given it as absent and the body runs again."""
+    req = InvokeRequest(
+        invocation_id=str(uuid.uuid4()),
+        code_version=CODE,
+        workflow="w",
+        case_id="c1",
+        reason="test",
+        read_at=read_at,
+        snapshot=Snapshot(values={input_key("w", "c1"): {"x": 1}, **(values or {})}, absent=list(absent)),
+        timers=timers or {},
+        held=list(held),
+    )
+    invocation = Invocation(endpoint, req)
     while True:
-        req = InvokeRequest(
-            invocation_id=str(uuid.uuid4()),
-            round=1,
-            code_version=CODE,
-            workflow="w",
-            case_id="c1",
-            reason="test",
-            read_at=read_at,
-            snapshot=Snapshot(values=values, absent=absent),
-            timers=timers or {},
-            held=list(held),
-        )
-        res = handle_invoke(endpoint, req)
-        assert verify_invoke(endpoint.manifest(), req, res) == [], "every response must pass the runtime's checks"
-        unsent = [k for k in res.missing if k.startswith(("outcome:", "released:", "obligation:"))]
-        if res.status != "needs" or not outcomes or not unsent:
+        res = invocation.attempt()
+        if not isinstance(res, Miss):
+            problems = verify_invoke(endpoint.manifest(), invocation.request, res)
+            assert problems == [], "every response must pass the runtime's checks"
             return res
-        absent += unsent
+        unsent = [k for k in res.keys if k.startswith(("outcome:", "released:", "obligation:"))]
+        if not outcomes or not unsent:
+            return res
+        invocation.add({}, unsent)
+
+
+def invoke(endpoint: Endpoint, **snapshot: Any) -> InvokeResponse:
+    """The answer of `attempt`, which must not miss a key."""
+    res = attempt(endpoint, **snapshot)
+    assert isinstance(res, InvokeResponse), f"the body missed {res.keys}"
+    return res
+
+
+def miss(endpoint: Endpoint, **snapshot: Any) -> list[str]:
+    """The keys `attempt` missed, which it must."""
+    res = attempt(endpoint, **snapshot)
+    assert isinstance(res, Miss), f"the body answered {res.status}"
+    return res.keys
 
 
 def _present(row: Thing | None) -> Thing:
@@ -197,18 +212,18 @@ def keys(res: InvokeResponse) -> list[str]:
     return [r.key for r in res.reads]
 
 
-# --- needs, pending, failed ------------------------------------------------------
+# --- misses, pending, failed ------------------------------------------------------
 
 
-def test_all_batches_unknown_keys_into_one_needs() -> None:
+def test_all_batches_unknown_keys_into_one_miss() -> None:
     async def root(ctx: Ctx, inp: Any) -> Any:
         return await ctx.all(ctx.observe(ask, "a"), ctx.observe(ask, "b"), None)
 
     ep = build(root)
-    res = invoke(ep)
-    assert res.status == "needs" and len(res.missing) == 2
+    missing = miss(ep)
+    assert len(missing) == 2
 
-    res = invoke(ep, absent=res.missing)
+    res = invoke(ep, absent=missing)
     assert res.status == "pending" and len(res.calls) == 2
     assert {result_key(c.fingerprint) for c in res.calls} <= set(keys(res))
 
@@ -219,7 +234,7 @@ def test_answered_calls_return_and_are_not_reemitted() -> None:
         return [a, b]
 
     ep = build(root)
-    missing = invoke(ep).missing
+    missing = miss(ep)
     res = invoke(ep, values={k: {"result": k[-4:], "error": None} for k in missing})
     assert res.status == "done" and res.output == [missing[0][-4:], missing[1][-4:]] and res.calls == []
 
@@ -232,7 +247,7 @@ def test_except_exception_cannot_swallow_suspension() -> None:
             return "swallowed"
 
     ep = build(root)
-    missing = invoke(ep).missing
+    missing = miss(ep)
     assert invoke(ep, absent=missing).status == "pending"
 
 
@@ -261,7 +276,6 @@ def test_absent_input_suspends_without_running_the_body() -> None:
     ep = build(root)
     req = InvokeRequest(
         invocation_id=str(uuid.uuid4()),
-        round=1,
         code_version=CODE,
         workflow="w",
         case_id="c1",
@@ -270,7 +284,8 @@ def test_absent_input_suspends_without_running_the_body() -> None:
         snapshot=Snapshot(absent=[input_key("w", "c1")]),
         timers={},
     )
-    res = handle_invoke(ep, req)
+    res = Invocation(ep, req).attempt()
+    assert isinstance(res, InvokeResponse)
     assert verify_invoke(ep.manifest(), req, res) == []
     assert res.status == "pending" and keys(res) == [input_key("w", "c1")]
     assert res.children == [] and res.effects == [] and ran == []
@@ -336,7 +351,7 @@ def test_bool_keys_render_like_sql_text() -> None:
         ctx.rows(FLAGS, fields=("note",)).get(True)
 
     ep = build(root)
-    assert invoke(ep).missing == [row_key("s.flags", "true", "note")]
+    assert miss(ep) == [row_key("s.flags", "true", "note")]
 
 
 def test_events_default_to_empty() -> None:
@@ -388,7 +403,7 @@ def test_approval_identity_is_material_only() -> None:
     fps = set()
     for why in ("damaged", "arrived damaged"):
         ep = build(root_for(why))
-        missing = invoke(ep).missing
+        missing = miss(ep)
         res = invoke(ep, absent=missing)
         assert res.approvals[0].show == {"amount": 3, "why": why}
         fps.add(res.approvals[0].fingerprint)
@@ -402,7 +417,7 @@ def test_approval_timeout_and_answer() -> None:
 
     ep = build(root)
     race = race_key("w", "c1", "ok")
-    assert invoke(ep).missing == [race]
+    assert miss(ep) == [race]
     pending = invoke(ep, absent=[race])
     assert pending.reads[-1].fire_at == T0 + 4 * 3_600_000
     assert invoke(ep, values={race: {"timed_out": True}}).output == "timed_out"
@@ -420,8 +435,8 @@ def test_suspended_on_names_what_the_body_waits_for() -> None:
 
     ep = build(gathered)
     absent: list[str] = []
-    while (res := invoke(ep, absent=absent)).status == "needs":
-        absent += res.missing
+    while isinstance(res := attempt(ep, absent=absent), Miss):
+        absent += res.keys
     (call,) = res.calls
     assert res.status == "pending"
     assert res.suspended_on == [result_key(call.fingerprint), race_key("w", "c1", "ok")]
@@ -462,7 +477,7 @@ def test_awaiting_an_effect_returns_its_result() -> None:
     base = row_key("s.things", "k1", "a")
     args = {"id": "k1", "n": 1}
     k = outcome_key(row_commit_id("act.done", effect_key(["id"], args), "w", "c1"))
-    assert k in invoke(ep, values={base: 0}, outcomes=False).missing
+    assert k in miss(ep, values={base: 0}, outcomes=False)
     assert invoke(ep, values={base: 0}, absent=[k]).status == "pending"
     assert invoke(ep, values={base: 0, k: outcome("confirmed", {"ref": "r-1"})}).output == {"ref": "r-1"}
     for state in ("failed", "superseded"):
@@ -609,7 +624,7 @@ def test_effect_timeout_raises_when_the_race_times_out() -> None:
 
     ep = build(root)
     base = row_key("s.things", "k1", "a")
-    (race,) = invoke(ep, values={base: 0}).missing
+    (race,) = miss(ep, values={base: 0})
     assert race.startswith("race:")
     assert invoke(ep, values={base: 0}, absent=[race]).reads[-1].fire_at == T0 + 300_000
     assert invoke(ep, values={base: 0, race: {"timed_out": True}}).output == "timed_out"
@@ -661,7 +676,7 @@ def test_observe_call() -> None:
         return await ctx.observe(look, "abc", expire_after=timedelta(minutes=10))
 
     ep = build(root)
-    missing = invoke(ep).missing
+    missing = miss(ep)
     res = invoke(ep, absent=missing)
     call = res.calls[0].request
     assert (call.observable, call.version, call.args, call.expire_after_ms) == ("t.look", "3", ["abc"], 600_000)
@@ -778,10 +793,9 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
     eid = "a" * 32
     ref = row_key("s.ship", "s-1", "carrier_ref")
 
-    def run(values: dict, absent: Sequence[str] = ()) -> InvokeResponse:
+    def run(values: dict, absent: Sequence[str] = ()) -> InvokeResponse | Miss:
         req = InvokeRequest(
             invocation_id=str(uuid.uuid4()),
-            round=1,
             code_version=CODE,
             workflow="hold:ship.send",
             case_id=eid,
@@ -792,13 +806,15 @@ def test_a_check_reads_a_relation_two_workflows_declare_differently() -> None:
                 absent=list(absent),
             ),
         )
-        res = handle_invoke(ep, req)
-        assert verify_invoke(ep.manifest(), req, res) == []
+        res = Invocation(ep, req).attempt()
+        assert isinstance(res, Miss) or verify_invoke(ep.manifest(), req, res) == []
         return res
 
-    assert run({}).missing == [ref]  # The read records only the field it asked for.
-    assert run({ref: "TRK-1"}).output is False
-    assert run({}, absent=[ref]).output is True
+    assert run({}) == Miss([ref])  # The read records only the field it asked for.
+    held = run({ref: "TRK-1"})
+    assert isinstance(held, InvokeResponse) and held.output is False
+    released = run({}, absent=[ref])
+    assert isinstance(released, InvokeResponse) and released.output is True
 
 
 def test_unregistered_view_raises() -> None:
@@ -1115,8 +1131,7 @@ def test_each_runs_iterations_inline_and_resumes_after_the_newest_seal() -> None
 
     ep = _looping(root)
     k0, k1 = sealed_key("w", "c1", "each:turns:0"), sealed_key("w", "c1", "each:turns:1")
-    res = invoke(ep)
-    assert res.status == "needs" and res.missing == [k1, k0]
+    assert miss(ep) == [k1, k0]
     res = invoke(ep, absent=[k0, k1])
     assert (res.status, res.output) == ("done", 3)
     d0, d1 = res.scopes_done
@@ -1215,8 +1230,8 @@ def test_each_over_events_reads_the_newest_checkpoint_and_the_events_tail() -> N
         events_since_key("w", "c1", "msg", 0),
         events_since_key("w", "c1", "msg", 1),
     )
-    assert invoke(ep).missing == [cp]
-    assert invoke(ep, absent=[cp]).missing == [tail0]
+    assert miss(ep) == [cp]
+    assert miss(ep, absent=[cp]) == [tail0]
     res = invoke(ep, absent=[cp], values={tail0: ["a", "bb"]})
     assert (res.status, res.output) == ("done", 5)
     d0, d1 = res.scopes_done
@@ -1245,8 +1260,7 @@ def test_each_over_events_falls_back_to_every_event_when_an_iteration_was_voided
 
     cp, ev = checkpoint_key("w", "c1", "each:turns"), events_key("w", "c1", "msg")
     voided = {"status": "voided", "index": 0, "output": 1, "input": {}}
-    res = invoke(_looping(root), values={cp: voided, ev: ["a"]})
-    assert res.status == "needs" and res.missing == [sealed_key("w", "c1", "each:turns:0")]
+    assert miss(_looping(root), values={cp: voided, ev: ["a"]}) == [sealed_key("w", "c1", "each:turns:0")]
 
 
 def test_events_are_read_when_used() -> None:
@@ -1287,7 +1301,7 @@ def test_loop_runs_until_stop_and_resumes_after_its_checkpoint() -> None:
     rolls the run back."""
     ep = _paging(2)
     cp = checkpoint_key("w", "c1", "loop:pages")
-    assert invoke(ep).missing == [cp]
+    assert miss(ep) == [cp]
     res = invoke(ep, absent=[cp], values=_page_rows(3))
     assert (res.status, res.output) == ("done", 6)
     assert [(d.scope, d.output, d.input) for d in res.scopes_done] == [
@@ -1806,10 +1820,9 @@ def test_all_learns_unknown_keys_before_waiting_or_reporting_errors() -> None:
         return await ctx.all(ctx.observe(ask, "fails"), ctx.observe(ask, "waits"), ctx.observe(ask, "unknown"))
 
     ep = build(root)
-    failed, waiting, unknown = invoke(ep).missing
+    failed, waiting, unknown = miss(ep)
     values = {failed: {"error": "observable failed", "result": None}}
-    res = invoke(ep, values=values, absent=[waiting])
-    assert res.status == "needs" and res.missing == [unknown]
+    assert miss(ep, values=values, absent=[waiting]) == [unknown]
 
     res = invoke(ep, values=values, absent=[waiting, unknown])
     assert res.status == "pending"
@@ -1827,10 +1840,8 @@ def test_first_learns_an_earlier_unknown_wait_before_accepting_a_later_answer() 
 
     ep = build(root)
     seal = sealed_key("w", "c1", "first:pick")
-    earlier, later = invoke(ep, absent=[seal]).missing
-    res = invoke(ep, values={later: {"result": "later"}}, absent=[seal])
-    assert res.status == "needs" and res.missing == [earlier]
-    assert res.scopes_done == []
+    earlier, later = miss(ep, absent=[seal])
+    assert miss(ep, values={later: {"result": "later"}}, absent=[seal]) == [earlier]
 
     res = invoke(ep, values={later: {"result": "later"}}, absent=[seal, earlier])
     assert res.status == "done" and res.output == [1, "later"]
@@ -2033,8 +2044,7 @@ def test_peek_returns_the_row_and_is_no_premise() -> None:
         return None if row is None else row.a
 
     ep = build(root)
-    asked = invoke(ep)
-    assert asked.status == "needs" and set(asked.missing) == {a, b}  # A peek of a missing key asks for it.
+    assert set(miss(ep)) == {a, b}  # A peek of a missing key asks for it.
     res = invoke(ep, values={a: 7, b: None})
     assert res.output == 7
     assert {r.key: r.premise for r in res.reads if r.key.startswith("row:")} == {a: False, b: False}
@@ -2111,8 +2121,7 @@ def test_a_commit_reads_the_outcome_of_the_maintained_effect_it_would_convert() 
         return ctx.commit(book, args).effect_id
 
     ep = _with_book(root)
-    asked = invoke(ep, outcomes=False)
-    assert asked.status == "needs" and outcome_key(maintained) in asked.missing
+    assert outcome_key(maintained) in miss(ep, outcomes=False)
     converted = invoke(ep, values={outcome_key(maintained): outcome("confirmed", {"n": 1})})
     assert converted.output == maintained and outcome_key(maintained) in keys(converted)
     fresh = invoke(ep)

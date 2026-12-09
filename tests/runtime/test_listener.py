@@ -78,7 +78,7 @@ def test_a_worker_checks_the_runtime_url() -> None:
 
 def test_a_worker_connects_serves_and_reconnects() -> None:
     """`Worker.run` dials the listener, serves items, and dials again after the runtime drops it."""
-    fx = json.loads((OUT / "05-run3-r2-pending-approval.json").read_text())
+    fx = json.loads((OUT / "02-run1-pending-warm.json").read_text())
     message = pb.Invoke.FromString(bytes.fromhex(fx["wire"]["request"]))
     pool = blender_app.CODE_VERSION
 

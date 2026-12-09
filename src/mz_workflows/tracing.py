@@ -3,9 +3,10 @@
 Install the `otel` extra (`opentelemetry-api`) and configure a tracer provider in the process that runs the
 runtime or the endpoint. The runtime emits:
 
-    invoke   one invocation of a due case, through the runs it records, with the rounds it sent
+    invoke   one invocation of a due case, through the runs it records, with the `Invoke`s it sent
     fetch    one lookup of snapshot keys in Materialize, with how many keys it asked for
-    round    one round sent to the endpoint and answered, with its number, snapshot size and status
+    serve    one `Invoke` sent to a worker and answered, with its snapshot size, the fetches it answered,
+             the time they took and its status
     record   the write transaction that records one run
     admit    an effect's reserve-then-recheck, with whether it was admitted
     act      one `Act` sent to a worker, with its attempt number and outcome
@@ -13,7 +14,8 @@ runtime or the endpoint. The runtime emits:
 
 The endpoint emits:
 
-    body     one round of a workflow's body, run and its response built, with its status
+    body     one attempt of a workflow's body, with its number and its status, `miss` when it ended on a
+             key the snapshot lacks
 
 Attributes are prefixed `mz_workflows.`. Without the API, `span` returns a shared no-op context manager and
 nothing is imported.

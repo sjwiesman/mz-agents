@@ -18,7 +18,7 @@ the changes before an epoch once a tick closes it, so a mirror is always a consi
 `frontier - 1`. A `spin` returns after every tail has sent the changes before the frontier it waited for,
 so on the one connection a tail's rows arrive before the answer of the tick that closed their epoch.
 Values of `current` are not mirrored: `read` peeks the server for each key as of a pinned epoch, so an
-invocation reads every key at one snapshot however many rounds it takes, as a held read transaction does.
+invocation reads every key at one snapshot however many fetches it takes, as a held read transaction does.
 A pin holds the server's history: no output is trimmed past the oldest pinned epoch.
 """
 

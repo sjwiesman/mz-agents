@@ -3,12 +3,13 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mz_workflows.protocol import InvokeRequest, InvokeResponse, verify_invoke
 from mz_workflows.protocol.v2 import codec, pb
-from mz_workflows.sdk.invoke import act_item, handle_invoke, invoke_item, observe_item
+from mz_workflows.sdk.invoke import Invocation, Miss, VersionMismatch, act_item, item_error, observe_item
 from tests.protocol.fixtures import OUT
 from tests.sdk.blender_app import ENDPOINT
 
@@ -20,20 +21,42 @@ def _of(*kinds: str) -> list[Path]:
 
 
 @pytest.mark.parametrize("path", _of("invoke"), ids=lambda p: p.name)
-def test_handle_invoke_matches_fixture(path: Path) -> None:
+def test_an_invocation_matches_its_fixture(path: Path) -> None:
+    """Each attempt misses the keys of the fixture's next fetch, and the last one gives its response."""
     fx = json.loads(path.read_text())
-    request = InvokeRequest.model_validate(fx["request"])
+    invocation = Invocation(ENDPOINT, InvokeRequest.model_validate(fx["request"]))
     expected = InvokeResponse.model_validate(fx["response"])
-    got = handle_invoke(ENDPOINT, request)
+    for fetch in fx.get("fetches", []):
+        assert invocation.attempt() == Miss(fetch["keys"])
+        invocation.add(fetch["values"], fetch["absent"])
+    got = invocation.attempt()
+    assert isinstance(got, InvokeResponse)
     assert got.model_dump(mode="json") == expected.model_dump(mode="json")
-    assert verify_invoke(ENDPOINT.manifest(), request, got) == []
+    assert verify_invoke(ENDPOINT.manifest(), invocation.request, got) == []
+    assert invocation.attempts == len(fx.get("fetches", [])) + 1
+
+
+def _answer(wire: dict[str, Any]) -> pb.RoundResult:
+    """What a worker answers the fixture's `Invoke` with, sending each of its `Fetch` messages on the way."""
+    try:
+        invocation = Invocation(ENDPOINT, codec.invoke_request(pb.Invoke.FromString(bytes.fromhex(wire["request"]))))
+        for fetch in wire.get("fetches", []):
+            missed = invocation.attempt()
+            assert isinstance(missed, Miss)
+            assert pb.Fetch(keys=missed.keys) == pb.Fetch.FromString(bytes.fromhex(fetch["fetch"]))
+            values = pb.Values.FromString(bytes.fromhex(fetch["values"]))
+            invocation.add({e.key: e.value for e in values.present}, values.absent)
+        got = invocation.attempt()
+        assert isinstance(got, InvokeResponse)
+        return codec.round_result(got)
+    except (LookupError, VersionMismatch) as e:  # A refusal is the item's answer.
+        return pb.RoundResult(error=item_error(e))
 
 
 @pytest.mark.parametrize("path", _of("invoke", "refused"), ids=lambda p: p.name)
-def test_invoke_item_matches_the_wire(path: Path) -> None:
+def test_an_invocation_matches_the_wire(path: Path) -> None:
     fx = json.loads(path.read_text())
-    got = invoke_item(ENDPOINT, pb.Invoke.FromString(bytes.fromhex(fx["wire"]["request"])))
-    assert got == pb.RoundResult.FromString(bytes.fromhex(fx["wire"]["response"]))
+    assert _answer(fx["wire"]) == pb.RoundResult.FromString(bytes.fromhex(fx["wire"]["response"]))
 
 
 @pytest.mark.parametrize("path", _of("observe"), ids=lambda p: p.name)
@@ -52,7 +75,7 @@ def test_observe_item_matches_fixture(path: Path) -> None:
 
 
 def test_an_act_for_another_code_version_is_refused() -> None:
-    fx = json.loads((OUT / "08-act-email-ok.json").read_text())
+    fx = json.loads((OUT / "07-act-email-ok.json").read_text())
     message = pb.Act.FromString(bytes.fromhex(fx["wire"]["request"]))
     message.code_version = "v0"
     got = asyncio.run(act_item(ENDPOINT, message))

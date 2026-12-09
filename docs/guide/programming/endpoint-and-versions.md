@@ -31,7 +31,7 @@ A worker sends the endpoint's **manifest** when it connects: the declarations (w
 
 | Item | Purpose |
 |---|---|
-| `Invoke` | Runs one round of one case's body |
+| `Invoke` | Runs one case's body to an answer |
 | `Observe` | Runs an observable body |
 | `Act` | Runs an action body |
 

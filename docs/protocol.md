@@ -108,7 +108,7 @@ The runtime sends three kinds of **item**, each in a `RuntimeMessage` with a req
 
 | Item | Request | Terminal message | Safe to send again |
 |---|---|---|---|
-| One round of a workflow's body for one case | `Invoke` | `RoundResult` | Yes (pure) |
+| One invocation of a workflow's body for one case | `Invoke` | `RoundResult` | Yes (pure) |
 | One observation | `Observe` | `ObserveResult` | Yes, by contract: observables must be safe to repeat |
 | One attempt of an admitted effect | `Act` | `ActResult` | Only with the same idempotency key, subject to the action's idempotency class (§8.2) |
 
@@ -124,11 +124,12 @@ effects are not reserved: they wait, and the engine still decides afresh when a
 worker returns. An effect that stopped being wanted meanwhile is never sent.
 
 A lease goes to the connection of the pool with the most free credit. An invocation
-keeps its lease, and so its connection, for all its rounds.
+keeps its lease, and so its connection, until its answer, through every `Fetch` it
+sends (§5.3).
 
 `deadline_ms` on an item is how long after it arrives the worker may keep working on
-it. An invocation not started by then is answered with the item error `deadline`
-without running. An observation still running by then is cancelled and answered
+it. An invocation with an attempt still to start by then, the first or one after a
+fetch, is answered with the item error `deadline` in place of that attempt. An observation still running by then is cancelled and answered
 `deadline`. An action body cannot be stopped, so an act runs to its end. The runtime
 sends 80% of its own item timeout. An item with no terminal message when the item
 timeout passes is **overdue**: the runtime gives up on its answer (a lost answer,
@@ -201,8 +202,8 @@ A key can be **absent** (no row in `current`), or **present** with a value that
 may be JSON `null`. These are different. A field holding SQL NULL is present with
 value `null`, and an observable result that has not arrived is absent. On the wire, a
 snapshot carries present keys in `values` and absent keys in `absent` (§5.1). A key
-in neither list is **unknown** to the endpoint, and reading it ends the round
-(§5.3).
+in neither list is **unknown** to the endpoint: reading it ends the attempt, and the
+worker fetches it (§5.3).
 
 ### 3.3 Time
 
@@ -411,9 +412,10 @@ worker connected, the effect or call waits.
 
 ## 5. `Invoke` and `RoundResult`
 
-An `Invoke` runs **one round**: one pass of a workflow's body, for one case, from the
-top, until the body returns, raises, waits, or touches a key it was not given. The
-worker answers with a `RoundResult`.
+An `Invoke` runs a workflow's body for one case to an answer: the body returns,
+raises or waits. The worker answers with a `RoundResult`. When the body touches a key
+it was not given, the worker fetches the key from the runtime and runs the body again
+from the top (§5.3).
 
 The JSON below shows the content of the two messages field by field. On the wire they
 are protobuf: snapshot values, `args`, `output` and the other JSON values travel as
@@ -425,7 +427,6 @@ runtime passes a snapshot value on exactly as `current` holds it, without parsin
 ```json
 {
   "invocation_id": "0b6f1c2e-6a8e-4c39-9a52-9f7a3c1d2e40",
-  "round": 1,
   "code_version": "2026-11-05.1",
   "workflow": "order_exception",
   "case_id": "case-3",
@@ -447,18 +448,17 @@ runtime passes a snapshot value on exactly as `current` holds it, without parsin
 
 | Field | Meaning |
 |---|---|
-| `invocation_id` | Unique per invocation and shared by all its rounds. For logs and tracing only. |
-| `round` | 1-based. Increments each time the runtime re-sends after `needs`. |
+| `invocation_id` | Unique per `Invoke`. For logs and tracing only. |
 | `reason` | Why the body is running, from `due.reason`. Exposed to user code as `ctx.reason`. |
 | `read_at` | The logical time of every value in `snapshot`. Becomes `ctx.now`. |
 | `snapshot` | What this case can see at `read_at`: values from `current`. |
 | `timers` | Deadlines this case already fixed in an earlier run, keyed by their timer, deadline or race key. Lets a named `sleep` or approval `timeout` keep its first deadline across re-runs (§6.3). |
-| `deadline_ms` | How long the worker may wait before starting the round (§2.3). 0 for none. |
+| `deadline_ms` | How long after the `Invoke` arrives the worker may still start an attempt of the body (§2.3). 0 for none. |
 | `held` | Peeks the case's latest run made that still hold, as `{key, scope, value, absent}`: that run was pending, and no premise of it made in `scope`, or a scope inside it, changed since, other than a key it waited on, the seal of a scope it ended, or a read in a scope sealed since. A peek of `key` made in exactly `scope` returns `value` (absent when `absent`) in place of the snapshot's, and the runtime records it with that value. Default empty (DD41). |
 
-**Warm start.** On round 1 the runtime fills `snapshot` with every key the latest
-run of this case read, plus the body's input keys (§6.2). On later rounds it
-adds the keys from `missing`. Each value comes from a read at the same `read_at`.
+**Warm start.** The runtime fills `snapshot` with every key the latest run of this
+case read, plus the body's input keys (§6.2). The worker fetches any other key the
+body reads (§5.3). Each value comes from a read at the same `read_at`.
 
 ### 5.2 Response
 
@@ -494,7 +494,6 @@ adds the keys from `missing`. Each value comes from a read at the same `read_at`
 
 | Status | Meaning | Runtime records |
 |---|---|---|
-| `needs` | The body touched keys missing from the snapshot. Only `missing` is set. | Nothing. It fetches `missing` at the same `read_at` and sends round + 1. |
 | `pending` | The body reached an `await` whose key is absent (a result, timer, outcome or child result), or a wait whose row does not satisfy it yet. `suspended_on` names those keys, and `sleeps_until` marks a wait on future timers alone. | A `runs` row with `status = 'pending'`, its `suspended_on` and `sleeps_until`, plus its intents, the `declared` rows of what it declares, and its requests. |
 | `done` | The body returned. `output` holds the return value, the case's current outcome, or with `finished` the value of `ctx.end`. | A `runs` row with `status = 'done'`. |
 | `failed` | User code raised. `error` is set. | A `runs` row with `status = 'failed'`. Only its reads count, so it re-runs when an input changes (Notion `live_intents`). |
@@ -520,7 +519,6 @@ its children end the same way. A `stop` fact leaves a sealed case unchanged.
 
 | Field | Contents |
 |---|---|
-| `missing` | (`needs` only) Keys to fetch. Unique, in first-touch order. |
 | `reads` | Every key the body read, deduplicated, in first-read order. `fire_at` is set on `after:` and `race:` reads. `ref` is set on `race:` reads (the raced key). `scope` is set on a key read only inside a step or iteration: the innermost scope that contains every read of it (§5.5). `premise` is false for a peek (`Rows.peek`): a `row:` key only, never in `suspended_on`, and never beside a read of the same key (a key read and peeked is one read, a premise). A peek is reported once per scope it was made in, with that scope. The runtime records a peek in `intents` with kind `peek` and the value seen, which no rule reads: its change runs nothing again and keeps no run from being accepted. There are no values (Principle 2). |
 | `calls` | Observations whose result is still absent: `{fingerprint, kind, request}` with `kind` `"observe"` (§7.1), and `scope` for one a step or iteration makes. An answered call is already in the ledger and is not re-emitted. Every awaited call appears in `reads` as `result:<fingerprint>`. |
 | `approvals` | Requests to people (§7.2), with `scope` for one a step or iteration asks. They become `requests` rows of kind `person`, `{case, scope, name, queue, show, material}`. One leaves the reviewers' queue once it is answered, once no live run awaits it, or while its run is rolled back or its producer is re-deciding. |
@@ -529,65 +527,95 @@ its children end the same way. A `stop` fact leaves a sealed case unchanged.
 | `scopes_done` | (`pending` and `done`) `{scope, output, input}` for each step or iteration that ended in this run: what it returned, and the input its seal is checked against (§5.5). |
 | `output` | The return value as JSON (`model_dump(mode="json")`), or `null`. With `finished`, the value passed to `ctx.end`. |
 | `finished` | (`done` only) True when the body returned `ctx.end(value)`. |
-| `error` | `{type, message, traceback}` for `failed`: `RoundResult.failure` on the wire. `RoundResult.error` is an item error instead: the round was refused or lost, and no other field is set (§9). |
-| `timing` | What the worker measured for the item: time queued, CPU time, and time from start to answer. For logs and scheduling, never recorded with the run. |
-| `logs` | `ctx.log` entries. They are recorded only with a recorded run, so a `needs` round logs nothing and each emission logs once. |
+| `error` | `{type, message, traceback}` for `failed`: `RoundResult.failure` on the wire. `RoundResult.error` is an item error instead: the invocation was refused or lost, and no other field is set (§9). |
+| `timing` | What the worker measured for the item: time queued, CPU time, time waiting for fetched values, and time from start to answer (§5.3). For logs and scheduling, never recorded with the run. |
+| `logs` | `ctx.log` entries. They are those of the attempt that answered, so an attempt that ended on a missing key logs nothing and each emission logs once. |
 | `suspended_on` | (`pending` only, at least one) The keys whose values made the body wait, each also in `reads`: the awaited `result:`, `outcome:`, `result:case:`, `events:`, `input:` or `after:` key, the `race:` key of a wait with a timeout, every awaited key of a `ctx.all`, and the `row:` keys of a `ctx.rows(view)[key]` or `rows.until`. A `row:` key of `rows.until` may be present: the body waits for the row to change. Operators read it as what the case waits on (`CaseHandle.describe`). |
 | `sleeps_until` | (`pending` only) Set exactly when the run is a timed wait: every key of `suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. Its value is the least of those `fire_at`. The runtime recomputes it and refuses a response whose value differs, in either direction, and records it in `runs.sleeps_until`. The engine accepts such a run as the case's decision until that deadline: what it declared stands, and what earlier runs declared that it did not reach is withdrawn. Every other pending run holds what earlier runs declared. |
 
-### 5.3 The round loop
+### 5.3 Fetching keys
 
 ```
 runtime                                         worker
    │ lease an invoke credit (§2.3)                  │
    │ BEGIN read txn; read_at := mz_now()            │
    │ fetch warm keys at read_at                     │
-   │──── Invoke(round=1, snapshot) ───────────────▶│ run body from the top
-   │◀─── RoundResult(needs, missing=[k1,k2]) ───────│ touched k1 (unknown)
+   │──── Invoke(snapshot) ────────────────────────▶│ run body from the top
+   │◀─── Fetch(keys=[k1,k2]) ───────────────────────│ touched k1 (unknown)
    │ fetch k1,k2 at read_at                         │
-   │──── Invoke(round=2, snapshot ∪ {k1,k2}) ─────▶│ run body from the top
+   │──── Values(read_at, present, absent) ────────▶│ run body from the top
    │◀─── RoundResult(pending | done | failed) ──────│
    │ COMMIT read txn                                │
    │ write txn: runs + intents + requests           │
    │ release the credit                             │
 ```
 
-- The runtime holds one read transaction for all rounds of an invocation, so every
-  round reads at the same `read_at`, and one lease, so every round goes to the same
-  connection.
+A body that touches a key the snapshot does not know ends its attempt. The worker
+sends `Fetch` with the `id` of the `Invoke` and the keys it lacks, the runtime reads
+them in the invocation's read transaction and answers with `Values`, and the worker
+adds them to the snapshot and runs the body again from the top. An invocation has
+one `Invoke` and one `RoundResult` however many keys it fetches. The body is pure,
+so an attempt that ended on a missing key left nothing behind.
+
+| `Fetch` field | Meaning |
+|---|---|
+| `keys` | Keys the snapshot lacks, in first-touch order. At least one must be a key the runtime did not send for this invocation. |
+
+| `Values` field | Meaning |
+|---|---|
+| `read_at` | The `read_at` of the `Invoke`. A worker refuses a `Values` at another time as `bad_request`. |
+| `present` | `{key, value}` for each fetched key that has a value. |
+| `absent` | The fetched keys with no row in `current`. |
+| `more` | True when another `Values` for the same `Fetch` follows, because the values did not fit one message. The worker runs the body again after the last. |
+
+- The runtime holds one read transaction for an invocation, so every value, warm or
+  fetched, is read at the same `read_at`, and one lease, so every message of the
+  invocation travels on the same connection.
+- **The runtime records what it sent.** The values of a run's reads are those the
+  runtime put in the `Invoke` and in its `Values`, never anything from the worker.
 - **Choosing the pool.** The runtime leases before it reads, from the pool of the
   version the case was last assigned. The assigned version is then read inside the
   transaction. When it differs, the runtime gives the lease back and starts again
   with the right pool.
-- **Round limit.** After 8 rounds (configurable), or if the read transaction has
-  been open longer than 5 s, the runtime starts again with a fresh `read_at` and
-  every key learned so far in the warm set. The limit keeps one invocation from
-  pinning a timestamp indefinitely.
+- **Restart.** A read transaction pins a timestamp, so the runtime bounds it: after
+  8 fetches (`Limits.max_fetches`), or when a `Fetch` arrives with the transaction
+  open longer than 5 s (`Limits.max_hold_ms`), the runtime answers the `Fetch` with
+  `Cancel{RESTART}` in place of `Values`. The worker drops the invocation and answers
+  it with the item error `deadline`, which returns nothing but the credit. The
+  runtime then sends a new `Invoke`, with a new request `id` and `invocation_id`, at a
+  fresh `read_at`, with every key learned so far in its snapshot. This is the only
+  case where one invocation of a case takes more than one `Invoke`.
 - **A late commit is safe.** If an input changes between `read_at` and the write
   transaction, the recorded read no longer matches `current`. The run lands already
   rolled back and the case is due again at once. The protocol does not need to close
   this window.
-- **Many keys per round.** In one round the SDK reports as many missing keys as it
-  can before it has to stop. `ctx.all(...)` evaluates all its arguments, so
-  independent reads and calls cost one round together. A sync row read that misses
-  stops the round at once.
-- **A snapshot too large for one message.** The runtime sends every key the body is
-  known to need (its input and the keys an earlier round asked for) and as many of
-  the other warm keys as fit. The body asks for the rest with `needs`. When the needed
-  keys alone do not fit, the invocation is refused as `too_large` (§9).
-- `Fetch` and `Values` are reserved for a worker that asks for keys in the middle of
-  a round. No worker sends `Fetch` in this revision.
+- **Many keys per fetch.** In one attempt the SDK collects as many unknown keys as
+  it can before it has to stop. `ctx.all(...)` evaluates all its arguments, so
+  independent reads and calls cost one `Fetch` together. A sync row read that misses
+  ends the attempt at once.
+- **A snapshot too large for one message.** The runtime sends the keys the body is
+  known to need (its input and the keys a restarted invocation learned) and as many
+  of the other warm keys as fit. The worker fetches the rest when the body reads
+  them. When the needed keys alone do not fit, or one fetched value is larger than a
+  message, the invocation is refused as `too_large` (§9).
+- **Giving an invocation up.** When the runtime stops waiting for an invocation (its
+  read failed, a `Fetch` broke a rule above, or the item is overdue), it sends
+  `Cancel`. The worker still sends the terminal `RoundResult`, an item error, and the
+  credit returns with it.
+- **Timing.** `RoundResult.timing` reports `queued_us` (ready and not running),
+  `cpu_us` (over every attempt), `wait_us` (from each `Fetch` sent to its last
+  `Values` received) and `run_us` (first attempt started to answer).
 
 ### 5.4 Determinism rules the SDK enforces or documents
 
 A body must be a function of its snapshot, `read_at`, `timers` and code.
 The SDK:
 
-- implements suspension and `needs` as `BaseException` subclasses, so
+- implements suspension and a read of an unknown key as `BaseException` subclasses, so
   `except Exception` in user code cannot swallow them;
 - gives `ctx.now` instead of a wall clock, and documents that a body must do no I/O
   outside `ctx`;
-- raises a `failed` with type `NondeterminismError` when one round reads the same
+- raises a `failed` with type `NondeterminismError` when one attempt reads the same
   key and gets two different values (impossible with an honest runtime; it is a
   guard against bugs in either side). *Not implemented.*
 - records `ctx.log` once per emission (§5.2).
@@ -1057,7 +1085,7 @@ worker failed the item, and the runtime has no answer from the body).
 | An item refused `bad_request`, `not_found` or `code_version` | Records nothing, logs an error, and parks that work until the runtime restarts. |
 | An item lost three times in a row with its connection | Poison (§2.4): a poisoned invocation is parked, and a poisoned observation is recorded as an error. |
 | Malformed answer, or an identity mismatch (§7) | Records nothing, alerts, and backs off that case. |
-| Round limit reached | Restarts the invocation at a new `read_at` (§5.3). |
+| Fetch limit reached, or the read transaction held too long | Cancels the invocation and sends it again at a new `read_at` (§5.3). |
 | A message larger than the receiver accepts | An invocation whose needed keys do not fit is refused `too_large` and parked. An observation whose request or answer does not fit is recorded as a permanent error. An act whose request does not fit is never sent and fails as `permanent`; one whose result does not fit is confirmed with a `null` result (§8.2). |
 | The runtime restarts | Workers connect again. Invocations and observations are sent again, and effects left `attempting` follow §8.2. |
 
@@ -1069,13 +1097,14 @@ appears.
 
 1. **Ticket arrives.** `due` shows `case-3`/`run` with reason `new case`. The
    runtime warms the snapshot with the case-row keys (§6.2) at `read_at = t0`.
-2. **Round 1** reads `row:support.orders/o-3/total_cents`, which is not in the
-   snapshot. Response: `needs`.
-3. **Round 2** with those keys added. The body reaches
+2. **The body runs** and reads `row:support.orders/o-3/total_cents`, which is not in
+   the snapshot. The worker sends `Fetch` for the order's keys, and the runtime answers
+   with their values at `t0`.
+3. **The body runs again** with those keys added. It reaches
    `ctx.observe(classify, classify_prompt(ticket))`, and `result:7c1e` is unknown, so the
-   response is `needs` again. Round 3 sends it as `absent`. Response: `pending`,
-   with `calls = [{7c1e, observable, …}]` and a read of `result:7c1e`. The runtime
-   records run v1.
+   worker fetches it. `Values` lists it as `absent`, and the third attempt answers
+   `pending`, with `calls = [{7c1e, observable, …}]` and a read of `result:7c1e`. The
+   runtime records run v1.
 4. **The call is answered inline.** Run v1 waits on nothing but `7c1e`, a call it
    asked for the first time, so the invoker sends the `Observe` itself and inserts
    the answer into `results`. `result:7c1e` now has a value, so run v1 is rolled back,
@@ -1083,7 +1112,7 @@ appears.
    invocation stopped first, `open_calls` would have listed `7c1e`, and the runtime's
    call loop would have answered it the same way.
 5. **The body re-runs from the top.** The classify call is a ledger hit. It reads
-   payments and policy (two more rounds) and calls the `decide` observable for a remedy,
+   payments and policy (two fetches) and calls the `decide` observable for a remedy,
    whose result is absent: `pending` with the decide call.
 6. **The remedy lands**: a $300 refund, over the $200 limit. The body reaches
    `ctx.approval("refund", timeout=4h)`. Response: `pending`, with
@@ -1114,8 +1143,9 @@ appears.
 Fixtures for this trace live in `tests/protocol/blender/`, built by
 `tests/protocol/fixtures.py`. Each shows the content of one item as JSON under
 `request` and `response`, and the protobuf messages that carry it, in hex, under
-`wire`. Where an invocation took several rounds, a fixture may show only the last one
-and its description says so. Fixtures 10 to 14 add an observation, an `unknown` act
+`wire`. An invocation that fetched lists each `Fetch` and the `Values` that answered
+it under `fetches`, and their messages under `wire.fetches`. Fixtures 9 to 13 add an
+observation, an `unknown` act
 outcome, a refund effect, an invocation refused for its code version and a permanent
 observation failure.
 The message definitions are `proto/mz_workflows/runtime/v2/runtime.proto`, and the

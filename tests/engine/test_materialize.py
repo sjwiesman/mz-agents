@@ -52,8 +52,8 @@ def test_reads_and_writes_cannot_share_a_transaction(engine: Engine) -> None:
         engine.execute("INSERT INTO pauses VALUES ('w', 'a')")
 
 
-def test_read_transaction_pins_read_at_across_rounds(engine: Engine, ns: str) -> None:
-    """Every round of one invocation reads the snapshot at the same read_at. The key is one no live run
+def test_read_transaction_pins_read_at_across_fetches(engine: Engine, ns: str) -> None:
+    """Every fetch of one invocation reads at the same read_at. The key is one no live run
     reads, so the runtime reads it from `world_rows`."""
     order = f"{ns}-o"
     payment(engine, order)

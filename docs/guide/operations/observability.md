@@ -168,9 +168,9 @@ The runtime then emits one span for each of these units of work:
 
 | Span | Around |
 |---|---|
-| `invoke` | One invocation of a due case, through the runs it records, with how many rounds it sent. |
+| `invoke` | One invocation of a due case, through the runs it records, with how many `Invoke`s it sent. |
 | `fetch` | One lookup of snapshot keys in Materialize, with how many keys it asked for. |
-| `round` | One round sent to a worker and answered, with its number, snapshot size and status. |
+| `serve` | One `Invoke` sent to a worker and answered, with its snapshot size, the number of fetches it answered (`fetches`), the time they took (`fetch_ms`) and its status. |
 | `record` | The write transaction that records one run. |
 | `admit` | One admission of an effect by the gate. |
 | `act` | One `Act` sent to a worker, with its attempt number and outcome. |
@@ -178,7 +178,7 @@ The runtime then emits one span for each of these units of work:
 
 Attributes are prefixed `mz_workflows.`, for example `mz_workflows.workflow`, `mz_workflows.case_id`, `mz_workflows.effect_id`. Without a configured provider, spans cost nothing and go nowhere.
 
-A worker process with a tracer provider emits a `body` span for each round of a workflow's body it runs, with its `round` number and `status`. The time of a `round` span minus that of its `body` span is what the transport cost.
+A worker process with a tracer provider emits a `body` span for each attempt of a workflow's body it runs, with its `attempt` number and `status`, which is `miss` for an attempt that ended on a key the snapshot lacked. The time of a `serve` span less its `fetch_ms` and its `body` spans is what the transport cost.
 
 Spans are not linked to the worker's own traces, because the worker protocol carries no trace context. Correlate by `case_id` and `effect_id` instead.
 

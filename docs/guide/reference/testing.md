@@ -53,7 +53,7 @@ Runs a `@wf.step` function on `args`, or a workflow's body on its one input, in 
 
 An answer that is an exception is an error result: the observation raises, or the effect fails. An `OutcomeUnknownError` answer leaves the effect `unknown`. What no answer covers stays unanswered, and the run is `"pending"` there. Steps and iterations run inline, and one that ends is sealed at once.
 
-**Raises** `TypeError` for something other than a `Workflow` or a step, `RuntimeError` when the code reads more than 64 rounds of keys or nests children deeper than 16, and `AssertionError` when a pending run awaits an effect whose business key a standing effect of its case holds with other args: the engine would hold the standing one while the run waits, and never send the awaited one. `check_stable` fails the same way.
+**Raises** `TypeError` for something other than a `Workflow` or a step, `RuntimeError` when the code fetches keys more than 64 times in one run or nests children deeper than 16, and `AssertionError` when a pending run awaits an effect whose business key a standing effect of its case holds with other args: the engine would hold the standing one while the run waits, and never send the awaited one. `check_stable` fails the same way.
 
 ```python
 run = run_step(triage, ticket, rows={orders: {"o-1": order}},
@@ -187,7 +187,7 @@ class Simulation:
         time_scale: float = 600.0,
         maintenance_every: timedelta | None = None,
         retention: timedelta = timedelta(days=7),
-        max_rounds: int = 8,
+        max_fetches: int = 8,
         runtimes: int = 1,
         eager_calls: int = 4,
         invoke_concurrency: int = 16,
@@ -205,7 +205,7 @@ Runs workflows on the real engine and runtime, for tests. It creates a scratch d
 | `time_scale` | How many times faster than real time durations pass. At 600, ten minutes take one second |
 | `maintenance_every` | Runs maintenance on this real-time schedule. Default: never. `maintain()` runs it once |
 | `retention` | Real time after which maintenance archives a case that ended by `ctx.end`, by its row leaving or by `stop` |
-| `max_rounds` | The rounds of one invocation, as in the runtime's configuration |
+| `max_fetches` | The fetches one invocation's read answers before it restarts, as in the runtime's configuration |
 | `runtimes` | Run this many runtimes against one engine |
 | `eager_calls` | The calls one invocation answers inline, as in the runtime's configuration |
 | `invoke_concurrency`, `call_concurrency` | As in the runtime's configuration |

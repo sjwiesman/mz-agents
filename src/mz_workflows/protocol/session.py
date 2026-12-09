@@ -145,6 +145,7 @@ class WebSocketChannel:
         try:
             data = await self._ws.recv()
         except ConnectionClosed as e:
+            self._writer.cancel()  # Nothing queued can be written on a closed connection.
             raise Closed(self._ws.close_code or ABNORMAL, self._ws.close_reason or "") from e
         if isinstance(data, str):
             await self.close(1003, "messages are binary")

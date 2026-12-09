@@ -18,8 +18,8 @@ message WorkerMessage {
   uint64 id = 1;                   // Echoes the RuntimeMessage it answers; 0 for Hello and Draining.
   oneof body {
     Hello hello = 2;
-    RoundResult round = 3;
-    Fetch fetch = 4;               // Not sent in this revision: a body that misses a key answers `needs`.
+    RoundResult round = 3;         // The one answer to an Invoke.
+    Fetch fetch = 4;               // Keys an invocation needs before it can go on. Not terminal.
     ObserveResult observed = 5;
     ActResult acted = 6;
     Draining draining = 7;         // Send no new work; the worker disconnects once in-flight work is answered.
@@ -31,7 +31,7 @@ message RuntimeMessage {
   oneof body {
     Welcome welcome = 2;
     Invoke invoke = 3;
-    Values values = 4;             // Not sent in this revision.
+    Values values = 4;             // The answer to a Fetch, under the Invoke's ID.
     Observe observe = 5;
     Act act = 6;
     Cancel cancel = 7;
@@ -68,9 +68,9 @@ message Welcome {
 
 message Limits {
   uint32 max_message_bytes = 1;    // The largest message the runtime accepts.
-  uint32 max_fetches = 2;          // Fetches one invocation may send before it is restarted.
-  uint32 max_keys = 3;
-  uint32 max_hold_ms = 4;          // How long one invocation's read transaction stays open.
+  uint32 max_fetches = 2;          // Fetches one invocation may send before it is restarted. 0: no limit.
+  uint32 max_keys = 3;             // Keys one invocation may fetch.
+  uint32 max_hold_ms = 4;          // How long an invocation's read stays open for fetches. 0: no limit.
 }
 
 message Draining {}
@@ -89,12 +89,12 @@ message Held {                     // A peek the case's latest run made, with th
 
 message Invoke {
   string invocation_id = 1;
-  uint32 round = 2;                // From 1, within one read_at.
+  reserved 2;
   string code_version = 3;
   string workflow = 4;
   string case_id = 5;
   string reason = 6;
-  repeated Entry values = 7;       // The snapshot's present keys.
+  repeated Entry values = 7;       // The snapshot's present keys. A Fetch asks for a key in neither list.
   repeated string absent = 8;      // The snapshot's keys known to be absent.
   uint64 read_at = 9;
   map<string, uint64> timers = 10;
@@ -187,15 +187,15 @@ message LogEntry {
   bytes fields = 3;                // A JSON object.
 }
 
-message RoundResult {              // The answer to an Invoke: one round's result, or `error`.
+message RoundResult {              // The answer to an Invoke: the run's result, or `error`.
   enum Status {
-    NEEDS = 0;
+    UNSET = 0;                     // Only with `error`.
     PENDING = 1;
     DONE = 2;
     FAILED = 3;
   }
   Status status = 1;
-  repeated string missing = 2;
+  reserved 2;
   repeated Read reads = 3;
   repeated Call calls = 4;
   repeated Approval approvals = 5;
@@ -279,7 +279,7 @@ message ActResult {
 }
 
 message Fetch {                    // Keys an invocation needs before it can go on.
-  repeated string keys = 1;        // Must name a key the runtime has not sent.
+  repeated string keys = 1;        // Must name a key the runtime has not sent for this Invoke.
 }
 
 message Values {                   // Success only. A fetch that cannot be answered ends in Cancel.
@@ -289,11 +289,13 @@ message Values {                   // Success only. A fetch that cannot be answe
   bool more = 4;                   // Another Values for the same Fetch follows.
 }
 
+// The runtime no longer wants the item's answer. The worker still sends the item's terminal message, which
+// returns its credit.
 message Cancel {
   enum Reason {
     DEADLINE = 0;
-    RESTART = 1;                   // A new Invoke with a new id follows.
-    SUPERSEDED = 2;
+    RESTART = 1;                   // A new Invoke with a new id follows, at a new read_at.
+    SUPERSEDED = 2;                // Nothing follows on this connection for the item.
   }
   Reason reason = 1;
 }
@@ -312,7 +314,7 @@ message ItemError {                // An item refused or failed without its body
 }
 
 message Timing {                   // Measured by the worker for one item.
-  uint64 queued_us = 1;            // Ready and not running.
+  uint64 queued_us = 1;            // Ready and not running, including after Values arrived.
   uint64 cpu_us = 2;               // CPU time of the item's own attempts.
   uint64 wait_us = 3;              // From Fetch sent to Values received by the worker.
   uint64 run_us = 4;               // First attempt started to answer.

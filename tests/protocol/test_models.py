@@ -14,12 +14,12 @@ def resp(**kw) -> InvokeResponse:
     return InvokeResponse.model_validate(kw)
 
 
-def test_needs_carries_only_missing() -> None:
-    resp(status="needs", missing=["row:t/1/f"])
+def test_an_answer_is_a_run() -> None:
+    """A response is a run's result: there is no status for keys a body lacked, which a worker fetches."""
     with pytest.raises(ValidationError):
-        resp(status="needs", missing=[])
+        resp(status="needs")
     with pytest.raises(ValidationError):
-        resp(status="needs", missing=["row:t/1/f"], reads=[{"key": "row:t/1/f"}])
+        resp(status="done", missing=["row:t/1/f"])
 
 
 def test_status_rules() -> None:
@@ -61,8 +61,6 @@ def test_suspended_on_goes_with_pending() -> None:
         resp(status="done", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/f"])
     with pytest.raises(ValidationError, match="not read"):
         resp(status="pending", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/g"])
-    with pytest.raises(ValidationError, match="only missing"):
-        resp(status="needs", missing=["row:t/1/f"], suspended_on=["row:t/1/f"])
     resp(status="pending", reads=[{"key": "row:t/1/f"}], suspended_on=["row:t/1/f"])
 
 

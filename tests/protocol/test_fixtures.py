@@ -27,6 +27,14 @@ def load(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
+def test_fetching_changes_no_answer() -> None:
+    """The same invocation answers the same whether its keys came with the Invoke or by fetches."""
+    fetched, warm = load(builder.OUT / "01-run1-pending.json"), load(builder.OUT / "02-run1-pending-warm.json")
+    assert fetched["fetches"] and "fetches" not in warm
+    assert fetched["response"] == warm["response"]
+    assert fetched["wire"]["response"] == warm["wire"]["response"]
+
+
 def test_fixtures_match_builder() -> None:
     built = builder.build()
     assert sorted(built) == [p.name for p in FILES], "run: uv run python -m tests.protocol.fixtures"
@@ -50,13 +58,11 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
     if kind == "invoke":
         req = InvokeRequest.model_validate(fx["request"])
         res = InvokeResponse.model_validate(fx["response"])
-        assert verify_invoke(manifest, req, res) == []
         got = codec.invoke_request(pb.Invoke.FromString(sent))
         assert dict(got.snapshot.values) == req.snapshot.values
         assert set(got.snapshot.absent) == set(req.snapshot.absent)
-        assert (got.invocation_id, got.round, got.code_version, got.workflow, got.case_id, got.reason) == (
+        assert (got.invocation_id, got.code_version, got.workflow, got.case_id, got.reason) == (
             req.invocation_id,
-            req.round,
             req.code_version,
             req.workflow,
             req.case_id,
@@ -64,7 +70,23 @@ def test_fixture_validates_and_verifies(path: Path, manifest: Manifest) -> None:
         )
         assert (got.read_at, dict(got.timers), list(got.held)) == (req.read_at, dict(req.timers), list(req.held))
         assert codec.invoke_response(pb.RoundResult.FromString(answer)) == res
-        assert verify_invoke(manifest, codec.sent_invoke(req), res) == []
+        # The answer verifies against the Invoke with what its fetches were answered with, and each Fetch
+        # names only keys not sent before it.
+        grown = codec.sent_invoke(req)
+        fetches = fx.get("fetches", [])
+        assert len(fx["wire"].get("fetches", [])) == len(fetches)
+        for fetch, messages in zip(fetches, fx["wire"].get("fetches", []), strict=True):
+            asked = pb.Fetch.FromString(bytes.fromhex(messages["fetch"]))
+            values = pb.Values.FromString(bytes.fromhex(messages["values"]))
+            assert list(asked.keys) == fetch["keys"] and not any(grown.knows(k) for k in asked.keys)
+            assert values.read_at == req.read_at and not values.more
+            assert {e.key: codec.loads(e.value) for e in values.present} == codec.loads(codec.dumps(fetch["values"]))
+            assert list(values.absent) == fetch["absent"]
+            assert sorted([*fetch["values"], *fetch["absent"]]) == sorted(fetch["keys"])
+            grown = grown.with_values({e.key: e.value.decode() for e in values.present}, values.absent)
+        if fetches:
+            assert verify_invoke(manifest, codec.sent_invoke(req), res) != [], "a read the Invoke did not carry"
+        assert verify_invoke(manifest, grown, res) == []
     elif kind == "refused":
         InvokeRequest.model_validate(fx["request"])
         error = pb.RoundResult.FromString(answer).error
@@ -121,10 +143,10 @@ def value_budget(docs: dict) -> None:
 
 
 TRIAGE, APPROVAL, EMAIL, REFUND = (
-    "03-run1-r3-pending",
-    "05-run3-r2-pending-approval",
-    "07-run5-r2-pending-effect",
-    "12-refund-pending-effect",
+    "02-run1-pending-warm",
+    "04-run3-pending-approval",
+    "06-run5-pending-effect",
+    "11-refund-pending-effect",
 )
 
 
@@ -132,11 +154,6 @@ TRIAGE, APPROVAL, EMAIL, REFUND = (
 CHECKS = [
     (TRIAGE, put("request", "workflow", value="nope"), "is not in the manifest"),
     (TRIAGE, put("request", "code_version", value="old"), "code_version"),
-    (
-        "01-run1-r1-needs",
-        put("response", "missing", 0, value="row:support.open_tickets/case-3/body"),
-        "already in the snapshot",
-    ),
     (TRIAGE, put("response", "reads", 0, value={"key": "row:support.orders/o-9/total_cents"}), "not in the snapshot"),
     (TRIAGE, tool_call("other.observable", "1"), "does not use observable"),
     (TRIAGE, tool_call("carrier.track", "999"), "observable version"),
@@ -157,6 +174,9 @@ CHECKS = [
 def test_verify_reports_each_check(name: str, mutate: Callable[[dict], None], problem: str) -> None:
     """One mutation of a valid fixture per check: exactly that problem, and no other."""
     fx = load(builder.OUT / f"{name}.json")
+    for fetch in fx.get("fetches", []):  # Checked against everything the invocation was sent.
+        fx["request"]["snapshot"]["values"].update(fetch["values"])
+        fx["request"]["snapshot"].setdefault("absent", []).extend(fetch["absent"])
     docs = {**fx, "manifest": load(builder.OUT / "00-manifest.json")["manifest"]}
     mutate(docs)
     problems = verify_invoke(

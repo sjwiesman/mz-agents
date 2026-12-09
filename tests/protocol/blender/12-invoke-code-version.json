@@ -1,0 +1,35 @@
+{
+  "kind": "refused",
+  "description": "An Invoke that names a code version this worker does not serve. The worker answers with an ItemError and runs nothing.",
+  "request": {
+    "invocation_id": "462f5a07-c913-5200-8ca6-e30fe9ebaa29",
+    "code_version": "v0",
+    "workflow": "order_exception",
+    "case_id": "case-7",
+    "reason": "new case",
+    "read_at": 1793905200000,
+    "snapshot": {
+      "values": {
+        "row:support.open_tickets/case-3/order_id": "o-3",
+        "row:support.open_tickets/case-3/customer_id": "cust-9",
+        "row:support.open_tickets/case-3/channel": "email",
+        "row:support.open_tickets/case-3/body": "My blender arrived broken",
+        "row:support.orders/o-3/total_cents": 30000,
+        "row:support.orders/o-3/tracking_no": "TRK-3"
+      },
+      "absent": [
+        "result:f52d85d8a495a4a3baec168eccf52e81"
+      ]
+    }
+  },
+  "response": {
+    "error": {
+      "type": "code_version",
+      "message": "this endpoint serves '2026-11-05.1', not 'v0'"
+    }
+  },
+  "wire": {
+    "request": "0a2434363266356130372d633931332d353230302d386361362d6533306665396562616132391a027630220f6f726465725f657863657074696f6e2a06636173652d3732086e657720636173653a310a28726f773a737570706f72742e6f70656e5f7469636b6574732f636173652d332f6f726465725f69641205226f2d33223a370a2b726f773a737570706f72742e6f70656e5f7469636b6574732f636173652d332f637573746f6d65725f6964120822637573742d39223a320a27726f773a737570706f72742e6f70656e5f7469636b6574732f636173652d332f6368616e6e656c120722656d61696c223a430a24726f773a737570706f72742e6f70656e5f7469636b6574732f636173652d332f626f6479121b224d7920626c656e64657220617272697665642062726f6b656e223a2b0a22726f773a737570706f72742e6f72646572732f6f2d332f746f74616c5f63656e7473120533303030303a2d0a22726f773a737570706f72742e6f72646572732f6f2d332f747261636b696e675f6e6f12072254524b2d33224227726573756c743a6635326438356438613439356134613362616563313638656363663532653831488097d4e89a34",
+    "response": "7a310802122d7468697320656e64706f696e74207365727665732027323032362d31312d30352e31272c206e6f742027763027"
+  }
+}

@@ -8,30 +8,39 @@ A `Lease` is one credit of one kind on one connection. Work takes a lease before
 and `send` hands one item to the lease's connection in one synchronous step: before it nothing reached the
 worker (`NotSent`), and after it any failure is a lost response (`Lost`). The item's one terminal message
 returns the credit.
+
+`serve_invocation` runs one invocation on a lease: it sends the `Invoke`, answers each `Fetch` the worker
+sends for keys the body read and the snapshot lacked with `Values`, and returns the answer. Every invoker
+uses it, with its own read at the invocation's time as the fetch.
 """
 
 from __future__ import annotations
 
 import asyncio
 import enum
+import inspect
 import itertools
 import logging
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable, Hashable
+from collections.abc import Awaitable, Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from google.protobuf.message import DecodeError, Message
+from pydantic import ValidationError
 
-from mz_workflows.protocol import Manifest, manifest_hash, wire
+from mz_workflows.protocol import InvokeResponse, Manifest, manifest_hash, wire
 from mz_workflows.protocol.session import BAD_HELLO, NOT_DEPLOYED, Channel, Closed
 from mz_workflows.protocol.v2 import pb
+from mz_workflows.protocol.v2.codec import SentInvoke, invoke_response, values_messages
 from mz_workflows.runtime.watch import Park
+from mz_workflows.tracing import span
 
 log = logging.getLogger("mz_workflows.runtime")
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+ENVELOPE_BYTES = 64 * 1024  # Room kept in a message for everything but a snapshot's keys and values.
 HELLO_TIMEOUT = 10.0
 POISON_LOSSES = 3  # Abnormal connection losses in a row after which an item is poison.
 SUSPECT_MEMORY = 4096
@@ -71,6 +80,29 @@ class Refused(Park):
         self.type = type_
 
 
+class ProtocolViolation(Exception):
+    """The worker's answer or one of its fetches broke the protocol. Nothing is recorded."""
+
+
+class Restart(Exception):
+    """An invocation reached a limit of its read (`max_fetches`, `max_hold`) and was cancelled before its
+    answer. `learned` are the keys its fetches named, in order: a new invocation at a new `read_at` sends
+    them with its snapshot. The lease cannot send again until `given_up()` returns: await it after the
+    read is closed."""
+
+    def __init__(self, learned: list[str], fetches: int, given_up: Callable[[], Awaitable[None]] | None = None) -> None:
+        super().__init__(f"restarted after {fetches} fetches")
+        self.learned = learned
+        self.fetches = fetches
+        self._given_up = given_up
+
+    async def given_up(self) -> None:
+        """Waits until the worker gave the cancelled invocation up. Raises Lost when it does not answer
+        within the dispatcher's timeout, or its connection closed."""
+        if self._given_up is not None:
+            await self._given_up()
+
+
 class Throttled(Exception):
     """The worker did not run the item and asks for it again after `retry_after` seconds."""
 
@@ -87,9 +119,12 @@ class _Item:
     lease: Lease
     keep: bool
     late: Callable[[Message], None] | None
+    fetches: asyncio.Queue[list[str]] | None = None  # The keys of each Fetch received and not yet answered.
+    ended: asyncio.Event = field(default_factory=asyncio.Event)  # Its terminal message came, or its connection closed.
     overdue_at: float | None = None
     timer: asyncio.TimerHandle | None = None
     expired: bool = False
+    cancelled: bool = False  # The worker was told to give it up.
 
 
 @dataclass(eq=False)
@@ -126,7 +161,7 @@ class Connection:
 class Lease:
     """One credit of one kind on one connection. `release` gives it back before it is sent, or after a
     kept lease's last item was answered. A lease whose item was sent is given back by the item's terminal
-    message."""
+    message: releasing a kept lease while its item is in flight gives it back then."""
 
     def __init__(self, dispatcher: Dispatcher, connection: Connection, kind: Kind, key: Hashable, suspect: bool):
         self._dispatcher = dispatcher
@@ -136,6 +171,7 @@ class Lease:
         self._suspect = suspect
         self._in_flight = False
         self._released = False
+        self._done = False  # Released by its holder while an item was in flight.
 
     @property
     def alive(self) -> bool:
@@ -147,9 +183,12 @@ class Lease:
         return self.connection.pool
 
     def release(self) -> None:
-        """Gives the credit back. Does nothing once given back, or while an item sent on it is in flight
-        (the terminal message gives it back)."""
-        if self._released or self._in_flight:
+        """Gives the credit back. Does nothing once given back. While an item sent on it is in flight, the
+        item's terminal message gives it back."""
+        if self._released:
+            return
+        if self._in_flight:
+            self._done = True
             return
         self._released = True
         self._dispatcher._free(self)
@@ -176,6 +215,7 @@ class Dispatcher:
         deadline: float = 48.0,
         timeout: float = 60.0,
         ping_interval: float = 20.0,
+        max_fetches: int = 8,
         max_keys: int = 10_000,
         max_hold: float = 5.0,
     ) -> None:
@@ -185,6 +225,7 @@ class Dispatcher:
         self.deadline = deadline
         self.timeout = timeout
         self.ping_interval = ping_interval
+        self.max_fetches = max_fetches
         self.max_keys = max_keys
         self.max_hold = max_hold
         self.pools: dict[str, list[Connection]] = {}
@@ -324,7 +365,18 @@ class Dispatcher:
         larger than the worker accepts; either way nothing was sent and the lease is given back. The
         future raises Lost, Refused or Throttled. With `keep`, the lease is not given back when the answer
         arrives: it can send again, and the caller releases it. `late` is called with the terminal message
-        of an item the future already gave up on at its deadline."""
+        of an item the future already gave up on at its deadline. A worker that sends a `Fetch` for an
+        item sent this way breaks the protocol: `serve_invocation` sends the invocations that may fetch."""
+        return self._hand(lease, message, keep, late).future
+
+    def _hand(
+        self,
+        lease: Lease,
+        message: pb.Invoke | pb.Observe | pb.Act,
+        keep: bool,
+        late: Callable[[Message], None] | None = None,
+        fetches: asyncio.Queue[list[str]] | None = None,
+    ) -> _Item:
         conn = lease.connection
         if lease._in_flight or lease._released:
             raise RuntimeError("a lease sends one item at a time")
@@ -338,7 +390,7 @@ class Dispatcher:
             lease.release()
             raise Refused("too_large", f"a {len(data)} byte message; the worker accepts {conn.max_message_bytes}")
         loop = asyncio.get_running_loop()
-        item = _Item(request.id, lease.kind, loop.create_future(), lease, keep, late)
+        item = _Item(request.id, lease.kind, loop.create_future(), lease, keep, late, fetches)
         try:
             conn.channel.send(data)
         except Closed:
@@ -348,7 +400,26 @@ class Dispatcher:
         conn.items[item.id] = item
         self.sent[lease.kind] += 1
         item.timer = loop.call_later(self.timeout, self._expire, conn, item)
-        return item.future
+        return item
+
+    @staticmethod
+    def _tell(conn: Connection, message: pb.RuntimeMessage) -> None:
+        """Sends a control message about an item in flight: `values` or `cancel`. Lost with the connection."""
+        try:
+            conn.channel.send(message.SerializeToString())
+        except Closed:
+            pass
+
+    def _abandon_item(self, conn: Connection, item: _Item, reason: pb.Cancel.Reason) -> None:
+        """Stops waiting for an invocation's answer: the worker is told, the item's future is settled, and
+        its credit comes back with its terminal message."""
+        if item.id not in conn.items or item.cancelled:
+            return
+        item.cancelled = True
+        item.fetches = None
+        if not item.future.done():
+            item.future.cancel()
+        self._tell(conn, pb.RuntimeMessage(id=item.id, cancel=pb.Cancel(reason=reason)))
 
     def _expire(self, conn: Connection, item: _Item) -> None:
         """The item got no terminal message in time: its future is lost, and its credit stays out."""
@@ -359,11 +430,7 @@ class Dispatcher:
         if not item.future.done():
             item.future.set_exception(Lost(f"no answer from {conn.name} within {self.timeout}s"))
         if item.kind is not Kind.ACT and not conn.closed:  # An act's body cannot be stopped.
-            cancel = pb.RuntimeMessage(id=item.id, cancel=pb.Cancel(reason=pb.Cancel.DEADLINE))
-            try:
-                conn.channel.send(cancel.SerializeToString())
-            except Closed:
-                pass
+            self._tell(conn, pb.RuntimeMessage(id=item.id, cancel=pb.Cancel(reason=pb.Cancel.DEADLINE)))
         log.warning(
             "%s: %s item %d is overdue; no more %s work goes there",
             conn.name,
@@ -375,6 +442,7 @@ class Dispatcher:
     def _terminal(self, conn: Connection, item: _Item, answer: Any) -> None:
         if item.timer is not None:
             item.timer.cancel()
+        item.ended.set()
         lease = item.lease
         lease._in_flight = False
         if lease.key is not None:
@@ -408,7 +476,7 @@ class Dispatcher:
             item.future.set_exception(error)
         else:
             item.future.set_result(outcome)
-        if not item.keep or conn.closed:
+        if not item.keep or lease._done or conn.closed:
             lease.release()
 
     # Connections.
@@ -434,8 +502,17 @@ class Dispatcher:
                         log.info("%s is draining", conn.name)
                         self._pool_changed(conn.pool, was=True)
                     continue
-                kind = _ANSWER.get(body or "")
                 item = conn.items.get(msg.id)
+                if (
+                    body == "fetch"
+                    and item is not None
+                    and item.kind is Kind.INVOKE
+                    and (item.fetches is not None or item.future.done())
+                ):
+                    if item.fetches is not None:  # Else its answer is no longer waited for: nothing to fetch.
+                        item.fetches.put_nowait(list(msg.fetch.keys))
+                    continue
+                kind = _ANSWER.get(body or "")
                 if kind is None or item is None or item.kind is not kind:
                     await channel.close(1002, f"message {body or 'empty'} for unknown request {msg.id}")
                     return
@@ -489,6 +566,7 @@ class Dispatcher:
                 effective=pb.Capacity(invoke=limits[Kind.INVOKE], observe=limits[Kind.OBSERVE], act=limits[Kind.ACT]),
                 limits=pb.Limits(
                     max_message_bytes=self.max_message_bytes,
+                    max_fetches=self.max_fetches,
                     max_keys=self.max_keys,
                     max_hold_ms=int(self.max_hold * 1000),
                 ),
@@ -530,6 +608,7 @@ class Dispatcher:
         for item in items.values():
             if item.timer is not None:
                 item.timer.cancel()
+            item.ended.set()
             lease = item.lease
             lease._in_flight = False
             if lease.key is not None and not conn.draining and not self._closing and not item.expired:
@@ -552,3 +631,106 @@ class Dispatcher:
                 except Exception:  # noqa: BLE001 - closing is best effort
                     pass
                 self._closed(conn)
+
+
+Fetch = Callable[[list[str]], Mapping[str, str] | Awaitable[Mapping[str, str]]]
+
+
+async def serve_invocation(
+    lease: Lease,
+    invoke: SentInvoke,
+    fetch: Fetch,
+    *,
+    max_fetches: int | None = None,
+    max_hold: float | None = None,
+    max_keys: int = 10_000,
+    opened: float | None = None,
+) -> tuple[SentInvoke, InvokeResponse]:
+    """Runs one invocation on the lease's worker and returns it as sent, with every key its fetches were
+    answered with, and its answer. The lease is kept: the caller releases it.
+
+    `fetch(keys)` is the engine's read at `invoke.read_at`: it returns the JSON text of each key that is
+    present, and every key it leaves out is absent. It is called, or awaited, once per `Fetch`, with the
+    keys the worker named that were not sent yet. A value is recorded from what `fetch` returned, never
+    from the worker.
+
+    A read that can be held only so long passes `max_fetches` and `max_hold` (seconds): a `Fetch` past
+    either gets `Cancel{RESTART}` in place of `Values`, and Restart is raised at once. `max_hold` counts
+    from `opened`, the `time.monotonic()` at which the caller's read began (default: when the Invoke is
+    sent). The caller closes its read, awaits `Restart.given_up()`, and invokes again at a new `read_at`,
+    with a new invocation ID and the learned keys.
+
+    Raises ProtocolViolation when a `Fetch` names no key that was not sent or the answer breaks a
+    structural rule, RuntimeError when its fetches name more than `max_keys` keys, Refused (`too_large`) when
+    one value is larger than a message the worker accepts, and what `Dispatcher.send` raises and its future
+    raises: NotSent, Lost, Refused. Errors of `fetch` propagate. In each case the worker is told to give
+    the invocation up, and nothing was answered.
+
+    The invocation is one `serve` span, with the number of fetches it answered (`fetches`) and the time
+    `fetch` took (`fetch_ms`)."""
+    dispatcher, conn = lease._dispatcher, lease.connection
+    what = f"{invoke.workflow}/{invoke.case_id}"
+    fetches: asyncio.Queue[list[str]] = asyncio.Queue()
+    values: dict[str, str] = {}
+    absent: set[str] = set()
+    learned: list[str] = []
+    started = time.monotonic() if opened is None else opened
+    count = 0
+    fetching = 0.0  # Seconds spent in `fetch`.
+    with span("serve", keys=len(invoke.values) + len(invoke.absent)) as s:
+        item = dispatcher._hand(lease, invoke.message(int(dispatcher.deadline * 1000)), True, None, fetches)
+        asked = asyncio.ensure_future(fetches.get())
+        try:
+            while True:
+                await asyncio.wait({item.future, asked}, return_when=asyncio.FIRST_COMPLETED)
+                if item.future.done():
+                    break
+                keys = [k for k in dict.fromkeys(asked.result()) if not invoke.knows(k) and k not in values]
+                keys = [k for k in keys if k not in absent]
+                asked = asyncio.ensure_future(fetches.get())
+                if not keys:
+                    raise ProtocolViolation(f"{what}: a Fetch named no key that was not sent")
+                count += 1
+                learned += keys
+                if len(learned) > max_keys:
+                    raise RuntimeError(f"{what}: fetched more than {max_keys} keys")
+                over = max_fetches is not None and count > max_fetches
+                if over or (max_hold is not None and time.monotonic() - started > max_hold):
+                    dispatcher._abandon_item(conn, item, pb.Cancel.RESTART)
+
+                    async def given_up(item: _Item = item) -> None:
+                        try:
+                            await asyncio.wait_for(item.ended.wait(), dispatcher.timeout)
+                        except TimeoutError:
+                            raise Lost(f"no answer from {conn.name} to a cancelled invocation") from None
+                        if conn.closed:
+                            raise Lost(f"connection {conn.name} closed", closed=True)
+
+                    raise Restart(learned, count - 1, given_up)
+                reading = time.monotonic()
+                found = fetch(keys)
+                if inspect.isawaitable(found):
+                    found = await found
+                fetching += time.monotonic() - reading
+                present = {k: found[k] for k in keys if k in found}
+                gone = [k for k in keys if k not in found]
+                try:
+                    messages = values_messages(invoke.read_at, present, gone, conn.max_message_bytes - ENVELOPE_BYTES)
+                except ValueError as e:
+                    limit = conn.max_message_bytes
+                    raise Refused("too_large", f"{what}: the value of {e} is over the {limit} bytes") from None
+                values.update(present)
+                absent.update(gone)
+                for m in messages:
+                    dispatcher._tell(conn, pb.RuntimeMessage(id=item.id, values=m))
+            s.set_attribute("mz_workflows.fetches", count)
+            s.set_attribute("mz_workflows.fetch_ms", round(fetching * 1000, 3))
+            try:
+                res = invoke_response(item.future.result())
+            except (ValidationError, ValueError) as e:
+                raise ProtocolViolation(f"{what}: {e}") from e
+            s.set_attribute("mz_workflows.status", res.status)
+            return invoke.with_values(values, absent), res
+        finally:
+            asked.cancel()
+            dispatcher._abandon_item(conn, item, pb.Cancel.SUPERSEDED)

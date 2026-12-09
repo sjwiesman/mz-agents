@@ -9,8 +9,13 @@ It listens on nothing. When the connection is lost or refused it connects again 
 disconnects.
 
 Three kinds of thread run in a worker. The I/O loop holds the connection and runs async observable and
-action bodies. One body thread runs workflow bodies, one invocation at a time: every invocation already
-received is handed to it in one hop. Sync observable and action bodies run on a pool of their own.
+action bodies. One body thread runs workflow bodies, one attempt at a time: every invocation ready to run
+is handed to it in one hop. Sync observable and action bodies run on a pool of their own.
+
+An invocation whose body reads a key its snapshot lacks ends that attempt. The worker sends one `Fetch`
+naming the keys, adds the `Values` the runtime answers with to the invocation's snapshot, and runs the body
+again from the top. While it waits, the invocation holds its snapshot and no thread. A `Cancel` ends it:
+the worker drops the snapshot and answers the item as cancelled.
 """
 
 from __future__ import annotations
@@ -28,16 +33,16 @@ import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
 from mz_workflows.protocol import wire
 from mz_workflows.protocol.canonical import SUBPROTOCOL
 from mz_workflows.protocol.session import Channel, Closed, WebSocketChannel
-from mz_workflows.protocol.v2 import pb
+from mz_workflows.protocol.v2 import codec, pb
 from mz_workflows.sdk.endpoint import Endpoint, _sdk_version
-from mz_workflows.sdk.invoke import act_item, invoke_item, observe_item
+from mz_workflows.sdk.invoke import Invocation, Miss, act_item, item_error, observe_item
 
 log = logging.getLogger(__name__)
 
@@ -63,12 +68,40 @@ class _Running:
     deadline_ms: int
 
 
+@dataclass(eq=False)
+class _Invoked:
+    """One invocation on a connection, from its `Invoke` to its answer. Times are in seconds."""
+
+    id: int
+    message: pb.Invoke
+    received: float
+    ready: float  # When it last became ready to run: received, or its `Values` arrived.
+    state: Invocation | None = None  # Set by the first attempt.
+    started: float | None = None  # When the first attempt started.
+    queued: float = 0.0
+    cpu: float = 0.0
+    wait: float = 0.0
+    asked: float = 0.0  # When its `Fetch` was sent.
+    present: dict[str, bytes] = field(default_factory=dict)  # Of the `Values` received so far for one Fetch.
+    absent: list[str] = field(default_factory=list)
+
+    def result(self, result: pb.RoundResult) -> pb.RoundResult:
+        """`result` with this invocation's timing."""
+        result.timing.queued_us = int(self.queued * 1e6)
+        result.timing.cpu_us = int(self.cpu * 1e6)
+        result.timing.wait_us = int(self.wait * 1e6)
+        if self.started is not None:
+            result.timing.run_us = int((time.monotonic() - self.started) * 1e6)
+        return result
+
+
 def _deadline_error(message: str) -> pb.ItemError:
     return pb.ItemError(type=pb.ItemError.DEADLINE, message=message)
 
 
 class _Connection:
-    """One connection's state: what is in flight on it, and the invocations waiting for the body thread."""
+    """One connection's state: what is in flight on it, the invocations ready for the body thread, and
+    those waiting for `Values`. Everything but `invokes` and `running` is touched on the I/O loop only."""
 
     def __init__(self, worker: Worker, channel: Channel, limit: int) -> None:
         self.worker = worker
@@ -80,8 +113,9 @@ class _Connection:
         self.running: dict[int, _Running] = {}
         self.tasks: dict[int, asyncio.Task] = {}
         self.cancelled: set[int] = set()
-        self.invokes: deque[tuple[int, pb.Invoke, float]] = deque()
-        self.queued: set[int] = set()  # Invocations received and not started.
+        self.invokes: deque[_Invoked] = deque()
+        self.ready: set[int] = set()  # Invocations handed to the body thread whose attempt has not ended.
+        self.fetching: dict[int, _Invoked] = {}  # Invocations waiting for `Values`.
         self.lock = threading.Lock()
         self.pumping = False
         self.draining = False
@@ -125,8 +159,13 @@ class _Connection:
     # Invocations: the body thread.
 
     def invoke(self, request_id: int, message: pb.Invoke) -> None:
-        self.queued.add(request_id)
-        self.invokes.append((request_id, message, time.monotonic()))
+        now = time.monotonic()
+        self._ready(_Invoked(request_id, message, now, now))
+
+    def _ready(self, item: _Invoked) -> None:
+        """Hands an invocation to the body thread for its next attempt."""
+        self.ready.add(item.id)
+        self.invokes.append(item)
         with self.lock:
             if self.pumping:
                 return
@@ -134,33 +173,115 @@ class _Connection:
         self.loop.run_in_executor(self.worker._body_thread, self.context.run, self._pump)
 
     def _pump(self) -> None:
-        """Runs every invocation received so far, one after another, and answers each as it ends."""
+        """Runs one attempt of every invocation ready so far, one after another. An attempt that ends with
+        an answer is answered, and one that misses keys goes back to the I/O loop to fetch them."""
         while True:
             try:
-                request_id, message, received = self.invokes.popleft()
+                item = self.invokes.popleft()
             except IndexError:
                 with self.lock:
                     if not self.invokes:
                         self.pumping = False
                         return
                 continue
-            self.queued.discard(request_id)
             started = time.monotonic()
-            late = message.deadline_ms and started - received >= message.deadline_ms / 1000
-            if request_id in self.cancelled or late:
-                result = pb.RoundResult(error=_deadline_error("not started before its deadline"))
+            item.queued += started - item.ready
+            late = item.message.deadline_ms and started - item.received >= item.message.deadline_ms / 1000
+            outcome: pb.RoundResult | Miss
+            if item.id in self.cancelled:
+                outcome = pb.RoundResult(error=_deadline_error("cancelled"))
+            elif late:
+                which = "started" if item.started is None else "finished"
+                outcome = pb.RoundResult(error=_deadline_error(f"not {which} before its deadline"))
             else:
-                self.running[request_id] = _Running("invoke", started, message.deadline_ms)
+                if item.started is None:
+                    item.started = started
+                self.running[item.id] = _Running("invoke", started, item.message.deadline_ms)
                 cpu = time.thread_time()
-                result = invoke_item(self.worker.endpoint, message)
-                result.timing.cpu_us = int((time.thread_time() - cpu) * 1e6)
-                result.timing.run_us = int((time.monotonic() - started) * 1e6)
-            result.timing.queued_us = int((started - received) * 1e6)
-            data = self.answer(request_id, "round", result)
+                outcome = self._attempt(item)
+                item.cpu += time.thread_time() - cpu
             try:
-                self.loop.call_soon_threadsafe(self.send, request_id, data)
+                if isinstance(outcome, Miss):
+                    self.loop.call_soon_threadsafe(self._fetch, item, outcome.keys)
+                else:
+                    data = self.answer(item.id, "round", item.result(outcome))
+                    self.loop.call_soon_threadsafe(self._answered, item, data)
             except RuntimeError:  # The loop closed under us.
                 return
+
+    def _attempt(self, item: _Invoked) -> pb.RoundResult | Miss:
+        """One attempt of the invocation's body. A refusal or a failure of the worker, not of the body, is
+        the result's `error`."""
+        try:
+            if item.state is None:
+                item.state = Invocation(self.worker.endpoint, codec.invoke_request(item.message))
+            outcome = item.state.attempt()
+            return outcome if isinstance(outcome, Miss) else codec.round_result(outcome)
+        except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
+            return pb.RoundResult(error=item_error(e))
+
+    def _answered(self, item: _Invoked, data: bytes) -> None:
+        self.ready.discard(item.id)
+        self.send(item.id, data)
+
+    def _fetch(self, item: _Invoked, keys: list[str]) -> None:
+        """Asks the runtime for the keys an attempt missed. The invocation waits, off the body thread, for
+        the `Values`. Runs on the I/O loop."""
+        self.ready.discard(item.id)
+        self.running.pop(item.id, None)
+        if item.id in self.cancelled:
+            self.cancel(item)
+            return
+        message = pb.WorkerMessage(id=item.id, fetch=pb.Fetch(keys=keys))
+        item.asked = time.monotonic()
+        self.fetching[item.id] = item
+        try:
+            self.channel.send(message.SerializeToString())
+        except Closed:
+            del self.fetching[item.id]
+
+    def values(self, request_id: int, message: pb.Values) -> None:
+        """Adds a `Values` to the snapshot of the invocation that fetched, and runs the body again once the
+        last one for its `Fetch` is in. One for an invocation that is not waiting is dropped."""
+        item = self.fetching.get(request_id)
+        if item is None:
+            return
+        if message.read_at != item.message.read_at:
+            del self.fetching[request_id]
+            why = f"Values at read_at {message.read_at} for an Invoke at {item.message.read_at}"
+            result = pb.RoundResult(error=pb.ItemError(type=pb.ItemError.BAD_REQUEST, message=why))
+            self.send(request_id, self.answer(request_id, "round", item.result(result)))
+            return
+        item.present.update((e.key, e.value) for e in message.present)
+        item.absent.extend(message.absent)
+        if message.more:
+            return
+        del self.fetching[request_id]
+        assert item.state is not None
+        item.state.add(item.present, item.absent)
+        item.present, item.absent = {}, []
+        item.ready = time.monotonic()
+        item.wait += item.ready - item.asked
+        self._ready(item)
+
+    def cancel_item(self, request_id: int, task: asyncio.Task | None) -> None:
+        """Applies a `Cancel`. `task` is the observation's task. An act's body cannot be stopped, and an
+        attempt on the body thread ends by itself: its invocation is answered as cancelled then, unless
+        that attempt was its last."""
+        if task is not None:
+            self.cancelled.add(request_id)
+            task.cancel()
+        elif request_id in self.fetching:
+            self.cancel(self.fetching[request_id])
+        elif request_id in self.ready:
+            self.cancelled.add(request_id)
+
+    def cancel(self, item: _Invoked) -> None:
+        """Ends an invocation that is not on the body thread: its snapshot is dropped, and it is answered
+        as cancelled."""
+        self.fetching.pop(item.id, None)
+        result = item.result(pb.RoundResult(error=_deadline_error("cancelled")))
+        self.send(item.id, self.answer(item.id, "round", result))
 
     # Observations and acts: tasks on the I/O loop.
 
@@ -308,6 +429,7 @@ class Worker:
             for t in list(conn.tasks.values()):
                 if t not in self._acts:
                     t.cancel()
+            conn.fetching.clear()
             self._conn = None
 
     async def _read(self, conn: _Connection) -> Closed:
@@ -330,14 +452,11 @@ class Worker:
                 task = conn.tasks[msg.id] = asyncio.create_task(conn.act(msg.id, msg.act), name=f"act:{msg.id}")
                 self._acts.add(task)
                 task.add_done_callback(self._acts.discard)
+            elif body == "values":
+                conn.values(msg.id, msg.values)
             elif body == "cancel":
-                # An act's body cannot be stopped, and a running invocation ends by itself.
                 task = conn.tasks.get(msg.id)
-                if task is not None and task not in self._acts:
-                    conn.cancelled.add(msg.id)
-                    task.cancel()
-                elif msg.id in conn.queued:
-                    conn.cancelled.add(msg.id)
+                conn.cancel_item(msg.id, None if task in self._acts else task)
 
     async def _watch(self, conn: _Connection) -> None:
         """Returns when a body is hung, after telling the runtime the worker is draining."""

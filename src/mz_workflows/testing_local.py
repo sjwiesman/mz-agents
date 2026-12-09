@@ -16,8 +16,8 @@ and fails when an effect that happened changes what the body declares:
                  apply={refund: lambda world, r: world.table(payments).update(
                      r.order_id, refunded_cents=r.amount_cents)})
 
-A body runs here exactly as the endpoint runs it (`handle_invoke`), with keys answered from memory instead
-of from the engine. What is not modelled: `now` does not move, so a timer fires only when its deadline is at
+A body runs here exactly as a worker runs it (`sdk.invoke.Invocation`), with keys fetched from memory
+instead of from the engine. What is not modelled: `now` does not move, so a timer fires only when its deadline is at
 or before `now` and durations never pass, there is no gate (an effect happens as soon as it is declared), and nothing is
 written anywhere.
 """
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import inspect
 import sys
+import uuid
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -44,19 +45,28 @@ from mz_workflows.protocol.keys import (
     row_id_text,
     sealed_key,
 )
-from mz_workflows.protocol.models import Approval, Call, Child, Effect, Held, InvokeResponse, LogEntry
-from mz_workflows.protocol.rounds import invoke_rounds, run_sync
+from mz_workflows.protocol.models import (
+    Approval,
+    Call,
+    Child,
+    Effect,
+    Held,
+    InvokeRequest,
+    InvokeResponse,
+    LogEntry,
+    Snapshot,
+)
 from mz_workflows.protocol.verify import verify_invoke
 from mz_workflows.sdk._pending import Decision
 from mz_workflows.sdk.declarations import Action, Observable, StepFn, View, Workflow
 from mz_workflows.sdk.endpoint import Endpoint
 from mz_workflows.sdk.errors import OutcomeUnknownError, UsageError
-from mz_workflows.sdk.invoke import handle_invoke
+from mz_workflows.sdk.invoke import Invocation
 from mz_workflows.sdk.jsonable import from_json, to_json
 from mz_workflows.sdk.timescale import ms_of
 
 ROOT_CASE = "case"  # The case ID a run gets unless `case_id=` names one.
-MAX_ROUNDS = 64  # `needs` rounds of one invocation.
+MAX_FETCHES = 64  # Fetches of one invocation.
 MAX_ANSWERS = 256  # Invocations of one case in one pass, each after answering what the previous one asked.
 MAX_PASSES = 32  # check_stable passes, each after the effects the previous one declared happened.
 MAX_DEPTH = 16  # Nesting of children.
@@ -418,23 +428,14 @@ class _Memory:
             warm = self.warm.get(case, [])
             known = self.fetch(warm)
             held = self.held(case)
-            _, res = run_sync(
-                invoke_rounds(
-                    lambda req: self.invoke(req, case),
-                    self.fetch,
-                    workflow=workflow,
-                    case_id=case_id,
-                    code_version=self.endpoint.code_version,
-                    reason="local",
-                    read_at=self.now,
-                    values=known,
-                    absent=[k for k in warm if k not in known],
-                    held=[
-                        Held(key=k, scope=sc, value=None if v is _ABSENT else v, absent=v is _ABSENT)
-                        for (k, sc), v in held.items()
-                    ],
-                    max_rounds=MAX_ROUNDS,
-                )
+            res = self.invoke(
+                case,
+                known,
+                [k for k in warm if k not in known],
+                [
+                    Held(key=k, scope=sc, value=None if v is _ABSENT else v, absent=v is _ABSENT)
+                    for (k, sc), v in held.items()
+                ],
             )
             self.premises[case] = [(r.key, r.scope, self.value(r.key)) for r in res.reads if r.premise]
             self.peeked[case] = {
@@ -494,20 +495,7 @@ class _Memory:
         try:
             warm = [r.key for r in res.reads]
             known = self.fetch(warm)
-            _, probed = run_sync(
-                invoke_rounds(
-                    lambda req: handle_invoke(self.endpoint, req, self.stand_ins.get(case)),
-                    self.fetch,
-                    workflow=case[0],
-                    case_id=case[1],
-                    code_version=self.endpoint.code_version,
-                    reason="local",
-                    read_at=self.now,
-                    values=known,
-                    absent=[k for k in warm if k not in known],
-                    max_rounds=MAX_ROUNDS,
-                )
-            )
+            probed = self.invoke(case, known, [k for k in warm if k not in known], check=False)
         finally:
             self.masked = set()
         return probed
@@ -592,14 +580,35 @@ class _Memory:
         output = res.output if res.status == "done" else (None if before is None else before["output"])
         return {"output": output, "effects": sorted(effects, key=lambda e: (e["action"], e["key"], e["effect_id"]))}
 
-    def invoke(self, req: Any, case: tuple[str, str]) -> InvokeResponse:
-        """Invokes the body, and checks the response as the runtime does before it records one: every
-        fingerprint, effect key and effect ID recomputed from the manifest. A step run alone runs
-        under a stand-in workflow the manifest does not hold, so it is not checked."""
+    def invoke(
+        self,
+        case: tuple[str, str],
+        values: dict[str, Any],
+        absent: list[str],
+        held: Sequence[Held] = (),
+        *,
+        check: bool = True,
+    ) -> InvokeResponse:
+        """Invokes the case's body on a snapshot of `values` and `absent`, fetching the other keys it reads
+        from memory, with `held` the peeks of the run this one continues. With `check`, the response is
+        checked as the runtime checks one before it records it: every fingerprint, effect key and effect ID
+        recomputed from the manifest. A step run alone runs under a stand-in workflow the manifest does not
+        hold, so it is not checked. Raises RuntimeError when the body fetches more than MAX_FETCHES times."""
+        request = InvokeRequest(
+            invocation_id=str(uuid.uuid4()),
+            code_version=self.endpoint.code_version,
+            workflow=case[0],
+            case_id=case[1],
+            reason="local",
+            read_at=self.now,
+            snapshot=Snapshot(values=values, absent=sorted(absent)),
+            held=list(held),
+        )
         stand_in = self.stand_ins.get(case)
-        res = handle_invoke(self.endpoint, req, stand_in)
-        if stand_in is None:
-            problems = verify_invoke(self.endpoint.manifest(), req, res)
+        invocation = Invocation(self.endpoint, request, stand_in)
+        res = invocation.run(self.fetch, max_fetches=MAX_FETCHES)
+        if check and stand_in is None:
+            problems = verify_invoke(self.endpoint.manifest(), invocation.request, res)
             if problems:
                 raise AssertionError(f"{case[0]}/{case[1]}: the runtime would refuse this response: {problems}")
         return res
@@ -794,7 +803,6 @@ class _Memory:
         res = self.ran[case]
         err = res.error
         status = res.status
-        assert status != "needs"  # invoke_rounds fetches every key a round needs before it returns.
         return StepRun(
             status=status,
             output=res.output,  # type: ignore[arg-type]
@@ -916,7 +924,7 @@ def run_step(
     as keys of `answers`.
 
     Raises TypeError for something other than a Workflow or a step, and RuntimeError when the code reads
-    more than MAX_ROUNDS rounds of keys or nests more than MAX_DEPTH children."""
+    keys more than MAX_FETCHES times or nests more than MAX_DEPTH children."""
     mem, case = _setup(
         fn,
         args,

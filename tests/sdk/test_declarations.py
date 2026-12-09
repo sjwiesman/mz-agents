@@ -148,7 +148,6 @@ def test_a_check_may_only_read() -> None:
     ep = Endpoint([w], actions=[do], observables=[judge], code_version="v")
     req = InvokeRequest(
         invocation_id=str(uuid.uuid4()),
-        round=1,
         code_version="v",
         workflow="hold:x.do",
         case_id="e1",
@@ -156,7 +155,7 @@ def test_a_check_may_only_read() -> None:
         read_at=0,
         snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}),
     )
-    res = handle_invoke(ep, req)
+    res = handle_invoke(ep, req, lambda keys: {})
     assert res.status == "failed" and res.error is not None and "may only read" in res.error.message
 
 
@@ -179,7 +178,6 @@ def test_a_check_may_not_wait_on_a_row() -> None:
     ep = Endpoint([w], actions=[do], views=[health], code_version="v")
     req = InvokeRequest(
         invocation_id=str(uuid.uuid4()),
-        round=1,
         code_version="v",
         workflow="hold:x.do",
         case_id="e1",
@@ -187,7 +185,7 @@ def test_a_check_may_not_wait_on_a_row() -> None:
         read_at=0,
         snapshot=Snapshot(values={input_key("hold:x.do", "e1"): {"effect_id": "e1", "args": {"id": 1}}}),
     )
-    res = handle_invoke(ep, req)
+    res = handle_invoke(ep, req, lambda keys: {})
     assert res.status == "failed" and res.error is not None and "may only read" in res.error.message
 
 
@@ -218,28 +216,21 @@ def test_two_bodies_rejected() -> None:
 
 def test_only_end_finishes_the_case() -> None:
     def invoke(ep: Endpoint, workflow: str) -> InvokeResponse:
-        absent: list[str] = []
-        while True:
-            req = InvokeRequest(
-                invocation_id=str(uuid.uuid4()),
-                round=1,
-                code_version="v",
-                workflow=workflow,
-                case_id="c",
-                reason="t",
-                read_at=0,
-                snapshot=Snapshot(
-                    values={
-                        input_key(workflow, "c"): {"effect_id": "e", "args": {"id": "c"}},
-                        "outcome:" + "0" * 32: None,
-                    },
-                    absent=absent,
-                ),
-            )
-            res = handle_invoke(ep, req)
-            if res.status != "needs":
-                return res
-            absent += res.missing
+        req = InvokeRequest(
+            invocation_id=str(uuid.uuid4()),
+            code_version="v",
+            workflow=workflow,
+            case_id="c",
+            reason="t",
+            read_at=0,
+            snapshot=Snapshot(
+                values={
+                    input_key(workflow, "c"): {"effect_id": "e", "args": {"id": "c"}},
+                    "outcome:" + "0" * 32: None,
+                },
+            ),
+        )
+        return handle_invoke(ep, req, lambda keys: {})
 
     res = invoke(ENDPOINT, "w")
     assert res.status == "done" and res.finished

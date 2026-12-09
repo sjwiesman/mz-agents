@@ -2,11 +2,11 @@
 
     uv run python scripts/transport_bench.py
 
-Every row runs the same invocation, `tests/protocol/blender/03-run1-r3-pending.json` on
+Every row runs the same invocation, `tests/protocol/blender/02-run1-pending-warm.json` on
 `tests/sdk/blender_app.py`, and prints microseconds per invocation for each number of invocations in
 flight.
 
-in_process   `invoke_item` called directly: the body and the protobuf codec, with no connection
+in_process   one attempt of an `Invocation` run directly: the body and the protobuf codec, with no connection
 websocket    a dispatcher and its listener in this process, and a worker (`Worker.run`) in a process of
              its own, as it would run beside a runtime: one `Invoke` out and one `RoundResult` back each
 """
@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # tests.sdk.blender_app is not installed.
 
-FIXTURE = ROOT / "tests/protocol/blender/03-run1-r3-pending.json"
+FIXTURE = ROOT / "tests/protocol/blender/02-run1-pending-warm.json"
 WARMUP = 200
 
 
@@ -40,16 +40,23 @@ def _serve_worker(url: str) -> None:
 
 
 def _in_process(n: int) -> float:
-    from mz_workflows.protocol.v2 import pb
-    from mz_workflows.sdk.invoke import invoke_item
+    from mz_workflows.protocol import InvokeResponse
+    from mz_workflows.protocol.v2 import codec, pb
+    from mz_workflows.sdk.invoke import Invocation
     from tests.sdk import blender_app
 
     data = _invoke()
+
+    def one() -> bytes:
+        answer = Invocation(blender_app.ENDPOINT, codec.invoke_request(pb.Invoke.FromString(data))).attempt()
+        assert isinstance(answer, InvokeResponse)
+        return codec.round_result(answer).SerializeToString()
+
     for _ in range(WARMUP):
-        invoke_item(blender_app.ENDPOINT, pb.Invoke.FromString(data)).SerializeToString()
+        one()
     started = time.perf_counter()
     for _ in range(n):
-        invoke_item(blender_app.ENDPOINT, pb.Invoke.FromString(data)).SerializeToString()
+        one()
     return (time.perf_counter() - started) / n * 1e6
 
 

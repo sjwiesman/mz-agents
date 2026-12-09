@@ -121,7 +121,7 @@ asyncio.run(Runtime(config).run())
 | `call_concurrency` | 128 | Observations in flight at once, and the most on one worker. A call holds no connection while its observable runs. |
 | `effect_concurrency` | 32 | Effects admitted or sent at once, the most on one worker, and effects recovered at once at start and by the sweep. An effect holds no connection while its action runs. |
 | `seal_concurrency` | 16 | Seals in flight at once. |
-| `max_rounds`, `max_hold`, `max_keys` | 8, 5.0 s, 10,000 | Bounds on one invocation's read transaction: rounds of `needs`, time held open, and distinct keys learned. An invocation that runs out of rounds or time starts again at a fresh `read_at` with what it learned. |
+| `max_fetches`, `max_hold`, `max_keys` | 8, 5.0 s, 10,000 | Bounds on one invocation's read transaction: fetches answered, time held open, and distinct keys fetched. An invocation that runs out of fetches or time is cancelled and sent again at a fresh `read_at` with what it learned. |
 | `eager_calls`, `eager_time` | 4, 30 s | How many first-time observations one invocation answers inline, and for how long. `eager_calls=0` leaves every call to the Caller loop. |
 | `error_retry` | 5 minutes | How long an observable error stands before the call opens again. |
 | `sweep` | 60 s | How often the sweep looks for `attempting` effects this process is not sending. |

@@ -107,7 +107,7 @@ A worker presents its manifest when it connects, and the runtime admits it only 
 
 | Item | Purpose |
 |---|---|
-| `Invoke` | Runs one round of one case's body against the snapshot it carries |
+| `Invoke` | Runs one case's body against the snapshot it carries. The worker asks for a key the snapshot lacks with `Fetch`, and the runtime answers with `Values` |
 | `Observe` | Runs an observable body |
 | `Act` | Runs an action body and classifies its outcome as `ok`, `retryable`, `permanent` or `unknown` |
 

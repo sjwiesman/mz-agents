@@ -318,8 +318,8 @@ class Simulation:
     `maintenance_every` runs the engine's maintenance on that schedule (real
     time, not scaled), and `maintain` runs it once. By default maintenance does
     not run. It archives a settled case `retention` (real time) after it sealed, or once its
-    retained result expired (scaled, as `ctx.child(retain=)` is). `max_rounds`
-    bounds the rounds of one invocation, and `eager_calls` the calls it
+    retained result expired (scaled, as `ctx.child(retain=)` is). `max_fetches`
+    bounds the fetches of one invocation's read, and `eager_calls` the calls it
     answers inline, as in RuntimeConfig, as do `invoke_concurrency` and
     `call_concurrency`. `runtimes` runs
     that many runtimes against the one engine, each with its own owner, as
@@ -338,7 +338,7 @@ class Simulation:
         time_scale: float = 600.0,
         maintenance_every: timedelta | None = None,
         retention: timedelta = DEFAULT_RETENTION,
-        max_rounds: int = 8,
+        max_fetches: int = 8,
         runtimes: int = 1,
         eager_calls: int = 4,
         invoke_concurrency: int = 16,
@@ -351,7 +351,7 @@ class Simulation:
         self._factor = 1 / time_scale
         self._maintenance_every = maintenance_every
         self._retention = retention
-        self._max_rounds = max_rounds
+        self._max_fetches = max_fetches
         self._eager_calls = eager_calls
         self._invoke_concurrency, self._call_concurrency = invoke_concurrency, call_concurrency
         self._runtime_count = runtimes
@@ -394,7 +394,7 @@ class Simulation:
                     url=self.url,
                     maintenance_every=self._maintenance_every,
                     retention=self._retention,
-                    max_rounds=self._max_rounds,
+                    max_fetches=self._max_fetches,
                     eager_calls=self._eager_calls,
                     invoke_concurrency=self._invoke_concurrency,
                     call_concurrency=self._call_concurrency,

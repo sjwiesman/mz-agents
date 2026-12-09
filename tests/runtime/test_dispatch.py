@@ -232,7 +232,7 @@ def test_a_kept_lease_sends_again_and_is_given_back_by_its_holder() -> None:
         assert lease is not None
         await d.send(lease, pb.Invoke(), keep=True)
         assert d.try_lease(POOL, Kind.INVOKE) is None
-        await d.send(lease, pb.Invoke(round=2), keep=True)
+        await d.send(lease, pb.Invoke(), keep=True)
         lease.release()
         assert d.room(POOL, Kind.INVOKE) == 1
         await d.close()

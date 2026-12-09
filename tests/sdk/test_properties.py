@@ -1,13 +1,13 @@
-"""Hypothesis properties of the SDK, through handle_invoke.
+"""Hypothesis properties of the SDK, through the attempts of an Invocation.
 
 The main property drives a generic workflow that interprets a random *program* of
-ctx operations, under a simulated runtime that answers every `needs` with random
-present or absent values. Every round must be:
+ctx operations, under a simulated runtime that answers every fetch with random
+present or absent values. Every attempt must be:
 
 - deterministic: the same request gives the same response;
 - verified: the runtime's checks (verify_invoke) accept the response;
 - grammatical: every key read or asked for matches docs/keys.abnf;
-- convergent: the round loop ends.
+- convergent: the fetches end.
 
 The later properties are regression tests for bugs an SDK review found.
 """
@@ -36,10 +36,10 @@ from mz_workflows import (
     observable,
     view,
 )
-from mz_workflows.protocol import InvokeRequest, Snapshot, verify_invoke
+from mz_workflows.protocol import InvokeRequest, InvokeResponse, Snapshot, verify_invoke
 from mz_workflows.protocol.keys import InvalidKey, after_key, input_key, parse_key, row_key
 from mz_workflows.sdk.errors import UsageError
-from mz_workflows.sdk.invoke import handle_invoke
+from mz_workflows.sdk.invoke import Invocation, Miss, handle_invoke
 from mz_workflows.sdk.jsonable import to_json
 from mz_workflows.sdk.timescale import ms
 from tests.protocol.abnf import matches
@@ -197,10 +197,9 @@ def value_for(key: str, data: st.DataObject) -> Any:
     return data.draw(pick)
 
 
-def request(values: dict, absent: list, rnd: int, invocation: str) -> InvokeRequest:
+def request(values: dict, absent: list, invocation: str) -> InvokeRequest:
     return InvokeRequest(
         invocation_id=invocation,
-        round=rnd,
         code_version="prop",
         workflow="prop",
         case_id="c-1",
@@ -219,27 +218,32 @@ def test_random_programs_are_deterministic_verified_and_convergent(program: list
     values: dict[str, Any] = {input_key("prop", "c-1"): {"ops": program}}
     absent: list[str] = []
     invocation = str(uuid.UUID(int=0))
-    for rnd in range(1, 100):
-        req = request(values, absent, rnd, invocation)
-        res = handle_invoke(ENDPOINT, req)
-        again = handle_invoke(ENDPOINT, req)
+    for n in range(1, 100):
+        req = request(values, absent, invocation)
+        res = Invocation(ENDPOINT, req).attempt()
+        again = Invocation(ENDPOINT, req).attempt()
+        if isinstance(res, Miss):
+            assert res == again, "not deterministic"
+            for key in res.keys:
+                assert matches("key", key), f"{key!r} is outside docs/keys.abnf"
+                assert not req.snapshot.knows(key), f"missed {key!r}, which the snapshot holds"
+                if data.draw(st.booleans(), label=f"present {key}"):
+                    values[key] = value_for(key, data)
+                else:
+                    absent.append(key)
+            continue
+        assert isinstance(again, InvokeResponse)
         assert res.model_dump(mode="json") == again.model_dump(mode="json"), "not deterministic"
         assert verify_invoke(MANIFEST, req, res) == [], "the runtime would reject this response"
-        for key in [*res.missing, *(r.key for r in res.reads)]:
-            assert matches("key", key), f"{key!r} is outside docs/keys.abnf"
-        if res.status != "needs":
-            event(f"final status: {res.status}")
-            event(f"rounds: {'1' if rnd == 1 else '2-3' if rnd <= 3 else '4+'}")
-            for e in ("effects", "calls", "approvals", "children"):
-                if getattr(res, e):
-                    event(f"emitted {e}")
-            return
-        for key in res.missing:
-            if data.draw(st.booleans(), label=f"present {key}"):
-                values[key] = value_for(key, data)
-            else:
-                absent.append(key)
-    pytest.fail("the round loop did not converge in 100 rounds")
+        for r in res.reads:
+            assert matches("key", r.key), f"{r.key!r} is outside docs/keys.abnf"
+        event(f"final status: {res.status}")
+        event(f"attempts: {'1' if n == 1 else '2-3' if n <= 3 else '4+'}")
+        for e in ("effects", "calls", "approvals", "children"):
+            if getattr(res, e):
+                event(f"emitted {e}")
+        return
+    pytest.fail("the body did not reach an answer in 100 attempts")
 
 
 # --- regressions for the review's bugs ---------------------------------------------
@@ -267,7 +271,6 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
     ep = Endpoint([w], views=[THINGS], code_version="v")
     req = InvokeRequest(
         invocation_id=str(uuid.UUID(int=0)),
-        round=1,
         code_version="v",
         workflow="empty",
         case_id="c",
@@ -275,7 +278,7 @@ def test_empty_read_key_fails_the_run_instead_of_raising() -> None:
         read_at=T0,
         snapshot=Snapshot(values={input_key("empty", "c"): {}}),
     )
-    assert handle_invoke(ep, req).status == "failed"
+    assert handle_invoke(ep, req, lambda keys: {}).status == "failed"
 
 
 class FlagArgs(BaseModel):
@@ -294,25 +297,19 @@ def test_effect_keys_agree_with_verify(key_value: Any) -> None:
         ctx.commit(bump, {"k": key_value})
 
     ep = Endpoint([w], actions=[bump], code_version="v")
-    base = {input_key("flags", "c"): {}}
-    absent: list[str] = []
-    while True:
-        req = InvokeRequest(
-            invocation_id=str(uuid.UUID(int=0)),
-            round=1,
-            code_version="v",
-            workflow="flags",
-            case_id="c",
-            reason="t",
-            read_at=T0,
-            snapshot=Snapshot(values=base, absent=absent),
-        )
-        res = handle_invoke(ep, req)
-        if res.status != "needs":
-            break
-        absent += res.missing  # The effect's outcome: it was never sent.
+    req = InvokeRequest(
+        invocation_id=str(uuid.UUID(int=0)),
+        code_version="v",
+        workflow="flags",
+        case_id="c",
+        reason="t",
+        read_at=T0,
+        snapshot=Snapshot(values={input_key("flags", "c"): {}}),
+    )
+    invocation = Invocation(ep, req)
+    res = invocation.run(lambda keys: {})  # The effect's outcome is absent: it was never sent.
     assert res.status == "done"
-    assert verify_invoke(ep.manifest(), req, res) == []
+    assert verify_invoke(ep.manifest(), invocation.request, res) == []
 
 
 @given(st.integers(0, 10**9))

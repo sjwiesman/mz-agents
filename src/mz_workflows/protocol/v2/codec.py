@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, NamedTuple
 
@@ -29,8 +29,7 @@ from mz_workflows.protocol.v2 import runtime_pb2 as pb
 
 _DECODER = json.JSONDecoder(parse_float=Decimal)
 
-STATUS = {pb.RoundResult.NEEDS: "needs", pb.RoundResult.PENDING: "pending", pb.RoundResult.DONE: "done"}
-STATUS[pb.RoundResult.FAILED] = "failed"
+STATUS = {pb.RoundResult.PENDING: "pending", pb.RoundResult.DONE: "done", pb.RoundResult.FAILED: "failed"}
 _STATUS_OF = {v: k for k, v in STATUS.items()}
 _LEVEL = {pb.LogEntry.INFO: "info", pb.LogEntry.DEBUG: "debug", pb.LogEntry.WARNING: "warning"}
 _LEVEL[pb.LogEntry.ERROR] = "error"
@@ -67,6 +66,14 @@ class LazyValues(Mapping[str, Any]):
         self._raw = raw
         self._parsed: dict[str, Any] = {}
 
+    def add(self, raw: Mapping[str, bytes]) -> None:
+        """Adds the JSON text of more keys."""
+        self._raw.update(raw)
+
+    def fresh(self) -> LazyValues:
+        """The same values with nothing parsed yet, so no reader sees an object another reader changed."""
+        return LazyValues(self._raw)
+
     def __getitem__(self, key: str) -> Any:
         try:
             return self._parsed[key]
@@ -98,10 +105,9 @@ class HeldPeek(NamedTuple):
 @dataclass(frozen=True)
 class SentInvoke:
     """One Invoke as the runtime sent it: what verification and recording read of the request. `values`
-    maps each present key sent to its JSON text."""
+    maps each present key sent to its JSON text. `with_values` adds what the invocation fetched."""
 
     invocation_id: str
-    round: int
     code_version: str
     workflow: str
     case_id: str
@@ -120,10 +126,13 @@ class SentInvoke:
         """The snapshot sent, as `verify_invoke` reads a request's."""
         return self
 
+    def with_values(self, values: Mapping[str, str], absent: Iterable[str]) -> SentInvoke:
+        """This Invoke with the keys of one or more `Values` messages sent after it."""
+        return replace(self, values={**self.values, **values}, absent=self.absent | frozenset(absent))
+
     def message(self, deadline_ms: int = 0) -> pb.Invoke:
         m = pb.Invoke(
             invocation_id=self.invocation_id,
-            round=self.round,
             code_version=self.code_version,
             workflow=self.workflow,
             case_id=self.case_id,
@@ -148,7 +157,6 @@ def sent_invoke(request: InvokeRequest) -> SentInvoke:
     """The Invoke that carries `request`, for callers that hold a request as a model."""
     return SentInvoke(
         invocation_id=request.invocation_id,
-        round=request.round,
         code_version=request.code_version,
         workflow=request.workflow,
         case_id=request.case_id,
@@ -166,7 +174,6 @@ def invoke_request(m: pb.Invoke) -> InvokeRequest:
     taken as the runtime built it: nothing is validated."""
     return InvokeRequest.model_construct(
         invocation_id=m.invocation_id,
-        round=m.round,
         code_version=m.code_version,
         workflow=m.workflow,
         case_id=m.case_id,
@@ -188,8 +195,6 @@ def invoke_request(m: pb.Invoke) -> InvokeRequest:
 
 def round_result(res: InvokeResponse) -> pb.RoundResult:
     m = pb.RoundResult(status=_STATUS_OF[res.status], finished=res.finished)
-    if res.missing:
-        m.missing.extend(res.missing)
     for r in res.reads:
         read = m.reads.add(key=r.key, peek=not r.premise)
         if r.fire_at is not None:
@@ -287,10 +292,11 @@ def _error_info(e: pb.ErrorInfo) -> dict[str, Any]:
 def invoke_response(m: pb.RoundResult) -> InvokeResponse:
     """The response of a RoundResult that carries no item error, validated. Raises ValueError (BadValue, or
     pydantic's ValidationError) when it breaks a structural rule."""
+    if m.status not in STATUS:
+        raise ValueError("a result with no status")
     return InvokeResponse.model_validate(
         {
             "status": STATUS[m.status],
-            "missing": list(m.missing),
             "reads": [
                 {
                     "key": r.key,
@@ -467,6 +473,32 @@ def act_response(m: pb.ActResult) -> Ok | ActFailure:
     if m.WhichOneof("outcome") == "result":
         return Ok(status="ok", result=loads(m.result))
     return ActFailure.model_validate(_body_failure(m.failure))
+
+
+def values_messages(read_at: int, present: Mapping[str, str], absent: Iterable[str], limit: int) -> list[pb.Values]:
+    """The `Values` messages that answer one Fetch, each with at most `limit` bytes of keys and values and
+    all but the last marked `more`. Raises ValueError naming a key whose value alone is over `limit`."""
+    out = [pb.Values(read_at=read_at)]
+    size = 0
+    for k in absent:
+        if size + len(k) + 8 > limit and size:
+            out.append(pb.Values(read_at=read_at))
+            size = 0
+        out[-1].absent.append(k)
+        size += len(k) + 8
+    for k, v in present.items():
+        data = v.encode("utf-8")
+        cost = len(k) + len(data) + 8
+        if cost > limit:
+            raise ValueError(k)
+        if size + cost > limit:
+            out.append(pb.Values(read_at=read_at))
+            size = 0
+        out[-1].present.add(key=k, value=data)
+        size += cost
+    for m in out[:-1]:
+        m.more = True
+    return out
 
 
 def keys_fit(values: Mapping[str, str], required: Iterable[str], limit: int) -> set[str] | None:

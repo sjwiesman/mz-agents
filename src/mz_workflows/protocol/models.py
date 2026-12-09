@@ -303,7 +303,7 @@ Scope = Annotated[str, Field(min_length=1, description="A step or iteration of t
 
 class Snapshot(_Model):
     """What a case can see at `read_at`. `values` holds present keys, `absent` names keys known to be absent.
-    A key in neither is unknown, and a body that touches it answers `needs`."""
+    A key in neither is unknown: the worker fetches it before the body that touches it runs again."""
 
     values: dict[str, JsonValue] = {}
     absent: list[str] = []
@@ -345,7 +345,6 @@ class Held(_Model):
 
 class InvokeRequest(_Model):
     invocation_id: Annotated[str, Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
-    round: Annotated[int, Field(ge=1)]
     code_version: Name
     workflow: Name
     case_id: Name
@@ -496,19 +495,17 @@ class LogEntry(_Model):
     fields: JsonObject = {}
 
 
-Status = Literal["needs", "pending", "done", "failed"]
+Status = Literal["pending", "done", "failed"]
 
 
 class InvokeResponse(_Model):
-    """The result of one round of one invocation.
+    """The result of one invocation, recorded as a run.
 
-    `needs` carries only `missing`, the keys to fetch at the same `read_at` before the next round. `pending`,
-    `done` and `failed` are recorded as a run. `output` and `finished` go with `done` only, `error` with
-    `failed` only, and a failed run records only its reads and logs. Every emitted call or approval must
-    be awaited through a `result:<fingerprint>` read or race ref. `suspended_on` goes with `pending` only
-    and names at least one key: the keys read whose values made the body wait, each of them read. Most
-    are absent keys whose appearance resumes it. A `row:` key there may be present, when the body waits
-    for a row to change (`rows.until`).
+    `output` and `finished` go with `done` only, `error` with `failed` only, and a failed run records only
+    its reads and logs. Every emitted call or approval must be awaited through a `result:<fingerprint>` read
+    or race ref. `suspended_on` goes with `pending` only and names at least one key: the keys read whose
+    values made the body wait, each of them read. Most are absent keys whose appearance resumes it. A `row:`
+    key there may be present, when the body waits for a row to change (`rows.until`).
 
     `sleeps_until` goes with `pending` only, and is set exactly when the run is a timed wait: every key of
     `suspended_on` is an `after:` key whose read's `fire_at` is above the request's `read_at`. It is the
@@ -516,7 +513,6 @@ class InvokeResponse(_Model):
     `verify_invoke` recomputes it."""
 
     status: Status
-    missing: list[str] = []
     reads: list[Read] = []
     calls: list[Call] = []
     approvals: list[Approval] = []
@@ -542,20 +538,6 @@ class InvokeResponse(_Model):
             "logs": self.logs,
             "scopes_done": self.scopes_done,
         }
-        if s == "needs":
-            if not self.missing:
-                raise ValueError("needs: missing must name at least one key")
-            _unique(self.missing, "missing key")
-            for k in self.missing:
-                _check_key(k)
-            set_fields = [n for n, v in emissions.items() if v]
-            if self.suspended_on:
-                set_fields.append("suspended_on")
-            if set_fields or self.output is not None or self.finished or self.error is not None:
-                raise ValueError(f"needs: only missing may be set, found {set_fields or 'output/finished/error'}")
-            return self
-        if self.missing:
-            raise ValueError(f"{s}: missing is only allowed with needs")
         if self.finished and s != "done":
             raise ValueError(f"{s}: finished is only allowed with done")
         if (self.error is not None) != (s == "failed"):

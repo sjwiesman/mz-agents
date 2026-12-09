@@ -1,13 +1,13 @@
 """`ctx` is the toolbox a workflow uses for everything it does.
 
-A body runs from the top every round, and every ctx read or await looks one key
+A body runs from the top on every attempt, and every ctx read or await looks one key
 up in the snapshot the runtime sent with the invocation:
 
 - present: the value is returned at once.
 - absent: the body waits. The run is recorded as `pending`, and the body re-runs
   when the key appears.
-- unknown: the round ends with status `needs`, the runtime fetches the key, and
-  the body runs again from the top.
+- unknown: the attempt ends, the worker fetches the key from the runtime at the
+  same `read_at`, and the body runs again from the top.
 
 So a body must be a function of what it reads through ctx: no I/O, wall clock or
 randomness of its own (use `ctx.now`). Everything it reads or declares (calls,

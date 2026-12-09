@@ -41,7 +41,6 @@ from datetime import timedelta
 from typing import Any
 
 from google.protobuf.message import Message
-from pydantic import ValidationError
 
 from mz_workflows.ddir.codec import NULL
 from mz_workflows.ddir.engine import Engine
@@ -51,7 +50,7 @@ from mz_workflows.protocol import ActRequest, InvokeResponse, Manifest, Ok, Repl
 from mz_workflows.protocol.held import holds, moved
 from mz_workflows.protocol.keys import events_since_source
 from mz_workflows.protocol.models import BUDGET_EXCEEDED, Idempotent, ObserveCall
-from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke, act_message, act_response, invoke_response
+from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke, act_message, act_response
 from mz_workflows.runtime.caller import Caller
 from mz_workflows.runtime.dispatch import (
     MAX_MESSAGE_BYTES,
@@ -61,11 +60,13 @@ from mz_workflows.runtime.dispatch import (
     Lease,
     Lost,
     NotSent,
+    ProtocolViolation,
     Refused,
     Throttled,
+    serve_invocation,
 )
 from mz_workflows.runtime.effects import LOST_BACKOFF, LOST_BACKOFF_CAP
-from mz_workflows.runtime.invoker import ProtocolViolation, _call_request, input_keys
+from mz_workflows.runtime.invoker import _call_request, input_keys
 from mz_workflows.runtime.listener import listen, port_of
 from mz_workflows.runtime.registry import Registry
 from mz_workflows.runtime.watch import Park, Waiting, WorkQueue
@@ -78,8 +79,8 @@ FRESH_MS = 10  # How far `now` may trail the wall clock when an invocation fixes
 
 class Invoker:
     """Runs due cases on workers of their code version and records the runs. One case runs one invocation
-    at a time. An invocation reads every round at one pinned snapshot, so rounds never restart at a fresh
-    time; it may learn at most `max_keys` keys."""
+    at a time. An invocation reads every key, the ones its worker fetches included, at one pinned snapshot,
+    so it never restarts at a fresh time; its fetches may learn at most `max_keys` keys."""
 
     def __init__(
         self, engine: Engine, store: Store, registry: Registry, dispatcher: Dispatcher, *, max_keys: int = 10_000
@@ -110,16 +111,15 @@ class Invoker:
                 if lease is None:
                     raise Waiting(version, Kind.INVOKE)
                 with span("invoke", workflow=workflow, case_id=case_id, reason=reason) as s:
-                    rounds = [0]
                     try:
-                        await self.run(lease, workflow, case_id, reason, rounds)
+                        await self.run(lease, workflow, case_id, reason)
                         return
                     except NotSent:
                         continue  # Nothing reached the worker: take another lease, or wait for one.
                     finally:
                         lease.release()
                         s.set_attribute("mz_workflows.runs", 1)
-                        s.set_attribute("mz_workflows.rounds", rounds[0])
+                        s.set_attribute("mz_workflows.invokes", 1)
 
     async def _read(self, snapshot: dict[str, str | None], frontier: int, keys: list[str]) -> None:
         """Adds the keys `snapshot` does not know yet, as their text or None when absent, as of `frontier`.
@@ -143,13 +143,10 @@ class Invoker:
             rest = [] if events == NULL else wire.loads(names.wire(events))[start:]
             snapshot[k] = wire.dumps(rest) if rest else None
 
-    async def run(
-        self, lease: Lease, workflow: str, case_id: str, reason: str, rounds: list[int] | None = None
-    ) -> InvokeResponse:
+    async def run(self, lease: Lease, workflow: str, case_id: str, reason: str) -> InvokeResponse:
         """Runs the case to a recorded run on the worker `lease` names, keeping the lease, and returns the
-        run's response. Raises ProtocolViolation when the response fails verification, and lets the
-        dispatcher's errors propagate (NotSent, Lost, Refused); nothing is recorded then. Each round sent
-        adds one to `rounds[0]`, when given."""
+        run's response. Raises ProtocolViolation when the response fails verification, and lets the errors
+        of `serve_invocation` propagate (NotSent, Lost, Refused); nothing is recorded then."""
         wf = self.registry.workflow(workflow)
         manifest = self.registry.manifest(lease.pool)
         prev = self.store.newest(workflow, case_id)
@@ -183,42 +180,24 @@ class Invoker:
                     for r in prev.reads
                     if not r.get("premise", True) and holds(r["scope"], moves)
                 }
-            invocation_id = str(uuid.uuid4())
-            rnd = 0
-            while True:
-                rnd += 1
-                req = SentInvoke(
-                    invocation_id=invocation_id,
-                    round=rnd,
-                    code_version=manifest.code_version,
-                    workflow=workflow,
-                    case_id=case_id,
-                    reason=reason,
-                    read_at=read_at,
-                    values={k: v for k, v in snapshot.items() if v is not None},
-                    absent=frozenset(k for k, v in snapshot.items() if v is None),
-                    timers=timers,
-                    held=tuple(HeldPeek(k, sc, v) for (k, sc), (v, _) in held.items()),
-                )
-                if rounds is not None:
-                    rounds[0] += 1
-                with span("round", round=rnd, keys=len(snapshot)) as rs:
-                    answer = await self.dispatcher.send(
-                        lease, req.message(int(self.dispatcher.deadline * 1000)), keep=True
-                    )
-                    try:
-                        res = invoke_response(answer)
-                    except (ValidationError, ValueError) as e:
-                        raise ProtocolViolation(f"{workflow}/{case_id}: {e}") from e
-                    rs.set_attribute("mz_workflows.status", res.status)
-                if res.status != "needs":
-                    break
-                fresh = [k for k in res.missing if k not in snapshot]
-                if not fresh:
-                    raise RuntimeError(f"{workflow}/{case_id}: a round learned no new key")
-                if len(snapshot) + len(fresh) > self.max_keys:
-                    raise RuntimeError(f"{workflow}/{case_id}: read more than {self.max_keys} keys")
-                await self._read(snapshot, frontier, fresh)
+            sending = SentInvoke(
+                invocation_id=str(uuid.uuid4()),
+                code_version=manifest.code_version,
+                workflow=workflow,
+                case_id=case_id,
+                reason=reason,
+                read_at=read_at,
+                values={k: v for k, v in snapshot.items() if v is not None},
+                absent=frozenset(k for k, v in snapshot.items() if v is None),
+                timers=timers,
+                held=tuple(HeldPeek(k, sc, v) for (k, sc), (v, _) in held.items()),
+            )
+
+            async def fetch(fetched: list[str]) -> dict[str, str]:
+                await self._read(snapshot, frontier, fetched)
+                return {k: v for k in fetched if (v := snapshot.get(k)) is not None}
+
+            req, res = await serve_invocation(lease, sending, fetch, max_keys=self.max_keys)
         finally:
             self.engine.unpin(frontier)
         problems = verify_invoke(manifest, req, res)
@@ -784,7 +763,9 @@ class DdirRuntime:
             max_message_bytes=MAX_MESSAGE_BYTES,
             deadline=config.item_deadline.total_seconds(),
             timeout=config.item_timeout.total_seconds(),
+            max_fetches=0,
             max_keys=config.max_keys,
+            max_hold=0,
         )
         self.listening = asyncio.Event()
         self.port: int | None = None

@@ -1,13 +1,13 @@
-"""Running a due case: the round loop against a worker, then recording the run.
+"""Running a due case: one invocation on a worker, then recording the run.
 
 An invocation takes a lease on a worker of the case's code version before it holds anything else: with
 no worker free it leaves the queue (`Waiting`), holding no connection and no read transaction. The version
 is guessed first and checked against the case's assignment inside the read transaction.
 
-One invocation holds one read transaction for all its rounds, so every value it sends was read at one
-`read_at`. Materialize does not let reads and writes share a transaction, so the run is recorded afterwards
-in a separate write transaction. If an input changed in between, the recorded run is already rolled back and
-the case is simply due again.
+One invocation holds one read transaction open until its answer, and answers the worker's fetches inside
+it, so every value it sends was read at one `read_at`. Materialize does not let reads and writes share a
+transaction, so the run is recorded afterwards in a separate write transaction. If an input changed in
+between, the recorded run is already rolled back and the case is simply due again.
 
 A run that waits only on observations it made for the first time is answered inline: the invoker
 records the run and its requests, answers the calls through the `Caller`, which records their results as it
@@ -26,16 +26,26 @@ from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
 import psycopg
-from pydantic import ValidationError
 
 from mz_workflows.protocol import InvokeResponse, Manifest, verify_invoke, wire
 from mz_workflows.protocol.held import holds, moved
 from mz_workflows.protocol.keys import events_since_source, input_key, result_key, row_key, version_key
 from mz_workflows.protocol.models import Call, WorkflowDecl
-from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke, invoke_response, keys_fit
+from mz_workflows.protocol.v2.codec import HeldPeek, SentInvoke, keys_fit
 from mz_workflows.runtime.caller import Caller
 from mz_workflows.runtime.db import Database, Pool, logical_now
-from mz_workflows.runtime.dispatch import POISON_LOSSES, Dispatcher, Kind, Lease, NotSent, Refused
+from mz_workflows.runtime.dispatch import (
+    ENVELOPE_BYTES,
+    POISON_LOSSES,
+    Dispatcher,
+    Kind,
+    Lease,
+    NotSent,
+    ProtocolViolation,
+    Refused,
+    Restart,
+    serve_invocation,
+)
 from mz_workflows.runtime.registry import Registry
 from mz_workflows.runtime.watch import Park, Waiting
 from mz_workflows.tracing import span
@@ -46,11 +56,8 @@ TIMER = "timer:"  # The seal scope prefix of a deadline, followed by its timed r
 CONTINUED_MEMORY = 4096  # Cases run inline again remembered, so a stale `due` row for one is checked first.
 VERSION_MEMORY = 4096  # Cases whose code version is remembered as the next guess.
 REASSIGN_LIMIT = 3  # Guesses of a case's code version one handling makes before it gives up for now.
-ENVELOPE_BYTES = 64 * 1024  # Room kept in a message for everything but the snapshot's present values.
 
-
-class ProtocolViolation(Exception):
-    """The worker's response failed verification. Nothing is recorded."""
+__all__ = ["Invoker", "ProtocolViolation", "current_text", "input_keys", "lookup"]
 
 
 class _Reassigned(Exception):
@@ -136,10 +143,10 @@ def input_keys(wf: WorkflowDecl, case_id: str) -> list[str]:
 class Invoker:
     """Runs due cases on workers of their code version and records the runs.
 
-    `max_rounds` bounds the `needs` rounds of one read transaction, and `max_hold` (seconds) bounds how long
-    one is held open. Hitting either restarts at a fresh `read_at`, keeping every key learned so far, for as
-    long as each transaction learns a key the invocation did not know. `max_keys` bounds the distinct keys
-    one invocation may learn. `owner` names this runtime on the timer seals it writes.
+    `max_fetches` bounds the fetches one read transaction answers, and `max_hold` (seconds) how long one is
+    held open. A fetch past either restarts the invocation at a fresh `read_at`, with every key learned so
+    far in its snapshot. `max_keys` bounds the distinct keys one handling may learn by fetches. `owner`
+    names this runtime on the timer seals it writes.
 
     With a `caller`, one invocation answers up to `eager_calls` new calls inline, spending at most
     `eager_seconds` on them, and runs the case again after each answer. 0 calls answers none inline.
@@ -153,7 +160,7 @@ class Invoker:
         registry: Registry,
         dispatcher: Dispatcher,
         *,
-        max_rounds: int = 8,
+        max_fetches: int = 8,
         max_hold: float = 5.0,
         max_keys: int = 10_000,
         owner: str = "",
@@ -166,7 +173,7 @@ class Invoker:
         self.pool = pool
         self.registry = registry
         self.dispatcher = dispatcher
-        self.max_rounds = max_rounds
+        self.max_fetches = max_fetches
         self.max_hold = max_hold
         self.max_keys = max_keys
         self.caller = caller
@@ -276,14 +283,14 @@ class Invoker:
             started = time.monotonic()
             calls_left = self.eager_calls
             runs = 0
-            rounds = [0]
+            sent = [0]
             try:
                 while True:
                     budget = calls_left if time.monotonic() - started < self.eager_seconds else 0
-                    res, calls = await self.run(conn, lease, workflow, case_id, reason, budget, rounds)
+                    res, calls = await self.run(conn, lease, workflow, case_id, reason, budget, sent)
                     runs += 1
                     s.set_attribute("mz_workflows.runs", runs)
-                    s.set_attribute("mz_workflows.rounds", rounds[0])
+                    s.set_attribute("mz_workflows.invokes", sent[0])
                     if not calls:
                         return runs > 1
                     lease.release()
@@ -318,7 +325,7 @@ class Invoker:
         case_id: str,
         reason: str,
         budget: int = 0,
-        rounds: list[int] | None = None,
+        sent: list[int] | None = None,
     ) -> tuple[InvokeResponse, list[tuple]]:
         """Runs one case to a recorded run on the worker `lease` names, keeping the lease. Returns the
         run's response and, when the run waits only on observations it requested for the first time and
@@ -331,21 +338,28 @@ class Invoker:
         passed as `timers`, so a re-run cannot move a deadline an earlier run fixed, even after a run that
         never reached it. The previous run's peeks that hold (`protocol.held`) are passed as `held`, so a
         peek made again in the same scope sees the value that run saw and a model request built from it is
-        the one already answered. A transaction that runs out of rounds or time restarts at a fresh
-        `read_at` with every key learned so far. A snapshot larger than one message carries is sent without
-        the warm keys that do not fit, and the body asks for those it reads.
+        the one already answered. The worker fetches the keys the body reads that the snapshot lacks, and
+        they are read in the same transaction. A transaction that answered `max_fetches` fetches or was held
+        `max_hold` seconds is not continued: the invocation is cancelled and sent again, with a new
+        invocation ID, at a fresh `read_at` with every key learned so far. A snapshot larger than one message
+        carries is sent without the warm keys that do not fit, and the worker fetches those the body reads.
 
-        Raises ProtocolViolation when the response fails verification, RuntimeError when a transaction learns
-        no new key or the invocation learns more than `max_keys`, Refused (the case parks) when the worker
-        refuses the item or the keys the body reads do not fit one message, NotSent when the lease's
-        connection closed before a round was handed to it, Lost when a round sent has no answer, and lets
-        database errors propagate. It raises before the first round when the case is assigned another code
-        version than the lease's. Nothing is recorded in any of those cases. Each round sent adds one to
-        `rounds[0]`, when given."""
+        Raises ProtocolViolation when the response fails verification or a fetch names no new key,
+        RuntimeError when the invocation learns more than `max_keys`, Refused (the case parks) when the
+        worker refuses the item or a value the body reads does not fit one message, NotSent when the lease's
+        connection closed before the invocation was handed to it, Lost when one sent has no answer, and lets
+        database errors propagate. It raises before it sends when the case is assigned another code version
+        than the lease's. Nothing is recorded in any of those cases. Each `Invoke` sent adds one to
+        `sent[0]`, when given."""
         wf = self.registry.workflow(workflow)
-        learned: dict[str, None] = {}  # Every key the endpoint asked for, in order.
+        learned: dict[str, None] = {}  # Every key the worker fetched, in order.
+        restart: Restart | None = None
         while True:
+            if restart is not None:
+                await restart.given_up()  # After the read closed: the lease sends again once it returns.
+                restart = None
             async with conn.transaction():
+                opened = time.monotonic()
                 read_at = await self.db.now(conn)
                 cur = await conn.execute(
                     "SELECT run_id, version, status, suspended_on::text FROM runs WHERE workflow = %s AND case_id = %s "
@@ -412,50 +426,40 @@ class Invoker:
                 self._remember((workflow, case_id), code_version)
                 manifest = self.registry.manifest(code_version)
 
-                invocation_id = str(uuid.uuid4())
-                started = time.monotonic()
-                res: InvokeResponse | None = None
-                progressed = False
                 limit = lease.connection.max_message_bytes - ENVELOPE_BYTES
-                for rnd in range(1, self.max_rounds + 1):
-                    req = SentInvoke(
-                        invocation_id=invocation_id,
-                        round=rnd,
-                        code_version=code_version,
-                        workflow=workflow,
-                        case_id=case_id,
-                        reason=reason,
-                        read_at=read_at,
-                        values=snap.fitting([*input_keys(wf, case_id), *learned], limit),
-                        absent=frozenset(snap.absent),
-                        timers=timers,
-                        held=tuple(HeldPeek(k, sc, v) for (k, sc), (v, _) in held.items()),
+                sending = SentInvoke(
+                    invocation_id=str(uuid.uuid4()),
+                    code_version=code_version,
+                    workflow=workflow,
+                    case_id=case_id,
+                    reason=reason,
+                    read_at=read_at,
+                    values=snap.fitting([*input_keys(wf, case_id), *learned], limit),
+                    absent=frozenset(snap.absent),
+                    timers=timers,
+                    held=tuple(HeldPeek(k, sc, v) for (k, sc), (v, _) in held.items()),
+                )
+
+                async def fetch(keys: list[str], snap: _Snapshot = snap) -> dict[str, str]:
+                    await self._fetch(conn, snap, keys)
+                    return {k: snap.text[k] for k in keys if k in snap.text}
+
+                if sent is not None:
+                    sent[0] += 1
+                try:
+                    req, res = await serve_invocation(
+                        lease,
+                        sending,
+                        fetch,
+                        max_fetches=self.max_fetches,
+                        max_hold=self.max_hold,
+                        max_keys=self.max_keys - len(learned),
+                        opened=opened,
                     )
-                    if rounds is not None:
-                        rounds[0] += 1
-                    with span("round", round=rnd, keys=len(req.values) + len(req.absent)) as rs:
-                        answer = await self.dispatcher.send(
-                            lease, req.message(int(self.dispatcher.deadline * 1000)), keep=True
-                        )
-                        try:
-                            res = invoke_response(answer)
-                        except (ValidationError, ValueError) as e:
-                            raise ProtocolViolation(f"{workflow}/{case_id}: {e}") from e
-                        rs.set_attribute("mz_workflows.status", res.status)
-                    if res.status != "needs":
-                        break
-                    fresh = [k for k in res.missing if k not in learned]
-                    learned.update(dict.fromkeys(fresh))
-                    progressed = progressed or bool(fresh)
-                    if len(learned) > self.max_keys:
-                        raise RuntimeError(f"{workflow}/{case_id}: read more than {self.max_keys} keys")
-                    if time.monotonic() - started > self.max_hold:
-                        break
-                    await self._fetch(conn, snap, res.missing)
-                if res is None or res.status == "needs":
-                    if not progressed:
-                        raise RuntimeError(f"{workflow}/{case_id}: a read transaction learned no new key")
-                    log.info("%s/%s: restarting at a fresh read_at after %d rounds", workflow, case_id, rnd)
+                except Restart as e:
+                    restart = e
+                    learned.update(dict.fromkeys(e.learned))
+                    log.info("%s/%s: restarting at a fresh read_at after %d fetches", workflow, case_id, e.fetches)
                     continue
 
                 existing: dict[str, Any] = {}

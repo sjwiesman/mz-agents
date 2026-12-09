@@ -51,17 +51,11 @@ def verify_invoke(manifest: Manifest, request: InvokeRequest | SentInvoke, respo
         problems.append(f"code_version {request.code_version!r} != manifest {manifest.code_version!r}")
 
     snap = request.snapshot
-    if response.status == "needs":
-        known = [k for k in response.missing if snap.knows(k)]
-        if known:
-            problems.append(f"needs names keys already in the snapshot: {known}")
-        return problems
-
     wait = sleeps_until(response.status, response.suspended_on, response.reads, request.read_at)
     if response.sleeps_until != wait:
         problems.append(f"sleeps_until {response.sleeps_until} != recomputed {wait}")
 
-    # Every read must have been answered by the snapshot. Otherwise the answer should have been `needs`.
+    # Every read must have been answered by the snapshot: the values sent with the request or fetched for it.
     held = {(h.key, h.scope) for h in request.held}
     for r in response.reads:
         if not snap.knows(r.key) and (r.premise or (r.key, r.scope) not in held):
