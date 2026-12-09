@@ -71,12 +71,17 @@ def statement_page(customer_id: str, cursor: str | None) -> InvoicePage:
     )
 
 
+# Four fixed reads, plus a result read and a scope row for each page a run replays since the newest
+# checkpoint. Without checkpoints a run late in the statement writes hundreds.
+ROWS_PER_RUN = 25
+
 PHASE_8_SECONDS = 106.0  # s6_200_pages_seconds measured at phase 8.
 
 
 @pytest.fixture(scope="module")
 def statement() -> dict:
-    """S6 over 200 pages: its runs, intent rows and seconds from its first run to its last."""
+    """S6 over 200 pages: its runs, intent rows (in all and per run, in run order) and seconds from its
+    first run to its last."""
     with Simulation(s6.wf, actions=[s1.send_mail], observables=[s6.list_page]) as sim:
         sim.observable(s6.list_page).returns(statement_page)
         sim.start(s6.wf, "linear:2026-10", s6.StatementRequest(customer_id="linear", month="2026-10"))
@@ -89,26 +94,35 @@ def statement() -> dict:
             "WHERE workflow = %s AND case_id = %s",
             [s6.wf.name, "linear:2026-10"],
         )
-        ((rows,),) = sim._query(
-            "SELECT count(*) FROM intents i JOIN runs r USING (run_id) WHERE r.workflow = %s AND r.case_id = %s",
-            [s6.wf.name, "linear:2026-10"],
-        )
+        per_run = [
+            n
+            for (n,) in sim._query(
+                "SELECT count(*) FROM intents i JOIN runs r USING (run_id) WHERE r.workflow = %s AND r.case_id = %s "
+                "GROUP BY r.run_id, r.at ORDER BY r.at",
+                [s6.wf.name, "linear:2026-10"],
+            )
+        ]
         return {
             "runs": runs,
-            "rows": rows,
+            "rows": sum(per_run),
+            "per_run": per_run,
             "seconds": (last - first) / 1000,
             "fetched": len(sim.observable(s6.list_page).calls()),
         }
 
 
 def test_s6_linear(statement: dict) -> None:
-    """A statement of 200 pages costs about one run and a constant number of
-    intent rows per page: a run reads the newest checkpoint, not every page
-    before it. Each page is fetched once. The statement's time is not checked
-    here: in the full suite it took twice as long as alone."""
-    assert statement["runs"] <= PAGES + 5, statement
-    assert statement["rows"] <= 10 * PAGES, statement
-    assert statement["fetched"] == PAGES, statement
+    """A statement of 200 pages costs about one run per page, and each run writes
+    at most `ROWS_PER_RUN` intent rows whatever page it is on: a run reads the
+    newest checkpoint and replays the pages after it, not every page before it.
+    How many pages it replays depends on how far sealing lags the runs, so the
+    bound leaves room for a lag of several pages. Each page is fetched once. The
+    statement's time is not checked here: in the full suite it took twice as
+    long as alone."""
+    summary = {k: v for k, v in statement.items() if k != "per_run"}
+    assert statement["runs"] <= PAGES + 5, summary
+    assert max(statement["per_run"]) <= ROWS_PER_RUN, (summary, statement["per_run"])
+    assert statement["fetched"] == PAGES, summary
 
 
 @pytest.mark.xfail(

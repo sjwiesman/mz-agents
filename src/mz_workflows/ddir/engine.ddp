@@ -630,11 +630,14 @@ let rate_open = rate_spend - (rate_spend | delay((_, (eff, until)) -> (until)));
 -- A grant in `granted` holds its key and counts as spend until its `attempting` row takes over.
 let granting = granted | map(((eff), (a, key, old, upd)) -> ((eff), (a, key)))
              | join(spend_of, ((eff), (a, key), (b, part, v)) -> ((a, b, part), (eff, v)));
-let rate_live = (rate_open | map((k, (eff, until)) -> (k, (eff)))) + (granting | map((k, (eff, v)) -> (k, (eff))));
+-- `granted` drops a grant one epoch after its `attempting` row lands, so in that epoch the effect is in both
+-- `granting` and the open spend: `distinct` counts it once.
+let rate_live = ((rate_open | map((k, (eff, until)) -> (k, (eff)))) + (granting | map((k, (eff, v)) -> (k, (eff)))))
+              | distinct;
 let value_spend = spent | filter((_, (_, _, _, _, _, _, _, vl, _, _)) -> (vl, 0) ge)
                 | map(((eff), (a, b, part, v, at, rc, rw, vl, vw, cu)) -> ((a, b, part), (eff, v, (at, vw) add)));
 let value_open = value_spend - (value_spend | delay((_, (eff, v, until)) -> (until)));
-let value_live = (value_open | map((k, (eff, v, until)) -> (k, (eff, v)))) + granting;
+let value_live = ((value_open | map((k, (eff, v, until)) -> (k, (eff, v)))) + granting) | distinct;
 -- What each candidate would spend: (action, budget, partition) -> (effect, value, rate count, value limit,
 -- refuse flag, budget).
 let cand_spend = candidates | map(((eff, action, key), _) -> ((eff), (action)))
