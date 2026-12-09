@@ -119,6 +119,7 @@ class Capacity(Protocol):
     """What a WorkQueue asks of the dispatcher its handlers lease from."""
 
     listeners: list[Callable[[str, Any, int], None]]
+    demands: list[Callable[[str, Any], float | None]]
 
     def connected(self, pool: str) -> bool: ...
 
@@ -131,9 +132,9 @@ class WorkQueue:
     A handler that raises is retried after an exponential backoff starting at `backoff` seconds, capped at a
     minute. A handler that raises Park is not retried by this queue. A handler that raises Waiting, having
     got no lease from `capacity`, is run again when `capacity` reports room for it, oldest first: its row
-    holds no slot meanwhile. A row is dispatched again only while
-    it is still in the view once the watcher has passed the logical time read after its handler finished,
-    so a handler must leave its row's view or be safe to repeat.
+    holds no slot meanwhile, and `capacity` hears when the oldest of them began to wait. A row is
+    dispatched again only while it is still in the view once the watcher has passed the logical time read
+    after its handler finished, so a handler must leave its row's view or be safe to repeat.
 
     The logical time after a handler is read on a connection of `db`'s, or from `now` when given."""
 
@@ -175,10 +176,10 @@ class WorkQueue:
         self.capacity = capacity
         self._awaiting: dict[tuple[str, Hashable], set[Hashable]] = {}  # Keys set aside, by (pool, kind).
         self._await_of: dict[Hashable, tuple[str, Hashable]] = {}
-        self._arrived: dict[Hashable, int] = {}  # When each key first waited, to wake the oldest first.
-        self._arrivals = 0
+        self._arrived: dict[Hashable, float] = {}  # When each key first waited, to wake the oldest first.
         if capacity is not None:
             capacity.listeners.append(self.wake)
+            capacity.demands.append(self.oldest)
         watcher.listeners.append(self._row_changed)
         for row in watcher.snapshot():
             self._row_changed(row, True)
@@ -204,12 +205,17 @@ class WorkQueue:
         """The keys set aside for want of a lease, each with the pool it waits on."""
         return {k: pool for k, (pool, _) in self._await_of.items() if k in self._rows}
 
+    def oldest(self, pool: str, kind: Hashable) -> float | None:
+        """When the oldest key still set aside for `kind` in `pool` first waited, as `time.monotonic()`."""
+        waiting = self._awaiting.get((pool, kind))
+        return min((self._arrived.get(k, 0.0) for k in waiting or () if k in self._rows), default=None)
+
     def wake(self, pool: str, kind: Hashable, room: int) -> None:
         """Offers again the `room` oldest keys that wait for `kind` in `pool`."""
         waiting = self._awaiting.get((pool, kind))
         if not waiting:
             return
-        for k in sorted(waiting, key=lambda k: self._arrived.get(k, 0))[:room]:
+        for k in sorted(waiting, key=lambda k: self._arrived.get(k, 0.0))[:room]:
             self._unwait(k)
             self._wake(k)
 
@@ -221,8 +227,7 @@ class WorkQueue:
     def _wait(self, k: Hashable, w: Waiting) -> None:
         self._unwait(k)
         if k not in self._arrived:
-            self._arrivals += 1
-            self._arrived[k] = self._arrivals
+            self._arrived[k] = time.monotonic()
         self._await_of[k] = (w.pool, w.kind)
         self._awaiting.setdefault((w.pool, w.kind), set()).add(k)
         # Room that freed between the handler's try and now would otherwise never wake it.

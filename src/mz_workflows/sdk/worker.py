@@ -28,6 +28,7 @@ import os
 import signal
 import socket
 import ssl as ssl_module
+import sys
 import threading
 import time
 from collections import deque
@@ -49,6 +50,7 @@ log = logging.getLogger(__name__)
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 SIZE_SLACK = 1024 * 1024  # The transport's own limit sits this far above the declared one, so it never fires.
 TOKEN_ENV = "MZ_WORKFLOWS_TOKEN"
+SWITCH_INTERVAL = 0.00025  # Seconds. How long the body thread may hold the GIL while the I/O loop waits for it.
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,7 @@ class _Connection:
         self.pumping = False
         self.draining = False
         self.done = asyncio.Event()
+        self.io_cpu = time.thread_time()  # The I/O loop thread's CPU time when it last answered an invocation.
 
     # Answers.
 
@@ -204,8 +207,7 @@ class _Connection:
                 if isinstance(outcome, Miss):
                     self.loop.call_soon_threadsafe(self._fetch, item, outcome.keys)
                 else:
-                    data = self.answer(item.id, "round", item.result(outcome))
-                    self.loop.call_soon_threadsafe(self._answered, item, data)
+                    self.loop.call_soon_threadsafe(self._answered, item, outcome)
             except RuntimeError:  # The loop closed under us.
                 return
 
@@ -220,9 +222,15 @@ class _Connection:
         except Exception as e:  # noqa: BLE001 - one item's refusal is its own answer
             return pb.RoundResult(error=item_error(e))
 
-    def _answered(self, item: _Invoked, data: bytes) -> None:
+    def _answered(self, item: _Invoked, outcome: pb.RoundResult) -> None:
+        """Answers an invocation. Runs on the I/O loop: the CPU the loop spent since the last invocation it
+        answered (reading, decoding and writing messages) counts in this one's `cpu_us`, so that summed over
+        answers, `cpu_us` is the CPU the connection's invocations cost the worker."""
+        now = time.thread_time()
+        item.cpu += now - self.io_cpu
+        self.io_cpu = now
         self.ready.discard(item.id)
-        self.send(item.id, data)
+        self.send(item.id, self.answer(item.id, "round", item.result(outcome)))
 
     def _fetch(self, item: _Invoked, keys: list[str]) -> None:
         """Asks the runtime for the keys an attempt missed. The invocation waits, off the body thread, for
@@ -345,6 +353,7 @@ class Worker:
         self._body_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mz-workflows-invoke")
         self._conn: _Connection | None = None
         self._draining = False
+        self._drained: asyncio.Event | None = None  # Set by `drain`, to cut short a wait between connections.
         self._acts: set[asyncio.Task] = set()
 
     def hello(self) -> pb.WorkerMessage:
@@ -368,6 +377,8 @@ class Worker:
         """Asks the runtime for no new work. The connection closes once what is in flight is answered,
         and `run` returns instead of connecting again. Call it on the worker's event loop."""
         self._draining = True
+        if self._drained is not None:
+            self._drained.set()
         conn = self._conn
         if conn is None or conn.draining:
             return
@@ -496,6 +507,7 @@ class Worker:
         from websockets.exceptions import InvalidHandshake
 
         headers = {"Authorization": f"Bearer {token}"} if token else None
+        drained = self._drained = asyncio.Event()
         delay = backoff
         while not self._draining:
             try:
@@ -515,7 +527,10 @@ class Worker:
                 log.warning("could not connect to %s: %s", url, e)
             if self._draining:
                 return
-            await asyncio.sleep(delay)
+            try:
+                await asyncio.wait_for(drained.wait(), delay)
+            except TimeoutError:
+                pass
             delay = min(delay * 2, backoff_cap)
 
 
@@ -549,6 +564,12 @@ def check_runtime_url(url: str, *, insecure: bool = False) -> ssl_module.SSLCont
     return context
 
 
+def connect_url(runtime: str) -> str:
+    """The URL of the runtime's `/connect` path, given the runtime's URL with or without it."""
+    url = runtime.rstrip("/")
+    return url if urlsplit(url).path.endswith("/connect") else url + "/connect"
+
+
 def serve(
     endpoint: Endpoint,
     *,
@@ -556,20 +577,27 @@ def serve(
     token: str | None = None,
     insecure: bool = False,
     capacity: Capacity = Capacity(),  # noqa: B008 - frozen
+    name: str | None = None,
+    switch_interval: float | None = SWITCH_INTERVAL,
 ) -> None:
     """Serves `endpoint` to the runtime listening at `runtime` (`ws://host:port` or `wss://host:port`)
     until interrupted, connecting again with backoff whenever the connection is lost or refused. SIGTERM
     drains: in-flight work is answered first. `token` (default `$MZ_WORKFLOWS_TOKEN`) is the runtime's
     bearer token. `ws://` is accepted for loopback hosts only, and a `wss://` certificate is verified,
-    unless `insecure`. A hung body ends the process, for a supervisor to restart it."""
-    url = runtime.rstrip("/")
-    if not urlsplit(url).path.endswith("/connect"):
-        url += "/connect"
+    unless `insecure`. A hung body ends the process, for a supervisor to restart it. `name` is the worker's
+    name in `Hello` (default `host:pid`).
+
+    `serve` owns the process: it sets the interpreter's switch interval to `switch_interval` seconds, so the
+    I/O loop gets the GIL back from a busy body thread quickly. The setting applies to every thread in the
+    process. None leaves the interpreter's own."""
+    url = connect_url(runtime)
     context = check_runtime_url(url, insecure=insecure)
     token = token or os.environ.get(TOKEN_ENV)
+    if switch_interval is not None:
+        sys.setswitchinterval(switch_interval)
 
     async def main() -> None:
-        worker = Worker(endpoint, capacity=capacity, on_hung=lambda: os._exit(70))
+        worker = Worker(endpoint, capacity=capacity, name=name, on_hung=lambda: os._exit(70))
         loop = asyncio.get_running_loop()
         try:
             loop.add_signal_handler(signal.SIGTERM, worker.drain)

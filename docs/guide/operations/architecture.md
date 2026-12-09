@@ -33,7 +33,7 @@ This page describes the processes of a deployment, the tables and views the engi
 
 **The runtime** is a Python process, started with `mz-workflows run`. It is the only process besides clients that connects to Materialize. It subscribes to five views, reads a few others at a point in time, and inserts rows. It decides nothing that a view does not decide first. It also listens for workers, and hands them the bodies and actions to run. Run exactly one runtime per engine schema (see [one runtime at a time](setup.md#one-runtime-at-a-time)).
 
-**Workers** host your code, started with `mz-workflows serve`. A worker serves an `Endpoint`, the object that lists one code version of a set of workflows with their observables and actions. It dials the runtime, holds no state between items, and never connects to Materialize. One runtime serves many workers: several of one code version for throughput, and those of the current version and a new one during a rollout.
+**Workers** host your code, started with `mz-workflows serve`, which runs one worker process per core, each with its own connection. A worker serves an `Endpoint`, the object that lists one code version of a set of workflows with their observables and actions. It dials the runtime, holds no state between items, and never connects to Materialize. One runtime serves many workers: several of one code version for throughput, and those of the current version and a new one during a rollout.
 
 **Clients** are your applications and operators. They talk to Materialize with SQL, usually through `mz_workflows.client.Client` or the CLI. Every client write is one inserted row, which the runtime sees as soon as Materialize ingests it.
 

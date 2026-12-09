@@ -63,7 +63,7 @@ def test_an_invocation_that_fails_verification_fails_alone(engine: Engine, ns: s
         return _round({"status": "done", "reads": [{"key": key}], "output": "ok"})
 
     async def run() -> list:
-        async with serving(engine, answer, size=len(cases)) as s:
+        async with serving(engine, answer, size=len(cases), headroom=len(cases)) as s:
             invoker = Invoker(s.db, s.pool, s.registry, s.dispatcher)
             return await asyncio.gather(
                 *(invoker.handle(("price_check", c, "new case")) for c in cases), return_exceptions=True

@@ -13,14 +13,14 @@
     mz-workflows why      [--url URL] [--schema agents] WORKFLOW CASE
     mz-workflows rollout  plan|apply [--url URL] [--schema agents] WORKFLOW --to VERSION ...
     mz-workflows run      [--url URL] [--schema agents] [--listen HOST:PORT]
-    mz-workflows serve    module:ENDPOINT --runtime URL [--token T]
+    mz-workflows serve    module:ENDPOINT --runtime URL [--token T] [--workers auto|N]
     mz-workflows dev      module:ENDPOINT [--url URL] [--schema agents] [--port P]
 
 A TARGET is `module:ENDPOINT`, imported with the working directory on the path, or a
 manifest JSON file as `mz-workflows manifest` writes it. `deploy` records the manifests
 in the engine, `run` reads them from there and listens for workers, and `serve` connects
-a worker to a runtime. --url defaults to $MZ_URL. For `dev` it falls back to a local
-Materialize on port 16875. The token workers present defaults to $MZ_WORKFLOWS_TOKEN.
+worker processes to a runtime, one per core by default. --url defaults to $MZ_URL. For
+`dev` it falls back to a local Materialize on port 16875. The token workers present defaults to $MZ_WORKFLOWS_TOKEN.
 """
 
 from __future__ import annotations
@@ -232,18 +232,29 @@ def _endpoint(target: str):
 def cmd_serve(args: argparse.Namespace) -> None:
     import logging
 
-    from mz_workflows.sdk import serve
+    from mz_workflows.sdk.supervisor import parse_workers, supervise
 
-    endpoint = _endpoint(args.target)
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s")
-    print(
-        f"serving {[w.name for w in endpoint.workflows]} at {endpoint.code_version} to the runtime at {args.runtime}",
-        flush=True,
-    )
     try:
-        serve(endpoint, runtime=args.runtime, token=args.token, insecure=args.insecure)
+        workers = parse_workers(args.workers)
+        print(
+            f"serving {args.target} to the runtime at {args.runtime} with {workers} worker"
+            + ("" if workers == 1 else "s"),
+            flush=True,
+        )
+        status = supervise(
+            args.target,
+            runtime=args.runtime,
+            workers=workers,
+            token=args.token,
+            insecure=args.insecure,
+            switch_interval=args.switch_interval,
+            log_level=args.log_level,
+        )
     except ValueError as e:
         sys.exit(f"error: {e}")
+    if status:
+        sys.exit(status)
 
 
 def _listen(text: str) -> tuple[str, int]:
@@ -275,6 +286,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         token=os.environ.get(TOKEN_ENV),
         tls=tls,
         invoke_concurrency=args.invoke_concurrency,
+        invoke_headroom=args.invoke_headroom,
         call_concurrency=args.call_concurrency,
         effect_concurrency=args.effect_concurrency,
         seal_concurrency=args.seal_concurrency,
@@ -437,7 +449,9 @@ def main(argv: list[str] | None = None) -> None:
             q.add_argument("--force", action="store_true", help="apply without planning, even if it undoes work")
         q.set_defaults(fn=cmd_rollout)
 
-    p = sub.add_parser("serve", help="connect a worker serving an SDK endpoint to a runtime")
+    from mz_workflows.sdk.worker import SWITCH_INTERVAL
+
+    p = sub.add_parser("serve", help="connect worker processes serving an SDK endpoint to a runtime")
     p.add_argument("target", metavar="module:ENDPOINT")
     p.add_argument(
         "--runtime", required=True, metavar="URL", help="where the runtime listens: ws://host:port or wss://"
@@ -447,6 +461,19 @@ def main(argv: list[str] | None = None) -> None:
         "--insecure",
         action="store_true",
         help="allow ws:// to a host that is not loopback, and do not verify a wss:// certificate",
+    )
+    p.add_argument(
+        "--workers",
+        default="auto",
+        metavar="auto|N",
+        help="worker processes, each with its own connection (default auto: one per core this process may use)",
+    )
+    p.add_argument(
+        "--switch-interval",
+        type=float,
+        default=SWITCH_INTERVAL,
+        metavar="SECONDS",
+        help=f"each worker's Python thread switch interval (default {SWITCH_INTERVAL})",
     )
     p.add_argument("--log-level", default="info")
     p.set_defaults(fn=cmd_serve)
@@ -461,7 +488,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     p.add_argument("--tls-cert", metavar="FILE", help="serve wss:// with this certificate chain")
     p.add_argument("--tls-key", metavar="FILE", help="the certificate's private key")
-    p.add_argument("--invoke-concurrency", type=int, default=16, help="invocations in flight on one worker")
+    p.add_argument("--invoke-concurrency", type=int, default=16, help="invocations in flight across all workers")
+    p.add_argument(
+        "--invoke-headroom",
+        type=int,
+        default=2,
+        help="invocations kept in flight on a worker beyond what its bodies' waits call for",
+    )
     p.add_argument("--call-concurrency", type=int, default=128, help="observations in flight on one worker")
     p.add_argument("--effect-concurrency", type=int, default=32, help="effects in flight on one worker")
     p.add_argument("--seal-concurrency", type=int, default=16, help="seals in flight")

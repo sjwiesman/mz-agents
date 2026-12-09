@@ -127,6 +127,25 @@ A lease goes to the connection of the pool with the most free credit. An invocat
 keeps its lease, and so its connection, until its answer, through every `Fetch` it
 sends (§5.3).
 
+The runtime uses fewer credits than the capacity in `Welcome` where it measures that
+more would not help:
+
+- **Invocations.** On each connection the runtime keeps in flight about as many
+  invocations as the bodies' waits call for: over the last 200 answers within 2 s,
+  `ceil(sum(wait_us) / sum(cpu_us))` plus a headroom (a runtime setting, 2 by default),
+  from the `timing` of each `RoundResult` (§5.3). An invocation's wait also counts the
+  time the runtime holds its credit off the worker, reading its snapshot and recording
+  its run, so a body that waits on the engine more than on fetches runs at more than 2.
+  A CPU-bound body runs at 2. The limit
+  starts at the headroom and moves one step every 100 ms. Across all connections the
+  runtime keeps at most its invoke cap in flight, since each invocation holds a read
+  transaction. A code version whose cases wait for an invocation and that has none in
+  flight is kept one credit of the cap; the rest go to the work that waited longest.
+- **Observations and actions.** An observable or action whose item is answered
+  `throttled` gets a limit across all connections: half of what it had in flight, at
+  least 1. It is halved at most once every 2 s, grows by one every 2 s, and is lifted at
+  the runtime's limit for the kind.
+
 `deadline_ms` on an item is how long after it arrives the worker may keep working on
 it. An invocation with an attempt still to start by then, the first or one after a
 fetch, is answered with the item error `deadline` in place of that attempt. An observation still running by then is cancelled and answered
@@ -603,8 +622,10 @@ so an attempt that ended on a missing key left nothing behind.
   `Cancel`. The worker still sends the terminal `RoundResult`, an item error, and the
   credit returns with it.
 - **Timing.** `RoundResult.timing` reports `queued_us` (ready and not running),
-  `cpu_us` (over every attempt), `wait_us` (from each `Fetch` sent to its last
-  `Values` received) and `run_us` (first attempt started to answer).
+  `cpu_us` (over every attempt, plus a share of the worker's message handling, so
+  that summed over a connection's answers it is the CPU its invocations cost), `wait_us` (from each `Fetch` sent to its last
+  `Values` received) and `run_us` (first attempt started to answer). The runtime sets
+  the connection's invoke limit from `queued_us`, `cpu_us` and `wait_us` (§2.3).
 
 ### 5.4 Determinism rules the SDK enforces or documents
 
@@ -993,7 +1014,7 @@ the effect is offered again. The content of the message:
 
 The other two outcomes say the body did not run: `error`, an item error (§9), and
 `throttled`, which asks the runtime to send the same attempt again after
-`retry_after_ms`.
+`retry_after_ms`, and limits the action's acts in flight (§2.3).
 
 On `ok` the runtime records `result` with the `confirmed` outbox row, and
 `outcome:<effect_id>` carries it to the body that awaits the effect.
@@ -1068,7 +1089,8 @@ worker's declaration is the item error `not_found`. A lost answer (the connectio
 closed, the item is overdue, or the worker answered `internal` or `deadline`)
 counts as a failed attempt. Waiting for a worker does not: an observation with no
 worker of its version connected spends no attempts. `throttled` asks for the same
-attempt again after `retry_after_ms`.
+attempt again after `retry_after_ms`, and limits the observable's observations in
+flight (§2.3).
 
 ## 9. Failures
 

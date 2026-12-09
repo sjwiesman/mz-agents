@@ -117,7 +117,8 @@ asyncio.run(Runtime(config).run())
 | `token` | `None` | The bearer token a worker must present. Required unless the host is loopback. `mz-workflows run` reads it from `MZ_WORKFLOWS_TOKEN`. |
 | `tls` | `None` | An `ssl.SSLContext` to serve `wss://` with. `mz-workflows run` builds it from `--tls-cert` and `--tls-key`. |
 | `schema` | `agents` | The engine schema. |
-| `invoke_concurrency` | 16 | Cases invoked at once, and the most invocations in flight on one worker. Each holds a database connection for its read transaction, so the connection pool has this many plus 16. |
+| `invoke_concurrency` | 16 | Cases invoked at once, and the most invocations in flight across all workers. Each holds a database connection for its read transaction, so the connection pool has this many plus 16. Each code version with cases waiting is kept at least one. |
+| `invoke_headroom` | 2 | Invocations kept in flight on each worker beyond what its bodies' waits call for. On each worker the runtime keeps about `wait / CPU` of the recent invocations plus this, so a CPU-bound workflow runs 2 at a time per worker and one that waits on fetches more. Raise it for throughput at the cost of latency. |
 | `call_concurrency` | 128 | Observations in flight at once, and the most on one worker. A call holds no connection while its observable runs. |
 | `effect_concurrency` | 32 | Effects admitted or sent at once, the most on one worker, and effects recovered at once at start and by the sweep. An effect holds no connection while its action runs. |
 | `seal_concurrency` | 16 | Seals in flight at once. |
@@ -146,13 +147,15 @@ ENDPOINT = Endpoint(
 
 `code_version` names this version of the code. Change it whenever the workflow code changes in a way that should re-run cases. A *worker* is a process that serves the endpoint to the runtime, started with `mz-workflows serve module:ENDPOINT --runtime URL`.
 
-A worker declares how many items of each kind it takes at once, and the runtime never sends it more. `mz-workflows serve` uses the defaults. To change them, start the worker from Python:
+`mz-workflows serve` starts one worker per core by default (see [scaling](deploying.md#scaling)). A worker declares how many items of each kind it takes at once, and the runtime never sends it more. `mz-workflows serve` uses the defaults. To change them, start a worker from Python; `serve` runs one worker in the calling process, and you run one such process per core:
 
 ```python
 from mz_workflows import Capacity, serve
 
 serve(ENDPOINT, runtime="wss://runtime.example.com:8766", capacity=Capacity(invoke=64, observe=48, act=16))
 ```
+
+`serve` also sets the process's thread switch interval, 0.25 ms unless you pass `switch_interval` (None keeps Python's own). It applies to every thread in the process.
 
 | `Capacity` field | Default | Meaning |
 |---|---|---|

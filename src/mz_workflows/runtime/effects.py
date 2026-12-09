@@ -297,9 +297,9 @@ class Effects:
                 self._live.discard(fresh[0])
             return
         _, pool = self.registry.action(eff["action"], eff["code_version"])
-        lease = self.dispatcher.try_lease(pool, Kind.ACT)
+        lease = self.dispatcher.try_lease(pool, Kind.ACT, target=eff["action"])
         if lease is None:
-            raise Waiting(pool, Kind.ACT)
+            raise Waiting(pool, self.dispatcher.waits_for(Kind.ACT, eff["action"]))
         self._live.add(fresh[0])
         try:
             first = await self._admit(eff, lease)
@@ -394,7 +394,7 @@ class Effects:
                 self._contended.pop(k, None)
             if adm.stands and not lease.alive:
                 await _outbox(conn, eff, "released", self.owner)
-                raise Waiting(lease.pool, Kind.ACT)
+                raise Waiting(lease.pool, self.dispatcher.waits_for(Kind.ACT, eff["action"]))
             if adm.stands:
                 log.info("effect %s %s admitted", eff["action"], eff["key"])
                 if adm.commits:
@@ -468,12 +468,12 @@ class Effects:
 
     async def _lease(self, eff: dict, pool: str, timeout: float | None) -> Lease | None:
         """An act lease in `pool`, waited for at most `timeout` seconds, for ever when None."""
-        lease = self.dispatcher.try_lease(pool, Kind.ACT)
+        lease = self.dispatcher.try_lease(pool, Kind.ACT, target=eff["action"])
         if lease is not None:
             return lease
         self._blocked[eff["effect_id"]] = pool
         try:
-            return await self.dispatcher.lease(pool, Kind.ACT, timeout=timeout)
+            return await self.dispatcher.lease(pool, Kind.ACT, timeout=timeout, target=eff["action"])
         finally:
             self._blocked.pop(eff["effect_id"], None)
 

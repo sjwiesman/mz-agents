@@ -390,9 +390,9 @@ class Effects:
         if replaces is not None:
             effect.update(replaces=replaces, via=update)
         pool = self._pool(effect)
-        lease = self.dispatcher.try_lease(pool, Kind.ACT)
+        lease = self.dispatcher.try_lease(pool, Kind.ACT, target=action)
         if lease is None:
-            raise Waiting(pool, Kind.ACT)
+            raise Waiting(pool, self.dispatcher.waits_for(Kind.ACT, action))
         try:
             async with self._locks.setdefault(effect_id, asyncio.Lock()):
                 if effect_id in self._released or row not in self.engine.mirrors["admitted"].rows:
@@ -403,7 +403,7 @@ class Effects:
                     return
                 if not lease.alive:
                     lease.release()
-                    raise Waiting(pool, Kind.ACT)
+                    raise Waiting(pool, self.dispatcher.waits_for(Kind.ACT, action))
                 ended = sorted(
                     gone for eff, gone in self.engine.mirrors["admitted_ended"].snapshot() if eff == effect_id
                 )
@@ -546,12 +546,12 @@ class Effects:
                 log.warning("effect %s %s unknown: runtime restarted mid-attempt", eff["action"], eff["key"])
 
     async def _lease(self, eff: dict, pool: str, timeout: float | None) -> Lease | None:
-        lease = self.dispatcher.try_lease(pool, Kind.ACT)
+        lease = self.dispatcher.try_lease(pool, Kind.ACT, target=eff["action"])
         if lease is not None:
             return lease
         self._blocked[eff["effect_id"]] = pool
         try:
-            return await self.dispatcher.lease(pool, Kind.ACT, timeout=timeout)
+            return await self.dispatcher.lease(pool, Kind.ACT, timeout=timeout, target=eff["action"])
         finally:
             self._blocked.pop(eff["effect_id"], None)
 
@@ -736,6 +736,7 @@ class DdirConfig:
     token: str | None = None
     epoch_ms: int = 1
     invoke_concurrency: int = 16
+    invoke_headroom: int = 2
     call_concurrency: int = 128
     effect_concurrency: int = 32
     max_keys: int = 10_000
@@ -766,6 +767,7 @@ class DdirRuntime:
             max_fetches=0,
             max_keys=config.max_keys,
             max_hold=0,
+            headroom=config.invoke_headroom,
         )
         self.listening = asyncio.Event()
         self.port: int | None = None

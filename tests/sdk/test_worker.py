@@ -355,7 +355,7 @@ def test_each_refused_item_is_answered_alone() -> None:
         good = sent("02-run1-pending-warm.json", pb.Invoke)
         return await asyncio.gather(*(s.invoke(m) for m in (unknown, malformed, stale, good)), return_exceptions=True)
 
-    *refused, good = run(blender_app.ENDPOINT, scenario)
+    *refused, good = run(blender_app.ENDPOINT, scenario, headroom=4)  # Four invocations in flight at once.
     assert [r.type for r in refused if isinstance(r, Refused)] == ["not_found", "bad_request", "code_version"]
     assert codec.invoke_response(good) == InvokeResponse.model_validate(other["response"])
 

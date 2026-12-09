@@ -315,7 +315,7 @@ message ItemError {                // An item refused or failed without its body
 
 message Timing {                   // Measured by the worker for one item.
   uint64 queued_us = 1;            // Ready and not running, including after Values arrived.
-  uint64 cpu_us = 2;               // CPU time of the item's own attempts.
+  uint64 cpu_us = 2;               // CPU time of its attempts, and its share of message handling.
   uint64 wait_us = 3;              // From Fetch sent to Values received by the worker.
   uint64 run_us = 4;               // First attempt started to answer.
 }

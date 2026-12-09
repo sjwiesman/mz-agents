@@ -71,8 +71,10 @@ class RuntimeConfig:
     `listen` is the `(host, port)` workers connect to, port 0 for a free one; None accepts no network
     connection, for a process that hands the dispatcher its connections itself. `token` is the bearer token
     a worker must present, required unless the host is loopback, and `tls` serves `wss://`. The runtime
-    keeps at most `invoke_concurrency`, `call_concurrency` and `effect_concurrency` items of each kind in
-    flight on one connection, and fewer where the worker declared a lower ceiling. A worker is given
+    keeps at most `invoke_concurrency` invocations in flight across all connections, and at most
+    `call_concurrency` observations and `effect_concurrency` actions on one connection, fewer where the
+    worker declared a lower ceiling. On each connection it adapts the invocations in flight to the share of
+    their time bodies spend waiting on fetches, plus `invoke_headroom`. A worker is given
     `item_deadline` to answer an item, and an item with no answer after `item_timeout` is lost. No message
     larger than `max_message_bytes` is sent or accepted."""
 
@@ -82,6 +84,7 @@ class RuntimeConfig:
     tls: ssl_module.SSLContext | None = None
     schema: str = DEFAULT_SCHEMA
     invoke_concurrency: int = 16
+    invoke_headroom: int = 2
     call_concurrency: int = 128
     effect_concurrency: int = 32
     seal_concurrency: int = 16
@@ -123,6 +126,7 @@ class Runtime:
             max_fetches=config.max_fetches,
             max_keys=config.max_keys,
             max_hold=config.max_hold,
+            headroom=config.invoke_headroom,
         )
         self.pool = Pool(self.db, config.invoke_concurrency + POOL_HEADROOM)
         self.listening = asyncio.Event()

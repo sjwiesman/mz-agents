@@ -170,9 +170,9 @@ class Caller:
             if used >= decl.retry.max_attempts:
                 self._attempts.pop(fingerprint, None)
                 return None, error, None
-            lease = self.dispatcher.try_lease(pool, Kind.OBSERVE, key=key)
+            lease = self.dispatcher.try_lease(pool, Kind.OBSERVE, key=key, target=req.observable)
             if lease is None:
-                raise Waiting(pool, Kind.OBSERVE)
+                raise Waiting(pool, self.dispatcher.waits_for(Kind.OBSERVE, req.observable))
             message = observe_message(
                 ObserveRequest(
                     workflow=workflow,

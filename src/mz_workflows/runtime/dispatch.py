@@ -25,7 +25,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Hashable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from google.protobuf.message import DecodeError, Message
 from pydantic import ValidationError
@@ -34,6 +34,7 @@ from mz_workflows.protocol import InvokeResponse, Manifest, manifest_hash, wire
 from mz_workflows.protocol.session import BAD_HELLO, NOT_DEPLOYED, Channel, Closed
 from mz_workflows.protocol.v2 import pb
 from mz_workflows.protocol.v2.codec import SentInvoke, invoke_response, values_messages
+from mz_workflows.runtime.limits import TICK_SECONDS, InvokeLimit, TargetLimits
 from mz_workflows.runtime.watch import Park
 from mz_workflows.tracing import span
 
@@ -129,7 +130,9 @@ class _Item:
 
 @dataclass(eq=False)
 class Connection:
-    """One worker's connection. `held` counts, per kind, the leases out on it and the items in flight."""
+    """One worker's connection. `limits` are the most items of each kind the runtime will keep in flight on
+    it, as its `Welcome` said, and `invoke` the adaptive limit on invocations under that. `held` counts, per
+    kind, the leases out on it and the items in flight."""
 
     name: str
     pool: str
@@ -137,6 +140,7 @@ class Connection:
     channel: Channel
     limits: dict[Kind, int]
     max_message_bytes: int
+    invoke: InvokeLimit
     held: dict[Kind, int] = field(default_factory=lambda: dict.fromkeys(Kind, 0))
     items: dict[int, _Item] = field(default_factory=dict)
     draining: bool = False
@@ -155,7 +159,11 @@ class Connection:
             return 0
         if suspect and self.held[Kind.ACT]:
             return 0
-        return self.limits[kind] - self.held[kind]
+        return self.limit(kind) - self.held[kind]
+
+    def limit(self, kind: Kind) -> int:
+        """The most items of `kind` the runtime keeps in flight on it now."""
+        return self.invoke.value if kind is Kind.INVOKE else self.limits[kind]
 
 
 class Lease:
@@ -163,15 +171,26 @@ class Lease:
     kept lease's last item was answered. A lease whose item was sent is given back by the item's terminal
     message: releasing a kept lease while its item is in flight gives it back then."""
 
-    def __init__(self, dispatcher: Dispatcher, connection: Connection, kind: Kind, key: Hashable, suspect: bool):
+    def __init__(
+        self,
+        dispatcher: Dispatcher,
+        connection: Connection,
+        kind: Kind,
+        key: Hashable,
+        suspect: bool,
+        target: str | None = None,
+    ):
         self._dispatcher = dispatcher
         self.connection = connection
         self.kind = kind
         self.key = key
+        self.target = target
         self._suspect = suspect
         self._in_flight = False
         self._released = False
         self._done = False  # Released by its holder while an item was in flight.
+        self._granted = dispatcher.clock()
+        self._timing: tuple[int, int, int] | None = None  # The last answer's (queued_us, cpu_us, wait_us).
 
     @property
     def alive(self) -> bool:
@@ -194,17 +213,35 @@ class Lease:
         self._dispatcher._free(self)
 
 
+@dataclass(eq=False)
+class _Waiter:
+    future: asyncio.Future
+    key: Hashable
+    target: str | None
+    since: float  # When it began to wait, as `time.monotonic()`.
+
+
 class Dispatcher:
     """Accepts worker connections and hands out leases on them.
 
     `pool_of` maps a manifest hash to the code version it is deployed as, or None when it is not in the
-    deployed set. `limits` is the most items of each kind the runtime keeps in flight on one connection.
+    deployed set. `limits[Kind.INVOKE]` is the most invocations in flight across all connections, and
+    `limits` of the other kinds the most items of that kind in flight on one connection. Each connection
+    also has an adaptive invoke limit (`InvokeLimit`, with `headroom`), and each observable and action a
+    limit driven by `throttled` answers (`TargetLimits`). Invoke leases go to the pools whose work waits
+    for one: a pool holding none is kept one, and the rest go oldest waiting first. `tick` moves the
+    adaptive limits; the dispatcher calls it every `tick_interval` seconds while a worker is connected, and
+    never when that is None. `clock` is the time the limits are measured in.
+
     An item is sent with `deadline` seconds for the worker to answer in, and is lost when no terminal
     message came `timeout` seconds after it was sent; from then its credit is overdue, and its connection
     gets no more work of that kind until the terminal message arrives.
 
     Each of `listeners` is called with `(pool, kind, room)` when credit of `kind` frees in `pool`, and each
-    of `pool_listeners` with `(pool, connected)` when a pool gains its first worker or loses its last."""
+    of `pool_listeners` with `(pool, connected)` when a pool gains its first worker or loses its last. Work
+    that waits on a target's limit waits on `waits_for(kind, target)` in place of `kind`, and its listeners
+    are called with that. Each of `demands` is called with `(pool, kind)` and returns when the oldest work
+    still waiting for that began to wait (`time.monotonic()`), or None when none waits."""
 
     def __init__(
         self,
@@ -218,9 +255,16 @@ class Dispatcher:
         max_fetches: int = 8,
         max_keys: int = 10_000,
         max_hold: float = 5.0,
+        headroom: int = 2,
+        tick_interval: float | None = TICK_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.pool_of = pool_of
         self.limits = {Kind.INVOKE: 16, Kind.OBSERVE: 128, Kind.ACT: 32} | (limits or {})
+        self.headroom = headroom
+        self.tick_interval = tick_interval
+        self.clock = clock
+        self.targets: TargetLimits[tuple[Kind, str]] = TargetLimits(lambda key: self.limits[key[0]])
         self.max_message_bytes = max_message_bytes
         self.deadline = deadline
         self.timeout = timeout
@@ -229,14 +273,16 @@ class Dispatcher:
         self.max_keys = max_keys
         self.max_hold = max_hold
         self.pools: dict[str, list[Connection]] = {}
-        self.listeners: list[Callable[[str, Kind, int], None]] = []
+        self.listeners: list[Callable[[str, Hashable, int], None]] = []
         self.pool_listeners: list[Callable[[str, bool], None]] = []
+        self.demands: list[Callable[[str, Hashable], float | None]] = []
         self.sent = dict.fromkeys(Kind, 0)  # Items handed to a connection, for tests and metrics.
         self._ids = itertools.count(1)
         self._names = itertools.count(1)
-        self._waiters: dict[tuple[str, Kind], deque[tuple[asyncio.Future, Hashable]]] = {}
+        self._waiters: dict[tuple[str, Kind], deque[_Waiter]] = {}
         self._losses: OrderedDict[Hashable, int] = OrderedDict()
         self._closing = False
+        self._ticker: asyncio.Task | None = None
 
     # Pools.
 
@@ -244,23 +290,70 @@ class Dispatcher:
         """Whether a worker of `pool` is connected and taking work."""
         return any(not c.closed and not c.draining for c in self.pools.get(pool, ()))
 
-    def room(self, pool: str, kind: Kind) -> int:
-        """The credits of `kind` free in `pool`."""
-        return sum(max(0, c.room(kind)) for c in self.pools.get(pool, ()))
+    def room(self, pool: str, kind: Hashable) -> int:
+        """The credits free in `pool` for work that waits on `kind`: a `Kind`, or what `waits_for` returned.
+        Invoke credits are also bounded by what the global cap leaves `pool`."""
+        base, target = (kind, None) if isinstance(kind, Kind) else cast(tuple[Kind, str], kind)
+        room = sum(max(0, c.room(base)) for c in self.pools.get(pool, ()))
+        if base is Kind.INVOKE:
+            room = min(room, self._cap_room(pool))
+        if target is not None and (left := self.targets.room((base, target))) is not None:
+            room = min(room, left)
+        return max(0, room)
+
+    def waits_for(self, kind: Kind, target: str | None) -> Hashable:
+        """What work of `kind` for `target` that got no lease waits on: `(kind, target)` while the target's
+        own limit is full, else `kind`."""
+        if target is not None and (left := self.targets.room((kind, target))) is not None and left <= 0:
+            return (kind, target)
+        return kind
 
     def waiting(self) -> bool:
         """Whether a `lease` call waits on a pool that has a connected worker."""
         return any(
-            self.connected(pool) and any(not fut.done() for fut, _ in waiters)
+            self.connected(pool) and any(not w.future.done() for w in waiters)
             for (pool, _), waiters in self._waiters.items()
         )
 
+    def invokes(self) -> int:
+        """The invoke leases out across all connections."""
+        return sum(c.held[Kind.INVOKE] for conns in self.pools.values() for c in conns)
+
+    def _oldest(self, pool: str, kind: Kind) -> float | None:
+        """When the oldest work still waiting for a credit of `kind` in `pool` began to wait."""
+        times = [w.since for w in self._waiters.get((pool, kind), ()) if not w.future.done()]
+        for demand in self.demands:
+            if (since := demand(pool, kind)) is not None:
+                times.append(since)
+        return min(times, default=None)
+
+    def _cap_room(self, pool: str) -> int:
+        """The invoke credits the global cap leaves `pool`: what is not out, less one kept for each other
+        pool whose work waits for one and that holds none."""
+        kept = sum(
+            1
+            for other, conns in self.pools.items()
+            if other != pool
+            and not any(c.held[Kind.INVOKE] for c in conns)
+            and any(c.room(Kind.INVOKE) > 0 for c in conns)
+            and self._oldest(other, Kind.INVOKE) is not None
+        )
+        return self.limits[Kind.INVOKE] - self.invokes() - kept
+
     # Leases.
 
-    def try_lease(self, pool: str, kind: Kind, *, key: Hashable = None) -> Lease | None:
+    def try_lease(self, pool: str, kind: Kind, *, key: Hashable = None, target: str | None = None) -> Lease | None:
         """A lease on the connection of `pool` with the most room for `kind`, or None. Never waits. `key`
         names the item for the suspect rules: an item lost with its connection is sent next only to a
-        connection with no act leased or in flight, and no act is leased there while it runs."""
+        connection with no act leased or in flight, and no act is leased there while it runs. `target` is
+        the observable or action an observe or act lease is for, and counts against that target's limit;
+        when there is no lease, the caller waits on `waits_for(kind, target)`."""
+        if kind is Kind.INVOKE:
+            target = None
+            if self._cap_room(pool) <= 0:
+                return None
+        elif target is not None and (left := self.targets.room((kind, target))) is not None and left <= 0:
+            return None
         suspect = key is not None and key in self._losses
         best, most = None, 0
         for c in self.pools.get(pool, ()):
@@ -270,20 +363,30 @@ class Dispatcher:
         if best is None:
             return None
         best.held[kind] += 1
+        if target is not None:
+            self.targets.take((kind, target))
         if suspect:
             best.isolating += 1
-        return Lease(self, best, kind, key, suspect)
+        return Lease(self, best, kind, key, suspect, target)
 
-    async def lease(self, pool: str, kind: Kind, *, timeout: float | None = None, key: Hashable = None) -> Lease | None:
+    async def lease(
+        self,
+        pool: str,
+        kind: Kind,
+        *,
+        timeout: float | None = None,
+        key: Hashable = None,
+        target: str | None = None,
+    ) -> Lease | None:
         """A lease of `kind` in `pool`, waiting for one, in arrival order, for at most `timeout` seconds
         (for ever when None). None when the time ran out. For background tasks: a queue handler raises
         `Waiting` instead, so it holds no queue slot while it waits."""
-        got = self.try_lease(pool, kind, key=key)
+        got = self.try_lease(pool, kind, key=key, target=target)
         if got is not None:
             return got
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         waiters = self._waiters.setdefault((pool, kind), deque())
-        entry = (fut, key)
+        entry = _Waiter(fut, key, target, time.monotonic())
         waiters.append(entry)
         try:
             return await asyncio.wait_for(asyncio.shield(fut), timeout)
@@ -308,32 +411,99 @@ class Dispatcher:
     def _free(self, lease: Lease) -> None:
         conn = lease.connection
         conn.held[lease.kind] -= 1
+        if lease.target is not None:
+            self.targets.give((lease.kind, lease.target))
         if lease._suspect:
             conn.isolating -= 1
-        if not conn.closed:
+        if lease.kind is Kind.INVOKE:
+            if lease._timing is not None:
+                # The lease holds its credit from grant to release, runtime work included (the snapshot
+                # read, the recording), so its time off the worker's CPU and queue counts as wait.
+                now = self.clock()
+                queued, cpu, wait = lease._timing
+                held = int((now - lease._granted) * 1e6)
+                conn.invoke.record(now, queued, cpu, max(wait, held - cpu - queued))
+            self._notify_invokes()  # The global cap freed a credit for every pool.
+        elif lease.target is not None and self.targets.limit((lease.kind, lease.target)) is not None:
+            for pool in list(self.pools):  # A target's limit spans pools.
+                self._notify(pool, lease.kind)
+        elif not conn.closed:
             self._notify(conn.pool, lease.kind)
-            if lease.kind is Kind.ACT or lease._suspect:
-                # A suspect waits for a connection with no act, and an act for one with no suspect.
-                for kind in Kind:
-                    if kind is not lease.kind:
-                        self._notify(conn.pool, kind)
+        if not conn.closed and (lease.kind is Kind.ACT or lease._suspect):
+            # A suspect waits for a connection with no act, and an act for one with no suspect.
+            for kind in Kind:
+                if kind is not lease.kind:
+                    self._notify(conn.pool, kind)
+
+    def _notify_invokes(self) -> None:
+        """Offers free invoke credit to every pool, the pool whose work has waited longest first."""
+        if len(self.pools) == 1:
+            self._notify(next(iter(self.pools)), Kind.INVOKE)
+            return
+        oldest = {pool: self._oldest(pool, Kind.INVOKE) for pool in self.pools}
+        for pool in sorted(oldest, key=lambda p: (oldest[p] is None, oldest[p] or 0.0)):
+            self._notify(pool, Kind.INVOKE)
 
     def _notify(self, pool: str, kind: Kind) -> None:
         waiters = self._waiters.get((pool, kind))
-        while waiters:
-            fut, key = waiters[0]
-            if fut.done():
-                waiters.popleft()
+        for w in list(waiters or ()):
+            assert waiters is not None
+            if w.future.done():
+                waiters.remove(w)
                 continue
-            got = self.try_lease(pool, kind, key=key)
+            got = self.try_lease(pool, kind, key=w.key, target=w.target)
             if got is None:
-                break
-            waiters.popleft()
-            fut.set_result(got)
+                if self.room(pool, kind) <= 0:
+                    break
+                continue  # Its target is full, or it is a suspect: a later waiter may fit.
+            waiters.remove(w)
+            w.future.set_result(got)
         room = self.room(pool, kind)
-        if room > 0:
-            for listener in self.listeners:
-                listener(pool, kind, room)
+        if room <= 0:
+            return
+        for listener in self.listeners:
+            listener(pool, kind, room)
+        for limited in self.targets.limited():
+            if limited[0] is kind and (left := self.room(pool, limited)) > 0:
+                for listener in self.listeners:
+                    listener(pool, limited, left)
+
+    # Limits.
+
+    def tick(self) -> None:
+        """Moves each connection's invoke limit a step toward its target, grows the targets' limits that
+        are due, and offers any credit that frees."""
+        now = self.clock()
+        rose = False
+        for conns in self.pools.values():
+            for c in conns:
+                before = c.invoke.value
+                if not c.invoke.tick(now):
+                    continue
+                rose = rose or c.invoke.value > before
+                settled = c.invoke.target(now) == c.invoke.value
+                log.log(logging.INFO if settled else logging.DEBUG, "%s: invoke limit %d", c.name, c.invoke.value)
+        for key in self.targets.tick(now):
+            kind, target = key
+            limit = self.targets.limit(key)
+            if limit is None:
+                log.info("%s %s: its throttle limit is lifted", kind.value, target)
+            for pool in list(self.pools):
+                self._notify(pool, kind)
+                if limit is None and (room := self.room(pool, key)) > 0:
+                    for listener in self.listeners:
+                        listener(pool, key, room)
+        if rose or any(self._oldest(pool, Kind.INVOKE) is not None for pool in self.pools):
+            self._notify_invokes()
+
+    async def _tick(self) -> None:
+        assert self.tick_interval is not None
+        while True:
+            await asyncio.sleep(self.tick_interval)
+            try:
+                self.tick()
+            except Exception:  # a failed tick must not stop the limits moving
+                log.exception("moving the limits failed")
 
     # Suspects.
 
@@ -450,6 +620,14 @@ class Dispatcher:
         outcome: Any = answer
         error = None
         which = answer.WhichOneof("outcome") if item.kind is not Kind.INVOKE else None
+        if item.kind is Kind.INVOKE and answer.HasField("timing"):
+            t = answer.timing
+            lease._timing = (t.queued_us, t.cpu_us, t.wait_us)  # Recorded when the lease is given back.
+        elif which == "throttled" and lease.target is not None:
+            target = (item.kind, lease.target)
+            if self.targets.throttled(target, self.clock()):
+                limit = self.targets.limit(target)
+                log.info("%s %s was throttled: at most %s in flight", item.kind.value, lease.target, limit)
         item_error = None
         if item.kind is Kind.INVOKE:
             if answer.HasField("error"):
@@ -558,6 +736,7 @@ class Dispatcher:
             channel=channel,
             limits=limits,
             max_message_bytes=hello.max_message_bytes or MAX_MESSAGE_BYTES,
+            invoke=InvokeLimit(limits[Kind.INVOKE], self.headroom),
         )
         welcome = pb.RuntimeMessage(
             welcome=pb.Welcome(
@@ -581,6 +760,8 @@ class Dispatcher:
         self.pools.setdefault(pool, []).append(conn)
         log.info("worker %s connected as %s (%s)", hello.worker, conn.name, {k.value: v for k, v in limits.items()})
         self._pool_changed(pool, was=was)
+        if self.tick_interval is not None and (self._ticker is None or self._ticker.done()):
+            self._ticker = asyncio.get_running_loop().create_task(self._tick(), name="limits")
         for kind in Kind:
             self._notify(pool, kind)
         return conn
@@ -624,6 +805,8 @@ class Dispatcher:
     async def close(self, code: int = 1012, reason: str = "the runtime is restarting") -> None:
         """Closes every connection. Items in flight are lost."""
         self._closing = True
+        if self._ticker is not None:
+            self._ticker.cancel()
         for conns in list(self.pools.values()):
             for conn in list(conns):
                 try:
@@ -666,8 +849,9 @@ async def serve_invocation(
     raises: NotSent, Lost, Refused. Errors of `fetch` propagate. In each case the worker is told to give
     the invocation up, and nothing was answered.
 
-    The invocation is one `serve` span, with the number of fetches it answered (`fetches`) and the time
-    `fetch` took (`fetch_ms`)."""
+    The invocation is one `serve` span, with its connection's invoke limit when it was sent
+    (`invoke_limit`), the number of fetches it answered (`fetches`) and the time `fetch` took
+    (`fetch_ms`)."""
     dispatcher, conn = lease._dispatcher, lease.connection
     what = f"{invoke.workflow}/{invoke.case_id}"
     fetches: asyncio.Queue[list[str]] = asyncio.Queue()
@@ -677,7 +861,7 @@ async def serve_invocation(
     started = time.monotonic() if opened is None else opened
     count = 0
     fetching = 0.0  # Seconds spent in `fetch`.
-    with span("serve", keys=len(invoke.values) + len(invoke.absent)) as s:
+    with span("serve", keys=len(invoke.values) + len(invoke.absent), invoke_limit=conn.invoke.value) as s:
         item = dispatcher._hand(lease, invoke.message(int(dispatcher.deadline * 1000)), True, None, fetches)
         asked = asyncio.ensure_future(fetches.get())
         try:

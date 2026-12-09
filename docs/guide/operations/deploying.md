@@ -98,17 +98,25 @@ Run it under a supervisor that guarantees [one runtime at a time](setup.md#one-r
 mz-workflows serve examples.workflows.refunds.app:ENDPOINT --runtime wss://runtime.example.com:8766
 ```
 
-`module:ENDPOINT` names a module importable from the working directory and the `Endpoint` object in it. The worker connects to the runtime, sends its manifest, and serves whatever the runtime sends it on that one connection. It reads the token from `MZ_WORKFLOWS_TOKEN` or `--token`.
+`module:ENDPOINT` names a module importable from the working directory and the `Endpoint` object in it. The command starts worker processes, by default one per core. Each imports your code, connects to the runtime with its own connection, sends its manifest, and serves whatever the runtime sends it on that connection. It reads the token from `MZ_WORKFLOWS_TOKEN` or `--token`.
 
-A worker is stateless and listens on no port, so there is nothing to put behind a load balancer and no health check route. Supervise the process instead:
+A worker is stateless and listens on no port, so there is nothing to put behind a load balancer and no health check route. Supervise the `serve` process instead; it supervises its workers:
 
-- **Refused or disconnected, it retries.** A worker that cannot connect, is refused, or loses its connection connects again after a backoff that doubles up to 30 seconds. Start order does not matter.
-- **`SIGTERM` drains.** The worker tells the runtime to send it nothing new, answers the work it has, and exits. Give it time to finish before your supervisor kills it.
-- **A hung body ends the process.** A body still running long after its deadline cannot be stopped from outside, so the worker closes its connection and exits with status 70. Let the supervisor restart it.
+- **Refused or disconnected, a worker retries.** A worker that cannot connect, is refused, or loses its connection connects again after a backoff that doubles up to 30 seconds. Start order does not matter.
+- **A worker that exits is started again.** Its connection's work goes to the other workers meanwhile, as when a worker dies (below). The delay before a restart doubles, up to 30 seconds, while a worker keeps exiting soon after it starts.
+- **`SIGTERM` drains.** Every worker tells the runtime to send it nothing new, answers the work it has, and exits; then `serve` exits. Give it time to finish before your supervisor kills it. A second `SIGTERM` kills the workers at once.
+- **A hung body ends its worker.** A body still running long after its deadline cannot be stopped from outside, so the worker closes its connection and exits with status 70, and `serve` starts it again.
+- **An endpoint that cannot be imported stops `serve`** with status 78, since starting the worker again would not help.
 
 ### Scaling
 
-All workers of one code version form a pool, and any of them can take any item of that version. For more throughput, run more `serve` processes with the same code. The runtime schedules: each worker declares how many invocations, observations and actions it takes at once (see [worker settings](setup.md#endpoint-and-worker-settings)), and the runtime never sends a worker more than that.
+All workers of one code version form a pool, and any of them can take any item of that version. The runtime schedules: each worker declares how many invocations, observations and actions it takes at once (see [worker settings](setup.md#endpoint-and-worker-settings)), and the runtime never sends a worker more than that. For more throughput, run `serve` on more hosts with the same code. Every connection is equal, whether its worker shares a host with others or not.
+
+**One process per core.** Python runs one thread of a process at a time, so a worker runs workflow bodies one after another on one core. `serve --workers auto`, the default, starts one worker per core the process may use: the CPU affinity, capped by the cgroup v2 quota in `/sys/fs/cgroup/cpu.max`, rounded up. A container limited to 2 CPUs on a 64-core host starts 2 workers, not 64. Pass `--workers N` to choose the number yourself.
+
+**Memory is the likely limit.** Workers share nothing: each imports your code, its libraries and model SDKs, and holds its own clients. That is often hundreds of MB per worker, so size the container's memory for the number of workers, or lower `--workers` until they fit.
+
+**The switch interval.** Each worker sets Python's thread switch interval (`sys.setswitchinterval`) to 0.25 ms, against Python's default of 5 ms, so the thread that holds the connection gets the interpreter back quickly from a body using the CPU. Without it, every message a busy worker sends or receives waits about 20 ms. The setting is for the whole process, so it applies to threads your own code starts too, at a cost of about 3% of body throughput. Change it with `--switch-interval`, or the `switch_interval` argument of `serve` in Python.
 
 ### When no worker is connected
 

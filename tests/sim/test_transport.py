@@ -77,7 +77,9 @@ def run_all(sim: Simulation, prefix: str) -> dict[str, int]:
 
 
 def test_observations_run_concurrently_and_each_is_asked_once() -> None:
-    peak = Peak(1.0)
+    # Long enough that invocations reach the invoke cap while the first observations still run: a
+    # connection's invoke limit starts at the headroom and rises one step per tick.
+    peak = Peak(3.0)
     with Simulation(fan, observables=[work], time_scale=60, eager_calls=0) as sim:
         sim.observable(work).returns(peak)
         assert run_all(sim, "c") == {f"c{i}": 2 * i for i in range(CASES)}

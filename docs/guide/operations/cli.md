@@ -71,7 +71,7 @@ Removes a code version from the deployed set. It is refused while a rollout name
 ```
 mz-workflows run [--url URL] [--schema agents] [--listen 127.0.0.1:8766]
               [--tls-cert FILE --tls-key FILE]
-              [--invoke-concurrency 16] [--call-concurrency 128]
+              [--invoke-concurrency 16] [--invoke-headroom 2] [--call-concurrency 128]
               [--effect-concurrency 32] [--seal-concurrency 16] [--log-level info]
 ```
 
@@ -81,7 +81,8 @@ Runs the runtime until it is stopped or a loop fails. It serves the deployed set
 |---|---|
 | `--listen HOST:PORT` | Where workers connect. A host that is not loopback needs `$MZ_WORKFLOWS_TOKEN`, and the runtime refuses to start without it. |
 | `--tls-cert FILE`, `--tls-key FILE` | Serve `wss://` with this certificate chain and its private key. |
-| `--invoke-concurrency N` | Cases invoked at once, and the most invocations in flight on one worker. Each holds a database connection. |
+| `--invoke-concurrency N` | Cases invoked at once, and the most invocations in flight across all workers. Each holds a database connection. |
+| `--invoke-headroom N` | Invocations kept in flight on each worker beyond what its bodies' waits call for. |
 | `--call-concurrency N` | Observations in flight at once, and the most on one worker. |
 | `--effect-concurrency N` | Effects admitted, sent or recovered at once, and the most actions in flight on one worker. |
 | `--seal-concurrency N` | Seals in flight at once. |
@@ -92,23 +93,26 @@ Other settings need a [`RuntimeConfig`](setup.md#runtime-settings). [Connecting 
 ## mz-workflows serve
 
 ```
-mz-workflows serve module:ENDPOINT --runtime URL [--token TOKEN] [--insecure] [--log-level info]
+mz-workflows serve module:ENDPOINT --runtime URL [--token TOKEN] [--insecure] [--workers auto|N]
+                   [--switch-interval 0.00025] [--log-level info]
 ```
 
-Imports the endpoint and connects a worker serving it to the runtime at `URL`, which is `ws://host:port` or `wss://host:port`. The worker runs until it is stopped. It connects again with a backoff whenever it is refused or disconnected, so it can start before the runtime or before its code is deployed. On `SIGTERM` it drains: it answers the work it has, then exits.
+Starts worker processes that each import the endpoint and connect to the runtime at `URL`, which is `ws://host:port` or `wss://host:port`. Each worker has its own connection. The command runs until it is stopped. A worker connects again with a backoff whenever it is refused or disconnected, so the workers can start before the runtime or before their code is deployed. A worker that exits is started again. On `SIGTERM` or `SIGINT` every worker drains: it answers the work it has, then exits, and the command exits after the last one.
 
 | Option | Meaning |
 |---|---|
 | `--runtime URL` | Where the runtime listens. Required. `ws://` is accepted for loopback hosts only. |
 | `--token TOKEN` | The runtime's bearer token. Defaults to `$MZ_WORKFLOWS_TOKEN`. |
 | `--insecure` | Allow `ws://` to a host that is not loopback, and do not verify a `wss://` certificate. |
+| `--workers auto\|N` | How many worker processes to run. `auto`, the default, is one per core this process may use, within the container's CPU limit. |
+| `--switch-interval SECONDS` | Each worker's Python thread switch interval. It applies to every thread in the worker, yours included. |
 | `--log-level LEVEL` | Python log level. |
 
 ```
 mz-workflows serve examples.workflows.refunds.app:ENDPOINT --runtime ws://127.0.0.1:8766
 ```
 
-Run more `serve` processes of the same code for more throughput. See [running workers](deploying.md#running-workers).
+The command exits with status 78 if a worker cannot import the endpoint. See [running workers](deploying.md#running-workers).
 
 ## mz-workflows dev
 

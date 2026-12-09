@@ -435,13 +435,19 @@ def eligible_row(e: Engine, eid: str) -> tuple:
 
 @asynccontextmanager
 async def serving(
-    e: Engine, answer: Callable[[str, Any], Any] | None = None, *, size: int = 4, concurrency: int = 32
+    e: Engine,
+    answer: Callable[[str, Any], Any] | None = None,
+    *,
+    size: int = 4,
+    concurrency: int = 32,
+    headroom: int = 2,
 ) -> AsyncGenerator[_Served]:
     """A dispatcher with one scripted worker of the test manifest connected, and a pool on the engine.
     The worker answers each item with what `answer(kind, message)` returns, as `stub` does. By default it
-    answers every act with ok and records it in `acts`."""
+    answers every act with ok and records it in `acts`. `headroom` is the dispatcher's invoke headroom,
+    which is also where a connection's invoke limit starts."""
     registry = Registry([manifest()])
-    dispatcher = Dispatcher(registry.pool_of)
+    dispatcher = Dispatcher(registry.pool_of, headroom=headroom)
     acts: list[dict] = []
 
     def ok(kind: str, message: Any) -> Any:
